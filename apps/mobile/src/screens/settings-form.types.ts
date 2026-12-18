@@ -12,6 +12,8 @@ export interface BackgroundModelsForm {
   readonly view: AutomaticModelsView | null;
   /** Why nothing arrived, with Try again; null while waiting or once loaded. */
   readonly line: NativeSettingsFooter | null;
+  /** How these are changed, and which computer they run on where that could be mistaken. */
+  readonly note: string;
 }
 
 export interface AiAccountAction {

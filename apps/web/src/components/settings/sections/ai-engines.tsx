@@ -7,23 +7,19 @@ import type {
   HarnessAuthKind,
   HarnessSourceDescriptor,
   HostApiCommandInput,
+  MachineSummary,
 } from "@opensteer/protocol";
-import {
-  deploymentStatusLabel,
-  type DeploymentStatus,
-} from "@opensteer/protocol/deployment-status";
 import {
   accountCreateRequest,
   accountSource,
+  aiComputers,
   aiEngineAccountRow,
   aiEngineActions,
-  aiSettingsEnvironment,
   cloudAiOffline,
   automaticUpdatesRequest,
   automaticUpdatesView,
   backgroundModelRows,
   backgroundModelsFileError,
-  backgroundModelsNote,
   backgroundModelsTitle,
   directSource,
   engineGroups,
@@ -54,6 +50,7 @@ import {
 import { outcomeWords, runAction } from "../../use-action.js";
 import type { AddHarnessAccount } from "../../account-sign-in-dialog.js";
 import { useShell } from "../../app-shell.js";
+import { useHereId } from "../../computers/here.js";
 import { CopyBlock } from "../../copy-block.js";
 import { ExternalLink } from "../../external-link.js";
 import { Icon } from "../../icon.js";
@@ -86,6 +83,7 @@ export function AiEnginesSection() {
   const { addHarnessAccount, hostClient, openHarnessAuthentication, placements, snapshot } =
     useShell();
   const toast = useToast();
+  const hereId = useHereId();
   const background = useSettingsRead(() => getAutomaticModels(hostClient), "automatic-models");
   const accountsRead = useUnreadableResources(hostClient, accountKinds);
   // With no accounts held, the error alone; with some, they stay with their controls (Remove, model
@@ -104,20 +102,24 @@ export function AiEnginesSection() {
         <SettingsUnreadable held label="your AI accounts" onRetry={accountsRead.retry} />
       ) : null}
       <AiEngineSettings
+        background={
+          hostClient.automaticModelsAvailable?.()
+            ? { error: background.error !== null, view: background.data }
+            : null
+        }
         client={hostClient}
         environments={snapshot.environments}
         harnesses={snapshot.harnesses}
-        notUsedForBackground={background.data?.excludedAccounts ?? []}
+        hereId={hereId}
+        machines={snapshot.machines}
         onAddAccount={addHarnessAccount}
         onAuthenticate={openHarnessAuthentication}
         onError={(message) => toast.error(message)}
         placements={placements}
         updatesAvailable={snapshot.harnessUpdateAvailable === true}
-      />
-      <ModelAccessSettings client={hostClient} />
-      {hostClient.automaticModelsAvailable?.() ? (
-        <BackgroundModelsGroup error={background.error !== null} view={background.data} />
-      ) : null}
+      >
+        <ModelAccessSettings client={hostClient} />
+      </AiEngineSettings>
     </>
   );
 }
@@ -204,20 +206,19 @@ export function ModelAccessSettings({ client }: { readonly client: HostClient })
   );
 }
 
-function BackgroundModelsGroup({
-  error,
-  view,
-}: {
+interface BackgroundModels {
   readonly error: boolean;
   readonly view: AutomaticModelsView | null;
-}) {
+}
+
+function BackgroundModelsGroup({
+  error,
+  note,
+  view,
+}: BackgroundModels & { readonly note: string }) {
   const fileError = view ? backgroundModelsFileError(view) : null;
   return (
-    <SettingsGroup
-      heading={backgroundModelsTitle}
-      headingId="background-models"
-      note={backgroundModelsNote}
-    >
+    <SettingsGroup heading={backgroundModelsTitle} headingId="background-models" note={note}>
       {view ? (
         backgroundModelRows(view).map((row) => (
           <SettingsRow detail={row.detail} key={row.role} title={row.title} />
@@ -248,33 +249,54 @@ type AiEngineRowState =
   | { readonly id: string; readonly kind: "rename"; readonly name: string };
 
 export function AiEngineSettings({
+  background = null,
+  children = null,
   client,
   environments,
   harnesses,
+  hereId = null,
+  machines = [],
   onAddAccount,
   onAuthenticate,
   onError,
-  notUsedForBackground = [],
   placements,
   updatesAvailable = false,
 }: {
+  /** What runs Opensteer's own jobs; null where the Host can't say. */
+  readonly background?: BackgroundModels | null;
+  readonly children?: ReactNode;
   readonly client: HostClient;
   readonly environments: readonly EnvironmentSummary[];
   readonly harnesses: readonly HarnessSummary[];
+  /** The computer this window is on; null in a browser, which can't say. */
+  readonly hereId?: string | null;
+  readonly machines?: readonly MachineSummary[];
   readonly onAddAccount: ((input: AddHarnessAccount) => void) | null;
   readonly onAuthenticate: ((placement: ThreadPlacementOption) => void) | null;
   readonly onError: (message: string) => void;
   readonly placements: readonly ThreadPlacementOption[];
   readonly updatesAvailable?: boolean;
-  /** Accounts settings.json keeps out of background work. */
-  readonly notUsedForBackground?: readonly string[];
 }) {
-  // A link from the composer names the work location it was about, so the
-  // page opens on that one rather than on whichever sorts first.
-  const [searchParams] = useSearchParams();
-  const [requestedEnvironmentId, setRequestedEnvironmentId] = useState<string | null>(
-    searchParams.get("location") ?? aiSettingsEnvironment(environments, null)?.id ?? null,
-  );
+  // A link from the composer names the computer it was about. The person's own
+  // pick stands over it until another link arrives; with neither, the page
+  // follows the main computer, however late or in whatever order computers load.
+  const linkedId = useSearchParams()[0].get("location");
+  const [pick, setPick] = useState<{
+    readonly id: string | null;
+    readonly linkedId: string | null;
+  }>({ id: null, linkedId });
+  const pickedId = pick.linkedId === linkedId ? pick.id : null;
+  if (pick.linkedId !== linkedId) setPick({ id: null, linkedId });
+  const computers = aiComputers({
+    environments,
+    hereId,
+    machines,
+    requestedEnvironmentId: pickedId ?? linkedId,
+  });
+  const environment = computers.selected?.environment ?? null;
+  const computerName = computers.selected?.name ?? "";
+  // Accounts settings.json keeps out of background work.
+  const notUsedForBackground: readonly string[] = background?.view?.excludedAccounts ?? [];
   const [rowState, setRowState] = useState<AiEngineRowState | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   // The engine whose "Add account" needs a choice or a field before it can
@@ -300,7 +322,6 @@ export function AiEngineSettings({
   const createAttempts = useRef(
     new Map<string, Extract<HostApiCommandInput, { type: "harness.create" }>>(),
   );
-  const environment = aiSettingsEnvironment(environments, requestedEnvironmentId);
   const profiles = environment
     ? harnesses.filter((harness) => harness.environmentId === environment.id)
     : [];
@@ -450,7 +471,7 @@ export function AiEngineSettings({
         : {}),
       request: createRequest(environment, engine, choice),
       title: `Add ${engine.engineName} account`,
-      whereLabel: environment.name,
+      whereLabel: computerName,
     });
   };
 
@@ -688,13 +709,27 @@ export function AiEngineSettings({
     );
   };
 
+  const backgroundModels = background ? (
+    <BackgroundModelsGroup {...background} note={computers.backgroundNote} />
+  ) : null;
+
   if (!environment) {
     return (
-      <div className="card">
-        <p className="card__empty">No work location is attached to this Opensteer yet.</p>
-      </div>
+      <>
+        <div className="card">
+          <p className="card__empty">No computer is attached to this Opensteer yet.</p>
+        </div>
+        {children}
+        {backgroundModels}
+      </>
     );
   }
+
+  const chooseComputer = (id: string) => {
+    setPick({ id, linkedId });
+    setRowState(null);
+  };
+  const { accountsDetail, shortcut } = computers;
 
   /** One account's row: its rename form while renaming, otherwise its facts and actions. */
   const renderAccount = (
@@ -833,8 +868,8 @@ export function AiEngineSettings({
         confirming={
           state?.kind === "confirm-remove"
             ? profile.stateKind === "ambient"
-              ? `Remove this account from ${environment.name}? The ${engineName} CLI on that computer keeps its sign-in — only Opensteer stops using it. An account an active Thread is using cannot be removed.`
-              : `Remove this account from ${environment.name}? Its sign-in is deleted. An account an active Thread is using cannot be removed.`
+              ? `Remove this account from ${computerName}? The ${engineName} CLI on that computer keeps its sign-in — only Opensteer stops using it. An account an active Thread is using cannot be removed.`
+              : `Remove this account from ${computerName}? Its sign-in is deleted. An account an active Thread is using cannot be removed.`
             : state?.kind === "confirm-sign-out"
               ? `This account shares its sign-in with the ${engineName} CLI on that computer, so signing out here signs the CLI out too.`
               : null
@@ -897,7 +932,7 @@ export function AiEngineSettings({
             startAdding(adding.engine, choice, true);
           }}
           sources={adding.engine.sources}
-          whereLabel={environment.name}
+          whereLabel={computerName}
         />
       ) : null}
       {configuringProfile ? (
@@ -909,27 +944,6 @@ export function AiEngineSettings({
           onClose={() => setConfiguringModels(null)}
           onRefresh={() => refreshCatalog(configuringProfile)}
           profile={configuringProfile}
-        />
-      ) : null}
-      {environments.length > 1 ? (
-        <SettingsRow
-          className="settings-location"
-          title="Work location"
-          detail={environmentStatusLabel(environment)}
-          action={
-            <SettingsSelect
-              label="Work location"
-              value={environment.id}
-              options={environments.map((candidate) => ({
-                value: candidate.id,
-                label: candidate.name,
-              }))}
-              onChange={(id) => {
-                setRequestedEnvironmentId(id);
-                setRowState(null);
-              }}
-            />
-          }
         />
       ) : null}
       {environment.kind === "main" && environment.managedWorkspace && !environment.connected ? (
@@ -949,7 +963,37 @@ export function AiEngineSettings({
           </button>
         </div>
       ) : null}
-      <SettingsGroup heading="AI accounts" headingId="settings-ai-accounts" plain>
+      <SettingsGroup
+        action={
+          computers.options.length > 1 ? (
+            <SettingsSelect
+              label="Computer"
+              onChange={chooseComputer}
+              options={computers.options.map(({ id, label }) => ({ label, value: id }))}
+              value={environment.id}
+            />
+          ) : null
+        }
+        detail={
+          shortcut ? (
+            <>
+              {accountsDetail ? `${accountsDetail} · ` : null}
+              <button
+                className="settings-link"
+                onClick={() => chooseComputer(shortcut.id)}
+                type="button"
+              >
+                {shortcut.label}
+              </button>
+            </>
+          ) : (
+            accountsDetail
+          )
+        }
+        heading="AI accounts"
+        headingId="settings-ai-accounts"
+        plain
+      >
         <div className="settings-engines">
           {installed.map((engine) => (
             <EngineCard
@@ -970,8 +1014,8 @@ export function AiEngineSettings({
             <div className="card">
               <p className="card__empty">
                 {environment.connected
-                  ? "This work location has no agents installed."
-                  : "Reconnect this work location to see its agents."}
+                  ? `${computerName} has no agents installed.`
+                  : `Reconnect ${computerName} to see its agents.`}
               </p>
             </div>
           ) : null}
@@ -998,11 +1042,15 @@ export function AiEngineSettings({
       <ModelServersCard
         accounts={serverAccounts}
         client={client}
+        computerName={computerName}
         connecting={pending?.startsWith("connect:") ? pending.slice("connect:".length) : null}
         disabled={pending !== null || signInAfterCreate !== null}
         environment={environment}
         onConnect={connectModelServer}
+        where={computers.serversDetail}
       />
+      {children}
+      {backgroundModels}
     </>
   );
 }
@@ -1667,16 +1715,4 @@ export function createdHarnessSignInAction(
     authenticationOpenable
     ? "authenticate"
     : "error";
-}
-
-/**
- * A work location uses the same status words as everything else in the product.
- */
-function environmentStatusLabel(environment: EnvironmentSummary): string {
-  return deploymentStatusLabel(environmentStatus(environment));
-}
-
-function environmentStatus(environment: EnvironmentSummary): DeploymentStatus {
-  if (environment.connected) return "ready";
-  return "offline";
 }
