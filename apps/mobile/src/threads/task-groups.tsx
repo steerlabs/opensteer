@@ -27,7 +27,15 @@ import {
   type ReactNode,
 } from "react";
 import { Alert, Pressable, StyleSheet, View } from "react-native";
-import { color, controlFontScaleLimit, groupIndent, radius, space, touchTarget } from "../theme.js";
+import {
+  color,
+  controlFontScaleLimit,
+  groupIndent,
+  material,
+  radius,
+  space,
+  touchTarget,
+} from "../theme.js";
 import { NativeMenu, type NativeMenuOption } from "../thread/composer-menu.js";
 import { actOnce, outcomeLine } from "../ui/client-feedback.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
@@ -35,7 +43,13 @@ import { AppText, Field, PrimaryButton } from "../ui/primitives.js";
 import { Sheet } from "../ui/sheet.js";
 import { Symbol } from "../ui/symbol.js";
 import { placeTask } from "./task-place.js";
-import { AskingDot, PlainMark } from "./task-row.js";
+import {
+  AskingDot,
+  PlainMark,
+  plainRowSize,
+  plainTaskTextInset,
+  taskTextInset,
+} from "./task-row.js";
 
 type GroupAction = "new" | "rename" | "up" | "down" | "delete";
 
@@ -263,17 +277,19 @@ export const TaskGroupHeader = memo(function TaskGroupHeader(
   props: GroupSection["header"] &
     GroupControls & {
       live: boolean;
-      /** Where the list's task titles start: the group's name starts there too. */
-      inset: number;
+      /** Match the plain task rows in the sidebar. */
+      plain?: boolean;
     },
 ) {
-  const { id, name, count, more, asking, working, unread, closed, inset, select } = props;
+  const { id, name, count, more, asking, working, unread, closed, plain, select } = props;
+  const inset = plain ? plainTaskTextInset : taskTextInset;
   const words = taskGroupWords(name, count, more, { asking, unread, working });
   const menu = choices(props.up, props.down, (action) => select(id, action));
   const actions = menu.flat();
+  const pressStyle = plain ? styles.plainPressed : styles.pressed;
   return (
     <>
-      <View style={styles.row}>
+      <View style={[styles.row, !plain && styles.section]}>
         <Pressable
           accessibilityRole={props.filtered ? "header" : "button"}
           accessibilityLabel={words.label}
@@ -283,7 +299,7 @@ export const TaskGroupHeader = memo(function TaskGroupHeader(
             actions.find((action) => action.id === nativeEvent.actionName)?.onPress()
           }
           onPress={props.filtered ? undefined : () => props.toggle(id)}
-          style={({ pressed }) => [styles.heading, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.heading, plain && plainRowSize, pressed && pressStyle]}
         >
           <View style={[styles.chevron, { width: inset }]}>
             {props.filtered ? null : (
@@ -296,11 +312,11 @@ export const TaskGroupHeader = memo(function TaskGroupHeader(
           </View>
           <View style={styles.words}>
             <AppText
-              role="secondaryMedium"
+              role={plain ? "body" : "secondaryMedium"}
               maxFontSizeMultiplier={controlFontScaleLimit}
               numberOfLines={1}
               style={styles.name}
-              tone="muted"
+              tone={plain ? (asking || unread ? "default" : "soft") : "muted"}
             >
               {name}
             </AppText>
@@ -328,14 +344,16 @@ export const TaskGroupHeader = memo(function TaskGroupHeader(
             ) : null}
           </View>
         </Pressable>
-        <Pressable
-          accessibilityLabel={`New task in ${name}`}
-          accessibilityRole="button"
-          onPress={() => select(id, "new")}
-          style={({ pressed }) => [styles.more, styles.round, pressed && styles.pressed]}
-        >
-          <Symbol name="plus" tint={color.muted} size={18} />
-        </Pressable>
+        {plain && closed ? null : (
+          <Pressable
+            accessibilityLabel={`New task in ${name}`}
+            accessibilityRole="button"
+            onPress={() => select(id, "new")}
+            style={({ pressed }) => [styles.more, styles.round, pressed && pressStyle]}
+          >
+            <Symbol name="plus" tint={color.muted} size={18} />
+          </Pressable>
+        )}
         <MoreMenu label={`More actions for ${name}`} options={menu} />
       </View>
       {!closed && count === 0 ? (
@@ -496,7 +514,8 @@ function GroupSheet({
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: "row", alignItems: "center", marginTop: space[12] },
+  row: { flexDirection: "row", alignItems: "center" },
+  section: { marginTop: space[12] },
   heading: {
     flex: 1,
     minHeight: touchTarget,
@@ -518,6 +537,7 @@ const styles = StyleSheet.create({
     marginStart: groupIndent / 2,
     paddingStart: groupIndent / 2 - StyleSheet.hairlineWidth,
   },
+  plainPressed: { ...material.quiet },
   pressed: { backgroundColor: color.surfacePressed },
   item: {
     minHeight: touchTarget,

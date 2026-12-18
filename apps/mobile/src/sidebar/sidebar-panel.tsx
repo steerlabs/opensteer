@@ -856,8 +856,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                     </AppText>
                   </Arrive>
                 ) : null}
-                {/* Tasks and groups in the person's order; the list goes on below a group as
-                    far off as the group stands from what is above it. */}
                 {rest.map((entry, index) =>
                   entry.kind === "task" ? (
                     listedRow(entry.row, pinned.length + index)
@@ -869,11 +867,10 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                         if (view) groupViews.set(entry.header.id, view);
                         else groupViews.delete(entry.header.id);
                       }}
-                      style={rest[index + 1]?.kind === "task" && styles.groupEnd}
                     >
                       <TaskGroupHeader
                         {...entry.header}
-                        inset={plainTaskTextInset}
+                        plain
                         live={rowLive}
                         toggle={toggle}
                         select={select}
@@ -917,16 +914,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       // something; Scheduled is always offered, since scheduled work does not wait on Done.
       done:
         loaded === null ? null : (
-          <Arrive
-            order={arrival.deepest}
-            progress={progress}
-            // Not one more row of the last group.
-            style={
-              groupsAvailable &&
-              loaded.list.items[loaded.list.items.length - 1]?.kind === "group" &&
-              styles.afterGroups
-            }
-          >
+          <Arrive order={arrival.deepest} progress={progress}>
             {doneCount === 0 && movedCount === 0 ? null : (
               <DoneLine
                 count={doneCount}
@@ -1547,8 +1535,6 @@ const styles = StyleSheet.create({
   disc: { height: touchTarget, width: touchTarget },
   // Docked, it is a column of the screen, on the page's own ground.
   docked: { backgroundColor: color.background },
-  afterGroups: { marginTop: space[12] },
-  groupEnd: { marginBottom: space[12] },
   done: {
     alignItems: "center",
     borderRadius: radius.md,

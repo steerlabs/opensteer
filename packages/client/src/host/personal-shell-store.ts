@@ -1,5 +1,5 @@
 import { reconcileTaskWorkRow } from "./task-work-state.js";
-import type { ScopedHostMessage } from "@opensteer/protocol/personal-sync";
+import { personalShellMaxTasks, type ScopedHostMessage } from "@opensteer/protocol/personal-sync";
 
 type Frame = Extract<
   ScopedHostMessage,
@@ -207,14 +207,14 @@ export class PersonalShellStore {
 
   checkpoint(state = this.#state): ShellSnapshot | undefined {
     const { snapshot, tasks, visits, attention } = state;
-    if (!snapshot) return;
-    const rows = [...tasks.values()].slice(-256);
-    const listed = new Set(rows.map(({ id }) => id));
+    // Live changes can grow the shell past the snapshot limit. A resume only replays changes
+    // after its cursor, so keep the last complete checkpoint until all the rows fit again.
+    if (!snapshot || tasks.size > personalShellMaxTasks) return;
     return {
       ...snapshot,
-      tasks: rows,
-      activeTaskIds: snapshot.activeTaskIds.filter((id) => listed.has(id)),
-      recentTaskIds: snapshot.recentTaskIds.filter((id) => listed.has(id)),
+      tasks: [...tasks.values()],
+      activeTaskIds: snapshot.activeTaskIds.filter((id) => tasks.has(id)),
+      recentTaskIds: snapshot.recentTaskIds.filter((id) => tasks.has(id)),
       visits: [...visits.values()].slice(-256),
       attention: [...attention.values()].slice(0, 200),
     };

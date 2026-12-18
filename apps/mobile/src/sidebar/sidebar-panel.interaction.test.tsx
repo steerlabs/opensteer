@@ -244,6 +244,7 @@ vi.mock("../threads/task-row.js", () => ({
     <i data-mark={row.tone === "working" ? "working" : "unread"} />
   ),
   plainTaskTextInset: 20,
+  plainRowSize: { minHeight: 52, paddingVertical: 8 },
   setTaskDone: () => undefined,
   TaskRowView: (props: {
     menu?: readonly { title: string; onPress: () => void }[];
@@ -1079,6 +1080,37 @@ describe("task groups", () => {
     ).toEqual(expect.arrayContaining(tasks.map((row) => row.threadId)));
   });
 
+  it("keeps every other task visible once when a collapsed group's tasks return to the root", async () => {
+    const host = await start();
+    const { container } = await panel({ host });
+    const visible = () =>
+      [...container.querySelectorAll<HTMLElement>("[data-task]")].map(
+        (row) => row.dataset["thread"]!,
+      );
+    const original = visible();
+    const [first, second, third] = taskList(host.getSnapshot()).open.filter((row) => !row.done);
+    const sales = await act(async () => {
+      const id = await host.createTaskGroup("Sales", first!.threadId);
+      await host.placeTask(second!.threadId, { pinned: false, groupId: id, after: null });
+      await host.placeTask(third!.threadId, { pinned: true, after: null });
+      return id;
+    });
+    expect(visible()[0]).toBe(third!.threadId);
+    expect(visible().sort()).toEqual([...original].sort());
+    await press(container, /^Sales, 2 tasks/);
+    const outside = original.filter((id) => id !== first!.threadId && id !== second!.threadId);
+    expect(visible().sort()).toEqual(outside.sort());
+    await act(async () => {
+      await host.placeTask(first!.threadId, { pinned: false, groupId: null, after: null });
+    });
+    expect(visible().sort()).toEqual([...outside, first!.threadId].sort());
+    await act(async () => {
+      await host.deleteTaskGroup(sales);
+    });
+    expect(container.querySelector('[aria-label="More actions for Sales"]')).toBeNull();
+    expect(visible().sort()).toEqual(original.sort());
+  });
+
   it("moves from a task, checks its group, creates another group and moves back out", async () => {
     const host = await start();
     const sales = await host.createTaskGroup("Sales");
@@ -1164,16 +1196,20 @@ describe("task groups", () => {
         window: { ...snapshot.tasks!.window, hasMore: true },
       },
     });
-    const { container } = await panel({ host, selected: tasks[0]!.threadId });
+    const { container, actions } = await panel({ host, selected: tasks[0]!.threadId });
     const header = control(container, /^Sales, 2\+ tasks/);
     expect(header.getAttribute("aria-expanded")).toBe("true");
     await press(container, /^Sales, 2\+ tasks/);
     const closed = control(container, /^Sales, 2\+ tasks, 1 needs you$/);
+    expect(container.querySelector('[aria-label="New task in Sales"]')).toBeNull();
+    await choose(container, /^More actions for Sales$/, "new");
+    expect(actions.onNewTaskInGroup).toHaveBeenCalledWith(id);
     expect(closed.querySelector('[data-mark="asking"]')).not.toBeNull();
     expect(closed.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelector(`[data-thread="${tasks[0]!.threadId}"]`)).not.toBeNull();
     expect(container.querySelector(`[data-thread="${tasks[1]!.threadId}"]`)).toBeNull();
     await press(container, /^Sales, 2\+ tasks/);
+    expect(control(container, /^New task in Sales$/)).toBeDefined();
     expect(container.querySelector(`[data-thread="${tasks[1]!.threadId}"]`)).not.toBeNull();
   });
 
