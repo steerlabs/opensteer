@@ -339,7 +339,7 @@ export async function consumeComputerAppApprovalInTransaction(
   // A reviewed request may outlive the set of tools the device offered.
   if (
     input.access === "read-write" &&
-    current?.builtinOperations &&
+    current?.builtinOperations?.length &&
     !current.builtinOperations.some(({ effect }) => effect === "write")
   )
     throw new OpensteerError({

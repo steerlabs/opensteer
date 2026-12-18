@@ -46,6 +46,7 @@ import {
   taskGroupOrderMigrationName,
   builtinPluginToolsMigrationName,
   pluginInstallationsMigrationName,
+  builtinToolsContractMigrationName,
   taskGroupsMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
@@ -371,6 +372,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: taskGroupOrderMigrationName, direction: "Up", status: "Success" },
     { migrationName: builtinPluginToolsMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginInstallationsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: builtinToolsContractMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   const store = new PluginAgentStore(database);
