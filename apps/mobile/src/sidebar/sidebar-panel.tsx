@@ -87,7 +87,6 @@ import { deriveComposerBottomInset, useDuoBottomBarInset } from "../ui/native-la
 import {
   color,
   controlFontScaleLimit,
-  groupIndent,
   heroFontScaleLimit,
   material,
   radius,
@@ -104,12 +103,12 @@ import {
   plainTaskTextInset,
   setTaskDone,
   TaskRowView,
+  type TaskBranch,
   type TaskMenuItem,
   type TaskShelf,
 } from "../threads/task-row.js";
 import { tabsGlanceLabel, useTabsGlance } from "../tabs/use-tabs-at-work.js";
 import {
-  InGroup,
   taskSections,
   ListOptions,
   TaskGroupHeader,
@@ -593,7 +592,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     create: createGroup,
     sheet,
   } = useTaskGroups(hostClient, list, groupsAvailable, actions.onNewTaskInGroup, showGroup);
-  const menuFor = useTaskPlaceMenus(hostClient, arranges, arrange, moveGroup);
+  const menuFor = useTaskPlaceMenus(hostClient, arranges, arrange, moveGroup, list);
   const origins = useTaskOrigins(
     hostClient,
     shown.some((row) => row.originConnectionId !== undefined),
@@ -700,7 +699,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       shelf: TaskShelf,
       nested: boolean,
       menu?: readonly TaskMenuItem[],
-      grouped = false,
+      branch?: TaskBranch,
     ): ReactNode => {
       // Times are read as the list draws, so a row that has not changed still ages.
       const now = Date.now();
@@ -717,7 +716,8 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           onSetDone={moveTask}
           plain
           row={task}
-          rowWidth={nested ? undefined : rowWidth - (grouped ? groupIndent : 0)}
+          branch={branch}
+          rowWidth={nested ? undefined : rowWidth}
           selected={task.threadId === selectedRowId}
           shelf={shelf}
           time={shelf === "done" ? doneTime(task, now) : taskTime(task, now)}
@@ -811,21 +811,15 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           </Arrive>
         );
         // Keyed by its task, so a row keeps its place and state however the list moves around it.
-        const listedRow = (task: TaskRow, at: number, grouped = false) => (
+        const listedRow = (task: TaskRow, at: number, branch?: TaskBranch) => (
           <Animated.View
             key={task.threadId}
             layout={move}
             style={rowArrives[Math.min(at, rowArrives.length - 1)]}
           >
-            {grouped ? (
-              <InGroup>{taskRow(task, "open", nested, menuFor(task), true)}</InGroup>
-            ) : (
-              taskRow(task, "open", nested, menuFor(task))
-            )}
+            {taskRow(task, "open", nested, menuFor(task), branch)}
           </Animated.View>
         );
-        const listed = (tasks: readonly TaskRow[], from: number, grouped = false) =>
-          tasks.map((task, index) => listedRow(task, from + index, grouped));
         return (
           <View>
             {saved ? (
@@ -843,7 +837,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                 {pinned.length === 0 ? null : (
                   <>
                     {heading("Pinned")}
-                    {listed(pinned, 0)}
+                    {pinned.map((task, index) => listedRow(task, index))}
                   </>
                 )}
                 {heading("Recent")}
@@ -863,6 +857,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                     <Animated.View
                       key={entry.key}
                       layout={move}
+                      style={styles.taskGroup}
                       ref={(view: ViewInstance | null) => {
                         if (view) groupViews.set(entry.header.id, view);
                         else groupViews.delete(entry.header.id);
@@ -871,11 +866,18 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                       <TaskGroupHeader
                         {...entry.header}
                         plain
+                        rowWidth={nested ? undefined : rowWidth}
+                        onArrange={arranges ? arrange : undefined}
                         live={rowLive}
                         toggle={toggle}
                         select={select}
                       />
-                      {listed(entry.rows, rowArrives.length, true)}
+                      {entry.rows.map((task, at) =>
+                        listedRow(task, rowArrives.length, {
+                          active: entry.header.current,
+                          last: at === entry.rows.length - 1,
+                        }),
+                      )}
                     </Animated.View>
                   ),
                 )}
@@ -973,6 +975,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       selectedRowId,
       props.viewedThreadId,
       rowLive,
+      rowWidth,
       moveGroup,
       movedCount,
       progress,
@@ -1517,6 +1520,8 @@ function RoundButton(props: {
 }
 
 const styles = StyleSheet.create({
+  // Clip newly revealed rows to the animated height as siblings slide out of the way.
+  taskGroup: { overflow: "hidden" },
   askingDot: { backgroundColor: color.amber, borderRadius: radius.full, height: 8, width: 8 },
   capsule: {
     alignItems: "center",

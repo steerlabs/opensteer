@@ -151,8 +151,10 @@ vi.mock("../ui/symbol.js", () => ({
   Symbol: (props: { name: string }) => <i data-symbol={props.name} />,
 }));
 vi.mock("../ui/primitives.js", () => ({
-  AppText: (props: Children & { style?: unknown }) => (
-    <span data-style={JSON.stringify(props.style)}>{props.children}</span>
+  AppText: (props: Children & { style?: unknown; role?: string }) => (
+    <span data-type={props.role} data-style={JSON.stringify(props.style)}>
+      {props.children}
+    </span>
   ),
   Field: (props: {
     label: string;
@@ -473,9 +475,10 @@ it("draws a plain row: the title at reading size with one mark of state and no o
   expect(container.querySelector('[data-symbol="pencil"]')).not.toBeNull();
   expect(container.querySelector("button")!.getAttribute("aria-label")).toContain("unsent reply");
 
-  // Chosen, as the drawer marks the task on screen: filled, never rimmed.
+  // The current plain task is semibold, including when its status is already bright.
   const chosen = draw({ ...base, tone: "finished" }, { selected: true }).querySelector("button")!;
-  expect(chosen.dataset.style).toContain("backgroundColor");
+  expect(chosen.dataset.style).not.toContain("backgroundColor");
+  expect(title().dataset.type).toBe("action");
   expect(chosen.dataset.style).not.toContain(color.lineStrong);
 });
 
