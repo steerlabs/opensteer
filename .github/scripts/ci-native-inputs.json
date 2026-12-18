@@ -562,6 +562,7 @@
     "apps/host/src/plugins/plugin-tunnel.ts",
     "apps/host/src/plugins/plugin-webhook-routes.ts",
     "apps/host/src/plugins/provider-names.ts",
+    "apps/host/src/plugins/server-provider.ts",
     "apps/host/src/plugins/target-blocked.ts",
     "apps/host/src/plugins/tool-runtime.ts",
     "apps/host/src/problems/home-problems.ts",
