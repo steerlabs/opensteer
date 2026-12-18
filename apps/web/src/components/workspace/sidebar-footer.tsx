@@ -156,7 +156,8 @@ function AccountMenu({
   const [menu, setMenu] = useState<{ readonly key: number; readonly leaving: boolean } | null>(
     null,
   );
-  const shown = person.email ?? person.name;
+  // The button names the person, as it always has; the open menu says which account that is.
+  const signedInAs = person.email ?? person.name;
   const expanded = menu !== null && !menu.leaving;
   const openMenu = () => setMenu({ key: (menu?.key ?? 0) + 1, leaving: false });
   const close = () =>
@@ -201,13 +202,13 @@ function AccountMenu({
           }
         }}
         ref={setAnchor}
-        title={shown}
+        title={person.name}
         type="button"
       >
         <span aria-hidden className="sidebar__me-mark">
           <PersonAvatar person={person} size="medium" />
         </span>
-        <span className="sidebar__me-name">{shown}</span>
+        <span className="sidebar__me-name">{person.name}</span>
         <Icon className="sidebar__me-chevron" name="chevron-down" />
       </button>
       {menu && anchor ? (
@@ -216,13 +217,13 @@ function AccountMenu({
           className={menu.leaving ? "sidebar__me-menu is-leaving" : "sidebar__me-menu"}
           id={menuId}
           key={menu.key}
-          label={`Signed in as ${shown}`}
+          label={`Signed in as ${signedInAs}`}
           matchAnchorWidth
           onClose={close}
         >
           {/* The menu's own name says it; this is for the eye. */}
           <p aria-hidden className="sidebar__me-signed-in">
-            Signed in as {shown}
+            Signed in as {signedInAs}
           </p>
           <div className="picker__section" role="none">
             <AccountMenuItem

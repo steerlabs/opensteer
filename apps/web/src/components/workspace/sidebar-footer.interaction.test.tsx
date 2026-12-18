@@ -167,13 +167,14 @@ function desktop(
   return { id, secondId, select, onAddPlace, signIn, checkDeployments, facts };
 }
 
-it("is the person's email, opening their account menu in place of a second Settings button", async () => {
+it("is the person's name, opening their account menu in place of a second Settings button", async () => {
   await mount("/");
   const button = footerButton();
   expect(button.getAttribute("aria-haspopup")).toBe("menu");
   expect(button.getAttribute("aria-expanded")).toBe("false");
   // The mock Home's owner is Alex, with no picture: initials on the Account's avatar.
-  expect(element(".sidebar__me-name").textContent).toBe("alex@example.com");
+  expect(element(".sidebar__me-name").textContent).toBe("Alex");
+  expect(footerButton().title).toBe("Alex");
   expect(element(".sidebar__me .account-avatar").textContent).toBe("A");
   expect(document.querySelector(".sidebar__settings")).toBeNull();
   const footer = element(".sidebar__footer");
@@ -367,7 +368,11 @@ it("in a browser that came through the website, is the Account it signed in with
   const open = vi.spyOn(window, "open").mockImplementation(() => null);
   await mount("/", { mock: { throughWebsite: { email: "alex@account.test" } } });
   // The Home knows this session only as its own owner's; the Account's email is its owner's.
-  expect(element(".sidebar__me-name").textContent).toBe("alex@account.test");
+  expect(element(".sidebar__me-name").textContent).toBe("Alex");
+  await click(footerButton());
+  expect(accountMenu()!.textContent).toContain("Signed in as alex@account.test");
+  await click(footerButton());
+  await menuGone();
   await click(footerButton());
   expect(menuItems().map((item) => item.textContent)).toEqual(["Settings", "Account", "Sign out…"]);
   expect(menuItem("Account").getAttribute("aria-label")).toBe("Account (opens in a new tab)");
