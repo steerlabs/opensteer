@@ -2,8 +2,7 @@ import { runLiveAssignment } from "./work-predicates.js";
 import { lockRunProjectionRows } from "./run-projection-locks.js";
 import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table";
 import { outsideName } from "@opensteer/shared/outsideName";
-import { executionDate, inheritExecutionClock } from "./personal-transaction.js";
-import { withDatabaseTransaction } from "./connection.js";
+import { executionDate } from "./personal-transaction.js";
 import {
   projectThreadState,
   publishRunQueue,
@@ -254,7 +253,7 @@ async function publishRunnerMessage(
 
 async function applyEventProjection(
   transaction: Transaction<DatabaseSchema>,
-  mutation: PersonalMutation | null,
+  mutation: PersonalMutation,
   event: PendingAgentEvent,
   links: ChannelLinks,
   attempt: RunnerStatementAttempt,
@@ -264,23 +263,6 @@ async function applyEventProjection(
 ): Promise<{ duplicateRunUsage: boolean; revokedGrants: readonly RevokedRunGrant[] }> {
   let duplicateRunUsage = false;
   let revokedGrants: readonly RevokedRunGrant[] = [];
-  if (event.type === "run.usage") {
-    if (event.runId) {
-      // The Run row is already held FOR NO KEY UPDATE by the caller, so the
-      // write is the whole conflict check: it lands only while this attempt
-      // has no usage recorded yet.
-      duplicateRunUsage = !(await recordAttemptUsage(transaction, {
-        attemptId: attempt.id,
-        runId: event.runId,
-        usage: event.data,
-      }));
-    }
-    return {
-      duplicateRunUsage,
-      revokedGrants,
-    };
-  }
-  if (!mutation) throw new Error(`Runner event ${event.type} requires a PersonalMutation fence`);
   const close = (itemId: string, nodeId: import("@opensteer/core").ExecutionNodeId | null = null) =>
     mutation.react({
       type: "liveClosed",
@@ -1016,6 +998,18 @@ async function applyEventProjection(
       }
       break;
     }
+    case "run.usage":
+      if (event.runId) {
+        // The Run row is already held FOR NO KEY UPDATE by the caller, so the
+        // write is the whole conflict check: it lands only while this attempt
+        // has no usage recorded yet.
+        duplicateRunUsage = !(await recordAttemptUsage(transaction, {
+          attemptId: attempt.id,
+          runId: event.runId,
+          usage: event.data,
+        }));
+      }
+      break;
     default:
       break;
   }
@@ -1203,7 +1197,7 @@ export async function commitRunnerEvent(
   let revokedGrants: readonly RevokedRunGrant[] = [];
   let clearHeldThreadId: ThreadId | null = null;
   const statement = { ...event, runnerId: input.runnerId, runnerBootId: input.runnerBootId };
-  const runAccept = (tx: Transaction<DatabaseSchema>, mutation: PersonalMutation | null) =>
+  const runAccept = (tx: Transaction<DatabaseSchema>, mutation: PersonalMutation) =>
     acceptPersonalRunnerStatement(
       tx,
       mutation,
@@ -1219,8 +1213,6 @@ export async function commitRunnerEvent(
           run.failure?.code === runTerminationUnprovenCode &&
           event.type === "run.interrupted"
         ) {
-          if (!mutation)
-            throw new Error("Late stop confirmation requires a PersonalMutation fence");
           const confirmedAt = mutation.state.now;
           clearHeldThreadId = run.threadId;
           await lockStatementThread(tx, event.threadId);
@@ -1294,35 +1286,8 @@ export async function commitRunnerEvent(
           (!lostExecution && !context.threadAdmitted)
         )
           refuseExecutionBinding();
-        // When run.usage runs without the deployment client_sync_state fence,
-        // share-lock the Runner row (rank 143, between runs 123 and threads 196)
-        // so concurrent Runner revocation cannot race with it.
-        if (!mutation) {
-          const activeRunner = await tx
-            .selectFrom("runners")
-            .select("id")
-            .where("id", "=", input.runnerId)
-            .where("revokedAt", "is", null)
-            .where(sql<boolean>`allowed_modules ? 'agents'`)
-            .forShare()
-            .executeTakeFirst();
-          if (!activeRunner) refuseExecutionBinding();
-        }
         const thread = await lockStatementThread(tx, event.threadId);
-        if (!mutation) {
-          // Fence against concurrent owner disable (rank 278, after threads 196, before run_attempts 288).
-          const activeOwner = await tx
-            .selectFrom("users")
-            .select("id")
-            .where("id", "=", run.requestedBy)
-            .where("disabledAt", "is", null)
-            .forShare()
-            .executeTakeFirst();
-          if (!activeOwner) refuseExecutionBinding();
-        }
         if (lostExecution) {
-          if (!mutation)
-            throw new Error("Lost execution recovery requires a PersonalMutation fence");
           assertRunnerEventTransition(run, event);
           const recovery = await recoverLostRunTransaction(tx, {
             failure: {
@@ -1360,8 +1325,6 @@ export async function commitRunnerEvent(
             (event.type === "run.interrupted" && !(await runWasStopped(tx, run.id))))
         ) {
           if (event.type === "run.interrupted") {
-            if (!mutation)
-              throw new Error("Superseded interrupt requires a PersonalMutation fence");
             const scope = { attemptId: attempt.id, bindingGeneration: event.bindingGeneration };
             const children = await readFinishChildren(tx, run.id, scope);
             if (children.hasMore) {
@@ -1427,7 +1390,6 @@ export async function commitRunnerEvent(
         }
         assertRunnerEventTransition(run, event);
         if (terminal) {
-          if (!mutation) throw new Error("Terminal Runner event requires a PersonalMutation fence");
           if (
             event.type === "run.failed" &&
             event.data.code === harnessSessionBrokenFailureCode &&
@@ -1511,7 +1473,6 @@ export async function commitRunnerEvent(
               ? "status"
               : null;
         if (transition) {
-          if (!mutation) throw new Error("Run transition requires a PersonalMutation fence");
           // The Run change below publishes the Run queue with the Run's new revision.
           await projectThreadState(tx, run.threadId, new Date(event.emittedAt));
           await recordExecutionRunChange(tx, mutation, {
@@ -1538,15 +1499,7 @@ export async function commitRunnerEvent(
         verifiedContainment: input.verifiedContainment,
       },
     );
-  // run.usage only updates run_attempts/runs usage counters and runner_event_receipts
-  // under runs/runners/threads row locks, emitting zero client_changes or reactions.
-  const accept = () =>
-    event.type === "run.usage" && !database.isTransaction
-      ? withDatabaseTransaction(database, (tx) => {
-          inheritExecutionClock(database, tx);
-          return runAccept(tx, null);
-        })
-      : commitPersonalMutation(database, (tx, mutation) => runAccept(tx, mutation));
+  const accept = () => commitPersonalMutation(database, runAccept);
   try {
     let result = await accept();
     if ("finishing" in result) {
