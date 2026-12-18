@@ -179,7 +179,7 @@ export const harnessCatalog = [
     runtime: {
       path: "bin/opencode",
       shape: "file",
-      expectedVersion: "opencode v2.5.1",
+      expectedVersion: "opencode v2.6.4",
       npmPackage: "@opencode/cli",
     },
     userEnvironmentVariables: [],
