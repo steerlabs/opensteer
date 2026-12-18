@@ -31,6 +31,7 @@ public final class IPCServer: @unchecked Sendable {
   private weak var delegate: IPCServerDelegate?
   private let acceptQueue: DispatchQueue
   private let subsystem: String
+  private let maxFrameBytes: Int
   private let lock = NSLock()
   private var listenDescriptor: Int32 = -1
   private var acceptSource: DispatchSourceRead?
@@ -38,8 +39,9 @@ public final class IPCServer: @unchecked Sendable {
   private var connections: [Int: IPCConnection] = [:]
   private var bound: FileIdentity?
 
-  public init(socketURL: URL, verifier: PeerVerifier, delegate: IPCServerDelegate, subsystem: String = "com.opensteer.passwords") {
+  public init(socketURL: URL, verifier: PeerVerifier, delegate: IPCServerDelegate, subsystem: String = "com.opensteer.passwords", maxFrameBytes: Int = Frame.maxBytes) {
     self.subsystem = subsystem
+    self.maxFrameBytes = maxFrameBytes
     log = HelperIPCLog(subsystem: subsystem)
     acceptQueue = DispatchQueue(label: "\(subsystem).accept")
     self.socketURL = socketURL
@@ -168,6 +170,7 @@ public final class IPCServer: @unchecked Sendable {
       let connection = IPCConnection(
         id: id,
         subsystem: subsystem,
+        maxFrameBytes: maxFrameBytes,
         fileDescriptor: accepted,
         onFrame: { [weak self] connection, frame in
           guard let server = self else { return }

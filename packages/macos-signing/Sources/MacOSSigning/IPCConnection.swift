@@ -12,7 +12,8 @@ public final class IPCConnection: @unchecked Sendable {
   private let writeQueue: DispatchQueue
   private let lock = NSLock()
   private var readSource: DispatchSourceRead?
-  private var decoder = FrameDecoder()
+  private let maxFrameBytes: Int
+  private var decoder: FrameDecoder
   private var isClosed = false
   /// Only read or written on `writeQueue`.
   private var descriptorClosed = false
@@ -23,12 +24,15 @@ public final class IPCConnection: @unchecked Sendable {
   init(
     id: Int,
     subsystem: String = "com.opensteer.passwords",
+    maxFrameBytes: Int = Frame.maxBytes,
     fileDescriptor: Int32,
     onFrame: @escaping @Sendable (IPCConnection, Data) -> Void,
     onClose: @escaping @Sendable (IPCConnection) -> Void
   ) {
     log = HelperIPCLog(subsystem: subsystem)
     self.id = id
+    self.maxFrameBytes = maxFrameBytes
+    decoder = FrameDecoder(maxBytes: maxFrameBytes)
     self.fileDescriptor = fileDescriptor
     self.onFrame = onFrame
     self.onClose = onClose
@@ -72,7 +76,7 @@ public final class IPCConnection: @unchecked Sendable {
         guard let frame = try decoder.next() else { return }
         onFrame(self, frame)
       } catch {
-        log.ipc.error("Closing connection \(self.id, privacy: .public): a frame was over 256 KiB.")
+        log.ipc.error("Closing connection \(self.id, privacy: .public): a frame was over the limit.")
         close()
         return
       }
@@ -83,7 +87,7 @@ public final class IPCConnection: @unchecked Sendable {
   /// is a broker bug: it is logged and the connection closed, because the
   /// peer would otherwise wait for an answer that never comes.
   public func send(_ payload: Data) {
-    guard let framed = try? Frame.encode(payload) else {
+    guard let framed = try? Frame.encode(payload, maxBytes: maxFrameBytes) else {
       log.ipc.fault("Refused to send a frame larger than the protocol allows.")
       close()
       return
