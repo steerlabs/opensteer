@@ -33,37 +33,33 @@ const { bottomBarHeight } = await import("./bottom-bar.js");
 const { tabDockLength } = await import("./tab-dock-room.js");
 
 describe("railDockFrame", () => {
-  it("centres the upright capsule in Duo cover's right vertical bar column, matching TabDock", () => {
-    const frame = railDockFrame({ bottom: 14, column: 84, side: "right" });
-    expect(frame).not.toBeNull();
-    expect(frame!.bottom).toBe(14);
-    expect(frame!.width).toBeCloseTo(bottomBarHeight, 5);
-    expect(frame!.width).toBeCloseTo(48.67, 2);
-    expect(frame!.height).toBeCloseTo(tabDockLength, 5);
-    expect(frame!.height).toBeCloseTo(92.67, 2);
-    expect(frame!.end).toBeCloseTo((84 - bottomBarHeight) / 2, 5);
-    expect(frame!.end).toBeCloseTo(17.67, 2);
-    expect(frame!.start).toBeUndefined();
-  });
+  it("stands as far from the edge as UIKit stands its own vertical bar, on either side", () => {
+    // Measured on iPhone Duo's cover (iOS 27.1): an 84pt column whose 48pt bar stands 24pt in.
+    const right = railDockFrame({ bottom: 14, column: 84, inset: 24, side: "right" });
+    expect(right).not.toBeNull();
+    expect(right).toMatchObject({ bottom: 14, end: 24 });
+    expect(right!.width).toBeCloseTo(bottomBarHeight, 5);
+    expect(right!.height).toBeCloseTo(tabDockLength, 5);
+    expect(right!.start).toBeUndefined();
+    expect(right!.end! + right!.width / 2).toBeCloseTo(24 + 48 / 2, 0);
 
-  it("places the upright capsule on the physical left in LTR and avoids double-mirroring in RTL", () => {
-    const ltrLeft = railDockFrame({ bottom: 14, column: 84, rtl: false, side: "left" });
-    expect(ltrLeft).not.toBeNull();
-    expect(ltrLeft!.start).toBeCloseTo(17.67, 2);
+    const ltrLeft = railDockFrame({ bottom: 14, column: 84, inset: 24, rtl: false, side: "left" });
+    expect(ltrLeft).toMatchObject({ bottom: 14, start: 24 });
     expect(ltrLeft!.end).toBeUndefined();
 
     // In RTL, logical start is physical right and logical end is physical left.
-    const rtlRight = railDockFrame({ bottom: 14, column: 84, rtl: true, side: "right" });
-    expect(rtlRight!.start).toBeCloseTo(17.67, 2);
+    const rtlRight = railDockFrame({ bottom: 14, column: 84, inset: 24, rtl: true, side: "right" });
+    expect(rtlRight).toMatchObject({ start: 24 });
     expect(rtlRight!.end).toBeUndefined();
 
-    const rtlLeft = railDockFrame({ bottom: 14, column: 84, rtl: true, side: "left" });
-    expect(rtlLeft!.end).toBeCloseTo(17.67, 2);
+    const rtlLeft = railDockFrame({ bottom: 14, column: 84, inset: 24, rtl: true, side: "left" });
+    expect(rtlLeft).toMatchObject({ end: 24 });
     expect(rtlLeft!.start).toBeUndefined();
   });
 
-  it("returns null when the side column is too narrow to hold the capsule with breathing room", () => {
-    expect(railDockFrame({ bottom: 14, column: 52, side: "right" })).toBeNull();
-    expect(railDockFrame({ bottom: 14, column: 0, side: "right" })).toBeNull();
+  it("returns null when the side column cannot fit the capsule at UIKit's inset", () => {
+    expect(railDockFrame({ bottom: 14, column: 52, inset: 24, side: "right" })).toBeNull();
+    expect(railDockFrame({ bottom: 14, column: 0, inset: 24, side: "right" })).toBeNull();
+    expect(railDockFrame({ bottom: 14, column: 84, inset: -1, side: "right" })).toBeNull();
   });
 });

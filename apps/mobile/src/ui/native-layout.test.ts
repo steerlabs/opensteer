@@ -59,6 +59,23 @@ describe("native layout & scroll-edge contracts", () => {
     });
   });
 
+  it("hears UIKit's vertical bar move within the same edge and column", () => {
+    const cover = {
+      bottomBarInset: 14,
+      hasHinge: true,
+      height: 678,
+      horizontalSizeClass: "compact" as const,
+      reservedRegions: [],
+      safeArea: { bottom: 20, left: 0, right: 84, top: 0 },
+      verticalBarEdge: "right" as const,
+      verticalBarInset: 24,
+      width: 466,
+    };
+    expect(sameNativeLayoutMetrics(cover, { ...cover })).toBe(true);
+    expect(sameNativeLayoutMetrics(cover, { ...cover, verticalBarInset: 18 })).toBe(false);
+    expect(sameNativeLayoutMetrics(cover, { ...cover, verticalBarInset: undefined })).toBe(false);
+  });
+
   it("compares topBarInsets across all four edges in sameNativeLayoutMetrics", () => {
     const base = {
       bottomBarInset: 14,

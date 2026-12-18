@@ -25,6 +25,11 @@ export interface NativeLayoutMetrics {
   readonly hasHinge: boolean;
   readonly horizontalSizeClass: HorizontalSizeClass;
   readonly verticalBarEdge: VerticalBarEdge;
+  /**
+   * From `verticalBarEdge`'s side of the screen to a 48pt capsule standing in the vertical bar,
+   * where UIKit stands its own (iOS 27.1+); absent where there is no vertical bar.
+   */
+  readonly verticalBarInset?: number | undefined;
   readonly safeArea: NativeEdgeInsets;
   readonly reservedRegions: readonly NativeReservedRegion[];
   readonly bottomBarInset?: number | undefined;

@@ -79,6 +79,7 @@ vi.mock("react-native", () => {
             data-selection-color={
               typeof props["selectionColor"] === "string" ? props["selectionColor"] : undefined
             }
+            data-style={JSON.stringify(flatten(props["style"]))}
             data-text={typeof props["text"] === "string" ? props["text"] : undefined}
             data-text-align={
               typeof props["textAlign"] === "string" ? props["textAlign"] : undefined
@@ -107,8 +108,14 @@ vi.mock("./copy-mark.js", () => ({ useCopy: () => ({ copied: false, copy: vi.fn(
 vi.mock("./foreground.js", () => ({ useAppForeground: () => true }));
 vi.mock("./reduce-motion.js", () => ({ useReduceMotion: () => false }));
 vi.mock("./address-text.js", () => ({ AddressSentence: () => null }));
+// What the markdown module draws besides `CodeLines`, none of it read here.
+vi.mock("react-native-enriched-markdown", () => ({ EnrichedMarkdownText: () => null }));
+vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
+vi.mock("./platform-menu.js", () => ({ MenuView: () => null }));
+vi.mock("../markdown/asset-image.js", () => ({ AssetImage: () => null }));
 
 import { SelectableText } from "@opensteer/mobile-selectable-text";
+import { CodeLines } from "../markdown/markdown.js";
 import { AppText, CodeBlock } from "./primitives.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -156,6 +163,19 @@ describe("SelectableText", () => {
     expect(runs[0]?.dataset["fontWeight"]).toBe("semibold");
     expect(runs[0]?.dataset["textAlign"]).toBe("left");
     expect(runs.find((run) => run.dataset["text"] === "world")?.dataset["fontWeight"]).toBe("bold");
+  });
+
+  it("gives the native host its padding as layout, which is the only thing that insets the text", () => {
+    const view = draw(<CodeLines text={"pnpm test\npnpm build"} />);
+    const host = view.querySelector<HTMLElement>(
+      '[data-scroll] [data-native="OpensteerSelectableText"]',
+    );
+    expect(host?.dataset["selectable"]).toBe("true");
+    const style = JSON.parse(host?.dataset["style"] ?? "null") as Record<string, unknown>;
+    expect(style).toMatchObject({ lineHeight: 18, paddingHorizontal: 12, paddingVertical: 10 });
+    const runs = view.querySelectorAll<HTMLElement>('[data-native="OpensteerSelectableTextRun"]');
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.dataset["text"]).toBe("pnpm test\npnpm build");
   });
 
   it("resolves RTL start/end alignment on iOS runs", () => {

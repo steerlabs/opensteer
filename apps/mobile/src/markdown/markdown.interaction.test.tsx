@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const linking = vi.hoisted(() => ({ openURL: vi.fn(async () => undefined) }));
+const haptics = vi.hoisted(() => ({ selectionAsync: vi.fn(async () => undefined) }));
 const env = vi.hoisted(() => ({
   menuShow: vi.fn(),
   os: "ios" as "ios" | "android",
@@ -127,7 +128,7 @@ vi.mock("@react-navigation/native", () => {
     }),
   };
 });
-vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn(async () => undefined) }));
+vi.mock("expo-haptics", () => haptics);
 vi.mock("../ui/mobile-client-context.js", () => ({ useMobileClient: () => mobile.current }));
 vi.mock("../ui/copy-mark.js", () => ({
   CopyMark: (props: { accessibilityLabel: string; text: string }) => (
@@ -155,6 +156,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   linking.openURL.mockClear();
+  haptics.selectionAsync.mockClear();
   env.menuShow.mockClear();
   env.os = "ios";
   stack.routes = [];
@@ -236,23 +238,74 @@ describe("Markdown on a phone", () => {
     expect(bold(words)).toEqual(["1"]);
   });
 
-  it("keeps a fence that has not closed yet readable and copyable while it streams", () => {
-    const words = draw(<Markdown streaming text={"```ts\nconst a = 1;"} />);
-    expect(words.querySelector("button")?.dataset["copies"]).toBe("const a = 1;");
+  const nativeCode = (container: HTMLElement): HTMLElement | null =>
+    container.querySelector<HTMLElement>("[data-native-code]");
+  const labels = (container: HTMLElement): readonly (string | null)[] =>
+    [...container.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
+
+  it.each(["reading", "trace"] as const)(
+    "leaves code to the native block in %s, with its wrap toggle, menu and the product's colours",
+    (look) => {
+      const words = draw(
+        <Markdown look={look} text={"```ts\nconst a = 1;\n```\n\n```\nls\n```"} />,
+      );
+      const blocks = [...words.querySelectorAll<HTMLElement>("[data-native-code]")];
+      expect(blocks.map((block) => block.dataset["language"])).toEqual(["ts", ""]);
+      expect(blocks.map((block) => block.querySelector("pre")?.textContent)).toEqual([
+        "const a = 1;",
+        "ls",
+      ]);
+      expect(labels(words)).toEqual(["Wrap lines", "Copy", "Wrap lines", "Copy"]);
+      expect(blocks[0]?.dataset["menu"]).toBe("true");
+      expect(blocks[0]?.dataset["background"]).toBe(color.surfaceElevated);
+      // Nothing of the block is drawn here over the native one.
+      expect(words.querySelector("[data-scroll]")).toBeNull();
+      expect(words.querySelector("[data-copies]")).toBeNull();
+    },
+  );
+
+  it("answers the native copy with the same tap of the hand as every other copy", () => {
+    const words = draw(<Markdown text={"```\nls\n```"} />);
+    act(() => words.querySelector<HTMLButtonElement>('[aria-label="Copy"]')?.click());
+    expect(haptics.selectionAsync).toHaveBeenCalledOnce();
   });
 
-  it("renders code and draft blocks with copy marks and selectable text, omitting copy on excerpts", () => {
-    const words = draw(<Markdown text={"```draft\nHeads up.\n```\n\n```\nls\n```"} />);
-    const marks = [...words.querySelectorAll("button")];
-    expect(marks.map((mark) => mark.getAttribute("aria-label"))).toEqual([
-      "Copy draft",
-      "Copy code",
-    ]);
-    expect(marks.map((mark) => mark.dataset["copies"])).toEqual(["Heads up.", "ls"]);
-    expect(words.querySelectorAll("[data-selectable]").length).toBeGreaterThanOrEqual(2);
+  it("leaves a bubble's code to its hold: no block menu and no toggle that would resize it", () => {
+    const words = draw(<Markdown look="bubble" profile="person" text={"```\nls\n```"} />);
+    expect(nativeCode(words)?.dataset["menu"]).toBe("false");
+    expect(labels(words)).toEqual(["Copy"]);
+  });
 
-    const excerpt = draw(<Markdown excerpt text={"```draft\nHeads up.\n```"} />);
-    expect(excerpt.querySelector("button")).toBeNull();
+  it("keeps a fence that has not closed yet readable while it streams, and copies it once whole", () => {
+    const open = draw(<Markdown streaming text={"```ts\nconst a = 1;"} />);
+    expect(nativeCode(open)?.querySelector("pre")?.textContent).toBe("const a = 1;");
+    const copy = (container: HTMLElement) =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Copy"]');
+    expect(copy(open)?.disabled).toBe(true);
+    const closed = draw(<Markdown streaming text={"```ts\nconst a = 1;\n```"} />);
+    expect(copy(closed)?.disabled).toBe(false);
+  });
+
+  it("draws a draft as words that wrap, with a copy mark of its own", () => {
+    const words = draw(<Markdown text={"```draft\nHeads up.\n```"} />);
+    expect(nativeCode(words)).toBeNull();
+    expect(words.querySelector("[data-scroll]")).toBeNull();
+    expect(words.querySelector("[data-selectable]")?.textContent).toBe("Heads up.");
+    expect(labels(words)).toEqual(["Copy draft"]);
+    expect(words.querySelector("button")?.dataset["copies"]).toBe("Heads up.");
+  });
+
+  it("offers no copy of an excerpt's blocks, which the native header cannot be without", () => {
+    const words = draw(
+      <Markdown excerpt text={"```draft\nHeads up.\n```\n\n```ts\nconst a = 1;\n```"} />,
+    );
+    expect(nativeCode(words)).toBeNull();
+    expect(words.querySelector("button")).toBeNull();
+    // The code is still code, in its own sideways scroller.
+    expect(words.querySelector("[data-scroll]")?.textContent).toBe("const a = 1;");
+    expect(words.querySelector<HTMLElement>("[data-enriched-markdown]")?.dataset["blockMenu"]).toBe(
+      "false",
+    );
   });
 
   it("lets a task's and trace's words be selected natively in place, and leaves a bubble's to its hold", () => {
@@ -330,7 +383,10 @@ describe("Markdown on a phone", () => {
     expect(reply.textContent).toBe("Bubble words");
 
     const code = draw(<CodeLines text="echo hi" />);
-    expect(code.querySelector("[data-selectable]")?.textContent).toBe("echo hi");
+    expect(code.querySelector("[data-scroll] [data-selectable]")?.textContent).toBe("echo hi");
+    const held = draw(<CodeLines selectable={false} text="echo hi" />);
+    expect(held.querySelector("[data-selectable]")).toBeNull();
+    expect(held.querySelector("[data-scroll]")?.textContent).toBe("echo hi");
   });
 });
 
