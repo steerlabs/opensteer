@@ -10,6 +10,7 @@ import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/acces
 import {
   AgentConnectionStore,
   connectionGrantsAsHeld,
+  coveredPluginServers,
   createDatabase,
   IntegrationPlatformStore,
   migrateToLatest,
@@ -1369,6 +1370,7 @@ it("installs one server twice, preserves device rules and updates an offline cop
     id,
     view,
     summary,
+    catalogue,
   } = await twoInstallations(test);
   const deviceId = otherDeviceId;
   online.delete(otherRunnerId);
@@ -1465,6 +1467,15 @@ it("installs one server twice, preserves device rules and updates an offline cop
     },
   });
   expect(await server.selectInstallation(owner, pluginId)).toBe(id);
+  expect((await catalogue.row(owner, pluginId))?.providers).toMatchObject([
+    { alias: `app_server_${pluginId}` },
+  ]);
+  const [grant] = await connectionGrantsAsHeld(f.database, owner, [
+    { scope: "selected", tasks: false, resources: [{ kind: "device", deviceId }] },
+  ]);
+  expect(coveredPluginServers(grant!)).toMatchObject([
+    { pluginId, installationId: id, transportId: pluginId },
+  ]);
   expect((await summary()).installations).toMatchObject([
     { deviceId, version: 3, state: "running" },
   ]);

@@ -1,3 +1,4 @@
+import { serverProvider } from "./server-provider.js";
 import { pluginDecision } from "./plugin-permission.js";
 import {
   devicePlugins,
@@ -288,7 +289,7 @@ export class HostProviders {
               (item.access === "off" && placement.accessRule !== "allow")
             )
               return [];
-            const providerId = `app_server_${placement.installationId === item.id ? (item.transportId ?? item.id) : placement.installationId}`;
+            const providerId = serverProvider(item, placement.installationId);
             return (!id || id === providerId) && placement.version === item.version
               ? [{ ...item, placement, providerId }]
               : [];

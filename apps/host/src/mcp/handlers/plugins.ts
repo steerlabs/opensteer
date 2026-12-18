@@ -1,3 +1,4 @@
+import { serverProvider } from "../../plugins/server-provider.js";
 import type { AccessAsk } from "../../access/access-ask.js";
 import { pluginAccessTarget } from "../../plugins/plugin-permission.js";
 import {
@@ -731,15 +732,13 @@ export class PluginToolHandlers {
       const pinnedServerId =
         pinned?.server &&
         pinned.installations.some((i) => i.installationId === receipt.target.serverId)
-          ? receipt.target.serverId === pinned.id
-            ? (pinned.transportId ?? pinned.id)
-            : receipt.target.serverId
+          ? serverProvider(pinned, receipt.target.serverId)
           : undefined;
       const provider = (
         await providers(!!receipt.target.serverId || receiptTarget.target.kind === "device-account")
       ).find((item) =>
         receipt.target.serverId
-          ? item.id === `app_server_${pinnedServerId}`
+          ? item.id === pinnedServerId
           : canonicalJson(pluginGrantTarget(item.id)) === originTarget,
       );
       if (provider?.version !== receipt.targetGeneration) throw unavailable();
@@ -768,10 +767,7 @@ export class PluginToolHandlers {
     const pluginId = serverId ? matchedServer?.id : target.plugin;
     if (!pluginId) throw unavailable();
     const installationId = matchedServer?.installations.find(
-      (i) =>
-        (i.installationId === pluginId
-          ? (matchedServer.transportId ?? pluginId)
-          : i.installationId) === serverId,
+      (i) => serverProvider(matchedServer, i.installationId) === target.plugin,
     )?.installationId;
     if (serverId && !installationId) throw unavailable();
     const grant = { kind: "plugin", target: pluginGrantTarget(pluginId) } as const;

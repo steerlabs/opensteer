@@ -1,3 +1,4 @@
+import { serverProvider } from "./server-provider.js";
 import { createHash } from "node:crypto";
 import { OpensteerError, type UserId } from "@opensteer/core";
 import type {
@@ -277,12 +278,10 @@ export class PluginCatalogue {
       namespace: item.namespace,
       sandbox: item.sandbox,
       providers: (item.installations ?? []).map((installation) => ({
-        alias: `app_server_${installation.installationId === item.id ? (item.transportId ?? item.id) : installation.installationId}`,
+        alias: serverProvider(item, installation.installationId),
         installation,
       })),
-      provider: item.server
-        ? `app_server_${placement && placement.installationId !== item.id ? placement.installationId : (item.transportId ?? item.id)}`
-        : null,
+      provider: item.server ? serverProvider(item, placement?.installationId) : null,
       localUrl: placement?.port ? `http://127.0.0.1:${placement.port}` : null,
     };
   }

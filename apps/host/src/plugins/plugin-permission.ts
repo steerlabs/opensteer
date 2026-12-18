@@ -1,3 +1,4 @@
+import { serverProvider } from "./server-provider.js";
 import { accessUnavailable, type AccessAsk } from "../access/access-ask.js";
 import { IntegrationConnectionIdSchema } from "@opensteer/integration-core";
 import { PluginAccountIdSchema, OpensteerError } from "@opensteer/core";
@@ -105,10 +106,7 @@ export async function pluginAccessTarget(
         limit: 1,
       })
     ).items[0];
-    const row = item?.installations.find(
-      (i) =>
-        (i.installationId === item.id ? (item.transportId ?? item.id) : i.installationId) === id,
-    );
+    const row = item?.installations.find((i) => serverProvider(item, i.installationId) === plugin);
     return item && row?.deviceId
       ? { kind: "plugin", pluginId: item.id, source: { kind: "device", deviceId: row.deviceId } }
       : null;
