@@ -1,6 +1,8 @@
 import XCTest
 
-@testable import ComputerUseCore
+import OpensteerAppleData
+
+@testable import AppleDataHelperKit
 
 /// Every way the iMessage channel's transport can go wrong on the Mac, written
 /// before it: a row read before Messages finished writing it, a row that is
@@ -32,7 +34,7 @@ final class IMessageChannelTests: XCTestCase {
   }
 
   private func harness(
-    database: URL? = nil, records: URL? = nil,
+    database: URL? = nil, records: URL? = nil, earlier: URL? = nil,
     outcome: OsascriptOutcome = OsascriptOutcome(exitCode: 0)
   ) throws -> Harness {
     let database = try database ?? MessagesFixture.create()
@@ -50,7 +52,7 @@ final class IMessageChannelTests: XCTestCase {
         sent.value.append(request)
         return outcome
       }),
-      sendRecords: records, now: { now.value })
+      sendRecords: records, earlierSendRecords: earlier, now: { now.value })
     return Harness(
       channel: channel, database: database, account: account, sent: sent, now: now,
       records: records)
@@ -399,6 +401,73 @@ final class IMessageChannelTests: XCTestCase {
     XCTAssertEqual(restarted.sent.value.count, 0)
     _ = try await send(restarted, key: "cdl_two")
     XCTAssertEqual(restarted.sent.value.count, 1)
+  }
+
+  // MARK: - Sends recorded by the earlier helper
+
+  private func earlier(_ text: String) throws -> URL {
+    let folder = FileManager.default.temporaryDirectory
+      .appendingPathComponent("earlier-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let url = folder.appendingPathComponent("imessage-sends.json")
+    try Data(text.utf8).write(to: url)
+    return url
+  }
+
+  /// Opensteer Computer Use sent these before this helper existed: a delivery
+  /// asked for again is answered from its record, never sent again.
+  func testADeliveryTheEarlierHelperMadeIsNeverSentAgain() async throws {
+    let earlier = try earlier(
+      #"{"cdl_sent":{"key":"cdl_sent","sentAt":"2026-09-22T10:00:05Z"},"cdl_lost":{"key":"cdl_lost"}}"#)
+    let harness = try self.harness(earlier: earlier)
+    try await harness.channel.adoptEarlierRecords()
+    // The carried record no longer needs the earlier folder.
+    try FileManager.default.removeItem(at: earlier.deletingLastPathComponent())
+    let restarted = try self.harness(
+      database: harness.database, records: harness.records, earlier: earlier)
+    let receipt = try await send(restarted, key: "cdl_sent")
+    XCTAssertEqual(receipt, IMessageReceipt(key: "cdl_sent", sentAt: "2026-09-22T10:00:05Z"))
+    await assertSend(restarted, key: "cdl_lost", failsWith: .deliveryUnconfirmed)
+    XCTAssertEqual(restarted.sent.value, [])
+    _ = try await send(restarted, key: "cdl_new")
+    XCTAssertEqual(restarted.sent.value.count, 1)
+  }
+
+  /// Another Opensteer on this Mac may still run the earlier helper, so what
+  /// it records after this one started counts too.
+  func testADeliveryTheEarlierHelperMakesLaterIsStillSeen() async throws {
+    let earlier = try earlier("{}")
+    let harness = try self.harness(earlier: earlier)
+    _ = try await send(harness, key: "cdl_one")
+    try Data(#"{"cdl_two":{"key":"cdl_two","sentAt":"2026-09-22T11:00:00Z"}}"#.utf8)
+      .write(to: earlier)
+    let receipt = try await send(harness, key: "cdl_two")
+    XCTAssertEqual(receipt.sentAt, "2026-09-22T11:00:00Z")
+    XCTAssertEqual(harness.sent.value.count, 1)
+  }
+
+  func testAnUnreadableEarlierRecordRefusesEverySend() async throws {
+    let harness = try self.harness(earlier: try earlier("broken json"))
+    await assertSend(harness, key: "cdl_one", failsWith: nil)
+    XCTAssertEqual(harness.sent.value, [])
+  }
+
+  private func send(_ harness: Harness, key: String) async throws -> IMessageReceipt {
+    try await harness.channel.send(
+      owner: "cha_one", accountId: bot.id, key: key, to: "+15551230000", text: "On it.",
+      budget: .unlimited)
+  }
+
+  private func assertSend(
+    _ harness: Harness, key: String, failsWith code: HelperErrorCode?,
+    file: StaticString = #filePath, line: UInt = #line
+  ) async {
+    do {
+      _ = try await send(harness, key: key)
+      XCTFail("The send went out.", file: file, line: line)
+    } catch {
+      if let code { XCTAssertEqual((error as? HelperError)?.code, code, file: file, line: line) }
+    }
   }
 
   func testASendThatDidNotHappenIsNotRecordedSoItCanBeSentAgain() async throws {

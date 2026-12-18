@@ -101,7 +101,7 @@ export * from "./computer-use-desktop.js";
 
 /** The driver protocol this package declares. */
 export const computerUseDriverProtocolVersion = 12;
-/** The Mac helper's protocol, which Desktop adapts to v12 and never changes. */
+/** The Mac helper's own protocol, which Desktop adapts to v12. */
 export const computerUseDriverLegacyProtocolVersion = computerUseHelperProtocolVersion;
 /** One envelope's budget, unchanged from protocol 11. */
 export const computerUseDriverMaxFrameBytes = computerUseHelperMaxFrameBytes;

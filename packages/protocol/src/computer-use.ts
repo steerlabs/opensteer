@@ -746,8 +746,12 @@ export type MachineComputerUse = z.infer<typeof MachineComputerUseSchema>;
  * The helper IPC protocol: desktop main to `Opensteer Computer Use`, over a
  * Unix socket framed by a 4-byte big-endian length. The Swift side reads these
  * names and fields as its own contract, so this file decides them.
+ *
+ * Protocol 13 is 11 without the Apple data and iMessage methods, which moved to
+ * `Opensteer Apple Data`. 12 is the Windows and Linux drivers' number
+ * (`computer-use-driver.ts`), so the Mac helper never says it.
  */
-export const computerUseHelperProtocolVersion = 11;
+export const computerUseHelperProtocolVersion = 13;
 export const computerUseHelperMaxFrameBytes = 4 * 1_024 * 1_024;
 
 export const ComputerUseHelperMethodSchema = z.enum([
@@ -779,12 +783,6 @@ export const ComputerUseHelperMethodSchema = z.enum([
   "session.bindExisting",
   "session.observe",
   "session.act",
-  "data.status",
-  "data.request",
-  "data.invoke",
-  "imessage.account",
-  "imessage.poll",
-  "imessage.send",
   "helper.exit",
 ]);
 export type ComputerUseHelperMethod = z.infer<typeof ComputerUseHelperMethodSchema>;
@@ -1316,6 +1314,85 @@ export const ComputerUseHelperRequestSchema = z.discriminatedUnion("method", [
     method: z.literal("session.act"),
     params: ComputerUseSessionActParamsSchema,
   }),
+]);
+export type ComputerUseHelperRequest = z.infer<typeof ComputerUseHelperRequestSchema>;
+
+/**
+ * An answer carries no method, so the envelope cannot discriminate on one and
+ * the caller parses `result` with the schema of the method it asked. This
+ * table is the one place that pairing lives.
+ */
+export const computerUseHelperResults = {
+  "window.resolve": ComputerUseWindowResolveResultSchema,
+  "display.input": z.lazy(() => macWindowVideoResults["display.input"]),
+  "display.input-reset": z.lazy(() => macWindowVideoResults["display.input-reset"]),
+  "display.resolve": z.lazy(() => macWindowVideoResults["display.resolve"]),
+  "display.start": z.lazy(() => macWindowVideoResults["display.start"]),
+  "display.demand": z.lazy(() => macWindowVideoResults["display.demand"]),
+  "display.refresh": z.lazy(() => macWindowVideoResults["display.refresh"]),
+  "display.stop": z.lazy(() => macWindowVideoResults["display.stop"]),
+  "display.attach": z.lazy(() => macWindowVideoResults["display.attach"]),
+  "view.windows": ComputerUseViewWindowsResultSchema,
+  "view.open": z.lazy(() => ComputerViewNativeResultSchema),
+  "view.renew": z.lazy(() => ComputerViewNativeResultSchema),
+  "view.close": z.lazy(() => ComputerViewNativeResultSchema),
+  "view.activate": z.lazy(() => ComputerViewNativeResultSchema),
+  "app.resolve": ComputerUseResolveAppResultSchema,
+  "apps.installed": ComputerUseInstalledAppsResultSchema,
+  hello: ComputerUseHelloResultSchema,
+  "permissions.get": ComputerUsePermissionsResultSchema,
+  "point.pick": z.strictObject({ crop: PointCropSchema.optional() }),
+  "permissions.request": ComputerUsePermissionsResultSchema,
+  "session.act": ComputerUseActResultSchema,
+  "session.close": ComputerUseSessionCloseResultSchema,
+  "session.windows": ComputerUseWindowsResultSchema,
+  "session.windowsExisting": ComputerUseWindowsResultSchema,
+  "session.bind": ComputerUseBindResultSchema,
+  "session.bindExisting": ComputerUseBindResultSchema,
+  "session.observe": ComputerUseObservationResultSchema,
+  "session.open": ComputerUseSessionOpenResultSchema,
+  "helper.exit": ComputerUseHelperExitResultSchema,
+} satisfies Readonly<Record<ComputerUseHelperMethod, z.ZodType>>;
+
+/**
+ * `Opensteer Apple Data`: desktop main to the Mac app that holds the Contacts,
+ * Calendars, Reminders, Automation and Full Disk Access grants, over its own
+ * Unix socket with Computer Use's framing. It has no hello: the bundle declares
+ * this number and the app and its helper are one release.
+ */
+export const appleDataHelperProtocolVersion = 1;
+export const appleDataHelperMaxFrameBytes = 4 * 1_024 * 1_024;
+
+export const AppleDataHelperMethodSchema = z.enum([
+  "data.status",
+  "data.request",
+  "data.invoke",
+  "imessage.account",
+  "imessage.poll",
+  "imessage.send",
+  "plugins.mcp",
+  "helper.exit",
+]);
+export type AppleDataHelperMethod = z.infer<typeof AppleDataHelperMethodSchema>;
+
+/**
+ * One JSON-RPC message of a plugin the helper serves itself, as the Home sent
+ * it: a `builtin` MCP session has no process on the Runner, only this.
+ */
+export const AppleDataPluginsMcpParamsSchema = z.strictObject({
+  message: z.record(z.string(), z.json()),
+  pluginId: z.string().min(1).max(64),
+  /** A private directory the Runner made for this call. Never from model arguments. */
+  scratchDirectory: z.string().min(1).max(4_096).optional(),
+});
+export type AppleDataPluginsMcpParams = z.infer<typeof AppleDataPluginsMcpParamsSchema>;
+
+/** The reply, or null for a notification, which has none. */
+export const AppleDataPluginsMcpResultSchema = z.strictObject({
+  message: z.record(z.string(), z.json()).nullable(),
+});
+
+export const AppleDataHelperRequestSchema = z.discriminatedUnion("method", [
   z.strictObject({
     id: helperRequestIdSchema,
     timeoutMs: ComputerUseTimeoutMsSchema.optional(),
@@ -1352,51 +1429,37 @@ export const ComputerUseHelperRequestSchema = z.discriminatedUnion("method", [
     method: z.literal("imessage.send"),
     params: ComputerUseIMessageSendParamsSchema,
   }),
+  z.strictObject({
+    id: helperRequestIdSchema,
+    timeoutMs: ComputerUseTimeoutMsSchema.optional(),
+    method: z.literal("plugins.mcp"),
+    params: AppleDataPluginsMcpParamsSchema,
+  }),
+  z.strictObject({
+    id: helperRequestIdSchema,
+    timeoutMs: ComputerUseTimeoutMsSchema.optional(),
+    method: z.literal("helper.exit"),
+    params: EmptyParamsSchema,
+  }),
 ]);
-export type ComputerUseHelperRequest = z.infer<typeof ComputerUseHelperRequestSchema>;
+export type AppleDataHelperRequest = z.infer<typeof AppleDataHelperRequestSchema>;
 
-/**
- * An answer carries no method, so the envelope cannot discriminate on one and
- * the caller parses `result` with the schema of the method it asked. This
- * table is the one place that pairing lives.
- */
-export const computerUseHelperResults = {
-  "window.resolve": ComputerUseWindowResolveResultSchema,
-  "display.input": z.lazy(() => macWindowVideoResults["display.input"]),
-  "display.input-reset": z.lazy(() => macWindowVideoResults["display.input-reset"]),
-  "display.resolve": z.lazy(() => macWindowVideoResults["display.resolve"]),
-  "display.start": z.lazy(() => macWindowVideoResults["display.start"]),
-  "display.demand": z.lazy(() => macWindowVideoResults["display.demand"]),
-  "display.refresh": z.lazy(() => macWindowVideoResults["display.refresh"]),
-  "display.stop": z.lazy(() => macWindowVideoResults["display.stop"]),
-  "display.attach": z.lazy(() => macWindowVideoResults["display.attach"]),
-  "view.windows": ComputerUseViewWindowsResultSchema,
-  "view.open": z.lazy(() => ComputerViewNativeResultSchema),
-  "view.renew": z.lazy(() => ComputerViewNativeResultSchema),
-  "view.close": z.lazy(() => ComputerViewNativeResultSchema),
-  "view.activate": z.lazy(() => ComputerViewNativeResultSchema),
-  "app.resolve": ComputerUseResolveAppResultSchema,
-  "apps.installed": ComputerUseInstalledAppsResultSchema,
+/** As `computerUseHelperResults`, for the methods of `Opensteer Apple Data`. */
+export const appleDataHelperResults = {
   "data.invoke": ComputerUseDataInvokeResultSchema,
   "data.request": ComputerUseDataStatusResultSchema,
   "data.status": ComputerUseDataStatusResultSchema,
-  hello: ComputerUseHelloResultSchema,
+  "helper.exit": ComputerUseHelperExitResultSchema,
   "imessage.account": ComputerUseIMessageAccountResultSchema,
   "imessage.poll": ComputerUseIMessagePollResultSchema,
   "imessage.send": ComputerUseIMessageSendResultSchema,
-  "permissions.get": ComputerUsePermissionsResultSchema,
-  "point.pick": z.strictObject({ crop: PointCropSchema.optional() }),
-  "permissions.request": ComputerUsePermissionsResultSchema,
-  "session.act": ComputerUseActResultSchema,
-  "session.close": ComputerUseSessionCloseResultSchema,
-  "session.windows": ComputerUseWindowsResultSchema,
-  "session.windowsExisting": ComputerUseWindowsResultSchema,
-  "session.bind": ComputerUseBindResultSchema,
-  "session.bindExisting": ComputerUseBindResultSchema,
-  "session.observe": ComputerUseObservationResultSchema,
-  "session.open": ComputerUseSessionOpenResultSchema,
-  "helper.exit": ComputerUseHelperExitResultSchema,
-} satisfies Readonly<Record<ComputerUseHelperMethod, z.ZodType>>;
+  "plugins.mcp": AppleDataPluginsMcpResultSchema,
+} satisfies Readonly<Record<AppleDataHelperMethod, z.ZodType>>;
+
+export const AppleDataHelperReplySchema = z.union([
+  z.strictObject({ id: helperRequestIdSchema, result: z.json() }),
+  z.strictObject({ id: helperRequestIdSchema, error: ComputerUseErrorSchema.shape.error }),
+]);
 
 export const ComputerUseHelperResponseSchema = z.strictObject({
   id: helperRequestIdSchema,
@@ -1502,9 +1565,9 @@ function helperFrameFits(value: unknown): boolean {
 
 /**
  * The bridge protocol: the Runner's `integrations` handler to desktop main,
- * over a loopback WebSocket minted per slot. It carries the helper's methods
- * minus the handshake and `helper.exit`, which are desktop main's business
- * with the helper and never a Runner's.
+ * over a loopback WebSocket minted per slot. It carries both Mac helpers'
+ * methods minus the handshake and `helper.exit`, which are desktop main's
+ * business with each helper and never a Runner's.
  *
  * Authentication is `Authorization: Bearer <token>` on the upgrade. The token
  * is minted per slot and never enters the Runner's environment: desktop main
@@ -1526,8 +1589,13 @@ export const ComputerUseBridgeTokenSchema = z.string().min(32).max(4_096);
  * each with `{}` at once — the person's answer comes back later as an event.
  */
 
+/** The Apple Data helper's methods a Runner may name. */
+export const AppleDataBridgeMethodSchema = AppleDataHelperMethodSchema.exclude(["helper.exit"]);
+export type AppleDataBridgeMethod = z.infer<typeof AppleDataBridgeMethodSchema>;
+
 export const ComputerUseBridgeMethodSchema = z.enum([
   ...ComputerUseHelperMethodSchema.exclude(["hello", "helper.exit", "point.pick"]).options,
+  ...AppleDataBridgeMethodSchema.options,
   "passwords.control",
   "passwords.capabilities",
   ...iphoneRunnerMethodSchema.options,
@@ -1535,6 +1603,8 @@ export const ComputerUseBridgeMethodSchema = z.enum([
 export type ComputerUseBridgeMethod = z.infer<typeof ComputerUseBridgeMethodSchema>;
 
 const WritingDataInvokeSchema = z.object({ effect: z.literal("write") });
+/** Only the helper knows which of its tools change nothing, so every call may. */
+const PluginToolCallSchema = z.object({ message: z.object({ method: z.literal("tools/call") }) });
 
 /**
  * Whether a request may change something, and a lost, late or unreadable answer
@@ -1582,6 +1652,7 @@ export function computerUseRequestMayHaveEffect(
     return true;
   if (method === "window.resolve")
     return typeof params === "object" && params !== null && "app" in params;
+  if (method === "plugins.mcp") return PluginToolCallSchema.safeParse(params).success;
   return method === "data.invoke" && WritingDataInvokeSchema.safeParse(params).success;
 }
 

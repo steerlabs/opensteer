@@ -1,6 +1,7 @@
 @preconcurrency import AppKit
 import CoreServices
 import Foundation
+import OpensteerAppleData
 
 /// How macOS answers about the helper's Automation of Messages. `MessagesApp`
 /// is the real one; tests drive their own.
@@ -199,7 +200,7 @@ public struct FullDiskAccessProbes: FullDiskAccessProbing {
   func freshProcess() async -> DataGrantState {
     // Only the helper app is the same app to macOS as its child; any other
     // process (a test runner) would ask about something else entirely.
-    guard Bundle.main.bundleIdentifier == Log.subsystem,
+    guard Bundle.main.bundleIdentifier == HelperIdentity.bundleIdentifier,
       let executable = Bundle.main.executableURL
     else { return .unknown }
     return await Blocking.run {
@@ -291,7 +292,7 @@ actor FullDiskAccessGrant {
 /// pool, whose few threads every other task in the helper shares.
 enum Blocking {
   private static let queue = DispatchQueue(
-    label: "com.opensteer.computer-use.blocking", qos: .userInitiated, attributes: .concurrent)
+    label: "com.opensteer.data.blocking", qos: .userInitiated, attributes: .concurrent)
 
   static func run<Value: Sendable>(_ work: @escaping @Sendable () -> Value) async -> Value {
     await withCheckedContinuation { continuation in

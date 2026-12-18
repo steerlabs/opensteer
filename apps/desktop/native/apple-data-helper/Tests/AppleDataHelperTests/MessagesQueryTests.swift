@@ -1,5 +1,7 @@
 import XCTest
-@testable import ComputerUseCore
+import OpensteerAppleData
+
+@testable import AppleDataHelperKit
 
 final class MessagesQueryTests: XCTestCase {
   func testAmbiguousContactKeysNeverGuessEmailsIgnoreCaseAndBusinessesUseTheirCompany() {
@@ -38,7 +40,7 @@ final class MessagesQueryTests: XCTestCase {
   func testOpenFailuresAndUndecodableBodies() throws {
     XCTAssertEqual(MessagesDatabase.openFailure(errno: EPERM).code, .permissionRequired)
     XCTAssertEqual(MessagesDatabase.openFailure(errno: EPERM).message,
-      "Reading Messages needs macOS Full Disk Access for Opensteer Computer Use.")
+      "Reading Messages needs macOS Full Disk Access for Opensteer Apple Data.")
     XCTAssertEqual(MessagesDatabase.openFailure(errno: EACCES).code, .failed)
     XCTAssertEqual(MessagesDatabase.openFailure(errno: EACCES).message, "Messages could not be opened.")
     let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path

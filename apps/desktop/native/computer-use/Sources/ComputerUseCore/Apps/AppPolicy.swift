@@ -111,6 +111,8 @@ public enum AppPolicy {
     // Opensteer itself, in every shape it ships.
     "com.opensteer.opensteer": .opensteer,
     "com.opensteer.computer-use": .opensteer,
+    "com.opensteer.data": .opensteer,
+    "com.opensteer.data.dev": .opensteer,
     // macOS security surfaces.
     "com.apple.securityagent": .securitySurface,
     "com.apple.localauthentication.uiagent": .securitySurface,

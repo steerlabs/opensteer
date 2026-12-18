@@ -1,7 +1,9 @@
 import EventKit
 import XCTest
 
-@testable import ComputerUseCore
+import OpensteerAppleData
+
+@testable import AppleDataHelperKit
 
 /// Real Mac (the owner's trial guest): the person clicked Allow in macOS's Reminders question
 /// and the row stayed "Setup unfinished" until the helper was a new process, about an hour and

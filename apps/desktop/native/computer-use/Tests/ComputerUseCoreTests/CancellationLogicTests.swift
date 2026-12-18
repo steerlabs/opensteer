@@ -51,7 +51,6 @@ final class CancellationLogicTests: XCTestCase {
   func testOnlyBookkeepingAndPassiveInspectionLeaveTheSerialLane() {
     for method in [
       "session.close", "session.open", "permissions.get",
-      "data.status", "data.request", "data.invoke",
     ] {
       XCTAssertTrue(HelperRuntime.outOfBandMethods.contains(method), method)
     }

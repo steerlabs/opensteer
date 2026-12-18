@@ -1,0 +1,473 @@
+{
+  "apps" : {
+    "apple-calendar" : {
+      "create_event" : {
+        "contract" : "7N6QV50YMWFrVCqzPV-aZd15ITATvG7s1r21bN6DDN0",
+        "effect" : "write",
+        "output" : {
+          "event" : {
+            "allDay" : true,
+            "attendees" : [
+
+            ],
+            "calendarId" : "B7A1C2D3-E4F5-4A6B-8C7D-9E0F1A2B3C4D",
+            "end" : "2026-10-03",
+            "id" : "A1B2C3D4-E5F6-4789-9ABC-DEF012345678@1790924400",
+            "location" : null,
+            "notes" : null,
+            "notesTruncated" : false,
+            "recurring" : false,
+            "start" : "2026-10-02",
+            "status" : "tentative",
+            "timeZone" : null,
+            "title" : "Offsite",
+            "url" : null
+          }
+        }
+      },
+      "delete_event" : {
+        "contract" : "MIlREQok4OFy5xJDdVCnMlv7VAOKCb0jJNaGKesaLTg",
+        "effect" : "write",
+        "output" : {
+          "deleted" : true
+        }
+      },
+      "list_calendars" : {
+        "contract" : "1niiGcOSzXCLp71yTh2NYcB0VypqQTTBA0zS5iYnfKo",
+        "effect" : "read",
+        "output" : {
+          "calendars" : [
+            {
+              "account" : "iCloud",
+              "id" : "B7A1C2D3-E4F5-4A6B-8C7D-9E0F1A2B3C4D",
+              "isDefault" : true,
+              "title" : "Home",
+              "writable" : true
+            },
+            {
+              "account" : null,
+              "id" : "0C1D2E3F-4A5B-4C6D-8E7F-9A0B1C2D3E4F",
+              "isDefault" : false,
+              "title" : "Holidays",
+              "writable" : false
+            }
+          ]
+        }
+      },
+      "list_events" : {
+        "contract" : "sQvqitxL7NumcJMI3zI2G6j3iXUmuIhPeg6Fsd30ydM",
+        "effect" : "read",
+        "output" : {
+          "events" : [
+            {
+              "allDay" : false,
+              "attendees" : [
+                {
+                  "email" : "ada@engines.example",
+                  "isMe" : true,
+                  "name" : "Ada Lovelace",
+                  "status" : "accepted"
+                },
+                {
+                  "email" : null,
+                  "isMe" : false,
+                  "name" : "Room 4",
+                  "status" : "unknown"
+                }
+              ],
+              "calendarId" : "B7A1C2D3-E4F5-4A6B-8C7D-9E0F1A2B3C4D",
+              "end" : "2026-10-01T10:00:00-07:00",
+              "id" : "6F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9:0F9E8D7C-6B5A-4938-2716-05F4E3D2C1B0@1790870400",
+              "location" : "Studio",
+              "notes" : "Bring the prototype.",
+              "notesTruncated" : false,
+              "recurring" : true,
+              "start" : "2026-10-01T09:00:00-07:00",
+              "status" : "confirmed",
+              "timeZone" : "America/Los_Angeles",
+              "title" : "Design review",
+              "url" : "https://meet.example.com/design"
+            }
+          ],
+          "nextCursor" : "b363f2b849c36b7903495486.1"
+        }
+      },
+      "update_event" : {
+        "contract" : "5JGtgT0j2tZe8v8lYeje-zs52sg-QAReT2HthdYf3g4",
+        "effect" : "write",
+        "output" : {
+          "event" : {
+            "allDay" : false,
+            "attendees" : [
+              {
+                "email" : "ada@engines.example",
+                "isMe" : true,
+                "name" : "Ada Lovelace",
+                "status" : "accepted"
+              },
+              {
+                "email" : null,
+                "isMe" : false,
+                "name" : "Room 4",
+                "status" : "unknown"
+              }
+            ],
+            "calendarId" : "B7A1C2D3-E4F5-4A6B-8C7D-9E0F1A2B3C4D",
+            "end" : "2026-10-01T10:00:00-07:00",
+            "id" : "6F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9:0F9E8D7C-6B5A-4938-2716-05F4E3D2C1B0@1790870400",
+            "location" : "Studio",
+            "notes" : "Bring the prototype.",
+            "notesTruncated" : false,
+            "recurring" : true,
+            "start" : "2026-10-01T09:00:00-07:00",
+            "status" : "confirmed",
+            "timeZone" : "America/Los_Angeles",
+            "title" : "Design review",
+            "url" : "https://meet.example.com/design"
+          }
+        }
+      }
+    },
+    "apple-contacts" : {
+      "search_contacts" : {
+        "contract" : "3jIkyOGdGD_IZnx58GNe_TRdSPv6jU_fcUxq1OYpl7k",
+        "effect" : "read",
+        "output" : {
+          "contacts" : [
+            {
+              "birthday" : "1815-12-10",
+              "emails" : [
+                {
+                  "label" : "work",
+                  "value" : "ada@engines.example"
+                }
+              ],
+              "id" : "410FE041-5C4E-48DA-B4DE-04C15EA3DBAC:ABPerson",
+              "name" : "Ada Lovelace",
+              "organization" : "Analytical Engines",
+              "phones" : [
+                {
+                  "label" : "mobile",
+                  "value" : "+1 (555) 123-4567"
+                }
+              ]
+            },
+            {
+              "birthday" : null,
+              "emails" : [
+
+              ],
+              "id" : "8E6B1F2A-0B9C-4B8D-9E2F-3A4B5C6D7E8F:ABPerson",
+              "name" : null,
+              "organization" : "Acme Plumbing",
+              "phones" : [
+
+              ]
+            }
+          ],
+          "nextCursor" : null
+        }
+      }
+    },
+    "apple-messages" : {
+      "export_attachment" : {
+        "contract" : "hz6GMk2GYuNh_85q_0335wVz-23oLvpsZrGT3tkAX78",
+        "effect" : "read",
+        "output" : {
+          "mediaType" : "image/heic",
+          "name" : "IMG_1234.HEIC",
+          "path" : "/private/run/exports/IMG_1234.HEIC",
+          "sizeBytes" : 1834221
+        }
+      },
+      "query_messages" : {
+        "contract" : "xbrO_lyJIS8Td9aZ7P9XH9u84UgHdgXTw9FVCdpz7jo",
+        "effect" : "read",
+        "output" : {
+          "columns" : [
+            "guid"
+          ],
+          "rows" : [
+            [
+              "msg-1"
+            ]
+          ],
+          "truncated" : false
+        }
+      },
+      "send_message" : {
+        "contract" : "sy93-Lr-HtSmslvBNP8vaQagIAGXJ_a0iUxGhZovA24",
+        "effect" : "write",
+        "output" : {
+          "accepted" : true
+        }
+      }
+    },
+    "apple-reminders" : {
+      "create_reminder" : {
+        "contract" : "z_aLtqQm3vJVlVwKo8rim_cSSNZCEdcXdcjxcslucYk",
+        "effect" : "write",
+        "output" : {
+          "reminder" : {
+            "completed" : false,
+            "completedAt" : null,
+            "due" : "2026-10-05T09:00:00-07:00",
+            "id" : "5D4C3B2A-1908-4F7E-9D6C-5B4A39281706",
+            "listId" : "7E6D5C4B-3A29-4817-8F6E-5D4C3B2A1908",
+            "notes" : "Photos first",
+            "notesTruncated" : false,
+            "priority" : "high",
+            "recurring" : false,
+            "title" : "Renew passport",
+            "url" : null
+          }
+        }
+      },
+      "delete_reminder" : {
+        "contract" : "F_2BsIVUqWyGlaRsb9bV1RkXxH-Qt6u-SKn_3hrtEu8",
+        "effect" : "write",
+        "output" : {
+          "deleted" : true
+        }
+      },
+      "list_reminder_lists" : {
+        "contract" : "wJi434_7bRzQ_FxeiOiKgrSZc7DuSXpRaTgWA5NpNkQ",
+        "effect" : "read",
+        "output" : {
+          "lists" : [
+            {
+              "account" : "iCloud",
+              "id" : "7E6D5C4B-3A29-4817-8F6E-5D4C3B2A1908",
+              "isDefault" : true,
+              "title" : "Reminders",
+              "writable" : true
+            }
+          ]
+        }
+      },
+      "list_reminders" : {
+        "contract" : "oIqniBVX81fcevDO75J35dLiA5-RpVYGayNMq1jL0nw",
+        "effect" : "read",
+        "output" : {
+          "nextCursor" : null,
+          "reminders" : [
+            {
+              "completed" : false,
+              "completedAt" : null,
+              "due" : "2026-10-05T09:00:00-07:00",
+              "id" : "5D4C3B2A-1908-4F7E-9D6C-5B4A39281706",
+              "listId" : "7E6D5C4B-3A29-4817-8F6E-5D4C3B2A1908",
+              "notes" : "Photos first",
+              "notesTruncated" : false,
+              "priority" : "high",
+              "recurring" : false,
+              "title" : "Renew passport",
+              "url" : null
+            }
+          ]
+        }
+      },
+      "update_reminder" : {
+        "contract" : "mYwXncOOp5cDdj7etbhp4IHn5JRoH1g9rl12GEDO0eQ",
+        "effect" : "write",
+        "output" : {
+          "reminder" : {
+            "completed" : true,
+            "completedAt" : "2026-09-29T11:30:00-07:00",
+            "due" : "2026-09-30",
+            "id" : "9A8B7C6D-5E4F-4321-8765-43210FEDCBA9",
+            "listId" : "7E6D5C4B-3A29-4817-8F6E-5D4C3B2A1908",
+            "notes" : null,
+            "notesTruncated" : false,
+            "priority" : "none",
+            "recurring" : true,
+            "title" : "Book flights",
+            "url" : "https://airline.example.com/booking"
+          }
+        }
+      }
+    }
+  },
+  "error" : {
+    "error" : {
+      "code" : "permission-required",
+      "message" : "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data."
+    },
+    "id" : 7
+  },
+  "requests" : {
+    "data.invoke" : {
+      "id" : 10,
+      "method" : "data.invoke",
+      "params" : {
+        "access" : "read",
+        "arguments" : {
+          "limit" : 5,
+          "query" : "Ada"
+        },
+        "contract" : "3jIkyOGdGD_IZnx58GNe_TRdSPv6jU_fcUxq1OYpl7k",
+        "definitionId" : "apple-contacts",
+        "effect" : "read",
+        "operation" : "search_contacts"
+      },
+      "timeoutMs" : 20000
+    },
+    "data.request" : {
+      "id" : 9,
+      "method" : "data.request",
+      "params" : {
+        "grant" : "contacts"
+      }
+    },
+    "imessage.poll" : {
+      "id" : 11,
+      "method" : "imessage.poll",
+      "params" : {
+        "accountId" : "A1B2C3D4-0000-4000-8000-000000000001",
+        "after" : {
+          "guid" : "8C5A1E2F-3B4D-4E6F-8A9B-0C1D2E3F4A5B",
+          "rowId" : 4182
+        },
+        "limit" : 100,
+        "owner" : "cha_01J9Z6Q0Y2E8C9T8Q5V6X7W8Y9"
+      },
+      "timeoutMs" : 15000
+    },
+    "imessage.send" : {
+      "id" : 12,
+      "method" : "imessage.send",
+      "params" : {
+        "accountId" : "A1B2C3D4-0000-4000-8000-000000000001",
+        "key" : "cdl_01J9Z6Q0Y2E8C9T8Q5V6X7W8Z0",
+        "owner" : "cha_01J9Z6Q0Y2E8C9T8Q5V6X7W8Y9",
+        "text" : "On it.",
+        "to" : "+15551230000"
+      },
+      "timeoutMs" : 30000
+    },
+    "plugins.mcp" : {
+      "id" : 13,
+      "method" : "plugins.mcp",
+      "params" : {
+        "message" : {
+          "id" : 2,
+          "jsonrpc" : "2.0",
+          "method" : "tools/call",
+          "params" : {
+            "arguments" : {
+              "attachmentId" : "att-1"
+            },
+            "name" : "export_attachment"
+          }
+        },
+        "pluginId" : "apple-messages",
+        "scratchDirectory" : "/private/run/exports"
+      },
+      "timeoutMs" : 30000
+    }
+  },
+  "results" : {
+    "data.invoke" : {
+      "value" : {
+        "contacts" : [
+          {
+            "birthday" : "1815-12-10",
+            "emails" : [
+              {
+                "label" : "work",
+                "value" : "ada@engines.example"
+              }
+            ],
+            "id" : "410FE041-5C4E-48DA-B4DE-04C15EA3DBAC:ABPerson",
+            "name" : "Ada Lovelace",
+            "organization" : "Analytical Engines",
+            "phones" : [
+              {
+                "label" : "mobile",
+                "value" : "+1 (555) 123-4567"
+              }
+            ]
+          },
+          {
+            "birthday" : null,
+            "emails" : [
+
+            ],
+            "id" : "8E6B1F2A-0B9C-4B8D-9E2F-3A4B5C6D7E8F:ABPerson",
+            "name" : null,
+            "organization" : "Acme Plumbing",
+            "phones" : [
+
+            ]
+          }
+        ],
+        "nextCursor" : null
+      }
+    },
+    "data.request" : {
+      "grants" : {
+        "automation" : "granted",
+        "calendars" : "granted",
+        "contacts" : "granted",
+        "full-disk-access" : "granted",
+        "reminders" : "denied"
+      }
+    },
+    "data.status" : {
+      "grants" : {
+        "automation" : "unknown",
+        "calendars" : "requestable",
+        "contacts" : "granted",
+        "full-disk-access" : "denied",
+        "reminders" : "denied"
+      }
+    },
+    "helper.exit" : {
+      "exiting" : true
+    },
+    "imessage.account" : {
+      "account" : {
+        "handle" : "bot@example.com",
+        "id" : "A1B2C3D4-0000-4000-8000-000000000001"
+      },
+      "end" : {
+        "guid" : "8C5A1E2F-3B4D-4E6F-8A9B-0C1D2E3F4A5B",
+        "rowId" : 4182
+      }
+    },
+    "imessage.poll" : {
+      "account" : "current",
+      "claim" : "held",
+      "cursor" : "valid",
+      "rows" : [
+        {
+          "guid" : "1F2E3D4C-5B6A-4798-8A7B-6C5D4E3F2A1B",
+          "message" : {
+            "handle" : "+15551230000",
+            "sentAt" : "2026-09-22T10:00:00Z",
+            "text" : "What's on today?"
+          },
+          "rowId" : 4183
+        },
+        {
+          "guid" : "2A3B4C5D-6E7F-4801-9A2B-3C4D5E6F7A8B",
+          "message" : null,
+          "rowId" : 4184
+        }
+      ]
+    },
+    "imessage.send" : {
+      "key" : "cdl_01J9Z6Q0Y2E8C9T8Q5V6X7W8Z0",
+      "sentAt" : "2026-09-22T10:00:05Z"
+    },
+    "plugins.mcp" : {
+      "message" : {
+        "id" : 1,
+        "jsonrpc" : "2.0",
+        "result" : {
+
+        }
+      }
+    }
+  }
+}

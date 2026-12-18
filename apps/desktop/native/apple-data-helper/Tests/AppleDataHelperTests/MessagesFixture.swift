@@ -2,7 +2,9 @@ import Foundation
 import SQLite3
 import XCTest
 
-@testable import ComputerUseCore
+import OpensteerAppleData
+
+@testable import AppleDataHelperKit
 
 /// A `chat.db` the tests build, and the byte-accurate `attributedBody`
 /// archives that go in it, so no test ever reaches for the real Messages

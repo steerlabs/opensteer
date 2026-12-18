@@ -1,8 +1,9 @@
 import Foundation
 import XCTest
 
-@testable import ComputerUseCore
-@testable import ComputerUseTestSupport
+import OpensteerAppleData
+
+@testable import AppleDataHelperKit
 
 /// Every way reading a macOS grant could hold the helper up or ask the person
 /// twice, written before the code that reads them.

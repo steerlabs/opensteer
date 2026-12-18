@@ -24,14 +24,6 @@ if CommandLine.arguments.dropFirst() == ["--verify-peer"] {
   exit(verified ? EXIT_SUCCESS : EXIT_FAILURE)
 }
 
-// A fresh process's answer about Full Disk Access, for the running helper,
-// which macOS keeps answering as of its own launch.
-if CommandLine.arguments.dropFirst() == [FullDiskAccessProbes.argument] {
-  try? FileHandle.standardOutput.write(
-    contentsOf: Data("\(FullDiskAccessProbes().thisProcess().rawValue)\n".utf8))
-  exit(EXIT_SUCCESS)
-}
-
 if CommandLine.arguments.dropFirst() == [HelperReplacement.argument] {
   let prepared = MainActor.assumeIsolated { HelperReplacement.prepare() }
   if !prepared {

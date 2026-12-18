@@ -1,6 +1,8 @@
 import XCTest
 
-@testable import ComputerUseCore
+import OpensteerAppleData
+
+@testable import AppleDataHelperKit
 
 /// Every way reading a Messages `attributedBody` can go wrong, from the
 /// archives macOS itself wrote: a body it cannot read costs that body, never

@@ -1,6 +1,8 @@
 @preconcurrency import Contacts
 @preconcurrency import EventKit
 import Foundation
+import os
+import OpensteerAppleData
 
 /// Every grant, as `data.status` and `data.request` answer.
 public struct DataGrants: Codable, Sendable, Equatable {
@@ -36,7 +38,7 @@ public protocol DataGrantReading: Sendable {
   /// desktop refuses `data.request` from a Runner, as it does
   /// `permissions.request`. Full Disk Access is never asked for — only System
   /// Settings grants it — so asking for it means the person may have switched
-  /// it on: the runtime has a fresh process look (`HelperRuntime`).
+  /// it on: the helper has a fresh process look (`HelperService`).
   func request(_ grant: DataGrant) async -> DataGrants
   /// The grant is there and this process cannot use it until it restarts.
   func awaitingRestart(_ grant: DataGrant) async -> Bool
@@ -56,7 +58,7 @@ final class EventKitGrants: Sendable {
   private let requestEvents: @Sendable () async -> Bool
   private let requestReminders: @Sendable () async -> Bool
   /// The grants macOS answered "allowed" to this process's own question.
-  private let allowed = Locked<Set<DataGrant>>([])
+  private let allowed = OSAllocatedUnfairLock<Set<DataGrant>>(initialState: [])
 
   init(
     status: @escaping @Sendable (EKEntityType) -> EKAuthorizationStatus = {
@@ -76,7 +78,7 @@ final class EventKitGrants: Sendable {
 
   func state(_ grant: DataGrant) -> DataGrantState {
     let read = DataGrantReader.state(status(grant == .reminders ? .reminder : .event))
-    return read == .requestable && allowed.current.contains(grant) ? .granted : read
+    return read == .requestable && allowed.withLock({ $0.contains(grant) }) ? .granted : read
   }
 
   func request(_ grant: DataGrant) async {

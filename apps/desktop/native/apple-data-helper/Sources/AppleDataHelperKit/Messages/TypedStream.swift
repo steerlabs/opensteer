@@ -1,4 +1,5 @@
 import Foundation
+import OpensteerAppleData
 
 /// Just enough of Apple's `typedstream` (NSArchiver) format to recover the
 /// text of a Messages row whose `text` column is null.

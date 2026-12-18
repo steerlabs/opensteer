@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OpensteerAppleData
 
 /// One run of `/usr/bin/osascript`: a script that is a constant of this file,
 /// and the values it reads as `argv`.
@@ -92,7 +93,7 @@ public typealias OsascriptRunner = @Sendable (OsascriptRequest) async -> Osascri
 /// and body as `argv`, so nothing a person or an agent wrote is ever
 /// AppleScript source: a body holding a quote or `do shell script` stays a
 /// body. The run is a child of this helper, so macOS asks the person about
-/// Opensteer Computer Use controlling Messages, never about Opensteer.
+/// Opensteer Apple Data controlling Messages, never about Opensteer.
 enum MessagesSender {
   static let osascript = "/usr/bin/osascript"
   static let timeout: TimeInterval = 30

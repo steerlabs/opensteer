@@ -1,9 +1,9 @@
 import Foundation
+import OpensteerAppleData
 
-/// `data.invoke`: one operation of an app the helper serves, checked here
-/// against what this build implements before any app is touched. The Host
-/// resolved the access and the Runner checked the contract already; the
-/// helper checks both again because it is the one holding the grant.
+/// One operation of an app the helper serves, checked here against what this
+/// build implements and what macOS allows before any app is touched, because
+/// this process is the one holding the grants.
 public struct DataPlane: Sendable {
   private let contracts: [String: [String: DataOperationContract]]
   private let grants: [String: DataAppGrants]
@@ -37,22 +37,29 @@ public struct DataPlane: Sendable {
     )
   }
 
-  func invoke(_ params: Wire.DataInvokeParams, budget: WorkBudget) async throws -> JSONValue {
-    guard
-      let operations = contracts[params.definitionId],
-      let appGrants = grants[params.definitionId],
-      let provider = providers[params.definitionId]
-    else {
-      throw HelperError(.unsupported, "This Mac's Opensteer does not serve that app.")
-    }
-    guard let implemented = operations[params.operation] else {
-      throw HelperError(.unsupported, "This operation is not supported.")
-    }
+  /// `data.invoke`, where the Host resolved the access and the Runner checked
+  /// the contract already; both are checked again here.
+  func invoke(_ params: DataInvokeParams, budget: WorkBudget) async throws -> JSONValue {
+    let implemented = try operation(params.operation, of: params.definitionId)
     guard implemented.contract == params.contract, implemented.effect == params.effect else {
       throw HelperError(.unsupported, "This operation comes from a different Opensteer version.")
     }
     if implemented.effect == .write && params.access != .readWrite {
       throw HelperError(.failed, "This app is read only.")
+    }
+    return try await run(
+      params.operation, of: params.definitionId, arguments: params.arguments,
+      scratchDirectory: params.scratchDirectory, budget: budget)
+  }
+
+  /// One operation, once its grants are held.
+  func run(
+    _ name: String, of app: String, arguments: [String: JSONValue], scratchDirectory: String?,
+    budget: WorkBudget
+  ) async throws -> JSONValue {
+    let implemented = try operation(name, of: app)
+    guard let appGrants = grants[app], let provider = providers[app] else {
+      throw Self.notServed
     }
     // Only this operation's grants: any other may be a question macOS is
     // holding for the person, and this call must not wait behind it.
@@ -69,10 +76,10 @@ public struct DataPlane: Sendable {
     if let missing {
       throw HelperError(.permissionRequired, Self.permissionSentence(missing))
     }
-    if let scratch = params.scratchDirectory { _ = try MessagesFiles.directory(scratch) }
+    if let scratchDirectory { _ = try MessagesFiles.directory(scratchDirectory) }
     do {
       return try await provider.invoke(
-        operation: params.operation, arguments: params.arguments, scratchDirectory: params.scratchDirectory, budget: budget)
+        operation: name, arguments: arguments, scratchDirectory: scratchDirectory, budget: budget)
     } catch let error as HelperError {
       throw error
     } catch {
@@ -82,23 +89,34 @@ public struct DataPlane: Sendable {
     }
   }
 
-  /// Each sentence names the app macOS lists, because the person has two
-  /// Opensteer apps in those lists and only this one is the answer.
+  private func operation(_ name: String, of app: String) throws -> DataOperationContract {
+    guard let operations = contracts[app], providers[app] != nil else { throw Self.notServed }
+    guard let implemented = operations[name] else {
+      throw HelperError(.unsupported, "This operation is not supported.")
+    }
+    return implemented
+  }
+
+  private static let notServed = HelperError(
+    .unsupported, "This Mac's Opensteer does not serve that app.")
+
+  /// Each sentence names the app macOS lists, because the person may
+  /// have several Opensteer apps in those lists and only this one is the answer.
   static func permissionSentence(_ grant: DataGrant) -> String {
     switch grant {
     case .automation:
-      return "Sending in Messages needs macOS Automation permission for Opensteer Computer Use."
+      return "Sending in Messages needs macOS Automation permission for Opensteer Apple Data."
     case .fullDiskAccess:
-      return "Reading Messages needs macOS Full Disk Access for Opensteer Computer Use."
+      return "Reading Messages needs macOS Full Disk Access for Opensteer Apple Data."
     case .contacts:
-      return "Reading Contacts needs macOS access to Contacts for Opensteer Computer Use."
+      return "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data."
     case .calendars:
-      return "Calendar needs macOS full access to calendars for Opensteer Computer Use."
+      return "Calendar needs macOS full access to calendars for Opensteer Apple Data."
     case .reminders:
-      return "Reminders needs macOS full access to reminders for Opensteer Computer Use."
+      return "Reminders needs macOS full access to reminders for Opensteer Apple Data."
     }
   }
 
   static let restartingSentence =
-    "Opensteer Computer Use is restarting to finish setup. Try again in a moment."
+    "Opensteer Apple Data is restarting to finish setup. Try again in a moment."
 }

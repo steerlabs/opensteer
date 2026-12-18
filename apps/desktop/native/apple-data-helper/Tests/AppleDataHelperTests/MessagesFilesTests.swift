@@ -1,6 +1,8 @@
 import Darwin
 import XCTest
-@testable import ComputerUseCore
+import OpensteerAppleData
+
+@testable import AppleDataHelperKit
 
 final class MessagesFilesTests: XCTestCase {
   private struct Fixture {

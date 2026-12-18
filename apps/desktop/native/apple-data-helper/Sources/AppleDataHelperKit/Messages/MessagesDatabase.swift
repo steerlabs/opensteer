@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OpensteerAppleData
 import SQLite3
 
 /// One read-only connection to `chat.db`, closed when the call that opened it ends.

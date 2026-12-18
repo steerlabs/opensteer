@@ -1,6 +1,8 @@
 import Foundation
 
-@testable import ComputerUseCore
+import OpensteerAppleData
+
+@testable import AppleDataHelperKit
 
 /// Grants as fixed answers, recording which ones were asked about. A grant
 /// in `discovering` is found given after launch by the read of it, as the

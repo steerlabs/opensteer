@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Darwin
+import OpensteerAppleData
 
 // Item i: Calendar, then Reminders, set up through the real helper app, launched by
 // LaunchServices as the product launches it, so macOS records its answer for the helper's own
@@ -67,6 +68,10 @@ final class HelperSocket {
 }
 
 @MainActor enum RemindersProof {
+  /// Where the development build of Opensteer Apple Data listens.
+  static let helperSocket = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+    "Library/Application Support/Opensteer/Apple Data (Development)/ipc.sock").path
+
   static func run(out: URL, helperApp: URL) async -> [String: Any] {
     var report: [String: Any] = ["helperApp": helperApp.path]
     var notes: [String] = []
@@ -81,7 +86,6 @@ final class HelperSocket {
       helper = try await launch(helperApp)
       report["helperPID"] = Int(helper!.processIdentifier)
       var socket = try await connect()
-      _ = try await socket.request("hello", ["protocolVersion": 11, "ownerViewVersion": 3])
       report["statusBefore"] = try await socket.request("data.status", [:])["result"] ?? NSNull()
       var prompts: [[String: Any]] = []
       for grant in ["calendars", "reminders"] {
@@ -139,7 +143,6 @@ final class HelperSocket {
       helper = try await launch(helperApp)
       report["restartedPID"] = Int(helper!.processIdentifier)
       socket = try await connect()
-      _ = try await socket.request("hello", ["protocolVersion": 11, "ownerViewVersion": 3])
       report["statusAfterRestart"] = try await socket.request("data.status", [:])["result"] ?? NSNull()
       report["agentAfterRestart"] = try await agent(socket)
       report["tccAfterRestart"] = tcc()
@@ -173,14 +176,14 @@ final class HelperSocket {
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.activates = false
     let running = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
-    for _ in 0..<200 where !FileManager.default.fileExists(atPath: HelperPaths.socket.path) { await sleepSeconds(0.05) }
+    for _ in 0..<200 where !FileManager.default.fileExists(atPath: helperSocket) { await sleepSeconds(0.05) }
     await sleepSeconds(0.5)
     return running
   }
   static func connect() async throws -> HelperSocket {
     var last: Error?
     for _ in 0..<40 {
-      do { return try HelperSocket(path: HelperPaths.socket.path) } catch { last = error; await sleepSeconds(0.25) }
+      do { return try HelperSocket(path: helperSocket) } catch { last = error; await sleepSeconds(0.25) }
     }
     throw last ?? JourneyFailure.failed("no helper socket")
   }

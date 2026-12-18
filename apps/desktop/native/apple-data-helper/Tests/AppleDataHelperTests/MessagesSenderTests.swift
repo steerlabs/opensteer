@@ -1,7 +1,8 @@
 import XCTest
 
-@testable import ComputerUseCore
-@testable import ComputerUseTestSupport
+import OpensteerAppleData
+
+@testable import AppleDataHelperKit
 
 /// Every way a send can go wrong, written before the helper's sender: an
 /// agent's send never becomes a macOS consent prompt, nothing it wrote is
@@ -126,7 +127,7 @@ final class MessagesSenderTests: XCTestCase {
       let recorder = Recorder()
       let error = await refusal(provider(automation: state, recorder: recorder), toChat)
       XCTAssertEqual(error?.code, .permissionRequired, "\(state)")
-      XCTAssertEqual(error?.message, "Sending in Messages needs macOS Automation permission for Opensteer Computer Use.")
+      XCTAssertEqual(error?.message, "Sending in Messages needs macOS Automation permission for Opensteer Apple Data.")
       XCTAssertTrue(recorder.requests.isEmpty)
     }
     let recorder = Recorder()
@@ -219,7 +220,7 @@ final class MessagesSenderTests: XCTestCase {
         exitCode: 1,
         stderr: "execution error: Not authorized to send Apple events to Messages. (-1743)\n"))
     XCTAssertEqual(error?.code, .permissionRequired)
-    XCTAssertEqual(error?.message, "Sending in Messages needs macOS Automation permission for Opensteer Computer Use.")
+    XCTAssertEqual(error?.message, "Sending in Messages needs macOS Automation permission for Opensteer Apple Data.")
   }
 
   func testASendThatMayHaveHappenedIsUnknownNeverAFailure() {

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OpensteerAppleData
 
 struct MessagesFiles {
   let databasePath: String

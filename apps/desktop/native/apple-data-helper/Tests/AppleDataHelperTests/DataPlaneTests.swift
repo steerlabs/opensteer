@@ -1,7 +1,8 @@
 import XCTest
 
-@testable import ComputerUseCore
-@testable import ComputerUseTestSupport
+import OpensteerAppleData
+
+@testable import AppleDataHelperKit
 
 /// Every way one `data.invoke` can be refused before or after it reaches an
 /// app, written before the data plane: the helper checks what the Host
@@ -45,8 +46,8 @@ final class DataPlaneTests: XCTestCase {
     contract: String? = nil,
     effect: DataEffect = .read,
     access: DataAccess = .read
-  ) -> Wire.DataInvokeParams {
-    Wire.DataInvokeParams(
+  ) -> DataInvokeParams {
+    DataInvokeParams(
       access: access,
       arguments: [:],
       contract: contract ?? (effect == .read ? readContract : writeContract),
@@ -57,7 +58,7 @@ final class DataPlaneTests: XCTestCase {
   }
 
   private func refusal(
-    _ plane: DataPlane, _ params: Wire.DataInvokeParams
+    _ plane: DataPlane, _ params: DataInvokeParams
   ) async -> HelperError? {
     do {
       _ = try await plane.invoke(params, budget: .unlimited)
@@ -77,7 +78,7 @@ final class DataPlaneTests: XCTestCase {
         providers: ["apple-messages": provider],
         grantReader: FakeGrants([.fullDiskAccess: .granted, .contacts: contacts, .automation: .granted]))
     }
-    func request(_ operation: String, _ effect: DataEffect) -> Wire.DataInvokeParams {
+    func request(_ operation: String, _ effect: DataEffect) -> DataInvokeParams {
       invocation(definitionId: "apple-messages", operation: operation,
         contract: DataContracts.operations["apple-messages"]![operation]!.contract,
         effect: effect, access: .readWrite)
@@ -166,13 +167,13 @@ final class DataPlaneTests: XCTestCase {
     XCTAssertEqual(refused?.code, .permissionRequired)
     XCTAssertEqual(
       refused?.message,
-      "Sending in Messages needs macOS Automation permission for Opensteer Computer Use.")
+      "Sending in Messages needs macOS Automation permission for Opensteer Apple Data.")
     let writesOnly = plane(reads: .denied, writes: .granted)
     let written = await refusal(writesOnly, write)
     XCTAssertNil(written)
     let unread = await refusal(writesOnly, invocation())
     XCTAssertEqual(
-      unread?.message, "Reading Messages needs macOS Full Disk Access for Opensteer Computer Use.")
+      unread?.message, "Reading Messages needs macOS Full Disk Access for Opensteer Apple Data.")
   }
 
   /// A read asks macOS about its own grant and nothing else: every other grant
@@ -194,7 +195,7 @@ final class DataPlaneTests: XCTestCase {
       plane(reads: .denied, restarting: [.fullDiskAccess], provider: provider), invocation())
     XCTAssertEqual(error?.code, .failed)
     XCTAssertEqual(
-      error?.message, "Opensteer Computer Use is restarting to finish setup. Try again in a moment.")
+      error?.message, "Opensteer Apple Data is restarting to finish setup. Try again in a moment.")
     XCTAssertEqual(provider.calls, 0)
   }
 
@@ -211,7 +212,7 @@ final class DataPlaneTests: XCTestCase {
     let error = await refusal(plane(reader: reader, provider: provider), invocation())
     XCTAssertEqual(error?.code, .failed)
     XCTAssertEqual(
-      error?.message, "Opensteer Computer Use is restarting to finish setup. Try again in a moment.")
+      error?.message, "Opensteer Apple Data is restarting to finish setup. Try again in a moment.")
     XCTAssertEqual(provider.calls, 0)
   }
 

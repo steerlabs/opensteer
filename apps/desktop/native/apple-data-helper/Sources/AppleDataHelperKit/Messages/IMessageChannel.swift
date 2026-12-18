@@ -152,6 +152,9 @@ public actor IMessageChannel {
   private let accountSource: @Sendable () async throws -> IMessageAccount?
   private let outbox: MessagesOutbox
   private let recordsURL: URL
+  /// Where Opensteer Computer Use recorded the sends it made while it served
+  /// this channel; nil where there was none.
+  private let earlierRecordsURL: URL?
   private let now: @Sendable () -> Date
   private var claims: [String: (owner: String, expiresAt: Date)] = [:]
   private var checkedAccount: (account: IMessageAccount?, at: Date)?
@@ -166,13 +169,15 @@ public actor IMessageChannel {
   init(
     databasePath: String, clock: DataClock,
     account: @escaping @Sendable () async throws -> IMessageAccount?,
-    outbox: MessagesOutbox, sendRecords: URL, now: @escaping @Sendable () -> Date = { Date() }
+    outbox: MessagesOutbox, sendRecords: URL, earlierSendRecords: URL? = nil,
+    now: @escaping @Sendable () -> Date = { Date() }
   ) {
     path = databasePath
     self.clock = clock
     accountSource = account
     self.outbox = outbox
     recordsURL = sendRecords
+    earlierRecordsURL = earlierSendRecords
     self.now = now
   }
 
@@ -195,8 +200,8 @@ public actor IMessageChannel {
         }
       },
       outbox: .shared,
-      sendRecords: home.appendingPathComponent(
-        "Library/Application Support/Opensteer/Computer Use/imessage-sends.json"))
+      sendRecords: HelperIdentity.sendRecords,
+      earlierSendRecords: HelperIdentity.earlierSendRecords)
   }
 
   /// Asks Messages which account it uses for iMessage, without sending anything.
@@ -355,6 +360,9 @@ public actor IMessageChannel {
     // Decided before any suspension, so two asks for one delivery at once —
     // a Runner restarted while its first ask still ran — send it once.
     if let running = sending[key] { return try await running.value }
+    // Read again for every send: another Opensteer on this Mac that still runs
+    // the earlier helper may have recorded one since this process started.
+    try adoptEarlierRecords()
     if let record = try recorded()[key] {
       guard let sentAt = record.sentAt else { throw Self.unconfirmedSend() }
       return IMessageReceipt(key: record.key, sentAt: sentAt)
@@ -447,20 +455,34 @@ public actor IMessageChannel {
     )
   }
 
+  /// Takes over every delivery the earlier helper recorded and this one has not,
+  /// so none is ever sent twice. Where both know one, this helper's own record
+  /// is the later word. The earlier file is left as it is.
+  func adoptEarlierRecords() throws {
+    guard let earlierRecordsURL else { return }
+    let own = try recorded()
+    let all = try Self.load(earlierRecordsURL).merging(own) { _, own in own }
+    if all.count > own.count { try save(all) }
+  }
+
   private func recorded() throws -> [String: IMessageSendRecord] {
     if let records { return records }
+    let loaded = try Self.load(recordsURL)
+    records = loaded
+    return loaded
+  }
+
+  private static func load(_ url: URL) throws -> [String: IMessageSendRecord] {
     do {
       let loaded = try JSONCoding.decoder.decode(
-        [String: IMessageSendRecord].self, from: Data(contentsOf: recordsURL))
+        [String: IMessageSendRecord].self, from: Data(contentsOf: url))
       guard loaded.allSatisfy({ $0.key == $0.value.key }) else {
         throw HelperError(.failed, "The iMessage send history is unreadable. No reply was sent.")
       }
-      records = loaded
       return loaded
     } catch let error as NSError
       where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError
     {
-      records = [:]
       return [:]
     }
   }

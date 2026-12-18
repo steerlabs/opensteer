@@ -1,6 +1,8 @@
 import Foundation
 
-@testable import ComputerUseCore
+import OpensteerAppleData
+
+@testable import AppleDataHelperKit
 
 func messagesSendOutcome(_ ending: OsascriptOutcome) -> HelperError? {
   do {
