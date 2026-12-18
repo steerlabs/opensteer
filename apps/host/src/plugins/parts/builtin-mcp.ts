@@ -134,7 +134,8 @@ export class BuiltinMcp {
         void this.#list(
           deviceId,
           runnerId,
-          [...failed.keys()],
+          // A call may have opened its session, and saved its list, by now.
+          [...failed.keys()].filter((key) => !sessions.has(key)),
           current,
           sessions,
           Math.min(retryMs * 2, maxRetryMs),
