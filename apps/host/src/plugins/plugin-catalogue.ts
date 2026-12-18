@@ -1,3 +1,4 @@
+import { serverProvider } from "./server-provider.js";
 import { createHash } from "node:crypto";
 import { OpensteerError, type UserId } from "@opensteer/core";
 import type {
@@ -264,28 +265,34 @@ export class PluginCatalogue {
         version: item.version,
         hasPage: item.pageSource !== null,
         taskId: item.threadId,
-        server: item.server ? this.#summary(placement, item.installations) : null,
+        server: item.server
+          ? this.#summary(
+              placement,
+              item.installations,
+              !item.sandbox && item.serverKind !== "start",
+            )
+          : null,
         shared: item.shared,
         updatedAt: item.updatedAt.toISOString(),
       },
       namespace: item.namespace,
       sandbox: item.sandbox,
       providers: (item.installations ?? []).map((installation) => ({
-        alias: `app_server_${installation.installationId === item.id ? (item.transportId ?? item.id) : installation.installationId}`,
+        alias: serverProvider(item, installation.installationId),
         installation,
       })),
-      provider: item.server
-        ? `app_server_${placement && placement.installationId !== item.id ? placement.installationId : (item.transportId ?? item.id)}`
-        : null,
+      provider: item.server ? serverProvider(item, placement?.installationId) : null,
       localUrl: placement?.port ? `http://127.0.0.1:${placement.port}` : null,
     };
   }
 
   #summary(
     placement: PluginPlacement | null,
-    installations: PluginRecord["installations"] = [],
+    installations: PluginRecord["installations"],
+    multiple: boolean,
   ): PluginServerSummaryView {
     return {
+      multiple,
       installations: installations.flatMap((row) =>
         row.deviceId && row.version !== null
           ? [
@@ -321,7 +328,11 @@ export class PluginCatalogue {
     if (!server) return null;
     const { placement } = plugin;
     return {
-      ...this.#summary(placement, plugin.installations),
+      ...this.#summary(
+        placement,
+        plugin.installations,
+        !plugin.version?.sandbox && server.kind !== "start",
+      ),
       kind: server.kind,
       desiredState: placement?.desiredState ?? "stopped",
       lastError: placement?.lastError?.slice(0, 2_000) ?? null,

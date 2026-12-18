@@ -144,6 +144,7 @@ const installedPlugin = z.object({
       computerId: z.string().nullable(),
       state: z.string(),
       localUrl: z.string().optional(),
+      multiple: z.boolean().optional(),
       installations: z
         .array(
           z.object({

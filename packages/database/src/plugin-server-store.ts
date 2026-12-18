@@ -541,6 +541,23 @@ export class PluginServerStore {
       stage.version !== version
     )
       throw placementConflict();
+    // Recheck under the plugin lock. An install may have landed while a sandbox built.
+    const sibling = await tx
+      .selectFrom("pluginVersions as version")
+      .innerJoin("pluginServers as other", "other.pluginId", "version.pluginId")
+      .select("other.installationId")
+      .where("version.pluginId", "=", row.pluginId)
+      .where("version.version", "=", version)
+      .where((eb) =>
+        eb.or([
+          eb("version.sandbox", "is not", null),
+          sql<boolean>`version.server->>'kind' = 'start'`,
+        ]),
+      )
+      .where("other.retired", "=", false)
+      .where("other.installationId", "!=", installationId)
+      .executeTakeFirst();
+    if (sibling) throw placementConflict();
     if (stage.deferred) {
       if (row.retired || row.computerId !== stage.computerId || row.version === null)
         throw placementConflict();
@@ -595,7 +612,7 @@ export class PluginServerStore {
         generation,
         generationFloor: generation,
         port,
-        desiredState: "stopped",
+        desiredState: current.desiredState,
         lastError: null,
         launchPending: false,
         launchDigest: serverSnapshotDigest(descriptor),

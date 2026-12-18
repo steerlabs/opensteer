@@ -10,6 +10,7 @@ import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/acces
 import {
   AgentConnectionStore,
   connectionGrantsAsHeld,
+  coveredPluginServers,
   createDatabase,
   IntegrationPlatformStore,
   migrateToLatest,
@@ -118,9 +119,13 @@ async function fixture(test: TestContext) {
       const appId = start ? request.spec.appId : request.appId;
       const generation = start ? request.spec.generation : request.generation;
       if (start) {
-        const attempt = (await store.attempts({ pluginId: appId, generation }))[0];
+        if (!request.spec.snapshotDigest && request.spec.folder.computerId !== _runnerId)
+          throw new Error("Agent home belongs to the Home computer");
+        const placement = await store.forComputer(home.userId, appId, _runnerId);
+        const resourceId = placement?.installationId ?? appId;
+        const attempt = (await store.attempts({ pluginId: resourceId, generation }))[0];
         expect(attempt).toMatchObject({
-          resourceId: appId,
+          resourceId,
           generation,
           runnerBootId: connection.bootId,
           runnerConnectionId: connection.connectionId,
@@ -185,11 +190,25 @@ async function fixture(test: TestContext) {
       ),
       notices: { pluginChanged: () => {}, dataChanged: () => {} },
       agentHome: async () => home.agentHome,
-      files: async () => {
-        throw new Error("This fixture uses in-place source");
-      },
-      runnerForDevice: async () => home.runnerId,
-      deviceId: async () => deviceId,
+      files: async () => ({ list: vi.fn(), download: vi.fn() }),
+      runnerForDevice: async (id) =>
+        (
+          await database
+            .selectFrom("deviceDrivers")
+            .select("runnerId")
+            .where("deviceId", "=", id)
+            .where("role", "=", "self")
+            .executeTakeFirstOrThrow()
+        ).runnerId,
+      deviceId: async (id) =>
+        (
+          await database
+            .selectFrom("deviceDrivers")
+            .select("deviceId")
+            .where("runnerId", "=", id)
+            .where("role", "=", "self")
+            .executeTakeFirstOrThrow()
+        ).deviceId,
     });
     test.onTestFinished(() => booted.close());
     return booted;
@@ -263,6 +282,8 @@ async function fixture(test: TestContext) {
   return {
     database,
     databaseUrl: clone.url,
+    connection,
+    sources,
     home,
     deviceId,
     store,
@@ -352,8 +373,8 @@ async function versioned(f: Awaited<ReturnType<typeof fixture>>, servers: readon
     for (const [index, server] of servers.entries())
       await sql`insert into plugin_versions (plugin_id, version, server, created_at)
         values (${pluginId}, ${index + 1}, ${JSON.stringify(server)}::jsonb, now())`.execute(tx);
-    await sql`insert into plugin_servers (plugin_id, computer_id, version, generation, desired_state)
-      values (${pluginId}, ${f.home.runnerId}, ${servers.length}, ${servers.length}, 'stopped')`.execute(
+    await sql`insert into plugin_servers (installation_id, plugin_id, computer_id, version, generation, desired_state)
+      values (${pluginId}, ${pluginId}, ${f.home.runnerId}, ${servers.length}, ${servers.length}, 'stopped')`.execute(
       tx,
     );
   });
@@ -1002,7 +1023,81 @@ async function otherComputer(f: Awaited<ReturnType<typeof fixture>>, deviceId: t
   return { otherRunnerId, otherDeviceId };
 }
 
-it("installs one server twice, preserves device rules and updates an offline copy on reconnect", async (test) => {
+async function retiredStart(test: TestContext, spec: object) {
+  const f = await fixture(test);
+  const { otherRunnerId, otherDeviceId } = await otherComputer(f, f.deviceId);
+  const owner = f.home.userId;
+  const pluginId = await versioned(f, [
+    { kind: "start", spec: { folder: f.home.agentHome, command: "start", ...spec } },
+  ]);
+  f.reconnectData();
+  await f.part.uninstall({
+    owner,
+    pluginId,
+    deviceId: f.deviceId,
+    command: {
+      type: "plugins.server.uninstall",
+      pluginId,
+      deviceId: f.deviceId,
+      idempotencyKey: "remove",
+    },
+  });
+  await f.part.reconcile(otherRunnerId);
+  const install = () =>
+    f.part.install({
+      owner,
+      pluginId,
+      deviceId: otherDeviceId,
+      command: {
+        type: "plugins.server.install",
+        pluginId,
+        deviceId: otherDeviceId,
+        idempotencyKey: "install",
+      },
+    });
+  return { f, owner, pluginId, otherRunnerId, install };
+}
+
+it("records a crash against the new installation after uninstall and reinstall elsewhere", async (test) => {
+  const { f, owner, pluginId, otherRunnerId, install } = await retiredStart(test, {
+    snapshotDigest: "a".repeat(64),
+  });
+  await install();
+  const row = (await f.store.forComputer(owner, pluginId, otherRunnerId))!;
+  expect(row.installationId).not.toBe(pluginId);
+  await f.part.onAppState(otherRunnerId, f.connection.connectionId, {
+    appId: pluginId,
+    generation: row.generation,
+    state: "failed",
+    error: "crashed",
+  });
+  expect(await f.store.get(owner, row.installationId)).toMatchObject({ lastError: "crashed" });
+  expect(f.part.observed(row.installationId, row.generation)).toBe("failed");
+  expect(await f.store.get(owner, pluginId)).toMatchObject({ lastError: null, retired: true });
+});
+
+it("snapshots Agent home for a start server reinstalled on another computer", async (test) => {
+  const { f, owner, pluginId, install, otherRunnerId } = await retiredStart(test, {});
+  const digest = "b".repeat(64);
+  const snapshot = vi.spyOn(f.sources, "snapshot").mockResolvedValue(digest);
+  await install();
+  expect(snapshot).toHaveBeenCalledWith(
+    expect.objectContaining({ agentHome: f.home.agentHome, folder: f.home.agentHome }),
+  );
+  expect(await f.store.forComputer(owner, pluginId, otherRunnerId)).toMatchObject({
+    descriptor: { spec: { snapshotDigest: digest } },
+    desiredState: "running",
+  });
+});
+
+it("refuses to reinstall source on target on a different computer", async (test) => {
+  const { install } = await retiredStart(test, { sourceOnTarget: true });
+  await expect(install()).rejects.toThrow(
+    "Publish a snapshot from Agent home to move this server.",
+  );
+});
+
+async function twoInstallations(test: TestContext) {
   const f = await fixture(test);
   const { otherRunnerId, otherDeviceId } = await otherComputer(f, f.deviceId);
   const owner = f.home.userId;
@@ -1147,6 +1242,156 @@ it("installs one server twice, preserves device rules and updates an offline cop
     `app_server_${pluginId}`,
     `app_server_${id}`,
   ]);
+  return {
+    f,
+    server,
+    owner,
+    pluginId,
+    otherRunnerId,
+    otherDeviceId,
+    online,
+    install,
+    id,
+    view,
+    summary,
+    change,
+    catalogue,
+  };
+}
+
+it("reads secret status only for the chosen installation", async (test) => {
+  const { f, server, owner, pluginId, id, otherRunnerId, otherDeviceId } =
+    await twoInstallations(test);
+  const descriptor = {
+    ...launchWithData,
+    launch: { ...launchWithData.launch, secrets: [{ name: "TOKEN", title: "Token" }] },
+  };
+  await sql`update plugin_versions set server=${JSON.stringify(descriptor)}::jsonb where plugin_id=${pluginId}`.execute(
+    f.database,
+  );
+  const read = vi.spyOn(f.store, "readSecrets");
+  await expect(server.secrets.list(owner, pluginId)).rejects.toThrow("Choose a device");
+  expect(read).not.toHaveBeenCalled();
+  expect(await server.secrets.list(owner, pluginId, otherDeviceId)).toEqual([
+    { name: "TOKEN", title: "Token", stored: false },
+  ]);
+  expect(read).toHaveBeenCalledWith(owner, id, otherRunnerId, pluginId);
+});
+
+it("keeps the server called by a sandbox on one device", async (test) => {
+  const { f, owner, server, install, catalogue, summary } = await twoInstallations(test);
+  expect((await summary()).multiple).toBe(true);
+  const pluginId = await versioned(f, [attached]);
+  await sql`update plugin_versions set sandbox='{"deploymentId":"fixture"}'::jsonb where plugin_id=${pluginId}`.execute(
+    f.database,
+  );
+  await expect(
+    server.install({ ...install, pluginId, command: { ...install.command, pluginId } }),
+  ).rejects.toThrow("This plugin has a sandbox");
+  expect((await catalogue.row(owner, pluginId))?.summary.server).toMatchObject({
+    multiple: false,
+    installations: [{ deviceId: f.deviceId }],
+  });
+  expect((await catalogue.detail(owner, pluginId))?.server?.multiple).toBe(false);
+});
+
+it("asks before widening a saved installation rule while the plugin is off", async (test) => {
+  const { f, owner, pluginId, change, view } = await twoInstallations(test);
+  const set = async (key: string, edit: Parameters<typeof setAccessRule>[1]["change"]) => {
+    const widens = vi.fn(async () => {});
+    await setAccessRule(
+      f.database,
+      { type: "access.set", change: edit, idempotencyKey: key },
+      {
+        ownerUserId: owner,
+        widens,
+        identity: {
+          type: "access.set",
+          idempotencyKey: key,
+          requestedBy: owner,
+          authoritySource: { kind: "person" },
+          request: { change: edit },
+        },
+      },
+    );
+    return widens;
+  };
+  await set("off", { kind: "plugin", pluginId, source: { kind: "plugin" }, rule: "refuse" });
+  expect((await view()).sources.map((s) => s.decision)).toEqual(["refuse", "refuse"]);
+  expect(
+    await set("tools", { ...change, rule: undefined, tools: { kind: "all" } }),
+  ).toHaveBeenCalledOnce();
+  expect(await set("allow", { ...change, rule: "allow" })).toHaveBeenCalledOnce();
+  expect((await view()).sources).toMatchObject([
+    { decision: "refuse", own: "refuse" },
+    { decision: "allow", own: "allow" },
+  ]);
+  await set("off-again", { kind: "plugin", pluginId, source: { kind: "plugin" }, rule: "refuse" });
+  expect(await set("ask-again", change)).toHaveBeenCalledOnce();
+  expect((await view()).sources.map((s) => s.decision)).toEqual(["refuse", "ask"]);
+  expect(
+    await f.database
+      .selectFrom("pluginAgentSettings")
+      .select("decision")
+      .where("pluginId", "=", pluginId)
+      .executeTakeFirst(),
+  ).toEqual({ decision: "ask" });
+});
+
+it("activates an earlier version while one running installation is offline", async (test) => {
+  const { f, owner, server, pluginId, online, otherRunnerId, summary } =
+    await twoInstallations(test);
+  const publisher = publisherOver(f, server);
+  await publisher.publish(
+    { owner },
+    {
+      type: "plugins.publish",
+      pluginId,
+      idempotencyKey: "update",
+      name: "Versioned",
+      parts: {
+        server: { kind: "attach", url: "http://127.0.0.1:9876", targetDeviceId: f.deviceId },
+      },
+    },
+  );
+  await server.reconcile(otherRunnerId);
+  expect((await summary()).installations).toMatchObject([
+    { version: 2, state: "running" },
+    { version: 2, state: "running" },
+  ]);
+  online.delete(otherRunnerId);
+  await publisher.activate(
+    { owner },
+    { type: "plugins.version.activate", pluginId, version: 1, idempotencyKey: "back" },
+  );
+  expect((await summary()).installations).toMatchObject([
+    { version: 1, state: "running" },
+    { version: 2, state: "offline", desiredState: "running" },
+  ]);
+  online.add(otherRunnerId);
+  await server.reconcile(otherRunnerId);
+  expect((await summary()).installations).toMatchObject([
+    { version: 1, state: "running" },
+    { version: 1, state: "running" },
+  ]);
+});
+
+it("installs one server twice, preserves device rules and updates an offline copy on reconnect", async (test) => {
+  const {
+    f,
+    server,
+    owner,
+    pluginId,
+    otherRunnerId,
+    otherDeviceId,
+    online,
+    install,
+    id,
+    view,
+    summary,
+    catalogue,
+  } = await twoInstallations(test);
+  const deviceId = otherDeviceId;
   online.delete(otherRunnerId);
   const publisher = publisherOver(f, server);
   await publisher.publish(
@@ -1241,6 +1486,15 @@ it("installs one server twice, preserves device rules and updates an offline cop
     },
   });
   expect(await server.selectInstallation(owner, pluginId)).toBe(id);
+  expect((await catalogue.row(owner, pluginId))?.providers).toMatchObject([
+    { alias: `app_server_${pluginId}` },
+  ]);
+  const [grant] = await connectionGrantsAsHeld(f.database, owner, [
+    { scope: "selected", tasks: false, resources: [{ kind: "device", deviceId }] },
+  ]);
+  expect(coveredPluginServers(grant!)).toMatchObject([
+    { pluginId, installationId: id, transportId: pluginId },
+  ]);
   expect((await summary()).installations).toMatchObject([
     { deviceId, version: 3, state: "running" },
   ]);

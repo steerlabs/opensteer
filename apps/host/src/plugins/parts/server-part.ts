@@ -76,6 +76,7 @@ import {
   type PluginTunnel,
 } from "../plugin-tunnel.js";
 import { ServerMcp, type ServerAttempt, type ServerToolCall } from "./server-mcp.js";
+import { serverInstallation } from "../server-provider.js";
 import { ServerSecrets } from "./server-secrets.js";
 import { serverSourceFolder, type ServerSources, type SnapshotClaims } from "./server-source.js";
 
@@ -162,7 +163,7 @@ export class ServerPart {
   readonly #mutations = new KeyedMutationQueue();
   readonly #computers = new Map<RunnerId, Computer>();
   readonly #actual = new Map<string, Observation>();
-  readonly #httpIds = new Map<string, { owner: UserId; pluginId: string }>();
+  readonly #httpIds = new Map<string, { owner: UserId; installationId: string }>();
   readonly #staging = new Set<string>();
   readonly #unconfirmedMcpStops = new Map<string, string>();
 
@@ -211,21 +212,23 @@ export class ServerPart {
         await this.assertServerSupported(runnerId, input.server.kind);
 
         const onTarget = await store.forComputer(input.owner, input.pluginId, runnerId);
-        const primary =
-          onTarget ?? (await store.get(input.owner, input.installationId ?? input.pluginId));
-        const before =
-          onTarget ??
-          (input.server.kind === "start" || primary?.descriptor?.kind === "start" ? primary : null);
-        const installationId =
-          before?.installationId ?? (primary ? createIntegrationId("server") : input.pluginId);
-        if (
-          input.server.kind === "start" &&
-          (await store.installations(input.owner, input.pluginId)).length > 1
-        )
+        const sandbox = input.command.type === "plugins.publish" && !!input.command.parts.sandbox;
+        const single = input.server.kind === "start" || sandbox;
+        const live = single ? await store.installations(input.owner, input.pluginId) : [];
+        if (live.length > 1)
           throw refused(
             "conflict",
-            "Choose one installation before publishing a page or start server.",
+            sandbox
+              ? "Choose one installation before publishing a sandbox."
+              : "Choose one installation before publishing a page or start server.",
           );
+        const primary =
+          live[0] ??
+          onTarget ??
+          (await store.get(input.owner, input.installationId ?? input.pluginId));
+        const before = single || primary?.descriptor?.kind === "start" ? primary : onTarget;
+        const installationId =
+          before?.installationId ?? (primary ? createIntegrationId("server") : input.pluginId);
         if (
           input.server.kind === "start" ||
           !before ||
@@ -274,18 +277,30 @@ export class ServerPart {
 
   async selectInstallation(owner: UserId, pluginId: string, deviceId?: DeviceId) {
     const rows = await this.#options.store.installations(owner, pluginId);
-    if (!deviceId && rows.length > 1)
-      throw raisedBeforeEffect(refused("bad_request", "Choose a device for this plugin server."));
-    const row = deviceId ? rows.find((row) => row.deviceId === deviceId) : rows[0];
-    if (!row) throw raisedBeforeEffect(notFound());
-    return row.installationId;
+    try {
+      return serverInstallation(rows, deviceId).installationId;
+    } catch (error) {
+      throw raisedBeforeEffect(asFailure(error));
+    }
   }
 
   async install(input: ServerCommand & { deviceId: DeviceId }): Promise<{ version: number }> {
     const runnerId = await this.#options.runnerForDevice(input.deviceId);
     const plugin = await this.#plugins.get(input.owner, input.pluginId);
     if (!plugin?.version?.server) throw raisedBeforeEffect(notFound());
-    if (plugin.version.server.kind === "start" && plugin.placement)
+    if (
+      plugin.version.sandbox &&
+      plugin.placement &&
+      plugin.placement.computerId !== runnerId &&
+      input.command.type === "plugins.server.install"
+    )
+      throw raisedBeforeEffect(
+        refused(
+          "conflict",
+          "This plugin has a sandbox. Its server runs on one computer at a time.",
+        ),
+      );
+    if ((plugin.version.server.kind === "start" || plugin.version.sandbox) && plugin.placement)
       return this.place({
         ...input,
         installationId: plugin.placement.installationId,
@@ -305,6 +320,12 @@ export class ServerPart {
         ((await store.get(input.owner, input.pluginId))
           ? createIntegrationId("server")
           : input.pluginId);
+      if (
+        descriptor.kind === "start" &&
+        !descriptor.spec.snapshotDigest &&
+        descriptor.spec.folder.computerId !== runnerId
+      )
+        return this.#move({ ...input, installationId, version, runnerId }, true);
       const staged = await this.#stage(
         { ...input, installationId },
         before,
@@ -374,123 +395,124 @@ export class ServerPart {
         return result;
       }
     }
-    return this.#mutations.run(input.pluginId, async () => {
-      const { store, sources, files, agentHome } = this.#options;
-      const before = await store.get(input.owner, input.installationId ?? input.pluginId);
-      const plugin = await this.#plugins.get(input.owner, input.pluginId);
-      if (
-        !before?.descriptor ||
-        !plugin?.version ||
-        before.version !== input.version ||
-        plugin.version.version !== input.version
-      )
-        throw raisedBeforeEffect(notFound());
-      try {
-        await this.#admit(store.database, input, input.runnerId);
-        // Kept for 0.1.808: refuse before reserving a version or snapshotting Agent home.
-        await this.assertServerSupported(
-          input.runnerId,
-          before.descriptor.kind,
-          before.descriptor.platforms,
+    return this.#mutations.run(input.pluginId, () => this.#move(input, false));
+  }
+
+  async #move(input: ServerCommand & { version: number; runnerId: RunnerId }, reinstall: boolean) {
+    const { store, sources, files, agentHome } = this.#options;
+    const before = await store.get(input.owner, input.installationId ?? input.pluginId);
+    const plugin = await this.#plugins.get(input.owner, input.pluginId);
+    if (
+      !plugin?.version?.server ||
+      plugin.version.version !== input.version ||
+      (reinstall ? plugin.installations.length > 0 : before?.version !== input.version)
+    )
+      throw raisedBeforeEffect(notFound());
+    try {
+      await this.#admit(store.database, input, input.runnerId);
+      // Kept for 0.1.808: refuse before reserving a version or snapshotting Agent home.
+      await this.assertServerSupported(
+        input.runnerId,
+        plugin.version.server.kind,
+        plugin.version.server.platforms,
+      );
+    } catch (error) {
+      throw raisedBeforeEffect(asFailure(error));
+    }
+    if (!reinstall && before?.computerId === input.runnerId) return { version: input.version };
+    const callerKey = input.authority?.caller.key ?? `person:${input.owner}`;
+    const publishKey = JSON.stringify([
+      reinstall ? "server.install" : "server.place",
+      "idempotencyKey" in input.command ? input.command.idempotencyKey : "",
+    ]);
+    const sameVersion = Boolean(plugin.version.sandbox);
+    const reservation = sameVersion
+      ? undefined
+      : await this.#plugins.reserve({
+          ownerId: input.owner,
+          pluginId: input.pluginId,
+          name: plugin.name,
+          callerKey,
+          publishKey,
+          source: plugin.source,
+          admit: async (tx) => {
+            await this.#admit(tx, input, input.runnerId);
+          },
+        });
+    if (reservation?.kind === "replay") return { version: reservation.receipt.version };
+    await this.#admit(store.database, input, input.runnerId);
+    let descriptor = plugin.version.server;
+    if (descriptor.kind === "start" && !descriptor.spec.snapshotDigest) {
+      if (descriptor.spec.sourceOnTarget || sameVersion)
+        throw raisedBeforeEffect(
+          refused("conflict", "Publish a snapshot from Agent home to move this server."),
         );
-      } catch (error) {
-        throw raisedBeforeEffect(asFailure(error));
-      }
-      if (before.computerId === input.runnerId) return { version: input.version };
-      const callerKey = input.authority?.caller.key ?? `person:${input.owner}`;
-      const publishKey = JSON.stringify([
-        "server.place",
-        "idempotencyKey" in input.command ? input.command.idempotencyKey : "",
-      ]);
-      const sameVersion = Boolean(plugin.version.sandbox);
-      const reservation = sameVersion
-        ? undefined
-        : await this.#plugins.reserve({
+      const root = await agentHome();
+      await this.#admit(store.database, input, root.computerId, undefined, "files");
+      const digest = await sources.snapshot({
+        files: await files(),
+        agentHome: root,
+        folder: descriptor.spec.folder,
+        ...(input.signal ? { signal: input.signal } : {}),
+      });
+      descriptor = { ...descriptor, spec: { ...descriptor.spec, snapshotDigest: digest } };
+    }
+    const version = reservation?.nextVersion ?? input.version;
+    const staged = await this.#stage(
+      input,
+      before,
+      input.runnerId,
+      descriptor,
+      version,
+      reinstall || (before?.desiredState === "running" && !before.lastError),
+      true,
+    );
+    try {
+      // A personal mutation, as every version commit is: what it changes in the Home (a
+      // replaced plugin connection, an interface it reverts) is published once it commits.
+      await commitPersonalMutation(store.database, async (tx) => {
+        const admit: PluginAdmission = async (tx) => {
+          await this.#admit(tx, input, input.runnerId);
+        };
+        if (sameVersion) {
+          await store.commitPlacement(tx, {
             ownerId: input.owner,
             pluginId: input.pluginId,
+            installationId: staged.installationId,
+            version,
+            stagedServer: staged,
+            admit,
+          });
+        } else {
+          await this.#plugins.commitVersion(tx, {
+            ownerId: input.owner,
+            pluginId: input.pluginId,
+            nextVersion: version,
             name: plugin.name,
             callerKey,
             publishKey,
-            source: plugin.source,
-            admit: async (tx) => {
-              await this.#admit(tx, input, input.runnerId);
+            pageSource: plugin.version!.pageSource,
+            pages: plugin.version!.pages,
+            server: staged.descriptor,
+            stagedServer: staged,
+            binding: {
+              originConnectionId: null,
+              subject: { kind: "person" },
+              widening: "none",
             },
+            admit,
+            ...(input.authority ? { identity: input.authority.identity } : {}),
           });
-      if (reservation?.kind === "replay") return { version: reservation.receipt.version };
-      await this.#admit(store.database, input, input.runnerId);
-      let descriptor = before.descriptor;
-      if (descriptor.kind === "start" && !descriptor.spec.snapshotDigest) {
-        if (descriptor.spec.sourceOnTarget || sameVersion)
-          throw raisedBeforeEffect(
-            refused("conflict", "Publish a snapshot from Agent home to move this server."),
-          );
-        const root = await agentHome();
-        await this.#admit(store.database, input, root.computerId, undefined, "files");
-        const digest = await sources.snapshot({
-          files: await files(),
-          agentHome: root,
-          folder: descriptor.spec.folder,
-          ...(input.signal ? { signal: input.signal } : {}),
-        });
-        descriptor = { ...descriptor, spec: { ...descriptor.spec, snapshotDigest: digest } };
-      }
-      const version = reservation?.nextVersion ?? input.version;
-      const staged = await this.#stage(
-        input,
-        before,
-        input.runnerId,
-        descriptor,
-        version,
-        before.desiredState === "running" && !before.lastError,
-        true,
-      );
-      try {
-        // A personal mutation, as every version commit is: what it changes in the Home (a
-        // replaced plugin connection, an interface it reverts) is published once it commits.
-        await commitPersonalMutation(store.database, async (tx) => {
-          const admit: PluginAdmission = async (tx) => {
-            await this.#admit(tx, input, input.runnerId);
-          };
-          if (sameVersion) {
-            await store.commitPlacement(tx, {
-              ownerId: input.owner,
-              pluginId: input.pluginId,
-              installationId: staged.installationId,
-              version,
-              stagedServer: staged,
-              admit,
-            });
-          } else {
-            await this.#plugins.commitVersion(tx, {
-              ownerId: input.owner,
-              pluginId: input.pluginId,
-              nextVersion: version,
-              name: plugin.name,
-              callerKey,
-              publishKey,
-              pageSource: plugin.version!.pageSource,
-              pages: plugin.version!.pages,
-              server: staged.descriptor,
-              stagedServer: staged,
-              binding: {
-                originConnectionId: null,
-                subject: { kind: "person" },
-                widening: "none",
-              },
-              admit,
-              ...(input.authority ? { identity: input.authority.identity } : {}),
-            });
-          }
-        });
-      } catch (error) {
-        await this.#haltStaged(staged);
-        throw this.#stageFailure(error);
-      } finally {
-        this.#staging.delete(input.installationId ?? input.pluginId);
-      }
-      this.#changed(staged);
-      return { version };
-    });
+        }
+      });
+    } catch (error) {
+      await this.#haltStaged(staged);
+      throw this.#stageFailure(error);
+    } finally {
+      this.#staging.delete(input.installationId ?? input.pluginId);
+    }
+    this.#changed(staged);
+    return { version };
   }
 
   async start(input: ServerCommand): Promise<void> {
@@ -857,17 +879,18 @@ export class ServerPart {
     if (this.#computers.get(runnerId)?.connection.connectionId !== connectionId) return;
     const target = this.#httpIds.get(report.appId);
     if (!target) return;
-    const { pluginId } = target;
-    const stored = await this.#options.store.get(target.owner, pluginId);
+    const { installationId } = target;
+    const stored = await this.#options.store.get(target.owner, installationId);
     if (
       !stored ||
+      stored.retired ||
       stored.computerId !== runnerId ||
       stored.generation !== report.generation ||
       stored.descriptor?.kind !== "start" ||
       (stored.launchPending && report.state !== "running")
     )
       return;
-    this.#actual.set(pluginId, {
+    this.#actual.set(installationId, {
       runnerId,
       generation: report.generation,
       connectionId,
@@ -875,11 +898,11 @@ export class ServerPart {
     });
     if (report.state === "failed")
       await this.#options.store.setLastError(
-        pluginId,
+        installationId,
         report.generation,
         report.error ?? "The plugin server failed.",
       );
-    this.#notice(stored.ownerId, pluginId);
+    this.#notice(stored.ownerId, stored.pluginId);
   }
 
   async stopTaskServers(taskId: ThreadId, mode: ThreadAccessMode): Promise<void> {
@@ -1665,7 +1688,7 @@ export class ServerPart {
     if (server.descriptor.kind !== "start" || server.port === null) throw notFound();
     const { spec } = server.descriptor;
     const appId = httpId(server.descriptor.transportId ?? server.pluginId, server.pluginId);
-    this.#httpIds.set(appId, { owner: server.owner, pluginId: server.pluginId });
+    this.#httpIds.set(appId, { owner: server.owner, installationId: server.installationId });
     return {
       appId,
       version: server.version,

@@ -152,6 +152,8 @@ export const PluginAccountReadinessSchema = z.enum([
 export const PluginServerSummaryViewSchema = z.object({
   computerId: RunnerIdSchema.nullable(),
   state: AppStateSchema,
+  /** Whether the server can run on several computers at once. */
+  multiple: z.boolean().optional(),
   // Kept for 0.1.998: accept summaries from older Homes until they retire.
   installations: z
     .array(
@@ -664,7 +666,7 @@ export const pluginReads = {
   },
   /** What the plugin's server part declares as secrets, and which have values; never a value. */
   "plugins.server.secrets.list": {
-    input: z.strictObject({ pluginId: PluginIdSchema }),
+    input: z.strictObject({ pluginId: PluginIdSchema, deviceId: DeviceIdSchema.optional() }),
     output: z.object({
       secrets: z.array(PluginServerSecretViewSchema).max(localMcpMaxSecrets),
     }),

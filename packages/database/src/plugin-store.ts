@@ -106,6 +106,7 @@ export interface PluginInventoryItem {
   readonly sandbox: boolean;
   readonly pages: boolean;
   readonly server: boolean;
+  readonly serverKind: PluginServerDescriptor["kind"] | null;
   readonly transportId: string | null;
   readonly decision?: import("@opensteer/core").AccessDecision | null;
   readonly pageSource: PluginPageSource;
@@ -952,12 +953,16 @@ export class PluginStore {
         if (!version.server) {
           retiredServer ??= await this.#retire(tx, plugin.id, prior);
         } else if (prior && !sameServer) {
-          await new PluginServerStore(tx).activatePlacement(
-            tx,
-            prior,
-            version.version,
-            version.server,
-          );
+          // Online servers were stopped before activation. A running MCP installation
+          // that was offline keeps its generation and intent until reconnect reconciles it.
+          if (
+            !prior.retired &&
+            prior.desiredState === "running" &&
+            prior.descriptor?.kind !== "start" &&
+            version.server.kind !== "start"
+          )
+            continue;
+          await servers.activatePlacement(tx, prior, version.version, version.server);
         } else if (prior) {
           await tx
             .updateTable("pluginServers")
@@ -1066,6 +1071,7 @@ export class PluginStore {
         sql<boolean>`version.sandbox is not null`.as("sandbox"),
         sql<boolean>`version.pages is not null`.as("pages"),
         sql<boolean>`version.server is not null`.as("server"),
+        sql<PluginInventoryItem["serverKind"]>`version.server->>'kind'`.as("serverKind"),
         sql<string | null>`version.server->>'transportId'`.as("transportId"),
         sql<
           PluginInventoryItem["access"]

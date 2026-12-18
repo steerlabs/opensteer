@@ -186,7 +186,10 @@ export function grantCoverage(
       from named join plugin_servers installed on installed.plugin_id = entry->'target'->>'pluginId' where entry->>'kind' = 'plugin' and entry->'target'->>'kind' = 'installed'
     ), server_parts as (
       select placement.plugin_id as id, nullif(placement.installation_id, placement.plugin_id) as installation_id,
-        case when placement.installation_id = plugin.id then coalesce(version.server->>'transportId', plugin.id)
+        case when placement.installation_id = plugin.id or not exists (
+          select 1 from plugin_servers sibling where sibling.plugin_id = placement.plugin_id
+            and not sibling.retired and sibling.installation_id <> placement.installation_id
+        ) then coalesce(version.server->>'transportId', plugin.id)
           else placement.installation_id end as transport_id,
         case when bool_or(reached.writes) then 'read-write' else 'read' end as access,
         case when bool_and(reached.tools is not null) then (jsonb_agg(reached.tools)->0) end as tools
@@ -3314,13 +3317,23 @@ async function commandReach(
       if (!target) return outOfReach;
       const admission = await admitServerPlacement(database, execution, target);
       if (admission.answer === "not_found") return outOfReach;
+      const source =
+        installing && !placement && plugin && plugin.activeVersion !== null
+          ? (
+              await database
+                .selectFrom("pluginVersions")
+                .select("server")
+                .where("pluginId", "=", pluginId)
+                .where("version", "=", plugin.activeVersion)
+                .executeTakeFirst()
+            )?.server
+          : placement?.server;
       if (
         installing &&
-        placement &&
-        target !== placement.computerId &&
-        placement.server?.kind === "start" &&
-        !placement.server.spec.sourceOnTarget &&
-        !placement.server.spec.snapshotDigest &&
+        source?.kind === "start" &&
+        target !== source.spec.folder.computerId &&
+        !source.spec.sourceOnTarget &&
+        !source.spec.snapshotDigest &&
         (await admitPluginHomeSource(database, execution)).answer === "not_found"
       )
         return outOfReach;

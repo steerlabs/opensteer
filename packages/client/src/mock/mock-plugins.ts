@@ -1376,7 +1376,12 @@ export class MockPlugins {
       taskId: plugin.taskId ?? null,
       server: plugin.server
         ? {
-            ...(this.#installationsAvailable ? { installations: this.#installations(plugin) } : {}),
+            ...(this.#installationsAvailable
+              ? {
+                  multiple: plugin.sandbox === false && plugin.server.kind !== "start",
+                  installations: this.#installations(plugin),
+                }
+              : {}),
             computerId: plugin.server.computerId,
             state: plugin.server.state,
           }
@@ -1448,7 +1453,12 @@ export class MockPlugins {
         : null,
       server: plugin.server
         ? {
-            ...(this.#installationsAvailable ? { installations: this.#installations(plugin) } : {}),
+            ...(this.#installationsAvailable
+              ? {
+                  multiple: plugin.sandbox === false && plugin.server.kind !== "start",
+                  installations: this.#installations(plugin),
+                }
+              : {}),
             computerId: plugin.server.computerId,
             state: plugin.server.state,
             kind: plugin.server.kind,
@@ -1478,6 +1488,15 @@ export class MockPlugins {
           ]
         : [])
     );
+  }
+
+  #serverInstallation(plugin: MockPlugin, deviceId?: string) {
+    const rows = this.#installations(plugin);
+    if (!deviceId && rows.length > 1)
+      throw refusal("bad_request", "Choose a device for this plugin server.");
+    const row = deviceId ? rows.find((entry) => entry.deviceId === deviceId) : rows[0];
+    if (!row) throw refusal("not_found", "That item is unavailable.");
+    return { rows, row };
   }
 
   versions(plugin: MockPlugin) {
@@ -1969,12 +1988,14 @@ export class MockPlugins {
           truncated: false,
         });
       },
-      "plugins.server.secrets.list": async ({ pluginId }) => {
+      "plugins.server.secrets.list": async ({ pluginId, deviceId }) => {
         const plugin = this.find(pluginId);
         if (!plugin || plugin.sandbox !== false) await this.#ready();
         const found = this.#plugin(pluginId);
         if (!found.server) throw refusal("not_found", "This plugin has no server.");
-        return rpcSuccess({ secrets: found.server.secrets.map((secret) => ({ ...secret })) });
+        const { row: selected } = this.#serverInstallation(found, deviceId);
+        const secrets = found.server.secretsByDevice?.[selected.deviceId] ?? found.server.secrets;
+        return rpcSuccess({ secrets: secrets.map((secret) => ({ ...secret })) });
       },
       "plugins.get": async ({ pluginId }) => {
         const plugin = this.find(pluginId);
@@ -2197,6 +2218,15 @@ export class MockPlugins {
           !rows.some((row) => row.deviceId === deviceId)
         )
           throw refusal("not_found", "That item is unavailable.");
+        if (
+          command.type === "plugins.server.install" &&
+          plugin.sandbox !== false &&
+          rows.some((row) => row.deviceId !== deviceId)
+        )
+          throw refusal(
+            "conflict",
+            "This plugin has a sandbox. Its server runs on one computer at a time.",
+          );
         const installations = rows.filter(
           (row) =>
             row.deviceId !== deviceId &&
@@ -2214,8 +2244,10 @@ export class MockPlugins {
             },
           );
         const secretsByDevice = server.secretsByDevice ? { ...server.secretsByDevice } : undefined;
-        if (command.type === "plugins.server.uninstall" && secretsByDevice)
-          delete secretsByDevice[deviceId];
+        if (secretsByDevice)
+          for (const row of rows)
+            if (!installations.some((kept) => kept.deviceId === row.deviceId))
+              delete secretsByDevice[row.deviceId];
         const first = installations[0];
         plugin.server = {
           ...server,
@@ -2245,19 +2277,7 @@ export class MockPlugins {
           throw refusal("bad_request", "This plugin has no server to start or stop.");
         const state: "running" | "stopped" =
           command.type === "plugins.server.start" ? "running" : "stopped";
-        const rows = this.#installations(plugin);
-        const target = command.deviceId
-          ? rows.find((row) => row.deviceId === command.deviceId)
-          : rows.length === 1
-            ? rows[0]
-            : undefined;
-        if (!target)
-          throw refusal(
-            command.deviceId ? "not_found" : "bad_request",
-            command.deviceId
-              ? "That item is unavailable."
-              : "Choose a device for this plugin server.",
-          );
+        const { rows, row: target } = this.#serverInstallation(plugin, command.deviceId);
         const installations = rows.map((row) =>
           row.deviceId === target.deviceId
             ? { ...row, state, desiredState: state as "running" | "stopped", lastError: null }
@@ -2277,19 +2297,7 @@ export class MockPlugins {
       case "plugins.server.secrets.set": {
         const plugin = this.#plugin(command.pluginId);
         if (!plugin.server) throw refusal("not_found", "This plugin has no server.");
-        const installations = this.#installations(plugin);
-        const target = command.deviceId
-          ? installations.find((row) => row.deviceId === command.deviceId)
-          : installations.length === 1
-            ? installations[0]
-            : undefined;
-        if (!target)
-          throw refusal(
-            command.deviceId ? "not_found" : "bad_request",
-            command.deviceId
-              ? "That item is unavailable."
-              : "Choose a device for this plugin server.",
-          );
+        const { row: target } = this.#serverInstallation(plugin, command.deviceId);
         const names = new Set(Object.keys(command.secrets));
         const existing =
           plugin.server.secretsByDevice?.[target.deviceId] ??
@@ -2301,12 +2309,7 @@ export class MockPlugins {
           ...plugin.server.secretsByDevice,
           [target.deviceId]: updatedSecrets,
         };
-        const isFirst = installations[0]?.deviceId === target.deviceId;
-        plugin.server = {
-          ...plugin.server,
-          secretsByDevice,
-          secrets: isFirst ? updatedSecrets : plugin.server.secrets,
-        };
+        plugin.server = { ...plugin.server, secretsByDevice };
         plugin.updatedAt = nowIso;
         this.#changed({ pluginIds: [plugin.id], viewPluginIds: [] });
         return { type: command.type };

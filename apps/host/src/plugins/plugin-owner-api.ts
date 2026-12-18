@@ -314,7 +314,11 @@ export class PluginOwnerApi {
       "plugins.server.secrets.list": async (input, context) => {
         const session = await this.#owner(context);
         return rpcSuccess({
-          secrets: await this.#options.server.secrets.list(session.user.id, input.pluginId),
+          secrets: await this.#options.server.secrets.list(
+            session.user.id,
+            input.pluginId,
+            input.deviceId,
+          ),
         });
       },
       "plugins.get": async (input, context) => {

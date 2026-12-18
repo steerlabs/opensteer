@@ -45,6 +45,17 @@ describe("Plugin access", () => {
     );
   });
 
+  it("uses the plugin revision and keeps explicit choices on a published server", () => {
+    const installed = { ...plugin("Calendar"), fromDevice: false, revision: "17" };
+    const page = pluginAccessView(view, installed);
+    const row = page.sources.find(
+      (s) => s.target.source.kind === "device" && s.target.source.deviceId === mac.deviceId,
+    )!;
+    expect(accessRevision({ ...view, plugins: [installed] }, row.target)).toBe("17");
+    expect(row.change("ask")).toMatchObject({ rule: "ask" });
+    expect(row.change("allow")).toMatchObject({ rule: "allow" });
+  });
+
   it("groups accounts and devices and filters to the source on a device", () => {
     const all = pluginAccessRows(view);
     expect(all).toHaveLength(8);

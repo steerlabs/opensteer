@@ -84,7 +84,7 @@ export interface PluginPublisherOptions {
     ServerPart,
     "stage" | "halt" | "start" | "stop" | "place" | "remove" | "deliverDataRemovals"
   > &
-    Partial<Pick<ServerPart, "assertServerSupported" | "converge">>;
+    Partial<Pick<ServerPart, "assertServerSupported" | "converge" | "online">>;
   readonly hosting: Pick<PluginHosting, "endVisits" | "removed">;
   readonly connections?: Pick<AgentConnectionStore, "preparePluginBinding">;
   /** The plugins this Home ships, which install by their catalog ID once removed. */
@@ -420,6 +420,8 @@ export class PluginPublisher {
     if (current.version!.sandbox && !target.sandbox) throw sandboxStays();
     // Kept for 0.1.808: refuse activating a version with a server part on an unsupported computer
     // before stopping a waiting server or committing the version switch.
+    if (target.sandbox && target.server && current.installations.length > 1)
+      throw invalidPublication("Choose one installation before activating a sandbox.");
     if (target.server?.kind === "start" && current.installations.length > 1)
       throw invalidPublication("Choose one installation before activating a page or start server.");
     if (target.server)
@@ -434,7 +436,9 @@ export class PluginPublisher {
           throw error instanceof Error ? raisedBeforeEffect(error) : error;
         }
       }
-    const running = current.installations.filter((i) => i.desiredState === "running");
+    const running = current.installations.filter(
+      (i) => i.desiredState === "running" && this.#options.server.online?.(i.computerId) !== false,
+    );
     const sameServer = isDeepStrictEqual(current.version!.server, target.server);
     // The running program is not the target version's: it stops, with evidence, before the switch.
     const stopped: string[] = [];

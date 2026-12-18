@@ -54,6 +54,7 @@ it.each(["start", "launch", "attach"] as const)(
     const call = vi.fn(async () => reply);
     const otherId = "srv_33333333-3333-4333-8333-333333333333";
     const other = { ...placer, installationId: otherId, computerId: "other" };
+    let onlyOther = false;
     const inventory = vi.fn(async () => ({
       items: [
         {
@@ -62,11 +63,11 @@ it.each(["start", "launch", "attach"] as const)(
           namespace: "runner-report",
           version: 2,
           access: "all",
-          sandbox: true,
+          sandbox: kind === "start",
           server: true,
           transportId,
-          placement: placer,
-          installations: kind === "start" ? [placer] : [placer, other],
+          placement: onlyOther ? other : placer,
+          installations: onlyOther ? [other] : kind === "start" ? [placer] : [placer, other],
         },
       ],
     }));
@@ -97,8 +98,7 @@ it.each(["start", "launch", "attach"] as const)(
     const [provider] = await providers.providers(context);
     expect(provider).toMatchObject({
       id: `app_server_${transportId}`,
-      componentOf: pluginId,
-      slug: "runner-report",
+      ...(kind === "start" ? { componentOf: pluginId, slug: "runner-report" } : {}),
       tools: [{ name: "read", readOnly: true }],
     });
     expect(inventory).toHaveBeenCalledOnce();
@@ -131,6 +131,20 @@ it.each(["start", "launch", "attach"] as const)(
           tool: "read",
           input: {},
         },
+        AbortSignal.timeout(5000),
+        async () => ({ action: "decline" }),
+      );
+      expect(call).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          server: expect.objectContaining({ installationId: otherId, runnerId: "other" }),
+        }),
+      );
+      onlyOther = true;
+      expect((await providers.providers(context)).map((p) => p.id)).toEqual([
+        `app_server_${transportId}`,
+      ]);
+      await providers.providerCall(
+        { ...context, execution: "sole", plugin: provider!.id, tool: "read", input: {} },
         AbortSignal.timeout(5000),
         async () => ({ action: "decline" }),
       );

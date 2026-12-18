@@ -270,7 +270,10 @@ export async function setPluginRule(
       await identity?.face?.(tx, { face: "narrow" });
       return { type: "access.set", outcome: "conflict", decision: null, revision: null };
     }
-    let installation: { previous: AccessRule; current: AccessRule; changed: boolean } | undefined;
+    let parent: PluginRules = before;
+    let installation:
+      | { previous: AccessRule; current: AccessRule; changed: boolean; savedWidens: boolean }
+      | undefined;
     if ("kind" in edit && edit.source.kind === "device") {
       const row = await installationOnDevice(tx, pluginId, edit.source.deviceId)
         .forNoKeyUpdate("server")
@@ -301,10 +304,27 @@ export async function setPluginRule(
         row.accessRule !== patch.accessRule ||
         row.accessLevel !== patch.accessLevel ||
         !isDeepStrictEqual(row.accessTools, patch.accessTools);
+      const enable = before.decision === "refuse" && (edit.rule === "allow" || edit.rule === "ask");
+      if (enable) {
+        // Only this device was chosen. Leave every other installation off.
+        parent = { ...before, decision: "ask" };
+        await tx
+          .updateTable("pluginServers")
+          .set({ accessRule: "refuse", updatedAt: new Date() })
+          .where("pluginId", "=", pluginId)
+          .where("installationId", "!=", row.installationId)
+          .execute();
+      }
+      // Compare saved choices even when Off masks both decisions.
+      const enabled = { ...before, decision: "allow" as const };
       installation = {
+        savedWidens: accessRuleWidens(
+          installationRule(enabled, row),
+          installationRule(enabled, patch),
+        ),
         previous: installationRule(before, row),
-        current: installationRule(before, patch),
-        changed,
+        current: installationRule(parent, patch),
+        changed: changed || enable,
       };
       if (changed)
         await tx
@@ -314,7 +334,7 @@ export async function setPluginRule(
           .execute();
     }
     const next = installation
-      ? before
+      ? parent
       : "kind" in edit
         ? await changeRule(tx, before, edit)
         : olderEdit(
@@ -332,7 +352,7 @@ export async function setPluginRule(
     const wider =
       changed &&
       (installation
-        ? accessRuleWidens(installation.previous, installation.current)
+        ? installation.savedWidens || accessRuleWidens(installation.previous, installation.current)
         : widens(before, next));
     await identity?.face?.(tx, { face: wider ? "approve" : "narrow" });
     if (wider) await writer.widens?.(tx);

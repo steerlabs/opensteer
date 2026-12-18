@@ -320,6 +320,7 @@ function setup(
         sandbox: true,
         pages: false,
         server: false,
+        serverKind: null,
         transportId: null,
         pageSource: null,
         placement: null,
@@ -1341,10 +1342,11 @@ describe("one catalogue for every plugin", () => {
       truncated: false,
     });
     expect(hosting.logs).toHaveBeenCalledWith(ownerId, pluginId);
+    const deviceId = createId("device");
     const secrets = await api
       .reads()
-      ["plugins.server.secrets.list"]({ pluginId }, context(ownerId));
+      ["plugins.server.secrets.list"]({ pluginId, deviceId }, context(ownerId));
     expect(secrets.ok && secrets.data).toEqual({ secrets: [] });
-    expect(server.secrets.list).toHaveBeenCalledWith(ownerId, pluginId);
+    expect(server.secrets.list).toHaveBeenCalledWith(ownerId, pluginId, deviceId);
   });
 });

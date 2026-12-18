@@ -29,11 +29,9 @@ export type AccessDestination =
 export function accessRevision(view: AccessView, target: AccessTarget) {
   if (target.kind === "plugin") {
     const plugin = view.plugins.find((p) => p.pluginId === target.pluginId);
-    if (plugin && !plugin.fromDevice) return plugin.revision;
-    const source = target.source;
-    if (source.kind === "device")
-      return view.devices.find((d) => d.deviceId === source.deviceId)?.revision;
-    return plugin?.revision;
+    if (!plugin?.fromDevice || target.source.kind !== "device") return plugin?.revision;
+    const { deviceId } = target.source;
+    return view.devices.find((d) => d.deviceId === deviceId)?.revision;
   }
   return view.devices.find((d) => d.deviceId === target.deviceId)?.revision;
 }

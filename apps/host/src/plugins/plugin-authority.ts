@@ -1,3 +1,4 @@
+import { serverProvider } from "./server-provider.js";
 import type { AccessAsk } from "../access/access-ask.js";
 // Check current authority at admission and again at handover after a long wait.
 // Setting changes never wait on plugin work. Work already handed over may finish.
@@ -754,7 +755,7 @@ export class PluginAuthority {
     const aliases = inventory.items.flatMap((row) => {
       return row.installations.flatMap((installation) => {
         const { installationId } = installation;
-        const alias = `app_server_${installationId === row.id ? (row.transportId ?? row.id) : installationId}`;
+        const alias = serverProvider(row, installationId);
         return row.server && (!input.plugin || named || alias === input.plugin)
           ? [{ id: row.id, alias, sandbox: row.sandbox, installation }]
           : [];
