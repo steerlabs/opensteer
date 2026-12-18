@@ -5,7 +5,7 @@ import type {
   DesktopComputerAppSetupStep,
   DesktopComputerAppSetupTarget,
 } from "@opensteer/protocol/desktop";
-import { computerUseHelperName } from "@opensteer/client/integrations";
+import { appleDataHelperName } from "@opensteer/client/integrations";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../components/icon.js";
 
@@ -162,7 +162,7 @@ function Offer({
               .computerAppSetupBegin({ definitionId: setup.definitionId })
               .catch(() => undefined)
           }
-          title={`Only ${computerUseHelperName}, a small Opensteer app, gets this access.`}
+          title={`Only ${appleDataHelperName}, a small Opensteer app, gets this access.`}
           type="button"
         >
           Set up
@@ -189,7 +189,7 @@ function Steps({
       <div className="cas-top">
         <Dots steps={setup.steps} />
         {setup.helperReachable ? null : (
-          <span className="cas-away" title={`Waiting for ${computerUseHelperName}`}>
+          <span className="cas-away" title={`Waiting for ${appleDataHelperName}`}>
             <span className="cas-spin" />
           </span>
         )}
@@ -250,7 +250,7 @@ function SettingsPicture({
           }
         >
           <img alt="" className="cas-app-icon" draggable={false} src="/computer-use.png" />
-          <span className="cas-row__name">{computerUseHelperName}</span>
+          <span className="cas-row__name">{appleDataHelperName}</span>
           <span aria-hidden className="cas-switch cas-switch--turning-on" />
         </div>
         <button
@@ -341,7 +341,7 @@ function Pair({
   readonly still?: boolean;
 }) {
   return (
-    <span className="cas-pair" title={`${computerUseHelperName} reaches ${setup.targetName}`}>
+    <span className="cas-pair" title={`${appleDataHelperName} reaches ${setup.targetName}`}>
       <span className="cas-badged">
         <img alt="" className="cas-app-icon" draggable={false} src="/computer-use.png" />
         {done ? (

@@ -16,7 +16,7 @@ import type {
   IMessageRow,
 } from "@opensteer/protocol";
 
-/** What the adapter needs of the Mac's Opensteer Computer Use helper. */
+/** What the adapter needs of the Mac's Opensteer Apple Data helper. */
 export interface IMessageHelperPort {
   account(): Promise<{
     readonly account: IMessageAccount | null;

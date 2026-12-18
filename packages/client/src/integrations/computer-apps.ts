@@ -12,6 +12,7 @@ import type {
   MachineDevice,
   MachineSummary,
 } from "@opensteer/protocol";
+import { appleDataHelperName } from "./computer-use.js";
 import { androidAccessibilityStep } from "./phone-screen.js";
 import {
   computerTargetId,
@@ -380,7 +381,7 @@ export function computerAppSetupRequested(appName: string, machineName: string):
 /**
  * Where a computer app's macOS permission is given, for a reader who is not
  * at that Mac. The notice names the grant: each app's is its own, given to
- * Opensteer Computer Use, never the Full Disk Access of whatever runs
+ * Opensteer Apple Data, never the Full Disk Access of whatever runs
  * Opensteer.
  */
 export function computerAppSetupElsewhere(machineName: string): string {
@@ -411,7 +412,7 @@ export function computerAppPermissionNotice(input: {
   switch (input.state.remedy) {
     case "full-disk-access":
       return {
-        detail: `${input.state.detail} Switching on Opensteer Computer Use in Full Disk Access lets it read ${input.appName} on ${input.machineName} for the agents you approve. It does not change the agent access selected for this app.`,
+        detail: `${input.state.detail} Switching on ${appleDataHelperName} in Full Disk Access lets it read ${input.appName} on ${input.machineName} for the agents you approve. It does not change the agent access selected for this app.`,
         title: `Reading ${input.appName} needs macOS Full Disk Access`,
       };
     case "screen-recording":
@@ -426,22 +427,22 @@ export function computerAppPermissionNotice(input: {
       };
     case "contacts":
       return {
-        detail: `${input.state.detail} Allowing Opensteer Computer Use in Contacts lets it read contacts on ${input.machineName} for the agents you approve. It does not change the agent access selected for this app.`,
+        detail: `${input.state.detail} Allowing ${appleDataHelperName} in Contacts lets it read contacts on ${input.machineName} for the agents you approve. It does not change the agent access selected for this app.`,
         title: `Reading ${input.appName} needs macOS Contacts access`,
       };
     case "calendars":
       return {
-        detail: `${input.state.detail} Full access for Opensteer Computer Use in Calendars lets it read and change calendars on ${input.machineName} for the agents you approve. It does not change the agent access selected for this app.`,
+        detail: `${input.state.detail} Full access for ${appleDataHelperName} in Calendars lets it read and change calendars on ${input.machineName} for the agents you approve. It does not change the agent access selected for this app.`,
         title: `${input.appName} needs macOS Calendars access`,
       };
     case "reminders":
       return {
-        detail: `${input.state.detail} Full access for Opensteer Computer Use in Reminders lets it read and change reminders on ${input.machineName} for the agents you approve. It does not change the agent access selected for this app.`,
+        detail: `${input.state.detail} Full access for ${appleDataHelperName} in Reminders lets it read and change reminders on ${input.machineName} for the agents you approve. It does not change the agent access selected for this app.`,
         title: `${input.appName} needs macOS Reminders access`,
       };
     case "automation":
       return {
-        detail: `${input.state.detail} Allowing Opensteer Computer Use to control ${input.appName} lets it send on ${input.machineName} for the agents you approve. It does not change the agent access selected for this app.`,
+        detail: `${input.state.detail} Allowing ${appleDataHelperName} to control ${input.appName} lets it send on ${input.machineName} for the agents you approve. It does not change the agent access selected for this app.`,
         title: `Sending in ${input.appName} needs macOS Automation permission`,
       };
     case null:

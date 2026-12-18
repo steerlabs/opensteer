@@ -386,7 +386,7 @@ describe("ComputerAppsSection", () => {
     expect(container.textContent).toContain("Allow Messages on this Mac");
     // Full Disk Access is the helper's, and it opens more than Messages.
     expect(button(container, "Set up").title).toBe(
-      "Turns on Full Disk Access for Opensteer Computer Use, which opens protected files on Mac mini and reads only Messages for the agents you approve.",
+      "Turns on Full Disk Access for Opensteer Apple Data, which opens protected files on Mac mini and reads only Messages for the agents you approve.",
     );
     await click(button(container, "Set up"));
     expect(reviewPermission).toHaveBeenCalledWith({
@@ -456,7 +456,7 @@ describe("ComputerAppsSection", () => {
                     ...operation,
                     remedy: "contacts",
                     detail:
-                      "Reading Contacts needs macOS access to Contacts for Opensteer Computer Use.",
+                      "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data.",
                   }
                 : operation,
             ),
@@ -538,7 +538,7 @@ describe("ComputerAppsSection", () => {
 /*
  * An iPhone's apps, read from another device. The iPhone itself turns its apps
  * on and answers every request for new or wider access, so this page must not:
- * - direct anyone to macOS, the desktop app or Opensteer Computer Use;
+ * - direct anyone to macOS, the desktop app or an Opensteer helper;
  * - offer to turn an app on, or to widen it, from here;
  * - call its pending request "Waiting for Mac", or its away state "Mac offline";
  * - show a macOS permissions panel for a phone that has none;

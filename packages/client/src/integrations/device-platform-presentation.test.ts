@@ -180,7 +180,7 @@ describe("an iPhone listed by the Host", () => {
     };
     const macNotice = {
       detail:
-        "Calendar needs macOS full access to calendars. Full access for Opensteer Computer Use in Calendars lets it read and change calendars on Alex's MacBook Pro for the agents you approve. It does not change the agent access selected for this app.",
+        "Calendar needs macOS full access to calendars. Full access for Opensteer Apple Data in Calendars lets it read and change calendars on Alex's MacBook Pro for the agents you approve. It does not change the agent access selected for this app.",
       title: "Calendar needs macOS Calendars access",
     };
     expect(
