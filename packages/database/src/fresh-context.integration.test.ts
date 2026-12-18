@@ -1,5 +1,6 @@
-import { HarnessIdSchema, ProviderSessionIdSchema, type RunId } from "@opensteer/core";
+import { createId, HarnessIdSchema, ProviderSessionIdSchema, type RunId } from "@opensteer/core";
 import { expect } from "vitest";
+import { jsonValue } from "./store-primitives.js";
 import { startPersonalQueuedRunFixture } from "./personal-run-fixture.test-support.js";
 import {
   describeStore,
@@ -129,6 +130,53 @@ describeStore("fresh model context", (it) => {
         .sort()
         .map((id) => ({ id })),
     );
+  });
+
+  it("keeps what came before out of a task's first Run that starts fresh", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("fresh-first-run");
+    const fresh = await f.enqueueHumanTrigger({
+      content: [{ type: "text", text: "Check again" }],
+      freshContext: true,
+      idempotencyKey: "fresh-first-run",
+      requestedBy: task.userId,
+      threadId: task.thread.id,
+    });
+    const seed = await f.database
+      .selectFrom("messages")
+      .selectAll()
+      .where("id", "=", fresh.message.id)
+      .executeTakeFirstOrThrow();
+    const earlier = createId("message");
+    await f.database
+      .updateTable("messages")
+      .set({ sequence: "5" })
+      .where("id", "=", seed.id)
+      .execute();
+    await f.database
+      .updateTable("threads")
+      .set({ nextMessageSequence: "6" })
+      .where("id", "=", task.thread.id)
+      .execute();
+    await f.database
+      .insertInto("messages")
+      .values({
+        actorPrincipalId: seed.actorPrincipalId,
+        author: jsonValue(seed.author),
+        content: jsonValue([{ type: "text", text: "Earlier work" }]),
+        id: earlier,
+        kind: seed.kind,
+        runId: null,
+        sequence: "1",
+        threadId: task.thread.id,
+      })
+      .execute();
+    await f.store.claimCommand(fresh.command.id, "fresh-first-dispatch");
+    const context = await f.store.loadRunDispatchContext(fresh.command.id);
+    expect(context.run.runOrdinal).toBe(0);
+    expect(context.history).toEqual([]);
+    expect(context.initialContext).toBeNull();
   });
 
   it.for(["runner-disconnect", "refused-event", "expired-binding"] as const)(

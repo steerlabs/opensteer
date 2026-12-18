@@ -140,8 +140,9 @@ it.skipIf(Boolean(reportPath))("marks a task Done within its query budget", asyn
       }),
     );
     expect(result.thread.doneAt).not.toBeNull();
-    // One work derivation and one final summary read publish the task's state at commit.
-    expect(statements).toHaveLength(39);
+    // One work derivation, one queue publish (reusing the active-runs read), and one final
+    // summary read publish the task's state at commit (39 -> 38).
+    expect(statements).toHaveLength(38);
   } finally {
     trace.mockRestore();
     await host?.close();

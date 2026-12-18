@@ -105,6 +105,21 @@ export async function interruptOpenHostTools(
   origin: HostToolEffectHandle["origin"],
   runId?: RunId,
 ) {
+  // For a specific finished Run, both host-harness and host-computer start()
+  // lock the Run row and reject terminal/finishing Runs, so no new open row can
+  // commit for runId after finalization. Skip the client_sync_state fence when
+  // the partial index already shows no open rows.
+  if (runId !== undefined && !database.isTransaction) {
+    const open = await database
+      .selectFrom("toolCalls")
+      .select("id")
+      .where("origin", "=", origin)
+      .where(sql<boolean>`status='open'`)
+      .where("runId", "=", runId)
+      .limit(1)
+      .executeTakeFirst();
+    if (!open) return;
+  }
   let remaining: boolean;
   do {
     remaining = await commitPersonalMutation(database, async (tx, mutation) => {

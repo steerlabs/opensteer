@@ -25,6 +25,10 @@ type ProjectionScope = {
   readonly inputMessageIds?: readonly MessageId[];
   readonly assignmentIds?: readonly AssignmentId[];
   readonly causalChainIds?: readonly CausalChainId[];
+  /** Caller already ran lockThreadProjectionParents for these rows in this transaction. */
+  readonly parentsLocked?: boolean;
+  /** Caller already checked `doneWhenFinished` for every Run in `runIds`. */
+  readonly doneWhenFinished?: boolean;
 };
 
 function projectionInputs(transaction: Transaction<DatabaseSchema>, input: ProjectionScope) {
@@ -70,14 +74,16 @@ export async function lockThreadProjectionParents(
 ): Promise<readonly RunId[]> {
   if (!input.threadIds.length) return [];
   if (
-    input.runIds.length &&
-    (await transaction
-      .selectFrom("runs")
-      .select("id")
-      .where("id", "in", [...input.runIds])
-      .where("doneWhenFinished", "=", true)
-      .limit(1)
-      .executeTakeFirst())
+    input.doneWhenFinished === true ||
+    (input.doneWhenFinished === undefined &&
+      input.runIds.length > 0 &&
+      (await transaction
+        .selectFrom("runs")
+        .select("id")
+        .where("id", "in", [...input.runIds])
+        .where("doneWhenFinished", "=", true)
+        .limit(1)
+        .executeTakeFirst()))
   ) {
     await reserveThreadTriggers(transaction, input.threadIds);
   }
@@ -197,7 +203,9 @@ export async function lockRunProjectionRows(
   input: ProjectionScope,
 ): Promise<void> {
   if (!input.threadIds.length) return;
-  const runIds = await lockThreadProjectionParents(transaction, input);
+  const runIds = input.parentsLocked
+    ? [...new Set(input.runIds)]
+    : await lockThreadProjectionParents(transaction, input);
   if (runIds.length || input.commandIds?.length || input.forRemoval) {
     await transaction
       .selectFrom("commands")

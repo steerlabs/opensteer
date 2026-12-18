@@ -12,7 +12,7 @@ import {
   type PersonalReadScope,
   withPersonalSyncRead,
 } from "./personal-sync-store.js";
-import type { DatabaseSchema } from "./schema.js";
+import type { DatabaseSchema, RunRow } from "./schema.js";
 
 type DetailScope = Exclude<PersonalReadScope, { kind: "shell" }>;
 type Read = Transaction<DatabaseSchema>;
@@ -38,6 +38,27 @@ function decodeOverlayCursor(cursor: string) {
   }
 }
 
+export function mapActiveRunQueueRows(
+  runs: readonly (Pick<
+    RunRow,
+    "id" | "status" | "revision" | "createdAt" | "runOrdinal" | "startHoldReason" | "latestPlace"
+  > & { readonly finishIntent?: RunRow["finishIntent"]; readonly finishing?: boolean })[],
+) {
+  return runs.map((run) => ({
+    id: run.id,
+    status: run.status,
+    revision: run.revision,
+    createdAt: run.createdAt.toISOString(),
+    runOrdinal: run.runOrdinal,
+    finishing: run.finishing ?? run.finishIntent !== null,
+    ...(run.startHoldReason ? { startHoldReason: run.startHoldReason } : {}),
+    // Where the Run is now, published with the Run's revision whenever it moves.
+    place: run.latestPlace
+      ? { tabId: run.latestPlace.tabId, title: run.latestPlace.title, site: run.latestPlace.site }
+      : null,
+  }));
+}
+
 export function activeRunQueue(tx: Read, threadId: ThreadId) {
   return tx
     .selectFrom("runs")
@@ -56,17 +77,7 @@ export function activeRunQueue(tx: Read, threadId: ThreadId) {
     .orderBy("runOrdinal")
     .limit(2)
     .execute()
-    .then((runs) =>
-      runs.map(({ startHoldReason, latestPlace, ...run }) => ({
-        ...run,
-        ...(startHoldReason ? { startHoldReason } : {}),
-        createdAt: run.createdAt.toISOString(),
-        // Where the Run is now, published with the Run's revision whenever it moves.
-        place: latestPlace
-          ? { tabId: latestPlace.tabId, title: latestPlace.title, site: latestPlace.site }
-          : null,
-      })),
-    );
+    .then(mapActiveRunQueueRows);
 }
 
 export async function overlayPage(

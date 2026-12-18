@@ -43,6 +43,13 @@ export async function runContextLineage(
   return queryContextLineage(database, run.threadId, run.connectionId);
 }
 
+export async function runContextLineageForRow(
+  database: Kysely<DatabaseSchema>,
+  run: { readonly threadId: ThreadId; readonly connectionId: string | null },
+): Promise<ThreadContextLineage> {
+  return queryContextLineage(database, run.threadId, run.connectionId);
+}
+
 export async function threadAllowsPersonalContext(
   database: Kysely<DatabaseSchema>,
   threadId: ThreadId,

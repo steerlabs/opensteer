@@ -1187,3 +1187,123 @@ test("personal shell snapshots and live task change feeds carry icon and color a
     await f.close();
   }
 });
+
+test("readPersonalScopeCut replays in one client_changes query and falls back to snapshot on reset or row overflow", async () => {
+  const f = await createPersonalStateFixture("single-cte-replay");
+  const { database, run } = f;
+  const { userId } = run;
+  try {
+    const initial = await withPersonalSyncRead(database, (tx) => authorizedSyncState(tx, userId));
+    const cursor = {
+      deploymentId: initial.deploymentId,
+      epoch: initial.epoch,
+      viewerId: userId,
+      scopeKey: "shell" as const,
+      afterSequence: initial.sequence,
+    };
+
+    // 1. Normal replay across multiple commits: must return ordered commits in a single query.
+    const seq1 = await commitPersonalMutation(database, async (_tx, mutation) => {
+      mutation.change({
+        scopeKey: "shell",
+        entityKind: "visit",
+        entityId: "cte-a",
+        operation: "remove",
+      });
+      return mutation.sequence;
+    });
+    const seq2 = await commitPersonalMutation(database, async (_tx, mutation) => {
+      mutation.change({
+        scopeKey: "shell",
+        entityKind: "visit",
+        entityId: "cte-b",
+        operation: "remove",
+      });
+      return mutation.sequence;
+    });
+
+    const normal = await readPersonalScopeCut(database, {
+      viewerId: userId,
+      scope: { kind: "shell" },
+      cursor,
+      snapshot: async () => "snapshot" as const,
+    });
+    expect(normal.kind).toBe("replay");
+    if (normal.kind !== "replay") throw new Error("Expected replay");
+    expect(normal.commits).toEqual([
+      {
+        fromSequence: cursor.afterSequence,
+        throughSequence: seq1,
+        changes: [
+          {
+            sequence: seq1,
+            ordinal: 0,
+            entityKind: "visit",
+            entityId: "cte-a",
+            operation: "remove",
+          },
+        ],
+      },
+      {
+        fromSequence: seq1,
+        throughSequence: seq2,
+        changes: [
+          {
+            sequence: seq2,
+            ordinal: 0,
+            entityKind: "visit",
+            entityId: "cte-b",
+            operation: "remove",
+          },
+        ],
+      },
+    ]);
+
+    // 2. Scope reset within the replay window must trigger a snapshot fallback.
+    await commitPersonalMutation(database, async (_tx, mutation) => {
+      mutation.resetScope("shell");
+    });
+    const afterReset = await readPersonalScopeCut(database, {
+      viewerId: userId,
+      scope: { kind: "shell" },
+      cursor,
+      snapshot: async () => "snapshot" as const,
+    });
+    expect(afterReset.kind).toBe("snapshot");
+
+    // 3. Row overflow (>128 rows) in a fresh window must trigger a snapshot fallback.
+    const freshState = await withPersonalSyncRead(database, (tx) =>
+      authorizedSyncState(tx, userId),
+    );
+    const freshCursor = { ...cursor, afterSequence: freshState.sequence };
+    await commitPersonalMutation(database, async (_tx, mutation) => {
+      for (let i = 0; i < 65; i++) {
+        mutation.change({
+          scopeKey: "shell",
+          entityKind: "visit",
+          entityId: `overflow-1-${i}`,
+          operation: "remove",
+        });
+      }
+    });
+    await commitPersonalMutation(database, async (_tx, mutation) => {
+      for (let i = 0; i < 65; i++) {
+        mutation.change({
+          scopeKey: "shell",
+          entityKind: "visit",
+          entityId: `overflow-2-${i}`,
+          operation: "remove",
+        });
+      }
+    });
+    const afterOverflow = await readPersonalScopeCut(database, {
+      viewerId: userId,
+      scope: { kind: "shell" },
+      cursor: freshCursor,
+      snapshot: async () => "snapshot" as const,
+    });
+    expect(afterOverflow.kind).toBe("snapshot");
+  } finally {
+    await f.close();
+  }
+});

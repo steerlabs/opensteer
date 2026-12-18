@@ -4,6 +4,7 @@ import {
   OpensteerError,
   createToolOutput,
   computerToolNamespace,
+  nonTerminalRunStatuses,
   type EnvironmentId,
   type IntegrationCallSubject,
   type RunId,
@@ -43,11 +44,17 @@ export class ComputerOperationStore {
     return commitPersonalMutation(this.#database, async (tx, mutation) => {
       const run = await tx
         .selectFrom("runs")
-        .select(["threadId", "environmentId", "bindingGeneration"])
+        .select(["threadId", "environmentId", "bindingGeneration", "status", "finishIntent"])
         .where("id", "=", context.runId)
         .forNoKeyUpdate()
         .executeTakeFirst();
-      if (!run || run.threadId !== context.threadId || run.environmentId !== context.environmentId)
+      if (
+        !run ||
+        run.threadId !== context.threadId ||
+        run.environmentId !== context.environmentId ||
+        run.finishIntent !== null ||
+        !nonTerminalRunStatuses.some((status) => status === run.status)
+      )
         throw new OpensteerError({
           code: "forbidden",
           message: "Computer operation is outside its Run",

@@ -11,6 +11,12 @@ import { sqlPayloadFlag } from "./steer-delivery.js";
 import { jsonValue } from "./store-primitives.js";
 
 export type RunAttemptRow = Selectable<RunAttemptTable>;
+/**
+ * The attempt a Runner statement is admitted against. The statement that locks the Run names these
+ * columns, and an update's ordinary cleanup reaches it on the schema of its own migration, so it
+ * leaves out `after_planned_stop` (added by 0199), which only run recovery reads, by its own query.
+ */
+export type RunnerStatementAttempt = Omit<RunAttemptRow, "afterPlannedStop">;
 export type RunAttemptOutcome = NonNullable<RunAttemptTable["outcome"]>;
 
 /**
@@ -180,22 +186,28 @@ export async function endOpenAttempts(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
   runOutcome: "completed" | "failed" | "interrupted",
+  options?: { readonly locked?: boolean },
 ): Promise<void> {
-  const open = await transaction
-    .selectFrom("runAttempts")
-    .selectAll()
+  if (!options?.locked) {
+    const open = await transaction
+      .selectFrom("runAttempts")
+      .select("id")
+      .where("runId", "=", runId)
+      .where("endedAt", "is", null)
+      .orderBy("id", "asc")
+      .forNoKeyUpdate()
+      .execute();
+    if (!open.length) return;
+  }
+  await transaction
+    .updateTable("runAttempts")
+    .set({
+      endedAt: new Date(),
+      outcome: sql<RunAttemptOutcome>`case when status = 'current' and dispatched_at is null then 'cancelled' else ${runOutcome} end`,
+    })
     .where("runId", "=", runId)
     .where("endedAt", "is", null)
-    .orderBy("id", "asc")
-    .forNoKeyUpdate()
     .execute();
-  for (const attempt of open) {
-    await endAttempt(
-      transaction,
-      attempt.id,
-      attempt.status === "current" && attempt.dispatchedAt === null ? "cancelled" : runOutcome,
-    );
-  }
 }
 
 export type SteeringMode = "native" | "restart";

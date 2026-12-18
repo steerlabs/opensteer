@@ -149,11 +149,12 @@ export async function refreshInputQueue(
   tx: Transaction<DatabaseSchema>,
   threadId: ThreadId,
   messageId?: MessageId,
+  options?: { readonly deferProjection?: boolean; readonly skipProject?: boolean },
 ): Promise<void> {
   if (isOfflineSettlement(tx)) return;
   await commitPersonalMutation(tx, async (tx, mutation) => {
     mutation.touchThread(threadId);
-    if (messageId) await syncTranscriptMessage(tx, messageId);
+    if (messageId && !options?.deferProjection) await syncTranscriptMessage(tx, messageId);
     // The revision is this commit's head, so one update per task per commit is enough.
     mutation.deferQueue(threadId, messageId ? [messageId] : []);
     if (mutation.firstInputQueueChange(threadId))
@@ -163,7 +164,7 @@ export async function refreshInputQueue(
         .where("id", "=", threadId)
         .execute();
     await publishThreadSummary(tx, threadId);
-    await projectThreadState(tx, threadId);
+    if (!options?.deferProjection && !options?.skipProject) await projectThreadState(tx, threadId);
   });
 }
 

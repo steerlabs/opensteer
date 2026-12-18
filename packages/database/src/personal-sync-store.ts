@@ -206,51 +206,82 @@ export async function readPersonalScopeCut<Snapshot>(
     if (after > BigInt(state.sequence) || after < BigInt(state.prunedThroughSequence))
       return snapshot();
     if (after === BigInt(state.sequence)) return { kind: "replay" as const, state, commits: [] };
-    // Check row count, resets and stored `byte_count` before transferring JSONB payloads.
-    const headers = await tx
-      .selectFrom("clientChanges")
-      .select(["sequence", "ordinal", "operation", "byteCount"])
-      .where("deploymentId", "=", state.deploymentId)
-      .where("scopeKey", "=", scopeKey)
-      .where("sequence", ">", cursor.afterSequence)
-      .where("sequence", "<=", state.sequence)
-      .orderBy("sequence")
-      .orderBy("ordinal")
-      .limit(replayMaxRows + 1)
-      .execute();
-    if (headers.length > replayMaxRows || headers.some((row) => row.operation === "reset"))
-      return snapshot();
-    let headerBytes = 0;
-    for (const row of headers) {
-      headerBytes += row.byteCount;
-      if (headerBytes > replayMaxBytes) return snapshot();
-    }
-    const changes = headers.length
-      ? await tx
-          .selectFrom("clientChanges")
-          .select(["sequence", "ordinal", "entityKind", "entityId", "operation", "payload"])
-          .where("deploymentId", "=", state.deploymentId)
-          .where("scopeKey", "=", scopeKey)
-          .where("sequence", ">", cursor.afterSequence)
-          .where("sequence", "<=", state.sequence)
-          .orderBy("sequence")
-          .orderBy("ordinal")
-          .limit(replayMaxRows)
-          .execute()
-      : [];
+    // Check row count, resets, and stored `byte_count` in one bounded scan without transferring
+    // JSONB payloads when the replay overflows or hits a scope reset.
+    const { rows: replayRows } = await sql<{
+      sequence: string | null;
+      ordinal: number | null;
+      entityKind: ClientChangesTable["entityKind"] | null;
+      entityId: string | null;
+      operation: ClientChangesTable["operation"] | null;
+      payload: Record<string, unknown> | null;
+      overflow: boolean;
+    }>`
+      with bounded as materialized (
+        select sequence, ordinal, entity_kind, entity_id, operation, byte_count, payload
+        from client_changes
+        where deployment_id = ${state.deploymentId}
+          and scope_key = ${scopeKey}
+          and sequence > ${cursor.afterSequence}
+          and sequence <= ${state.sequence}
+        order by sequence, ordinal
+        limit ${replayMaxRows + 1}
+      ),
+      summary as (
+        select
+          count(*) as total_rows,
+          coalesce(sum(byte_count), 0) as total_bytes,
+          coalesce(bool_or(operation = 'reset'), false) as has_reset
+        from bounded
+      )
+      select
+        bounded.sequence,
+        bounded.ordinal,
+        bounded.entity_kind as "entityKind",
+        bounded.entity_id as "entityId",
+        bounded.operation,
+        bounded.payload,
+        false as overflow
+      from bounded
+      cross join summary
+      where summary.total_rows <= ${replayMaxRows}
+        and summary.total_bytes <= ${replayMaxBytes}
+        and not summary.has_reset
+      union all
+      select
+        null::bigint as sequence,
+        null::smallint as ordinal,
+        null::text as "entityKind",
+        null::text as "entityId",
+        null::text as operation,
+        null::jsonb as payload,
+        true as overflow
+      from summary
+      where summary.total_rows > ${replayMaxRows}
+        or summary.total_bytes > ${replayMaxBytes}
+        or summary.has_reset
+      order by overflow, sequence, ordinal
+    `.execute(tx);
+    if (replayRows[0]?.overflow) return snapshot();
     let previous = cursor.afterSequence;
     let batch: ReplayChange[] = [];
     let bytes = 0;
     const commits: ScopeCommit[] = [];
-    for (const row of changes) {
+    for (const row of replayRows) {
+      const sequence = row.sequence!;
+      const ordinal = row.ordinal!;
+      const entityKind = row.entityKind!;
+      const entityId = row.entityId!;
+      const operation = row.operation!;
+      const payload = row.payload!;
       const last = batch.at(-1);
-      if (last && last.sequence !== row.sequence) {
+      if (last && last.sequence !== sequence) {
         commits.push({ fromSequence: previous, throughSequence: last.sequence, changes: batch });
         previous = last.sequence;
         batch = [];
       }
-      const { payload, ...change } = row;
-      const value = row.operation === "remove" ? change : { ...change, value: payload };
+      const change = { sequence, ordinal, entityKind, entityId, operation };
+      const value = operation === "remove" ? change : { ...change, value: payload };
       bytes += Buffer.byteLength(JSON.stringify(value));
       if (bytes > replayMaxBytes) return snapshot();
       batch.push(value);

@@ -10,6 +10,7 @@ import {
   unreadTaskContribution,
 } from "./personal-attention-store.js";
 import {
+  activePersonalMutation,
   commitPersonalMutation,
   markDelegationTaskWorkChanged,
   wakeExecutionCommands,
@@ -34,7 +35,7 @@ import {
   lineagePersonalContext,
   readLiveAgentConnectionRow,
 } from "./resource-access.js";
-import { runContextLineage } from "./run-personal-context.js";
+import { runContextLineageForRow } from "./run-personal-context.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { MANAGED_MEMORY_WAKE_SKIPPED } from "@opensteer/triggers";
 import {
@@ -49,6 +50,7 @@ import {
   assertPersonMayContinue,
   assertSendEligible,
   connectionTaskReadScope,
+  executionEnvironmentAdmitted,
   liveDelegatingConnection,
   meetsConnectionFloor,
   sendEligible,
@@ -247,6 +249,8 @@ export async function readThreadInputQueue(
     readonly sessionId?: AuthSessionId;
     /** The task's row, read in this transaction by a caller that already authorized its owner. */
     readonly thread?: Selectable<DatabaseSchema["threads"]>;
+    /** Active non-terminal Runs already read in this transaction, ordered by `runOrdinal` (limit 2). */
+    readonly activeRuns?: readonly RunRow[];
   },
 ): Promise<PersonalInputQueue> {
   if (!request.thread) await requirePersonalOwner(transaction, request.requestedBy);
@@ -272,14 +276,16 @@ export async function readThreadInputQueue(
       reason: "input-queue-revision",
       message: "The input queue revision is unavailable",
     });
-  const runs = await transaction
-    .selectFrom("runs")
-    .selectAll()
-    .where("threadId", "=", thread.id)
-    .where("status", "in", nonTerminalRunStatuses)
-    .orderBy("runOrdinal")
-    .limit(2)
-    .execute();
+  const runs =
+    request.activeRuns ??
+    (await transaction
+      .selectFrom("runs")
+      .selectAll()
+      .where("threadId", "=", thread.id)
+      .where("status", "in", nonTerminalRunStatuses)
+      .orderBy("runOrdinal")
+      .limit(2)
+      .execute());
   const head = runs[0];
   const active =
     head && steerableRunStatuses.some((status) => status === head.status) ? head : undefined;
@@ -1050,22 +1056,27 @@ export async function deliverConversationInputsInTransaction(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
   onlyBackgroundAssignment = false,
+  preloaded?: { readonly run?: RunRow; readonly thread?: ThreadRow },
 ): Promise<{
   readonly revokedGrants: readonly RevokedRunGrant[];
 }> {
   const none = {
     revokedGrants: [],
   };
-  const run = await transaction
-    .selectFrom("runs")
-    .selectAll()
-    .where("id", "=", runId)
-    .executeTakeFirstOrThrow();
-  const thread = await transaction
-    .selectFrom("threads")
-    .selectAll()
-    .where("id", "=", run.threadId)
-    .executeTakeFirstOrThrow();
+  const run =
+    preloaded?.run ??
+    (await transaction
+      .selectFrom("runs")
+      .selectAll()
+      .where("id", "=", runId)
+      .executeTakeFirstOrThrow());
+  const thread =
+    preloaded?.thread ??
+    (await transaction
+      .selectFrom("threads")
+      .selectAll()
+      .where("id", "=", run.threadId)
+      .executeTakeFirstOrThrow());
   if (
     run.status !== "running" ||
     thread.inputQueuePaused ||
@@ -1865,18 +1876,30 @@ export async function cancelDisconnectedThreadInputInTransaction(
 export async function claimRunInputBatch(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
+  preloaded?: {
+    readonly run?: RunRow;
+    readonly thread?: ThreadRow;
+    readonly deferThreadProject?: boolean;
+  },
 ): Promise<void> {
-  let run = await transaction
-    .selectFrom("runs")
-    .selectAll()
-    .where("id", "=", runId)
-    .executeTakeFirstOrThrow();
-  await lockThreadRow(transaction, run.threadId);
-  const thread = await transaction
-    .selectFrom("threads")
-    .selectAll()
-    .where("id", "=", run.threadId)
-    .executeTakeFirstOrThrow();
+  let run =
+    preloaded?.run ??
+    (await transaction
+      .selectFrom("runs")
+      .selectAll()
+      .where("id", "=", runId)
+      .executeTakeFirstOrThrow());
+  let thread: ThreadRow;
+  if (preloaded?.thread) {
+    thread = preloaded.thread;
+  } else {
+    await lockThreadRow(transaction, run.threadId);
+    thread = await transaction
+      .selectFrom("threads")
+      .selectAll()
+      .where("id", "=", run.threadId)
+      .executeTakeFirstOrThrow();
+  }
   if (thread.inputQueuePaused)
     throw new OpensteerError({
       code: "conflict",
@@ -1885,10 +1908,12 @@ export async function claimRunInputBatch(
   if (run.reportContext !== null) return;
   const seed = await transaction
     .selectFrom("threadWorkInputs")
-    .selectAll()
-    .where("messageId", "=", run.seedInputId)
-    .where("threadId", "=", run.threadId)
-    .where("state", "=", "pending")
+    .innerJoin("messages", "messages.id", "threadWorkInputs.messageId")
+    .selectAll("threadWorkInputs")
+    .select("messages.sequence as seedSequence")
+    .where("threadWorkInputs.messageId", "=", run.seedInputId)
+    .where("threadWorkInputs.threadId", "=", run.threadId)
+    .where("threadWorkInputs.state", "=", "pending")
     .executeTakeFirst();
   if (!seed)
     throw new OpensteerError({
@@ -1941,14 +1966,6 @@ export async function claimRunInputBatch(
     return;
   }
   run = await startRunOnTaskChoice(transaction, run, thread, seed.freshContext);
-  const seedMessage = await transaction
-    .selectFrom("messages")
-    .select("sequence")
-    .where("id", "=", seed.messageId)
-    .executeTakeFirstOrThrow();
-  const boundary = seed.freshContext
-    ? seedMessage.sequence
-    : await freshContextBoundary(transaction, run);
   // The Thread lock defines one snapshot for both first dispatch and retries.
   // Reports share delivery receipts with work, but never enter the work view.
   const throughSequence = (BigInt(thread.nextMessageSequence) - 1n).toString();
@@ -1968,11 +1985,12 @@ export async function claimRunInputBatch(
   const total = await eligible
     .select(({ fn }) => fn.countAll<string>().as("count"))
     .executeTakeFirstOrThrow();
+  const totalEligible = safeCount(total.count);
   const reportIds: MessageId[] = [];
   let cancelledCount = 0;
   let bytes = 2; // JSON array delimiters.
   let afterSequence = "-1";
-  selection: while (reportIds.length < threadReportBatchMaxEntries) {
+  selection: while (totalEligible > 0 && reportIds.length < threadReportBatchMaxEntries) {
     const candidates = await eligible
       .selectAll("messages")
       .where("messages.sequence", ">", afterSequence)
@@ -2015,7 +2033,7 @@ export async function claimRunInputBatch(
     })
     .where("id", "in", selected)
     .execute();
-  await recordPersonWaited(transaction, runId);
+  if (!run.personWaited) await recordPersonWaited(transaction, runId);
   let initialContext: {
     readonly messageIds: readonly MessageId[];
     readonly omittedCount: number;
@@ -2035,9 +2053,11 @@ export async function claimRunInputBatch(
       .limit(1)
       .executeTakeFirst();
     if (!priorAccepted) {
+      // Its own seed is not fresh here, so a first Run has no boundary behind it.
+      const boundary = run.runOrdinal === 0 ? null : await freshContextBoundary(transaction, run);
       initialContext = await computeFreshSessionInitialContext(transaction, {
         threadId: run.threadId,
-        seedSequence: seedMessage.sequence,
+        seedSequence: seed.seedSequence,
         boundary,
       });
     }
@@ -2048,15 +2068,22 @@ export async function claimRunInputBatch(
       initialContext: initialContext ? jsonValue(initialContext) : null,
       reportContext: jsonValue({
         messageIds: reportIds,
-        omittedCount: safeCount(total.count) - cancelledCount - reportIds.length,
+        omittedCount: totalEligible - cancelledCount - reportIds.length,
         throughSequence,
       }),
     })
     .where("id", "=", runId)
     .execute();
-  for (const row of claimed) await refreshInputQueue(transaction, run.threadId, row.messageId);
-  const batched = await queuedBatchInputCount(transaction, runId, seed.messageId);
-  await claimConversationBatch(transaction, runId, Math.max(0, runExecuteInputsMax - batched));
+  const refreshOptions = preloaded?.deferThreadProject ? { skipProject: true } : undefined;
+  for (const row of claimed)
+    await refreshInputQueue(transaction, run.threadId, row.messageId, refreshOptions);
+  if (!run.maintenance && (await conversationalReply(transaction, thread, run.replyTarget))) {
+    const batched = await queuedBatchInputCount(transaction, runId, seed.messageId);
+    await claimConversationBatch(transaction, runId, Math.max(0, runExecuteInputsMax - batched), {
+      run,
+      thread,
+    });
+  }
 }
 
 /**
@@ -2070,23 +2097,25 @@ export async function claimConversationBatch(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
   capacity: number,
+  preloaded?: { readonly run?: RunRow; readonly thread?: ThreadRow },
 ): Promise<void> {
-  const run = await transaction
-    .selectFrom("runs")
-    .selectAll()
-    .where("id", "=", runId)
-    .executeTakeFirstOrThrow();
-  const thread = await transaction
-    .selectFrom("threads")
-    .selectAll()
-    .where("id", "=", run.threadId)
-    .executeTakeFirstOrThrow();
-  if (
-    run.maintenance ||
-    capacity <= 0 ||
-    !(await conversationalReply(transaction, thread, run.replyTarget))
-  )
-    return;
+  if (capacity <= 0) return;
+  const run =
+    preloaded?.run ??
+    (await transaction
+      .selectFrom("runs")
+      .selectAll()
+      .where("id", "=", runId)
+      .executeTakeFirstOrThrow());
+  if (run.maintenance) return;
+  const thread =
+    preloaded?.thread ??
+    (await transaction
+      .selectFrom("threads")
+      .selectAll()
+      .where("id", "=", run.threadId)
+      .executeTakeFirstOrThrow());
+  if (!(await conversationalReply(transaction, thread, run.replyTarget))) return;
   await claimFollowUps(transaction, run, thread, {
     limit: capacity,
   });
@@ -2414,14 +2443,18 @@ async function lockThreadInputPreconditions(
   readonly thread: ThreadRow;
 }> {
   await requirePersonalOwner(transaction, input.requestedBy);
-  const observed = await transaction
-    .selectFrom("threads")
-    .select("harnessInstanceId")
-    .where("id", "=", input.threadId)
-    .where("removedAt", "is", null)
-    .executeTakeFirstOrThrow(
-      () => new OpensteerError({ code: "not_found", message: "Task not found" }),
-    );
+  const needsPreLockHarnessId =
+    input.expectedHarnessRevision !== undefined && !input.memoryPass?.harnessInstanceId;
+  const observed = needsPreLockHarnessId
+    ? await transaction
+        .selectFrom("threads")
+        .select("harnessInstanceId")
+        .where("id", "=", input.threadId)
+        .where("removedAt", "is", null)
+        .executeTakeFirstOrThrow(
+          () => new OpensteerError({ code: "not_found", message: "Task not found" }),
+        )
+    : undefined;
   const active = await transaction
     .selectFrom("runs")
     .select("id")
@@ -2464,7 +2497,7 @@ async function lockThreadInputPreconditions(
       .executeTakeFirst();
   const harnessId =
     input.memoryPass?.harnessInstanceId ??
-    (input.expectedHarnessRevision === undefined ? undefined : observed.harnessInstanceId);
+    (input.expectedHarnessRevision === undefined ? undefined : observed?.harnessInstanceId);
   const harness = harnessId
     ? await transaction
         .selectFrom("harnessInstances")
@@ -2478,12 +2511,23 @@ async function lockThreadInputPreconditions(
     harness?.runtimeRevision !== input.expectedHarnessRevision
   )
     throw harnessRevisionChanged();
-  const thread = await transaction
+  const lockedThread = await transaction
     .selectFrom("threads")
-    .selectAll()
-    .where("id", "=", input.threadId)
-    .forNoKeyUpdate()
-    .executeTakeFirstOrThrow();
+    .selectAll("threads")
+    .select(
+      input.policy === "report"
+        ? sql<boolean>`true`.as("executionAdmitted")
+        : executionEnvironmentAdmitted(sql.ref("threads.environmentId"), input.requestedBy).as(
+            "executionAdmitted",
+          ),
+    )
+    .where("threads.id", "=", input.threadId)
+    .where("threads.removedAt", "is", null)
+    .forNoKeyUpdate("threads")
+    .executeTakeFirstOrThrow(
+      () => new OpensteerError({ code: "not_found", message: "Task not found" }),
+    );
+  const { executionAdmitted, ...thread } = lockedThread;
   if (input.source.kind === "platform" && input.source.cause === taskQuestionCause) {
     const question = await taskQuestionNoticeSource(
       transaction,
@@ -2530,9 +2574,7 @@ async function lockThreadInputPreconditions(
   )
     throw new OpensteerError({ code: "conflict", message: "This task is Done. Reopen it first." });
   const executionValid =
-    input.policy === "report" ||
-    (thread.status !== "archived" &&
-      (await threadExecutionIsAvailableToUser(transaction, thread.id, input.requestedBy)));
+    input.policy === "report" || (thread.status !== "archived" && executionAdmitted === true);
   return {
     reopensDone,
     thread,
@@ -3050,7 +3092,10 @@ export async function enqueueThreadInputInTransaction(
     causalChainIds: facts.causalChainId ? [facts.causalChainId] : [],
     assignmentIds: observedAssignment ? [observedAssignment.id] : [],
   });
-  const activeAssignment = await liveThreadAssignment(transaction, thread.id, true);
+  const activeAssignment =
+    !observedAssignment && activePersonalMutation(transaction)
+      ? undefined
+      : await liveThreadAssignment(transaction, thread.id, true);
   if (request.requireUnassigned && activeAssignment?.status === "open")
     throw new OpensteerError({
       code: "conflict",
@@ -3149,19 +3194,22 @@ export async function enqueueThreadInputInTransaction(
           .orderBy("runOrdinal", "asc")
           .limit(1)
           .executeTakeFirst()
-      : await // `waiting` is an unresolved tool/action boundary. The Runner may only be
-        // steered between tool calls, after it reports `running`.
-        transaction
-          .selectFrom("runs")
-          .selectAll()
-          .where("threadId", "=", thread.id)
-          .where("status", "=", "running")
-          .executeTakeFirst();
+      : prelockedActiveRunId === null
+        ? undefined
+        : await // `waiting` is an unresolved tool/action boundary. The Runner may only be
+          // steered between tool calls, after it reports `running`.
+          transaction
+            .selectFrom("runs")
+            .selectAll()
+            .where("threadId", "=", thread.id)
+            .where("status", "=", "running")
+            .executeTakeFirst();
   // The person writing in their conversation contributes to the reply under
   // way: the message is accepted like any other, then handed over by the one
   // operation every moment of readiness shares.
   const conversational =
-    !activeRun?.maintenance &&
+    activeRun !== undefined &&
+    !activeRun.maintenance &&
     !request.freshContext &&
     (await conversationalReply(transaction, thread, facts.replyTarget)) &&
     policy === "queue" &&
@@ -3169,7 +3217,7 @@ export async function enqueueThreadInputInTransaction(
       // A chat message that is a conversation with the person (their own direct messages to a
       // bridge only they may speak to: conversationalReply checks which).
       (request.source.kind === "connection" && request.source.chat !== undefined) ||
-      Boolean(activeRun?.voiceSessionId));
+      Boolean(activeRun.voiceSessionId));
   // A Run whose turn ended while its background work runs on takes the next
   // message from its own requester as a new turn; anything else waits behind it.
   // The person's own message is a turn on the task's choice, so it joins only a
@@ -3358,7 +3406,17 @@ export async function enqueueThreadInputInTransaction(
     .executeTakeFirstOrThrow();
   const message = messageFromRow(messageRow);
   const durableInput = threadInputFromRow(inputRow);
-  await refreshInputQueue(transaction, thread.id, message.id);
+  const directToEnsureQueuedRun =
+    executionValid &&
+    policy === "queue" &&
+    !(steerCommand && steerRun && steerSpec) &&
+    !(conversational && activeRun !== undefined && activeRun.id === prelockedActiveRunId);
+  await refreshInputQueue(
+    transaction,
+    thread.id,
+    message.id,
+    directToEnsureQueuedRun ? { deferProjection: true } : undefined,
+  );
   if (facts.author.kind === "human" && policy !== "report" && executionValid)
     await publishThreadSummary(transaction, thread.id);
   // The pages a person included are the conversation's from the moment the
@@ -3428,14 +3486,22 @@ export async function enqueueThreadInputInTransaction(
       });
     }
   }
+  const parentsLockedForQueue = !(
+    request.source.kind === "platform" && request.source.cause === taskQuestionCause
+  );
   const queued =
     executionValid && policy === "queue"
-      ? await ensureQueuedRun(
-          transaction,
-          thread,
-          request.maintenance ? { maintenance: request.maintenance } : {},
-        )
+      ? await ensureQueuedRun(transaction, thread, {
+          ...(request.maintenance ? { maintenance: request.maintenance } : {}),
+          hasPendingWork: inputRow.state === "pending",
+          parentsLocked: parentsLockedForQueue,
+          validatedRequesterId: request.requestedBy,
+        })
       : null;
+  if (directToEnsureQueuedRun && queued?.run?.seedInputId !== messageId) {
+    await syncTranscriptMessage(transaction, message.id);
+    await projectThreadState(transaction, thread.id);
+  }
   // Only a live Run stops the account's endpoint moving, so a waiting input can't keep this fence.
   if (request.expectedHarnessRevision !== undefined && !queued?.run)
     throw new OpensteerError({
@@ -4027,7 +4093,7 @@ async function startRunOnTaskChoice(
   thread: ThreadRow,
   freshContext: boolean,
 ): Promise<RunRow> {
-  const lineage = await runContextLineage(transaction, run.id);
+  const lineage = await runContextLineageForRow(transaction, run);
   const session =
     (await transaction
       .selectFrom("providerSessions")
@@ -4036,11 +4102,15 @@ async function startRunOnTaskChoice(
       .where("active", "=", true)
       .forNoKeyUpdate()
       .executeTakeFirst()) ?? null;
-  const catalog = await getHarnessCatalog(
-    transaction,
-    thread.environmentId,
-    thread.harnessInstanceId,
-  );
+  const needsCatalog =
+    session !== null &&
+    session.continuationIdentity !== null &&
+    !thread.startsFresh &&
+    !freshContext &&
+    session.personalContext === lineage.personalContext;
+  const catalog = needsCatalog
+    ? await getHarnessCatalog(transaction, thread.environmentId, thread.harnessInstanceId)
+    : null;
   const transition = planSessionTransition({
     session,
     account: {
@@ -4086,17 +4156,24 @@ async function startRunOnTaskChoice(
       personLineage: lineage.personLineage,
     });
   }
-  const started = await transaction
-    .updateTable("runs")
-    .set({
-      accessMode: thread.accessMode,
-      harnessInstanceId: thread.harnessInstanceId,
-      modelSelection: jsonValue(thread.modelSelection),
-      providerSessionId,
-    })
-    .where("id", "=", run.id)
-    .returningAll()
-    .executeTakeFirstOrThrow();
+  const runChoiceUnchanged =
+    run.accessMode === thread.accessMode &&
+    run.harnessInstanceId === thread.harnessInstanceId &&
+    run.providerSessionId === providerSessionId &&
+    isDeepStrictEqual(run.modelSelection, thread.modelSelection);
+  const started = runChoiceUnchanged
+    ? run
+    : await transaction
+        .updateTable("runs")
+        .set({
+          accessMode: thread.accessMode,
+          harnessInstanceId: thread.harnessInstanceId,
+          modelSelection: jsonValue(thread.modelSelection),
+          providerSessionId,
+        })
+        .where("id", "=", run.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
   if (thread.startsFresh)
     await transaction
       .updateTable("threads")
@@ -4113,6 +4190,9 @@ export async function ensureQueuedRun(
   options: {
     readonly onInvalidSelection?: "throw" | "defer";
     readonly maintenance?: import("@opensteer/core").RunMaintenance;
+    readonly hasPendingWork?: boolean;
+    readonly parentsLocked?: boolean;
+    readonly validatedRequesterId?: UserId;
   } = {},
 ): Promise<{
   readonly command: CommandRow | null;
@@ -4121,30 +4201,28 @@ export async function ensureQueuedRun(
 }> {
   if (thread.status === "archived" || thread.inputQueuePaused || thread.doneAt)
     return { command: null, run: null };
-  const existing = await transaction
+  // One read covers both an existing queued Run and any active predecessor.
+  const nonTerminalRuns = await transaction
     .selectFrom("runs")
     .selectAll()
     .where("threadId", "=", thread.id)
-    .where("status", "=", "queued")
-    .executeTakeFirst();
+    .where("status", "in", nonTerminalRunStatuses)
+    .execute();
+  const existing = nonTerminalRuns.find((run) => run.status === "queued");
   if (existing) return { command: null, run: existing };
   // Follow-ups remain inputs until their predecessor ends. They do not reserve
   // a Run, charge its budget, or take the task's choice while waiting.
-  const active = await transaction
-    .selectFrom("runs")
-    .select("id")
-    .where("threadId", "=", thread.id)
-    .where("status", "in", nonTerminalRunStatuses)
-    .executeTakeFirst();
-  if (active) return { command: null, run: null };
-  const pending = await transaction
-    .selectFrom("threadWorkInputs")
-    .select("messageId")
-    .where("threadId", "=", thread.id)
-    .where("state", "=", "pending")
-    .limit(1)
-    .executeTakeFirst();
-  if (!pending) return { command: null, run: null };
+  if (nonTerminalRuns.length > 0) return { command: null, run: null };
+  if (!options.hasPendingWork) {
+    const pending = await transaction
+      .selectFrom("threadWorkInputs")
+      .select("messageId")
+      .where("threadId", "=", thread.id)
+      .where("state", "=", "pending")
+      .limit(1)
+      .executeTakeFirst();
+    if (!pending) return { command: null, run: null };
+  }
   const session = await transaction
     .selectFrom("providerSessions")
     .select("id")
@@ -4162,37 +4240,44 @@ export async function ensureQueuedRun(
   await lockRunProjectionRows(transaction, {
     runIds: [],
     threadIds: [thread.id],
+    ...(options.parentsLocked ? { parentsLocked: true } : {}),
   });
   let seed:
     | (Selectable<ThreadInputTable> & {
         readonly messageKind: MessageKind;
+        readonly messageSequence: string;
+        readonly authorIsHuman: boolean;
       })
     | undefined;
   for (let attempt = 0; attempt < threadInputMaxPendingEntries; attempt += 1) {
+    // lockRunProjectionRows above already locked every pending thread_inputs row for this Thread.
     let candidate = await transaction
       .selectFrom("threadWorkInputs as threadInputs")
       .innerJoin("messages", "messages.id", "threadInputs.messageId")
       .selectAll("threadInputs")
-      .select("messages.kind as messageKind")
+      .select([
+        "messages.kind as messageKind",
+        "messages.sequence as messageSequence",
+        sql<boolean>`messages.author->>'kind' = 'human'`.as("authorIsHuman"),
+        sql<boolean>`exists (
+          select 1 from thread_inputs lease
+          where lease.thread_id = ${thread.id}
+            and lease.state = 'pending'
+            and lease.queue_rank <= thread_inputs.queue_rank
+            and lease.edit_lease_expires_at > ${executionDate(transaction)}
+        )`.as("leaseBlocked"),
+      ])
       .where("threadInputs.threadId", "=", thread.id)
       .where("threadInputs.state", "=", "pending")
       .orderBy("threadInputs.queueRank", "asc")
+      .limit(1)
       .executeTakeFirst();
-    if (!candidate || (await inputLeaseBarrier(transaction, thread.id, candidate.queueRank)))
-      return { command: null, run: null };
-
-    const lockedCandidate = await transaction
-      .selectFrom("threadWorkInputs as threadInputs")
-      .innerJoin("messages", "messages.id", "threadInputs.messageId")
-      .selectAll("threadInputs")
-      .select("messages.kind as messageKind")
-      .where("threadInputs.messageId", "=", candidate.messageId)
-      .where("threadInputs.state", "=", "pending")
-      .forNoKeyUpdate("threadInputs")
-      .executeTakeFirst();
-    if (!lockedCandidate) continue;
-    candidate = lockedCandidate;
-    if (!(await taskQuestionNoticeIsPending(transaction, candidate.messageId))) {
+    if (!candidate || candidate.leaseBlocked) return { command: null, run: null };
+    if (
+      candidate.authoritySource?.kind === "platform" &&
+      candidate.authoritySource.cause === taskQuestionCause &&
+      !(await taskQuestionNoticeIsPending(transaction, candidate.messageId))
+    ) {
       const cancelled = await transaction
         .updateTable("threadInputs")
         .set({
@@ -4227,7 +4312,13 @@ export async function ensureQueuedRun(
           .where("messageId", "=", candidate.messageId)
           .returningAll()
           .executeTakeFirstOrThrow();
-        candidate = { ...unbound, messageKind: candidate.messageKind };
+        candidate = {
+          ...unbound,
+          messageKind: candidate.messageKind,
+          messageSequence: candidate.messageSequence,
+          authorIsHuman: candidate.authorIsHuman,
+          leaseBlocked: false,
+        };
       } else if (assignment && (assignment.status !== "open" || cancelledLineage)) {
         const cancelled = await transaction
           .updateTable("threadInputs")
@@ -4246,11 +4337,10 @@ export async function ensureQueuedRun(
         continue;
       }
     }
-    const authorityValid = await threadExecutionIsAvailableToUser(
-      transaction,
-      thread.id,
-      candidate.requestedBy,
-    );
+    const authorityValid =
+      options.validatedRequesterId === candidate.requestedBy
+        ? true
+        : await threadExecutionIsAvailableToUser(transaction, thread.id, candidate.requestedBy);
     if (!authorityValid) {
       const cancelled = await transaction
         .updateTable("threadInputs")
@@ -4379,7 +4469,7 @@ export async function ensureQueuedRun(
       executeClaimState: "unclaimed",
       threadId: thread.id,
       seedInputId: seed.messageId,
-      personWaited: sql<boolean>`exists (select 1 from messages where id = ${seed.messageId} and author->>'kind' = 'human')`,
+      personWaited: seed.authorIsHuman,
     })
     .returningAll()
     .executeTakeFirstOrThrow();
@@ -4408,15 +4498,19 @@ export async function ensureQueuedRun(
     })
     .returningAll()
     .executeTakeFirstOrThrow();
-  await transaction
+  const { nextMessageSequence } = await transaction
     .updateTable("threads")
     .set((expression) => ({
       nextRunOrdinal: expression("nextRunOrdinal", "+", 1),
       ...(options.maintenance ? {} : { updatedAt: new Date() }),
     }))
     .where("id", "=", thread.id)
+    .returning("nextMessageSequence")
     .executeTakeFirstOrThrow();
-  await placeQueuedMessage(transaction, thread, seed.messageId, runId);
+  await placeQueuedMessage(transaction, thread, seed.messageId, runId, {
+    nextMessageSequence,
+    currentSequence: seed.messageSequence,
+  });
   await commitPersonalMutation(transaction, async (tx, mutation) => {
     mutation.react({ type: "continuationsChanged" });
     if (!options.maintenance) {
@@ -4482,26 +4576,34 @@ async function placeQueuedMessage(
   thread: Pick<ThreadRow, "environmentId" | "id">,
   messageId: MessageId,
   runId: RunId,
+  preloaded?: { readonly nextMessageSequence: string; readonly currentSequence: string },
 ): Promise<void> {
-  const { nextMessageSequence } = await transaction
-    .selectFrom("threads")
-    .select("nextMessageSequence")
-    .where("id", "=", thread.id)
-    .executeTakeFirstOrThrow();
-  const current = await transaction
-    .selectFrom("messages")
-    .selectAll()
-    .where("id", "=", messageId)
-    .executeTakeFirstOrThrow();
-  let placed = current;
-  if (BigInt(current.sequence) !== BigInt(nextMessageSequence) - 1n) {
-    placed = await transaction
+  const nextMessageSequence =
+    preloaded?.nextMessageSequence ??
+    (
+      await transaction
+        .selectFrom("threads")
+        .select("nextMessageSequence")
+        .where("id", "=", thread.id)
+        .executeTakeFirstOrThrow()
+    ).nextMessageSequence;
+  const currentSequence =
+    preloaded?.currentSequence ??
+    (
+      await transaction
+        .selectFrom("messages")
+        .select("sequence")
+        .where("id", "=", messageId)
+        .executeTakeFirstOrThrow()
+    ).sequence;
+  let moved = false;
+  if (BigInt(currentSequence) !== BigInt(nextMessageSequence) - 1n) {
+    await transaction
       .updateTable("messages")
       .set({
         sequence: nextMessageSequence,
       })
       .where("id", "=", messageId)
-      .returningAll()
       .executeTakeFirstOrThrow();
     await transaction
       .updateTable("threads")
@@ -4510,10 +4612,11 @@ async function placeQueuedMessage(
       })
       .where("id", "=", thread.id)
       .executeTakeFirstOrThrow();
+    moved = true;
   }
   return syncTranscriptMessage(transaction, messageId, {
     runId,
-    move: placed.sequence !== current.sequence,
+    move: moved,
   });
 }
 function isGuaranteedCompletionKind(kind: MessageKind): boolean {

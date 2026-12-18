@@ -43,6 +43,7 @@ export async function computeFreshSessionInitialContext(
     readonly boundary: string | null;
   },
 ): Promise<ComputedFreshSessionInitialContext | null> {
+  if (BigInt(input.seedSequence) <= 0n) return null;
   const history = database
     .selectFrom("messages")
     .leftJoin("threadInputs", "threadInputs.messageId", "messages.id")
@@ -60,6 +61,7 @@ export async function computeFreshSessionInitialContext(
   const total = await history
     .select(({ fn }) => fn.countAll<string>().as("count"))
     .executeTakeFirstOrThrow();
+  if (safeCount(total.count) <= 0) return null;
   const candidates = await history
     .selectAll("messages")
     .orderBy("messages.sequence", "desc")

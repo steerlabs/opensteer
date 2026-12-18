@@ -61,26 +61,19 @@ export async function hasUncertainEarlierExecution(
 }
 
 export async function refreshExecuteClaimProof(tx: Tx, runId: RunId) {
-  const proof = await tx
-    .selectFrom("commands")
-    .select("id")
-    .where("runId", "=", runId)
-    .where("type", "=", "run.execute")
-    .limit(1)
-    .where("attempts", "=", 0)
-    .executeTakeFirst();
-  const found =
-    proof ||
-    (await tx
-      .selectFrom("commands")
-      .select("id")
-      .where("runId", "=", runId)
-      .where("type", "=", "run.execute")
-      .limit(1)
-      .executeTakeFirst());
   await tx
     .updateTable("runs")
-    .set({ executeClaimState: proof ? "unclaimed" : found ? "claimed" : "not-created" })
+    .set({
+      executeClaimState: sql<"unclaimed" | "claimed" | "not-created">`(
+        select case
+          when count(*) = 0 then 'not-created'
+          when bool_or(attempts = 0) then 'unclaimed'
+          else 'claimed'
+        end
+        from commands
+        where run_id = ${runId} and type = 'run.execute'
+      )`,
+    })
     .where("id", "=", runId)
     .execute();
 }
@@ -95,123 +88,126 @@ export async function readFinishChildren(
     readonly preservePreStartSteers?: boolean;
   },
 ) {
-  let remaining = 128;
+  const maxBatch = 128;
+  const probeLimit = maxBatch + 1;
+  const {
+    rows: [row],
+  } = await sql<{
+    readonly requests: readonly string[];
+    readonly steers: readonly string[];
+    readonly commands: readonly string[];
+    readonly nodes: readonly string[];
+    readonly grants: readonly string[];
+    readonly tools: readonly string[];
+  }>`
+    select
+      ${
+        steer
+          ? sql`'{}'::text[]`
+          : sql`array(
+              select r.id from requests r
+              where r.originating_run_id = ${runId}
+                and r.status = 'pending'
+                and (
+                  r.mode = 'live'
+                  or (
+                    r.kind in ('plugin.approval', 'plugin.input')
+                    and not exists (
+                      select 1 from plugin_executions pe
+                      where pe.request_id = r.id and pe.handoff = true
+                    )
+                  )
+                )
+              order by r.id
+              limit ${probeLimit}
+            )`
+      } as requests,
+      ${
+        steer
+          ? sql`'{}'::text[]`
+          : options?.preservePreStartSteers === true
+            ? sql`array(
+                select ti.message_id from thread_inputs ti
+                inner join commands c on c.id = ti.steer_command_id
+                where ti.run_id = ${runId}
+                  and ti.state = 'claimed'
+                  and ti.steer_command_id is not null
+                  and not (c.status = 'pending' and c.type in ('run.steer', 'run.restart'))
+                order by ti.message_id
+                limit ${probeLimit}
+              )`
+            : sql`array(
+                select ti.message_id from thread_inputs ti
+                where ti.run_id = ${runId}
+                  and ti.state = 'claimed'
+                  and ti.steer_command_id is not null
+                order by ti.message_id
+                limit ${probeLimit}
+              )`
+      } as steers,
+      ${
+        steer
+          ? sql`'{}'::text[]`
+          : sql`array(
+              select c.id from commands c
+              where c.run_id = ${runId}
+                and ${
+                  options?.runnerProvenExecute
+                    ? sql`(c.status in ('pending','dispatched') or (c.type = 'run.execute' and c.status = 'unknown'))`
+                    : sql`c.status in ('pending','dispatched')`
+                }
+                ${
+                  options?.preservePreStartSteers === true
+                    ? sql`and not (c.status = 'pending' and c.type in ('run.steer', 'run.restart'))`
+                    : sql``
+                }
+              order by c.id
+              limit ${probeLimit}
+            )`
+      } as commands,
+      array(
+        select n.id from execution_nodes n
+        where n.run_id = ${runId}
+          and n.status = 'running'
+          ${steer !== undefined ? sql`and n.attempt_id = ${steer.attemptId}` : sql``}
+        order by n.id
+        limit ${probeLimit}
+      ) as nodes,
+      ${
+        steer
+          ? sql`'{}'::text[]`
+          : sql`array(
+              select g.id from grants g
+              where g.run_id = ${runId}
+                and g.status = 'active'
+              order by g.id
+              limit ${probeLimit}
+            )`
+      } as grants,
+      array(
+        select t.id from tool_calls t
+        where t.run_id = ${runId}
+          and t.status = 'open'
+          ${steer !== undefined ? sql`and t.binding_generation = ${steer.bindingGeneration}` : sql``}
+        order by t.id
+        limit ${probeLimit}
+      ) as tools
+  `.execute(tx);
+  let remaining = maxBatch;
   let hasMore = false;
-  async function pick<Id>(seek: (limit: number) => Promise<readonly { id: Id }[]>) {
-    if (hasMore) return [];
-    const rows = await seek(remaining + 1);
-    hasMore = rows.length > remaining;
-    const ids = rows.slice(0, remaining).map((row) => row.id);
+  function pick<Id extends string>(all: readonly string[] | undefined): Id[] {
+    if (hasMore || !all) return [];
+    hasMore = all.length > remaining;
+    const ids = all.slice(0, remaining) as Id[];
     remaining -= ids.length;
     return ids;
   }
-  const requests: RequestId[] = steer
-    ? []
-    : await pick((limit) =>
-        tx
-          .selectFrom("requests")
-          .select("id")
-          .where("originatingRunId", "=", runId)
-          .where("status", "=", "pending")
-          .where((eb) =>
-            eb.or([
-              eb("mode", "=", "live"),
-              eb.and([
-                eb("kind", "in", ["plugin.approval", "plugin.input"]),
-                eb.not(
-                  eb.exists(
-                    eb
-                      .selectFrom("pluginExecutions")
-                      .select("id")
-                      .whereRef("pluginExecutions.requestId", "=", "requests.id")
-                      .where("handoff", "=", true),
-                  ),
-                ),
-              ]),
-            ]),
-          )
-          .orderBy("id")
-          .limit(limit)
-          .execute(),
-      );
-  const steers: MessageId[] = steer
-    ? []
-    : await pick((limit) =>
-        tx
-          .selectFrom("threadInputs")
-          .$if(options?.preservePreStartSteers === true, (query) =>
-            query
-              .innerJoin("commands", "commands.id", "threadInputs.steerCommandId")
-              .where(
-                sql<boolean>`not (commands.status = 'pending' and commands.type in ('run.steer', 'run.restart'))`,
-              ),
-          )
-          .select("threadInputs.messageId as id")
-          .where("threadInputs.runId", "=", runId)
-          .where(
-            sql<boolean>`thread_inputs.state='claimed' and thread_inputs.steer_command_id is not null`,
-          )
-          .orderBy("threadInputs.messageId")
-          .limit(limit)
-          .execute(),
-      );
-  const commands: CommandId[] = steer
-    ? []
-    : await pick((limit) =>
-        tx
-          .selectFrom("commands")
-          .select("id")
-          .where("runId", "=", runId)
-          .where(
-            options?.runnerProvenExecute
-              ? sql<boolean>`(status in ('pending','dispatched') or (type = 'run.execute' and status = 'unknown'))`
-              : sql<boolean>`status in ('pending','dispatched')`,
-          )
-          .$if(options?.preservePreStartSteers === true, (query) =>
-            query.where(
-              sql<boolean>`not (status = 'pending' and type in ('run.steer', 'run.restart'))`,
-            ),
-          )
-          .orderBy("id")
-          .limit(limit)
-          .execute(),
-      );
-  const nodes: ExecutionNodeId[] = await pick((limit) =>
-    tx
-      .selectFrom("executionNodes")
-      .select("id")
-      .where("runId", "=", runId)
-      .where(sql<boolean>`status='running'`)
-      .$if(steer !== undefined, (query) => query.where("attemptId", "=", steer!.attemptId))
-      .orderBy("id")
-      .limit(limit)
-      .execute(),
-  );
-  const grants: GrantId[] = steer
-    ? []
-    : await pick((limit) =>
-        tx
-          .selectFrom("grants")
-          .select("id")
-          .where("runId", "=", runId)
-          .where(sql<boolean>`status='active'`)
-          .orderBy("id")
-          .limit(limit)
-          .execute(),
-      );
-  const tools = await pick((limit) =>
-    tx
-      .selectFrom("toolCalls")
-      .select("id")
-      .where("runId", "=", runId)
-      .where(sql<boolean>`status='open'`)
-      .$if(steer !== undefined, (query) =>
-        query.where("bindingGeneration", "=", steer!.bindingGeneration),
-      )
-      .orderBy("id")
-      .limit(limit)
-      .execute(),
-  );
+  const requests = pick<RequestId>(row?.requests);
+  const steers = pick<MessageId>(row?.steers);
+  const commands = pick<CommandId>(row?.commands);
+  const nodes = pick<ExecutionNodeId>(row?.nodes);
+  const grants = pick<GrantId>(row?.grants);
+  const tools = pick<string>(row?.tools);
   return { requests, commands, steers, nodes, grants, tools, hasMore };
 }
 

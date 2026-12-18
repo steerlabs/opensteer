@@ -326,11 +326,15 @@ export function taskPageThreadSelections() {
 
 export async function taskPageThreadsFromRows(
   tx: PersonalMutationTransaction,
-  rows: Parameters<typeof threadsFromRows>[0],
+  rows: readonly (Parameters<typeof threadsFromRows>[0][number] & {
+    readonly hasContextSnapshot?: boolean;
+  })[],
 ) {
   const returnHints = await compactionReturnHints(
     tx,
-    rows.filter((row) => row.providerSessionId !== null).map((row) => row.id),
+    rows
+      .filter((row) => row.providerSessionId !== null && row.hasContextSnapshot !== false)
+      .map((row) => row.id),
   );
   return new Map(
     threadsFromRows(rows).map((thread) => [
