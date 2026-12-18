@@ -1988,17 +1988,17 @@ export class ComputerAppHub {
     // Kept for 0.1.808: a Runner without `plugin-servers-v1` never confirms a session's close (its
     // `close` emits nothing), so a session opened there could only ever end unknown. Nothing is
     // opened there, a server migrated from it included, until it updates.
-    if (
-      !entry.stream.identity.capabilities.includes(
-        builtin ? "builtin-plugins-v1" : pluginServersCapability,
-      )
-    )
+    const capability = builtin ? "builtin-plugins-v1" : pluginServersCapability;
+    if (!entry.stream.identity.capabilities.includes(capability))
       throw new ComputerMcpSessionError("failed", pluginServersUpdateReason);
     if (input.signal.aborted) throw abandonedMcpSession();
     if (input.beforeHandoff) {
       await input.beforeHandoff();
       if (input.signal.aborted) throw abandonedMcpSession();
-      if (this.#byRunner.get(input.runnerId) !== entry)
+      if (
+        this.#byRunner.get(input.runnerId) !== entry ||
+        !entry.stream.identity.capabilities.includes(capability)
+      )
         throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
     }
     const sessionId = input.owner?.id ?? randomUUID();

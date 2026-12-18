@@ -225,6 +225,37 @@ describe("ComputerAppHub", () => {
     expect(hub.appStatus(runnerId, messages)?.operations[0]?.operation).toBe("from_newer_build");
   });
 
+  it("sends no MCP open when the peer withdraws its capability during admission", async () => {
+    const peer = controlPeer();
+    const base = integrationsStream({ runnerId });
+    const stream: RunnerAuxiliaryStream = {
+      ...base,
+      identity: {
+        ...base.identity,
+        capabilities: ["builtin-plugins-v1"],
+        modules: {
+          integrations: { platform: "darwin", protocolVersion: runnerIntegrationsProtocolVersion },
+        },
+      },
+    };
+    hub.attach(peer, stream);
+    await expect(
+      hub.openMcpSession({
+        launch: { type: "builtin", pluginId: "apple-calendar" },
+        runnerId,
+        serverId: createIntegrationId("server"),
+        beforeHandoff: async () => {
+          hub.renew(peer, { ...stream, identity: { ...stream.identity, capabilities: [] } });
+        },
+        onclose: () => {},
+        onmessage: () => {},
+        secrets: {},
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toMatchObject({ code: "offline" });
+    expect(peer.sent.some(({ type }) => type.includes(".mcp."))).toBe(false);
+  });
+
   it.each([true, false])(
     "opens a built-in on an iPhone only with its capability (%s)",
     async (capable) => {
