@@ -281,7 +281,102 @@ function serve() {
       return;
     }
     if (method === "turn/start") {
+      if ("ifBusy" in params && !["queue", "steer", "replace"].includes(params.ifBusy)) {
+        send({
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32602,
+            data: { kind: "invalidParams", retryable: false },
+            message: "Invalid turn/start ifBusy: expected queue, steer or replace",
+          },
+        });
+        return;
+      }
+      if (
+        scenario === "queued" ||
+        scenario === "queued-launched" ||
+        scenario === "steered" ||
+        scenario === "slow-start-queued"
+      ) {
+        const respond = () => {
+          notification("turn/started", { sessionId, turnId });
+          streamItems();
+          send({
+            jsonrpc: "2.0",
+            id: 99,
+            method: "userInput/request",
+            params: {
+              itemId: "old-input",
+              questions: [],
+              sessionId,
+              toolCallId: "old-call",
+              toolName: "ask",
+              turnId,
+              userInputId: "old-request",
+            },
+          });
+          response(id, {
+            commandId: params.commandId,
+            disposition: scenario === "steered" ? "steered" : "queued",
+            startedNewTurn: false,
+            status: "accepted",
+            turnId: scenario === "steered" ? turnId : params.commandId,
+          });
+          finishTurn();
+        };
+        if (scenario === "slow-start-queued") setTimeout(respond, 100);
+        else respond();
+        return;
+      }
+      if (scenario === "slow-start-started") {
+        turnId = "019a2222-2222-7222-8222-222222222222";
+        setTimeout(() => {
+          response(id, {
+            commandId: params.commandId,
+            disposition: "started",
+            startedNewTurn: true,
+            status: "accepted",
+            turnId,
+          });
+        }, 100);
+        return;
+      }
+      if (scenario === "early-output") {
+        turnId = "019a3333-3333-7333-8333-333333333333";
+        notification("turn/started", { sessionId, turnId });
+        streamItems();
+        finishTurn("Old output");
+      }
       turnId = "019a2222-2222-7222-8222-222222222222";
+      if (scenario === "early-output") finishTurn();
+      if (scenario === "early-approval") {
+        send({
+          jsonrpc: "2.0",
+          id: 98,
+          method: "approval/request",
+          params: {
+            approvalId: "early-approval-1",
+            availableChoices: [
+              {
+                acceptsFeedback: false,
+                choiceId: "approve-once",
+                decision: "approved",
+                label: "Allow once",
+                scope: "once",
+              },
+            ],
+            currentRequirementId: { approvalId: "early-approval-1", sourceIndex: 0 },
+            itemId: "tool-item-early",
+            rawArgs: "pwd",
+            sessionId,
+            subject: { command: "pwd", kind: "command" },
+            toolCallId: "tool-call-early",
+            toolName: "shell",
+            turnId,
+          },
+        });
+      }
       response(id, {
         commandId: params.commandId,
         disposition: "started",
@@ -289,6 +384,7 @@ function serve() {
         status: "accepted",
         turnId,
       });
+      if (scenario === "early-output" || scenario === "early-approval") return;
       queueMicrotask(() => {
         notification("turn/started", {
           commandId: params.commandId,
@@ -486,6 +582,59 @@ function serve() {
           finishTurn();
           return;
         }
+        if (scenario === "workflow-child-approval") {
+          notification("item/started", {
+            item: {
+              children: [
+                {
+                  attempt: 1,
+                  childId: "wf-child-1",
+                  label: "Worker",
+                  phase: "work",
+                  status: "running",
+                },
+              ],
+              itemId: "workflow-item",
+              kind: "workflow",
+              revision: 1,
+              status: "running",
+              title: "Review",
+              turnId,
+              workflowRunId: "wf-1",
+            },
+          });
+          send({
+            jsonrpc: "2.0",
+            id: 99,
+            method: "approval/request",
+            params: {
+              approvalId: "wf-approval-1",
+              availableChoices: [
+                {
+                  acceptsFeedback: false,
+                  choiceId: "approve-once",
+                  decision: "approved",
+                  label: "Allow once",
+                  scope: "once",
+                },
+              ],
+              currentRequirementId: { approvalId: "wf-approval-1", sourceIndex: 0 },
+              itemId: "tool-item-wf",
+              rawArgs: "pwd",
+              sessionId,
+              subagentOrigin: {
+                childRunId: "wf-child-run-1",
+                childSessionId: "019a4444-4444-7444-8444-444444444444",
+                subagentId: "wf-child-1",
+              },
+              subject: { command: "pwd", kind: "command" },
+              toolCallId: "tool-call-wf",
+              toolName: "shell",
+              turnId: "019a5555-5555-7555-8555-555555555555",
+            },
+          });
+          return;
+        }
         if (
           scenario === "child-approval" ||
           scenario === "child-approval-session" ||
@@ -565,6 +714,24 @@ function serve() {
       });
       return;
     }
+    if (method === "turn/unqueue") {
+      if (scenario === "queued-launched") {
+        notification("turn/started", { sessionId, turnId: params.turnId });
+        send({
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32011,
+            data: { kind: "notFound", retryable: false },
+            message: "Turn already launched",
+          },
+        });
+        return;
+      }
+      response(id, { commandId: params.commandId, status: "accepted", turnId: params.turnId });
+      notification("turn/unqueued", { commandId: params.turnId, sessionId, turnId: params.turnId });
+      return;
+    }
     if (method === "item/readOutput") {
       response(id, {
         content: params.outputRef === "report-result" ? "Report ready" : "Review passed",
@@ -613,6 +780,37 @@ function serve() {
       // Muse can apply a decision and finish before it answers the command.
       if (scenario === "child-approval-session") setTimeout(accepted, 200);
       else accepted();
+      if (scenario === "early-approval") {
+        queueMicrotask(finishTurn);
+        return;
+      }
+      if (scenario === "workflow-child-approval") {
+        queueMicrotask(() => {
+          notification("item/completed", {
+            item: {
+              children: [
+                {
+                  attempt: 1,
+                  childId: "wf-child-1",
+                  label: "Worker",
+                  phase: "work",
+                  status: "completed",
+                  terminal: "completed",
+                },
+              ],
+              itemId: "workflow-item",
+              kind: "workflow",
+              revision: 2,
+              status: "completed",
+              title: "Review",
+              turnId,
+              workflowRunId: "wf-1",
+            },
+          });
+          finishTurn();
+        });
+        return;
+      }
       if (
         scenario === "child-approval" ||
         scenario === "child-approval-session" ||
@@ -726,7 +924,7 @@ function serve() {
   }
 
   let finishedTurns = 0;
-  function finishTurn() {
+  function finishTurn(text = "Hello from Muse") {
     finishedTurns++;
     if (scenario === "guidance-compaction" && finishedTurns === 2) {
       notification("session/compactionCompleted", { sessionId });
@@ -751,7 +949,7 @@ function serve() {
         revision: scenario === "streaming" ? 2 : 1,
         role: "assistant",
         status: "completed",
-        text: "Hello from Muse",
+        text,
         turnId,
       },
     });

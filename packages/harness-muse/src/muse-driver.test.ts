@@ -411,6 +411,7 @@ describe("Muse Code sessions", () => {
     expect(Object.keys(start?.params?.config?.mcpServers ?? {})).toEqual(["opensteer"]);
     expect(start?.params?.config?.mcpServers?.opensteer).toMatchObject({ mode: "required" });
     const turn = messages.find((entry) => entry.message?.method === "turn/start")?.message;
+    expect(turn?.params?.ifBusy).toBe("queue");
     expect(turn?.params?.workspaceRoots).toEqual([await realpath(fixture.context.workspacePath)]);
     expect(observer.events.map((event) => event.type)).toEqual(
       expect.arrayContaining(["run.started", "assistant.message", "run.usage", "run.completed"]),
@@ -419,6 +420,190 @@ describe("Muse Code sessions", () => {
       observer.events.findIndex((event) => event.type === "run.completed"),
     );
     await adapter.close();
+  });
+
+  it.each(["queued", "queued-launched", "steered"] as const)(
+    "fails without joining another turn and handles queued/launched cleanup (%s)",
+    async (scenario) => {
+      const fixture = await setup(scenario);
+      const adapter = await fixture.driver.create({
+        config: {},
+        instanceId: fixture.context.harnessInstanceId,
+        sourceId: "meta",
+      });
+      const session = await adapter.startSession(fixture.context);
+      const observer = observe(session.events);
+      let reusable = false;
+      try {
+        await withTimeout(session.execute(fixture.turn("hello")), 2_000, {
+          timeoutError: () => new Error("Muse waited for a turn it did not start"),
+        });
+        reusable = (await session.releaseForReuse?.()) ?? false;
+      } finally {
+        await adapter.close();
+        await observer.done;
+      }
+      expect(observer.events).toMatchObject([
+        { type: "run.failed", data: { code: "conflict", retryable: scenario === "queued" } },
+      ]);
+      expect(reusable).toBe(scenario === "queued");
+      const messages = await fixture.messages();
+      const start = messages.find((entry) => entry.message?.method === "turn/start")?.message;
+      expect(start?.params?.ifBusy).toBe("queue");
+      const cleanup = messages
+        .filter((entry) => ["turn/unqueue", "turn/interrupt"].includes(entry.message?.method ?? ""))
+        .map((entry) => entry.message);
+      const expected =
+        scenario === "steered"
+          ? []
+          : scenario === "queued"
+            ? [
+                {
+                  method: "turn/unqueue",
+                  params: {
+                    sessionId: session.providerSessionReference,
+                    turnId: start?.params?.commandId,
+                  },
+                },
+              ]
+            : [
+                {
+                  method: "turn/unqueue",
+                  params: {
+                    sessionId: session.providerSessionReference,
+                    turnId: start?.params?.commandId,
+                  },
+                },
+                {
+                  method: "turn/interrupt",
+                  params: {
+                    sessionId: session.providerSessionReference,
+                    turnId: start?.params?.commandId,
+                  },
+                },
+              ];
+      expect(cleanup).toMatchObject(expected);
+    },
+  );
+
+  it("handles aborts arriving while turn/start is in flight for both started and queued turns", async () => {
+    for (const scenario of ["slow-start-started", "slow-start-queued"] as const) {
+      const fixture = await setup(scenario);
+      const adapter = await fixture.driver.create({
+        config: {},
+        instanceId: fixture.context.harnessInstanceId,
+        sourceId: "meta",
+      });
+      const session = await adapter.startSession(fixture.context);
+      const observer = observe(session.events);
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 25);
+      try {
+        await withTimeout(
+          session.execute({ ...fixture.turn("hello"), signal: controller.signal }),
+          2_000,
+          { timeoutError: () => new Error(`Muse hung on abort during ${scenario}`) },
+        );
+      } finally {
+        await adapter.close();
+        await observer.done;
+      }
+      expect(observer.events).toContainEqual(
+        expect.objectContaining({ type: "run.interrupted", data: { status: "interrupted" } }),
+      );
+      const messages = await fixture.messages();
+      const expectedMethod = scenario === "slow-start-started" ? "turn/interrupt" : "turn/unqueue";
+      expect(messages.some((entry) => entry.message?.method === expectedMethod)).toBe(true);
+    }
+  });
+
+  it("replays an approval request arriving before the turn/start ack", async () => {
+    const fixture = await setup("early-approval");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    const running = session.execute(fixture.turn("hello"));
+    try {
+      const opened = await withTimeout(observer.waitFor("request.opened"), 2_000, {
+        timeoutError: () => new Error("Muse did not replay the early approval request"),
+      });
+      await session.resolveRequest(opened.data.request.id, {
+        kind: "choice",
+        optionId: "approve-once",
+      });
+      await withTimeout(running, 2_000, {
+        timeoutError: () => new Error("Muse did not finish after early approval decision"),
+      });
+    } finally {
+      await adapter.close();
+      await observer.done;
+    }
+    expect(observer.events).toContainEqual(
+      expect.objectContaining({ type: "run.completed", data: { status: "completed" } }),
+    );
+  });
+
+  it("auto-approves workflow child approvals carrying the child's own turnId in full-access", async () => {
+    const fixture = await setup("workflow-child-approval");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession({ ...fixture.context, accessMode: "full-access" });
+    const observer = observe(session.events);
+    try {
+      await withTimeout(session.execute(fixture.turn("hello")), 2_000, {
+        timeoutError: () => new Error("Muse dropped workflow child approval with child turnId"),
+      });
+    } finally {
+      await adapter.close();
+      await observer.done;
+    }
+    const messages = await fixture.messages();
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        message: expect.objectContaining({
+          method: "approval/decide",
+          params: expect.objectContaining({
+            approvalId: "wf-approval-1",
+            choiceId: "approve-once",
+          }),
+        }),
+      }),
+    );
+    expect(observer.events).toContainEqual(
+      expect.objectContaining({ type: "run.completed", data: { status: "completed" } }),
+    );
+  });
+
+  it("preserves only the started turn's output when events arrive before the ack", async () => {
+    const fixture = await setup("early-output");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      await withTimeout(session.execute(fixture.turn("hello")), 2_000, {
+        timeoutError: () => new Error("Muse lost a completion delivered before the ack"),
+      });
+    } finally {
+      await adapter.close();
+      await observer.done;
+    }
+    expect(observer.events).toMatchObject([
+      { type: "run.started" },
+      { type: "assistant.message", data: { content: [{ text: "Hello from Muse" }] } },
+      { type: "run.usage" },
+      { type: "run.completed" },
+    ]);
   });
 
   it("streams reply, reasoning summary and tool output each to its own stream", async () => {
@@ -1081,7 +1266,7 @@ describe("Muse Code sessions", () => {
     expect(
       (await fixture.messages()).find((entry) => entry.message?.method === "turn/start")?.message
         ?.params,
-    ).toMatchObject({ reasoningEffort: "high" });
+    ).toMatchObject({ ifBusy: "queue", reasoningEffort: "high" });
     const launches = (await fixture.messages()).filter((entry) => entry.argv?.includes("serve"));
     expect(launches).toHaveLength(1);
     const title = launches.find((entry) => entry.argv?.includes("--no-session-log"));

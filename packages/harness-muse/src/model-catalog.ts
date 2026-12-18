@@ -1,10 +1,19 @@
 import { ModelIdSchema, ModelProviderIdSchema, OpensteerError } from "@opensteer/core";
 import { reasoningEffortLabel, type HarnessModelDescriptor } from "@opensteer/harness";
-import type { ModelCatalogEntry, ModelListResult } from "./generated/msp.js";
+import type { ModelCatalogEntry, ModelListResult, ReasoningEffort } from "./generated/msp.js";
 
 export const museEffortOptionId = "effort";
 
-const effortTiers = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
+const effortTiers = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+] as const satisfies readonly ReasoningEffort[];
 const effortTierSet: ReadonlySet<string> = new Set(effortTiers);
 const fallbackEfforts = ["low", "medium", "high", "xhigh", "max"] as const;
 
@@ -74,9 +83,15 @@ function effortDescription(
   return description ? { description } : {};
 }
 
-export function museSelectedEffort(options: Readonly<Record<string, unknown>>): string | undefined {
+function isReasoningEffort(value: unknown): value is ReasoningEffort {
+  return typeof value === "string" && effortTierSet.has(value);
+}
+
+export function museSelectedEffort(
+  options: Readonly<Record<string, unknown>>,
+): ReasoningEffort | undefined {
   const value = options[museEffortOptionId];
-  return typeof value === "string" && effortTierSet.has(value) ? value : undefined;
+  return isReasoningEffort(value) ? value : undefined;
 }
 
 function displayName(modelId: string): string {

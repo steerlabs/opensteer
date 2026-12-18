@@ -13,8 +13,10 @@ import type {
   SessionStartResult,
   SubscriptionUsage,
   TurnCompletedParams,
+  TurnStartParams,
   TurnStartResult,
   TurnSteerResult,
+  TurnUnqueueParams,
   UserInputRequestParams,
 } from "./generated/msp.js";
 
@@ -24,6 +26,7 @@ export type {
   Item,
   ModelCatalogEntry,
   ModelListResult,
+  ReasoningEffort,
   SessionMcpServerConfig,
   SubscriptionUsage,
   TokenUsage,
@@ -89,7 +92,7 @@ export const MuseSessionResumeResultSchema = z.looseObject({
 
 export const MuseTurnStartResultSchema = z.looseObject({
   commandId: nonEmptyString,
-  disposition: z.string(),
+  disposition: nonEmptyString,
   startedNewTurn: z.boolean(),
   status: z.string(),
   turnId: nonEmptyString,
@@ -393,13 +396,21 @@ export class MuseHost {
     return this.connection.request(method, { ...params, commandId });
   }
 
-  async startTurn(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  async startTurn(params: Omit<TurnStartParams, "commandId">): Promise<Record<string, unknown>> {
     const commandId = this.mintCommandId();
     return this.connection.command("turn/start", params, {
       commandId,
       maxAttempts: 3,
       retryDelay: async () => undefined,
     });
+  }
+
+  unqueueTurn(params: Omit<TurnUnqueueParams, "commandId">): Promise<Record<string, unknown>> {
+    return deadline(this.command("turn/unqueue", params), 2_000, "Muse Code unqueue timed out");
+  }
+
+  interruptTurn(params: { readonly sessionId: string; readonly turnId: string }): Promise<unknown> {
+    return deadline(this.command("turn/interrupt", params), 2_000, "Muse Code interrupt timed out");
   }
 
   close(): Promise<void> {
@@ -478,7 +489,7 @@ export function parseMuseSessionResume(value: unknown): SessionResumeResult {
 }
 
 export function parseMuseTurnStart(value: unknown): TurnStartResult {
-  return MuseTurnStartResultSchema.parse(value) as TurnStartResult;
+  return MuseTurnStartResultSchema.parse(value);
 }
 
 export function parseMuseTurnSteer(value: unknown): TurnSteerResult {
