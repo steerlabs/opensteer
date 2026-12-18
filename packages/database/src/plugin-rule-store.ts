@@ -270,6 +270,7 @@ export async function setPluginRule(
       await identity?.face?.(tx, { face: "narrow" });
       return { type: "access.set", outcome: "conflict", decision: null, revision: null };
     }
+    let parent: PluginRules = before;
     let installation:
       | { previous: AccessRule; current: AccessRule; changed: boolean; savedWidens: boolean }
       | undefined;
@@ -303,6 +304,17 @@ export async function setPluginRule(
         row.accessRule !== patch.accessRule ||
         row.accessLevel !== patch.accessLevel ||
         !isDeepStrictEqual(row.accessTools, patch.accessTools);
+      const enable = before.decision === "refuse" && (edit.rule === "allow" || edit.rule === "ask");
+      if (enable) {
+        // Only this device was chosen. Leave every other installation off.
+        parent = { ...before, decision: "ask" };
+        await tx
+          .updateTable("pluginServers")
+          .set({ accessRule: "refuse", updatedAt: new Date() })
+          .where("pluginId", "=", pluginId)
+          .where("installationId", "!=", row.installationId)
+          .execute();
+      }
       // Compare saved choices even when Off masks both decisions.
       const enabled = { ...before, decision: "allow" as const };
       installation = {
@@ -311,8 +323,8 @@ export async function setPluginRule(
           installationRule(enabled, patch),
         ),
         previous: installationRule(before, row),
-        current: installationRule(before, patch),
-        changed,
+        current: installationRule(parent, patch),
+        changed: changed || enable,
       };
       if (changed)
         await tx
@@ -322,7 +334,7 @@ export async function setPluginRule(
           .execute();
     }
     const next = installation
-      ? before
+      ? parent
       : "kind" in edit
         ? await changeRule(tx, before, edit)
         : olderEdit(

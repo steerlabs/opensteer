@@ -27,15 +27,11 @@ export type AccessDestination =
 /** What a change is judged against: the device it is on, or the installed plugin itself. A plugin
  * several devices carry has no revision of its own. */
 export function accessRevision(view: AccessView, target: AccessTarget) {
-  const deviceId =
-    target.kind !== "plugin"
-      ? target.deviceId
-      : target.source.kind === "device"
-        ? target.source.deviceId
-        : null;
-  return deviceId
-    ? view.devices.find((d) => d.deviceId === deviceId)?.revision
-    : target.kind === "plugin"
-      ? view.plugins.find((p) => p.pluginId === target.pluginId)?.revision
-      : undefined;
+  if (target.kind === "plugin") {
+    const plugin = view.plugins.find((p) => p.pluginId === target.pluginId);
+    if (!plugin?.fromDevice || target.source.kind !== "device") return plugin?.revision;
+    const { deviceId } = target.source;
+    return view.devices.find((d) => d.deviceId === deviceId)?.revision;
+  }
+  return view.devices.find((d) => d.deviceId === target.deviceId)?.revision;
 }

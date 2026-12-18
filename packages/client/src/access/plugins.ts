@@ -67,7 +67,7 @@ export function pluginAccessView(
     // Choosing what the device already answers follows it again, as for an app.
     const change = (rule: AccessDecision | null): AccessChange => ({
       ...target,
-      rule: device && rule === device.access ? null : rule,
+      rule: plugin.fromDevice && device && rule === device.access ? null : rule,
     });
     return [
       {
