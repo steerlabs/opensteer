@@ -648,7 +648,7 @@ integration("computer apps", () => {
       // 1. Full access not yet allowed: its tools are listed, and its namespace says why once.
       const calendarNamespace = () => gateway.call("plugin_search", { namespace: calendarSlug });
       const fullAccess =
-        "Calendar needs macOS full access to calendars for Opensteer Computer Use on Studio Mac.";
+        "Calendar needs macOS full access to calendars for Opensteer Apple Data on Studio Mac.";
       await waitForCondition(async () =>
         JSON.stringify(await calendarNamespace()).includes("needs macOS full access"),
       );
