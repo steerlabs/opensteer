@@ -1,3 +1,6 @@
+import { pluginAccessView } from "../../access/plugin-access-view.js";
+import { PluginCatalogue, agentInventory } from "../plugin-catalogue.js";
+import { accessSubject, setAccessRule } from "@opensteer/database";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server as McpServer } from "@modelcontextprotocol/sdk/server/index.js";
@@ -944,17 +947,7 @@ it("does not repeat stale MCP stop attempts on reconcile while a Runner lacks pl
   expect(await f.store.get(f.home.userId, pluginId)).toMatchObject({ lastError: null });
 });
 
-it("refuses publish, stage, place and activate before reserving, fencing, snapshotting or stopping, checking the actual stream (kept for 0.1.808)", async (test) => {
-  const f = await fixture(test);
-  const { deviceId } = await f.database
-    .selectFrom("deviceDrivers")
-    .select("deviceId")
-    .where("runnerId", "=", f.home.runnerId)
-    .where("role", "=", "self")
-    .executeTakeFirstOrThrow();
-
-  // Create a second computer (otherRunner) that will be toggled between unsupported 0.1.808,
-  // stream-split, and phone states.
+async function otherComputer(f: Awaited<ReturnType<typeof fixture>>, deviceId: typeof f.deviceId) {
   const otherRunnerId = createId("runner");
   const otherDeviceId = createId("device");
   const existingRunner = await f.database
@@ -1005,6 +998,225 @@ it("refuses publish, stage, place and activate before reserving, fencing, snapsh
     })
     .execute();
 
+  return { otherRunnerId, otherDeviceId };
+}
+
+it("installs one server twice, preserves device rules and updates an offline copy on reconnect", async (test) => {
+  const f = await fixture(test);
+  const { otherRunnerId, otherDeviceId } = await otherComputer(f, f.deviceId);
+  const owner = f.home.userId;
+  const pluginId = await versioned(f, [attached]);
+  const online = new Set([otherRunnerId, f.home.runnerId]);
+  const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
+  const stream = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
+  const opened: string[] = [];
+  const server = new ServerPart({
+    store: f.store,
+    sources: {} as ServerSources,
+    tunnels: new PluginTunnel({
+      appConnection: () => undefined,
+      syncApps: async () => {
+        throw new Error("No HTTP");
+      },
+      requestApp: async () => {
+        throw new Error("No HTTP");
+      },
+    }),
+    computer: {
+      withRunnerAdmission: async (_id, work) => work(),
+      withDeviceAdmission: async (_id, work) => work(),
+      requireAgentAccess: async () => {},
+      mcpServerFence: (runnerId) =>
+        online.has(runnerId)
+          ? { runnerId, runnerBootId: bootId, runnerConnectionId: stream }
+          : undefined,
+      openMcpSession: async (input) => {
+        const upstream = new McpServer(
+          { name: "computer", version: "1" },
+          { capabilities: { tools: {} } },
+        );
+        upstream.setRequestHandler(ListToolsRequestSchema, async () => ({
+          tools: [
+            { name: "identify", description: input.runnerId, inputSchema: { type: "object" } },
+          ],
+        }));
+        const [toServer, toClient] = InMemoryTransport.createLinkedPair();
+        await upstream.connect(toServer);
+        await input.beforeHandoff?.();
+        opened.push(input.runnerId);
+        toClient.onmessage = input.onmessage;
+        await toClient.start();
+        return {
+          send: (message) => toClient.send(JSONRPCMessageSchema.parse(message)),
+          close: async () => {
+            await toClient.close();
+            await upstream.close();
+          },
+        };
+      },
+      stopMcpServer: async () => {},
+      removePluginData: async () => {},
+    },
+    vault: new AesGcmSecretVault(
+      new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
+    ),
+    notices: { pluginChanged: () => {}, dataChanged: () => {} },
+    agentHome: async () => f.home.agentHome,
+    files: async () => {
+      throw new Error("No files");
+    },
+    runnerForDevice: async (id) => (id === otherDeviceId ? otherRunnerId : f.home.runnerId),
+    deviceId: async (id) => (id === otherRunnerId ? otherDeviceId : f.deviceId),
+  });
+  test.onTestFinished(() => server.close());
+  const deviceId = otherDeviceId;
+  const install = {
+    owner,
+    pluginId,
+    deviceId,
+    command: {
+      type: "plugins.server.install" as const,
+      pluginId,
+      deviceId,
+      idempotencyKey: "install",
+    },
+  };
+  await expect(server.install(install)).resolves.toEqual({ version: 1 });
+  await expect(server.install(install)).resolves.toEqual({ version: 1 });
+  expect(opened).toEqual([otherRunnerId]);
+  const id = await server.selectInstallation(owner, pluginId, otherDeviceId);
+  expect(id).not.toBe(pluginId);
+  await expect(server.selectInstallation(owner, pluginId)).rejects.toThrow(/Choose a device/);
+  const view = () =>
+    pluginAccessView(f.database, owner, null).then((rows) =>
+      rows.find((row) => row.pluginId === pluginId)!,
+    );
+  expect((await view()).sources.map((s) => s.source)).toEqual([
+    { kind: "device", deviceId: f.deviceId },
+    { kind: "device", deviceId },
+  ]);
+  const change = {
+    kind: "plugin" as const,
+    pluginId,
+    source: { kind: "device" as const, deviceId },
+    rule: "ask" as const,
+    tools: { kind: "readOnly" as const },
+  };
+  await setAccessRule(
+    f.database,
+    { type: "access.set", change, idempotencyKey: "ask" },
+    {
+      ownerUserId: owner,
+      identity: {
+        type: "access.set",
+        idempotencyKey: "ask",
+        requestedBy: owner,
+        authoritySource: { kind: "person" },
+        request: { change },
+      },
+    },
+  );
+  expect((await view()).sources).toMatchObject([
+    { decision: "allow", own: null },
+    { decision: "ask", own: "ask", tools: { kind: "readOnly" } },
+  ]);
+  expect((await accessSubject(f.database, owner, change))?.rule).toMatchObject({
+    decision: "ask",
+    tools: { kind: "readOnly" },
+  });
+  const catalogue = new PluginCatalogue({
+    plugins: f.plugins,
+    server,
+    hosting: { detail: async () => null } as never,
+  });
+  const summary = async () => (await catalogue.row(owner, pluginId))!.summary.server!;
+  expect((await summary()).installations).toMatchObject([
+    { deviceId: f.deviceId, version: 1, state: "stopped" },
+    { deviceId, version: 1, state: "running" },
+  ]);
+  const [entry] = await agentInventory(catalogue, owner, () => true, {});
+  expect(entry!.server!.installations?.map((i) => i.providerId)).toEqual([
+    `app_server_${pluginId}`,
+    `app_server_${id}`,
+  ]);
+  online.delete(otherRunnerId);
+  const publisher = publisherOver(f, server);
+  await publisher.publish(
+    { owner },
+    {
+      type: "plugins.publish",
+      pluginId,
+      idempotencyKey: "update",
+      name: "Versioned",
+      parts: {
+        server: { kind: "attach", url: "http://127.0.0.1:9876", targetDeviceId: f.deviceId },
+      },
+    },
+  );
+  expect((await summary()).installations).toMatchObject([
+    { deviceId: f.deviceId, version: 2 },
+    { deviceId, version: 1, state: "offline" },
+  ]);
+  online.add(otherRunnerId);
+  await server.reconcile(otherRunnerId);
+  expect((await summary()).installations).toMatchObject([
+    { deviceId: f.deviceId, version: 2 },
+    { deviceId, version: 2, state: "running" },
+  ]);
+  expect((await view()).sources[1]).toMatchObject({ decision: "ask", own: "ask" });
+  online.delete(f.home.runnerId);
+  online.delete(otherRunnerId);
+  await publisher.publish(
+    { owner },
+    {
+      type: "plugins.publish",
+      pluginId,
+      idempotencyKey: "offline",
+      name: "Versioned",
+      parts: {
+        server: { kind: "attach", url: "http://127.0.0.1:9888", targetDeviceId: f.deviceId },
+      },
+    },
+  );
+  expect((await summary()).installations).toMatchObject([
+    { deviceId: f.deviceId, version: 2 },
+    { deviceId, version: 2 },
+  ]);
+  online.add(f.home.runnerId);
+  await server.reconcile(f.home.runnerId);
+  expect((await summary()).installations).toMatchObject([
+    { deviceId: f.deviceId, version: 3, state: "running" },
+    { deviceId, version: 2, state: "offline" },
+  ]);
+  online.add(otherRunnerId);
+  await server.reconcile(otherRunnerId);
+  await server.uninstall({
+    ...install,
+    command: { ...install.command, type: "plugins.server.uninstall", idempotencyKey: "remove" },
+  });
+  expect(await server.selectInstallation(owner, pluginId)).toBe(pluginId);
+  expect(await f.store.tools(owner, id)).toEqual([]);
+  expect((await summary()).installations).toHaveLength(1);
+  const limited = await versioned(f, [{ ...attached, platforms: ["windows"] }]);
+  await expect(
+    server.install({
+      ...install,
+      pluginId: limited,
+      command: { ...install.command, pluginId: limited },
+    }),
+  ).rejects.toThrow("This plugin runs on windows");
+});
+
+it("refuses publish, stage, place and activate before reserving, fencing, snapshotting or stopping, checking the actual stream (kept for 0.1.808)", async (test) => {
+  const f = await fixture(test);
+  const { deviceId } = await f.database
+    .selectFrom("deviceDrivers")
+    .select("deviceId")
+    .where("runnerId", "=", f.home.runnerId)
+    .where("role", "=", "self")
+    .executeTakeFirstOrThrow();
+
+  const { otherRunnerId, otherDeviceId } = await otherComputer(f, deviceId);
   let primaryUnsupported: string | undefined = pluginServersUpdateReason;
   let mcpUnsupported: string | undefined = pluginServersUpdateReason;
   let isPhone = false;

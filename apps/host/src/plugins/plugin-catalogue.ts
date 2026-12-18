@@ -45,6 +45,10 @@ export interface CatalogueRow {
   readonly sandbox: boolean;
   /** What agents grant and call a server's tools under. */
   readonly provider: string | null;
+  readonly providers?: readonly {
+    alias: string;
+    installation: PluginRecord["installations"][number];
+  }[];
   /** Where the server's own computer reaches it. */
   readonly localUrl: string | null;
 }
@@ -260,12 +264,16 @@ export class PluginCatalogue {
         version: item.version,
         hasPage: item.pageSource !== null,
         taskId: item.threadId,
-        server: item.server ? this.#summary(placement) : null,
+        server: item.server ? this.#summary(placement, item.installations) : null,
         shared: item.shared,
         updatedAt: item.updatedAt.toISOString(),
       },
       namespace: item.namespace,
       sandbox: item.sandbox,
+      providers: (item.installations ?? []).map((installation) => ({
+        alias: `app_server_${installation.installationId === item.id ? (item.transportId ?? item.id) : installation.installationId}`,
+        installation,
+      })),
       provider: item.server
         ? `app_server_${placement && placement.installationId !== item.id ? placement.installationId : (item.transportId ?? item.id)}`
         : null,
@@ -273,8 +281,27 @@ export class PluginCatalogue {
     };
   }
 
-  #summary(placement: PluginPlacement | null): PluginServerSummaryView {
-    return { computerId: placement?.computerId ?? null, state: this.#state(placement) };
+  #summary(
+    placement: PluginPlacement | null,
+    installations: PluginRecord["installations"] = [],
+  ): PluginServerSummaryView {
+    return {
+      installations: installations.flatMap((row) =>
+        row.deviceId && row.version !== null
+          ? [
+              {
+                deviceId: row.deviceId,
+                version: row.version,
+                desiredState: row.desiredState,
+                lastError: row.lastError?.slice(0, 2000) ?? null,
+                state: this.#state(row),
+              },
+            ]
+          : [],
+      ),
+      computerId: placement?.computerId ?? null,
+      state: this.#state(placement),
+    };
   }
 
   /** A withdrawn running intent reads stopped. Otherwise use the computer's last word. */
@@ -294,7 +321,7 @@ export class PluginCatalogue {
     if (!server) return null;
     const { placement } = plugin;
     return {
-      ...this.#summary(placement),
+      ...this.#summary(placement, plugin.installations),
       kind: server.kind,
       desiredState: placement?.desiredState ?? "stopped",
       lastError: placement?.lastError?.slice(0, 2_000) ?? null,
@@ -452,7 +479,8 @@ export async function agentInventory(
   const { items } = await catalogue.list(userId, filter, undefined, 500);
   return items.flatMap((row) => {
     const { summary: plugin, provider } = row;
-    if (!visible(plugin.id)) return [];
+    const providers = row.providers ?? [];
+    if (!visible(plugin.id) && (row.sandbox || !providers.some((p) => visible(p.alias)))) return [];
     return [
       {
         id: plugin.id,
@@ -462,8 +490,14 @@ export async function agentInventory(
         version: plugin.version,
         hasPage: plugin.hasPage,
         provider,
+        providers,
         server: plugin.server && {
           ...plugin.server,
+          installations: plugin.server.installations?.map((installation) => ({
+            ...installation,
+            providerId: providers.find((p) => p.installation.deviceId === installation.deviceId)
+              ?.alias,
+          })),
           ...(row.localUrl ? { localUrl: row.localUrl } : {}),
         },
       },

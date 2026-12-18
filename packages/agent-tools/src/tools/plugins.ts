@@ -144,6 +144,18 @@ const installedPlugin = z.object({
       computerId: z.string().nullable(),
       state: z.string(),
       localUrl: z.string().optional(),
+      installations: z
+        .array(
+          z.object({
+            deviceId: id,
+            providerId: id.optional(),
+            state: z.string(),
+            desiredState: z.enum(["running", "stopped"]),
+            lastError: z.string().nullable(),
+            version: versionNumber,
+          }),
+        )
+        .optional(),
     })
     .nullable(),
   versions: z.array(z.object({ version: versionNumber, active: z.boolean() })),
@@ -158,7 +170,7 @@ export const opensteer_plugin_list = defineAgentTool({
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions. For plugins.access.set, copy accountAccess (null allows all) to expectedAccountAccess and preserve unrelated entries. The person selects hidden accounts in Plugins. links[].access shows effective access. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. When details say load on use, use plugin_describe to check a tool's readiness. With a selected grant, links omit identities and servers show state only. With Home-wide access a server includes its computer and a page server its localUrl.",
+    "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions. For plugins.access.set, copy accountAccess (null allows all) to expectedAccountAccess and preserve unrelated entries. The person selects hidden accounts in Plugins. links[].access shows effective access. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. When details say load on use, use plugin_describe to check a tool's readiness. Each server installation names its deviceId and tool providerId. With a selected grant, links omit identities and only reachable installations appear. With Home-wide access a server includes its computer and a page server its localUrl.",
   input: z.strictObject({
     pluginId: id.optional(),
     hasPage: z.boolean().optional(),
