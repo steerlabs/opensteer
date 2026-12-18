@@ -922,23 +922,20 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     const connection = runtime.connections.at(-1);
     if (!connection) throw new Error("Expected a runtime connection");
     const tabId = BrowserSurfaceIdSchema.parse(`tab-${opened.session.id.slice(4)}`);
-    await new TabStore(database).open(
-      {
-        id: tabId,
-        kind: "page",
-        ownerId,
-        computerId: DeviceIdSchema.parse(run.runnerId),
-        title: "Test",
-        url: "about:blank",
-        openedBy: "person",
-        pageBinding: {
-          lineageId: opened.session.id,
-          sessionId: opened.session.id,
-          surfaceId: tabId,
-        },
+    await new TabStore(database).recordPage({
+      id: tabId,
+      kind: "page",
+      ownerId,
+      computerId: DeviceIdSchema.parse(run.runnerId),
+      title: "Test",
+      url: "about:blank",
+      openedBy: "person",
+      pageBinding: {
+        lineageId: opened.session.id,
+        sessionId: opened.session.id,
+        surfaceId: tabId,
       },
-      randomUUID(),
-    );
+    });
     return {
       agent: {
         loginFill: true,

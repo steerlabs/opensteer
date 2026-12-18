@@ -136,6 +136,10 @@ import {
   guestTabTombstonesMigrationName,
   applyGuestTabTombstones,
 } from "./guest-tab-tombstones-migration.js";
+import {
+  applyRequestReceipts,
+  requestReceiptsMigrationName,
+} from "./request-receipts-migration.js";
 export const hostedPreviewMigrationName = "0207_hosted_preview";
 export const pluginAccountAccessMigrationName = "0208_plugin_account_access";
 export const taskMessageModelMigrationName = "0210_task_message_model";
@@ -156,6 +160,7 @@ export const messagePhaseMigrationName = "0222_message_phase";
 export { taskGroupsMigrationName } from "./task-groups-migration.js";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
+export { requestReceiptsMigrationName } from "./request-receipts-migration.js";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
 export { uiReviewMigrationName } from "./ui-review-migration.js";
@@ -1790,6 +1795,7 @@ export function migrationProvider(options?: {
                   `.execute(database);
                 },
               },
+              [requestReceiptsMigrationName]: { up: applyRequestReceipts },
             }
           : {}),
       };

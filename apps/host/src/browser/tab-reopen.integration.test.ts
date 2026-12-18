@@ -40,21 +40,18 @@ integration("reopen tab admission", () => {
       profileId: profile.id,
       runtimeId: "test",
     });
-    await f.tabs.open(
-      {
-        id: tabId,
-        ownerId: f.ownerId,
-        computerId: DeviceIdSchema.parse(f.runnerId),
-        kind: "page",
-        title: "Saved",
-        url: "https://saved.test/path#hash",
-        profileId: profile.id,
-        profileName: profile.name,
-        openedBy: "person",
-        pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
-      },
-      "open",
-    );
+    await f.tabs.recordPage({
+      id: tabId,
+      ownerId: f.ownerId,
+      computerId: DeviceIdSchema.parse(f.runnerId),
+      kind: "page",
+      title: "Saved",
+      url: "https://saved.test/path#hash",
+      profileId: profile.id,
+      profileName: profile.name,
+      openedBy: "person",
+      pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
+    });
     await f.tabs.close(f.ownerId, [tabId], "close");
     const closed = await f.tabs.get(f.ownerId, tabId, true);
     await expect(
@@ -97,21 +94,18 @@ integration("reopen tab admission", () => {
       profileId: null,
       runtimeId: "test",
     });
-    await f.tabs.open(
-      {
-        id: guestTabId,
-        ownerId: f.ownerId,
-        computerId: DeviceIdSchema.parse(f.runnerId),
-        kind: "page",
-        title: "Ephemeral Guest",
-        url: "https://guest-secret.test/private",
-        profileId: null,
-        profileName: null,
-        openedBy: "person",
-        pageBinding: { lineageId: sessionId, sessionId, surfaceId: guestTabId },
-      },
-      "open-guest",
-    );
+    await f.tabs.recordPage({
+      id: guestTabId,
+      ownerId: f.ownerId,
+      computerId: DeviceIdSchema.parse(f.runnerId),
+      kind: "page",
+      title: "Ephemeral Guest",
+      url: "https://guest-secret.test/private",
+      profileId: null,
+      profileName: null,
+      openedBy: "person",
+      pageBinding: { lineageId: sessionId, sessionId, surfaceId: guestTabId },
+    });
     await f.tabs.close(f.ownerId, [guestTabId], "close-guest");
     // Hard-deleted: not even includeClosed finds a trace in personal_tabs.
     expect(await f.tabs.get(f.ownerId, guestTabId, true)).toBeNull();

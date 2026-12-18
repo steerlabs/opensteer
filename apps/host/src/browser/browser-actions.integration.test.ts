@@ -119,23 +119,20 @@ async function setup(surfaceState = true) {
     placement: { kind: "runner", runnerId: phone.runnerId },
   });
   const sessionId = opened.session.id;
-  await new TabStore(host.store.database).open(
-    {
-      id: BrowserSurfaceIdSchema.parse("page-integration"),
-      ownerId: host.ownerId,
-      computerId: DeviceIdSchema.parse(phone.runnerId),
-      kind: "page",
-      title: "Integration page",
-      url: "about:blank",
-      openedBy: "person",
-      pageBinding: {
-        lineageId: sessionId,
-        sessionId,
-        surfaceId: BrowserSurfaceIdSchema.parse("page-integration"),
-      },
+  await new TabStore(host.store.database).recordPage({
+    id: BrowserSurfaceIdSchema.parse("page-integration"),
+    ownerId: host.ownerId,
+    computerId: DeviceIdSchema.parse(phone.runnerId),
+    kind: "page",
+    title: "Integration page",
+    url: "about:blank",
+    openedBy: "person",
+    pageBinding: {
+      lineageId: sessionId,
+      sessionId,
+      surfaceId: BrowserSurfaceIdSchema.parse("page-integration"),
     },
-    "action-page",
-  );
+  });
   const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
   const backend = (token = run.toolsToken, id = sessionId) =>
     fetch(`${host.origin.origin}/internal/v1/browser-backend/${id}`, { headers: bearer(token) });

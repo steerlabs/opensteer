@@ -98,19 +98,16 @@ integration("production tab authority", () => {
         runtimeId: "test",
       });
       const id = TabIdSchema.parse(`bsf_${label}`);
-      await store.open(
-        {
-          id,
-          ownerId: run.userId,
-          computerId: DeviceIdSchema.parse(computerId),
-          kind: "page",
-          title: label,
-          url: `https://${label}.test/private`,
-          openedBy: "person",
-          pageBinding: { lineageId: sessionId, sessionId, surfaceId: id },
-        },
-        label,
-      );
+      await store.recordPage({
+        id,
+        ownerId: run.userId,
+        computerId: DeviceIdSchema.parse(computerId),
+        kind: "page",
+        title: label,
+        url: `https://${label}.test/private`,
+        openedBy: "person",
+        pageBinding: { lineageId: sessionId, sessionId, surfaceId: id },
+      });
       return id;
     };
     return {
@@ -659,6 +656,7 @@ integration("production tab authority", () => {
           openedBy: "person",
         },
         "window",
+        { kind: "window", computerId: DeviceIdSchema.parse(t.run.runnerId), windowId },
       );
       const membershipRevision = await t.capture()(t.run.userId);
       await t.store.close(t.run.userId, [id], "close-during-bind");
@@ -805,19 +803,21 @@ integration("tab projection database cost", () => {
     const snapshots = vi.spyOn(store, "snapshot"),
       targeted = vi.spyOn(store, "rows");
     for (let index = 0; index < 40; index++) {
-      const id = TabIdSchema.parse(`tab_${randomUUID()}`);
+      const id = TabIdSchema.parse(`tab_${randomUUID()}`),
+        windowId = WindowIdSchema.parse(`win_${randomUUID()}`);
       await store.open(
         {
           id,
           ownerId: run.userId,
           computerId: DeviceIdSchema.parse(run.runnerId),
           kind: "window",
-          windowId: WindowIdSchema.parse(`win_${randomUUID()}`),
+          windowId,
           windowApp: { bundleId: "test.app", displayName: "Test", teamId: null },
           title: `Window ${index}`,
           openedBy: "person",
         },
         `open-${index}`,
+        { kind: "window", computerId: DeviceIdSchema.parse(run.runnerId), windowId },
       );
       rows.push(id);
     }

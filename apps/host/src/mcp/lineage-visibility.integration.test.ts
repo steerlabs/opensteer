@@ -468,21 +468,18 @@ describeStore("a selected connection reads only its own lineage", (it) => {
         runtimeId: "test",
       });
       const id = TabIdSchema.parse(`bsf_${label}`);
-      await tabs.open(
-        {
-          id,
-          ownerId: f.userId,
-          computerId: DeviceIdSchema.parse(f.runnerId),
-          kind: "page",
-          title: label,
-          url: `https://${label}.test/private`,
-          profileId,
-          profileName: "Shared",
-          openedBy: { taskId: openedBy },
-          pageBinding: { lineageId: sessionId, sessionId, surfaceId: id },
-        },
-        label,
-      );
+      await tabs.recordPage({
+        id,
+        ownerId: f.userId,
+        computerId: DeviceIdSchema.parse(f.runnerId),
+        kind: "page",
+        title: label,
+        url: `https://${label}.test/private`,
+        profileId,
+        profileName: "Shared",
+        openedBy: { taskId: openedBy },
+        pageBinding: { lineageId: sessionId, sessionId, surfaceId: id },
+      });
       return id;
     };
     const ownTab = await tab("own", own);
@@ -663,21 +660,18 @@ describeStore("a selected connection reads only its own lineage", (it) => {
         runtimeId: "test",
       });
       const id = TabIdSchema.parse(`bsf_${label}`);
-      await tabs.open(
-        {
-          id,
-          ownerId: f.userId,
-          computerId: DeviceIdSchema.parse(f.runnerId),
-          kind: "page",
-          title: `Title ${label}`,
-          url: address,
-          profileId,
-          profileName: "Shared",
-          openedBy: { taskId: own },
-          pageBinding: { lineageId: sessionId, sessionId, surfaceId: id },
-        },
-        label,
-      );
+      await tabs.recordPage({
+        id,
+        ownerId: f.userId,
+        computerId: DeviceIdSchema.parse(f.runnerId),
+        kind: "page",
+        title: `Title ${label}`,
+        url: address,
+        profileId,
+        profileName: "Shared",
+        openedBy: { taskId: own },
+        pageBinding: { lineageId: sessionId, sessionId, surfaceId: id },
+      });
       return id;
     };
     const extensionPage = `chrome-extension://${"a".repeat(32)}/options.html`;
@@ -817,24 +811,22 @@ describeStore("a selected connection reads only its own lineage", (it) => {
         runtimeId: "test",
       });
       const id = TabIdSchema.parse(`bsf_${label}`);
-      await tabs.open(
-        {
-          id,
-          ownerId: f.userId,
-          computerId: DeviceIdSchema.parse(f.runnerId),
-          kind: "page",
-          title: label,
-          url: "https://web.test/",
-          openedBy: "person",
-          pageBinding: { lineageId: sessionId, sessionId, surfaceId: id },
-        },
-        label,
-      );
+      await tabs.recordPage({
+        id,
+        ownerId: f.userId,
+        computerId: DeviceIdSchema.parse(f.runnerId),
+        kind: "page",
+        title: label,
+        url: "https://web.test/",
+        openedBy: "person",
+        pageBinding: { lineageId: sessionId, sessionId, surfaceId: id },
+      });
       return id;
     };
     const extensionTab = await tab("extension");
     const webTab = await tab("web");
     // A Mac app's window and a phone's screen: places without an address, never pages.
+    const windowId = WindowIdSchema.parse(`win_${randomUUID()}`);
     const windowTab = TabIdSchema.parse("bsf_window");
     await tabs.open(
       {
@@ -842,12 +834,13 @@ describeStore("a selected connection reads only its own lineage", (it) => {
         ownerId: f.userId,
         computerId: DeviceIdSchema.parse(f.runnerId),
         kind: "window",
-        windowId: WindowIdSchema.parse(`win_${randomUUID()}`),
+        windowId,
         windowApp: { bundleId: "test.app", displayName: "Test", teamId: null },
         title: "Window",
         openedBy: "person",
       },
       "window",
+      { kind: "window", computerId: DeviceIdSchema.parse(f.runnerId), windowId },
     );
     const phoneTab = TabIdSchema.parse("bsf_phone");
     await tabs.open(
@@ -860,6 +853,7 @@ describeStore("a selected connection reads only its own lineage", (it) => {
         openedBy: "person",
       },
       "phone",
+      { kind: "phone", computerId: DeviceIdSchema.parse(f.runnerId) },
     );
     // One of your own agents' Runs entered an extension's options page, a web page, a Mac app's
     // window and a phone's screen: the extension's page keeps no site (it has no web origin), as

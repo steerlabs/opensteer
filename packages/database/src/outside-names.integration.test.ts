@@ -725,19 +725,16 @@ describeStore("a name from outside enters the Home clean", (it) => {
       const binding = { lineageId: sessionId, sessionId, surfaceId: tabId };
       const url = `https://example.com/${index}?raw=%E2%80%AE%09`;
       const cleanTitle = cleanedForMax(index, 1_024);
-      await tabs.open(
-        {
-          id: tabId,
-          ownerId: f.userId,
-          computerId: deviceId,
-          kind: "page",
-          title,
-          url: "about:blank",
-          pageBinding: binding,
-          openedBy: "person",
-        },
-        `outside-page-${index}`,
-      );
+      await tabs.recordPage({
+        id: tabId,
+        ownerId: f.userId,
+        computerId: deviceId,
+        kind: "page",
+        title,
+        url: "about:blank",
+        pageBinding: binding,
+        openedBy: "person",
+      });
       actual.push((await tabs.get(f.userId, tabId))?.title);
       expected.push(cleanTitle);
       await tabs.updatePage(f.userId, tabId, 1, binding, { title, url });

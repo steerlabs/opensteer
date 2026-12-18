@@ -127,13 +127,14 @@ export function passwordsAnywhereJourneys() {
               });
               cleanups.push(() => browser.close());
               await waitForValue(async () => (host.runtime.browser.available ? true : undefined));
+              const target = { kind: "page", url: "about:blank", guest: true } as const;
               const write = await host.runtime.browser.pageTabs.open(
                 { kind: "person", ownerId: host.ownerId },
-                { kind: "page", url: "about:blank", guest: true },
+                target,
                 "browser-login",
               );
               const { TabStore } = await import("@opensteer/database");
-              await new TabStore(host.store.database).open(write, "browser-login");
+              await new TabStore(host.store.database).open(write, "browser-login", target);
               await host.runtime.browser.pageTabs.admitted!(write);
               const { id: tabId } = write;
 

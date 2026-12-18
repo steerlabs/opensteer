@@ -226,12 +226,9 @@ integration("the Host's shadow comparison of catalog and runtime", () => {
       homeRunnerId: f.runnerId,
       idempotencyKey: "shadow-profile",
     });
-    const descriptor = await browser.pageTabs.open(
-      { kind: "run", claims },
-      { kind: "page", url: "https://example.com/", profileId: profile.id },
-      "open",
-    );
-    await tabs.open(descriptor, "row");
+    const target = { kind: "page", url: "https://example.com/", profileId: profile.id } as const;
+    const descriptor = await browser.pageTabs.open({ kind: "run", claims }, target, "open");
+    await tabs.open(descriptor, "row", target);
     await browser.pageTabs.admitted!(descriptor);
     const sessionId = descriptor.pageBinding!.sessionId;
     // A page whose catalog row is still being written is not a disagreement.

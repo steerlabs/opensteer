@@ -1001,10 +1001,8 @@ export async function runtimeBrowserCommand(
             surfaceId: data.tabId,
           },
         };
-        await new TabStore(stack.host.store.database).open(
-          write,
-          `fixture:${open.data.idempotencyKey}`,
-        );
+        // As the browser's own report of it does, whichever of the two comes first.
+        await new TabStore(stack.host.store.database).recordPage(write);
         await stack.host.browser.pageTabs.admitted!(write);
       }
       return { ok: true, data };

@@ -1145,20 +1145,19 @@ integration("a second agent on the person's computer", () => {
 
       const catalogReached = Promise.withResolvers<TabId>();
       const refuseWrite = Promise.withResolvers<void>();
-      const open = TabStore.prototype.open;
-      const refuseCatalog = vi.spyOn(TabStore.prototype, "open").mockImplementation(function (
+      const recordPage = TabStore.prototype.recordPage;
+      const refuseCatalog = vi.spyOn(TabStore.prototype, "recordPage").mockImplementation(function (
         this: TabStore,
         write,
-        key,
         ...rest
       ) {
-        if (key.startsWith("connected-page:") && write.pageBinding?.sessionId === sessionB) {
+        if (write.pageBinding.sessionId === sessionB) {
           catalogReached.resolve(write.id);
           return refuseWrite.promise.then(() => {
             throw new Error("Fixture refuses the connected page catalog write.");
           });
         }
-        return open.call(this, write, key, ...rest);
+        return recordPage.call(this, write, ...rest);
       });
       try {
         step = "create the page whose catalog write will fail";

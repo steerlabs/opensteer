@@ -39,6 +39,7 @@ integration("explicit show_to_person", () => {
         openedBy: { taskId: f.threadId },
       },
       "phone",
+      { kind: "phone", computerId: DeviceIdSchema.parse(f.runnerId) },
     );
     const messages: PersonShowMessage[] = [];
     let devices = 1;

@@ -235,6 +235,7 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
         openedBy: "person",
       },
       "open-app",
+      { kind: "plugin", pluginId },
     );
     await tabs.close(p.userId, [tabId], "close-app");
     await store.markDeleting(p.userId, pluginId);

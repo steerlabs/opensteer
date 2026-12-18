@@ -965,31 +965,37 @@ async function place(
       placementKey: "place",
       runtimeId: "test",
     });
-  await new TabStore(storeFixture.database).open(
-    {
-      id,
-      ownerId: f.userId,
-      computerId:
-        value.kind === "browser"
-          ? await storeFixture.store.requireSelfDeviceId(f.runnerId)
-          : value.machineId,
-      kind: value.kind === "browser" ? "page" : value.kind === "app" ? "window" : "phone",
-      title,
-      openedBy: "person",
-      ...(value.kind === "browser"
-        ? {
-            url: "https://example.com/",
-            pageBinding: { lineageId: value.sessionId, sessionId: value.sessionId, surfaceId: id },
-          }
-        : value.kind === "app"
-          ? {
-              windowId: WindowIdSchema.parse(`win_${randomUUID()}`),
-              windowApp: { bundleId: value.appKey, displayName: title, teamId: null },
-            }
-          : {}),
-    },
-    randomUUID(),
-  );
+  const tabs = new TabStore(storeFixture.database);
+  const tab = { id, ownerId: f.userId, title, openedBy: "person" } as const;
+  if (value.kind === "browser")
+    await tabs.recordPage({
+      ...tab,
+      kind: "page",
+      computerId: await storeFixture.store.requireSelfDeviceId(f.runnerId),
+      url: "https://example.com/",
+      pageBinding: { lineageId: value.sessionId, sessionId: value.sessionId, surfaceId: id },
+    });
+  else {
+    const computerId = value.machineId;
+    if (value.kind === "app") {
+      const windowId = WindowIdSchema.parse(`win_${randomUUID()}`);
+      await tabs.open(
+        {
+          ...tab,
+          kind: "window",
+          computerId,
+          windowId,
+          windowApp: { bundleId: value.appKey, displayName: title, teamId: null },
+        },
+        randomUUID(),
+        { kind: "window", computerId, windowId },
+      );
+    } else
+      await tabs.open({ ...tab, kind: "phone", computerId }, randomUUID(), {
+        kind: "phone",
+        computerId,
+      });
+  }
   await commitPersonalMutation(storeFixture.database, async (tx, mutation) => {
     const { nextTranscriptPosition: position } = await tx
       .updateTable("threads")
@@ -2485,19 +2491,16 @@ describeStore("shaped agent task tools", (it) => {
       profileId: null,
       runtimeId: "test",
     });
-    await new TabStore(storeFixture.database).open(
-      {
-        id: tabId,
-        ownerId: f.userId,
-        computerId: DeviceIdSchema.parse(f.runnerId),
-        kind: "page",
-        title: "Guest",
-        url: "https://example.com",
-        openedBy: "person",
-        pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
-      },
-      randomUUID(),
-    );
+    await new TabStore(storeFixture.database).recordPage({
+      id: tabId,
+      ownerId: f.userId,
+      computerId: DeviceIdSchema.parse(f.runnerId),
+      kind: "page",
+      title: "Guest",
+      url: "https://example.com",
+      openedBy: "person",
+      pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
+    });
     await place(
       storeFixture,
       {

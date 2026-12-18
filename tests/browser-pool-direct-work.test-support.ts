@@ -102,7 +102,7 @@ export async function directWork(
   // tab service does (whose authorization this fixture does not repeat).
   const open = async (actor: never, target: never, key: string) => {
     const write = await home().service.pageTabs.open(misfile(actor), target, `fixture:${key}`);
-    await j.tabs.open(write, `fixture:${key}`);
+    await j.tabs.open(write, `fixture:${key}`, target);
     await home().service.pageTabs.admitted?.(write);
     return { tab: { tabId: write.id } };
   };

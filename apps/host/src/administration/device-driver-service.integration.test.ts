@@ -144,6 +144,7 @@ it("attaches with no grants, replays once, and detaches without removing its pho
       openedBy: "person",
     },
     randomUUID(),
+    { kind: "phone", computerId: attached.deviceId },
   );
   await f.store.recordComputerUseStop({ deviceId: attached.deviceId, runId: f.owner.runId });
   const detached = await f.service.execute(f.actor, {

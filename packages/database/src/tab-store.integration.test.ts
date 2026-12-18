@@ -1,12 +1,16 @@
 import {
   DeviceIdSchema,
+  RunnerIdSchema,
   TabIdSchema,
   WindowIdSchema,
   createId,
+  isRaisedBeforeEffect,
   pinnedTabIds,
   pinnedTabsMax,
   tabLayoutIds,
+  type PageBinding,
   type TabId,
+  type TabTarget,
 } from "@opensteer/core";
 import { createBrowserSessionId } from "@opensteer/protocol";
 import { sql } from "kysely";
@@ -18,11 +22,46 @@ import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
 import { cloneTestDatabase, ownTestDatabaseProducer } from "./test-database.test-support.js";
 import { OpensteerStore } from "./store.js";
 import { createBrowserSession, listBrowserSessions } from "./browser-session-store.js";
-import { TabStore, tabMutationMeta, type TabWrite } from "./tab-store.js";
+import {
+  TabStore,
+  tabMutationMeta,
+  type LocalTabSyncInput,
+  type PageWrite,
+  type TabWrite,
+} from "./tab-store.js";
 
 // The integration launcher supplies an isolated PostgreSQL database.
 const integration = process.env.OPENSTEER_TEST_DATABASE_URL ? describe : describe.skip;
 const id = () => TabIdSchema.parse(`tab_${randomUUID()}`);
+
+/** What a caller asks for to open `tab`. */
+function targetOf(tab: TabWrite): TabTarget {
+  switch (tab.kind) {
+    case "page":
+      return tab.profileId
+        ? { kind: "page", url: tab.url!, profileId: tab.profileId }
+        : { kind: "page", url: tab.url!, guest: true };
+    case "window":
+      return { kind: "window", computerId: tab.computerId, windowId: tab.windowId! };
+    case "plugin":
+      return { kind: "plugin", pluginId: tab.pluginId! };
+    default:
+      return { kind: "phone", computerId: tab.computerId };
+  }
+}
+const openTab = (tabs: TabStore, tab: TabWrite, key: string) => tabs.open(tab, key, targetOf(tab));
+
+/** A device's own report of its tabs, as `tab.syncLocal` carries it. */
+const syncLocal = (tabs: TabStore, input: LocalTabSyncInput, key: string) =>
+  tabs.syncLocal(input, {
+    key,
+    type: "tab.syncLocal",
+    asked: {
+      runnerId: RunnerIdSchema.parse(input.computerId),
+      tabs: input.tabs.map(({ profileName: _profileName, ...tab }) => tab),
+      ...(input.closedTabIds ? { closedTabIds: [...input.closedTabIds] } : {}),
+    },
+  });
 integration("workspace tabs", () => {
   async function fixture() {
     const clone = await cloneTestDatabase("host");
@@ -70,10 +109,10 @@ integration("workspace tabs", () => {
       windowApp: { bundleId: "test.app", displayName: "Test", teamId: null },
     });
     const results = await Promise.all([
-      tabs.open(phone, "phone-a"),
-      tabs.open({ ...phone, id: id() }, "phone-b"),
-      tabs.open(app, "app"),
-      tabs.open(window, "window"),
+      openTab(tabs, phone, "phone-a"),
+      openTab(tabs, { ...phone, id: id() }, "phone-b"),
+      openTab(tabs, app, "app"),
+      openTab(tabs, window, "window"),
     ]);
     expect(results[0]!.tabIds).toEqual(results[1]!.tabIds);
     // Either concurrent open may win, and its id becomes the phone's.
@@ -103,17 +142,17 @@ integration("workspace tabs", () => {
     ]);
     await tabs.close(ownerId, [app.id], "close");
     await expect(
-      tabs.open(app, "late-open", undefined, app, grouped.layout.revision),
+      tabs.open(app, "late-open", targetOf(app), undefined, grouped.layout.revision),
     ).rejects.toMatchObject({ code: "conflict" });
     const closed = await tabs.get(ownerId, app.id, true);
     expect(closed).toMatchObject({ generation: 2, closedPosition: { beforeTabId: window.id } });
-    await tabs.open(app, "app");
+    await openTab(tabs, app, "app");
     expect(await tabs.get(ownerId, app.id)).toBeNull();
     const reopened = await tabs.reopen(ownerId, app.id, "reopen");
     expect(tabLayoutIds(reopened.layout)).toEqual(ids);
     expect(await tabs.get(ownerId, app.id)).toMatchObject({ id: app.id, generation: 3 });
     await tabs.close(ownerId, [phoneId], "close-phone");
-    expect((await tabs.open({ ...phone, id: id() }, "reopen-phone")).tabIds).toEqual([phoneId]);
+    expect((await openTab(tabs, { ...phone, id: id() }, "reopen-phone")).tabIds).toEqual([phoneId]);
     expect(await tabs.get(ownerId, phoneId)).toMatchObject({ generation: 3 });
     expect((await tabs.snapshot(ownerId)).rows).toHaveLength(3);
   });
@@ -122,9 +161,9 @@ integration("workspace tabs", () => {
     const a = write("plugin", { pluginId: `app_${randomUUID()}` }),
       b = write("phone"),
       c = write("plugin", { pluginId: `app_${randomUUID()}` });
-    await tabs.open(a, "a");
-    await tabs.open(b, "b");
-    await tabs.open(c, "c");
+    await openTab(tabs, a, "a");
+    await openTab(tabs, b, "b");
+    await openTab(tabs, c, "c");
     const grouped = await tabs.organize(
       ownerId,
       { tabIds: [a.id, b.id], group: { name: "Mixed", color: "green" } },
@@ -163,7 +202,7 @@ integration("workspace tabs", () => {
     );
     const outside = f.write("plugin", { pluginId: `app_${randomUUID()}` });
     for (const [index, tab] of [...members, outside].entries())
-      await f.tabs.open(tab, `open-${index}`);
+      await openTab(f.tabs, tab, `open-${index}`);
     const grouped = await f.tabs.organize(
       f.ownerId,
       { tabIds: members.map((tab) => tab.id), group: { name: "Research", color: "blue" } },
@@ -182,7 +221,8 @@ integration("workspace tabs", () => {
       const f = await fixture();
       const ids = Array.from({ length: count }, () => id());
       for (const [index, tabId] of ids.entries())
-        await f.tabs.open(
+        await openTab(
+          f.tabs,
           f.write("plugin", { id: tabId, pluginId: `app_${randomUUID()}` }),
           `open-${index}`,
         );
@@ -252,14 +292,16 @@ integration("workspace tabs", () => {
       const { tabs, ownerId, ids, pin, write, layout, database } = await listed(2);
       const [a, b] = ids as [TabId, TabId];
       const phone = write("phone");
-      await tabs.open(phone, "phone");
+      await openTab(tabs, phone, "phone");
       await pin(phone.id);
       const opened = write("plugin", { pluginId: `app_${randomUUID()}`, openerTabId: phone.id });
-      await tabs.open(opened, "from-pin");
+      await openTab(tabs, opened, "from-pin");
       expect(pinnedTabIds(await layout())).toEqual([phone.id]);
       expect(tabLayoutIds(await layout())).toEqual([phone.id, opened.id, a, b]);
       await tabs.close(ownerId, [phone.id], "close-phone");
-      expect((await tabs.open({ ...phone, id: id() }, "open-again")).tabIds).toEqual([phone.id]);
+      expect((await openTab(tabs, { ...phone, id: id() }, "open-again")).tabIds).toEqual([
+        phone.id,
+      ]);
       expect(pinnedTabIds(await layout())).toEqual([phone.id]);
       expect((await tabs.resourceTabs(database, ownerId, { limit: 10 })).length).toBe(4);
     });
@@ -288,15 +330,14 @@ integration("workspace tabs", () => {
       const kept = id(),
         other = id(),
         guest = id();
-      await tabs.open(page(kept), "kept");
-      await tabs.open(page(other), "other");
-      await tabs.open({ ...page(guest), profileId: null, profileName: null }, "guest");
+      await openTab(tabs, page(kept), "kept");
+      await openTab(tabs, page(other), "other");
+      await openTab(tabs, { ...page(guest), profileId: null, profileName: null }, "guest");
       await pin(kept);
       await expect(pin(guest)).rejects.toMatchObject({ code: "bad_request" });
       const before = await layout();
-      const ended = (tabId: TabId) =>
-        tabs.pageEnded(ownerId, tabId, `ended-${tabId}`, async () => undefined);
-      expect((await ended(kept)).tabIds).toEqual([]);
+      const ended = (tabId: TabId) => tabs.pageEnded(ownerId, tabId, async () => undefined);
+      expect(await ended(kept)).toBe(false);
       expect(await layout()).toEqual(before);
       expect(await tabs.get(ownerId, kept)).toMatchObject({
         closedAt: null,
@@ -304,7 +345,10 @@ integration("workspace tabs", () => {
         generation: 2,
         url: "https://calendar.example/",
       });
-      expect((await ended(other)).tabIds).toEqual([other]);
+      expect(await ended(other)).toBe(true);
+      // A page that ended twice ended once, and neither ending leaves a receipt.
+      expect(await ended(other)).toBe(false);
+      expect(await ended(kept)).toBe(false);
       expect(tabLayoutIds(await layout())).toEqual([kept, guest]);
     });
   });
@@ -331,7 +375,7 @@ integration("workspace tabs", () => {
     const { tabs, ownerId, members, groupId, write } = await groupOf(2);
     // Another device moves a third tab into the group; the closing device never saw it.
     const late = write("plugin", { pluginId: `app_${randomUUID()}` });
-    await tabs.open(late, "late");
+    await openTab(tabs, late, "late");
     await tabs.organize(ownerId, { tabIds: [late.id], group: { groupId } }, "join");
     const closed = await tabs.closeGroup(ownerId, groupId, "close-group");
     expect([...closed.tabIds].sort()).toEqual([...members.map((tab) => tab.id), late.id].sort());
@@ -344,7 +388,7 @@ integration("workspace tabs", () => {
     const shown = members.map((tab) => tab.id);
     // A third tab joins after the person read the card: the group changed, and nothing closes.
     const late = write("plugin", { pluginId: `app_${randomUUID()}` });
-    await tabs.open(late, "late");
+    await openTab(tabs, late, "late");
     await tabs.organize(ownerId, { tabIds: [late.id], group: { groupId } }, "join");
     await expect(
       tabs.closeGroup(ownerId, groupId, "close-shown", undefined, undefined, shown),
@@ -425,7 +469,7 @@ integration("workspace tabs", () => {
     const [a, b, c, d] = Array.from({ length: 4 }, () =>
       write("plugin", { pluginId: `app_${randomUUID()}` }),
     );
-    for (const row of [a!, b!, c!, d!]) await tabs.open(row, row.id);
+    for (const row of [a!, b!, c!, d!]) await openTab(tabs, row, row.id);
     const grouped = await tabs.organize(
       ownerId,
       { tabIds: [b!.id, c!.id], group: { name: "Block", color: "blue" } },
@@ -478,7 +522,7 @@ integration("workspace tabs", () => {
     const [a, b, c] = Array.from({ length: 3 }, () =>
       write("plugin", { pluginId: `app_${randomUUID()}` }),
     );
-    for (const row of [a!, b!, c!]) await tabs.open(row, row.id);
+    for (const row of [a!, b!, c!]) await openTab(tabs, row, row.id);
     const grouped = await tabs.organize(
       ownerId,
       { tabIds: [b!.id, c!.id], group: { name: "Block", color: "blue" } },
@@ -523,7 +567,7 @@ integration("workspace tabs", () => {
       pageBinding: { sessionId, lineageId: sessionId, surfaceId: tabId },
       url: "https://example.com/",
     });
-    const intent = { kind: "page", guest: true, url: page.url };
+    const asked = { kind: "page", guest: true, url: page.url! } as const;
     const sequence = async () =>
       Number(
         (await database.selectFrom("clientSyncState").select("sequence").executeTakeFirstOrThrow())
@@ -534,41 +578,188 @@ integration("workspace tabs", () => {
       tabs.open(
         page,
         "explicit",
+        asked,
         async () => {
           throw new Error("revoked");
         },
-        intent,
         0,
       ),
     ).rejects.toThrow("revoked");
     expect(await tabs.get(ownerId, tabId)).toBeNull();
-    const opened = await tabs.open(page, "explicit", undefined, intent, 0);
+    const opened = await tabs.open(page, "explicit", asked, undefined, 0);
     expect(tabMutationMeta(opened).insertedPage).toEqual(await tabs.get(ownerId, tabId));
     expect(opened.layout).toEqual({ revision: 1, items: [{ kind: "tab", tabId }] });
     expect(await sequence()).toBe(before + 1);
     const closed = await tabs.close(ownerId, [tabId], "close");
-    const replay = await tabs.open({ ...page, title: "Later" }, "explicit", undefined, intent, 0);
-    expect(replay).toEqual(opened);
+    const replay = await tabs.open({ ...page, title: "Later" }, "explicit", asked, undefined, 0);
+    // The same tab as first answered, beside the list as it is now.
+    expect(replay).toEqual({ tabIds: opened.tabIds, layout: closed.layout });
     expect(tabMutationMeta(replay).insertedPage).toBeUndefined();
-    expect(tabMutationMeta(replay).currentLayout?.items).toEqual([]);
-    await expect(tabs.open(page, "late", undefined, intent, 0)).rejects.toMatchObject({
+    expect(tabMutationMeta(replay).replayed).toBe(true);
+    await expect(tabs.open(page, "late", asked, undefined, 0)).rejects.toMatchObject({
       code: "conflict",
     });
     await expect(
-      tabs.open({ ...page, freshPage: true }, "racing-close", undefined, intent, 0),
+      tabs.open({ ...page, freshPage: true }, "racing-close", asked, undefined, 0),
     ).rejects.toMatchObject({ code: "conflict" });
     await expect(
-      tabs.open(page, "current", undefined, intent, closed.layout.revision),
+      tabs.open(page, "current", asked, undefined, closed.layout.revision),
     ).rejects.toMatchObject({ code: "not_found" });
-    await expect(tabs.open(page, "descriptor", undefined, intent)).rejects.toMatchObject({
+    await expect(tabs.open(page, "descriptor", asked)).rejects.toMatchObject({
       code: "not_found",
     });
-    await expect(
-      tabs.open(page, "explicit", undefined, { ...intent, url: "https://other.test/" }),
-    ).rejects.toMatchObject({ code: "conflict" });
+    const reused = await tabs
+      .open(page, "explicit", { ...asked, url: "https://other.test/" })
+      .catch((error: unknown) => error);
+    expect(reused).toMatchObject({ code: "conflict" });
+    // Its page opened before the store was asked, so nothing may say this attempt did nothing.
+    expect(isRaisedBeforeEffect(reused)).toBe(false);
     expect(await tabs.get(ownerId, tabId)).toBeNull();
     expect(await sequence()).toBe(before + 2);
   });
+  it("records a page the browser reports once, whatever it shows by then, and never reopens its closed tab", async () => {
+    const { tabs, database, ownerId, computerId, write } = await fixture();
+    const profileId = createId("browserProfile");
+    await sql`insert into browser_profiles(id,owner_id,name) values (${profileId},${ownerId},'Work')`.execute(
+      database,
+    );
+    const session = async (profile: typeof profileId | null) => {
+      const sessionId = createBrowserSessionId();
+      await sql`insert into browser_sessions(id,tab_group_id,origin,profile_id,placement_key,runner_id,runtime_id,state)
+        values (${sessionId},${sessionId},'person',${profile},'test',${computerId},'browser','ready')`.execute(
+        database,
+      );
+      return sessionId;
+    };
+    const reported = (
+      sessionId: PageBinding["sessionId"],
+      profile: typeof profileId | null,
+    ): PageWrite => {
+      const tabId = id();
+      return {
+        ...write("page", { id: tabId, title: "", url: "https://bank.test/private?token=abc" }),
+        kind: "page",
+        favicon:
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7i8AAAAASUVORK5CYII=",
+        profileId: profile,
+        profileName: profile && "Work",
+        pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
+      };
+    };
+    const saved = reported(await session(profileId), profileId),
+      guest = reported(await session(null), null);
+    // Reported at once by two who both saw it: one tab, and its title as it was first written.
+    const [first, second] = await Promise.all([
+      tabs.recordPage(saved),
+      tabs.recordPage({ ...saved, title: "My private page", url: "https://bank.test/later" }),
+    ]);
+    expect(second).toEqual(first);
+    const again = await tabs.recordPage({ ...saved, title: "Renamed since" });
+    expect(again).toEqual(first);
+    expect(again).toEqual(await tabs.get(ownerId, saved.id));
+    await tabs.recordPage(guest);
+    expect(tabLayoutIds((await tabs.snapshot(ownerId)).layout)).toEqual([saved.id, guest.id]);
+    // Refused where its session or its owner's authority is, and then nothing is written.
+    await expect(
+      tabs.recordPage(reported(saved.pageBinding.sessionId, profileId), async () => {
+        throw new Error("revoked");
+      }),
+    ).rejects.toThrow("revoked");
+    await tabs.close(ownerId, [saved.id, guest.id], "close-both");
+    const closed = await tabs.snapshot(ownerId);
+    expect(await tabs.recordPage(saved)).toMatchObject({
+      id: saved.id,
+      closedAt: expect.any(Date),
+      pageBinding: null,
+    });
+    expect(await tabs.recordPage(guest)).toBeNull();
+    expect(await tabs.snapshot(ownerId)).toEqual(closed);
+    // The pages were nobody's request: the one receipt is the close's, and it names ids alone.
+    const receipts = await database.selectFrom("commands").select(["type", "payload"]).execute();
+    expect(receipts).toEqual([
+      {
+        type: "tab.close",
+        payload: {
+          request: expect.stringMatching(/^sha256:[0-9a-f]{64}$/u),
+          result: { tabIds: expect.arrayContaining([saved.id, guest.id]) },
+        },
+      },
+    ]);
+  });
+
+  it("keeps no address, title or tab list in any request's receipt", async () => {
+    const { tabs, database, ownerId, computerId, write } = await fixture();
+    const profileId = createId("browserProfile");
+    await sql`insert into browser_profiles(id,owner_id,name) values (${profileId},${ownerId},'Work')`.execute(
+      database,
+    );
+    const sessionId = createBrowserSessionId();
+    await sql`insert into browser_sessions(id,tab_group_id,origin,profile_id,placement_key,runner_id,runtime_id,state)
+      values (${sessionId},${sessionId},'person',${profileId},'personal',${computerId},'browser','ready')`.execute(
+      database,
+    );
+    const tabId = id();
+    const page = write("page", {
+      id: tabId,
+      title: "Secret title",
+      url: "https://secret.test/typed",
+      profileId,
+      profileName: "Work",
+      pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
+    });
+    await openTab(tabs, page, "open");
+    const local = id();
+    const report = {
+      ownerId,
+      computerId: DeviceIdSchema.parse(computerId),
+      tabs: [
+        {
+          tabId: local,
+          profileId,
+          profileName: "Work",
+          title: "Secret phone title",
+          url: "https://secret.test/phone",
+        },
+      ],
+    };
+    const synced = await syncLocal(tabs, report, "sync");
+    const grouped = await tabs.organize(
+      ownerId,
+      { tabIds: [tabId, local], group: { name: "Secret group", color: "blue" } },
+      "group",
+    );
+    const item = grouped.layout.items[0]!;
+    if (item.kind !== "group") throw new Error("The group was not made");
+    const { groupId } = item.group;
+    await tabs.updateGroup(ownerId, { groupId, name: "Secret rename" }, "rename");
+    await tabs.closeGroup(ownerId, groupId, "close-group", undefined, (row) => row.id !== local);
+    await tabs.deleteGroup(ownerId, groupId, "delete-group");
+    await tabs.reopen(ownerId, tabId, "reopen");
+    // Each is still answered as it first was, from ids and the list as it is now.
+    const now = (await tabs.snapshot(ownerId)).layout;
+    expect(await openTab(tabs, { ...page, title: "Changed since" }, "open")).toEqual({
+      tabIds: [tabId],
+      layout: now,
+    });
+    expect(await syncLocal(tabs, report, "sync")).toEqual({ ...synced, layout: now });
+    expect(await tabs.closeGroup(ownerId, groupId, "close-group")).toEqual({
+      tabIds: [tabId],
+      keptTabIds: [local],
+      layout: now,
+    });
+    const receipts = await database.selectFrom("commands").select(["type", "payload"]).execute();
+    expect(receipts.map(({ type }) => type).sort()).toEqual([
+      "tab.group.close",
+      "tab.group.delete",
+      "tab.group.update",
+      "tab.open",
+      "tab.organize",
+      "tab.reopen",
+      "tab.syncLocal",
+    ]);
+    expect(JSON.stringify(receipts)).not.toMatch(/secret|layout|items/iu);
+  });
+
   it("commits one descriptor revision per batch, fencing stale generations and ignoring no-ops", async () => {
     const { tabs, legacy, database, ownerId, computerId, write } = await fixture();
     const sessionId = createBrowserSessionId();
@@ -594,7 +785,8 @@ integration("workspace tabs", () => {
       descriptor: { title: "Changed", url: "https://example.com/new" },
     }));
     for (const { binding } of updates)
-      await tabs.open(
+      await openTab(
+        tabs,
         write("page", { id: binding.surfaceId, pageBinding: binding, url: "https://example.com/" }),
         binding.surfaceId,
       );
@@ -651,7 +843,7 @@ integration("workspace tabs", () => {
       pageBinding: binding,
       openedBy: "person",
     };
-    await tabs.open(page, "open");
+    await openTab(tabs, page, "open");
     expect(
       await tabs.updatePage(
         ownerId,
@@ -740,7 +932,8 @@ integration("workspace tabs", () => {
     });
     const automationTab = id();
     await expect(
-      tabs.open(
+      openTab(
+        tabs,
         {
           ...page,
           id: automationTab,
@@ -773,19 +966,16 @@ integration("workspace tabs", () => {
     const tabId = id(),
       binding = { lineageId: sessionId, sessionId, surfaceId: tabId },
       address = "https://example.com/f1b";
-    await tabs.open(
-      {
-        id: tabId,
-        ownerId,
-        computerId: DeviceIdSchema.parse(computerId),
-        kind: "page",
-        title: "Restore /f1b",
-        url: address,
-        pageBinding: binding,
-        openedBy: "person",
-      },
-      "open",
-    );
+    await tabs.recordPage({
+      id: tabId,
+      ownerId,
+      computerId: DeviceIdSchema.parse(computerId),
+      kind: "page",
+      title: "Restore /f1b",
+      url: address,
+      pageBinding: binding,
+      openedBy: "person",
+    });
     const title = async () => (await tabs.get(ownerId, tabId))?.title;
     // The restored page commits at the same address before its document names itself.
     await tabs.updatePage(ownerId, tabId, 1, binding, { title: "", url: address, loading: true });
@@ -826,8 +1016,8 @@ integration("workspace tabs", () => {
       phone = write("phone", {
         id: TabIdSchema.parse("tab_ffffffff-ffff-4fff-bfff-ffffffffffff"),
       });
-    await tabs.open(app, "app");
-    await tabs.open(phone, "phone");
+    await openTab(tabs, app, "app");
+    await openTab(tabs, phone, "phone");
     await tabs.close(ownerId, [app.id], "close");
     const { commitPersonalMutation } = await import("./personal-mutation.js");
     await commitPersonalMutation(database, (tx) => tabs.removeTabs(tx, app.pluginId!));
@@ -858,7 +1048,7 @@ integration("workspace tabs", () => {
       .values({ ownerId, revision: 1, items: sql`${JSON.stringify(items)}::jsonb` })
       .execute();
     const phone = write("phone");
-    await expect(tabs.open(phone, "overflow")).rejects.toMatchObject({ code: "conflict" });
+    await expect(openTab(tabs, phone, "overflow")).rejects.toMatchObject({ code: "conflict" });
     expect(await tabs.get(ownerId, phone.id)).toBeNull();
     await expect(
       tabs.organize(
@@ -902,49 +1092,43 @@ integration("workspace tabs", () => {
 
     const archivedTabId = TabIdSchema.parse(`${profileSessionId}-late`);
     await expect(
-      tabs.open(
-        {
-          id: archivedTabId,
-          ownerId,
-          computerId: DeviceIdSchema.parse(computerId),
-          kind: "page",
-          title: "Late page",
-          url: "https://example.com/",
-          profileId,
-          profileName: "Work",
-          openedBy: "person",
-          pageBinding: {
-            lineageId: profileSessionId,
-            sessionId: profileSessionId,
-            surfaceId: archivedTabId,
-          },
+      tabs.recordPage({
+        id: archivedTabId,
+        ownerId,
+        computerId: DeviceIdSchema.parse(computerId),
+        kind: "page",
+        title: "Late page",
+        url: "https://example.com/",
+        profileId,
+        profileName: "Work",
+        openedBy: "person",
+        pageBinding: {
+          lineageId: profileSessionId,
+          sessionId: profileSessionId,
+          surfaceId: archivedTabId,
         },
-        "late-open-after-archive",
-      ),
+      }),
     ).rejects.toMatchObject({ code: "conflict" });
     expect(await tabs.get(ownerId, archivedTabId, true)).toBeNull();
 
     // Guest sessions (`profileId === null`) continue to open page tabs.
     const guestTabId = TabIdSchema.parse(`${guestSessionId}-guest`);
-    await tabs.open(
-      {
-        id: guestTabId,
-        ownerId,
-        computerId: DeviceIdSchema.parse(computerId),
-        kind: "page",
-        title: "Guest page",
-        url: "https://example.com/",
-        profileId: null,
-        profileName: null,
-        openedBy: "person",
-        pageBinding: {
-          lineageId: guestSessionId,
-          sessionId: guestSessionId,
-          surfaceId: guestTabId,
-        },
+    await tabs.recordPage({
+      id: guestTabId,
+      ownerId,
+      computerId: DeviceIdSchema.parse(computerId),
+      kind: "page",
+      title: "Guest page",
+      url: "https://example.com/",
+      profileId: null,
+      profileName: null,
+      openedBy: "person",
+      pageBinding: {
+        lineageId: guestSessionId,
+        sessionId: guestSessionId,
+        surfaceId: guestTabId,
       },
-      "guest-open",
-    );
+    });
     expect(await tabs.get(ownerId, guestTabId)).not.toBeNull();
   });
 
@@ -972,38 +1156,32 @@ integration("workspace tabs", () => {
 
     const pageId = TabIdSchema.parse(`${sessionId}-page`);
     const binding = { lineageId: sessionId, sessionId, surfaceId: pageId };
-    await tabs.open(
-      {
-        id: pageId,
-        ownerId,
-        computerId: DeviceIdSchema.parse(computerId),
-        kind: "page",
-        title: "Docs",
-        url: "https://example.com/start",
-        profileId,
-        profileName: "Personal",
-        openedBy: "person",
-        pageBinding: binding,
-      },
-      "preview-page-open",
-    );
+    await tabs.recordPage({
+      id: pageId,
+      ownerId,
+      computerId: DeviceIdSchema.parse(computerId),
+      kind: "page",
+      title: "Docs",
+      url: "https://example.com/start",
+      profileId,
+      profileName: "Personal",
+      openedBy: "person",
+      pageBinding: binding,
+    });
 
     const guestId = TabIdSchema.parse(`${guestSessionId}-guest`);
-    await tabs.open(
-      {
-        id: guestId,
-        ownerId,
-        computerId: DeviceIdSchema.parse(computerId),
-        kind: "page",
-        title: "Guest",
-        url: "https://example.com/",
-        profileId: null,
-        profileName: null,
-        openedBy: "person",
-        pageBinding: { lineageId: guestSessionId, sessionId: guestSessionId, surfaceId: guestId },
-      },
-      "preview-guest-open",
-    );
+    await tabs.recordPage({
+      id: guestId,
+      ownerId,
+      computerId: DeviceIdSchema.parse(computerId),
+      kind: "page",
+      title: "Guest",
+      url: "https://example.com/",
+      profileId: null,
+      profileName: null,
+      openedBy: "person",
+      pageBinding: { lineageId: guestSessionId, sessionId: guestSessionId, surfaceId: guestId },
+    });
 
     // Guest tabs never persist preview pointers.
     expect(
@@ -1112,7 +1290,8 @@ integration("workspace tabs", () => {
         archivedAt: null,
       })
       .execute();
-    await tabs.syncLocal(
+    await syncLocal(
+      tabs,
       {
         ownerId,
         computerId: DeviceIdSchema.parse(computerId),
@@ -1129,7 +1308,7 @@ integration("workspace tabs", () => {
       "preview-local",
     );
     const display = write("phone");
-    await tabs.open(display, "preview-display");
+    await openTab(tabs, display, "preview-display");
     const legacy = "c".repeat(32);
     const keep = [localId, display.id].map((tabId) => ({ ownerId, tabId, ref: legacy }));
     for (const { tabId } of keep) {
@@ -1157,21 +1336,18 @@ integration("workspace tabs", () => {
       database,
     );
     const boundPhoneTab = TabIdSchema.parse(`bsf_${randomUUID()}`);
-    await tabs.open(
-      {
-        id: boundPhoneTab,
-        ownerId,
-        computerId: DeviceIdSchema.parse(computerId),
-        kind: "page",
-        title: "Phone Page",
-        url: "https://phone.example/a",
-        profileId: phoneProfileId,
-        profileName: "iPhone",
-        openedBy: "person",
-        pageBinding: { lineageId: phoneSession, sessionId: phoneSession, surfaceId: boundPhoneTab },
-      },
-      "bound-phone-preview-open",
-    );
+    await tabs.recordPage({
+      id: boundPhoneTab,
+      ownerId,
+      computerId: DeviceIdSchema.parse(computerId),
+      kind: "page",
+      title: "Phone Page",
+      url: "https://phone.example/a",
+      profileId: phoneProfileId,
+      profileName: "iPhone",
+      openedBy: "person",
+      pageBinding: { lineageId: phoneSession, sessionId: phoneSession, surfaceId: boundPhoneTab },
+    });
 
     // Missing URL, missing generation, missing documentId, stale live document, or mismatched URL is refused on a bound phone tab.
     expect(await tabs.allowsPreview(ownerId, boundPhoneTab, { generation: 1 })).toBe(false);
@@ -1228,7 +1404,8 @@ integration("workspace tabs", () => {
 
     // Unbound local tab clears stale preview on same-origin URL change but keeps it on title-only updates.
     const localTab = TabIdSchema.parse(`bsf_${randomUUID()}`);
-    await tabs.syncLocal(
+    await syncLocal(
+      tabs,
       {
         ownerId,
         computerId: DeviceIdSchema.parse(computerId),
@@ -1243,7 +1420,6 @@ integration("workspace tabs", () => {
         ],
       },
       "local-phone-sync-1",
-      "tab.syncLocal",
     );
     const localRef = "l".repeat(32);
     expect(
@@ -1254,7 +1430,8 @@ integration("workspace tabs", () => {
         height: 640,
       }),
     ).toEqual({ updated: true, previousRef: null });
-    await tabs.syncLocal(
+    await syncLocal(
+      tabs,
       {
         ownerId,
         computerId: DeviceIdSchema.parse(computerId),
@@ -1269,10 +1446,10 @@ integration("workspace tabs", () => {
         ],
       },
       "local-phone-sync-2",
-      "tab.syncLocal",
     );
     expect(await tabs.hasPreview(ownerId, localTab, localRef)).toBe(true);
-    await tabs.syncLocal(
+    await syncLocal(
+      tabs,
       {
         ownerId,
         computerId: DeviceIdSchema.parse(computerId),
@@ -1287,7 +1464,6 @@ integration("workspace tabs", () => {
         ],
       },
       "local-phone-sync-3",
-      "tab.syncLocal",
     );
     expect(await tabs.hasPreview(ownerId, localTab, localRef)).toBe(false);
   });
@@ -1311,36 +1487,30 @@ integration("workspace tabs", () => {
     const guestId = TabIdSchema.parse(`bsf_${randomUUID()}`);
     const secretUrl = "https://zero-trace-guest.invalid/top-secret";
 
-    await tabs.open(
-      {
-        id: savedId,
-        ownerId,
-        computerId: DeviceIdSchema.parse(computerId),
-        kind: "page",
-        title: "Saved",
-        url: "https://saved.example/",
-        profileId,
-        profileName: "Personal",
-        openedBy: "person",
-        pageBinding: { lineageId: profileSession, sessionId: profileSession, surfaceId: savedId },
-      },
-      "zero-trace-saved-open",
-    );
-    await tabs.open(
-      {
-        id: guestId,
-        ownerId,
-        computerId: DeviceIdSchema.parse(computerId),
-        kind: "page",
-        title: "Secret Guest Page",
-        url: secretUrl,
-        profileId: null,
-        profileName: null,
-        openedBy: "person",
-        pageBinding: { lineageId: guestSession, sessionId: guestSession, surfaceId: guestId },
-      },
-      "zero-trace-guest-open",
-    );
+    await tabs.recordPage({
+      id: savedId,
+      ownerId,
+      computerId: DeviceIdSchema.parse(computerId),
+      kind: "page",
+      title: "Saved",
+      url: "https://saved.example/",
+      profileId,
+      profileName: "Personal",
+      openedBy: "person",
+      pageBinding: { lineageId: profileSession, sessionId: profileSession, surfaceId: savedId },
+    });
+    await tabs.recordPage({
+      id: guestId,
+      ownerId,
+      computerId: DeviceIdSchema.parse(computerId),
+      kind: "page",
+      title: "Secret Guest Page",
+      url: secretUrl,
+      profileId: null,
+      profileName: null,
+      openedBy: "person",
+      pageBinding: { lineageId: guestSession, sessionId: guestSession, surfaceId: guestId },
+    });
 
     expect(await tabs.allowsPreview(ownerId, guestId)).toBe(false);
     expect(
@@ -1392,7 +1562,8 @@ integration("workspace tabs", () => {
     const guestId = TabIdSchema.parse(`bsf_${randomUUID()}`);
     const tombstonedGuestId = TabIdSchema.parse(`bsf_${randomUUID()}`);
 
-    const firstSync = await tabs.syncLocal(
+    const firstSync = await syncLocal(
+      tabs,
       {
         ownerId,
         computerId: deviceId,
@@ -1423,7 +1594,6 @@ integration("workspace tabs", () => {
         tombstonedTabIds: new Set([tombstonedGuestId]),
       },
       "sync-local-1",
-      "tab.syncLocal",
     );
 
     expect(firstSync.tabIds).toEqual([firstId, guestId]);
@@ -1432,7 +1602,8 @@ integration("workspace tabs", () => {
     expect(await tabs.get(ownerId, tombstonedGuestId, true)).toBeNull();
 
     // Insert secondId right after firstId and update firstId's title/url.
-    const secondSync = await tabs.syncLocal(
+    const secondSync = await syncLocal(
+      tabs,
       {
         ownerId,
         computerId: deviceId,
@@ -1455,7 +1626,6 @@ integration("workspace tabs", () => {
         ],
       },
       "sync-local-2",
-      "tab.syncLocal",
     );
     expect(tabLayoutIds(secondSync.layout)).toEqual([firstId, secondId, guestId]);
     expect(await tabs.get(ownerId, firstId)).toMatchObject({
@@ -1465,7 +1635,8 @@ integration("workspace tabs", () => {
 
     // Close firstId on Host (soft-close bumps generation to 2) and close guestId via syncLocal closedTabIds.
     await tabs.close(ownerId, [firstId], "close-first-remotely");
-    const closeAndRetrySync = await tabs.syncLocal(
+    const closeAndRetrySync = await syncLocal(
+      tabs,
       {
         ownerId,
         computerId: deviceId,
@@ -1482,7 +1653,6 @@ integration("workspace tabs", () => {
         closedTabIds: [guestId],
       },
       "sync-local-3",
-      "tab.syncLocal",
     );
     // firstId is already closed at a newer generation -> rejected via closeTabIds, never resurrected!
     expect(closeAndRetrySync.closeTabIds).toEqual([firstId]);
@@ -1505,7 +1675,7 @@ integration("workspace tabs", () => {
     const second = { ...guest, tabId: id() };
     const third = { ...guest, tabId: id() };
     const target = { ownerId, computerId: DeviceIdSchema.parse(computerId) };
-    await tabs.syncLocal({ ...target, tabs: [guest, second, third] }, "open-all", "tab.syncLocal");
+    await syncLocal(tabs, { ...target, tabs: [guest, second, third] }, "open-all");
     await tabs.close(ownerId, [guest.tabId, second.tabId], "first-close");
     const hash = createHash("sha256")
       .update(ownerId + ":" + guest.tabId)
@@ -1523,11 +1693,7 @@ integration("workspace tabs", () => {
       .set({ expiresAt: new Date(0) })
       .execute();
     expect(await tabs.closedGuestTabs(ownerId, [guest.tabId])).toEqual(new Set());
-    await tabs.syncLocal(
-      { ...target, tabs: [], closedTabIds: [third.tabId] },
-      "second-close",
-      "tab.syncLocal",
-    );
+    await syncLocal(tabs, { ...target, tabs: [], closedTabIds: [third.tabId] }, "second-close");
     const remaining = await read();
     expect(remaining).toHaveLength(1);
     expect(remaining[0]!.tabIdHash).toBe(
@@ -1551,7 +1717,8 @@ integration("workspace tabs", () => {
     const secretGuestTitle = "Top Secret Guest Tab";
 
     // Multi-tab batched insert.
-    const created = await tabs.syncLocal(
+    const created = await syncLocal(
+      tabs,
       {
         ownerId,
         computerId: deviceId,
@@ -1580,13 +1747,13 @@ integration("workspace tabs", () => {
         ],
       },
       "batch-sync-1",
-      "tab.syncLocal",
     );
     expect(tabMutationMeta(created)).toMatchObject({ layoutChanged: true });
     expect(tabLayoutIds(created.layout)).toEqual([firstId, secondId, guestId]);
 
     // Multi-tab batched update (single VALUES UPDATE for all 3 tabs, no layout change).
-    const updated = await tabs.syncLocal(
+    const updated = await syncLocal(
+      tabs,
       {
         ownerId,
         computerId: deviceId,
@@ -1615,7 +1782,6 @@ integration("workspace tabs", () => {
         ],
       },
       "batch-sync-2",
-      "tab.syncLocal",
     );
     expect(updated.layout.revision).toBe(created.layout.revision);
     expect(tabMutationMeta(updated).layoutChanged).toBe(false);
@@ -1637,7 +1803,8 @@ integration("workspace tabs", () => {
       .select("id")
       .where("requestedBy", "=", ownerId)
       .execute();
-    const noop = await tabs.syncLocal(
+    const noop = await syncLocal(
+      tabs,
       {
         ownerId,
         computerId: deviceId,
@@ -1659,7 +1826,6 @@ integration("workspace tabs", () => {
         ],
       },
       "batch-sync-noop",
-      "tab.syncLocal",
     );
     const commandsAfterNoop = await database
       .selectFrom("commands")
@@ -1671,7 +1837,8 @@ integration("workspace tabs", () => {
     expect(commandsAfterNoop.length).toBe(commandsBeforeNoop.length);
 
     // Close Guest tab -> hard-deleted from personal_tabs, gone from tab_layouts, and zero strings in commands.
-    await tabs.syncLocal(
+    await syncLocal(
+      tabs,
       {
         ownerId,
         computerId: deviceId,
@@ -1679,7 +1846,6 @@ integration("workspace tabs", () => {
         closedTabIds: [guestId],
       },
       "batch-sync-close-guest",
-      "tab.syncLocal",
     );
     const rawGuest = await database
       .selectFrom("personalTabs")

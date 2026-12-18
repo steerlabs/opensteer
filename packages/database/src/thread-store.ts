@@ -1650,11 +1650,13 @@ export async function updateThreadExecutionSelection(
 }> {
   const modelSelection = ModelSelectionSchema.parse(input.modelSelection);
   const continuationIdentity = ProviderContinuationIdentitySchema.parse(input.continuationIdentity);
+  // As a creation's: what the caller asked. The Host reads the model's native id and the
+  // continuation identity off the live catalog, which can change before a retry.
+  const { nativeModelId: _nativeModelId, ...requestedSelection } = modelSelection;
   const requestPayload = {
-    continuationIdentity,
     continuation: input.continuation ?? null,
     harnessInstanceId: input.harnessInstanceId,
-    modelSelection,
+    modelSelection: requestedSelection,
     threadId: input.threadId,
   };
   return commitPersonalMutation(
