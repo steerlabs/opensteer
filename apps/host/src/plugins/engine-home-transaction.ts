@@ -14,28 +14,43 @@ import {
   type Driver,
 } from "kysely";
 
-type HomeStores = typeof import("@opensteer/database/plugin-engine-stores");
-type Diagnostic = (phase: string, detail: string) => void;
+const importStores = () => import("@opensteer/database/plugin-engine-stores");
+type HomeStores = Awaited<ReturnType<typeof importStores>>;
 
-// Page repairs deliberately ignore transaction failures. Report a broken installation
-// here, before any caller can handle or discard the failure.
-export function loadHomeStores(report: Diagnostic) {
-  return Effect.tryPromise({
-    try: () => import("@opensteer/database/plugin-engine-stores"),
-    catch: (error) => {
-      report("home-store-load", "The plugin engine could not load the Home stores.");
-      return error;
+// Both background preparation and transactions observe the same promise. Report
+// rejection once, even if the only caller is a page repair that ignores failures.
+export function homeStoreLoader(report: (phase: string, detail: string) => void) {
+  let pending: Promise<HomeStores> | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const load = () => {
+    if (!pending) {
+      clearTimeout(timer);
+      pending = importStores();
+      void pending.catch(() =>
+        report("home-store-load", "The plugin engine could not load the Home stores."),
+      );
+    }
+    return pending;
+  };
+  return {
+    load,
+    // Leave room for the call that follows tool resolution. A transaction can
+    // still start loading immediately, even while a request is active.
+    setIdle(idle: boolean) {
+      if (pending) return;
+      clearTimeout(timer);
+      if (idle) timer = setTimeout(() => void load(), 100).unref();
     },
-  });
+  };
 }
 
-export const HomeStoreDiagnostic = Context.Reference<Diagnostic>(
-  "opensteer/plugin-engine/HomeStoreDiagnostic",
-  {
-    defaultValue: () => (_phase, detail) => {
-      throw new Error(detail);
-    },
-  },
+export const HomeStoreLoader = Context.Reference<typeof importStores>(
+  "opensteer/plugin-engine/HomeStoreLoader",
+  { defaultValue: () => importStores },
+);
+
+export const loadHomeStores = Effect.flatMap(HomeStoreLoader, (load) =>
+  Effect.tryPromise({ try: load, catch: (error) => error }),
 );
 
 /**
@@ -64,7 +79,7 @@ export function engineHomeTransaction<A>(
     const active = yield* Effect.serviceOption(sql.transactionService);
     if (Option.isNone(active))
       return yield* Effect.die(new Error("Plugin activation needs a transaction"));
-    const stores = yield* loadHomeStores(yield* HomeStoreDiagnostic);
+    const stores = yield* loadHomeStores;
     const [engine] = active.value;
     yield* engine.execute("set local search_path = plugin_engine, public", [], undefined);
     const connection: DatabaseConnection = {

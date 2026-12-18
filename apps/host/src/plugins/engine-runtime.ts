@@ -6,7 +6,8 @@ import {
 import {
   engineHomeTransaction,
   HomeCommits,
-  HomeStoreDiagnostic,
+  homeStoreLoader,
+  HomeStoreLoader,
 } from "./engine-home-transaction.js";
 import type { PersonalCommit } from "@opensteer/database/personal-mutation";
 import {
@@ -269,6 +270,7 @@ export async function startEngine(
   homeCommitted: (commits: readonly PersonalCommit[]) => void = () => {},
 ) {
   const started = performance.now();
+  const stores = homeStoreLoader(phase);
   // Before workerd opens anything in it: the directory is this process's until it exits.
   phase("directory");
   await holdEngineDirectory(config.directory, () => phase("directory-wait"));
@@ -298,7 +300,7 @@ export async function startEngine(
         Effect.provideService(ToolApprovalTtlMs, config.limits.interactionTtlMs),
         Effect.provideService(CurrentActor, config.owner),
         Effect.provideService(HomeCommits, homeCommitted),
-        Effect.provideService(HomeStoreDiagnostic, phase),
+        Effect.provideService(HomeStoreLoader, stores.load),
       ),
       signal === undefined ? undefined : { signal },
     );
@@ -1371,6 +1373,7 @@ export async function startEngine(
           }
           case "install": {
             const input = operations.install.input.parse(raw);
+            void stores.load();
             const installed = yield* accountAdapter.once(
               input.key,
               "plugin",
@@ -1678,6 +1681,7 @@ export async function startEngine(
             });
           case "activate": {
             const input = operations.activate.input.parse(raw);
+            void stores.load();
             const app = AppId.make(input.plugin);
             const activated = yield* engine.apps
               .activate({
@@ -2660,6 +2664,7 @@ export async function startEngine(
     return {
       startupMs,
       close,
+      setIdle: stores.setIdle,
       request: (
         operation: PluginOperation,
         input: unknown,

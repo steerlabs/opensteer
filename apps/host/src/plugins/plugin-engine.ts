@@ -106,6 +106,7 @@ const callback = <K extends PluginCallback>(
 const stop = async () => {
   if (closing) return;
   closing = true;
+  engine?.setIdle(false);
   for (const request of requests.values()) request.abort();
   for (const stream of streams.values()) await stream.cancel().catch(() => {});
   streams.clear();
@@ -146,7 +147,10 @@ process.on("message", (raw: unknown) => {
       )
         .then((started) => {
           engine = started;
-          if (!closing) send({ type: "ready", pid: process.pid, startupMs: engine.startupMs });
+          if (!closing) {
+            send({ type: "ready", pid: process.pid, startupMs: engine.startupMs });
+            engine.setIdle(true);
+          }
         })
         .catch((error: unknown) => {
           send({ type: "fatal", error: errorData(error) });
@@ -264,6 +268,7 @@ process.on("message", (raw: unknown) => {
     }
     const operation = message.operation as PluginOperation;
     const controller = new AbortController();
+    engine.setIdle(false);
     requests.set(message.id, controller);
     const webhookDone = operation === "webhook" ? Promise.withResolvers<void>() : undefined;
     if (webhookDone) webhookWork.set(message.id, { controller, ended: webhookDone.promise });
@@ -323,6 +328,7 @@ process.on("message", (raw: unknown) => {
       });
     } finally {
       requests.delete(message.id);
+      if (!closing && requests.size === 0) engine.setIdle(true);
       if (webhookDone) {
         webhookWork.delete(message.id);
         webhookDone.resolve();

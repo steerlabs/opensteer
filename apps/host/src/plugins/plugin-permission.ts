@@ -1,6 +1,6 @@
 import { accessUnavailable, type AccessAsk } from "../access/access-ask.js";
 import { IntegrationConnectionIdSchema } from "@opensteer/integration-core";
-import { PluginAccountIdSchema, OpensteerError } from "@opensteer/core";
+import { PluginAccountIdSchema, OpensteerError, type RuledTool } from "@opensteer/core";
 import type { AccessTarget } from "@opensteer/protocol";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { PluginStore } from "@opensteer/database";
