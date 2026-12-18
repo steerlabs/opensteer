@@ -89,6 +89,7 @@ vi.mock("react-native-reanimated", async () => {
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardChatScrollView: () => null,
   useKeyboardState: () => 0,
+  KeyboardController: { state: () => ({ height: 0 }) },
   useKeyboardHandler: () => undefined,
 }));
 vi.mock("react-native-safe-area-context", () => ({

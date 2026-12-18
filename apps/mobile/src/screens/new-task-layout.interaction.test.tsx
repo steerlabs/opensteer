@@ -45,6 +45,7 @@ const geometry = vi.hoisted(() => ({
   frame: { height: 0, width: 0 },
   insets: { bottom: 0, left: 0, right: 0, top: 0 },
   keyboardProgress: 0,
+  keyboardListeners: new Map<string, () => void>(),
 }));
 
 vi.mock(
@@ -72,7 +73,14 @@ vi.mock("react-native-keyboard-controller", async () => {
   const { ScrollView } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
   return {
     KeyboardChatScrollView: ScrollView,
+    KeyboardEvents: {
+      addListener(name: string, handle: () => void) {
+        geometry.keyboardListeners.set(name, handle);
+        return { remove: () => geometry.keyboardListeners.delete(name) };
+      },
+    },
     useKeyboardState: () => 300 * geometry.keyboardProgress,
+    KeyboardController: { state: () => ({ height: 300 * geometry.keyboardProgress }) },
     useKeyboardHandler: (handler: KeyboardHandler) => {
       const progress = geometry.keyboardProgress;
       const frame = { duration: 250, height: 300 * progress, progress, target: 1 };
@@ -685,6 +693,28 @@ describe("Home's composer", () => {
       expect(container.querySelectorAll('[data-testid="task-computer"]')).toHaveLength(1);
       expect(container.querySelector("textarea")).toBe(field);
     });
+
+  it("restores the question during Android Back while the field still has focus", async () => {
+    const { Platform } = await import("react-native");
+    const platform = Platform.OS;
+    try {
+      Object.assign(Platform, { OS: "android" });
+      const phone = layoutPhones[0]!;
+      const { container } = await home(phone, 1, { live: true, root: true });
+      const field = container.querySelector("textarea")!;
+      geometry.keyboardProgress = 1;
+      await act(async () => field.focus());
+      expect(container.textContent).not.toContain(heading);
+      await act(async () => geometry.keyboardListeners.get("keyboardWillHide")!());
+      expect(document.activeElement).toBe(field);
+      expect(container.textContent).toContain(heading);
+      expect(container.querySelectorAll('[data-testid="task-computer"]')).toHaveLength(1);
+      await act(async () => geometry.keyboardListeners.get("keyboardWillShow")!());
+      expect(container.textContent).not.toContain(heading);
+    } finally {
+      Object.assign(Platform, { OS: platform });
+    }
+  });
 
   it("keeps the picker below the question while typing in a tall pane", async () => {
     const phone = layoutPanes.at(-1)!;

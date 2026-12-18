@@ -76,6 +76,7 @@ vi.mock("react-native-keyboard-controller", async () => {
   return {
     KeyboardChatScrollView: ScrollView,
     useKeyboardState: () => 0,
+    KeyboardController: { state: () => ({ height: 0 }) },
     useKeyboardHandler: () => undefined,
   };
 });

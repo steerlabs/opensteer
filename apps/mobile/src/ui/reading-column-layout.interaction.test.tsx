@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
-import { act, useRef, type ReactNode } from "react";
+import { act, StrictMode, useRef, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { KeyboardHandler } from "react-native-keyboard-controller";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { nativeFieldBlurred, nativeFieldFocused } from "./native-field-focus.js";
 import { layout, layoutWindow, type Rect } from "../../test-support/yoga-frames.js";
 
 /*
@@ -25,6 +26,7 @@ const geometry = vi.hoisted(() => ({
   frame: { height: 0, width: 0 },
   insets: { bottom: 0, left: 0, right: 0, top: 0 },
   keyboard: {} as KeyboardHandler,
+  keyboardHeight: 0,
 }));
 
 vi.mock(
@@ -48,6 +50,7 @@ vi.mock("react-native-keyboard-controller", async () => {
   const { ScrollView } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
   return {
     KeyboardChatScrollView: ScrollView,
+    KeyboardController: { state: () => ({ height: geometry.keyboardHeight }) },
     useKeyboardHandler: (handler: KeyboardHandler) => {
       geometry.keyboard = handler;
     },
@@ -78,9 +81,10 @@ afterEach(() => {
   layoutWindow.fontScale = 1;
   geometry.focused = true;
   geometry.keyboard = {};
+  geometry.keyboardHeight = 0;
 });
 
-it("follows keyboard frames through a cancelled drag and ignores Search closing over the dock", () => {
+function mountDock(focused = true) {
   const root = createRoot(document.createElement("div"));
   roots.push(root);
   let offset!: () => number;
@@ -93,9 +97,11 @@ it("follows keyboard frames through a cancelled drag and ignores Search closing 
     geometry.focused = focused;
     act(() =>
       root.render(
-        <ComposerDockLayout avoidKeyboard dock={null}>
-          {() => <Stage />}
-        </ComposerDockLayout>,
+        <StrictMode>
+          <ComposerDockLayout avoidKeyboard dock={null}>
+            {() => <Stage />}
+          </ComposerDockLayout>
+        </StrictMode>,
       ),
     );
   }
@@ -105,7 +111,12 @@ it("follows keyboard frames through a cancelled drag and ignores Search closing 
   // With 34pt below the dock at rest and 8pt above the keyboard, a 300pt keyboard
   // moves it 274pt. A start event announces that destination without moving it.
   geometry.insets = { bottom: 34, left: 0, right: 0, top: 59 };
-  render(true);
+  render(focused);
+  return { render, send, offset: () => offset() };
+}
+
+it("follows keyboard frames through a cancelled drag", () => {
+  const { offset, send } = mountDock();
   send("onStart", 1);
   expect(offset()).toBe(0);
   send("onMove", 0.5);
@@ -121,8 +132,12 @@ it("follows keyboard frames through a cancelled drag and ignores Search closing 
   expect(offset()).toBe(-137);
   send("onEnd", 0);
   expect(offset()).toBe(0);
+});
 
+it("ignores Search closing over the dock even while the keyboard still reports its full height", () => {
+  const { offset, render, send } = mountDock();
   render(false);
+  geometry.keyboardHeight = 300;
   send("onStart", 1);
   send("onEnd", 1);
   expect(offset()).toBe(0);
@@ -130,6 +145,41 @@ it("follows keyboard frames through a cancelled drag and ignores Search closing 
   send("onStart", 0);
   send("onMove", 0.5);
   expect(offset()).toBe(0);
+});
+
+it("mounts above an already open keyboard", () => {
+  geometry.keyboardHeight = 300;
+  expect(mountDock().offset()).toBe(-274);
+});
+
+it("settles above the keyboard when navigation gains focus after the opening started", () => {
+  const { offset, render, send } = mountDock(false);
+  send("onStart", 1);
+  send("onMove", 0.5);
+  expect(offset()).toBe(0);
+  const settle = geometry.keyboard.onEnd!;
+  render(true);
+  // The original UI worklet can still receive the last event.
+  settle({ duration: 250, height: 300, progress: 1, target: 1 });
+  expect(offset()).toBe(-274);
+});
+
+it("restores a native editor even when the keyboard finishes opening before navigation focuses", () => {
+  const { offset, render, send } = mountDock(false);
+  const editor = { owns: () => true, release: vi.fn() };
+  nativeFieldFocused(editor);
+  try {
+    geometry.keyboardHeight = 300;
+    send("onStart", 1);
+    send("onEnd", 1);
+    expect(offset()).toBe(0);
+    render(true);
+    expect(offset()).toBe(-274);
+    render(false);
+    expect(offset()).toBe(0);
+  } finally {
+    nativeFieldBlurred(editor);
+  }
 });
 
 const right = (rect: Rect): number => rect.x + rect.width;

@@ -4,7 +4,9 @@ import {
   use,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentType,
   type ReactNode,
@@ -20,6 +22,7 @@ import {
 } from "react-native";
 import {
   KeyboardChatScrollView,
+  KeyboardController,
   type KeyboardChatScrollViewProps,
   useKeyboardHandler,
   type NativeEvent,
@@ -34,6 +37,7 @@ import { useTabDockReserve } from "../shell/tab-dock-room.js";
 import { color, space } from "../theme.js";
 import { FieldTapAway } from "../ui/field-tap-away.js";
 import { dockOffset } from "../ui/keyboard-lift.js";
+import { focusedNativeField } from "../ui/native-field-focus.js";
 
 export { dockOffset };
 
@@ -207,31 +211,46 @@ function useDockLayout(follow: boolean, settle: number, tabDock: boolean): DockL
   const height = useSharedValue(0);
   const progress = useSharedValue(0);
   const raised = useSharedValue(false);
+  const active = useSharedValue(focused);
+  const hasBlurred = useRef(false);
+  useLayoutEffect(() => {
+    // A native editor can regain focus before navigation does, even before we mount.
+    // On return, ignore the last reported height of a different screen's closing input.
+    if (!focused) hasBlurred.current = true;
+    const restore = focused && (!hasBlurred.current || focusedNativeField() !== null);
+    const current = restore ? KeyboardController.state().height : 0;
+    active.value = focused;
+    height.value = -current;
+    progress.value = current > 0 ? 1 : 0;
+    raised.value = current > 0;
+  }, [active, focused, height, progress, raised]);
+
   const frame = (event: NativeEvent) => {
     "worklet";
-    if (!raised.value && height.value === 0) return;
     height.value = -event.height;
     progress.value = event.progress;
+  };
+  const move = (event: NativeEvent) => {
+    "worklet";
+    if (raised.value || height.value !== 0) frame(event);
   };
   useKeyboardHandler(
     {
       onStart(event) {
         "worklet";
-        raised.value = focused && event.height > 0;
-        if (!focused) {
-          height.value = 0;
-          progress.value = 0;
-        }
+        raised.value = active.value && event.height > 0;
       },
-      onInteractive: frame,
-      onMove: frame,
+      onInteractive: move,
+      onMove: move,
       onEnd(event) {
         "worklet";
+        // Focus may have arrived after onStart. Always settle the active screen.
+        if (!active.value) return;
         frame(event);
-        raised.value = height.value !== 0;
+        raised.value = event.height > 0;
       },
     },
-    [focused],
+    [],
   );
   return useMemo(
     () => ({ follow, settle, tabDock, height, progress, raised }),

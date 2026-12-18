@@ -50,6 +50,7 @@ import {
   type RefObject,
 } from "react";
 import {
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -59,7 +60,7 @@ import {
   type ScrollViewInstance,
   type ViewStyle,
 } from "react-native";
-import { useKeyboardState } from "react-native-keyboard-controller";
+import { KeyboardEvents, useKeyboardState } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import type {
   TaskStartRecord,
@@ -822,7 +823,8 @@ export function FirstMessageComposer(props: {
     viewport - (props.avoidKeyboard ? keyboardHeight : 0) < shortDraftHeight;
   // Restore the question on blur so it can follow the keyboard down. The reported height
   // stays at its full value until the last frame, even for a keyboard belonging to Search.
-  const dockContext = short && (fieldFocused || viewport < shortDraftHeight);
+  const hiding = useAndroidKeyboardHiding();
+  const dockContext = short && ((fieldFocused && !hiding) || viewport < shortDraftHeight);
 
   // The microphone stands in the capsule at rest and beside Send while writing, wherever this
   // phone can dictate.
@@ -1128,6 +1130,22 @@ export function FirstMessageComposer(props: {
   );
 }
 
+// Android Back keeps the editor focused until the keyboard is gone. Bring the
+// question back for the closing frames without forcing a blur during a gesture.
+function useAndroidKeyboardHiding(): boolean {
+  const [hiding, setHiding] = useState(false);
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const hide = KeyboardEvents.addListener("keyboardWillHide", () => setHiding(true));
+    const show = KeyboardEvents.addListener("keyboardWillShow", () => setHiding(false));
+    return () => {
+      hide.remove();
+      show.remove();
+    };
+  }, []);
+  return hiding;
+}
+
 function noop(): void {}
 
 /** Space for the question, its context and a short draft with the keyboard up. */
@@ -1187,8 +1205,9 @@ function FirstMessageStage(props: {
   );
   const { follow, height, progress, settle } = useDockKeyboard();
   const { revealWithKeyboard } = props;
-  const reveal = useAnimatedStyle(() => ({
+  const reveal = useAnimatedStyle<ViewStyle>(() => ({
     opacity: revealWithKeyboard ? 1 - progress.value : 1,
+    pointerEvents: revealWithKeyboard && progress.value > 0 ? "none" : "auto",
   }));
   const rise = useAnimatedStyle(() => ({
     transform: [
@@ -1220,6 +1239,8 @@ function FirstMessageStage(props: {
         {/* Keep the animated view attached while the question is away. Remounting it
             on blur can paint a fully opaque frame before the first keyboard update. */}
         <Animated.View
+          accessibilityElementsHidden={revealWithKeyboard}
+          importantForAccessibility={revealWithKeyboard ? "no-hide-descendants" : "auto"}
           style={[
             styles.invitation,
             centered && styles.invitationCentered,
