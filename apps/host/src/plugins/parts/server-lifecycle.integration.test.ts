@@ -1002,7 +1002,7 @@ async function otherComputer(f: Awaited<ReturnType<typeof fixture>>, deviceId: t
   return { otherRunnerId, otherDeviceId };
 }
 
-it("installs one server twice, preserves device rules and updates an offline copy on reconnect", async (test) => {
+async function twoInstallations(test: TestContext) {
   const f = await fixture(test);
   const { otherRunnerId, otherDeviceId } = await otherComputer(f, f.deviceId);
   const owner = f.home.userId;
@@ -1147,6 +1147,64 @@ it("installs one server twice, preserves device rules and updates an offline cop
     `app_server_${pluginId}`,
     `app_server_${id}`,
   ]);
+  return {
+    f,
+    server,
+    owner,
+    pluginId,
+    otherRunnerId,
+    otherDeviceId,
+    online,
+    install,
+    id,
+    view,
+    summary,
+    change,
+    catalogue,
+  };
+}
+
+it("asks before widening a saved installation rule while the plugin is off", async (test) => {
+  const { f, owner, pluginId, change, view } = await twoInstallations(test);
+  const set = async (key: string, edit: Parameters<typeof setAccessRule>[1]["change"]) => {
+    const widens = vi.fn(async () => {});
+    await setAccessRule(
+      f.database,
+      { type: "access.set", change: edit, idempotencyKey: key },
+      {
+        ownerUserId: owner,
+        widens,
+        identity: {
+          type: "access.set",
+          idempotencyKey: key,
+          requestedBy: owner,
+          authoritySource: { kind: "person" },
+          request: { change: edit },
+        },
+      },
+    );
+    return widens;
+  };
+  await set("off", { kind: "plugin", pluginId, source: { kind: "plugin" }, rule: "refuse" });
+  expect((await view()).sources.map((s) => s.decision)).toEqual(["refuse", "refuse"]);
+  expect(await set("allow", { ...change, rule: "allow" })).toHaveBeenCalledOnce();
+});
+
+it("installs one server twice, preserves device rules and updates an offline copy on reconnect", async (test) => {
+  const {
+    f,
+    server,
+    owner,
+    pluginId,
+    otherRunnerId,
+    otherDeviceId,
+    online,
+    install,
+    id,
+    view,
+    summary,
+  } = await twoInstallations(test);
+  const deviceId = otherDeviceId;
   online.delete(otherRunnerId);
   const publisher = publisherOver(f, server);
   await publisher.publish(
