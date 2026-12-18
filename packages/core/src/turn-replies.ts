@@ -144,6 +144,8 @@ export function isLikelyRewriteOf(
   earlier: Pick<AssistantTurnReplyEntry, "text" | "hasRichParts">,
   later: Pick<AssistantTurnReplyEntry, "text" | "hasRichParts">,
 ): boolean {
+  // Never drop an earlier answer that carries files, pages, or places as a text-only rewrite.
+  if (earlier.hasRichParts === true) return false;
   const earlierTrimmed = earlier.text.trim();
   const laterTrimmed = later.text.trim();
   if (!earlierTrimmed || !laterTrimmed) return false;

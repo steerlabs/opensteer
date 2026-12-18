@@ -117,32 +117,63 @@ async function loadRunStretch(
   const terminal = await readRunTerminalReply(transaction, run, options.terminalMessageId);
   if (!terminal) return null;
 
-  // Walk backwards through this Run's messages up to `terminal`, resetting the stretch at any
-  // non-assistant message (steers, continuations, or resumed attempt inputs).
-  const rows = await transaction
+  // Find the nearest non-assistant boundary (steer, continuation, or resumed attempt input)
+  // before `terminal` so earlier stretches never bleed into this stretch.
+  const boundary = await transaction
     .selectFrom("messages")
-    .select(["id", "kind", "content", "phase", "sequence", "addressedToUserId"])
+    .select("sequence")
     .where("threadId", "=", run.threadId)
     .where("runId", "=", run.id)
+    .where("sequence", "<", terminal.sequence)
+    .where("kind", "!=", "assistant")
+    .orderBy("sequence", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  const afterSequence = boundary?.sequence ?? null;
+
+  const tailRows = await transaction
+    .selectFrom("messages")
+    .select(["id", "content", "phase", "sequence"])
+    .where("threadId", "=", run.threadId)
+    .where("runId", "=", run.id)
+    .where("kind", "=", "assistant")
+    .where("addressedToUserId", "is", null)
     .where("sequence", "<=", terminal.sequence)
+    .$if(afterSequence !== null, (query) => query.where("sequence", ">", afterSequence!))
     .orderBy("sequence", "desc")
     .limit(stretchMessageLimit)
     .execute();
 
-  const stretchDesc: StretchMessage[] = [];
-  for (const row of rows) {
-    if (row.kind !== "assistant") break;
-    if (row.addressedToUserId !== null) continue;
+  // If the stretch exceeded `stretchMessageLimit`, also load any earlier explicit `final_answer`
+  // messages between the stretch boundary and the oldest loaded tail row.
+  let earlierFinalRows: typeof tailRows = [];
+  if (tailRows.length === stretchMessageLimit) {
+    const oldestTailSequence = tailRows.at(-1)!.sequence;
+    earlierFinalRows = await transaction
+      .selectFrom("messages")
+      .select(["id", "content", "phase", "sequence"])
+      .where("threadId", "=", run.threadId)
+      .where("runId", "=", run.id)
+      .where("kind", "=", "assistant")
+      .where("addressedToUserId", "is", null)
+      .where("phase", "=", "final_answer")
+      .where("sequence", "<", oldestTailSequence)
+      .$if(afterSequence !== null, (query) => query.where("sequence", ">", afterSequence!))
+      .orderBy("sequence", "asc")
+      .execute();
+  }
+
+  const stretch: StretchMessage[] = [];
+  for (const row of [...earlierFinalRows, ...tailRows.reverse()]) {
     const content = ContentPartSchema.array().parse(row.content);
     if (!contentSaysSomething(content)) continue;
-    stretchDesc.push({
+    stretch.push({
       id: row.id,
       content,
       phase: row.phase,
       sequence: row.sequence,
     });
   }
-  const stretch = stretchDesc.reverse();
   const byId = new Map<MessageId, StretchMessage>();
   for (const message of stretch) byId.set(message.id, message);
   if (!byId.has(terminal.id)) {

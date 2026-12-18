@@ -171,6 +171,13 @@ describe("turn-replies", () => {
       { kind: "assistant", id: "m2", text: secondDistinctReport },
     ];
     expect(retainedAnswerIds(distinctEntries, "m2")).toEqual(["m1"]);
+
+    // Repeated caption text must never drop an earlier answer that carries files or rich parts.
+    const withAttachment: TurnReplyEntry[] = [
+      { kind: "assistant", id: "a1", text: longReport, phase: "final_answer", hasRichParts: true },
+      { kind: "assistant", id: "a2", text: revisedReport },
+    ];
+    expect(retainedAnswerIds(withAttachment, "a2")).toEqual(["a1"]);
   });
 
   it("never retains commentary or partial_answer messages through the thin fallback", () => {

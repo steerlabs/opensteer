@@ -8,6 +8,7 @@ import {
   describeStore,
   pendingEvent,
   testContinuationIdentity,
+  testMessagingRunnerId,
   testModelSelection,
 } from "./store.integration.test-support.js";
 
@@ -309,6 +310,47 @@ describeStore("message phase promotion and multi-answer delivery", (it) => {
       .transaction()
       .execute((tx) => runAnswers(tx, { id: f3.run.id, threadId: f3.thread.id }));
     expect(noToolEvidence.map((m) => m.id)).toEqual([postSteer2]);
+
+    // 4. Long stretch (>64 assistant messages) still retains earlier explicit final_answer rows.
+    const f4 = await storeFixture.startRunFixture("answers-long-stretch");
+    const emit4 = (ordinal: number, type: string, data: Record<string, unknown>) =>
+      store.commitRunnerEvent({
+        environmentId: f4.environmentId,
+        runnerBootId: f4.runnerBootId,
+        runnerId: f4.runnerId,
+        event: pendingEvent({
+          bindingGeneration: f4.bindingGeneration,
+          environmentId: f4.environmentId,
+          runId: f4.run.id,
+          threadId: f4.thread.id,
+          ordinal,
+          type: type as never,
+          data: data as never,
+        }),
+      });
+    const earlyFinal = createId("message");
+    await emit4(1, "assistant.message", {
+      messageId: earlyFinal,
+      content: [{ type: "text", text: longReport }],
+      phase: "final_answer",
+    });
+    for (let i = 0; i < 65; i += 1) {
+      await emit4(2 + i, "assistant.message", {
+        messageId: createId("message"),
+        content: [{ type: "text", text: `Interim step ${i}` }],
+        phase: "commentary",
+      });
+    }
+    const longEnd = createId("message");
+    await emit4(67, "assistant.message", {
+      messageId: longEnd,
+      content: [{ type: "text", text: "Finished all follow-up checks." }],
+    });
+    await emit4(68, "run.completed", { status: "completed" });
+    const longStretchAnswers = await database
+      .transaction()
+      .execute((tx) => runAnswers(tx, { id: f4.run.id, threadId: f4.thread.id }));
+    expect(longStretchAnswers.map((m) => m.id)).toEqual([earlyFinal, longEnd]);
   });
 
   it("delivers all retained answers to channels across background and completion without repeats", async ({
@@ -364,10 +406,11 @@ describeStore("message phase promotion and multi-answer delivery", (it) => {
     const firstId = createId("message");
     const secondId = createId("message");
     const thirdId = createId("message");
+    const multiPartReport = `${longReport}\n\n${"Paragraph detail for split check. ".repeat(160)}`;
     await emit(0, "run.started", { status: "running" });
     await emit(1, "assistant.message", {
       messageId: firstId,
-      content: [{ type: "text", text: longReport }],
+      content: [{ type: "text", text: multiPartReport }],
       phase: "final_answer",
     });
     await emit(2, "assistant.message", {
@@ -376,14 +419,35 @@ describeStore("message phase promotion and multi-answer delivery", (it) => {
     });
     await emit(3, "run.phase", { phase: "background" });
 
-    const afterBackground = await database
-      .selectFrom("bridgeDeliveries")
-      .select(["messageId", "kind"])
-      .where("conversationId", "=", channel.conversationId)
-      .where("kind", "=", "reply")
-      .orderBy("createdAt", "asc")
-      .execute();
-    expect(afterBackground.map((row) => row.messageId)).toEqual([firstId, secondId]);
+    // Claim via ChannelStore to verify worker lane order: every part of Answer 1 claims BEFORE Answer 2.
+    const workerId = testMessagingRunnerId;
+    const partById = new Map(
+      (
+        await database
+          .selectFrom("bridgeDeliveries")
+          .select(["id", "part"])
+          .where("conversationId", "=", channel.conversationId)
+          .execute()
+      ).map((row) => [row.id, row.part]),
+    );
+    const claimed: { messageId: MessageId | null; part: number }[] = [];
+    for (;;) {
+      const next = await channel.channels.claimDelivery(workerId);
+      if (!next) break;
+      claimed.push({ messageId: next.delivery.messageId, part: partById.get(next.delivery.id)! });
+      await channel.channels.startDeliveryAttempt(next.delivery.id, next.claimToken);
+      await channel.channels.finishDelivery({
+        claimToken: next.claimToken,
+        deliveryId: next.delivery.id,
+        outcome: "sent",
+      });
+    }
+    expect(claimed.length).toBeGreaterThanOrEqual(3);
+    expect(claimed.slice(0, -1).every((row) => row.messageId === firstId)).toBe(true);
+    expect(claimed.slice(0, -1).map((row) => row.part)).toEqual(
+      Array.from({ length: claimed.length - 1 }, (_, i) => i),
+    );
+    expect(claimed.at(-1)).toEqual({ messageId: secondId, part: 0 });
 
     const runMid = await database
       .selectFrom("runs")
@@ -400,14 +464,15 @@ describeStore("message phase promotion and multi-answer delivery", (it) => {
     });
     await emit(6, "run.completed", { status: "completed" });
 
-    const allDelivered = await database
-      .selectFrom("bridgeDeliveries")
-      .select(["messageId"])
-      .where("conversationId", "=", channel.conversationId)
-      .where("kind", "=", "reply")
-      .orderBy("createdAt", "asc")
-      .execute();
-    expect(allDelivered.map((row) => row.messageId)).toEqual([firstId, secondId, thirdId]);
+    const finalClaim = await channel.channels.claimDelivery(workerId);
+    expect(finalClaim?.delivery.messageId).toBe(thirdId);
+    await channel.channels.startDeliveryAttempt(finalClaim!.delivery.id, finalClaim!.claimToken);
+    await channel.channels.finishDelivery({
+      claimToken: finalClaim!.claimToken,
+      deliveryId: finalClaim!.delivery.id,
+      outcome: "sent",
+    });
+    expect(await channel.channels.claimDelivery(workerId)).toBeNull();
   });
 
   it("joins retained answers for completed delegations while keeping runReply for failed delegations", async ({
