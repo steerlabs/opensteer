@@ -948,8 +948,22 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
     `.execute(database);
 
     await migrateControlPlaneTo(database, "0065_mobile_renewal_cleanup");
+    const beforeExit = await migrateControlPlaneTo(database, "0074_cloud_browser_identity");
+    // A lost /first reply can leave an existing browser marked first even when
+    // the guest started. The upgrade must not admit a new exit under that guest.
+    await sql`insert into public.cloud_computer_browsers
+      (browser, allocation, computer_id, deployment_id, state, endpoint_id, country, exit_version)
+      values ('existing','original',${id(1)},'home','first','managed','GB',4)`.execute(database);
+    await sql`insert into public.cloud_browser_sign_ins
+      (browser, who, expires_at, revoked_at, end_due_at)
+      values ('existing','one',now(),now(),now()), ('existing','two',now(),now(),now()),
+             ('existing','done',now(),now(),null)`.execute(database);
     const upgrade = await migrateControlPlaneToLatest(database);
-    expect(upgrade.results?.map(({ migrationName }) => migrationName)).toEqual([
+    expect(
+      [...(beforeExit.results ?? []), ...(upgrade.results ?? [])].map(
+        ({ migrationName }) => migrationName,
+      ),
+    ).toEqual([
       "0066_cloud_computer_disk_snapshots",
       "0067_cloud_computer_workspaces",
       "0068_cloud_computer_workspace_capability",
@@ -958,7 +972,41 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
       "0071_cloud_computer_clock",
       "0072_app_grants_outlive_browser_sessions",
       "0073_browser_grants",
+      "0074_cloud_browser_identity",
+      "0075_cloud_browser_exit",
+      "0076_applied_browser_exit",
+      "0077_fleet_egress_endpoints",
+      "0078_cloud_browser_operations",
+      "0079_native_cloud_browser_grants",
     ]);
+    expect(
+      await database
+        .selectFrom("cloudComputerBrowsers")
+        .selectAll()
+        .where("browser", "=", "existing")
+        .executeTakeFirstOrThrow(),
+    ).toMatchObject({
+      allocation: "original",
+      endpointId: "managed",
+      operationNumber: "2",
+      claimId: null,
+      claimUntil: null,
+      fleetAcknowledgedVersion: null,
+      country: "GB",
+      exitVersion: 4,
+      startAttempted: true,
+      exitChange: null,
+      appliedVersion: null,
+      exitDeviceId: null,
+    });
+    expect(
+      await database
+        .selectFrom("cloudBrowserSignIns")
+        .where("browser", "=", "existing")
+        .select("endOrder")
+        .orderBy("endOrder")
+        .execute(),
+    ).toEqual([{ endOrder: "1" }, { endOrder: "2" }, { endOrder: null }]);
 
     const computers = await sql<{ id: string; browserMode: string; slotErased: boolean }>`
       select id, browser_mode, browser_slot_erased_at is not null as slot_erased

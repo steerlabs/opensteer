@@ -1,3 +1,7 @@
+import {
+  lockBrowserLogout,
+  purgeEndedBrowserGrants,
+} from "../cloud-computers/cloud-browser-grant.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -718,7 +722,7 @@ export class ControlPlaneStore {
   }
 
   // Successful rotation removes the previous receipt as part of the same write.
-  // This sweep only needs to touch idle phones that passed the recovery window.
+  // Clear idle phone receipts and reclaim a bounded batch of ended app exchanges.
   async purgeExpiredRenewals(now = new Date()): Promise<number> {
     const result = await this.#database
       .updateTable("oauthRefreshToken")
@@ -726,6 +730,7 @@ export class ControlPlaneStore {
       .where("rotationReplayFor", "is not", null)
       .where("rotationReplayExpiresAt", "<=", now)
       .executeTakeFirst();
+    await purgeEndedBrowserGrants(this.#database);
     return Number(result.numUpdatedRows);
   }
 
@@ -1301,6 +1306,7 @@ export class ControlPlaneStore {
         .execute();
       // Revoke even offline tokens and tokens without a session binding.
       await transaction.deleteFrom("oauthAccessTokens").where("userId", "=", accountId).execute();
+      await lockBrowserLogout(transaction, accountId);
       await lockRefreshTokens(transaction, accountId);
       await transaction.deleteFrom("oauthRefreshToken").where("userId", "=", accountId).execute();
       await transaction.deleteFrom("authSessions").where("userId", "=", accountId).execute();
@@ -1491,6 +1497,7 @@ export class ControlPlaneStore {
           .where("ownerAccountId", "=", accountId)
           .execute();
       }
+      await lockBrowserLogout(transaction, accountId);
       await lockRefreshTokens(transaction, accountId);
       await transaction.deleteFrom("oauthRefreshToken").where("userId", "=", accountId).execute();
       await transaction

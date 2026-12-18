@@ -1505,6 +1505,15 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
     try {
       const session = await sessionCookie(auth, accountId);
       const tokens = await authorizeAndExchange(server, session.cookie, "consent");
+      const identity = () =>
+        authenticator.authenticate(new Headers({ authorization: `Bearer ${tokens.accessToken}` }), {
+          signedInAt: true,
+        });
+      const before = await identity();
+      expect(before.nativeGrant).toEqual({
+        clientId: opensteerDesktopOAuthClientId,
+        authorizationCodeId: expect.any(String),
+      });
       const signOut = await server.inject({
         method: "POST",
         url: "/sign-out",
@@ -1516,6 +1525,7 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
         authenticator.authenticate(new Headers({ cookie: session.cookie })),
       ).rejects.toMatchObject({ code: "unauthorized" });
       // ...and the app keeps its grant, no longer bound to that session.
+      expect((await identity()).nativeGrant).toEqual(before.nativeGrant);
       await expect(
         authenticator.authenticate(new Headers({ authorization: `Bearer ${tokens.accessToken}` })),
       ).resolves.toMatchObject({ application: "desktop", kind: "bearer", sessionId: null });
@@ -1610,6 +1620,10 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
       await expect(bearer(legacy.accessToken)).resolves.toMatchObject({
         application: "desktop",
         sessionId: null,
+        nativeGrant: {
+          clientId: opensteerDesktopOAuthClientId,
+          authorizationCodeId: legacyGrantName(opensteerDesktopOAuthClientId, session.sessionId),
+        },
       });
       // Renewing it mints tokens under that name, and renews again.
       const renewed = await refreshTokens(server, legacy.refreshToken);

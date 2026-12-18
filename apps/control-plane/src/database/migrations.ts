@@ -1,3 +1,11 @@
+import {
+  cloudBrowserMigration,
+  nativeBrowserGrantsMigration,
+  deviceExitMigration,
+  appliedExitMigration,
+  fleetEgressMigration,
+} from "../cloud-computers/cloud-browser-migration.js";
+import { browserOperationMigration } from "../cloud-computers/browser-operation-migration.js";
 import { agentDirectoryMigration } from "../agent-directory/migration.js";
 import { problemReportsMigration } from "../cloud-computers/health-migration.js";
 import { snapshotMigration } from "../cloud-computers/snapshot-migration.js";
@@ -729,6 +737,12 @@ const migrationProvider = {
             on public.account_host_browser_grants (account_session_id)`.execute(db);
         },
       },
+      "0074_cloud_browser_identity": cloudBrowserMigration,
+      "0075_cloud_browser_exit": deviceExitMigration,
+      "0076_applied_browser_exit": appliedExitMigration,
+      "0077_fleet_egress_endpoints": fleetEgressMigration,
+      "0078_cloud_browser_operations": browserOperationMigration("computer"),
+      "0079_native_cloud_browser_grants": nativeBrowserGrantsMigration,
     };
   },
 };
