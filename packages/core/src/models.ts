@@ -157,6 +157,10 @@ export const RunnerCapabilitySchema = z.enum([
   "attempt-stop-state-v1",
   // Tells the Home when the person stopped agents on its computer, and when they resume.
   "runner-agent-stop-v1",
+  // Serves the plugins that come with it (Calendar, Messages and the like) as MCP servers: it
+  // accepts an MCP session whose launch is `builtin`, and reports their tools itself. A phone
+  // without it drops its connection on any MCP frame, so the Home opens none there.
+  "builtin-plugins-v1",
   "settings-plugin-policy-v1",
   "assignments-v1",
   // Runs a successor attempt of a Run from the Host's next ordinal, and stops

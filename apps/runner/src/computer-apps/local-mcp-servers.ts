@@ -138,7 +138,12 @@ export class LocalMcpServers {
     const generation = this.#generation;
     const cancelled = () => opening.cancelled || generation !== this.#generation;
     let releasePackage: (() => Promise<void>) | undefined;
-    let launch = frame.launch;
+    if (frame.launch.type === "builtin") {
+      // This computer serves no plugin of its own yet.
+      await this.#closed(frame.sessionId, "unapproved", "This computer has no such plugin.");
+      return;
+    }
+    let launch: ProgramLaunch = frame.launch;
     if (launch.packageDigest) {
       try {
         if (!this.#stateDirectory || !launch.pluginId)
@@ -363,11 +368,14 @@ export class LocalMcpServers {
   }
 }
 
+/** A launch this computer starts or reaches itself, as against a plugin that comes with it. */
+type ProgramLaunch = Exclude<LocalMcpLaunch, { readonly type: "builtin" }>;
+
 export function resolvePluginLaunch(
-  launch: LocalMcpLaunch,
+  launch: ProgramLaunch,
   root: string,
   data: string,
-): LocalMcpLaunch {
+): ProgramLaunch {
   if (launch.type !== "stdio") return launch;
   const expand = (value: string) =>
     value.replaceAll("${PLUGIN_ROOT}", root).replaceAll("${PLUGIN_DATA}", data);
@@ -390,7 +398,7 @@ export function resolvePluginLaunch(
  * the environment slots the registration declares.
  */
 export function requireRegisteredLaunch(
-  launch: LocalMcpLaunch,
+  launch: ProgramLaunch,
   registered: LocalServerPackageServer,
 ): void {
   const matches = (() => {
@@ -416,7 +424,7 @@ export function requireRegisteredLaunch(
   if (!matches) throw new Error("This launch is not the one its package registers.");
 }
 
-function launchTransport(launch: LocalMcpLaunch): Session["transport"] {
+function launchTransport(launch: ProgramLaunch): Session["transport"] {
   if (launch.type === "stdio") return new ProgramTransport(launch);
   const url = new URL(launch.url);
   // The schema holds this already; a launch that reaches past this computer
