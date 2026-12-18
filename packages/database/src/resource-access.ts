@@ -3314,13 +3314,23 @@ async function commandReach(
       if (!target) return outOfReach;
       const admission = await admitServerPlacement(database, execution, target);
       if (admission.answer === "not_found") return outOfReach;
+      const source =
+        installing && !placement && plugin.activeVersion !== null
+          ? (
+              await database
+                .selectFrom("pluginVersions")
+                .select("server")
+                .where("pluginId", "=", pluginId)
+                .where("version", "=", plugin.activeVersion)
+                .executeTakeFirst()
+            )?.server
+          : placement?.server;
       if (
         installing &&
-        placement &&
-        target !== placement.computerId &&
-        placement.server?.kind === "start" &&
-        !placement.server.spec.sourceOnTarget &&
-        !placement.server.spec.snapshotDigest &&
+        source?.kind === "start" &&
+        target !== source.spec.folder.computerId &&
+        !source.spec.sourceOnTarget &&
+        !source.spec.snapshotDigest &&
         (await admitPluginHomeSource(database, execution)).answer === "not_found"
       )
         return outOfReach;

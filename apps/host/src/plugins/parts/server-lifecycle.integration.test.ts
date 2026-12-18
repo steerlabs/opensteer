@@ -118,6 +118,8 @@ async function fixture(test: TestContext) {
       const appId = start ? request.spec.appId : request.appId;
       const generation = start ? request.spec.generation : request.generation;
       if (start) {
+        if (!request.spec.snapshotDigest && request.spec.folder.computerId !== _runnerId)
+          throw new Error("Agent home belongs to the Home computer");
         const placement = await store.forComputer(home.userId, appId, _runnerId);
         const resourceId = placement?.installationId ?? appId;
         const attempt = (await store.attempts({ pluginId: resourceId, generation }))[0];
@@ -1071,6 +1073,27 @@ it("records a crash against the new installation after uninstall and reinstall e
   expect(await f.store.get(owner, row.installationId)).toMatchObject({ lastError: "crashed" });
   expect(f.part.observed(row.installationId, row.generation)).toBe("failed");
   expect(await f.store.get(owner, pluginId)).toMatchObject({ lastError: null, retired: true });
+});
+
+it("snapshots Agent home for a start server reinstalled on another computer", async (test) => {
+  const { f, owner, pluginId, install, otherRunnerId } = await retiredStart(test, {});
+  const digest = "b".repeat(64);
+  const snapshot = vi.spyOn(f.sources, "snapshot").mockResolvedValue(digest);
+  await install();
+  expect(snapshot).toHaveBeenCalledWith(
+    expect.objectContaining({ agentHome: f.home.agentHome, folder: f.home.agentHome }),
+  );
+  expect(await f.store.forComputer(owner, pluginId, otherRunnerId)).toMatchObject({
+    descriptor: { spec: { snapshotDigest: digest } },
+    desiredState: "running",
+  });
+});
+
+it("refuses to reinstall source on target on a different computer", async (test) => {
+  const { install } = await retiredStart(test, { sourceOnTarget: true });
+  await expect(install()).rejects.toThrow(
+    "Publish a snapshot from Agent home to move this server.",
+  );
 });
 
 async function twoInstallations(test: TestContext) {
