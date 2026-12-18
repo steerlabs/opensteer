@@ -128,6 +128,8 @@ export const accessCopy = {
   varies: "Varies",
   account: "Account",
   accounts: "Accounts",
+  computerHeading: "Computer",
+  computersHeading: "Computers",
   installed: "Installed by you",
   comesWith: (n: number) => `Comes with your ${n === 1 ? "device" : "devices"}`,
   sourceOff: (name: string) => `${name} is set to No access.`,
