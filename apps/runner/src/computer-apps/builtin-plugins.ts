@@ -14,7 +14,7 @@ import {
 } from "@opensteer/protocol";
 import { z } from "zod";
 import type { RunFiles } from "../attachments/run-files.js";
-import { ComputerUseBridgeError } from "./computer-use-bridge-client.js";
+import { ComputerUseBridgeError, computerUseRunnerGraceMs } from "./computer-use-bridge-client.js";
 import type { ComputerUseHandler } from "./computer-use-handler.js";
 import { ComputerAppError } from "./provider.js";
 
@@ -23,7 +23,12 @@ type JsonObject = AppleDataPluginsMcpParams["message"];
 /** The plugins that come with this computer, as `builtin` MCP sessions reach them. */
 export interface BuiltinPlugins {
   has(pluginId: string): boolean;
-  /** One JSON-RPC message in, at most one out; null for a notification. */
+  /**
+   * One JSON-RPC message in, at most one out; null for a notification. Aborting `signal` stops
+   * the call where it runs: it then settles at once, `failed` when nothing of it can change
+   * anything any more, and `outcome-unknown` (as when its answer is lost) when a change may be
+   * under way.
+   */
   request(
     params: AppleDataPluginsMcpParams,
     options: { readonly deadline: number; readonly signal: AbortSignal },
@@ -98,6 +103,11 @@ type Carry = (
  * The MCP session of one built-in plugin: no process, only messages carried to
  * the app that serves it. A message that cannot be carried is answered here,
  * in the words of the tool that was called, so the session goes on.
+ *
+ * Closing stops every call where it runs and is confirmed only when none of the session's calls
+ * can still start a change: a call whose outcome is unknown — its change was under way, or its
+ * answer was lost — keeps the close unconfirmed until its deadline, past which the Mac starts no
+ * change for it.
  */
 export class BuiltinPluginTransport implements Transport {
   onclose?: () => void;
@@ -108,6 +118,10 @@ export class BuiltinPluginTransport implements Transport {
   readonly #options: BuiltinSessionOptions;
   readonly #inFlight = new Map<string | number, AbortController>();
   readonly #closed = new AbortController();
+  /** Every message still being answered, which closing waits for. */
+  readonly #running = new Set<Promise<unknown>>();
+  /** Until when a call whose outcome is unknown may still change something on the Mac. */
+  #unknownUntil = 0;
 
   constructor(pluginId: string, plugins: BuiltinPlugins, options: BuiltinSessionOptions) {
     this.#pluginId = pluginId;
@@ -117,12 +131,28 @@ export class BuiltinPluginTransport implements Transport {
 
   async start(): Promise<void> {}
 
+  /** Rejects when a call of this session may still change something. */
   async close(): Promise<void> {
     this.#closed.abort();
+    // Each call settles as soon as the Mac says whether it stopped.
+    await Promise.allSettled(this.#running);
+    if (Date.now() < this.#unknownUntil)
+      throw new Error("A call of this session may still change something on the Mac.");
   }
 
   /** Settles once the message is answered. */
   async send(input: JSONRPCMessage): Promise<void> {
+    if (this.#closed.signal.aborted) return;
+    const running = this.#send(input);
+    this.#running.add(running);
+    try {
+      await running;
+    } finally {
+      this.#running.delete(running);
+    }
+  }
+
+  async #send(input: JSONRPCMessage): Promise<void> {
     // The Host stops waiting this long after it sends, so staging files and the Mac's own work
     // share it: nothing may begin a write later.
     const deadline = Date.now() + computerAppMaxTimeoutMs;
@@ -158,14 +188,22 @@ export class BuiltinPluginTransport implements Transport {
     signal: AbortSignal,
   ): Promise<JsonObject | null> {
     const carry: Carry = async (message, signal, scratchDirectory) =>
-      await this.#plugins.request(
-        {
-          message,
-          pluginId: this.#pluginId,
-          ...(scratchDirectory === undefined ? {} : { scratchDirectory }),
-        },
-        { deadline, signal },
-      );
+      await this.#plugins
+        .request(
+          {
+            message,
+            pluginId: this.#pluginId,
+            ...(scratchDirectory === undefined ? {} : { scratchDirectory }),
+          },
+          { deadline, signal },
+        )
+        .catch((error: unknown) => {
+          // Every hop answers by the deadline and its grace, and the Mac starts no change past
+          // the deadline: until then, this call may still be changing something.
+          if (error instanceof ComputerUseBridgeError && error.code === "outcome-unknown")
+            this.#unknownUntil = Math.max(this.#unknownUntil, deadline + computerUseRunnerGraceMs);
+          throw error;
+        });
     const { data: id } = idSchema.safeParse(message.id);
     const calls = message.method === "tools/call";
     const call = calls ? ToolCallSchema.safeParse(message) : undefined;
