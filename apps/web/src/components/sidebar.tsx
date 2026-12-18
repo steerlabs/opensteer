@@ -43,6 +43,8 @@ import {
   taskGroupEmpty,
   taskGroupState,
   taskGroupStep,
+  taskList,
+  taskStep,
   tasksArrangeable,
   taskOriginLabels,
   type HostClient,
@@ -136,12 +138,15 @@ import {
   taskViewLabel,
   type TaskView,
 } from "./workspace/task-views.js";
+import { useMediaQuery } from "../ui-utils.js";
 import { useAutomations } from "./automations/use-automations.js";
 import { organizeInput, type SortRow } from "./workspace/tab-sort.js";
 import {
   MoveToGroupRow,
   TaskGroupHeader,
   TaskGroupNamer,
+  TaskMoveHandle,
+  type TaskMenuPoint,
   useCollapsedTaskGroups,
 } from "./workspace/task-group.js";
 import {
@@ -150,6 +155,7 @@ import {
   type TaskMove,
   type TaskSortRow,
 } from "./workspace/task-sort.js";
+import { useRowHold } from "./workspace/use-row-hold.js";
 import { useRowSort, type RowSortHandle } from "./workspace/use-row-sort.js";
 import { useTabSort, type TabSortPins } from "./workspace/use-tab-sort.js";
 import { useTaskSnapshot } from "./task-rows.js";
@@ -420,9 +426,21 @@ export function Sidebar({
     quietSeenScope(directory.snapshot),
     list.groups,
   );
+  const tasksMovable = canArrangeTasks && view === "active";
+  const touch = useMediaQuery("(any-pointer: coarse)");
+  const canArrangeHere = touch && tasksMovable && presentation !== "hidden" && !searching;
+  const [arranging, setArranging] = useState(false);
+  if (arranging && !canArrangeHere) setArranging(false);
+  const beginArrange = useCallback(() => setArranging(true), []);
+  const onArrange = canArrangeHere && !arranging ? beginArrange : null;
   const taskRows = useMemo(
-    () => taskSortRows(list, { collapsed: collapsedGroups, openThreadId: openRowThreadId }),
-    [collapsedGroups, list, openRowThreadId],
+    () =>
+      taskSortRows(list, {
+        collapsed: collapsedGroups,
+        openThreadId: openRowThreadId,
+        showPinned: arranging,
+      }),
+    [arranging, collapsedGroups, list, openRowThreadId],
   );
   const [madeGroup, setMadeGroup] = useState<string | null>(null);
   /** Makes a group, with a task in it when one is named, and shows it. */
@@ -456,12 +474,12 @@ export function Sidebar({
     setMadeGroup(null);
   }, [madeGroup, taskRows, view]);
   // The client shows a placement at once, so the drop's render already draws the new order.
-  const tasksMovable = canArrangeTasks && view === "active";
   const taskSort = useRowSort({
     model: taskRows,
     plan: taskSortPlan,
     movable: tasksMovable,
-    grip: ".side-task__main, .side-group__main",
+    grip: arranging ? ".side-move-handle" : ".side-task__main, .side-group__main",
+    touchGrip: arranging,
     snap: false,
     list: tasksList,
     motion: taskMotion,
@@ -484,6 +502,18 @@ export function Sidebar({
   );
   // Until the drop the list stands as it was when the row lifted; from the drop, as it was moved.
   const shownTasks = taskSort.lift?.rows ?? taskRows;
+
+  const finishArrange = () => {
+    if (taskSort.handle.held()) return;
+    setArranging(false);
+    // Done and the handles leave together. Keep keyboard navigation in Tasks.
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body)
+        sidebarRef.current
+          ?.querySelector<HTMLButtonElement>(".side-view-pick")
+          ?.focus({ preventScroll: true });
+    });
+  };
 
   // Search keeps the full directory.
   const allTasks = useMemo(() => [...list.pinned, ...list.open, ...list.done], [list]);
@@ -810,6 +840,9 @@ export function Sidebar({
     const isOpen = row.threadId === openRowThreadId;
     return (
       <TaskRowItem
+        announce={announce}
+        arranging={arranging}
+        onArrange={onArrange}
         ask={
           directory.attentionByThread.get(row.threadId)?.title ??
           (row.tone === "needs-you" && row.line ? row.line : null)
@@ -818,7 +851,13 @@ export function Sidebar({
         canChangeIcon={canChangeTaskIcon}
         canRename={canRenameTasks}
         conversationHref={nav.conversationHref}
-        grouped={section !== null && !section.pinned && section.groupId !== null}
+        branch={
+          !section || section.pinned || section.groupId === null
+            ? null
+            : !openRow?.pinned && section.groupId === openRow?.groupId
+              ? "active"
+              : "idle"
+        }
         highlight={workspace.highlight}
         hostClient={hostClient}
         key={row.threadId}
@@ -850,16 +889,24 @@ export function Sidebar({
       case "rule":
         // Where Pinned ends and the rest of the list begins.
         return (
-          <li className="side-rule" data-motion-key={row.key} key={row.key}>
-            <h3 className="visually-hidden">Recent</h3>
+          <li
+            className={arranging ? "side-day" : "side-rule"}
+            data-motion-key={row.key}
+            key={row.key}
+          >
+            <h3 className={arranging ? "side-day__title" : "visually-hidden"}>Recent</h3>
           </li>
         );
       case "group":
         return (
           <TaskGroupHeader
             {...taskGroupState(row.hidden)}
+            announce={announce}
+            arranging={arranging}
+            onArrange={onArrange}
             collapsed={row.collapsed}
             count={row.count}
+            current={row.current}
             down={taskGroupStep(list, row.groupId, 1)}
             groupId={row.groupId}
             hasMore={list.hasMore}
@@ -977,34 +1024,46 @@ export function Sidebar({
           aria-labelledby="sidebar-tasks"
           className="side-section side-section--tasks"
           onKeyDown={(event) => {
-            if (view !== "active" && event.key === "Escape" && !event.defaultPrevented)
-              setView("active");
+            if (event.key !== "Escape" || event.defaultPrevented) return;
+            if (arranging) {
+              event.stopPropagation();
+              finishArrange();
+            } else if (view !== "active") setView("active");
           }}
           style={sectionFloor(rowKeys.length + 1)}
         >
           <div className="side-head">
             <h2 className="side-head__title" id="sidebar-tasks">
-              Tasks
+              {arranging ? "Arrange tasks" : "Tasks"}
             </h2>
-            <TaskViewSwitch
-              counts={{
-                active: activeCount,
-                done: doneCount,
-                ...(scheduled ? { scheduled: scheduled.length } : {}),
-              }}
-              onChange={showView}
-              onNewGroup={groupsAvailable ? newGroup : null}
-              view={view}
-            />
-            <button
-              aria-label="New task"
-              className="icon-btn icon-btn--small side-head__action"
-              onClick={newTask}
-              title="New task · ⌘N"
-              type="button"
-            >
-              <Icon name="plus" />
-            </button>
+            {arranging ? (
+              <button className="side-arrange-done" type="button" autoFocus onClick={finishArrange}>
+                Done
+              </button>
+            ) : (
+              <>
+                <TaskViewSwitch
+                  onArrange={onArrange}
+                  counts={{
+                    active: activeCount,
+                    done: doneCount,
+                    ...(scheduled ? { scheduled: scheduled.length } : {}),
+                  }}
+                  onChange={showView}
+                  onNewGroup={groupsAvailable ? newGroup : null}
+                  view={view}
+                />
+                <button
+                  aria-label="New task"
+                  className="icon-btn icon-btn--small side-head__action"
+                  onClick={newTask}
+                  title="New task · ⌘N"
+                  type="button"
+                >
+                  <Icon name="plus" />
+                </button>
+              </>
+            )}
           </div>
           {/* A view of its own list: switching fades the new rows in where the last ones stood. */}
           <SideList
@@ -1357,6 +1416,9 @@ function openConversationRow(
 /* ---- Tasks ---- */
 
 interface TaskRowItemProps {
+  readonly announce: (words: string) => void;
+  readonly arranging: boolean;
+  readonly onArrange: (() => void) | null;
   readonly hostClient: HostClient;
   /** What the task is asking the person, in its own words, while it asks. */
   readonly ask: string | null;
@@ -1379,8 +1441,8 @@ interface TaskRowItemProps {
   readonly origin: readonly SentencePart[] | undefined;
   /** Listed under Pinned. */
   readonly pinned: boolean;
-  /** Listed under a group's heading, indented as one of its tasks. */
-  readonly grouped: boolean;
+  /** Every branch in the group containing the open task shares the same emphasis. */
+  readonly branch: "active" | "idle" | null;
   readonly row: TaskRow;
   /** Drag-and-drop and ⌘↑/⌘↓ in the list; null where the list does not move. */
   readonly sort: RowSortHandle | null;
@@ -1389,13 +1451,16 @@ interface TaskRowItemProps {
 }
 
 const TaskRowItem = memo(function TaskRowItem({
+  announce,
+  arranging,
+  onArrange,
   hostClient,
   ask,
   askId,
   canChangeIcon,
   canRename,
   conversationHref,
-  grouped,
+  branch,
   highlight,
   onDiscardDraft,
   onNavigate,
@@ -1415,7 +1480,7 @@ const TaskRowItem = memo(function TaskRowItem({
   const [editing, setEditing] = useState(false);
   const [changingIcon, setChangingIcon] = useState(false);
   const [namingGroup, setNamingGroup] = useState(false);
-  const [menuAt, setMenuAt] = useState<{ readonly x: number; readonly y: number } | null>(null);
+  const [menuAt, setMenuAt] = useState<TaskMenuPoint | null>(null);
 
   const matches = useCallback((value: Highlight) => value.threadIds.includes(threadId), [threadId]);
   const lit = useHighlightMatch(highlight, matches);
@@ -1425,7 +1490,8 @@ const TaskRowItem = memo(function TaskRowItem({
   const classes = [
     "side-task",
     `side-task--${row.tone}`,
-    grouped ? "side-task--grouped" : "",
+    branch ? "side-task--grouped" : "",
+    branch === "active" ? "is-active-group" : "",
     openTone === "open" ? "is-open" : openTone === "filled" ? "is-filled" : quiet ? "is-quiet" : "",
     lit ? "is-match" : "",
     needsYou || origin || row.workLine ? "has-ask" : "",
@@ -1446,7 +1512,10 @@ const TaskRowItem = memo(function TaskRowItem({
     .join(" — ");
   // Only an open task has a place in the list to pin or move.
   const placeable = onPlace !== null && !row.done;
+  // Resolve step destinations only when a handle's menu opens.
+  const moves = arranging && placeable && menuAt ? taskList(hostClient.getSnapshot()) : null;
   const hasMenu = canRename || canChangeIcon || placeable || row.canBeDone || unsent;
+  const hold = useRowHold(setMenuAt);
   const path = taskPath(threadId);
   return (
     <li
@@ -1457,6 +1526,7 @@ const TaskRowItem = memo(function TaskRowItem({
       onContextMenu={(event) => {
         if (!hasMenu) return;
         event.preventDefault();
+        if (sort?.held()) return;
         setMenuAt({ x: event.clientX, y: event.clientY });
       }}
       onKeyDown={sort ? (event) => sort.keyMove(event, threadId) : undefined}
@@ -1476,6 +1546,7 @@ const TaskRowItem = memo(function TaskRowItem({
         />
       ) : (
         <Link
+          {...(hasMenu && !arranging ? hold : {})}
           aria-current={open ? "page" : undefined}
           aria-label={label}
           className="side-task__main"
@@ -1546,6 +1617,7 @@ const TaskRowItem = memo(function TaskRowItem({
         <Popover
           anchor={mainRef.current}
           at={menuAt}
+          returnFocusTo={menuAt.trigger ?? null}
           label="Task actions"
           onClose={() => setMenuAt(null)}
         >
@@ -1613,6 +1685,46 @@ const TaskRowItem = memo(function TaskRowItem({
               }}
             />
           ) : null}
+          {onArrange && placeable ? (
+            <button
+              className="picker__row"
+              role="menuitem"
+              type="button"
+              onClick={() => {
+                setMenuAt(null);
+                onArrange();
+              }}
+            >
+              Arrange tasks…
+            </button>
+          ) : null}
+          {moves
+            ? ([-1, 1] as const).map((direction) => {
+                const step = taskStep(moves, threadId, direction);
+                return (
+                  <button
+                    key={direction}
+                    className="picker__row"
+                    role="menuitem"
+                    type="button"
+                    disabled={!step}
+                    onClick={() => {
+                      setMenuAt(null);
+                      const placement = taskStep(
+                        taskList(hostClient.getSnapshot()),
+                        threadId,
+                        direction,
+                      );
+                      if (!placement || !onPlace) return;
+                      announce(`${row.title} moved ${direction < 0 ? "up" : "down"}`);
+                      onPlace(threadId, placement);
+                    }}
+                  >
+                    {direction < 0 ? "Move up" : "Move down"}
+                  </button>
+                );
+              })
+            : null}
           {row.canBeDone ? (
             <button
               className="picker__row"
@@ -1641,7 +1753,9 @@ const TaskRowItem = memo(function TaskRowItem({
           ) : null}
         </Popover>
       ) : null}
-      {row.canBeDone ? (
+      {arranging && placeable ? (
+        <TaskMoveHandle name={row.title} open={setMenuAt} />
+      ) : row.canBeDone ? (
         <button
           aria-label={`${row.done ? "Reopen" : "Mark Done"}: ${row.title}`}
           className="side-row-action"
@@ -1761,14 +1875,12 @@ const TabRow = memo(function TabRow({
   const lit = useHighlightMatch(highlight, matches);
   const requestClose = useTabCloser();
   const [menuAt, setMenuAt] = useState<{ readonly x: number; readonly y: number } | null>(null);
-  const press = useRef<{ x: number; y: number; timer: number } | null>(null);
-  const pressed = useRef(false);
+  const hold = useRowHold(setMenuAt);
   const mainRef = useRef<HTMLButtonElement | null>(null);
   // The place the person just put in the middle is never out of sight in the list.
   useEffect(() => {
     if (active && mainRef.current) revealInList(mainRef.current.closest("li") ?? mainRef.current);
   }, [active]);
-  useEffect(() => () => window.clearTimeout(press.current?.timer), []);
   const fallbackRef = useRef(() => neighbourRow(index));
   // The tab in the middle leaving hands the middle to its successor: focus follows it there.
   fallbackRef.current = () => (active ? activeRow() : null) ?? neighbourRow(index);
@@ -1809,11 +1921,6 @@ const TabRow = memo(function TabRow({
     unavailable ? "is-unavailable" : "",
     place.asleep ? "is-asleep" : "",
   ];
-  const openMenu = (at: { readonly x: number; readonly y: number }) => setMenuAt(at);
-  const cancelPress = () => {
-    window.clearTimeout(press.current?.timer);
-    press.current = null;
-  };
   return (
     <li
       className={classes.filter(Boolean).join(" ")}
@@ -1827,48 +1934,21 @@ const TabRow = memo(function TabRow({
       onAuxClick={(event) => {
         if (event.button === 1 && !pin) requestClose(place);
       }}
-      onClickCapture={(event) => {
-        // A long press opened the menu; the finger lifting is not a click on the row.
-        if (!pressed.current) return;
-        pressed.current = false;
-        event.preventDefault();
-        event.stopPropagation();
-      }}
+      {...hold}
       onContextMenu={(event) => {
         event.preventDefault();
-        openMenu({ x: event.clientX, y: event.clientY });
+        setMenuAt({ x: event.clientX, y: event.clientY });
       }}
       onMouseDown={(event) => {
         if (event.button === 1) event.preventDefault();
       }}
       onKeyDown={sort ? (event) => sort.keyMove(event, placeKey) : undefined}
-      onPointerCancel={cancelPress}
       onPointerDown={(event) => {
         sort?.press(event, placeKey);
-        pressed.current = false;
-        if (event.pointerType !== "touch") return;
-        const { clientX: x, clientY: y } = event;
-        // Under a finger the menu hangs below the row, never under the finger itself.
-        const row = event.currentTarget.getBoundingClientRect();
-        cancelPress();
-        press.current = {
-          x,
-          y,
-          timer: window.setTimeout(() => {
-            press.current = null;
-            pressed.current = true;
-            openMenu({ x: row.left + 12, y: row.bottom });
-          }, 500),
-        };
+        hold.onPointerDown(event);
       }}
       onPointerEnter={() => highlight.set({ placeKey, threadId: null, threadIds: occupantIds })}
       onPointerLeave={() => highlight.set(null)}
-      onPointerMove={(event) => {
-        const start = press.current;
-        if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10)
-          cancelPress();
-      }}
-      onPointerUp={cancelPress}
     >
       <button
         aria-current={active ? "true" : undefined}
@@ -1883,7 +1963,7 @@ const TabRow = memo(function TabRow({
           if (!(event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))) return;
           event.preventDefault();
           const box = event.currentTarget.getBoundingClientRect();
-          openMenu({ x: box.left + 12, y: box.bottom });
+          setMenuAt({ x: box.left + 12, y: box.bottom });
         }}
         ref={mainRef}
         title={site && site !== place.title ? `${tip}\n${site}` : tip}

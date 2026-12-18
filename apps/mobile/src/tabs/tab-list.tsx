@@ -98,7 +98,7 @@ import { physicalPadding } from "../ui/physical-edges.js";
 import { AppText, Field, SecondaryButton } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { FloatingToast, toastGap, type ToastNotice } from "../ui/toast.js";
-import { HoldMenu, type HoldMenuItem } from "./hold-menu.js";
+import { HoldMenu, type HoldMenuItem } from "../ui/hold-menu.js";
 import { pinPlate } from "./pin-plate.js";
 import { PinnedShelf, PinOutcome } from "./pinned-shelf.js";
 import { selectTabPins } from "./pins.js";
@@ -140,7 +140,7 @@ import {
   tabTitle,
 } from "./tab-entries.js";
 import { TabsBar, type TabsBarOverlayState } from "./tabs-bar.js";
-import { useHeldMenu } from "./use-held-menu.js";
+import { useHeldMenu } from "../ui/use-held-menu.js";
 import { useTabListSpans } from "./use-tabs.js";
 
 /** Chrome's group tints, as the web draws them. */

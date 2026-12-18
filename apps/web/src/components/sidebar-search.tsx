@@ -443,10 +443,19 @@ function resultId(position: number): string {
 function rowInList(result: Result): HTMLElement | null {
   const lists = document.querySelector(".sidebar__lists");
   if (!lists) return null;
-  if (result.kind === "task")
-    return lists.querySelector<HTMLElement>(
-      `[data-thread-id="${CSS.escape(result.row.threadId)}"] .side-task__main`,
+  if (result.kind === "task") {
+    const { threadId, groupId, done } = result.row;
+    return (
+      lists.querySelector<HTMLElement>(
+        `[data-thread-id="${CSS.escape(threadId)}"] .side-task__main`,
+      ) ??
+      (!done && groupId
+        ? lists.querySelector<HTMLElement>(
+            `[data-task-group-id="${CSS.escape(groupId)}"] .side-group__main[aria-expanded="false"]`,
+          )
+        : null)
     );
+  }
   return (
     lists.querySelector<HTMLElement>(
       `[data-place-key="${CSS.escape(result.place.key)}"] .side-tab__main`,
