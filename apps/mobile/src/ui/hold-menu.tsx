@@ -1,19 +1,12 @@
+import { MenuView, type MenuAction, type MenuComponentRef } from "@expo/ui/community/menu";
 import type { ReactNode, Ref } from "react";
-import type { AnchoredMenuAction } from "../ui/menu-popup.android.js";
-import { MenuView, type MenuComponentRef } from "../ui/platform-menu.android.js";
 import { runHoldMenuChoice, type HoldMenuItem } from "./hold-menu-choices.js";
 
 export { holdMenuChoices, runHoldMenuChoice, type HoldMenuItem } from "./hold-menu-choices.js";
 
 /**
- * What holding a card offers, in Material's own menu, as a phone's browser offers a held tab's:
- * the card carries no menu button, so nothing stands on it but the page. The menu opens from the
- * card's own hold, through `menuRef`.
- *
- * The card stays a plain React Native view. Its menu is mounted only while open, so a grid of
- * cards hosts no Compose view per card — the cost that drew a scrolled Tabs grid black when it
- * switched between this task's tabs and all of them — and a choice's icon is drawn as its
- * Material Symbol, a named set of choices as a submenu.
+ * The iOS context menu handles the long press and lifts its trigger into a preview.
+ * SwiftUI sizes the trigger to its content, so the child supplies its own dimensions.
  */
 export function HoldMenu(props: {
   readonly children: ReactNode;
@@ -24,13 +17,14 @@ export function HoldMenu(props: {
   readonly disabled?: boolean;
   readonly items: readonly HoldMenuItem[];
   readonly menuRef: Ref<MenuComponentRef>;
-  /** What the menu is about, said over its choices. */
+  /** What the menu is about, said over its choices where the platform has a place for it. */
   readonly title: string;
 }): ReactNode {
   const disabled = props.disabled === true;
   return (
     <MenuView
       actions={props.items.map((item) => action(item, disabled))}
+      colorScheme="dark"
       onPressAction={({ nativeEvent }) => {
         if (!disabled) runHoldMenuChoice(props.items, nativeEvent.event);
       }}
@@ -43,7 +37,7 @@ export function HoldMenu(props: {
   );
 }
 
-function action(item: HoldMenuItem, disabled: boolean): AnchoredMenuAction {
+function action(item: HoldMenuItem, disabled: boolean): MenuAction {
   const attributes = {
     ...(item.destructive === true ? { destructive: true } : {}),
     ...(disabled ? { disabled: true } : {}),

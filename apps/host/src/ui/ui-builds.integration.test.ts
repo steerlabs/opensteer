@@ -279,16 +279,44 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
     expect(await activate(host, a.buildId)).toEqual(a);
     expect(await (await page(host)).text()).toBe(firstIndex);
 
-    const safe = await page(host, "/?safe-mode=1");
-    expect(safe.headers.get("set-cookie")).toBe(`${uiSafeModeCookie}=1; Path=/; SameSite=Lax`);
-    expect(await safe.text()).toContain("Standard Opensteer");
+    for (const site of ["same-site", "cross-site"]) {
+      const arrived = await host.host.app.inject({
+        url: "/?safe-mode=1",
+        headers: {
+          "sec-fetch-site": site,
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+        },
+      });
+      expect(arrived.statusCode).toBe(200);
+      expect(arrived.headers["set-cookie"]).toEqual([
+        `${uiSafeModeCookie}=1; Path=/; SameSite=Lax`,
+      ]);
+    }
+    const safe = await host.host.app.inject({
+      url: "/?safe-mode=1",
+      headers: { accept: "text/html" },
+    });
+    expect(safe.headers["cache-control"]).toBe("no-store");
+    expect(safe.headers["set-cookie"]).toEqual([`${uiSafeModeCookie}=1; Path=/; SameSite=Lax`]);
+    expect(safe.body).toContain("Standard Opensteer");
     const cookie = `${uiSafeModeCookie}=1`;
     expect(await (await page(host, "/settings", { cookie })).text()).toContain(
       "Standard Opensteer",
     );
-    const unsafe = await page(host, "/?safe-mode=0", { cookie });
-    expect(unsafe.headers.get("set-cookie")).toContain("Max-Age=0");
-    expect(await unsafe.text()).toBe(firstIndex);
+    const unsafe = await host.host.app.inject({
+      url: "/?safe-mode=0",
+      headers: {
+        cookie,
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-dest": "document",
+        "sec-fetch-site": "same-origin",
+      },
+    });
+    expect(unsafe.headers["set-cookie"]).toEqual([
+      `${uiSafeModeCookie}=0; Path=/; SameSite=Lax; Max-Age=0`,
+    ]);
+    expect(unsafe.body).toBe(firstIndex);
 
     await host.host.store.database
       .updateTable("uiBuilds")
@@ -937,7 +965,10 @@ it.runIf(realWeb)(
         await writeFile(index, modified);
         await publish(host, "web-dist");
         expect(await (await page(host)).text()).toBe(modified);
-        expect(await (await page(host, "/?safe-mode=1")).text()).toBe(stock);
+        expect(
+          (await host.host.app.inject({ url: "/?safe-mode=1", headers: { accept: "text/html" } }))
+            .body,
+        ).toBe(stock);
         expect(await activate(host, null)).toBeNull();
         expect(await (await page(host)).text()).toBe(stock);
       },
@@ -1178,6 +1209,7 @@ it("never answers one hashed asset URL as immutable with two different files", a
     ] as const) {
       const fresh = await page(host, path);
       expect(fresh.headers.get("cache-control"), path).toBe("no-cache");
+      expect(fresh.headers.get("x-frame-options"), path).toBe("DENY");
       expect(fresh.headers.get("etag"), path).toBe(`"${digest(body)}"`);
       expect(await fresh.text(), path).toBe(body);
       const unchanged = await page(host, path, { "if-none-match": `"${digest(body)}"` });

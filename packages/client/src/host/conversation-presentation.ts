@@ -1,5 +1,10 @@
 import { uiUpdateCause, uiUpdateDetails } from "@opensteer/protocol";
-import type { AnsweredQuestion, MessageAuthor } from "@opensteer/core";
+import {
+  recoveryNoteCauses,
+  usageLimitContinuationCause,
+  type AnsweredQuestion,
+  type MessageAuthor,
+} from "@opensteer/core";
 import type { TranscriptGroup } from "./agent-activity-model.js";
 import type { MessageEntry } from "./client.js";
 import { formatClockTime } from "./thread-list-model.js";
@@ -41,7 +46,8 @@ export function incomingMessagePreview(message: MessageEntry): {
   readonly text: string;
   readonly truncated: boolean;
 } {
-  const recovery = message.author.kind === "platform" && message.author.cause === "run-recovery";
+  const recovery =
+    message.author.kind === "platform" && recoveryNoteCauses.has(message.author.cause);
   if ((!recovery && message.messageKind !== "input") || message.author.kind === "human") {
     return { text: message.body, truncated: false };
   }
@@ -120,8 +126,10 @@ export function messageFoldLines(message: MessageEntry, viewerUserId: string | n
  * turn and draws no reply, so it must not read as a message awaiting an answer.
  */
 export function incomingMessageAction(message: MessageEntry): string | null {
-  if (message.author.kind === "platform" && message.author.cause === "run-recovery")
-    return "resumed this task";
+  if (message.author.kind === "platform" && recoveryNoteCauses.has(message.author.cause))
+    return message.author.cause === usageLimitContinuationCause
+      ? "resumed after usage limit"
+      : "resumed this task";
   return message.policy === "report" ? "left a note" : null;
 }
 

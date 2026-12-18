@@ -299,15 +299,7 @@ export function TasksPane(props: {
             </View>
           );
         case "group":
-          return (
-            <TaskGroupHeader
-              {...item.header}
-              inset={taskTextInset}
-              live={live}
-              toggle={toggle}
-              select={select}
-            />
-          );
+          return <TaskGroupHeader {...item.header} live={live} toggle={toggle} select={select} />;
         case "section":
           return (
             <View style={styles.section}>

@@ -4,6 +4,7 @@ import { isAbsolute, normalize } from "node:path";
 import {
   ContentPartSchema,
   contentSaysSomething,
+  recoveryNoteCauses,
   threadInputDelivery,
   type MessageEdit,
   type ContentPart,
@@ -152,7 +153,7 @@ export function describeTranscriptMessage(input: {
   const messageKind =
     input.kind === "input" ||
     input.kind === "assistant" ||
-    (input.kind === "continuation" && cause === "run-recovery")
+    (input.kind === "continuation" && cause !== null && recoveryNoteCauses.has(cause))
       ? input.kind
       : undefined;
   const drawable = cause !== "claude-compaction" && messageKind && content.hasContent;

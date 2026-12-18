@@ -12,7 +12,14 @@ import type { HarnessInstanceRecord, OpensteerStore } from "@opensteer/database"
 import { isRetryableHarnessCatalogStatus } from "@opensteer/harness";
 import type { AiAccountModel, AiAccountStatus } from "@opensteer/agent-tools/outputs";
 import type { AiAccountListInput } from "@opensteer/agent-tools/tools";
-import type { HarnessInstanceCatalog, HarnessModelDescriptor } from "@opensteer/protocol";
+import {
+  accountWideLimitActive,
+  usageWindowAppliesToModel,
+  usageWindowHasReset,
+  usageWindowIsAccountWide,
+  type HarnessInstanceCatalog,
+  type HarnessModelDescriptor,
+} from "@opensteer/protocol";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
@@ -162,13 +169,15 @@ export async function delegationPlacement(
       `Choose the model server account on ${environment.name} explicitly with aiAccountId: ${choices}.`,
     );
   }
+  const nonLimited = eligible.filter(({ catalog, model }) => !catalogUsageLimited(catalog, model));
+  const pool = nonLimited.length > 0 ? nonLimited : eligible;
   const preferred =
-    eligible.find(({ harness }) => harness.id === parentHarness.id) ??
-    eligible.find(({ harness }) => harness.isDefault);
+    pool.find(({ harness }) => harness.id === parentHarness.id) ??
+    pool.find(({ harness }) => harness.isDefault);
   if (preferred) return placement(wanted, preferred);
-  if (eligible.length === 1) return placement(wanted, eligible[0]!);
-  if (eligible.length > 1) {
-    const choices = eligible.map(({ harness }) => `${harness.name} (${harness.id})`).join(", ");
+  if (pool.length === 1) return placement(wanted, pool[0]!);
+  if (pool.length > 1) {
+    const choices = pool.map(({ harness }) => `${harness.name} (${harness.id})`).join(", ");
     throw badRequest(
       `${environment.name} has multiple ${parentHarness.driverKind} AI accounts that offer ${modelName(wanted)}: ${choices}. Retry with aiAccountId.`,
     );
@@ -305,6 +314,11 @@ export async function delegationEngines(
     }
     remaining -= shown.length;
     const next = start + shown.length;
+    const limitDetail = status === "ready" ? catalogAccountUsageLimitDetail(catalog) : null;
+    const detail =
+      catalog?.detail && status === catalog.status && status !== "ready"
+        ? catalog.detail
+        : limitDetail;
     return {
       driverKind,
       enabled,
@@ -312,9 +326,7 @@ export async function delegationEngines(
       id,
       name,
       status,
-      ...(catalog?.detail && status === catalog.status && status !== "ready"
-        ? { detail: catalog.detail }
-        : {}),
+      ...(detail ? { detail } : {}),
       ...(status === "ready" && catalog?.status === "ready" && catalog.lightModel
         ? { lightModel: catalog.lightModel }
         : {}),
@@ -436,6 +448,46 @@ function catalogDescription(catalog: HarnessInstanceCatalog | null, wanted: Want
   const match = matchModelSelection(catalog.models, wanted.selection, wanted.unlisted);
   if (match.kind === "option-unavailable") return modelOptionUnavailableMessage(match);
   return offeredModels(catalog.models);
+}
+
+function catalogUsageLimited(
+  catalog: HarnessInstanceCatalog | null,
+  model: Pick<HarnessModelDescriptor, "modelId" | "providerId">,
+  now: number = Date.now(),
+): boolean {
+  if (!catalog) return false;
+  const connection = catalog.connections.find((entry) => entry.status === "connected");
+  const usage = connection?.usage;
+  if (!usage) return false;
+  if (accountWideLimitActive(usage, now)) return true;
+  return usage.windows.some(
+    (window) =>
+      window.usedPercent >= 100 &&
+      !usageWindowHasReset(window.resetsAt, now) &&
+      usageWindowAppliesToModel(window, model),
+  );
+}
+
+function catalogAccountUsageLimitDetail(
+  catalog: HarnessInstanceCatalog | null | undefined,
+  now: number = Date.now(),
+): string | null {
+  if (!catalog) return null;
+  const connection = catalog.connections.find((entry) => entry.status === "connected");
+  const usage = connection?.usage;
+  if (!usage) return null;
+  const exhausted = usage.windows.filter(
+    (window) =>
+      window.usedPercent >= 100 &&
+      usageWindowIsAccountWide(window) &&
+      !usageWindowHasReset(window.resetsAt, now),
+  );
+  if (exhausted.length === 0 && !accountWideLimitActive(usage, now)) return null;
+  const resetsAt = exhausted
+    .map((window) => window.resetsAt)
+    .filter((value): value is string => value !== null && Number.isFinite(Date.parse(value)))
+    .sort((left, right) => Date.parse(right) - Date.parse(left))[0];
+  return resetsAt ? `Usage limit reached (resets ${resetsAt})` : "Usage limit reached";
 }
 
 function badRequest(message: string): OpensteerError {

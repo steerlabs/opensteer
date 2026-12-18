@@ -1,5 +1,5 @@
 import { accessCopy, type AccessView } from "@opensteer/client/access";
-import { idleCompactionTitle } from "@opensteer/client/host";
+import { idleCompactionTitle, usageLimitRecoverySettingTitle } from "@opensteer/client/host";
 import { settingsItems, settingsSections, type SettingsSection } from "./copy.js";
 
 interface SearchTarget {
@@ -25,7 +25,7 @@ interface SearchAvailability {
 }
 
 const aliases: Partial<Record<SettingsSection, string>> = {
-  ai: "providers engines models servers work location codex claude cursor opencode ollama install update automatic updates version",
+  ai: "providers engines models servers computer work location codex claude cursor opencode ollama install update automatic updates version",
   devices:
     "computers phones mac iphone android signed in computer use apps folders files commands screen app approval rules ask first full access no access permissions",
   plugins:
@@ -152,6 +152,12 @@ const destinations: readonly SearchTarget[] = [
     label: settingsItems.passwords.label,
     suffix: "/passwords",
     keywords: "password manager",
+  },
+  {
+    section: "ai",
+    label: usageLimitRecoverySettingTitle,
+    suffix: "#usage-limit-recovery",
+    keywords: "usage limit auto resume reset rate limit",
   },
   {
     section: "ai",

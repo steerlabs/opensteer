@@ -1,5 +1,5 @@
 import type { TaskList, TaskPlacement, TaskRow, TaskSection } from "@opensteer/client/host";
-import { sortRest, type SortGeometry, type SortSlot } from "./row-sort.js";
+import { sortRest, type SortGeometry, type SortRest, type SortSlot } from "./row-sort.js";
 import type { SortPick, SortPlan } from "./use-row-sort.js";
 
 /** The Pinned heading's key in the task list. Pinned starts below it. */
@@ -40,8 +40,8 @@ export type TaskSortRow =
       /** Those it does not draw while collapsed. */
       readonly hidden: readonly TaskRow[];
       readonly collapsed: boolean;
-      /** Nothing of it is drawn below its heading, so a task drops onto the heading itself. */
-      readonly bare: boolean;
+      /** The collapsed header represents the task open on this device. */
+      readonly current: boolean;
       /** Its place among the tasks and groups of the rest, from 1. */
       readonly place: number;
     }
@@ -68,16 +68,18 @@ export type TaskMove =
   | { readonly kind: "task"; readonly threadId: string; readonly placement: TaskPlacement }
   | { readonly kind: "group"; readonly groupId: string; readonly after: string | null };
 
-/**
- * The rows of the list, in the order it draws them. A collapsed group draws its heading alone,
- * and below it the task open on this screen, so where the person is never leaves the list.
- */
+/** A collapsed group has one row, even when it contains the current task. */
 export function taskSortRows(
   list: Pick<TaskList, "pinned" | "items">,
   {
     collapsed,
     openThreadId,
-  }: { readonly collapsed: ReadonlySet<string>; readonly openThreadId: string | null },
+    showPinned = false,
+  }: {
+    readonly collapsed: ReadonlySet<string>;
+    readonly openThreadId: string | null;
+    readonly showPinned?: boolean;
+  },
 ): TaskSortRow[] {
   const task = (row: TaskRow, section: TaskSection, index: number): TaskSortTask => ({
     kind: "task",
@@ -87,7 +89,7 @@ export function taskSortRows(
     place: index + 1,
   });
   return [
-    ...(list.pinned.length
+    ...(showPinned || list.pinned.length
       ? [
           { kind: "heading", key: pinnedHeadingKey } as const,
           ...list.pinned.map((row, index) => task(row, pinnedSection, index)),
@@ -99,9 +101,7 @@ export function taskSortRows(
       const { id, name, rows } = item.group;
       const folded = collapsed.has(id);
       const section = { pinned: false, groupId: id };
-      const shown = rows.flatMap((row, at) =>
-        !folded || row.threadId === openThreadId ? [task(row, section, at)] : [],
-      );
+      const shown = folded ? [] : rows.map((row, at) => task(row, section, at));
       return [
         {
           kind: "group",
@@ -109,9 +109,9 @@ export function taskSortRows(
           groupId: id,
           name,
           count: rows.length,
-          hidden: folded ? rows.filter(({ threadId }) => threadId !== openThreadId) : [],
+          hidden: folded ? rows : [],
           collapsed: folded,
-          bare: folded && shown.length === 0,
+          current: folded && rows.some(({ threadId }) => threadId === openThreadId),
           place: index + 1,
         },
         ...(rows.length || folded ? shown : [emptyRow(id)]),
@@ -148,11 +148,11 @@ export function taskSlots(
 ): TaskSlot[] {
   const lifted = rows[from]!;
   const rest = rows.filter((_, index) => index !== from);
-  const { step, at } = sortRest(geometry, from, rows.length);
+  const layout = sortRest(geometry, from, rows.length);
   return lifted.kind === "group"
-    ? groupSlots(rest, lifted, at)
+    ? groupSlots(rest, lifted, layout.at)
     : lifted.kind === "task"
-      ? placeSlots(rest, from, lifted, step, at, geometry)
+      ? placeSlots(rest, from, lifted, layout, geometry)
       : [];
 }
 
@@ -201,8 +201,7 @@ function placeSlots(
   rest: readonly TaskSortRow[],
   from: number,
   lifted: TaskSortTask,
-  step: number,
-  at: (gap: number) => number,
+  { step, at, tops, heights }: SortRest,
   geometry: SortGeometry | null,
 ): TaskSlot[] {
   const own = lifted.section;
@@ -254,19 +253,19 @@ function placeSlots(
       inGroup.place = 1;
     } else if (previous?.kind === "rule") group = null;
     if (next?.kind === "heading") continue;
-    const bare = next?.kind === "group" && next.bare ? next : null;
+    const bare = next?.kind === "group" && next.collapsed ? next : null;
     // Hovering a bare heading holds the list still, so the heading stands where it always stood
     // and its middle drops into it. The gaps on either side move half a row out of its way.
     const y =
       at(gap) +
-      (previous?.kind === "group" && previous.bare && gap - 1 >= from ? step / 2 : 0) -
+      (previous?.kind === "group" && previous.collapsed && gap - 1 >= from ? step / 2 : 0) -
       (bare && gap < from ? step / 2 : 0);
     const inPinned =
       previous?.kind === "heading" || (previous?.kind === "task" && previous.section.pinned);
     // Inside a group: below its heading, unless it shows nothing there, or below one of its tasks.
     const inside =
       group !== null &&
-      ((previous?.kind === "group" && !previous.bare) ||
+      ((previous?.kind === "group" && !previous.collapsed) ||
         (previous?.kind === "task" && previous.section.groupId !== null));
     // Just after a group: anywhere below it that is not one of its own rows.
     const after = group !== null && !underGroup(next);
@@ -276,8 +275,15 @@ function placeSlots(
     else {
       // At a group's foot, both: the higher half of the gap is in it, the lower half after it.
       const foot = inside && after ? step / 4 : 0;
+      // The group ends below its last row. The breathing room before the next
+      // root row belongs outside, so it must not shift the in-group target.
+      const margin =
+        inside && after && geometry && gap < rest.length
+          ? tops[gap]! - tops[gap - 1]! - heights[gap - 1]! - geometry.rowGap
+          : 0;
       const section = { pinned: false, groupId: group.groupId };
-      if (inside) slots.push({ gap, onto: null, y: y - foot, ...landing(section, group, inGroup) });
+      if (inside)
+        slots.push({ gap, onto: null, y: y - foot - margin, ...landing(section, group, inGroup) });
       if (after) slots.push({ gap, onto: null, y: y + foot, ...landing(recentSection, null, top) });
     }
     if (bare) {
@@ -354,7 +360,7 @@ export const taskSortPlan: SortPlan<readonly TaskSortRow[], TaskSortRow, TaskSlo
     if (lifted?.kind === "task" && !lifted.task.done) return { rows, from: rows.indexOf(lifted) };
     if (lifted?.kind !== "group") return null;
     // A group on the move folds its tasks under its heading until it lands.
-    const header: TaskSortRow = { ...lifted, collapsed: true, bare: true };
+    const header: TaskSortRow = { ...lifted, collapsed: true };
     const folded = rows.flatMap((row): TaskSortRow[] =>
       row === lifted
         ? [header]

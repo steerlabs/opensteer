@@ -2044,112 +2044,6 @@ export class RequestStore {
   }
 
   /**
-   * Every pending usage-limit ask, with what dates its end: the account and computer its Run was
-   * refused on, the model it asked for, when the Home dispatched that Run (before which no reset
-   * can be the one that ends it) and when the ask opened. Both are the Home's clock. A Run that is
-   * gone leaves its task's selection and the ask's opening to stand in.
-   */
-  async pendingUsageLimitAsks(): Promise<
-    readonly {
-      readonly requestId: RequestId;
-      readonly threadId: ThreadId;
-      readonly harnessInstanceId: HarnessInstanceId;
-      readonly environmentId: EnvironmentId;
-      readonly modelSelection: ModelSelection | null;
-      readonly pausedAt: Date;
-      readonly createdAt: Date;
-      readonly resumesAt: Date | null;
-    }[]
-  > {
-    if (!this.mayNeedHomeAuth()) return [];
-    const rows = await this.#database
-      .selectFrom("requests")
-      .innerJoin("threads", "threads.id", "requests.originatingThreadId")
-      .leftJoin("runs", (join) =>
-        join.on(sql<string>`runs.id`, "=", sql<string>`requests.settlement->>'sourceRunId'`),
-      )
-      .select([
-        "requests.id as requestId",
-        "requests.originatingThreadId as threadId",
-        // The Runner stamps a Run's start with its own clock; the Home stamps dispatch with its own.
-        sql<Date>`coalesce(
-          (select max(dispatched_at) from run_attempts where run_attempts.run_id = runs.id),
-          requests.created_at
-        )`.as("pausedAt"),
-        "requests.createdAt",
-        sql<string>`requests.settlement->>'harnessInstanceId'`.as("harnessInstanceId"),
-        sql<string>`coalesce(runs.environment_id, threads.environment_id)`.as("environmentId"),
-        sql<ModelSelection | null>`coalesce(runs.model_selection, threads.model_selection)`.as(
-          "modelSelection",
-        ),
-        sql<string | null>`requests.settlement->>'resumesAt'`.as("resumesAt"),
-      ])
-      .where("requests.status", "=", "pending")
-      .where(sql<string>`requests.settlement->>'subjectKind'`, "=", "home-auth")
-      .where(sql<string>`requests.settlement->>'authReason'`, "=", "usage-limit")
-      .orderBy("requests.createdAt")
-      .execute();
-    return rows.flatMap((row) =>
-      row.threadId
-        ? [
-            {
-              requestId: row.requestId,
-              threadId: row.threadId,
-              harnessInstanceId: row.harnessInstanceId as HarnessInstanceId,
-              environmentId: row.environmentId as EnvironmentId,
-              modelSelection: row.modelSelection,
-              pausedAt: new Date(row.pausedAt),
-              createdAt: new Date(row.createdAt),
-              resumesAt: row.resumesAt ? new Date(row.resumesAt) : null,
-            },
-          ]
-        : [],
-    );
-  }
-
-  /**
-   * Dates when the Home continues a task its usage limit paused (`settlement.resumesAt`), so a
-   * later reading that no longer shows the limit cannot lose the reset. Only ever later: an
-   * earlier time would continue a task its provider said is still blocked. Null withdraws the
-   * time, for a provider that now says the task is blocked with no reset. Answers whether it
-   * changed the ask.
-   */
-  async dateUsageLimitAsk(requestId: RequestId, resumesAt: Date | null): Promise<boolean> {
-    return commitPersonalMutation(this.#database, async (transaction) => {
-      const ask = await transaction
-        .selectFrom("requests")
-        .select("originatingThreadId")
-        .where("id", "=", requestId)
-        .executeTakeFirst();
-      if (!ask) return false;
-      await lockRequestThreads(transaction, [ask.originatingThreadId]);
-      const at = resumesAt?.toISOString() ?? null;
-      const dated = await transaction
-        .updateTable("requests")
-        .set({
-          settlement:
-            at === null
-              ? sql<RequestSettlement>`settlement - 'resumesAt'`
-              : sql<RequestSettlement>`jsonb_set(settlement, '{resumesAt}', to_jsonb(${at}::text))`,
-        })
-        .where("id", "=", requestId)
-        .where("status", "=", "pending")
-        .where(sql<string>`settlement->>'subjectKind'`, "=", "home-auth")
-        .where(sql<string>`settlement->>'authReason'`, "=", "usage-limit")
-        .where(
-          at === null
-            ? sql<boolean>`settlement->>'resumesAt' is not null`
-            : sql<boolean>`coalesce((settlement->>'resumesAt')::timestamptz < ${at}::timestamptz, true)`,
-        )
-        .returning("id")
-        .executeTakeFirst();
-      if (!dated) return false;
-      await refreshRequestState(transaction, requestId);
-      return true;
-    });
-  }
-
-  /**
    * Settles pending Home-originated AI auth asks for `harnessInstanceId` once the
    * engine is ready again (or once the task switches to another ready engine).
    *
@@ -2176,13 +2070,7 @@ export class RequestStore {
         readonly runOrdinal: number;
         readonly dispatchedAt: Date;
       };
-      /** Only these asks: a usage reset lifts the limits it dated and nothing else. */
       readonly requestIds?: readonly RequestId[];
-      /**
-       * The account's usage limit reset: only usage-limit asks whose `resumesAt` has passed by
-       * this time settle, and the task they wake is told why.
-       */
-      readonly usageResetBy?: Date;
     },
   ): Promise<{ requests: Request[] }> {
     if (!this.mayNeedHomeAuth(harnessInstanceId)) return { requests: [] };
@@ -2273,18 +2161,6 @@ export class RequestStore {
           skipped += 1;
           continue;
         }
-        if (options?.usageResetBy) {
-          // Read under the task's lock: a later reading may have moved the reset since.
-          const resumesAt = parsedSettlement.success ? parsedSettlement.data.resumesAt : undefined;
-          if (
-            authReason !== "usage-limit" ||
-            !resumesAt ||
-            Date.parse(resumesAt) > options.usageResetBy.getTime()
-          ) {
-            skipped += 1;
-            continue;
-          }
-        }
         const source = parsedSettlement.success ? parsedSettlement.data.sourceRunId : null;
         if (!(await provesRecovery(row.createdAt, sameTask ? source : null))) {
           skipped += 1;
@@ -2314,7 +2190,6 @@ export class RequestStore {
                 ...(options?.switchedToHarnessLabel
                   ? { switchedTo: options.switchedToHarnessLabel }
                   : {}),
-                ...(options?.usageResetBy ? { cause: "usage-reset" } : {}),
               },
             }),
           })

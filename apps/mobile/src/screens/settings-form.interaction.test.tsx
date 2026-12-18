@@ -300,6 +300,15 @@ describe("Settings → AI services on a phone", () => {
     expect(form.onOpenGuide).toHaveBeenCalledWith("https://kiro.dev/docs/cli");
   });
 
+  it("says under Background models which computer they run on", async () => {
+    const note = "Runs on MacBook Pro (Main). Ask your agent to change these.";
+    await render({
+      backgroundModels: { line: null, note, view: null },
+      page: "ai",
+    });
+    expect(document.body.textContent).toContain(note);
+  });
+
   it("says why an engine has no account", async () => {
     const form = aiAccounts(updatable, {
       groups: [

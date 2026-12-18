@@ -4,6 +4,7 @@ import type {
   DelegationId,
   DeploymentId,
   ExecutionNodeId,
+  HarnessInstanceId,
   IntegrationCallSubject,
   MessageId,
   MessageAuthor,
@@ -146,6 +147,7 @@ export interface TranscriptPreview {
   readonly endedAt?: string;
   readonly replyMessageId?: MessageId;
   readonly failure?: RunFailure;
+  readonly harnessInstanceId?: HarnessInstanceId;
   readonly interruptedCause?: RunInterruptedCause;
   readonly stopConfirmedAt?: string;
   readonly retry?: RunRetry;

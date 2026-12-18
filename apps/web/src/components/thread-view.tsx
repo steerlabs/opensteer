@@ -1,10 +1,12 @@
 import {
+  ActiveUsageLimitContext,
   useHostSelector,
   useSyncingPlaceholder,
   useThreadRow,
   useThreadScope,
   useTabSource,
   useThreadTranscript,
+  useUsageLimitRecovery,
 } from "@opensteer/client/react";
 import { MainComputerHeldNotice } from "./devices/main-computer-card.js";
 import { useOutboxTranscript } from "@opensteer/client/react";
@@ -1296,6 +1298,44 @@ const ThreadView = memo(function ThreadView({
     () => usageLimitAlternative(executionPlacements, thread),
     [executionPlacements, thread],
   );
+  const usageAlternativeBlocked = updatingExecution || !canRespond || threadRunQueue.length > 0;
+  const limitRecovery = useUsageLimitRecovery({
+    entries,
+    hasPendingRequest: dockedRequests.length > 0,
+    heldCount: held ? inputQueue!.items.length : 0,
+    placements: executionPlacements,
+    thread,
+  });
+  // The limit's turn redraws for news of it, not for each render of the screen around it.
+  const applyLatest = useRef(applyExecution);
+  applyLatest.current = applyExecution;
+  const usageLimit = useMemo(
+    () =>
+      limitRecovery !== null && !voiceThread && endedOriginMessage === null
+        ? {
+            canRespond,
+            model: limitRecovery,
+            switchAccount: usageAlternative && {
+              disabled: usageAlternativeBlocked,
+              run: () =>
+                applyLatest.current(
+                  usageLimitRecoverySelection(usageAlternative, thread.modelSelection),
+                ),
+              title: placementAccountTitle(usageAlternative),
+            },
+          }
+        : null,
+    [
+      canRespond,
+      endedOriginMessage,
+      limitRecovery,
+      thread.modelSelection,
+      usageAlternative,
+      usageAlternativeBlocked,
+      voiceThread,
+    ],
+  );
+  const heldByLimit = usageLimit?.model.holdsMessages === true;
   const machines = useHostSelector(hostClient, selectMachines);
   const computers = useMemo(() => ({ hostClient, machines }), [hostClient, machines]);
   // What the jump button says while the reader is away from a turn at work on
@@ -1451,13 +1491,6 @@ const ThreadView = memo(function ThreadView({
         : dockedRequests.filter((item) => item.surface.request.originatingNodeId !== openedNode),
     [dockedRequests, openedNode],
   );
-  // A task paused by its usage limit says so, and when it continues, in its own panel above the
-  // composer; the line under the composer would only say it twice.
-  const pausedByUsage = dockItems.some(
-    ({ surface }) =>
-      surface.request.settlement?.subjectKind === "home-auth" &&
-      surface.request.settlement.authReason === "usage-limit",
-  );
   // The composer answers the question the stack shows, never one answered elsewhere.
   const shownRequest =
     dockItems.find((item) => item.surface.request.id === openRequestId) ?? dockItems[0];
@@ -1475,7 +1508,7 @@ const ThreadView = memo(function ThreadView({
           transcript={projected}
           onError={reportActionError}
           paused={inputQueue?.paused ?? false}
-          resumable={held && canRespond && endedOriginMessage === null}
+          resumable={held && !heldByLimit && canRespond && endedOriginMessage === null}
           viewerUserId={userId}
         />
       ) : null,
@@ -1484,6 +1517,7 @@ const ThreadView = memo(function ThreadView({
       conversational,
       endedOriginMessage,
       held,
+      heldByLimit,
       hostClient,
       inputQueue?.paused,
       local.afterQueue,
@@ -1620,48 +1654,52 @@ const ThreadView = memo(function ThreadView({
                       !waiting?.length ? (
                         <EmptyThread voice={voiceThread} />
                       ) : null}
-                      <AgentTranscript
-                        rowItemsRef={drawnRows}
-                        followTail={atTail}
-                        // Live work appends to the newest window of one cut; a page read does not.
-                        liveCut={detailCurrent && !loadingEarlier ? `${generation}:${cuts}` : null}
-                        pinnedMessageIds={pinnedMessageIds}
-                        pinnedRowKeys={pinnedRowKeys}
-                        revealMessage={revealMessage}
-                        scroller={transcriptScroller}
-                        key={thread.id}
-                        attachmentReader={hostClient}
-                        activity={activity}
-                        workLine={workView.line}
-                        browserSessions={tabSource}
-                        browserUses={scope.browserUses}
-                        // A conversation (Opensteer, a direct message) reads as messages, each
-                        // turn's steps behind its reply; work keeps its whole trace in view.
-                        conversation={conversational}
-                        live={live}
-                        computers={computers}
-                        entries={local.transcript}
-                        afterQueue={local.afterQueue}
-                        waitingRequests={scope.waitingRequests}
-                        assignments={scope.assignments}
-                        inputQueuePaused={thread.inputQueuePaused}
-                        renderPasswordsSuggestion={renderPasswordsSuggestion}
-                        queued={queued}
-                        {...(conversational
-                          ? {
-                              activityOwner,
-                              onActivityAnchor: setActivityOwnerAnchor,
-                              onOpenActivity: openTurnActivity,
-                            }
-                          : {})}
-                        onReply={voiceThread ? undefined : replyWith}
-                        renderTask={renderTaskRows}
-                        requestShown={dockedRequests.length > 0}
-                        startHold={startHold}
-                        subagentReader={scope}
-                        threadId={thread.id}
-                        viewerUserId={userId}
-                      />
+                      <ActiveUsageLimitContext value={usageLimit}>
+                        <AgentTranscript
+                          rowItemsRef={drawnRows}
+                          followTail={atTail}
+                          // Live work appends to the newest window of one cut; a page read does not.
+                          liveCut={
+                            detailCurrent && !loadingEarlier ? `${generation}:${cuts}` : null
+                          }
+                          pinnedMessageIds={pinnedMessageIds}
+                          pinnedRowKeys={pinnedRowKeys}
+                          revealMessage={revealMessage}
+                          scroller={transcriptScroller}
+                          key={thread.id}
+                          attachmentReader={hostClient}
+                          activity={activity}
+                          workLine={workView.line}
+                          browserSessions={tabSource}
+                          browserUses={scope.browserUses}
+                          // A conversation (Opensteer, a direct message) reads as messages, each
+                          // turn's steps behind its reply; work keeps its whole trace in view.
+                          conversation={conversational}
+                          live={live}
+                          computers={computers}
+                          entries={local.transcript}
+                          afterQueue={local.afterQueue}
+                          waitingRequests={scope.waitingRequests}
+                          assignments={scope.assignments}
+                          inputQueuePaused={thread.inputQueuePaused}
+                          renderPasswordsSuggestion={renderPasswordsSuggestion}
+                          queued={queued}
+                          {...(conversational
+                            ? {
+                                activityOwner,
+                                onActivityAnchor: setActivityOwnerAnchor,
+                                onOpenActivity: openTurnActivity,
+                              }
+                            : {})}
+                          onReply={voiceThread ? undefined : replyWith}
+                          renderTask={renderTaskRows}
+                          requestShown={dockedRequests.length > 0}
+                          startHold={startHold}
+                          subagentReader={scope}
+                          threadId={thread.id}
+                          viewerUserId={userId}
+                        />
+                      </ActiveUsageLimitContext>
                       {missingMessage ? (
                         <Unavailable
                           backLabel="Dismiss"
@@ -1851,7 +1889,7 @@ const ThreadView = memo(function ThreadView({
                     question={dockQuestion}
                     recipient={recipient}
                     onResume={
-                      held
+                      held && !heldByLimit
                         ? async () => {
                             try {
                               await hostClient.resumeThreadInputQueue(thread.id);
@@ -1901,13 +1939,13 @@ const ThreadView = memo(function ThreadView({
                 {readOnlyVoice ||
                 dock.composerHidden ||
                 endedOriginMessage !== null ||
-                pausedByUsage ? null : (
+                usageLimit !== null ? null : (
                   <UsageNotice
                     action={
                       usageAlternative ? (
                         <button
                           className="usage-notice__action"
-                          disabled={updatingExecution || !canRespond}
+                          disabled={usageAlternativeBlocked}
                           onClick={() => {
                             void applyExecution(
                               usageLimitRecoverySelection(usageAlternative, thread.modelSelection),

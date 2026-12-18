@@ -18,6 +18,14 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { cacheHeaders, publishedManifest, snapshotPathKind, snapshotProblems } from "./core.ts";
+import {
+  firstPartyDocument,
+  firstPartyOptionalFiles,
+  firstPartyPackageFiles,
+  parseFirstParty,
+  type FirstPartyOverlay,
+  type FirstPartyPreparedApp,
+} from "./first-party.ts";
 
 /** A path with every existing part resolved through symlinks, as a write to it would land. */
 export async function realTarget(path: string): Promise<string> {
@@ -287,6 +295,73 @@ export async function replaceDirectory(target: string, staged: string) {
     throw error;
   }
   if (moved) await rm(aside, { recursive: true, force: true });
+}
+
+/** Read and validate a first-party catalog overlay file and its repository package directories. */
+export async function readFirstParty(file: string, repository: string): Promise<FirstPartyOverlay> {
+  const fileStat = await lstat(file);
+  if (!fileStat.isFile())
+    throw new Error(`--first-party ${file} must be a regular file (symlinks are refused)`);
+  const config = parseFirstParty(await readFile(file, "utf8"));
+  const root = await realpath(repository);
+  const allowedFiles = new Set<string>([...firstPartyPackageFiles, ...firstPartyOptionalFiles]);
+  const apps: FirstPartyPreparedApp[] = [];
+  for (const app of config.apps) {
+    const lexical = resolve(root, ...app.directory.split("/"));
+    if (!inside(lexical, root) || lexical === root)
+      throw new Error(
+        `First-party app ${app.id}: directory ${app.directory} must stay inside the repository`,
+      );
+    // Refuse symlinks on the directory itself or any segment beneath the repository root.
+    let walk = root;
+    for (const part of app.directory.split("/")) {
+      walk = join(walk, part);
+      const entry = await lstat(walk);
+      if (!entry.isDirectory())
+        throw new Error(
+          `First-party app ${app.id}: ${walk} must be a regular directory (symlinks are refused)`,
+        );
+    }
+    const realDirectory = await realpath(lexical);
+    if (realDirectory !== lexical || !inside(realDirectory, root))
+      throw new Error(
+        `First-party app ${app.id}: directory ${app.directory} leaves the repository through a symlink`,
+      );
+    const entries = await readdir(realDirectory, { withFileTypes: true });
+    const present = new Set<string>();
+    for (const entry of entries) {
+      if (!entry.isFile())
+        throw new Error(
+          `First-party app ${app.id}: ${entry.name} in ${app.directory} is not a regular file (symlinks and subdirectories are refused)`,
+        );
+      if (!allowedFiles.has(entry.name))
+        throw new Error(
+          `First-party app ${app.id}: unexpected file ${entry.name} in ${app.directory} (only index.ts, package.json and optional README.md are allowed)`,
+        );
+      present.add(entry.name);
+    }
+    const files = await Promise.all(
+      firstPartyPackageFiles.map(async (name) => {
+        if (!present.has(name))
+          throw new Error(`First-party app ${app.id}: ${app.directory} is missing ${name}`);
+        const path = join(realDirectory, name);
+        const before = await lstat(path);
+        const bytes = await readFile(path);
+        if (!before.isFile() || before.size !== bytes.byteLength)
+          throw new Error(`First-party app ${app.id}: ${path} is not a regular file`);
+        return { path: name, content: bytes.toString("utf8") };
+      }),
+    );
+    const prepared = firstPartyDocument(app.id, files);
+    apps.push({
+      ...app,
+      package: prepared.package,
+      name: prepared.name,
+      description: prepared.description,
+      document: prepared.document,
+    });
+  }
+  return { apps, remove: config.remove };
 }
 
 /** Read and check one snapshot directory, or throw with every problem. */

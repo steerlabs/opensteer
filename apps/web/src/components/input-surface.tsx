@@ -1,5 +1,5 @@
 import { RequestExtras, RequestExtrasSlot } from "./request-extras.js";
-import { commandRequestView, pausedTaskDetail, requestDecision } from "@opensteer/client/host";
+import { commandRequestView, requestDecision } from "@opensteer/client/host";
 import { clientScopeKey } from "@opensteer/client/connections";
 import { assertMessageLogin, enqueueDraftReply, hostMessageOutbox } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
@@ -880,7 +880,7 @@ function RequestPanel({
           request.payload.kind === "browser.sign-in" ||
           request.payload.kind === "device.access"
         ? request.payload.reason
-        : pausedTaskDetail(request);
+        : request.presentation.detail;
   const titleParts = useAgentQuestionTitle(request);
   const title = titleParts ? isolatedPlainSentence(titleParts) : requestTitle(request);
   // An access card names the app and the reason itself, and a Chrome sign-in

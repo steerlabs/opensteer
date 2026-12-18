@@ -1200,8 +1200,9 @@
       --side-tabs-height,
       calc(var(--side-head) + var(--side-pins-height) + 7 * var(--side-pitch))
     );
-  grid-template-rows: auto auto auto minmax(0, max-content);
-  align-content: start;
+  /* The panel owns the available height. A max-content track can grow past
+     the footer in WebKit, moving the whole sidebar when focus returns. */
+  grid-template-rows: auto auto auto minmax(0, 1fr);
   min-height: calc(
     var(--side-head) + var(--side-pins-height) + (var(--side-floor-rows) + 1) * var(--side-pitch) +
       1px
@@ -1224,6 +1225,8 @@
 }
 .side-section--tabs > .side-list {
   grid-row: 4;
+  align-self: start;
+  max-height: 100%;
 }
 
 /* The seam along Tabs' top takes no height of its own: its grip reaches a
@@ -1559,6 +1562,7 @@
    and back. Every row keeps a 1px rim, transparent at rest, so a state never
    moves a row by a pixel. */
 .side-task,
+.side-group,
 .side-tab,
 .side-new {
   --ring-bg: var(--ground);
@@ -1573,7 +1577,16 @@
     border-color var(--duration-fast) var(--ease-out);
 }
 
-.side-task:hover,
+@media (hover: hover) {
+  .side-task:hover,
+  .side-group:hover {
+    --ring-bg: var(--cutout-quiet);
+    background-color: var(--fill-quiet);
+  }
+}
+
+.side-task:active,
+.side-group:active,
 .side-tab:hover,
 .side-result.is-selected {
   --ring-bg: var(--cutout-quiet);
@@ -1594,21 +1607,42 @@
   box-shadow: var(--edge-plate);
 }
 
-/* Tabs as a browser's vertical tabs: inactive ones are flat and hover only
-   washes one, so it never outshines the active tab. */
-.side-tab {
+/* A touch hold opens the row menu. Keep the system link preview and
+   text selection from covering it, while leaving scrolling to the browser. */
+[data-hold-menu] {
   -webkit-touch-callout: none;
+  user-select: none;
 }
 
 /* The conversation docked beside the place: lit like the selection, a step
    quieter, so the place's own row stays the one that reads as chosen. */
-.side-task.is-open {
+.side-task.is-open,
+.side-group.is-current {
   --ring-bg: var(--cutout-quiet);
   border-color: var(--rim-selected);
   background: var(--sheen) var(--fill-quiet);
   box-shadow: var(--edge-plate);
 }
+
+/* On a phone the title carries selection. Leave the surface for a press or drop. */
+@media (hover: none) and (max-width: 700px) {
+  .side-group.is-current:not(:active),
+  .side-task.is-open:not(:active),
+  .side-task.is-filled:not(:active) {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+  }
+
+  .side-group.is-current .side-group__name,
+  .side-task:is(.is-open, .is-filled) .side-task__title {
+    font-weight: var(--weight-bold);
+    color: var(--text);
+  }
+}
+
 .side-task__main,
+.side-group__main,
 .side-tab__main,
 .side-new__main {
   display: flex;
@@ -1626,6 +1660,7 @@
   text-decoration: none;
 }
 .side-task__main:focus-visible,
+.side-group__main:focus-visible,
 .side-tab__main:focus-visible,
 .side-new__main:focus-visible {
   outline-offset: -2px;
@@ -1677,7 +1712,7 @@
   font-weight: var(--weight-bold);
 }
 
-.side-task .task-state--needs-you .task-state__disc {
+:is(.side-task, .side-group) .task-state--needs-you .task-state__disc {
   width: 8px;
   height: 8px;
   font-size: 0;
@@ -1753,29 +1788,9 @@
   content: "";
 }
 
-/* A person's group: a heading over its tasks, which stand where every other
-   task does. Its chevron takes the marks' column and its name the titles', so
-   the list keeps one edge however it is grouped. */
+/* A group uses the same leading column and height as a single-line task. */
 .side-group {
-  --ring-bg: var(--ground);
-  position: relative;
-  display: flex;
   flex: none;
-  align-items: center;
-  min-width: 0;
-  margin-top: var(--space-6);
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  transition: background-color var(--duration-fast) var(--ease-out);
-}
-
-.side-list > .side-group:first-child {
-  margin-top: 0;
-}
-
-.side-group:hover {
-  --ring-bg: var(--cutout-quiet);
-  background-color: var(--fill-quiet);
 }
 
 .side-group__title {
@@ -1787,32 +1802,25 @@
 }
 
 .side-group__main {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: var(--space-6);
-  min-width: 0;
-  min-height: var(--control-height-sm);
-  padding: var(--space-2) var(--space-6) var(--space-2) var(--space-8);
-  border-radius: var(--radius-sm);
-  color: var(--muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-lg);
   font-weight: var(--weight-strong);
-  text-align: left;
-}
-
-.side-group:hover .side-group__main {
-  color: var(--text-soft);
-}
-
-.side-group__main:focus-visible {
-  outline-offset: -2px;
+  line-height: 1.32;
 }
 
 .side-group__main .side-chevron {
   flex: 0 0 20px;
+  height: 20px;
+  align-items: center;
   justify-content: center;
-  margin-right: var(--space-4);
+  color: var(--text-soft);
+}
+
+.side-group__label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex: 1;
+  min-width: 0;
 }
 
 .side-group__name {
@@ -1823,62 +1831,88 @@
 }
 
 .side-group__count {
-  flex: 1 0 auto;
-  color: var(--muted-dim);
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-sm);
   font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
+}
+
+/* Each task owns its branch, leaving the flat list and its drag targets intact.
+   The rail sits under the chevron, 18px inside the common row rim. */
+.side-group__empty,
+.side-task--grouped,
+.side-task[data-sort-place="group"] {
+  --branch-width: var(--space-8);
+  --branch-rise: var(--space-2);
+  --branch-center: 50%;
+  --branch-color: var(--line-hover);
+  margin-inline-start: calc(var(--space-18) + var(--branch-width));
+}
+
+.side-task[data-sort-place="root"] {
+  margin-inline-start: 0;
+}
+
+.side-task--grouped.is-active-group {
+  --branch-color: rgb(var(--light) / 30%);
 }
 
 .side-group__empty {
   position: relative;
   flex: none;
-  margin-left: var(--space-14);
-  padding: var(--space-4) var(--space-10) var(--space-8) 39px;
-  color: var(--muted-dim);
+  padding: var(--space-6) var(--space-10);
+  border: 1px solid transparent;
+  color: var(--muted);
   font-size: var(--text-sm);
 }
 
-/* A group's tasks stand indented under its heading, along a hairline that runs
-   from the heading to its last row, so where a group ends reads at a glance;
-   the rest of the list goes on below it as far off as the group stands from
-   what is above it. The line runs on through each row's rim and the 1px gap
-   between rows, so it never breaks. A lifted task wears the indent of where
-   it would land (`data-sort-place`). */
-.side-task--grouped,
-.side-task[data-sort-place="group"] {
-  margin-left: var(--space-14);
+/* The title's centre is half its 1.32 line height below the top padding. */
+.side-task--grouped.has-ask {
+  --branch-center: calc(var(--space-6) + 0.66 * var(--text-lg));
+}
+
+/* The first branch starts just below the chevron. Subsequent ones reach
+   through the transparent rim and the list's 1px gap. */
+.side-group.is-expanded + :is(.side-task--grouped, .side-group__empty) {
+  --branch-rise: var(--space-10);
 }
 
 .side-task--grouped::before,
-.side-task[data-sort-place="group"]::before,
+.side-task--grouped:has(+ .side-task--grouped)::after,
 .side-group__empty::before {
-  position: absolute;
-  top: -2px;
-  bottom: -1px;
-  left: calc(-1 * var(--space-8));
-  width: 1px;
-  background: var(--line-strong);
   content: "";
+  position: absolute;
   pointer-events: none;
+  inset-inline-start: calc(-1 * var(--branch-width));
+  top: calc(-1 * var(--branch-rise));
+  width: var(--branch-width);
+  height: calc(var(--branch-center) + var(--branch-rise));
+  border-inline-start: 1px solid var(--branch-color);
+  border-bottom: 1px solid var(--branch-color);
+  border-end-start-radius: var(--space-4);
 }
 
-/* No rim of its own: its line starts a pixel lower and further out. */
-.side-group__empty::before {
-  top: -1px;
-  bottom: 0;
-  left: calc(1px - var(--space-8));
+.side-task--grouped:has(+ .side-task--grouped)::after {
+  top: calc(var(--branch-center) - var(--space-4));
+  bottom: -1px;
+  height: auto;
+  border-bottom: 0;
+  border-radius: 0;
 }
 
-.side-task[data-sort-place="root"] {
-  margin-left: 0;
+.side-group__empty,
+.side-task--grouped:not(:has(+ .side-task--grouped)) {
+  margin-bottom: var(--space-4);
 }
 
-.side-task[data-sort-place="root"]::before {
+/* When the last task lifts, stop at the task that stays behind. */
+.side-task--grouped:has(+ .side-task--grouped[data-sort]):not(
+    :has(+ * + .side-task--grouped)
+  )::after,
+.side-task--grouped[data-sort]::before,
+.side-task--grouped[data-sort]::after {
   content: none;
-}
-
-:is(.side-task--grouped, .side-group__empty, .side-group) + .side-task:not(.side-task--grouped) {
-  margin-top: var(--space-6);
 }
 
 /* A collapsed group a task would drop into. */
@@ -2077,6 +2111,33 @@
   display: none;
 }
 
+/* Keep swipes on a row native. Only an exposed handle starts a touch drag. */
+.side-move-handle {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--touch-target);
+  height: var(--touch-target);
+  color: var(--muted);
+  border-radius: var(--radius-sm);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.side-move-handle svg {
+  width: 18px;
+  height: 18px;
+}
+
+.side-arrange-done {
+  min-height: var(--touch-target);
+  padding-inline: var(--space-10);
+  color: var(--text);
+  font-weight: var(--weight-strong);
+}
+
 /* A row's action takes no room until the row is pointed at or focused, so
    the name runs to the edge; it opens in place and the name's fade moves
    with it. Without hover there is nothing to reveal it, so it stays open. */
@@ -2098,6 +2159,11 @@
     opacity var(--duration-fast) var(--ease-out);
 }
 
+/* Keep the adjacent menu and New task targets stationary as they appear. */
+.side-group .side-row-action {
+  transition-property: opacity;
+}
+
 :is(.side-task, .side-tab, .side-group):is(:hover, :focus-within) .side-row-action {
   width: var(--row-action-size);
   margin-right: var(--space-4);
@@ -2111,6 +2177,15 @@
     opacity: 1;
   }
 
+  /* Keep the actions button in the accessibility tree while the total
+     occupies its column. Keyboard focus reveals it in place. */
+  .side-group:not(.is-expanded):not(:has(:focus-visible)) .side-row-action {
+    position: absolute;
+    inset-inline-end: 0;
+    clip-path: inset(50%);
+  }
+
+  .side-group__add,
   .side-draft-state {
     display: none;
   }
@@ -4857,6 +4932,9 @@
 .side-section--tasks .side-list {
   position: relative;
 }
+.side-section--tasks .side-list {
+  isolation: isolate;
+}
 .side-section--tabs .side-list {
   /* Rows re-sort under the reader; the browser must not scroll to chase one. */
   overflow-anchor: none;
@@ -5006,6 +5084,9 @@ html[data-row-sorting] * {
 
 @media (prefers-reduced-motion: reduce) {
   .side-tab,
+  .side-task,
+  .side-group,
+  .side-group .side-row-action,
   :is(.side-list, .side-pins)[data-sorting] > [data-motion-key],
   .side-chevron,
   .workspace--work:not(.workspace--phone-stage) .workspace__conversation,

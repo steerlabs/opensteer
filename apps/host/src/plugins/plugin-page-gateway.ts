@@ -1,3 +1,4 @@
+import { cookieHeaders } from "@opensteer/shared/browserCookies";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   request as httpRequest,
@@ -397,7 +398,7 @@ export class PluginPageGateway {
             "cache-control": "private, no-store",
             "referrer-policy": "no-referrer",
             "content-length": "0",
-            ...(cookie ? { "set-cookie": cookie } : {}),
+            ...(cookie ? cookieHeaders(cookie) : {}),
           });
           request.raw.resume();
           reply.raw.end();
@@ -433,7 +434,10 @@ export class PluginPageGateway {
         }
         const headers = { ...result.headers, ...appOriginHeaders(mode) };
         if (cookie) {
-          headers["set-cookie"] = [cookie, ...[result.headers["set-cookie"] ?? []].flat()];
+          Object.assign(
+            headers,
+            cookieHeaders([cookie, ...[result.headers["set-cookie"] ?? []].flat()], "isolated-app"),
+          );
         }
         if (entry) headers["cache-control"] = "private, no-store";
         reply.raw.writeHead(result.status, headers);
@@ -542,7 +546,10 @@ export class PluginPageGateway {
         outgoing.connection = upgrade ? "Upgrade" : "close";
         if (upgrade) outgoing.upgrade = response.headers.upgrade ?? "websocket";
         if (cookie) {
-          outgoing["set-cookie"] = [cookie, ...[outgoing["set-cookie"] ?? []].flat()];
+          Object.assign(
+            outgoing,
+            cookieHeaders([cookie, ...[outgoing["set-cookie"] ?? []].flat()], "isolated-app"),
+          );
         }
         if (entry) outgoing["cache-control"] = "private, no-store";
         const lines = Object.entries(outgoing).flatMap(([name, value]) =>
@@ -683,7 +690,7 @@ export class PluginPageGateway {
     const baseHeaders: Record<string, string | string[]> = {
       ...appOriginHeaders(input.mode),
       "cache-control": "private, no-store",
-      ...(input.cookie ? { "set-cookie": input.cookie } : {}),
+      ...(input.cookie ? cookieHeaders(input.cookie) : {}),
     };
     const sendJson = (status: number, body: unknown, extraHeaders?: Record<string, string>) => {
       const payload = JSON.stringify(body);
@@ -1452,7 +1459,11 @@ export function registerPluginPageRoutes(
       proxy.all(
         `${pageRoute}/:appId/:theme/:token/*`,
         // An app's own frame loads these documents and resources; its token is the authority.
-        { logLevel: "silent", bodyLimit: 32 * 1_024 * 1_024, config: unversionedRoute },
+        {
+          logLevel: "silent",
+          bodyLimit: 32 * 1_024 * 1_024,
+          config: { ...unversionedRoute, browser: "protocol" },
+        },
         async (request, reply) => {
           for (const [name, value] of Object.entries({ ...appFrameHeaders(), ...appCorsHeaders }))
             reply.header(name, value);
@@ -1531,7 +1542,7 @@ export function registerPluginPageRoutes(
     });
   app.get(
     hostInternalRoutePaths.appTunnel,
-    { websocket: true, logLevel: "silent" },
+    { config: { browser: "protocol" }, websocket: true, logLevel: "silent" },
     (socket, request) => {
       const ticket = z
         .object({ ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/u) })

@@ -184,7 +184,10 @@ export function useTaskStanding(hostClient: HostClient, threadId: string): TaskS
         );
       }
       const row = rows.get(threadId);
-      return row ? { tone: row.tone, failure: row.tone === "failed" ? row.line : null } : null;
+      if (!row) return null;
+      return row.usageLimit
+        ? { tone: "waiting", failure: null }
+        : { tone: row.tone, failure: row.tone === "failed" ? row.line : null };
     };
   }, [threadId]);
   return useHostSelector(hostClient, select, sameStanding);

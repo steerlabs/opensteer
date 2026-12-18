@@ -1,3 +1,4 @@
+import { apiRead } from "@opensteer/shared/browserCookies";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createWriteStream, constants as fsConstants } from "node:fs";
 import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
@@ -248,6 +249,7 @@ export function registerTransferArchiveDownload(
 ): void {
   app.get<{ Params: { transferId: string } }>(
     "/maintenance/v1/transfers/:transferId/archive",
+    apiRead(),
     async (request, reply) => {
       void reply.header("cache-control", "no-store");
       const authorization = request.headers.authorization ?? "";

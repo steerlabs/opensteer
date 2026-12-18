@@ -1073,14 +1073,11 @@ describe("a command an agent proposed", () => {
     act(async () => {
       vi.advanceTimersByTime(1_000);
     });
-  const pausedTask = (harnessInstanceId: string, authReason: "signed-out" | "usage-limit") =>
+  const pausedTask = (harnessInstanceId: string) =>
     ({
       ...request({
         kind: "external",
-        title:
-          authReason === "usage-limit"
-            ? "Muse Code hit its usage limit"
-            : "Sign in to Muse Code to continue",
+        title: "Sign in to Muse Code to continue",
         subject: { kind: "home.auth", id: harnessInstanceId },
       }),
       kind: "person.question",
@@ -1090,7 +1087,7 @@ describe("a command an agent proposed", () => {
         mode: "account-link",
         subjectKind: "home-auth",
         harnessInstanceId,
-        authReason,
+        authReason: "signed-out",
         externalAction: {
           kind: "sign-in-engine",
           label: "Sign in to Muse Code",
@@ -1344,7 +1341,7 @@ describe("a command an agent proposed", () => {
       placement,
     ];
     try {
-      const node = await mount(pausedTask(harnessInstanceId, "signed-out"));
+      const node = await mount(pausedTask(harnessInstanceId));
       expect(pausedButtons(node)).toEqual(["Sign in", "Check again", "Dismiss"]);
       // The old workaround is gone: the buttons are the ways forward.
       expect(node.textContent).not.toContain("run a task with this account");
@@ -1363,122 +1360,18 @@ describe("a command an agent proposed", () => {
       );
       // Signed in where Opensteer can't tell the provider refused it: the next message retries.
       shell.placements = [{ ...placement, available: true, detail: "Ready" }];
-      await rerender(pausedTask(harnessInstanceId, "signed-out"));
+      await rerender(pausedTask(harnessInstanceId));
       expect(node.querySelector(".unified-ask .action-note")?.textContent).toBe(
         "Muse Code is signed in here. Send a message to try again.",
       );
       // Signing in is not allowed here: says why, and keeps the check.
       shell.placements = [{ ...placement, harnessAuthenticationAllowed: false }];
-      await rerender(pausedTask(harnessInstanceId, "signed-out"));
+      await rerender(pausedTask(harnessInstanceId));
       expect(pausedButtons(node)).toEqual(["Check again", "Dismiss"]);
       expect(node.textContent).toContain("Signing in to Muse Code isn’t allowed on This Mac.");
       expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
     } finally {
       shell.placements = [];
-    }
-  });
-
-  it("a task paused by a usage limit says when it continues and offers an account with capacity", async () => {
-    const environmentId = createId("environment");
-    const spentId = createId("harnessInstance");
-    const spareId = createId("harnessInstance");
-    const threadId = createId("thread");
-    const modelSelection = { modelId: "muse-wonder-1.0", options: {}, providerId: "meta" };
-    const pausedAt = Date.now() - 60_000;
-    const reset = pausedAt + 3 * 60 * 60 * 1_000;
-    const account = (harnessInstanceId: string, accountName: string, resetsAt?: number) => ({
-      accessModes: null,
-      accountName,
-      available: true,
-      continuationIdentity: null,
-      detail: "Ready",
-      environmentId,
-      harnessInstanceId,
-      modelSelection,
-      models: [
-        { displayName: "Wonder", modelId: "muse-wonder-1.0", options: [], providerId: "meta" },
-      ],
-      observedConnections: [
-        {
-          connectionSlot: "primary",
-          label: "Muse Code",
-          status: "connected",
-          ...(resetsAt
-            ? {
-                usage: {
-                  limitReached: true,
-                  observedAt: new Date(pausedAt + 5_000).toISOString(),
-                  windows: [
-                    { label: "5h", resetsAt: new Date(resetsAt).toISOString(), usedPercent: 100 },
-                  ],
-                },
-              }
-            : {}),
-        },
-      ],
-      sourceId: "subscription",
-    });
-    const update = vi.fn(async () => undefined);
-    Object.assign(shell.hostClient, { updateThreadExecution: update });
-    shell.placements = [account(spentId, "Muse Work", reset), account(spareId, "Muse Personal")];
-    Object.assign(noPlaces, {
-      threads: [
-        {
-          accessMode: "auto",
-          continuationIdentity: null,
-          environmentId,
-          harnessInstanceId: spentId,
-          id: threadId,
-          modelSelection,
-          providerSessionId: null,
-        },
-      ],
-    });
-    const failure = "Muse Code usage limit reached; latest reset is 2100-01-01T00:00:00.000Z";
-    const paused = pausedTask(spentId, "usage-limit");
-    Object.assign(paused, { presentation: { ...paused.presentation, detail: failure } });
-    // The time the Home stored is the one said; the client's own reading is not consulted.
-    const resumesAt = new Date(reset + 30_000);
-    const undated = {
-      ...paused,
-      createdAt: new Date(pausedAt).toISOString(),
-      originatingThreadId: threadId,
-    } as Request;
-    const asked = {
-      ...undated,
-      settlement: { ...paused.settlement, resumesAt: resumesAt.toISOString() },
-    } as Request;
-    try {
-      const node = await mount(asked);
-      const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-      const note = node.querySelector(".unified-ask .action-note")?.textContent ?? "";
-      expect(note).toMatch(/^Continues automatically /u);
-      expect(note).toContain(time.format(resumesAt));
-      // The line says when; the provider's raw message would only say it again.
-      expect(node.textContent).not.toContain(failure);
-      expect(pausedButtons(node)).toEqual(["Switch to Muse Personal", "Don’t continue"]);
-      await clickPaused(node, "Switch to Muse Personal");
-      expect(update).toHaveBeenCalledWith(threadId, {
-        harnessInstanceId: spareId,
-        modelSelection,
-      });
-      await clickPaused(node, "Don’t continue");
-      expect(shell.hostClient.dispatch).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: "request.respond",
-          requestId: asked.id,
-          response: { kind: "external", value: { decision: "declined" } },
-        }),
-      );
-      // The Home dated no reset and no other account has capacity: the task waits to be dismissed.
-      shell.placements = [account(spentId, "Muse Work", reset)];
-      await rerender(undated);
-      expect(node.querySelector(".unified-ask .action-note")).toBeNull();
-      expect(node.textContent).toContain(failure);
-      expect(pausedButtons(node)).toEqual(["Dismiss"]);
-    } finally {
-      shell.placements = [];
-      Object.assign(noPlaces, { threads: [] });
     }
   });
 

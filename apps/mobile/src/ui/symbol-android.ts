@@ -25,6 +25,7 @@ export const androidMaterialSymbol: Readonly<Record<SFSymbolName, AndroidSymbol>
   "arrow.triangle.branch": "call_split",
   "arrow.turn.down.right": "subdirectory_arrow_right",
   "arrow.up": "arrow_upward",
+  "arrow.up.right": "north_east",
   "arrow.up.arrow.down": "swap_vert",
   "arrow.up.left.and.arrow.down.right": "open_in_full",
   "arrowshape.turn.up.left": "reply",

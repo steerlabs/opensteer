@@ -2,6 +2,8 @@ import {
   idleCompactionTitle,
   idleCompactionChoices,
   idleCompactionHelp,
+  usageLimitRecoverySettingHelp,
+  usageLimitRecoverySettingTitle,
 } from "@opensteer/client/host";
 import {
   Button,
@@ -31,7 +33,6 @@ import {
 import {
   backgroundModelRows,
   backgroundModelsFileError,
-  backgroundModelsNote,
   backgroundModelsTitle,
   notUsedForBackgroundWork,
 } from "@opensteer/client/host";
@@ -58,6 +59,7 @@ export function AiSettingsForm(
     SettingsFormProps,
     | "idleCompaction"
     | "modelAccess"
+    | "usageLimitRecovery"
     | "aiAccounts"
     | "page"
     | "onChooseModel"
@@ -98,6 +100,26 @@ export function AiSettingsForm(
           ))}
           <Text modifiers={[secondary, footnote]}>{idleCompactionHelp}</Text>
           {props.idleCompaction.error ? <ErrorText detail={props.idleCompaction.error} /> : null}
+        </Section>
+      ) : null}
+      {props.usageLimitRecovery ? (
+        <Section title="Usage limits">
+          <VStack alignment="leading" spacing={2}>
+            <Toggle
+              isOn={props.usageLimitRecovery.policy.autoResume}
+              label={usageLimitRecoverySettingTitle}
+              modifiers={[
+                accessibilityLabel(usageLimitRecoverySettingTitle),
+                accessibilityHint(usageLimitRecoverySettingHelp),
+                disabled(props.usageLimitRecovery.pending),
+              ]}
+              onIsOnChange={(autoResume) => props.usageLimitRecovery?.save({ autoResume })}
+            />
+            <Text modifiers={[secondary, footnote]}>{usageLimitRecoverySettingHelp}</Text>
+          </VStack>
+          {props.usageLimitRecovery.error ? (
+            <ErrorText detail={props.usageLimitRecovery.error} />
+          ) : null}
         </Section>
       ) : null}
     </>
@@ -354,7 +376,7 @@ function BackgroundModels({ form }: { readonly form: BackgroundModelsForm }): Re
         <PlaceholderRow label="Not loaded yet" />
       )}
       {fileError ? <ErrorText detail={fileError} /> : null}
-      <Text modifiers={[secondary, footnote]}>{backgroundModelsNote}</Text>
+      <Text modifiers={[secondary, footnote]}>{form.note}</Text>
     </Section>
   );
 }

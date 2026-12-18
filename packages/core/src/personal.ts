@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { IdleCompactionPolicySchema } from "./idle-compaction.js";
+import { UsageLimitRecoveryPolicySchema } from "./usage-limit-recovery.js";
 import {
   DeploymentIdSchema,
   RunnerIdSchema,
@@ -27,6 +28,7 @@ export const ComputerFolderSchema = z.strictObject({
 export type ComputerFolder = z.infer<typeof ComputerFolderSchema>;
 export const PersonalSettingsSchema = z.strictObject({
   idleCompactionPolicy: IdleCompactionPolicySchema.optional(),
+  usageLimitRecovery: UsageLimitRecoveryPolicySchema.optional(),
   ownerId: UserIdSchema,
   agentHome: ComputerFolderSchema,
   voiceThreadId: ThreadIdSchema.nullable(),

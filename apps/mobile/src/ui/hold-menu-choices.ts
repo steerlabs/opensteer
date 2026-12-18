@@ -1,8 +1,7 @@
 import type { NativeMenuIcon } from "../thread/composer-menu.js";
 
 /**
- * One choice of a card's held menu, or a named set of them the menu opens onto (`choices`), such
- * as the groups a tab can move to.
+ * A long-press action or a submenu, such as the groups a tab can move to.
  */
 export interface HoldMenuItem {
   readonly destructive?: boolean;

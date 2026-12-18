@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { TranscriptGroup } from "./agent-activity-model.js";
+import { usageLimitContinuationCause } from "@opensteer/core";
 import { uiUpdateCause, uiUpdateDetails } from "@opensteer/protocol";
 import type { MessageEntry } from "./client.js";
 import {
   answeredQuestionContent,
+  incomingMessageAction,
   incomingMessagePreview,
   conversationPlaces,
   conversationTimeLabel,
@@ -73,6 +75,18 @@ it("shows the complete edited interface request and folds the agent’s build no
 });
 
 const viewer = "person";
+
+it("notes that a task went on after a usage limit, as it does after a restart", () => {
+  const note = (cause: string) =>
+    incomingMessageAction({
+      messageKind: "continuation",
+      author: { kind: "platform", cause },
+      body: "Continue where you left off.",
+    } as MessageEntry);
+  expect(note(usageLimitContinuationCause)).toBe("resumed after usage limit");
+  expect(note("run-recovery")).toBe("resumed this task");
+  expect(note("context-window")).toBeNull();
+});
 const noon = new Date(2026, 10, 6, 12, 0).getTime();
 const at = (minutesBeforeNoon: number): string =>
   new Date(noon - minutesBeforeNoon * 60_000).toISOString();

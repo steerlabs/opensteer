@@ -1,5 +1,5 @@
 import { markdownSourceTree } from "@opensteer/shared/markdownParser";
-import type { PhrasingContent, RootContent } from "mdast";
+import type { Code, PhrasingContent, RootContent } from "mdast";
 import { useEffect, type ReactNode } from "react";
 import type {
   EnrichedMarkdownTextProps,
@@ -67,12 +67,56 @@ function matchContextMenu(url: string, menus: EnrichedMarkdownTextProps["linkCon
   return undefined;
 }
 
+/** Whether a fence's closing line has not streamed in yet, as the native block's `pending`. */
+function fenceOpen(node: Code, markdown: string, streaming: boolean): boolean {
+  return (
+    streaming &&
+    node.position?.end.offset === markdown.length &&
+    !/\n[ \t]*(?:`{3,}|~{3,})[ \t]*$/u.test(markdown)
+  );
+}
+
+/**
+ * The library's own code block (`ENRMCodeBlockContainerView`, `CodeBlockContainerView.kt`): a
+ * header with the language, a wrap toggle where `enableCodeBlockWrapToggle` asks for one, and a
+ * copy button no prop removes, held back until the fence closes; then the code. Long-pressed, it
+ * offers its copies unless `enableBlockContextMenu` is off. It writes the clipboard itself before
+ * it says so through `onCopyPress`.
+ */
+function NativeCodeBlock(props: {
+  readonly markdown: EnrichedMarkdownTextProps;
+  readonly node: Code;
+  readonly pending: boolean;
+}): ReactNode {
+  const { markdown, node, pending } = props;
+  const language = node.lang ?? "";
+  return (
+    <div
+      data-background={String(markdown.markdownStyle?.codeBlock?.backgroundColor)}
+      data-language={language}
+      data-menu={String(markdown.enableBlockContextMenu !== false && !pending)}
+      data-native-code="true"
+    >
+      {markdown.enableCodeBlockWrapToggle === false ? null : (
+        <button aria-label="Wrap lines" type="button" />
+      )}
+      <button
+        aria-label="Copy"
+        disabled={pending}
+        onClick={() => markdown.onCopyPress?.({ code: node.value, language })}
+        type="button"
+      />
+      <pre>{node.value}</pre>
+    </div>
+  );
+}
+
 /**
  * DOM stand-in for native `EnrichedMarkdownText` in Vitest happy-dom tests.
  * Uses plain CommonMark/GFM parsing (`markdownSourceTree`, without legacy
  * `repairStrong` or `personMarkdownTree` transforms) to exercise Opensteer's
  * `prepareMarkdown`, `renderers`, `onLinksChange`, `linkPillContent`,
- * `linkVariants`, `linkContextMenuItems`, `onLinkPress`, `onLinkLongPress`,
+ * `linkVariants`, `linkContextMenuItems`, `onLinkPress`, `onLinkLongPress`, `onCopyPress`,
  * and native configuration props (`streaming`, `flavor`, `md4cFlags`).
  */
 export function MockEnrichedMarkdownText(props: EnrichedMarkdownTextProps): ReactNode {
@@ -192,15 +236,20 @@ export function MockEnrichedMarkdownText(props: EnrichedMarkdownTextProps): Reac
             </div>
           );
         case "code": {
+          const pending = fenceOpen(node, markdown, props.streaming === true);
           const custom = props.renderers?.code?.({
             code: node.value,
             id: `code-${index}`,
-            isComplete: true,
+            isComplete: !pending,
             kind: "code",
             language: node.lang ?? "",
             placement: "root",
           });
-          return <div key={index}>{custom ?? <pre>{node.value}</pre>}</div>;
+          return (
+            <div key={index}>
+              {custom ?? <NativeCodeBlock markdown={props} node={node} pending={pending} />}
+            </div>
+          );
         }
         case "table":
           return (
@@ -227,6 +276,7 @@ export function MockEnrichedMarkdownText(props: EnrichedMarkdownTextProps): Reac
 
   return (
     <div
+      data-block-menu={String(props.enableBlockContextMenu !== false)}
       data-enriched-markdown="true"
       data-flavor={props.flavor}
       data-hard-soft-breaks={props.md4cFlags?.hardSoftBreaks ? "true" : "false"}

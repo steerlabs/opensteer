@@ -3,6 +3,7 @@ import { mergeTaskEntries } from "./task-entries.js";
 import { describe, expect, it } from "vitest";
 import {
   createId,
+  harnessUsageLimitFailureCode,
   idleTaskWork,
   TabIdSchema,
   ThreadIdSchema,
@@ -822,6 +823,51 @@ describe("taskWaitingReason", () => {
     expect(unprovenRow.line).not.toContain("Couldn’t finish");
     expect(taskRowLabel(unprovenRow)).toContain("couldn’t confirm it stopped");
     expect(taskRowLabel(unprovenRow)).not.toContain("couldn’t finish");
+  });
+
+  it("says when a task stopped by a usage limit can go on", () => {
+    const runId = createId("run");
+    const limited = (index: number, resetAt: string | null, scheduled = false): TaskEntry => {
+      const task = entry(index, "Ship the fix", "failed", 1, 1, { failure: "Limit reached." });
+      return {
+        ...task,
+        failureCode: harnessUsageLimitFailureCode,
+        thread: {
+          ...task.thread,
+          usageLimitResetAt: resetAt,
+          limitRecovery: scheduled && resetAt ? { runId, resetAt, autoResume: true } : null,
+        },
+      };
+    };
+    const rowOf = (task: TaskEntry) => taskList(snapshot([task])).open[0]!;
+    const label = (row: TaskRow) => taskRowLabel(row, now).replaceAll("\u202f", " ");
+    const at = (days: number) => {
+      const date = new Date(now);
+      return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days, 23, 28);
+    };
+
+    const unscheduled = rowOf(limited(1, at(3).toISOString()));
+    expect(unscheduled).toMatchObject({
+      tone: "failed",
+      line: "Limited",
+      usageLimit: { resetAt: at(3).toISOString(), scheduled: false },
+    });
+    expect(label(unscheduled)).toBe("Ship the fix, limited");
+    expect(label(rowOf(limited(2, null)))).toBe("Ship the fix, limited");
+    expect(label(rowOf(limited(3, at(0).toISOString(), true)))).toBe(
+      "Ship the fix, resumes 11:28 PM",
+    );
+    const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
+    expect(label(rowOf(limited(4, at(3).toISOString(), true)))).toBe(
+      `Ship the fix, resumes ${weekday.format(at(3))}`,
+    );
+    expect(label(rowOf(limited(5, at(20).toISOString(), true)))).toBe(
+      `Ship the fix, resumes ${new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(at(20))}`,
+    );
+    expect(label(rowOf(limited(6, at(-1).toISOString())))).toBe("Ship the fix, ready to resume");
+    // Scheduling it is news for the row.
+    expect(sameTaskRow(unscheduled, rowOf(limited(1, at(3).toISOString(), true)))).toBe(false);
+    expect(sameTaskRow(unscheduled, rowOf(limited(1, at(3).toISOString())))).toBe(true);
   });
 
   it("shows provider retry progress instead of generic Working when a running task is retrying", () => {

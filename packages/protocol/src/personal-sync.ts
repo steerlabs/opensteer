@@ -21,6 +21,7 @@ import {
   TaskWorkSchema,
   ThreadFolderSchema,
   ThreadIdSchema,
+  ThreadLimitRecoveryViewSchema,
   ThreadStatusSchema,
   ThreadDoneReasonSchema,
   ThreadViewSchema,
@@ -238,7 +239,10 @@ export const PersonalShellTaskSchema = z.object({
   pendingRequestCount: z.int().nonnegative(),
   lastReplyPreview: z.string().max(1120).nullable(),
   failureCode: z.string().max(255).nullable().optional(),
+  failureProviderCode: z.string().min(1).max(160).nullable().optional(),
   failurePreview: z.string().max(1120).nullable(),
+  usageLimitResetAt: z.iso.datetime().nullable().optional(),
+  limitRecovery: ThreadLimitRecoveryViewSchema.nullable().optional().catch(null),
   latestRunCompletedAt: z.iso.datetime().nullable(),
   latestDirectMessageAt: z.iso.datetime().nullable().optional(),
   /** Where it runs and on which account: a task list says when that account is getting ready. */
@@ -397,11 +401,12 @@ export const MainComputerStatusSchema = z.object({
 export type MainComputerStatus = z.infer<typeof MainComputerStatusSchema>;
 
 export const personalShellSettledTasks = 25;
+export const personalShellMaxTasks = 256;
 export const PersonalShellSnapshotSchema = z.object({
   deploymentId: DeploymentIdSchema,
   viewerId: UserIdSchema,
   epoch: z.uuid(),
-  tasks: z.array(PersonalShellTaskSchema).max(256),
+  tasks: z.array(PersonalShellTaskSchema).max(personalShellMaxTasks),
   visits: z.array(visit).max(256),
   /** Every pending attention row unless `attentionHasMore`. */
   attention: z.array(attention).max(200),

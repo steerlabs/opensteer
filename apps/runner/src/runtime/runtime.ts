@@ -1,6 +1,7 @@
 import {
   harnessSessionBrokenFailureCode,
   harnessUsageLimitFailureCode,
+  parseUsageLimitResetAt,
   runOutOfMemoryCode,
   runTerminationUnprovenCode,
 } from "@opensteer/core";
@@ -7075,6 +7076,8 @@ function failureEvent(
   ownerMessage?: string,
   retryable = false,
 ): HarnessDurableEvent {
+  const usageLimitResetAt =
+    code === harnessUsageLimitFailureCode ? parseUsageLimitResetAt(message) : null;
   return {
     data: {
       code,
@@ -7082,6 +7085,7 @@ function failureEvent(
       ...(ownerMessage ? { ownerMessage } : {}),
       retryable,
       status: "failed",
+      ...(usageLimitResetAt ? { usageLimitResetAt } : {}),
     },
     type: "run.failed",
   };

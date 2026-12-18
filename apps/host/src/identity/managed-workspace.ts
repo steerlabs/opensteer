@@ -501,7 +501,7 @@ export function registerManagedWorkspaceRoute(
   // A Linux service, outside the versioned app API, exchanges this permit once.
   app.post(
     managedWorkspaceEnrollmentPath,
-    { bodyLimit: 1024, config: unversionedRoute },
+    { bodyLimit: 1024, config: { ...unversionedRoute, browser: "action" } },
     async (request, reply) => {
       reply.header("cache-control", "private, no-store");
       if (!(await admit(anonymousClientAddress(request))))

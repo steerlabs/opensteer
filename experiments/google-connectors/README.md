@@ -9,4 +9,7 @@ Staging CLI: `pnpm exec tsx scripts/google-connectors/export-catalog-entries.ts 
 | 3     | `opensteer-workspace-prod` | Requires Google restricted-scope verification and CASA assessment before publishing.                        |
 
 Qualify OAuth scopes, connected account, and token refresh end to end on the target Cloud project
-before publishing a track. Upload new source files before replacing the published catalog `index.json`.
+before publishing a track. To ship a qualified connector to `catalog.opensteer.com`, add it to
+`scripts/catalog-snapshot/first-party.json` (with `replaces` when superseding a legacy entry) and
+publish through `pnpm catalog:snapshot`, `pnpm catalog:publish --previous <live-snapshot>`, and
+`pnpm catalog:verify`.

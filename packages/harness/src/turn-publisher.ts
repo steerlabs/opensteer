@@ -1,4 +1,9 @@
-import type { OpensteerError, RunnerInterruptedCause } from "@opensteer/core";
+import {
+  harnessUsageLimitFailureCode,
+  parseUsageLimitResetAt,
+  type OpensteerError,
+  type RunnerInterruptedCause,
+} from "@opensteer/core";
 import {
   BoundedEventStream,
   defaultLiveEventBufferBytes,
@@ -99,15 +104,24 @@ export function runFailedEvent(failure: {
   readonly code: string;
   readonly message: string;
   readonly ownerMessage?: string;
+  readonly providerCode?: string | null | undefined;
   readonly retryable: boolean;
+  readonly usageLimitResetAt?: string | null | undefined;
 }): HarnessEvent {
+  const usageLimitResetAt =
+    failure.usageLimitResetAt ??
+    (failure.code === harnessUsageLimitFailureCode
+      ? parseUsageLimitResetAt(failure.message)
+      : null);
   return {
     data: {
       code: failure.code,
       message: failure.message,
       ...(failure.ownerMessage ? { ownerMessage: failure.ownerMessage } : {}),
+      ...(failure.providerCode ? { providerCode: failure.providerCode } : {}),
       retryable: failure.retryable,
       status: "failed",
+      ...(usageLimitResetAt ? { usageLimitResetAt } : {}),
     },
     type: "run.failed",
   };

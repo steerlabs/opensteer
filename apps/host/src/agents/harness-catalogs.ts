@@ -7,7 +7,7 @@ import {
   type HarnessInstanceId,
 } from "@opensteer/core";
 import type { HarnessInstanceRecord } from "@opensteer/database";
-import type { HarnessInstanceCatalog, HostToRunnerMessage } from "@opensteer/protocol";
+import { type HarnessInstanceCatalog, type HostToRunnerMessage } from "@opensteer/protocol";
 
 export type HarnessInspectionDefinitions = Extract<
   HostToRunnerMessage,

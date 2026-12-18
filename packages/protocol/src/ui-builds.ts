@@ -3,6 +3,9 @@ import { z } from "zod";
 import { PhoneLayoutEnvelopeSchema } from "./phone-layout.js";
 
 export const uiSafeModeCookie = "opensteer-ui-safe-mode";
+export function uiSafeModeCookieName(secure: boolean): string {
+  return secure ? `__Host-${uiSafeModeCookie}` : uiSafeModeCookie;
+}
 export const uiBuildMaximumFiles = 8_192;
 export const uiBuildMaximumBytes = 256 * 1_024 * 1_024;
 /** The longest author label a build records: the task title or connection name, shortened. */

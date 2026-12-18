@@ -108,13 +108,19 @@ export function SettingsRow({
 
 /** Preferences live on the page. Collections of related items share a single surface. */
 export function SettingsGroup({
+  action,
   children,
+  detail,
   heading,
   headingId,
   note = null,
   plain = false,
 }: {
+  /** The one control that decides what the whole card shows. */
+  readonly action?: ReactNode;
   readonly children: ReactNode;
+  /** A quiet line under the heading. */
+  readonly detail?: ReactNode;
   /** Null when the card's only row already names the group. */
   readonly heading: string | null;
   readonly headingId: string;
@@ -122,6 +128,11 @@ export function SettingsGroup({
   /** The sentence under the card: what turning this off would take with it. */
   readonly note?: ReactNode;
 }) {
+  const title = heading ? (
+    <h2 className="settings-group__title" id={headingId}>
+      {heading}
+    </h2>
+  ) : null;
   return (
     <section
       {...useSettingsTarget(headingId)}
@@ -129,11 +140,17 @@ export function SettingsGroup({
       id={heading ? undefined : headingId}
       className={plain ? "settings-group settings-group--plain" : "settings-group"}
     >
-      {heading ? (
-        <h2 className="settings-group__title" id={headingId}>
-          {heading}
-        </h2>
-      ) : null}
+      {action || detail ? (
+        <header className="settings-group__head">
+          <div>
+            {title}
+            {detail ? <p className="settings-group__detail">{detail}</p> : null}
+          </div>
+          {action}
+        </header>
+      ) : (
+        title
+      )}
       <div className={plain ? "settings-preferences" : "card"}>{children}</div>
       {note ? <p className="settings-footnote">{note}</p> : null}
     </section>

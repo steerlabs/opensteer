@@ -52,11 +52,14 @@ export function useOccupantDirectory(
 function sameOccupantTask(left: TaskDirectory, right: TaskDirectory, threadId: string): boolean {
   const before = threadInDirectory(threadId, left.snapshot);
   const after = threadInDirectory(threadId, right.snapshot);
+  const leftRow = left.rows.get(threadId);
+  const rightRow = right.rows.get(threadId);
   return (
     before?.title === after?.title &&
     before?.icon === after?.icon &&
     before?.color === after?.color &&
-    left.rows.get(threadId)?.tone === right.rows.get(threadId)?.tone
+    leftRow?.tone === rightRow?.tone &&
+    Boolean(leftRow?.usageLimit) === Boolean(rightRow?.usageLimit)
   );
 }
 
@@ -225,8 +228,9 @@ function OccupantOverflow({
               );
             }
             const { threadId } = owner;
+            const row = directory.rows.get(threadId);
             const name = threadInDirectory(threadId, directory.snapshot)?.title ?? "Task";
-            const state = directory.rows.get(threadId)?.tone ?? "working";
+            const state = row?.usageLimit ? "waiting" : (row?.tone ?? "working");
             return (
               <button
                 key={workOwnerKey(owner)}
@@ -272,7 +276,7 @@ function OccupantMark({
   const lingering = useLingering(acting);
   const row = directory.rows.get(threadId);
   const name = threadInDirectory(threadId, directory.snapshot)?.title ?? "Task";
-  const state = row?.tone ?? "working";
+  const state = row?.usageLimit ? "waiting" : (row?.tone ?? "working");
   const words = taskStateWords(state);
   const mark = threadMark(threadId, directory.snapshot);
   const ref = useRef<HTMLButtonElement | null>(null);

@@ -57,6 +57,8 @@ import {
   CompactionSendChoiceSchema,
   IdleCompactionPolicySchema,
   IdleCompactionPolicyViewSchema,
+  UsageLimitRecoveryPolicySchema,
+  UsageLimitRecoveryPolicyViewSchema,
 } from "@opensteer/core";
 import { AutomaticModelsViewSchema } from "./automatic-models.js";
 import {
@@ -845,6 +847,14 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
     threadId: ThreadIdSchema,
+    runId: RunIdSchema,
+    resetAt: IsoDateTimeSchema,
+    autoResume: z.boolean(),
+    type: z.literal("thread.limitRecovery.set"),
+  }),
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    threadId: ThreadIdSchema,
     type: z.literal("thread.stop.recheck"),
   }),
   z.strictObject({
@@ -947,6 +957,11 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("settings.idleCompaction.set"),
     idempotencyKey: idempotencyKeySchema,
     policy: IdleCompactionPolicySchema,
+  }),
+  z.strictObject({
+    type: z.literal("settings.usageLimitRecovery.set"),
+    idempotencyKey: idempotencyKeySchema,
+    policy: UsageLimitRecoveryPolicySchema,
   }),
   z.strictObject({
     type: z.literal("ui.publish"),
@@ -1705,6 +1720,11 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     type: z.literal("thread.inputQueue.resume"),
   }),
   z.object({
+    asOfSequence: SequenceSchema,
+    thread: ThreadViewSchema,
+    type: z.literal("thread.limitRecovery.set"),
+  }),
+  z.object({
     proven: z.boolean(),
     type: z.literal("thread.stop.recheck"),
   }),
@@ -1780,6 +1800,10 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({
     policy: IdleCompactionPolicyViewSchema,
     type: z.literal("settings.idleCompaction.set"),
+  }),
+  z.object({
+    policy: UsageLimitRecoveryPolicyViewSchema,
+    type: z.literal("settings.usageLimitRecovery.set"),
   }),
   z.object({ type: z.literal("ui.publish"), build: UiBuildSchema }),
   z.object({
@@ -2891,6 +2915,8 @@ export const hostFeatureCapabilities: Readonly<
   "command harness.automaticUpdates.set": "automatic-engine-updates-v1",
   "command phone.screen.attach": "unified-phones-v1",
   "command phone.screen.detach": "unified-phones-v1",
+  "command thread.limitRecovery.set": "usage-limit-recovery-v1",
+  "command settings.usageLimitRecovery.set": "usage-limit-recovery-v1",
 };
 
 export interface HostApiServerContext {

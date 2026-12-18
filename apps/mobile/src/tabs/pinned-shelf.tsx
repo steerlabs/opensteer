@@ -11,13 +11,13 @@ import { color } from "../theme.js";
 import { ActionLine } from "../ui/action-line.js";
 import { GlassSurface } from "../ui/glass.js";
 import { appear, enter, exit, move } from "../ui/motion.js";
-import { HoldMenu, type HoldMenuItem } from "./hold-menu.js";
+import { HoldMenu, type HoldMenuItem } from "../ui/hold-menu.js";
 import { pinPlate, pinTilePlace } from "./pin-plate.js";
 import { pinPlateRadius, PinTile, pinWords } from "./pin-tile.js";
 import { tabActionKey, tabActionSpecs } from "./tab-actions.js";
 import { tabTitle } from "./tab-entries.js";
 import { usePressScale } from "../ui/press-scale.js";
-import { useHeldMenu } from "./use-held-menu.js";
+import { useHeldMenu } from "../ui/use-held-menu.js";
 
 /** Why a pin cannot be pressed now, while a move is being placed; null where it can. */
 export type PinMove = "moving" | "refused" | null;

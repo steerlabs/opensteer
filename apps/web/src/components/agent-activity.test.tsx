@@ -1,10 +1,36 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
-import { createId, runTerminationUnprovenCode } from "@opensteer/core";
-import type { MessageEntry, RunEntry, ToolEntry } from "@opensteer/client/host";
+import {
+  createId,
+  harnessUsageLimitFailureCode,
+  runTerminationUnprovenCode,
+} from "@opensteer/core";
+import type {
+  MessageEntry,
+  RunEntry,
+  ToolEntry,
+  UsageLimitRecoveryModel,
+} from "@opensteer/client/host";
+import { ActiveUsageLimitContext, type ActiveUsageLimit } from "@opensteer/client/react";
 import { AgentTranscript } from "./agent-activity.js";
 import { withToolStep } from "@opensteer/client/mock";
+
+const limitModel: UsageLimitRecoveryModel = {
+  runId: "run-a",
+  driverKind: "codex",
+  chatGptKind: "personal",
+  title: "ChatGPT usage limit reached",
+  timing: "Resets Dec 21, 5:28 PM",
+  detail: null,
+  resetAt: "2026-12-21T22:28:00.000Z",
+  resetPassed: false,
+  canSchedule: true,
+  scheduled: false,
+  resuming: false,
+  resumeActionLabel: "Resume at reset",
+  holdsMessages: true,
+};
 
 function tool(overrides: Partial<Omit<ToolEntry, "step">> = {}): ToolEntry {
   return withToolStep({
@@ -225,6 +251,31 @@ describe("AgentTranscript", () => {
     );
     expect(markup.indexOf("All tests pass.")).toBeLessThan(markup.indexOf("turn-notice--failed"));
     expect(markup).toContain("The Runner disconnected.");
+  });
+
+  it("keeps a usage limit the Thread has gone on from as a quiet line with nothing to press", () => {
+    const limited = run({
+      error: { code: harnessUsageLimitFailureCode, message: "Limit reached.", retryable: true },
+      status: "failed",
+    });
+    const limit: ActiveUsageLimit = {
+      canRespond: true,
+      model: { ...limitModel, runId: "run-b" },
+      switchAccount: null,
+    };
+    for (const value of [null, limit]) {
+      const markup = renderToStaticMarkup(
+        <MemoryRouter>
+          <ActiveUsageLimitContext value={value}>
+            <AgentTranscript entries={[limited]} />
+          </ActiveUsageLimitContext>
+        </MemoryRouter>,
+      );
+      expect(markup).toContain("Usage limit reached");
+      expect(markup).not.toContain("turn-notice--failed");
+      expect(markup).not.toContain("turn-notice__actions");
+      expect(markup).not.toContain("sending again may work");
+    }
   });
 
   it("says stopping could not be confirmed instead of Run failed when termination is unproven", () => {

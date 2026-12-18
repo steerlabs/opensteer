@@ -5,6 +5,7 @@ import { passwordSignInOutcome, passwordSignInReceipt } from "./passwords.js";
 import {
   answeredQuestion,
   contentSaysSomething,
+  recoveryNoteCauses,
   threadInputIsPublished,
   type ThreadInput,
   requestOutcomeText,
@@ -207,7 +208,7 @@ export function toMessageEntry(
   const recovery =
     message.kind === "continuation" &&
     message.author.kind === "platform" &&
-    message.author.cause === "run-recovery";
+    recoveryNoteCauses.has(message.author.cause);
   const kind = isTranscriptMessageKind(message.kind)
     ? message.kind
     : recovery

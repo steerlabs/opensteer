@@ -1,3 +1,4 @@
+import { protocolRoute } from "@opensteer/shared/browserCookies";
 import { runHasBrowserPages } from "../agents/browser-capability.js";
 import {
   PageAgentBindInputSchema,
@@ -115,7 +116,7 @@ export function registerAgentCdpBridge(
     backend: "actions",
     path: hostInternalRoutePaths.browserSessionActions,
   });
-  app.get(hostInternalRoutePaths.browserSessionBackend, async (request) => {
+  app.get(hostInternalRoutePaths.browserSessionBackend, protocolRoute(), async (request) => {
     const connection = await authenticateConnection(request, route);
     const sessionId = BrowserSessionIdSchema.parse(connection.sessionId);
     try {
@@ -148,7 +149,7 @@ export function registerAgentPageBindingRoute(
 ): void {
   app.post(
     `${browserAgentHostRoutePrefix}/pages/bind`,
-    { bodyLimit: 16_384 },
+    { config: { browser: "action" }, bodyLimit: 16_384 },
     async (request, reply) => {
       try {
         const token = bearerToken(request.headers);
@@ -363,6 +364,7 @@ function registerCdpRoute<Scope>(app: FastifyInstance, options: CdpRouteOptions<
   app.get(
     options.path,
     {
+      config: { browser: "api" },
       preValidation: async (request, reply) => {
         const connection = await authenticateConnection(request, options);
         const authority = options.authority(connection.scope);

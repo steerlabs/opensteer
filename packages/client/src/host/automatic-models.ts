@@ -9,7 +9,11 @@ export async function getAutomaticModels(
   return unwrapRpcResult(await client.rpc["automaticModels.get"]({}));
 }
 export const backgroundModelsTitle = "Background models";
-export const backgroundModelsNote = "Ask your agent to change these.";
+/** The line with the group, naming the computer these run on where a reader could take it for another. */
+export function backgroundModelsNote(computer: string | null = null): string {
+  const change = "Ask your agent to change these.";
+  return computer ? `Runs on ${computer}. ${change}` : change;
+}
 export const notUsedForBackgroundWork = "Not used for background work";
 const roleTitles = {
   naming: "Task names",

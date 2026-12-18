@@ -3,6 +3,7 @@ import type { KeyboardHandler } from "react-native-keyboard-controller";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { NativeLayoutMetrics } from "../../modules/native-layout/index.js";
 import { DictationController } from "@opensteer/client/dictation";
 import { createUsageNoticeDismissals } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
@@ -46,6 +47,7 @@ const geometry = vi.hoisted(() => ({
   insets: { bottom: 0, left: 0, right: 0, top: 0 },
   keyboardProgress: 0,
   keyboardListeners: new Map<string, () => void>(),
+  metrics: null as NativeLayoutMetrics | null,
 }));
 
 vi.mock(
@@ -99,6 +101,10 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => geometry.insets,
   useSafeAreaFrame: () => ({ ...geometry.frame, x: 0, y: 0 }),
   SafeAreaProvider: (props: { children?: ReactNode }) => props.children,
+}));
+vi.mock("../ui/native-layout.js", async (actual) => ({
+  ...(await actual<typeof import("../ui/native-layout.js")>()),
+  useNativeLayoutMetrics: () => geometry.metrics,
 }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: { push: () => ({}) },
@@ -242,6 +248,7 @@ afterEach(() => {
   document.body.replaceChildren();
   layoutWindow.fontScale = 1;
   geometry.keyboardProgress = 0;
+  geometry.metrics = null;
   typed.text = null;
 });
 
@@ -281,6 +288,18 @@ async function home(
 ): Promise<{ readonly container: HTMLElement; readonly frames: Frames }> {
   geometry.insets = phone.insets;
   geometry.frame = phone.window;
+  geometry.metrics =
+    phone.insets.left !== phone.insets.right
+      ? {
+          hasHinge: true,
+          ...phone.window,
+          horizontalSizeClass: "compact",
+          reservedRegions: [],
+          safeArea: phone.insets,
+          verticalBarEdge: phone.insets.right > phone.insets.left ? "right" : "left",
+          verticalBarInset: 24,
+        }
+      : null;
   Object.assign(layoutWindow, phone.window, { fontScale });
   typed.text = options.text ?? null;
   if (options.live) {

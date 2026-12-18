@@ -49,8 +49,13 @@ function deriveVersion(root, sha) {
       base = current;
       derived = next;
     } else {
+      // Installed Agent Phone clients reserve three decimal digits each for minor and patch.
       derived[2]++;
-      if (!Number.isSafeInteger(derived[2]))
+      for (let i = 2; i > 0 && derived[i] === 1_000; i--) {
+        derived[i] = 0;
+        derived[i - 1]++;
+      }
+      if (!derived.every(Number.isSafeInteger))
         throw Error("Release version exceeds safe integer range");
     }
   }

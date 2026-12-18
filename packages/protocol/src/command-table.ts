@@ -354,6 +354,15 @@ export const commandTable: CommandTable = {
     governs: task,
     effect: "database",
   },
+  "thread.limitRecovery.set": {
+    family: "tasks",
+    scope: "task",
+    // It lets a stopped task go on, now or at its reset, in that task's lineage (X11).
+    faces: one("widen-self", { lineage: true }),
+    governsKinds: ["task"],
+    governs: task,
+    effect: "database",
+  },
   "thread.stop.recheck": {
     family: "tasks",
     scope: "task",
@@ -657,6 +666,13 @@ export const commandTable: CommandTable = {
     faces: one("preference"),
     governsKinds: ["home"],
     governs: home("idle-compaction"),
+  },
+  "settings.usageLimitRecovery.set": {
+    family: "settings",
+    scope: "home",
+    faces: one("preference"),
+    governsKinds: ["home"],
+    governs: home("usage-limit-recovery"),
   },
   "notification.preview.register": {
     family: "settings",
