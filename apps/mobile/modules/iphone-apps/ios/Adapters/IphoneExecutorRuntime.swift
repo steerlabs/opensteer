@@ -1001,8 +1001,21 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
         }
       case "host.integrations.mcp.message":
         let message = try IphoneWire.mcpMessage(frame, expected: fence)
-        Task { [weak self] in await self?.handleMcpMessage(message, receivedAt: received.receivedAt,
-          generation: generation, session: session) }
+        if let pending = beginMcpMessage(message, generation: generation, session: session) {
+          Task { [weak self] in
+            guard let self else {
+              pending.sessions.abandon(pending.prepared)
+              return
+            }
+            await self.finishMcpMessage(
+              pending.sessions,
+              prepared: pending.prepared,
+              receivedAt: received.receivedAt,
+              generation: generation,
+              session: session
+            )
+          }
+        }
       case "host.integrations.mcp.close":
         let close = try IphoneWire.mcpClose(frame, expected: fence)
         if let reply = handleMcpClose(close, generation: generation, session: session) {
@@ -1036,18 +1049,31 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     return sessions.close(close)
   }
 
-  private func handleMcpMessage(_ message: IphoneMcpMessage, receivedAt: UInt64,
-    generation: UInt64, session expected: URLSession) async {
+  private func beginMcpMessage(_ message: IphoneMcpMessage, generation: UInt64,
+    session expected: URLSession) -> (sessions: IphoneMcpSessions, prepared: PreparedMcpMessage)? {
     lock.lock()
-    let socket = stream
     let sessions = self.mcpSessions
     let live = gate?.generation == generation && gate?.currentFence == message.fence.tag &&
       streamFence == message.fence && session === expected
+    lock.unlock()
+    guard live, let sessions, let prepared = sessions.prepareMessage(message) else { return nil }
+    return (sessions, prepared)
+  }
+
+  private func finishMcpMessage(_ sessions: IphoneMcpSessions, prepared: PreparedMcpMessage,
+    receivedAt: UInt64, generation: UInt64, session expected: URLSession) async {
+    lock.lock()
+    let socket = stream
+    let live = gate?.generation == generation && gate?.currentFence == prepared.message.fence.tag &&
+      streamFence == prepared.message.fence && session === expected
     let name = identity?.name ?? "iPhone"
     lock.unlock()
-    guard live, let socket, let sessions else { return }
-    let reply = await sessions.message(
-      message,
+    guard live, let socket else {
+      sessions.abandon(prepared)
+      return
+    }
+    let reply = await sessions.execute(
+      prepared,
       receivedAt: receivedAt,
       permission: { [weak self] pluginId in
         guard let self else { return .notDetermined }
