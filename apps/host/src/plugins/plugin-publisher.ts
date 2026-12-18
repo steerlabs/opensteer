@@ -84,7 +84,7 @@ export interface PluginPublisherOptions {
     ServerPart,
     "stage" | "halt" | "start" | "stop" | "place" | "remove" | "deliverDataRemovals"
   > &
-    Partial<Pick<ServerPart, "assertServerSupported">>;
+    Partial<Pick<ServerPart, "assertServerSupported" | "converge">>;
   readonly hosting: Pick<PluginHosting, "endVisits" | "removed">;
   readonly connections?: Pick<AgentConnectionStore, "preparePluginBinding">;
   /** The plugins this Home ships, which install by their catalog ID once removed. */
@@ -249,6 +249,7 @@ export class PluginPublisher {
                 installationId: staged.installationId,
                 generation: staged.generation,
                 tools: staged.tools,
+                ...(staged.desiredState ? { desiredState: staged.desiredState } : {}),
               },
             }
           : {}),
@@ -419,12 +420,15 @@ export class PluginPublisher {
     if (current.version!.sandbox && !target.sandbox) throw sandboxStays();
     // Kept for 0.1.808: refuse activating a version with a server part on an unsupported computer
     // before stopping a waiting server or committing the version switch.
+    if (target.server?.kind === "start" && current.installations.length > 1)
+      throw invalidPublication("Choose one installation before activating a page or start server.");
     if (target.server)
       for (const placement of current.installations) {
         try {
           await this.#options.server.assertServerSupported?.(
             placement.computerId,
             target.server.kind,
+            target.server.platforms,
           );
         } catch (error) {
           throw error instanceof Error ? raisedBeforeEffect(error) : error;
@@ -637,11 +641,18 @@ export class PluginPublisher {
   async #published(context: PublisherContext, receipt: PluginCommitReceipt) {
     const { pluginId } = receipt;
     const retired = receipt.retiredServer && serverGeneration(receipt.retiredServer);
+    for (const row of receipt.otherRetiredServers ?? []) {
+      const server = serverGeneration(row);
+      if (server) void this.#options.server.halt(server).catch(this.#options.onError);
+    }
     if (retired) await this.#options.server.halt(retired);
     if (receipt.revokedAccess.length)
       this.#options.hosting.endVisits(pluginId, receipt.revokedAccess);
     this.#options.revoked(pluginId);
     this.#options.changed(context.owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
+    void this.#options.server
+      .converge?.(context.owner, pluginId, receipt.version)
+      .catch(this.#options.onError);
     return { pluginId, version: receipt.version };
   }
 

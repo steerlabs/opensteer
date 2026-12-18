@@ -2799,10 +2799,14 @@ export function commandHolds(type: CommandType, holder: CommandHolder): boolean 
   if (
     type === "plugins.publish" ||
     type === "plugins.server.start" ||
+    type === "plugins.server.install" ||
     type === "plugins.server.place"
   )
     return grant.resources.some((entry) => entry.kind === "device");
-  if (type === "plugins.server.stop" && grant.resources.some((entry) => entry.kind === "device"))
+  if (
+    (type === "plugins.server.stop" || type === "plugins.server.uninstall") &&
+    grant.resources.some((entry) => entry.kind === "device")
+  )
     return true;
   // A new thing has nothing to be outside of: admission reaches it, and a selected grant asks.
   if (row.scope === "new") return true;
@@ -3190,11 +3194,20 @@ async function commandReach(
     }
     if (readsHomeFiles && (await admitPluginHomeSource(database, execution)).answer === "not_found")
       return outOfReach;
-    if (
-      plugin &&
-      !(await reachesPluginForWrite(database, execution, plugin.id, plugin.computerId ?? null))
-    )
-      return outOfReach;
+    // Publishing changes the code on every installation. A device grant cannot
+    // supply that authority on a different computer.
+    if (plugin && namedAccess !== "read-write") {
+      const copies = await database
+        .selectFrom("pluginServers")
+        .select("computerId")
+        .where("pluginId", "=", plugin.id)
+        .where("retired", "=", false)
+        .execute();
+      if (!copies.length) return outOfReach;
+      for (const copy of copies)
+        if (!(await reachesPluginForWrite(database, execution, plugin.id, copy.computerId)))
+          return outOfReach;
+    }
     return pluginReach;
   }
   if (hosted) {
@@ -3249,35 +3262,61 @@ async function commandReach(
   if (
     command.type === "plugins.server.start" ||
     command.type === "plugins.server.stop" ||
+    command.type === "plugins.server.install" ||
+    command.type === "plugins.server.uninstall" ||
     command.type === "plugins.server.place"
   ) {
     const pluginId = command.pluginId;
-    const placement = await database
+    const placements = await database
       .selectFrom("pluginServers as placement")
       .innerJoin("pluginVersions as version", (join) =>
         join
           .onRef("version.pluginId", "=", "placement.pluginId")
           .onRef("version.version", "=", "placement.version"),
       )
-      .select(["placement.computerId", "version.server"])
+      .select(["placement.computerId", "placement.installationId", "version.server"])
       .where("placement.pluginId", "=", pluginId)
-      .executeTakeFirst();
-    if (!placement) return outOfReach;
-    if (
-      command.type === "plugins.server.place" &&
-      !(await reachesPluginForWrite(database, execution, pluginId, placement.computerId))
-    )
-      return outOfReach;
-    if (command.type !== "plugins.server.stop") {
-      const target =
-        command.type === "plugins.server.place"
-          ? await findPlacementRunner(database, command.targetDeviceId)
-          : placement.computerId;
+      .where("placement.retired", "=", false)
+      .execute();
+    const deviceId =
+      command.type === "plugins.server.place" ? command.targetDeviceId : command.deviceId;
+    const selected = deviceId ? await findPlacementRunner(database, deviceId) : undefined;
+    if (deviceId && !selected) return outOfReach;
+    const installing =
+      command.type === "plugins.server.install" || command.type === "plugins.server.place";
+    const placement = installing
+      ? placements[0]
+      : selected
+        ? placements.find((row) => row.computerId === selected)
+        : placements.length === 1
+          ? placements[0]
+          : undefined;
+    if (!placement && !installing) return outOfReach;
+    if (installing) {
+      const moving = command.type === "plugins.server.place" || placement?.server?.kind === "start";
+      if (moving) {
+        for (const prior of placements)
+          if (!(await reachesPluginForWrite(database, execution, pluginId, prior.computerId)))
+            return outOfReach;
+      } else if (
+        !(await reachesPluginForWrite(database, execution, pluginId, null)) &&
+        !pluginReach.ownLineage &&
+        !placements.some(
+          (row) =>
+            authorizeTarget(execution, { kind: "plugin-server", pluginId: row.installationId }) ===
+            "read-write",
+        )
+      )
+        return outOfReach;
+    }
+    if (command.type !== "plugins.server.stop" && command.type !== "plugins.server.uninstall") {
+      const target = selected ?? placement?.computerId;
       if (!target) return outOfReach;
       const admission = await admitServerPlacement(database, execution, target);
       if (admission.answer === "not_found") return outOfReach;
       if (
-        command.type === "plugins.server.place" &&
+        installing &&
+        placement &&
         target !== placement.computerId &&
         placement.server?.kind === "start" &&
         !placement.server.spec.sourceOnTarget &&
@@ -3288,12 +3327,16 @@ async function commandReach(
     } else if (
       !(
         pluginReach.ownLineage &&
-        (await admitServerPlacement(database, execution, placement.computerId, { purpose: "stop" }))
-          .answer !== "not_found"
+        (
+          await admitServerPlacement(database, execution, placement!.computerId, {
+            purpose: "stop",
+          })
+        ).answer !== "not_found"
       ) &&
       authorizeTarget(execution, { kind: "plugin", target: { kind: "installed", pluginId } }) !==
         "read-write" &&
-      authorizeTarget(execution, { kind: "plugin-server", pluginId }) !== "read-write"
+      authorizeTarget(execution, { kind: "plugin-server", pluginId: placement!.installationId }) !==
+        "read-write"
     )
       return outOfReach;
     return pluginReach;

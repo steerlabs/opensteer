@@ -4,6 +4,7 @@ import {
   ThreadAccessModeSchema,
   threadAccessModeAtMost,
   type AppServerSpec,
+  type DeviceId,
   type RunnerId,
   type ThreadAccessMode,
   type ThreadId,
@@ -28,6 +29,7 @@ import type { DatabaseSchema } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 
 export type PluginServerDescriptor = {
+  readonly platforms?: readonly ("macos" | "windows" | "linux")[];
   readonly transportId?: string;
   readonly dataKey?: string | null;
 } & (
@@ -58,7 +60,15 @@ export type PluginPlacement = Pick<
   | "launchDigest"
 >;
 
+export type PluginInstallation = PluginPlacement &
+  Pick<
+    Selectable<DatabaseSchema["pluginServers"]>,
+    "accessRule" | "accessLevel" | "accessTools"
+  > & { readonly deviceId: DeviceId | null };
+
 export interface PluginServerStage {
+  /** An offline target keeps its current generation and starter until reconnect. */
+  readonly deferred?: true;
   readonly computerId: RunnerId;
   readonly generation: number;
   readonly port: number | null;
@@ -82,6 +92,7 @@ export interface PluginStagedServer {
 }
 
 export interface PluginPlacementInput {
+  readonly deferred?: true;
   readonly ownerId: UserId;
   readonly pluginId: string;
   readonly installationId?: string;
@@ -99,6 +110,7 @@ export interface PluginServerTransition {
   readonly installationId?: string;
   readonly expectedGeneration: number;
   readonly desiredState: PluginPlacement["desiredState"];
+  readonly activeVersion?: number;
   readonly sourceDigest?: string | null;
   /** Reconcile may withdraw a running intent under the same authority and placement fence. */
   readonly admit?: (tx: Transaction<DatabaseSchema>) => Promise<"stopped" | void>;
@@ -171,7 +183,18 @@ function placedServers(database: Kysely<DatabaseSchema>) {
         .onRef("version.version", "=", "placement.version"),
     )
     .select(placementColumns.map((column) => `placement.${column}` as const))
-    .select(["plugin.ownerId", "placement.staged"])
+    .select([
+      "plugin.ownerId",
+      "placement.staged",
+      "placement.accessRule",
+      "placement.accessLevel",
+      "placement.accessTools",
+    ])
+    .select(
+      sql<DeviceId | null>`(select device_id from device_drivers where runner_id = placement.computer_id and role = 'self' and detached_at is null)`.as(
+        "deviceId",
+      ),
+    )
     .select("version.server as descriptor");
 }
 
@@ -355,6 +378,20 @@ export class PluginServerStore {
           input.expectedGeneration !== (previous ? Number(previous.generation) : null))
       )
         throw placementConflict();
+      if (
+        input.descriptor.kind === "launch" &&
+        (await tx
+          .selectFrom("runnerPluginDataRemovals")
+          .select("pluginId")
+          .where("runnerId", "=", input.computerId)
+          .where("pluginId", "=", input.descriptor.dataKey ?? input.pluginId)
+          .executeTakeFirst())
+      )
+        throw new OpensteerError({
+          code: "conflict",
+          message:
+            "This computer is still removing the previous installation's data. Retry when it reconnects.",
+        });
       const generation =
         Math.max(Number(previous?.generation ?? 0), Number(previous?.generationFloor ?? 0)) + 1;
       const port =
@@ -363,6 +400,7 @@ export class PluginServerStore {
             (await allocatePort(tx, input.pluginId, input.computerId)))
           : null;
       const staged: PluginServerStage = {
+        ...(input.deferred ? { deferred: true as const } : {}),
         computerId: input.computerId,
         generation,
         port,
@@ -411,7 +449,7 @@ export class PluginServerStore {
   async setDesiredState(input: PluginServerTransition): Promise<PluginPlacement> {
     return commitPersonalMutation(this.database, async (tx) => {
       const desiredState = (await input.admit?.(tx)) ?? input.desiredState;
-      await lockPlugin(tx, input.ownerId, input.pluginId, {
+      const plugin = await lockPlugin(tx, input.ownerId, input.pluginId, {
         deleting: desiredState === "stopped",
       });
       const placement = await lockedPlacement(tx, input.installationId ?? input.pluginId);
@@ -426,7 +464,10 @@ export class PluginServerStore {
         throw placementConflict();
       const generation =
         Math.max(Number(placement.generation), Number(placement.generationFloor)) + 1;
+      if (input.activeVersion !== undefined && plugin.activeVersion !== input.activeVersion)
+        throw placementConflict();
       const next = {
+        version: input.activeVersion ?? placement.version,
         generation,
         generationFloor: generation,
         desiredState,
@@ -439,7 +480,8 @@ export class PluginServerStore {
         .set({ ...next, updatedAt: new Date() })
         .where("installationId", "=", input.installationId ?? input.pluginId)
         .execute();
-      await carryPluginServerCatalogue(tx, placement, { version: placement.version, generation });
+      if (placement.version === next.version)
+        await carryPluginServerCatalogue(tx, placement, { version: placement.version, generation });
       const result = pluginPlacement({ ...placement, ...next });
       if (desiredState === "running") await input.handoff?.(tx, result);
       return result;
@@ -497,9 +539,22 @@ export class PluginServerStore {
       stage.version !== version
     )
       throw placementConflict();
+    if (stage.deferred) {
+      if (row.retired || row.computerId !== stage.computerId || row.version === null)
+        throw placementConflict();
+      await tx
+        .updateTable("pluginServers")
+        .set({ staged: null, updatedAt: new Date() })
+        .where("installationId", "=", installationId)
+        .execute();
+      return pluginPlacement(row);
+    }
     const changed = await tx
       .updateTable("pluginServers")
       .set({
+        ...(row.computerId !== stage.computerId
+          ? { accessRule: null, accessTools: null, accessLevel: null }
+          : {}),
         computerId: stage.computerId,
         port: stage.port,
         generation: stage.generation,
@@ -707,6 +762,52 @@ export class PluginServerStore {
       .execute();
   }
 
+  async uninstall(prior: PluginPlacedServer, admit: PluginAdmission) {
+    await commitPersonalMutation(this.database, async (tx) => {
+      await admit(tx);
+      await lockPlugin(tx, prior.ownerId, prior.pluginId);
+      const id = prior.installationId;
+      const row = await lockedPlacement(tx, id);
+      if (
+        !row ||
+        row.staged ||
+        row.retired ||
+        Number(row.generation) !== prior.generation ||
+        row.computerId !== prior.computerId
+      )
+        throw placementConflict();
+      // Keep the generation floor and pending stop evidence across a reinstall.
+      await tx
+        .updateTable("pluginServers")
+        .set({
+          retired: true,
+          desiredState: "stopped",
+          lastError: null,
+          launchPending: false,
+          accessRule: null,
+          accessLevel: null,
+          accessTools: null,
+          updatedAt: new Date(),
+        })
+        .where("installationId", "=", id)
+        .execute();
+      await tx.deleteFrom("pluginServerTools").where("installationId", "=", id).execute();
+      await tx.deleteFrom("pluginServerToolDefinitions").where("installationId", "=", id).execute();
+      await tx.deleteFrom("pluginServerSecrets").where("installationId", "=", id).execute();
+      const versions = await tx
+        .selectFrom("pluginVersions")
+        .select("server")
+        .where("pluginId", "=", prior.pluginId)
+        .execute();
+      const dataKeys = new Set(
+        versions.flatMap(({ server }) =>
+          server?.kind === "launch" ? [server.dataKey ?? prior.pluginId] : [],
+        ),
+      );
+      for (const key of dataKeys) await this.queueDataRemoval(tx, prior.computerId, key);
+    });
+  }
+
   async pendingDataRemovals(runnerId?: RunnerId) {
     let query = this.database
       .selectFrom("runnerPluginDataRemovals as removal")
@@ -722,6 +823,7 @@ export class PluginServerStore {
               )
               .select("placement.pluginId")
               .whereRef("placement.computerId", "=", "removal.runnerId")
+              .where("placement.retired", "=", false)
               .where(
                 sql<boolean>`coalesce(version.server->>'dataKey', placement.plugin_id) = removal.plugin_id`,
               ),
