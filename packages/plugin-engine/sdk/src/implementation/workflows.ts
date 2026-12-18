@@ -28,7 +28,7 @@ import {
 import { AccountScope, SelectedAccounts } from "../contracts/apps.ts";
 import { AppId, VersionId, OwnerId, StorageError, type Json } from "../contracts/shared.ts";
 import type { Credentials } from "../contracts/storage.ts";
-import { InvocationStep, type Runtime } from "../contracts/runtime.ts";
+import { InvocationStep, ResolvingWorkflowRun, type Runtime } from "../contracts/runtime.ts";
 import type { PluginEngineDatabase } from "./storage.ts";
 import type { PluginEngine } from "../contracts/pluginEngine.ts";
 import type { makeOAuth } from "./oauth.ts";
@@ -256,6 +256,7 @@ export const makeWorkflowRuns = (
         const state = yield* captured(row);
         const resolved = yield* resolve(state, resolveAccount).pipe(
           Effect.provideService(CurrentActor, state.actor),
+          Effect.provideService(ResolvingWorkflowRun, run),
         );
         if (lifecycle?.workflowContextResolved)
           yield* lifecycle.workflowContextResolved(row.app, resolved, run);
