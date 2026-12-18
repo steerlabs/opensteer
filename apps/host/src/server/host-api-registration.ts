@@ -328,7 +328,8 @@ function registerHostApiMember<Name extends keyof typeof hostApi>(
       if (!handler) throw new OpensteerError(unsupportedHostFeature);
       await options.admit?.(name, input, context);
       const output = await handler(input, context);
-      if (output.ok && guard) await options.revalidateResponse?.(context);
+      if (output.ok && guard && authenticated)
+        await options.revalidateResponse?.(context, authenticated);
       if (output.ok && options.projectResponse && !declaration.stream) {
         return sendResult(
           declaration,
@@ -534,7 +535,10 @@ export interface HostApiRegistrationOptions {
     input: unknown,
     context: HostApiServerContext,
   ) => { current(): boolean; release(): void };
-  readonly revalidateResponse?: (context: HostApiServerContext) => Promise<void>;
+  readonly revalidateResponse?: (
+    context: HostApiServerContext,
+    authenticated: AuthenticatedHostSession,
+  ) => Promise<void>;
   readonly admit?: (
     name: keyof typeof hostApi,
     input: unknown,

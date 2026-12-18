@@ -125,6 +125,8 @@ describe("display streams are opened only by a person's own session (P7, rule 3)
         userSessionProfile: async () => {
           throw new Error("Should not resolve a profile for rejected tokens");
         },
+        authenticateCookieSession: async () => null,
+        isSessionCurrent: async () => false,
       },
     });
 
@@ -156,6 +158,8 @@ describe("display streams are opened only by a person's own session (P7, rule 3)
         userSessionProfile: async () => {
           throw new Error("Should not resolve a profile for rejected tokens");
         },
+        authenticateCookieSession: async () => null,
+        isSessionCurrent: async () => false,
       },
     });
     const hub = new MediaHub({

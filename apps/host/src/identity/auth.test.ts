@@ -185,6 +185,10 @@ function identityFixture() {
       subject: session.user.id,
     })),
     requireSession: vi.fn<HostAuthenticatingIdentity["requireSession"]>(async () => session),
+    authenticateCookieSession: vi.fn<HostAuthenticatingIdentity["authenticateCookieSession"]>(
+      async () => ({ kind: "browser-cookie", session }),
+    ),
+    isSessionCurrent: vi.fn<HostAuthenticatingIdentity["isSessionCurrent"]>(async () => true),
     userSessionProfile: vi.fn<HostAuthenticatingIdentity["userSessionProfile"]>(
       async () => session.user,
     ),

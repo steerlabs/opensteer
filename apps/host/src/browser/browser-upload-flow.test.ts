@@ -49,6 +49,7 @@ it("backpressures a bounded 10 MiB clipboard stream without ending the browser s
       discovery,
       authenticator: {
         authenticateSession: async () => session,
+        revalidateSession: async () => {},
       } as unknown as HostServerDependencies["authenticator"],
       browser: {
         attach: async (_owner: unknown, _session: unknown, peer: BrowserConsumerPeer) => {

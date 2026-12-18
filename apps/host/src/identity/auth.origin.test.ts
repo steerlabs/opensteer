@@ -28,6 +28,19 @@ function home(publicOrigin = loopbackHome) {
         return session;
       },
       userSessionProfile: async () => session.user,
+      // Over HTTPS the Home's own cookie and a route's share one name; the identity tells them
+      // apart, as it does here.
+      authenticateCookieSession: async (
+        headers: Headers,
+        options: { readonly mutation?: boolean } = {},
+      ) => {
+        const cookie = headers.get("cookie") ?? "";
+        if (cookie.includes("__Host-opensteer.session=r"))
+          return !options.mutation || headers.get("origin") === route
+            ? { kind: "personal-remote-cookie", session }
+            : null;
+        return cookie.includes("opensteer.session=") ? { kind: "browser-cookie", session } : null;
+      },
       authenticateNativeAccessToken: async () => ({
         sessionId: session.id,
         subject: session.user.id,

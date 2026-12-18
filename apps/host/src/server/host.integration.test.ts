@@ -221,6 +221,15 @@ function createHostServer(dependencies: HostServerTestOverrides) {
               session: await authenticateSession(headers, options),
               surface: "canonical" as const,
             }),
+            // As the real one does after a handler: the session that was admitted still stands.
+            revalidateSession: async (headers, authenticated) => {
+              const current = await authenticateSession(headers);
+              if (
+                current.id !== authenticated.session.id ||
+                current.user.id !== authenticated.session.user.id
+              )
+                throw new OpensteerError({ code: "unauthorized", message: "This session ended." });
+            },
           } as HostAuthenticator),
     browser: Object.assign(
       {
