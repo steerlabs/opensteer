@@ -1,17 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EnvironmentSummary, ThreadPlacementOption } from "./index.js";
-import { aiSettingsEnvironment, planSignInMethod, setupAiRows } from "./setup-ai.js";
-
-it("prefers a personal Linux main computer, honors explicit locations, and leaves ordinary lists alone", () => {
-  const laptop = environment({ kind: "local", id: "env_laptop", name: "My laptop" });
-  const main = environment({ managedWorkspace: true, name: "Cloud Computer", connected: false });
-  const ordinary = environment();
-  const secondary = environment({ kind: "local", managedWorkspace: true, id: "env_secondary" });
-  expect(aiSettingsEnvironment([laptop, main], null)).toBe(main);
-  expect(aiSettingsEnvironment([laptop, main], laptop.id)).toBe(laptop);
-  expect(aiSettingsEnvironment([laptop, ordinary, secondary], null)).toBe(laptop);
-  expect(aiSettingsEnvironment([], null)).toBeNull();
-});
+import { planSignInMethod, setupAiRows } from "./setup-ai.js";
 
 function environment(overrides: Partial<EnvironmentSummary> = {}): EnvironmentSummary {
   return {

@@ -313,9 +313,9 @@ export class ScopedPersonalStream {
     const generation = ++this.#generation;
     this.shell.begin(generation, true);
     const candidate = this.#candidate;
-    const cursor = candidate
-      ? candidate.shell.cursor
-      : this.shell.checkpoint() && this.#cursor(shellScope, this.shell.getSnapshot().through);
+    // A reconnect still holds every row in memory, even when they don't fit on disk.
+    const cursor =
+      candidate?.shell.cursor ?? this.#cursor(shellScope, this.shell.getSnapshot().through);
     const selected =
       this.#selected && !this.#background ? this.#details.get(this.#selected) : undefined;
     const subscription = selected && !this.#mustLoad(selected) && this.#subscribe(selected, true);

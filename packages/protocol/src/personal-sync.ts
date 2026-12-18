@@ -397,11 +397,12 @@ export const MainComputerStatusSchema = z.object({
 export type MainComputerStatus = z.infer<typeof MainComputerStatusSchema>;
 
 export const personalShellSettledTasks = 25;
+export const personalShellMaxTasks = 256;
 export const PersonalShellSnapshotSchema = z.object({
   deploymentId: DeploymentIdSchema,
   viewerId: UserIdSchema,
   epoch: z.uuid(),
-  tasks: z.array(PersonalShellTaskSchema).max(256),
+  tasks: z.array(PersonalShellTaskSchema).max(personalShellMaxTasks),
   visits: z.array(visit).max(256),
   /** Every pending attention row unless `attentionHasMore`. */
   attention: z.array(attention).max(200),

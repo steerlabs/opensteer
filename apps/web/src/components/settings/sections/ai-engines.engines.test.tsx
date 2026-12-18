@@ -205,9 +205,7 @@ describe("the engines a work location reports", () => {
 
   it("switches the account list and available actions with the work location", async () => {
     const { container } = await mountAll();
-    const location = container.querySelector<HTMLSelectElement>(
-      'select[aria-label="Work location"]',
-    )!;
+    const location = container.querySelector<HTMLSelectElement>('select[aria-label="Computer"]')!;
     expect(engineCard(container, "cursor").textContent).not.toContain("not installed");
     await act(async () => {
       location.value = "env_00000000-0000-4000-8000-000000000002";
@@ -312,9 +310,7 @@ describe("the engines a work location reports", () => {
 
   it("gives an account the Runner's own reason when its engine cannot run here", async () => {
     const { container } = await mountAll();
-    const location = container.querySelector<HTMLSelectElement>(
-      'select[aria-label="Work location"]',
-    )!;
+    const location = container.querySelector<HTMLSelectElement>('select[aria-label="Computer"]')!;
     await act(async () => {
       location.value = "env_00000000-0000-4000-8000-000000000002";
       location.dispatchEvent(new Event("change", { bubbles: true }));
@@ -566,9 +562,7 @@ describe("an installed engine's version and updates", () => {
   it("shows pending update progress only on the computer being updated", async () => {
     const { client, container } = await mount(undefined, { secondComputer: true });
     const card = engineCard(container, "codex");
-    const location = container.querySelector<HTMLSelectElement>(
-      'select[aria-label="Work location"]',
-    )!;
+    const location = container.querySelector<HTMLSelectElement>('select[aria-label="Computer"]')!;
     const gate = Promise.withResolvers<void>();
     vi.spyOn(client, "refresh").mockReturnValue(gate.promise);
     try {

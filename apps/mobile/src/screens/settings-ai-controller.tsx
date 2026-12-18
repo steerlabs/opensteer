@@ -54,9 +54,9 @@ function WithHost(props: {
   readonly deploymentId: string | null;
   readonly host: HostClient;
 }): ReactNode {
-  const backgroundModels = useBackgroundModels(props.host);
   const showTab = useShowTab(props.deploymentId ?? "");
   const accounts = useAiAccounts(props.host, props.deploymentId === null ? undefined : showTab);
+  const backgroundModels = useBackgroundModels(props.host, accounts.backgroundNote);
   return (
     <>
       <SettingsPageLayout>{props.children(backgroundModels, accounts.form)}</SettingsPageLayout>

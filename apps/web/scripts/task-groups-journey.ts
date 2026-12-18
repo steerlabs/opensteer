@@ -9,7 +9,7 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import type { Page } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 import type { MockHostClient } from "@opensteer/client/mock";
 import { expectThat, finishJourney, journeyChecks, openMockWeb } from "./mock-web-journey.js";
 
@@ -249,6 +249,214 @@ async function open(viewport: { readonly width: number; readonly height: number 
 
 try {
   const { context, page, errors } = await open(desk);
+  await check(
+    "the touch drawer arranges only by a handle and still scrolls from the row",
+    async () => {
+      const { context, page, errors } = await open({ width: 390, height: 960 }, true);
+      page.setDefaultTimeout(5000);
+      try {
+        const { tasks, sales } = await seed(page);
+        const first = tasks[0]!;
+        const list = page.locator(listSelector);
+        const handles = list.locator(".side-move-handle");
+        const firstHandle = row(page, first).locator(".side-move-handle");
+        await page.locator('button[aria-controls="app-sidebar"]:visible').first().tap();
+        await settle(page);
+        expectThat({}, (await handles.count()) === 0, "handles appeared in regular browsing");
+        await page.getByRole("button", { name: "Show tasks: Active" }).tap();
+        await page.getByRole("menuitem", { name: "Arrange tasks…" }).tap();
+        await firstHandle.waitFor();
+        await settle(page);
+        await shot(page, "touch-arranging.png");
+        const initial = await drawn(page);
+        const size = await firstHandle.boundingBox();
+        expectThat(
+          { size },
+          !!size && Math.min(size.width, size.height) >= 44,
+          "small drag target",
+        );
+        // Chromium exposes real touch sequences, including cancellation, through CDP.
+        if (context.browser()?.browserType().name() === "chromium") {
+          const session = await context.newCDPSession(page);
+          const swipe = async (
+            target: Locator,
+            to: number,
+            gesture: "move" | "cancel" | "scroll" = "move",
+          ) => {
+            const box = (await target.boundingBox())!;
+            const x = box.x + box.width / 2;
+            const start = box.y + box.height / 2;
+            await session.send("Input.dispatchTouchEvent", {
+              type: "touchStart",
+              touchPoints: [{ x, y: start }],
+            });
+            // Android can request a context menu before a stationary finger starts to drag.
+            if (gesture !== "scroll") {
+              const blocked = await target.evaluate(
+                (el) =>
+                  !el.dispatchEvent(
+                    new PointerEvent("contextmenu", {
+                      bubbles: true,
+                      cancelable: true,
+                      pointerType: "touch",
+                    }),
+                  ),
+              );
+              expectThat({ blocked }, blocked, "the handle allowed the browser's hold menu");
+            }
+            for (let step = 1; step <= 10; step++) {
+              await session.send("Input.dispatchTouchEvent", {
+                type: "touchMove",
+                touchPoints: [{ x, y: start + ((to - start) * step) / 10 }],
+              });
+            }
+            await session.send("Input.dispatchTouchEvent", {
+              type: gesture === "cancel" ? "touchCancel" : "touchEnd",
+              touchPoints: [],
+            });
+            await settle(page);
+            expectThat(
+              {},
+              (await page.getByRole("menu").count()) === 0,
+              "a hold opened a menu over a touch drag",
+            );
+          };
+          const group = heading(page, "Sales").locator(".side-move-handle");
+          const above = (await middle(page, first)) - 5;
+          await swipe(group, above, "cancel");
+          expectThat(
+            {},
+            (await drawn(page)).join() === initial.join() &&
+              (await list.getAttribute("data-sorting")) === null,
+            "a canceled swipe moved a group",
+          );
+          await swipe(group, above);
+          const moved = await drawn(page);
+          expectThat(
+            { moved },
+            moved.join().includes(["# Sales", ...sales, first].join()),
+            "a touch drag lost the group or its tasks",
+          );
+          const pinned = (await list.locator(".side-pinned").boundingBox())!;
+          await swipe(firstHandle, pinned.y + pinned.height + 6);
+          const order = await drawn(page);
+          expectThat({ order }, order[0] === first, "could not pin into empty Pinned");
+          const content = row(page, sales[0]!).locator(".side-task__main");
+          // A swipe can keep coasting after touchend. Wait for the list to stop
+          // before returning to the top, or the next tap can just stop the fling.
+          const scroll = await list.evaluateHandle((el) => {
+            const state = { ended: false };
+            el.addEventListener("scrollend", () => (state.ended = true), { once: true });
+            return state;
+          });
+          await swipe(content, (await middle(page, sales[0]!)) - 130, "scroll");
+          await page.waitForFunction((state) => state.ended, scroll);
+          await scroll.dispose();
+          const scrolled = await list.evaluate((el) => el.scrollTop);
+          expectThat(
+            { scrolled },
+            scrolled > 0 && (await drawn(page)).join() === order.join(),
+            "a swipe on the task should scroll without moving it",
+          );
+          await list.evaluate((el) => {
+            el.scrollTop = 0;
+          });
+          await settle(page);
+          await session.detach();
+        }
+        await page.locator(".side-arrange-done").tap();
+        await firstHandle.waitFor({ state: "detached" });
+        expectThat({}, (await handles.count()) === 0, "finishing left drag handles visible");
+        expectThat({ errors }, !errors.length, `touch arrangement threw: ${errors.join(", ")}`);
+        await heading(page, "Sales").getByRole("button", { name: "Sales actions" }).tap();
+        await page.getByRole("menuitem", { name: "Arrange tasks…" }).tap();
+        const taskHandle = row(page, sales[0]!).locator(".side-move-handle");
+        await taskHandle.tap();
+        await page.getByRole("menuitem", { name: "Move down" }).tap();
+        await settle(page);
+        const stepped = await drawn(page);
+        expectThat(
+          { stepped, errors },
+          stepped.join().includes([...sales].reverse().join()) && !errors.length,
+          "a handle tap did not offer a one-step move",
+        );
+        const verifyStep = async (handle: Locator, direction: string) => {
+          const focused = await handle.evaluate((el) => document.activeElement === el);
+          const words = await page
+            .locator(".side-section--tabs > p[aria-live=polite]")
+            .textContent();
+          expectThat(
+            { focused, words },
+            focused && !!words?.includes(direction),
+            "a menu move lost its handle or did not announce the move",
+          );
+        };
+        await verifyStep(taskHandle, "moved down");
+        const groupHandle = heading(page, "Sales").locator(".side-move-handle");
+        await groupHandle.tap();
+        await page.getByRole("menuitem", { name: "Move down" }).tap();
+        await settle(page);
+        await verifyStep(groupHandle, "Sales moved down");
+        await page.locator(".side-arrange-done").focus();
+        await page.keyboard.press("Escape");
+        await settle(page);
+        const focused = await page
+          .locator(".side-view-pick")
+          .evaluate((button) => button === document.activeElement);
+        expectThat(
+          { focused },
+          focused && (await handles.count()) === 0,
+          "Escape lost focus or closed the drawer",
+        );
+        const main = heading(page, "Sales").locator(".side-group__main");
+        await main.tap();
+        await settle(page);
+        const trigger = heading(page, "Sales").getByRole("button", { name: "Sales actions" });
+        const clipped = () => trigger.evaluate((el) => getComputedStyle(el).clipPath !== "none");
+        expectThat(
+          {},
+          await clipped(),
+          "a collapsed touch heading should keep its actions accessible offscreen",
+        );
+        if (context.browser()?.browserType().name() === "chromium") {
+          const session = await context.newCDPSession(page);
+          const hold = async (target: Locator) => {
+            await target.scrollIntoViewIfNeeded();
+            await settle(page);
+            const box = (await target.boundingBox())!;
+            await session.send("Input.dispatchTouchEvent", {
+              type: "touchStart",
+              touchPoints: [{ x: box.x + 30, y: box.y + box.height / 2 }],
+            });
+            await page.getByRole("menuitem", { name: "Arrange tasks…" }).waitFor();
+            await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+            await page.keyboard.press("Escape");
+          };
+          await hold(main);
+          expectThat(
+            {},
+            (await main.getAttribute("aria-expanded")) === "false",
+            "a hold also expanded the group",
+          );
+          const before = page.url();
+          await hold(row(page, first).locator(".side-task__main"));
+          await session.detach();
+          expectThat(
+            {},
+            page.url() === before && (await main.isVisible()),
+            "releasing a held task opened it or closed the drawer",
+          );
+        }
+        await main.tap();
+        await settle(page);
+        expectThat({}, !(await clipped()), "the expanded menu is missing");
+        return { size, stepped };
+      } finally {
+        await context.close();
+      }
+    },
+  );
+
   const before = await drawn(page);
 
   await check("with no groups the list is the tasks alone", async () => {
@@ -317,7 +525,7 @@ try {
     expectThat({ astray }, astray.length === 0, "the group or its task was drawn out of place");
     // Its tasks stand in from the rest, and the rest stands clear of the group.
     const [grouped, loose] = [await inset(page, b), await inset(page, c)];
-    expectThat({ grouped, loose }, grouped >= loose + 12, "the group's task is not indented");
+    expectThat({ grouped, loose }, grouped === loose + 26, "the group's task is not indented");
     return { rows: rows.slice(0, 5), frames: seen.length, grouped, loose };
   });
 
@@ -347,6 +555,8 @@ try {
     // And the lower half just after it, out of the group, eased out of its indent.
     const step = (await row(page, a).boundingBox())!.height;
     await drag(page, a, (await middle(page, a)) + step / 2, async () => {
+      const rail = await row(page, b).evaluate((el) => getComputedStyle(el, "::after").content);
+      expectThat({ rail }, rail === "none", "a branch continued below the last stationary task");
       await shot(page, "07c-drag-after-group.png");
       motion = await watchMotion(page);
     });
@@ -448,11 +658,19 @@ try {
     return { rows };
   });
 
-  await check("the task open on screen stays in view under a collapsed heading", async () => {
+  await check("a collapsed heading stands in for the open task", async () => {
     const { page } = second;
     const open = seeded.sales[1]!;
     await row(page, open).locator(".side-task__main").click();
     await settle(page);
+    const active = await page
+      .locator(`${listSelector} > .side-task--grouped.is-active-group`)
+      .count();
+    expectThat(
+      { active },
+      active === seeded.sales.length,
+      "the active connector should span its own group",
+    );
     const motion = await watchMotion(page);
     await heading(page, "Sales").locator(".side-group__main").click();
     expectSmooth(await motion.jumps(), "collapsing a group");
@@ -462,8 +680,11 @@ try {
     const at = rows.indexOf("# Sales");
     expectThat(
       { rows },
-      rows[at + 1] === open && rows[at + 2] === seeded.tasks[5],
-      "the open task is not the one row under its collapsed group",
+      !rows.includes(open) &&
+        rows[at + 1] === seeded.tasks[5] &&
+        (await heading(page, "Sales").locator(".side-group__main").getAttribute("aria-current")) ===
+          "true",
+      "the collapsed header should represent the open task",
     );
     await heading(page, "Sales").locator(".side-group__main").click();
     await settle(page);
@@ -498,12 +719,20 @@ try {
     expectThat({}, (await homeGroup(page, started)) === "Deals", "it started outside its group");
     await shot(page, "16-started-in-group.png");
     const kept = await drawn(page);
+    const sidebar = page.locator(".sidebar");
     await menu(page, "group", sales, "Delete group…");
+    const beforeScroll = await sidebar.evaluate((panel) => panel.scrollTop);
     await shot(page, "17-delete-group.png");
     const motion = await watchMotion(page);
     await page.getByRole("button", { name: "Delete group", exact: true }).click();
     await heading(page, "Deals").waitFor({ state: "detached" });
     expectSmooth(await motion.jumps(), "deleting a group");
+    const afterScroll = await sidebar.evaluate((panel) => panel.scrollTop);
+    expectThat(
+      { beforeScroll, afterScroll },
+      beforeScroll === 0 && afterScroll === 0,
+      "opening and closing the dialog should keep the sidebar toolbar in place",
+    );
     await settle(page);
     const after = await drawn(page);
     expectThat(
@@ -520,22 +749,36 @@ try {
     return { after };
   });
 
-  await check("search finds tasks by their group's name", async () => {
-    const { page } = second;
-    await page.getByRole("button", { name: "Search", exact: true }).click();
-    await page.getByRole("combobox").fill("hiring");
-    await page.locator("#sidebar-results .side-task").first().waitFor();
-    const found = await page
-      .locator("#sidebar-results [data-voice-row]")
-      .evaluateAll((rows) => rows.map((entry) => (entry as HTMLElement).dataset.voiceRow));
-    await shot(page, "18-search.png");
-    expectThat(
-      { found, hiring: seeded.hiring },
-      seeded.hiring.every((id) => found.includes(id)),
-      "Hiring's tasks were not found",
-    );
-    return { found };
-  });
+  await check(
+    "search finds hidden tasks by group and hands the keyboard to their heading",
+    async () => {
+      const { page } = second;
+      const main = heading(page, "Hiring").locator(".side-group__main");
+      await main.click();
+      await settle(page);
+      await page.getByRole("button", { name: "Search", exact: true }).click();
+      await page.getByRole("combobox").fill("hiring");
+      await page.locator("#sidebar-results .side-task").first().waitFor();
+      const found = await page
+        .locator("#sidebar-results [data-voice-row]")
+        .evaluateAll((rows) => rows.map((entry) => (entry as HTMLElement).dataset.voiceRow));
+      await shot(page, "18-search.png");
+      expectThat(
+        { found, hiring: seeded.hiring },
+        seeded.hiring.every((id) => found.includes(id)),
+        "Hiring's tasks were not found",
+      );
+      await page.keyboard.press("Enter");
+      await settle(page);
+      const focused = await main.evaluate((button) => button === document.activeElement);
+      expectThat(
+        { focused },
+        focused && (await main.getAttribute("aria-current")) === "true",
+        "opening a hidden result did not focus its collapsed group",
+      );
+      return { found, focused };
+    },
+  );
   expectThat({ errors: second.errors }, second.errors.length === 0, "the page threw");
   await second.context.close();
 
@@ -571,40 +814,122 @@ try {
   });
 
   for (const [name, width, height] of [
+    ["desktop", 1440, 1000],
     ["phone", 390, 844],
     ["narrow", 320, 640],
     ["tablet", 820, 1180],
   ] as const)
-    await check(`at ${name} width headings keep their count and nothing overflows`, async () => {
-      const { context, page } = await open({ width, height }, true);
-      await seed(page, "Quarterly business reviews and renewals");
-      await page.locator('button[aria-controls="app-sidebar"]:visible').first().click();
-      await page.locator(`${listSelector} > .side-group`).first().scrollIntoViewIfNeeded();
-      await settle(page);
-      await shot(page, `19-${name}.png`);
-      const fit = await page.locator(`${listSelector} > .side-group`).evaluateAll((headings) =>
-        headings.map((heading) => {
-          const list = heading.parentElement!.getBoundingClientRect();
-          const box = heading.getBoundingClientRect();
-          const count = heading.querySelector(".side-group__count")!.getBoundingClientRect();
-          const name = heading.querySelector(".side-group__name")!.getBoundingClientRect();
-          return {
-            name: name.left - box.left,
-            inside: box.right <= list.right + 0.5,
-            counted: count.width > 0 && count.right <= box.right,
-            height: box.height,
-          };
-        }),
-      );
-      expectThat(
-        { fit },
-        fit.length === 3 &&
-          fit.every(({ inside, counted, name }) => inside && counted && name === fit[0]!.name),
-        "a heading overflows, lost its count, or its name left the others' edge",
-      );
-      await context.close();
-      return { fit };
-    });
+    await check(
+      `at ${name} width folded groups align with single-line tasks and keep their summary`,
+      async () => {
+        const { context, page } = await open({ width, height }, name !== "desktop");
+        await seed(page, "Quarterly business reviews and renewals");
+        if (name !== "desktop")
+          await page.locator('button[aria-controls="app-sidebar"]:visible').first().click();
+        await page.locator(`${listSelector} > .side-group`).first().scrollIntoViewIfNeeded();
+        await settle(page);
+        await shot(page, `19-${name}.png`);
+        const branches = await page
+          .locator(`${listSelector} > .side-task--grouped`)
+          .evaluateAll((tasks) =>
+            tasks.map((task) => {
+              const box = task.getBoundingClientRect();
+              const title = task.querySelector(".side-task__title")!.getBoundingClientRect();
+              const elbow = getComputedStyle(task, "::before");
+              const rail = getComputedStyle(task, "::after");
+              const y = box.top + task.clientTop + parseFloat(elbow.top) + parseFloat(elbow.height);
+              return {
+                tipOffset: y - (title.top + title.height / 2),
+                visible:
+                  elbow.borderBottomWidth === "1px" && elbow.borderInlineStartWidth === "1px",
+                continues: rail.content !== "none",
+                hasNext: task.nextElementSibling?.matches(".side-task--grouped") ?? false,
+              };
+            }),
+          );
+        expectThat(
+          { branches },
+          branches.length === 4 &&
+            branches.every(
+              ({ tipOffset, visible, continues, hasNext }) =>
+                Math.abs(tipOffset) <= 1 && visible && continues === hasNext,
+            ),
+          "each connector should reach its title, ending at the last member",
+        );
+        const headings = page.locator(`${listSelector} > .side-group`);
+        for (const header of await headings.all()) {
+          if (name === "desktop") {
+            await header.hover();
+            const add = header.locator(".side-group__add");
+            const start = await add.boundingBox();
+            await settle(page);
+            const end = await add.boundingBox();
+            const menu = await header.getByRole("button", { name: / actions$/u }).boundingBox();
+            expectThat(
+              { start, end, menu },
+              !!start &&
+                !!end &&
+                !!menu &&
+                menu.x + menu.width <= end.x &&
+                start.x === end.x &&
+                start.width === end.width,
+              "New task should appear to the right of the menu without moving on hover",
+            );
+          }
+          const actions = await header.locator(".side-row-action:visible").count();
+          expectThat(
+            { name, actions },
+            actions === (name === "desktop" ? 2 : 1),
+            "touch should expose only the group menu and desktop should retain New task",
+          );
+          await header.locator(".side-group__main").click();
+          await settle(page);
+        }
+        await page.mouse.move(width - 1, 0);
+        await settle(page);
+        await shot(page, `20-${name}-folded.png`);
+        const fit = await headings.evaluateAll((headings) =>
+          headings.map((heading) => {
+            const list = heading.parentElement!.getBoundingClientRect();
+            const box = heading.getBoundingClientRect();
+            const summary = heading.querySelector(".side-group__count")!.getBoundingClientRect();
+            const task = heading.parentElement!.querySelector(".side-task:not(.has-ask)")!;
+            const taskBox = task.getBoundingClientRect();
+            const title = task.querySelector(".side-task__title")!.getBoundingClientRect();
+            const name = heading.querySelector(".side-group__name")!.getBoundingClientRect();
+            return {
+              aligned:
+                Math.abs(name.left - title.left) < 1 && Math.abs(box.height - taskBox.height) < 1,
+              inside: box.right <= list.right + 0.5 && name.width > 0,
+              counted: summary.width > 0 && summary.right <= box.right,
+              height: box.height,
+              taskHeight: taskBox.height,
+              offset: name.left - title.left,
+            };
+          }),
+        );
+        expectThat(
+          { fit },
+          fit.length === 3 &&
+            fit.every(({ inside, counted, aligned }) => inside && counted && aligned),
+          "a heading overflows, lost its count, or its name left the others' edge",
+        );
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        await headings.first().locator(".side-group__main").click();
+        const motion = await page.locator(listSelector).evaluate((list) => ({
+          chevron: getComputedStyle(list.querySelector(".side-group .side-chevron")!)
+            .transitionProperty,
+          slides: list.getAnimations({ subtree: true }).filter((a) => a.id === "row-motion").length,
+        }));
+        expectThat(
+          { motion },
+          motion.chevron === "none" && motion.slides === 0,
+          "reduced motion should open a group without rotating or sliding",
+        );
+        await context.close();
+        return { fit };
+      },
+    );
 
   expectThat({ errors }, errors.length === 0, "the page threw");
 } catch (error) {

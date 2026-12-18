@@ -199,6 +199,8 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
   readonly movable: boolean;
   /** The part of a row a press lifts it by, and that keeps the focus through a keyboard move. */
   readonly grip: string;
+  /** Only an explicit handle with touch-action: none may take over a swipe. */
+  readonly touchGrip?: boolean;
   /** Whether the list snaps its rows to its top edge. */
   readonly snap: boolean;
   readonly list: RefObject<HTMLElement | null>;
@@ -475,8 +477,9 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
     list.addEventListener("scrollend", rested, { signal });
     list.addEventListener(
       "lostpointercapture",
-      () => {
-        if (drag.current === current) finish(false);
+      (event) => {
+        // Touch transfers implicit capture from the handle to the list on lift.
+        if (event.target === list && drag.current === current) finish(false);
       },
       { signal },
     );
@@ -559,7 +562,8 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
   const handle = useRef<RowSortHandle>({
     press: (event, key) => {
       if (!latest.current.movable || drag.current) return;
-      if (event.button !== 0 || event.pointerType === "touch") return;
+      if (event.button !== 0 || (event.pointerType === "touch" && !latest.current.touchGrip))
+        return;
       if (!(event.target as Element).closest(latest.current.grip)) return;
       const stop = new AbortController();
       const box = event.currentTarget.getBoundingClientRect();
@@ -591,6 +595,18 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
       };
       drag.current = current;
       const options = { signal: stop.signal } as const;
+      // A finger resting on a handle can still start a drag. Android may
+      // send contextmenu before the lift threshold. A tap uses click.
+      if (event.pointerType === "touch") {
+        event.currentTarget.addEventListener(
+          "contextmenu",
+          (menu) => {
+            menu.preventDefault();
+            menu.stopPropagation();
+          },
+          options,
+        );
+      }
       window.addEventListener(
         "pointermove",
         (move) => {

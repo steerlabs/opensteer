@@ -19,6 +19,13 @@ import { CatalogFeed, CatalogFeedSource } from "@opensteer/plugin-engine-catalog
 import { PackageName } from "@opensteer/plugin-engine-sdk";
 import { iconImageType } from "@opensteer/shared/imageType";
 import {
+  applyFirstParty,
+  normalizeCatalogName,
+  type FirstPartyOverlay,
+  type FirstPartySummary,
+  type RawFeedEntry,
+} from "./first-party.ts";
+import {
   Rewriter,
   rewriteProblems,
   type RewriteRules,
@@ -63,6 +70,8 @@ export interface SnapshotInput {
   readonly readIcon: (path: string) => Promise<Uint8Array | undefined>;
   /** The catalog's own rules, and the SHA-256 of the file they came from. */
   readonly rules?: { readonly rules: RewriteRules; readonly sha256: string };
+  /** First-party entries and upstream removals composed into the snapshot. */
+  readonly firstParty?: FirstPartyOverlay;
 }
 
 /**
@@ -84,10 +93,12 @@ export interface SnapshotResult {
   /** Problems that make the snapshot unusable. */
   readonly failures: readonly Problem[];
   readonly report: RewriteReport;
+  readonly firstParty?: FirstPartySummary;
 }
 
 const segment = /^[A-Za-z0-9_~-][A-Za-z0-9._~-]*$/u;
 const hex64 = /^[0-9a-f]{64}$/u;
+const inlineIcon = /^data:image\/(?:svg\+xml|png|webp|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/u;
 /** Whether an id can name its files: one plain path segment that cannot collide with another's. */
 export const servableId = (id: string) => segment.test(id) && !id.endsWith(".json");
 export const sourcePath = (id: string, sha256: string) => `apps/${id}/${sha256}.json`;
@@ -175,7 +186,13 @@ const parse = (text: string): unknown => {
   }
 };
 const encoder = new TextEncoder();
-type Entry = { id: string; package: string; icons: { src: string }[]; [key: string]: unknown };
+type Entry = {
+  id: string;
+  name: string;
+  package: string;
+  icons: { src: string; theme?: string }[];
+  [key: string]: unknown;
+};
 
 /**
  * Rewrite, validate, lay out and hash a feed. Every package name and source file goes through the
@@ -221,9 +238,30 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
       });
   }
 
+  const composed =
+    input.firstParty === undefined
+      ? {
+          entries: unique.map(({ entry, index }) => ({
+            entry: entry as unknown as RawFeedEntry,
+            location: `index.json#/apps/${index}`,
+            firstParty: undefined,
+          })),
+          failures: [] as readonly Problem[],
+          summary: undefined,
+        }
+      : applyFirstParty(
+          unique as unknown as { entry: RawFeedEntry; index: number }[],
+          input.firstParty,
+        );
+  failures.push(...composed.failures);
+
   const icons = new Map<string, string>();
   const iconFor = async (src: string, document: string) => {
-    if (src.startsWith("data:")) return src;
+    if (src.startsWith("data:")) {
+      if (!inlineIcon.test(src))
+        failures.push({ document, reason: `icon ${src} is not a supported inline image` });
+      return src;
+    }
     const path = iconPath(src);
     const extension = path === undefined ? undefined : /\.([A-Za-z0-9]{1,8})$/u.exec(path)?.[1];
     if (path === undefined || extension === undefined) {
@@ -249,18 +287,33 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
   };
 
   const apps: Entry[] = [];
-  for (const { entry, index } of unique) {
-    const at = `index.json#/apps/${index}`;
+  for (const item of composed.entries) {
+    const entry = item.entry as unknown as Entry;
+    const at = item.location;
     if (!servableId(entry.id)) {
       failures.push({ document: at, reason: `id ${JSON.stringify(entry.id)} cannot name a file` });
       continue;
     }
     const output: Entry = { ...entry, package: renamed(entry.package) };
     output.icons = [];
-    for (const icon of entry.icons)
-      output.icons.push({ ...icon, src: await iconFor(icon.src, at) });
+    let validLightIcon = false;
+    for (const icon of entry.icons) {
+      const priorFailures = failures.length;
+      const resolvedSrc = await iconFor(icon.src, at);
+      output.icons.push({ ...icon, src: resolvedSrc });
+      if (failures.length === priorFailures && (icon.theme === undefined || icon.theme === "light"))
+        validLightIcon = true;
+    }
+    if (item.firstParty !== undefined && !validLightIcon)
+      failures.push({
+        document: at,
+        reason: `${entry.id} must have at least one valid light or unthemed icon`,
+      });
     const document = legacySourcePath(entry.id);
-    const text = await input.readSource(entry.id);
+    const text =
+      item.firstParty === undefined
+        ? await input.readSource(entry.id)
+        : serialize(item.firstParty.document);
     const source = text === undefined ? undefined : parse(text);
     const decoded = decodeSource(source);
     if (decoded._tag === "Failure") {
@@ -283,8 +336,24 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
       files: upstream.files,
     };
     const rewritten = rewriter.document(entry.id, sharedOutput);
-    shared.files += upstream.files.filter((file, at) => file !== original.files[at]).length;
-    ruleFiles += rewritten.source.files.filter((file, at) => file !== upstream.files[at]).length;
+    const sharedChanged = upstream.files.filter((file, idx) => file !== original.files[idx]).length;
+    const ruleChanged = rewritten.source.files.filter(
+      (file, idx) => file !== upstream.files[idx],
+    ).length;
+    shared.files += sharedChanged;
+    ruleFiles += ruleChanged;
+    if (
+      item.firstParty !== undefined &&
+      (output.package !== entry.package ||
+        sharedOutput.package !== original.package ||
+        sharedChanged > 0 ||
+        ruleChanged > 0)
+    )
+      failures.push({
+        document,
+        reason:
+          "first-party source was modified by upstream rewrite rules; fix the source in the repository instead",
+      });
     // The catalog's rules are audited against the shared rewrite's output: what it renamed stands.
     for (const reason of [
       ...upstream.problems,
@@ -299,6 +368,32 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
     files.set(sourcePath(entry.id, hash), bytes);
     files.set(document, bytes);
     apps.push({ ...output, source: sourcePath(entry.id, hash), sha256: hash });
+  }
+
+  // Every built catalog must have unique display names and unique package names.
+  const names = new Map<string, { readonly id: string; readonly name: string }>();
+  const packages = new Map<string, string>();
+  for (const [position, app] of apps.entries()) {
+    const at = `index.json#/apps/${position}`;
+    const normalizedName = normalizeCatalogName(app.name);
+    if (normalizedName === "") {
+      failures.push({ document: at, reason: `${app.id} has a blank display name` });
+    } else {
+      const earlier = names.get(normalizedName);
+      if (earlier !== undefined)
+        failures.push({
+          document: at,
+          reason: `${app.id} has duplicate display name ${JSON.stringify(app.name)} (already used by ${earlier.id}); replace or remove one in scripts/catalog-snapshot/first-party.json`,
+        });
+      else names.set(normalizedName, { id: app.id, name: app.name });
+    }
+    const earlierPackage = packages.get(app.package);
+    if (earlierPackage !== undefined)
+      failures.push({
+        document: at,
+        reason: `${app.id} has duplicate package ${app.package} (already used by ${earlierPackage})`,
+      });
+    else packages.set(app.package, app.id);
   }
 
   const index = { ...feedFields, apps };
@@ -325,7 +420,7 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
     feed: records["index.json"]!,
     entries: apps.length,
     documents: apps.length,
-    icons: icons.size,
+    icons: new Set(icons.values()).size,
     totalBytes: Object.values(records).reduce((sum, file) => sum + file.bytes, 0),
     duplicateIds: [...duplicateIds].sort(),
     rules: input.rules?.sha256 ?? null,
@@ -346,6 +441,7 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
       })),
       remaining: rewriter.remaining,
     },
+    ...(composed.summary === undefined ? {} : { firstParty: composed.summary }),
   };
 }
 

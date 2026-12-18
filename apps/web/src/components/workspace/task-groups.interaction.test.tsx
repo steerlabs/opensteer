@@ -57,6 +57,39 @@ async function grouped(host: MockHostClient) {
 const typeName = (name: string) =>
   typeInto(element<HTMLInputElement>('input[aria-label="Group name"]'), name);
 
+it("opens a task's move menu on a touch hold without a browser contextmenu event", async () => {
+  await mount("/");
+  const task = element<HTMLAnchorElement>(".side-task__main");
+  const touch = (type: string, y = 0) =>
+    task.dispatchEvent(
+      new PointerEvent(type, { bubbles: true, pointerType: "touch", isPrimary: true, clientY: y }),
+    );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await act(async () => {
+      touch("pointerdown");
+      touch("pointermove", 25);
+      await vi.advanceTimersByTimeAsync(600);
+      touch("pointerup", 25);
+    });
+    expect(inMenu("Move to group")).toBeUndefined();
+    await act(async () => {
+      touch("pointerdown");
+      await vi.advanceTimersByTimeAsync(600);
+      touch("pointerup");
+    });
+    expect(inMenu("Move to group")).toBeDefined();
+    const release = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+    await act(async () => {
+      task.dispatchEvent(release);
+    });
+    expect(release.defaultPrevented).toBe(true);
+    expect(inMenu("Move to group")).toBeDefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe("a group's fold", () => {
   it("is kept on this device, apart from the Home, and forgotten with the group", async () => {
     await mount("/");
@@ -82,7 +115,7 @@ describe("a group's fold", () => {
     expect(JSON.parse(localStorage.getItem(collapsedKeys()[0]!)!)).toEqual([groups.hiring]);
   });
 
-  it("still shows the task open on screen", async () => {
+  it("marks the folded header as current and restores the open task on expansion", async () => {
     let groups!: Awaited<ReturnType<typeof grouped>>;
     await mount("/");
     await act(async () => void (groups = await grouped(client)));
@@ -90,10 +123,16 @@ describe("a group's fold", () => {
     await settle();
     await click(toggle("Sales"));
     expect(row(groups.tasks[0]!)).toBeNull();
+    expect(row(groups.tasks[1]!)).toBeNull();
+    expect(toggle("Sales").getAttribute("aria-current")).toBe("true");
+    expect(toggle("Sales").getAttribute("aria-label")).toBe(
+      "Sales, 2 tasks, 2 need you, contains current task",
+    );
+    expect(heading("Sales")!.querySelector(".side-group__count")?.textContent).toBe("2");
+    expect(heading("Sales")!.querySelector('[data-state="needs-you"]')).not.toBeNull();
+    await click(toggle("Sales"));
+    expect(toggle("Sales").hasAttribute("aria-current")).toBe(false);
     expect(row(groups.tasks[1]!)).not.toBeNull();
-    expect(heading("Sales")!.querySelector(".side-group__count")!.textContent).toBe("2");
-    // Its mark is of what it hides: both tasks ask, and one of them is in view.
-    expect(toggle("Sales").getAttribute("aria-label")).toBe("Sales, 2 tasks, 1 needs you");
   });
 });
 
@@ -123,16 +162,21 @@ it("starts a task in the group its + was pressed in, and the next one in none", 
   await act(async () => void (groups = await grouped(client)));
   await settle();
   const create = vi.spyOn(client, "createThread");
-  await click(element('[aria-label="New task in Hiring"]'));
+  const add = element<HTMLButtonElement>('[aria-label="New task in Hiring"]');
+  expect(add.previousElementSibling?.getAttribute("aria-label")).toBe("Hiring actions");
+  await click(add);
   expect(element(".task-folder-pill").textContent).toContain("Hiring");
   const field = element<HTMLElement>("[data-composer-input]");
   await write(field, "Draft the job post");
   await pressEnter(field);
   await until("the task started", () => expect(create).toHaveBeenCalledOnce());
   expect(create.mock.calls[0]![0]).toMatchObject({ groupId: groups.hiring });
-  await until("it stands in Hiring", () =>
-    expect(heading("Hiring")!.querySelector(".side-group__count")!.textContent).toBe("1"),
-  );
+  await until("it stands in Hiring", () => {
+    expect(toggle("Hiring").getAttribute("aria-label")).toMatch(/^Hiring, 1 task/);
+    expect(heading("Hiring")!.nextElementSibling?.classList.contains("side-task--grouped")).toBe(
+      true,
+    );
+  });
   await act(async () => goTo!("/"));
   await settle();
   expect(document.querySelector(".task-folder-pill")).toBeNull();

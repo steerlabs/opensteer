@@ -37,36 +37,25 @@ const tracks = {
 type Track = Exclude<keyof typeof tracks, "qualification">;
 type Catalog = Awaited<ReturnType<typeof catalog>>;
 
-/** The engine's schemas and the catalog's disk helpers, loaded by the first export, not by `--help`. */
+/** The engine's schemas and the catalog's helpers, loaded by the first export, not by `--help`. */
 async function catalog() {
-  const [{ Schema }, { CatalogFeed, CatalogFeedSource }, core, disk] = await Promise.all([
+  const [{ Schema }, { CatalogFeed }, core, disk, firstParty] = await Promise.all([
     import("effect"),
     import("@opensteer/plugin-engine-catalog/contracts"),
     import("../catalog-snapshot/core.ts"),
     import("../catalog-snapshot/disk.ts"),
+    import("../catalog-snapshot/first-party.ts"),
   ]);
-  const manifestSchema = Schema.fromJsonString(
-    Schema.Struct({
-      name: Schema.NonEmptyString,
-      private: Schema.Literal(true),
-      type: Schema.Literal("module"),
-      dependencies: Schema.Struct({ apps: Schema.Literal("*") }),
-      pluginEngine: Schema.Struct({
-        title: Schema.NonEmptyString,
-        description: Schema.NonEmptyString,
-      }),
-    }),
-  );
-  return { Schema, CatalogFeed, CatalogFeedSource, manifestSchema, ...core, ...disk };
+  return { Schema, CatalogFeed, ...core, ...disk, ...firstParty };
 }
 
 async function bundle(
-  { Schema, CatalogFeedSource, manifestSchema, serialize, sha256, sourcePath }: Catalog,
+  { firstPartyDocument, firstPartyPackageFiles, serialize, sha256, sourcePath }: Catalog,
   id: string,
   category: string,
 ) {
   const directory = join(packages, id);
-  const paths = ["index.ts", "package.json"];
+  const paths: readonly string[] = firstPartyPackageFiles;
   const contents = await readdir(directory, { withFileTypes: true });
   if (
     contents.length !== paths.length ||
@@ -79,20 +68,14 @@ async function bundle(
       content: await readFile(join(directory, path), "utf8"),
     })),
   );
-  const manifestFile = files.find(({ path }) => path === "package.json")!;
-  const manifest = Schema.decodeUnknownSync(manifestSchema, { onExcessProperty: "error" })(
-    manifestFile.content,
-  );
-  if (manifest.name !== `@opensteer-plugins/${id}`)
-    throw new Error(`${id} has an inconsistent package name.`);
-  const document = Schema.decodeUnknownSync(CatalogFeedSource)({ package: manifest.name, files });
-  const bytes = Buffer.from(serialize(document));
+  const prepared = firstPartyDocument(id, files);
+  const bytes = Buffer.from(serialize(prepared.document));
   const digest = sha256(bytes);
   const entry: CatalogFeedEntry = {
     id,
-    package: manifest.name,
-    name: manifest.pluginEngine.title,
-    description: manifest.pluginEngine.description,
+    package: prepared.package,
+    name: prepared.name,
+    description: prepared.description,
     auth: [{ kind: "oauth2", method: "oauth" }],
     category,
     icons: [],

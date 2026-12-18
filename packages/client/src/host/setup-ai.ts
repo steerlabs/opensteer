@@ -3,20 +3,6 @@ import type { HarnessSetupMethod } from "@opensteer/protocol";
 import type { EnvironmentSummary } from "./client.js";
 import type { ThreadPlacementOption } from "./thread-placement.js";
 
-/** A Mac may still be listed first after moving. A deliberate choice (including
- * a link from the composer) always wins, even when that computer is offline. */
-export function aiSettingsEnvironment(
-  environments: readonly EnvironmentSummary[],
-  requested: string | null,
-): EnvironmentSummary | null {
-  return (
-    environments.find(({ id }) => id === requested) ??
-    environments.find((env) => env.kind === "main" && env.managedWorkspace) ??
-    environments[0] ??
-    null
-  );
-}
-
 export const cloudAiSignIn =
   "Sign in once on your Cloud Computer. You can use these AI accounts for tasks there from any of your devices.";
 export const cloudAiOffline =
