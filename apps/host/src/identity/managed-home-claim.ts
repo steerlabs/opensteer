@@ -177,7 +177,7 @@ export function registerManagedHomeClaimRoute(
   // The Account calls this server to server; it states no Opensteer API version.
   app.post(
     managedHomeClaimPath,
-    { bodyLimit: 32 * 1_024, config: unversionedRoute },
+    { bodyLimit: 32 * 1_024, config: { ...unversionedRoute, browser: "action" } },
     async (request, reply) => {
       if (!(await admit(anonymousClientAddress(request))))
         throw new OpensteerError({

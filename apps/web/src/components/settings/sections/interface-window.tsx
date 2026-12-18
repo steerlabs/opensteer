@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
 import type { DeploymentId } from "@opensteer/core";
-import { uiSafeModeCookie, type UiBuild } from "@opensteer/protocol";
+import { uiSafeModeCookieName, type UiBuild } from "@opensteer/protocol";
 import type { DesktopStandardUiReason } from "@opensteer/protocol/desktop";
 import { desktopBridge } from "../../../desktop/desktop-bridge.js";
 import { useShell } from "../../app-shell.js";
 
 export function inSafeMode(): boolean {
   return (
-    desktopBridge() === null && document.cookie.split(/; */u).includes(`${uiSafeModeCookie}=1`)
+    desktopBridge() === null &&
+    document.cookie
+      .split(/; */u)
+      .includes(`${uiSafeModeCookieName(window.location.protocol === "https:")}=1`)
   );
 }
 

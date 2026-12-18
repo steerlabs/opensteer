@@ -121,7 +121,7 @@ export function registerPluginOAuthRoutes(
 ) {
   app.get(
     "/v1/plugin-oauth/client-metadata.json",
-    { config: unversionedRoute },
+    { config: { ...unversionedRoute, browser: "api" } },
     async (_request, reply) =>
       reply.header("cache-control", "no-store").send({
         client_id: new URL("/v1/plugin-oauth/client-metadata.json", service.options.origin).href,

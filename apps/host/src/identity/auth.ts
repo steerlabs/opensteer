@@ -356,7 +356,7 @@ function requestOrigin(value: RequestHeaders["origin"]): string | undefined {
 }
 
 /** A Host header that is a loopback host with an optional port, read as a host and nothing more. */
-function isBareLoopbackHost(value: string | undefined): boolean {
+export function isBareLoopbackHost(value: string | undefined): boolean {
   const host = /^(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::\d{1,5})?$/iu.exec(value ?? "")?.[1];
   return host !== undefined && isLoopbackHostname(host);
 }
