@@ -51,6 +51,7 @@ import {
   type RunnerVoiceResult,
   computerAppMaxTimeoutMs,
   CorrelationIdSchema,
+  messagePhaseCapability,
   runRetryCapability,
   runWorkingCapability,
   runPlacementCapability,
@@ -955,6 +956,9 @@ export class RunnerRegistry {
         ...agentHome,
         ...(identity.capabilities.includes(runRetryCapability)
           ? { runRetryEvents: true as const }
+          : {}),
+        ...(identity.capabilities.includes(messagePhaseCapability)
+          ? { messagePhaseEvents: true as const }
           : {}),
         ...(identity.capabilities.includes(runPlacementCapability)
           ? { acceptsRunPlacement: true as const }

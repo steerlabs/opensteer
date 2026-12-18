@@ -120,8 +120,12 @@ export function transcriptReferences(group: TranscriptGroup): string[] {
   if (group.kind === "message" && !group.entry.localDelivery) return [group.entry.id];
   if (group.kind === "question") return [group.entry.requestId];
   if (group.kind === "turn") {
-    const id = group.turn.reply?.id ?? group.turn.runId;
-    if (id) return [id];
+    const ids = [
+      ...(group.turn.answers ?? []).map((answer) => answer.id),
+      ...(group.turn.reply ? [group.turn.reply.id] : []),
+    ];
+    if (ids.length > 0) return ids;
+    if (group.turn.runId) return [group.turn.runId];
   }
   return [];
 }

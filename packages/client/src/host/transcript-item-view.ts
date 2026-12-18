@@ -26,6 +26,7 @@ export function transcriptCard(
         itemRevision: item.revision,
         position: item.position,
         ...(item.direct ? { direct: true as const } : {}),
+        ...(item.phase ? { phase: item.phase } : {}),
         previewTruncated: view.truncated === true,
         ...(live ? { streaming: true } : {}),
         kind: "message",

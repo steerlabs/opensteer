@@ -4,6 +4,7 @@ import { CompactionReturnHintSchema } from "./idle-compaction.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
+import { MessagePhaseSchema } from "./turn-replies.js";
 import { z } from "zod";
 import {
   ProviderContextMeasurementSchema,
@@ -212,6 +213,7 @@ const eventDataSchemas = {
   "assistant.message": z.object({
     content: MessageContentSchema,
     messageId: MessageIdSchema,
+    phase: MessagePhaseSchema.optional().catch(undefined),
   }),
   /** What the person said on a call, as the agent received it. */
   "voice.heard": z.strictObject({
@@ -487,6 +489,11 @@ const eventDataSchemas = {
 const { "place.entered": _hostPlaceEntered, ...runnerWritableEventDataSchemas } = eventDataSchemas;
 const runnerEventDataSchemas = {
   ...runnerWritableEventDataSchemas,
+  /** Promotes an already-emitted assistant message to `final_answer` (e.g. before a Stop-hook continuation). */
+  "assistant.message.phase": z.strictObject({
+    messageId: MessageIdSchema,
+    phase: z.literal("final_answer"),
+  }),
   "run.completed": eventDataSchemas["run.completed"].omit({
     replyMessageId: true,
     startedAt: true,

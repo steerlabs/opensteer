@@ -14,15 +14,18 @@
 
 import type { MediaSubscribeTarget } from "@opensteer/media";
 import type {
+  MediaPaintedStageBox,
+  MediaSurfacePresentation,
   ViewerSurfaceSnapshot,
   ViewerWorkerCommand,
   ViewerWorkerEvent,
 } from "./media-viewer.worker.js";
 
-export type { ViewerSurfaceSnapshot };
+export type { MediaPaintedStageBox, MediaSurfacePresentation, ViewerSurfaceSnapshot };
 
 export interface MediaSurfaceAttachment {
   resize(viewLongSide: number): void;
+  setSurface?(surface: MediaSurfacePresentation | null): void;
   /** A hidden surface unsubscribes; shown again, it subscribes and gets a keyframe. */
   setVisible(visible: boolean): void;
   detach(): void;
@@ -109,6 +112,7 @@ export class WebMediaViewerClient {
       readonly mode: "control" | "watch";
       readonly viewLongSide: number;
       readonly visible: boolean;
+      readonly surface?: MediaSurfacePresentation | null;
       readonly onState: (snapshot: ViewerSurfaceSnapshot) => void;
     },
   ): MediaSurfaceAttachment {
@@ -118,6 +122,7 @@ export class WebMediaViewerClient {
       queueMicrotask(() => options.onState(unavailableWorkerSnapshot(key)));
       return {
         resize: () => undefined,
+        setSurface: () => undefined,
         setVisible: () => undefined,
         detach: () => undefined,
       };
@@ -133,6 +138,7 @@ export class WebMediaViewerClient {
         canvas: offscreen,
         viewLongSide: Math.max(64, Math.round(options.viewLongSide)),
         visible: options.visible,
+        ...(options.surface !== undefined ? { surface: options.surface } : {}),
       } satisfies ViewerWorkerCommand,
       [offscreen],
     );
@@ -141,6 +147,10 @@ export class WebMediaViewerClient {
       resize: (viewLongSide) => {
         if (detached || this.#disposed) return;
         this.#post({ type: "resize", key, viewLongSide: Math.max(64, Math.round(viewLongSide)) });
+      },
+      setSurface: (surface) => {
+        if (detached || this.#disposed) return;
+        this.#post({ type: "surface", key, surface });
       },
       setVisible: (visible) => {
         if (!detached && !this.#disposed) this.#post({ type: "visible", key, visible });

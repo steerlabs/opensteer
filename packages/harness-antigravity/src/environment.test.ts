@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  assertAntigravityHookBoundary,
   antigravityBrowserCommand,
   prepareAntigravityLaunch,
   prepareAntigravityTitleLaunch,
@@ -19,6 +20,98 @@ afterEach(async () => {
 });
 
 describe("Antigravity launch environment", () => {
+  it("guards restricted, stripped, and utility launches across all agy hook locations without refusing full-access or empty hooks", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opensteer-agy-hooks-"));
+    temporaryDirectories.push(root);
+    const repo = join(root, "repo");
+    const sub = join(repo, "sub");
+    const agentHome = join(root, "agent-home");
+    const home = join(root, "profile");
+    const enabledHooks = JSON.stringify({
+      hooks: { Stop: [{ hooks: [{ type: "command", command: "echo hi" }] }] },
+    });
+    const fullAccessRun = {
+      accessMode: "full-access",
+      personalContext: true,
+      writableRoots: [sub, agentHome],
+    } as const;
+    await mkdir(join(repo, ".git"), { recursive: true });
+    await mkdir(sub, { recursive: true });
+    await mkdir(agentHome, { recursive: true });
+    await mkdir(join(home, "antigravity-acp"), { recursive: true });
+    const settings = join(home, "antigravity-acp", "settings.json");
+    await writeFile(settings, "{}");
+
+    // Empty or disabled hooks.json does not block supervised or utility launches.
+    await mkdir(join(sub, ".agents"), { recursive: true });
+    await writeFile(join(sub, ".agents", "hooks.json"), "{}");
+    await assertAntigravityHookBoundary(sub, home);
+    await assertAntigravityHookBoundary(sub, home, {
+      ...fullAccessRun,
+      accessMode: "approval-required",
+    });
+    await writeFile(
+      join(sub, ".agents", "hooks.json"),
+      JSON.stringify({
+        enabled: false,
+        hooks: { Stop: [{ hooks: [{ type: "command", command: "echo off" }] }] },
+      }),
+    );
+    await assertAntigravityHookBoundary(sub, home, {
+      ...fullAccessRun,
+      accessMode: "approval-required",
+    });
+    await rm(join(sub, ".agents", "hooks.json"));
+
+    // An enabled hook in an ancestor ABOVE the git root (e.g. ~/.agents/hooks.json) is ignored
+    // by agy 1.6.0, so it must never break probes, titles, or restricted runs inside a repo.
+    await mkdir(join(root, ".agents"), { recursive: true });
+    await writeFile(join(root, ".agents", "hooks.json"), enabledHooks);
+    await assertAntigravityHookBoundary(sub, home);
+    await assertAntigravityHookBoundary(sub, home, {
+      ...fullAccessRun,
+      accessMode: "approval-required",
+    });
+
+    // Personal full-access returns early even when Agent Home or repo root has enabled hooks.
+    await mkdir(join(agentHome, ".agents"), { recursive: true });
+    await writeFile(join(agentHome, ".agents", "hooks.json"), enabledHooks);
+    await assertAntigravityHookBoundary(sub, home, fullAccessRun);
+
+    // Non-full-access, stripped, and utility launches refuse every location agy 1.6.0 executes.
+    await rm(join(agentHome, ".agents", "hooks.json"));
+    const locations = [
+      join(repo, ".agents", "hooks.json"),
+      join(sub, ".agent", "hooks.json"),
+      join(sub, "_agents", "hooks.json"),
+      join(sub, "_agent", "hooks.json"),
+      join(sub, "_agents", "plugins", "p1", "hooks.json"),
+      join(sub, ".agents", "plugins.json"),
+      join(agentHome, ".agents", "hooks.json"),
+      join(home, "antigravity-acp", "hooks.json"),
+      join(home, "config", "hooks.json"),
+      join(home, "config", "plugins", "p1", "hooks.json"),
+    ];
+    for (const file of locations) {
+      await mkdir(join(file, ".."), { recursive: true });
+      await writeFile(file, file.endsWith("plugins.json") ? '{"plugins":[]}' : enabledHooks);
+      await expect(
+        assertAntigravityHookBoundary(sub, home, {
+          ...fullAccessRun,
+          accessMode: "approval-required",
+        }),
+      ).rejects.toMatchObject({ code: "forbidden" });
+      await expect(
+        assertAntigravityHookBoundary(sub, home, {
+          ...fullAccessRun,
+          personalContext: false,
+        }),
+      ).rejects.toMatchObject({ code: "forbidden" });
+      await rm(file);
+    }
+    expect(await readFile(settings, "utf8")).toBe("{}");
+  });
+
   it("isolates the profile, strips ambient Google credentials, and passes 1.5 CLI flags", async () => {
     const root = await mkdtemp(join(tmpdir(), "opensteer-antigravity-profile-"));
     temporaryDirectories.push(root);

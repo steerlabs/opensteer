@@ -2446,6 +2446,7 @@ function sameGroup(left: TranscriptGroup, right: TranscriptGroup): boolean {
       sameEntries(left.turn.nodes ?? [], right.turn.nodes ?? []) &&
       sameEntries(left.turn.deferredWork ?? [], right.turn.deferredWork ?? []) &&
       left.turn.reply === right.turn.reply &&
+      sameEntries(left.turn.answers ?? [], right.turn.answers ?? []) &&
       sameEntries(left.turn.assignments, right.turn.assignments)
     );
   }

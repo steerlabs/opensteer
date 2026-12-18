@@ -6,6 +6,7 @@ import { isRecord } from "@opensteer/shared/isRecord";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 
 /**
  * Result of checking whether Opensteer can build a clean, Opensteer-owned
@@ -892,5 +893,71 @@ export class ManagedAuthFile {
         if (error !== changed && nodeErrorCode(error) !== "ENOENT") throw error;
       }
     };
+  }
+}
+
+const codexCommandHook = z.looseObject({
+  type: z.literal("command"),
+  command: z.string().regex(/\S/u),
+  timeout: z.number().int().positive().optional(),
+});
+const codexPromptHook = z.looseObject({
+  type: z.literal("prompt"),
+  prompt: z.string().regex(/\S/u),
+  timeout: z.number().int().positive().optional(),
+});
+const codexHookHandler = z.union([codexCommandHook, codexPromptHook]);
+const codexHookGroupHeader = z.looseObject({
+  matcher: z.string().optional(),
+  hooks: z.array(z.unknown()),
+});
+const codexHooksRoot = z.object({
+  hooks: z.record(z.string(), z.unknown()),
+});
+const codexHookEventName = /^[A-Z][a-zA-Z]+$/u;
+
+/**
+ * Only the workspace's event map may enter a thread config. Codex's bypass
+ * also trusts home hooks, so any entry there (even a dangling link) rules it out.
+ * Validates each handler independently so an empty event array or unsupported
+ * handler type does not discard the rest of the workspace's hooks.
+ */
+export async function readCodexWorkspaceHooks(
+  workspace: string,
+  managedHome: string,
+): Promise<Record<string, unknown> | undefined> {
+  const directory = join(workspace, ".codex");
+  const path = join(directory, "hooks.json");
+  try {
+    if (!(await lstat(directory)).isDirectory()) return;
+    const file = await lstat(path);
+    if (!file.isFile() || file.size > 1024 * 1024) return;
+    const root = codexHooksRoot.safeParse(JSON.parse(await readFile(path, "utf8")));
+    if (!root.success) return;
+    try {
+      await lstat(join(managedHome, "hooks.json"));
+      return;
+    } catch (error) {
+      if (nodeErrorCode(error) !== "ENOENT") return;
+    }
+    const validEvents: Record<string, unknown[]> = {};
+    for (const [event, rawGroups] of Object.entries(root.data.hooks)) {
+      if (!codexHookEventName.test(event) || !Array.isArray(rawGroups)) continue;
+      const groups: unknown[] = [];
+      for (const rawGroup of rawGroups) {
+        const parsedGroup = codexHookGroupHeader.safeParse(rawGroup);
+        if (!parsedGroup.success) continue;
+        const handlers = parsedGroup.data.hooks.flatMap((rawHandler) => {
+          const parsedHandler = codexHookHandler.safeParse(rawHandler);
+          return parsedHandler.success ? [parsedHandler.data] : [];
+        });
+        if (handlers.length === 0) continue;
+        groups.push({ ...parsedGroup.data, hooks: handlers });
+      }
+      if (groups.length > 0) validEvents[event] = groups;
+    }
+    return Object.keys(validEvents).length > 0 ? validEvents : undefined;
+  } catch {
+    return;
   }
 }

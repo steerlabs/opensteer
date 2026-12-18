@@ -308,6 +308,7 @@ async function activityItems(
           "editedAt",
           "createdAt",
           "published",
+          "phase",
         ])
         .select(({ ref }) =>
           sql<

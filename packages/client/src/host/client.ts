@@ -376,6 +376,8 @@ export interface MessageEntry {
   readonly clientSendKey?: string;
   /** Explicitly addressed to the person (`send_to_person`); never folded into a Run's steps. */
   readonly direct?: true;
+  /** Semantic phase reported or promoted for an assistant reply. */
+  readonly phase?: import("@opensteer/core").MessagePhase;
   /** Transcript order position from the Home (`TranscriptItem.position`). */
   readonly position?: string;
   /** False for work drawn for its sender before the Run has received it. */

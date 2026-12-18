@@ -89,6 +89,14 @@ export async function* withGeneratedImageReplies(
       held = event;
       continue;
     }
+    if (
+      event.type === "assistant.message.phase" &&
+      held &&
+      held.data.messageId === event.data.messageId
+    ) {
+      held = { ...held, data: { ...held.data, phase: event.data.phase } };
+      continue;
+    }
     // The reply and every image its turn generated leave together, once the
     // turn is over: released earlier, a later image would become an
     // image-only message, which the Host would take as the Run's reply.

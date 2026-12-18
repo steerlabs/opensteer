@@ -146,6 +146,7 @@ describe("AgentsWorkSession", () => {
         observeAgentHomeSkills: () => undefined,
         observeAgentHomeSettings: async () => undefined,
         setHostRunRetryEvents: () => undefined,
+        setHostMessagePhaseEvents: () => undefined,
         setHostRunWorking: () => undefined,
         setHostRunPlacement: () => undefined,
         subscribeHarnessPreparation: () => () => undefined,
@@ -266,6 +267,7 @@ describe("AgentsWorkSession", () => {
       observeAgentHomeSkills: () => undefined,
       reconcileHarnesses: async () => undefined,
       setHostRunRetryEvents: () => undefined,
+      setHostMessagePhaseEvents: () => undefined,
       setHostRunWorking: () => undefined,
       subscribeHarnessSignIn: (listener: (id: HarnessInstanceId) => void) => {
         onSignIn = listener;
@@ -378,6 +380,7 @@ describe("AgentsWorkSession", () => {
       observeAgentHomeSkills: () => undefined,
       reconcileHarnesses: vi.fn(async () => undefined),
       setHostRunRetryEvents: () => undefined,
+      setHostMessagePhaseEvents: () => undefined,
       setHostRunWorking: () => undefined,
       setHostRunPlacement: () => undefined,
       subscribeHarnessPreparation: () => () => undefined,

@@ -3,6 +3,7 @@ import { ViewerStreamPacer } from "./pacing.js";
 import {
   MEDIA_INITIAL_BITRATE_BPS,
   MEDIA_MAX_BITRATE_BPS,
+  MEDIA_MIN_BITRATE_BPS,
   MEDIA_UNPROVEN_CEILING_BPS,
   MediaLinkEstimator,
   MediaRatePlan,
@@ -83,6 +84,52 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     });
     limited.roundTrip(5, 0);
     expect(limited.capBps).toBe(4_000_000);
+  });
+
+  it("backs off repeated startup exhaustion before the first delivery sample", () => {
+    const link = new MediaLinkEstimator();
+    link.noteCreditExhausted(0);
+    link.noteCreditExhausted(3_201); // outside the initial 8 RTT window
+    expect(link.capBps).toBe(MEDIA_INITIAL_BITRATE_BPS);
+    link.noteCreditExhausted(3_210);
+    expect(link.capBps).toBe(1_875_000);
+    expect(link.bandwidthBytesPerMs()).toBeNull();
+    link.noteCreditExhausted(3_609, true);
+    expect(link.capBps).toBe(1_875_000);
+    link.noteCreditExhausted(3_610, true);
+    expect(link.capBps).toBe(1_406_250);
+    for (let now = 4_010; now <= 10_000; now += 400) link.noteCreditExhausted(now, true);
+    expect(link.capBps).toBe(MEDIA_MIN_BITRATE_BPS);
+  });
+
+  it("cuts on socket congestion or queueing with only app-limited samples", () => {
+    const link = new MediaLinkEstimator();
+    link.roundTrip(50, 0);
+    link.sent(1, 1, 100, 0);
+    link.ack(1, 1, 100);
+    link.noteCreditExhausted(100);
+    expect(link.capBps).toBe(1_875_000);
+    link.noteCreditExhausted(349, true);
+    expect(link.capBps).toBe(1_875_000);
+    link.noteCreditExhausted(350, true);
+    expect(link.capBps).toBe(1_406_250);
+
+    const congested = new MediaLinkEstimator();
+    congested.noteCreditExhausted(0, true);
+    congested.roundTrip(5, 10);
+    expect(congested.capBps).toBe(1_875_000);
+  });
+
+  it("keeps fast LAN promotion and probing after an isolated startup miss", () => {
+    const link = new MediaLinkEstimator();
+    link.noteCreditExhausted(0);
+    link.roundTrip(5, 5);
+    expect(link.capBps).toBe(MEDIA_UNPROVEN_CEILING_BPS);
+    for (let i = 1; i <= 60; i++) {
+      link.sent(1, i, 50_000, i * 10);
+      link.ack(1, i, i * 10 + 5);
+    }
+    expect(link.capBps).toBeNull();
   });
 
   it("samples sparse frames from their send time and keeps a higher saturated peak through idle", () => {
@@ -178,6 +225,15 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     for (let now = 3_500; now <= 6_000; now += 500) {
       link.sent(1, now, 100, now);
       link.ack(1, now, now + 5);
+    }
+    // Sparse app-limited ACKs recover up to the unproven ceiling without unlocking the full 20 Mbps max.
+    expect(link.capBps).toBe(MEDIA_UNPROVEN_CEILING_BPS);
+
+    // Saturated high-rate delivery proves capacity and unlocks the full ceiling.
+    for (let i = 1; i <= 12; i += 1) {
+      const sentAt = 6_500 + i * 20;
+      link.sent(1, 10_000 + i, 50_000, sentAt);
+      link.ack(1, 10_000 + i, sentAt + 5);
     }
     expect(link.capBps).toBeNull();
   });
@@ -625,5 +681,27 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     expect(motionFirstLongSide(16_000_000, 669, 845, 640, 1280, 2535, 1690)).toBe(2535);
     // At 4 Mbps: 2x (1690) fits at 30 fps (3.39 Mbps), so holds crisp 2x instead of jumping above 2x.
     expect(motionFirstLongSide(4_000_000, 669, 845, 640, 1280, 2535, 1690)).toBe(1690);
+  });
+
+  it("keeps the unproven ceiling intact after an unmeasured credit-exhaustion backoff during sparse app-limited recovery", () => {
+    const link = new MediaLinkEstimator();
+    link.roundTrip(5, 0);
+    expect(link.capBps).toBe(18_000_000);
+
+    // Unmeasured credit exhaustion cuts cap proportionally from 18 Mbps -> 13.5 Mbps.
+    link.noteCreditExhausted(50, true);
+    expect(link.capBps).toBe(13_500_000);
+
+    // Sparse 1 KB app-limited ACKs can recover toward the unproven 18 Mbps ceiling,
+    // but must NEVER unlock the 20 Mbps maximum without saturated bandwidth proof.
+    let now = 100;
+    for (let seq = 1; seq <= 20; seq += 1) {
+      link.sent(1, seq, 1_000, now);
+      now += 5;
+      link.ack(1, seq, now);
+      now += 100;
+    }
+    expect(link.capBps).not.toBeNull();
+    expect(link.capBps!).toBeLessThanOrEqual(18_000_000);
   });
 });

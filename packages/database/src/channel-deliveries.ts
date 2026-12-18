@@ -202,6 +202,21 @@ export async function enqueueChannelReply(
     channelReplyMarkdown(input.content, input.links.threadUrl(input.threadId)),
     manifest.maxMessageChars,
   );
+  // Assign one strictly monotonic timestamp per enqueued reply (shared by all of its parts) so
+  // multiple answers queued inside the same transaction claim in exact message + part order.
+  const createdAt = await sql<{ readonly createdAt: string }>`
+    select greatest(
+      clock_timestamp(),
+      coalesce(
+        (select max(created_at) + interval '1 microsecond'
+         from public.bridge_deliveries
+         where conversation_id = ${conversation.id}),
+        clock_timestamp()
+      )
+    )::text as "createdAt"
+  `
+    .execute(transaction)
+    .then((result) => result.rows[0]!.createdAt);
   for (const [index, text] of parts.entries()) {
     await transaction
       .insertInto("bridgeDeliveries")
@@ -217,6 +232,7 @@ export async function enqueueChannelReply(
         content: jsonValue([{ text, type: "text" }]),
         status: "pending",
         receipt: null,
+        createdAt: sql<Date>`${createdAt}::timestamptz`,
         nextAttemptAt: sql<Date>`statement_timestamp()`,
       })
       .onConflict((conflict) =>

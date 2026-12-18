@@ -170,6 +170,7 @@ import {
   linkNames,
   EngineUnavailableForTaskError,
   assertEngineMayRun,
+  readCodexWorkspaceHooks,
   checkCodexEffectiveConfig,
   checkCodexOthersHome,
   codexAmbientHome,
@@ -1517,6 +1518,15 @@ class CodexHarnessAdapter implements HarnessAdapter {
       ...(shared ? {} : { dedicated: true as const }),
     });
     if (auth.sync) syncServerAuth.set(server, auth.sync);
+    // Record what this process actually launched with. An ambient keyring
+    // session must never opt its real CODEX_HOME into hook trust.
+    if (
+      !context.worker &&
+      !isolateHome &&
+      (usesManagedFileHome || context.providerState.kind === "isolated") &&
+      environment.CODEX_HOME
+    )
+      managedHookHomes.set(server, environment.CODEX_HOME);
     this.#servers.add(server);
     if (hostSignIn) {
       lentTo = server;
@@ -1561,6 +1571,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
   }
 }
 
+const managedHookHomes = new WeakMap<CodexAppServer, string>();
 const syncServerAuth = new WeakMap<CodexAppServer, () => Promise<void>>();
 
 class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
@@ -1600,6 +1611,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   readonly #abortListener: () => void;
   #activeTurn: ActiveTurn | undefined;
   #server: CodexAppServer | undefined;
+  #hookDigest: string | undefined;
   #closed = false;
   #codexThreadId: string | undefined;
   #providerSessionReference: string | undefined;
@@ -1741,6 +1753,27 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       });
     }
     assertSameEnvironment(this.#context.environment, run.environment);
+    const server = this.#server!;
+    const hooks = await this.#workspaceHooks(server);
+    if (hooks.digest !== this.#hookDigest) {
+      // Codex freezes config on load. Unload only this conversation without
+      // retiring the shared app-server if the close times out.
+      const closeTimeoutMs = Math.min(this.#threadCloseMaxMs, this.#transport.requestTimeoutMs);
+      const closed = await server.unload(this.#requireCodexThreadId(), this, closeTimeoutMs);
+      if (!closed) {
+        throw new OpensteerError({
+          code: "harness_error",
+          message: "Codex did not close the conversation to reload workspace hooks",
+          retryable: true,
+        });
+      }
+      this.#assertUsable();
+      await this.#loadThread(
+        server,
+        { type: "resume", reference: this.providerSessionReference },
+        hooks,
+      );
+    }
     const initialContext = initialContinuationContextPrompt(this.#context);
     const overrides = turnOverrides(this.#context);
     const additionalContext = await this.#buildAdditionalContext();
@@ -2284,8 +2317,31 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       this.#context.agentTools.token,
       ...Object.values(this.#context.commandEnvironment),
     ]);
+    await this.#loadThread(server, mode, await this.#workspaceHooks(server));
+  }
+
+  async #workspaceHooks(server: CodexAppServer) {
+    const home = managedHookHomes.get(server);
+    if (
+      !home ||
+      this.#context.worker ||
+      isolateEngineHome(this.#context) ||
+      this.#context.accessMode !== "full-access"
+    )
+      return {};
+    const hooks = await readCodexWorkspaceHooks(this.#context.workspacePath, home);
+    return hooks
+      ? { hooks, digest: createHash("sha256").update(JSON.stringify(hooks)).digest("hex") }
+      : {};
+  }
+
+  async #loadThread(
+    server: CodexAppServer,
+    mode: SessionMode,
+    workspace: { readonly hooks?: JsonObject; readonly digest?: string },
+  ) {
     const client = server.client;
-    const runtimeConfig = await codexThreadRuntimeConfig(
+    const { runtimeConfig, hasHomeHooks } = await codexThreadRuntimeConfig(
       client,
       this.#context,
       server.features,
@@ -2293,6 +2349,11 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       this.#log,
     );
     this.#assertOpening();
+    if (workspace.hooks && !hasHomeHooks) {
+      runtimeConfig.features = { ...server.features, hooks: true };
+      runtimeConfig.hooks = workspace.hooks;
+      runtimeConfig.bypass_hook_trust = true;
+    }
     const resume = mode.type === "resume";
     const prior = resume ? validateProviderReference(mode.reference) : undefined;
     const method = resume ? "thread/resume" : "thread/start";
@@ -2393,6 +2454,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       this.#transport.startupTimeoutMs,
     );
     this.#assertOpening();
+    this.#hookDigest = workspace.digest;
   }
 
   #assertOpening(): void {
@@ -3669,6 +3731,11 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       this.#publish({
         data: {
           content: [{ text: typeof item.text === "string" ? item.text : "", type: "text" }],
+          ...(item.phase === "commentary" ||
+          item.phase === "partial_answer" ||
+          item.phase === "final_answer"
+            ? { phase: item.phase }
+            : {}),
           messageId: createId("message"),
         },
         type: "assistant.message",
@@ -5637,7 +5704,7 @@ async function codexThreadRuntimeConfig(
   features: CodexFeatureBoundary,
   timeoutMs: number,
   log?: HarnessLog,
-): Promise<JsonObject> {
+): Promise<{ readonly runtimeConfig: JsonObject; readonly hasHomeHooks: boolean }> {
   const configRead = requireObject(
     await client.request(
       "config/read",
@@ -5708,7 +5775,12 @@ async function codexThreadRuntimeConfig(
       runtimeConfig[codexMcpConfigPath(name, "disabled_tools")] = [];
     }
   }
-  return runtimeConfig;
+  const hasHomeHooks =
+    isRecord(effectiveConfig.hooks) &&
+    Object.values(effectiveConfig.hooks).some((value) =>
+      Array.isArray(value) ? value.length > 0 : value !== null && value !== undefined,
+    );
+  return { runtimeConfig, hasHomeHooks };
 }
 
 /** Opensteer's own MCP servers for this conversation, whichever configuration it has. */

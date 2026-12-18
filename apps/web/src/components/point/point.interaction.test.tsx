@@ -10,7 +10,9 @@ import type {
   OpensteerDesktopBridge,
 } from "@opensteer/protocol/desktop";
 import { viewerPictures } from "../browser/picture-source.test-support.js";
+import { setPaintedStageBox } from "../../media/media-stream-canvas.js";
 import { pointDraft } from "./submit.js";
+import { freezeFrame } from "./viewer-point.js";
 import {
   client,
   click,
@@ -640,4 +642,71 @@ it("refuses a pick for an unavailable destination before reserving any files", a
   ).rejects.toThrow("available personal task");
   expect(reserve).not.toHaveBeenCalled();
   draft.dispose();
+});
+
+it("crops out worker-drawn letterbox bars from the worker's painted stage box without racing async CSS layout", () => {
+  const stage = document.createElement("div");
+  stage.className = "browser-canvas browser-frame";
+  // Even if main-thread CSS variables already jumped to a wider 1200px stage before worker repaint,
+  // freezeFrame must use the exact painted backing box reported by the worker.
+  stage.style.setProperty("--browser-frame-left", "200px");
+  stage.style.setProperty("--browser-frame-top", "0px");
+  stage.style.setProperty("--browser-frame-width", "800px");
+  stage.style.setProperty("--browser-frame-height", "600px");
+  vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1200, 600));
+
+  const live = document.createElement("canvas");
+  live.setAttribute("data-point-frame", "");
+  live.width = 2000;
+  live.height = 1200;
+  vi.spyOn(live, "getClientRects").mockReturnValue([
+    new DOMRect(0, 0, 1000, 600),
+  ] as unknown as DOMRectList);
+  stage.append(live);
+  setPaintedStageBox(live, {
+    x: 200,
+    y: 0,
+    width: 1600,
+    height: 1200,
+    backingWidth: 2000,
+    backingHeight: 1200,
+  });
+
+  const drawImage = vi.fn();
+  const spy = vi
+    .spyOn(HTMLCanvasElement.prototype, "getContext")
+    .mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+  try {
+    const frozen = freezeFrame(stage);
+    expect(frozen).not.toBeNull();
+    expect(frozen!.width).toBe(1600);
+    expect(frozen!.height).toBe(1200);
+    expect(drawImage).toHaveBeenCalledWith(live, 200, 0, 1600, 1200, 0, 0, 1600, 1200);
+
+    // Reject a snapshot whose backing dimensions do not match the live canvas backing (async resize race).
+    setPaintedStageBox(live, {
+      x: 200,
+      y: 0,
+      width: 1600,
+      height: 1200,
+      backingWidth: 2400,
+      backingHeight: 1200,
+    });
+    drawImage.mockClear();
+    const mismatched = freezeFrame(stage);
+    expect(mismatched!.width).toBe(2000);
+    expect(mismatched!.height).toBe(1200);
+    expect(drawImage).toHaveBeenCalledWith(live, 0, 0, 2000, 1200, 0, 0, 2000, 1200);
+
+    // Non-stage / mock canvases without a worker stageBox are never cropped via CSS class.
+    setPaintedStageBox(live, null);
+    drawImage.mockClear();
+    const full = freezeFrame(stage);
+    expect(full!.width).toBe(2000);
+    expect(full!.height).toBe(1200);
+    expect(drawImage).toHaveBeenCalledWith(live, 0, 0, 2000, 1200, 0, 0, 2000, 1200);
+  } finally {
+    setPaintedStageBox(live, null);
+    spy.mockRestore();
+  }
 });
