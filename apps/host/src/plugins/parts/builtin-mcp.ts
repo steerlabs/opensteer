@@ -1,4 +1,3 @@
-import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { refused, type DeviceId, type RunnerId } from "@opensteer/core";
 import {
@@ -8,25 +7,18 @@ import {
   withPersonalTransaction,
   type DatabaseSchema,
 } from "@opensteer/database";
-import {
-  ComputerAppOperationSchema,
-  createIntegrationId,
-  type ComputerAppOperation,
-} from "@opensteer/integration-core";
-import {
-  ComputerAppErrorCodeSchema,
-  computerAppMaxTimeoutMs,
-  type ComputerAppFiles,
-} from "@opensteer/protocol";
+import { createIntegrationId, type ComputerAppOperation } from "@opensteer/integration-core";
+import { computerAppMaxTimeoutMs, type ComputerAppFiles } from "@opensteer/protocol";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import type { Kysely } from "kysely";
-import { z } from "zod";
 import {
+  ComputerMcpSessionError,
   lossOutcome,
   outcomeForResult,
   type ComputerAppHub,
   type ComputerAppInvokeOutcome,
 } from "../../computer-apps/computer-app-hub.js";
+import { callDeviceTool, listDeviceTools } from "./builtin-mcp-wire.js";
 import { answeredMcpError, RunnerMcpTransport, ToolMcpClient } from "./server-mcp.js";
 
 type Hub = Pick<
@@ -44,26 +36,35 @@ interface Session {
   turns: MutationQueue;
   operations: ComputerAppOperation[];
   ready: boolean;
+  /** Settles once a session that a call opened again can take that call, and any other. */
+  reopening?: Promise<void>;
 }
 
-const failure = z.object({
-  error: z.object({
-    code: ComputerAppErrorCodeSchema.or(z.literal("unavailable")),
-    message: z.string().min(1).max(16_384),
-  }),
-});
+/** How soon a list the device failed to give is asked for again, and at most how seldom. */
+const firstRetryMs = 2_000;
+const maxRetryMs = 60_000;
 
 /** The session owns its list. Nothing from an earlier stream may authorize a call on this one. */
 export class BuiltinMcp {
   readonly #peers = new Map<RunnerId, Map<string, Session>>();
+  readonly #retries = new Map<RunnerId, NodeJS.Timeout>();
   readonly #database: Kysely<DatabaseSchema>;
   readonly #hub: Hub;
-  constructor(database: Kysely<DatabaseSchema>, hub: Hub) {
+  readonly #onListed: (runnerId: RunnerId) => void;
+  /** `onListed`: a list that had failed was read after `refresh` had already answered. */
+  constructor(
+    database: Kysely<DatabaseSchema>,
+    hub: Hub,
+    onListed: (runnerId: RunnerId) => void = () => undefined,
+  ) {
     this.#database = database;
     this.#hub = hub;
+    this.#onListed = onListed;
   }
 
   detach(runnerId: RunnerId) {
+    clearTimeout(this.#retries.get(runnerId));
+    this.#retries.delete(runnerId);
     const previous = this.#peers.get(runnerId);
     this.#peers.delete(runnerId);
     previous?.forEach(({ wire }) => void wire.close());
@@ -86,32 +87,79 @@ export class BuiltinMcp {
       .where("id", "=", deviceId)
       .executeTakeFirst();
     if (!device || !current()) return;
-    const lists = new Map<string, ComputerAppOperation[] | null>();
-    const errors: unknown[] = [];
+    const keys = devicePlugins(device.platform).map(({ id }) => id);
+    if (!peer.capable) {
+      // Kept for 0.1.998: remove downgrade reconciliation after retiring invoke.
+      await this.#save(runnerId, new Map(keys.map((key) => [key, null])), current);
+      return;
+    }
+    const errors = await this.#list(deviceId, runnerId, keys, current, sessions, firstRetryMs);
+    if (errors.length) throw new AggregateError(errors, "Device plugin discovery failed");
+  }
+
+  /**
+   * Lists these plugins' tools, and goes on asking for those the device could not list: its app
+   * that serves them can start, or come back, long after the stream that this Home reads it on.
+   */
+  async #list(
+    deviceId: DeviceId,
+    runnerId: RunnerId,
+    keys: readonly string[],
+    current: () => boolean,
+    sessions: Map<string, Session>,
+    retryMs: number,
+  ): Promise<unknown[]> {
+    const lists = new Map<string, ComputerAppOperation[]>();
+    const opened: Session[] = [];
+    const failed = new Map<string, unknown>();
     await Promise.all(
-      devicePlugins(device.platform).map(async (definition) => {
-        const key = definition.id;
-        if (!peer.capable) {
-          // Kept for 0.1.998: remove downgrade reconciliation after retiring invoke.
-          lists.set(key, null);
-          return;
-        }
+      keys.map(async (key) => {
         try {
           const session = await this.#open(deviceId, runnerId, key, current, sessions);
           lists.set(key, session.operations);
+          opened.push(session);
         } catch (error) {
           lists.set(key, []);
-          errors.push(error);
+          // Its build has no such plugin, which is an answer: no tools, and nothing to ask again.
+          if (!(error instanceof ComputerMcpSessionError && error.code === "unapproved"))
+            failed.set(key, error);
         }
       }),
     );
-    if (current() && lists.size) {
-      await withPersonalTransaction(this.#database, (tx) =>
-        saveBuiltinOperations(tx, runnerId, lists, current),
-      );
-      for (const session of sessions.values()) session.ready = true;
-      if (errors.length) throw new AggregateError(errors, "Device plugin discovery failed");
+    if (!current()) return [];
+    await this.#save(runnerId, lists, current);
+    for (const session of opened) session.ready = true;
+    if (failed.size && current()) {
+      const retry = setTimeout(() => {
+        void this.#list(
+          deviceId,
+          runnerId,
+          [...failed.keys()],
+          current,
+          sessions,
+          Math.min(retryMs * 2, maxRetryMs),
+        ).then(
+          (errors) => {
+            if (current() && errors.length < failed.size) this.#onListed(runnerId);
+          },
+          () => undefined,
+        );
+      }, retryMs);
+      retry.unref();
+      this.#retries.set(runnerId, retry);
     }
+    return [...failed.values()];
+  }
+
+  async #save(
+    runnerId: RunnerId,
+    lists: ReadonlyMap<string, ComputerAppOperation[] | null>,
+    current: () => boolean,
+  ) {
+    if (!current() || !lists.size) return;
+    await withPersonalTransaction(this.#database, (tx) =>
+      saveBuiltinOperations(tx, runnerId, lists, current),
+    );
   }
 
   async #open(
@@ -146,30 +194,26 @@ export class BuiltinMcp {
     };
     try {
       await client.connect(wire as unknown as Transport, { timeout: 15_000 });
-      const { tools } = await client.request({ method: "tools/list" }, ListToolsResultSchema, {
-        timeout: 15_000,
-      });
-      const names = new Set<string>();
-      for (const tool of tools) {
-        if (names.has(tool.name) || names.size >= 64) throw new Error("Invalid device tool list");
-        names.add(tool.name);
-        session.operations.push(
-          ComputerAppOperationSchema.parse({
-            name: tool.name,
-            title: tool.title ?? tool.name,
-            description: tool.description ?? tool.name,
-            inputSchema: tool.inputSchema,
-            outputSchema: tool.outputSchema ?? null,
-            effect: tool.annotations?.readOnlyHint === true ? "read" : "write",
-          }),
-        );
-      }
+      session.operations = await listDeviceTools(client, { timeout: 15_000 });
       return session;
     } catch (error) {
       if (sessions.get(pluginId) === session) sessions.delete(pluginId);
       void wire.close();
       throw error;
     }
+  }
+
+  /** Puts the session in `sessions` at once, so a second call waits for it and opens no other. */
+  async #reopen(
+    deviceId: DeviceId,
+    runnerId: RunnerId,
+    pluginId: string,
+    sessions: Map<string, Session>,
+  ) {
+    const current = () => this.#peers.get(runnerId) === sessions && this.capable(runnerId);
+    const session = await this.#open(deviceId, runnerId, pluginId, current, sessions);
+    await this.#save(runnerId, new Map([[pluginId, session.operations]]), current);
+    session.ready = true;
   }
 
   capable(runnerId: RunnerId) {
@@ -189,17 +233,15 @@ export class BuiltinMcp {
     const { runnerId, pluginId, operation, signal } = input;
     const sessions = this.#peers.get(runnerId);
     let session = sessions?.get(pluginId);
+    let reopening = session?.reopening;
     // Turning device access off closes open calls. Once allowed again, only this plugin
     // needs a new session, on this same stream.
     if (!session && sessions && this.capable(runnerId)) {
-      const current = () => this.#peers.get(runnerId) === sessions && this.capable(runnerId);
-      session = await this.#open(input.deviceId, runnerId, pluginId, current, sessions);
-      const lists = new Map([[pluginId, session.operations]]);
-      await withPersonalTransaction(this.#database, (tx) =>
-        saveBuiltinOperations(tx, runnerId, lists, current),
-      );
-      session.ready = true;
+      reopening = this.#reopen(input.deviceId, runnerId, pluginId, sessions);
+      session = sessions.get(pluginId);
+      if (session) session.reopening = reopening;
     }
+    await reopening;
     if (!session?.ready)
       return {
         kind: "error",
@@ -226,32 +268,13 @@ export class BuiltinMcp {
           await send();
         });
       try {
-        // The SDK's callTool checks even a structured error against the success schema.
-        // Parse the envelope first so a permission refusal reaches the usual setup path.
-        const answer = await client.request(
-          {
-            method: "tools/call",
-            params: {
-              name: operation.name,
-              arguments: { ...input.args },
-              ...(input.files ? { _meta: { "opensteer/files": input.files } } : {}),
-            },
-          },
-          CallToolResultSchema,
-          { timeout: computerAppMaxTimeoutMs, ...(signal ? { signal } : {}) },
+        return outcomeForResult(
+          await callDeviceTool(
+            client,
+            { name: operation.name, arguments: input.args, files: input.files },
+            { timeout: computerAppMaxTimeoutMs, ...(signal ? { signal } : {}) },
+          ),
         );
-        if (answer.isError) {
-          const { error } = failure.parse(answer.structuredContent);
-          return outcomeForResult({
-            kind: "error",
-            code: error.code === "unavailable" ? "failed" : error.code,
-            message: error.message,
-          });
-        }
-        return {
-          kind: "ok",
-          value: z.record(z.string(), z.json()).parse(answer.structuredContent),
-        };
       } catch (error) {
         if (!submitted) throw error;
         if (answeredMcpError(error))

@@ -1391,13 +1391,9 @@ export async function createHostRuntime(
       onBuiltinPluginsChanged: (runnerId) => {
         void builtins
           .refresh(runnerId)
-          .then(() => {
-            announceResources("machine");
-            notices.notify({ runnerId });
-          })
-          .catch((error: unknown) =>
-            app.log.warn({ err: error }, "Device plugin discovery failed"),
-          );
+          .catch((error: unknown) => app.log.warn({ err: error }, "Device plugin discovery failed"))
+          // One plugin's failure says nothing of the others, whose tools were listed.
+          .then(() => builtinPluginsListed(runnerId));
       },
       onRunnerDetached: (runnerId, reason, fence) => {
         builtins.detach(runnerId);
@@ -1446,7 +1442,11 @@ export async function createHostRuntime(
           );
       },
     });
-    const builtins = new BuiltinMcp(database, computerApps);
+    const builtinPluginsListed = (runnerId: RunnerId) => {
+      announceResources("machine");
+      notices.notify({ runnerId });
+    };
+    const builtins = new BuiltinMcp(database, computerApps, builtinPluginsListed);
     computerUse = new ComputerUseService({
       deploymentId: deployment.id,
       agentWorkDatabase: store.database,
