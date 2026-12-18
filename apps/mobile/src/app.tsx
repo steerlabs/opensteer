@@ -49,6 +49,7 @@ import { requireNativeModule } from "expo";
 import Constants from "expo-constants";
 import { getRandomValues } from "expo-crypto";
 import { Directory, File, FileMode, Paths } from "expo-file-system";
+import { readDirectoryAsync } from "expo-file-system/legacy";
 import * as Linking from "expo-linking";
 import * as Network from "expo-network";
 import * as Notifications from "expo-notifications";
@@ -213,6 +214,9 @@ function mobileClient(): MobileRoot {
   const root = Paths.document.uri.endsWith("/") ? Paths.document.uri : `${Paths.document.uri}/`;
   const privateFiles = createDocumentPrivateFilesystem({
     root,
+    // Android's Directory.list turns a failed listFiles() into an empty array.
+    // The native async listing rejects, so unreadable denials stay closed.
+    listRoot: () => readDirectoryAsync(root),
     directory: (uri) => new Directory(uri),
     file: (uri) => new File(uri),
     // The adapter only ever moves onto a path it has just freed, which is the
@@ -332,7 +336,7 @@ function mobileClient(): MobileRoot {
         fileCheckpointStorage(
           checkpointFiles,
           `${checkpointFiles.root}${storeName}/personal-stream-v${personalCacheFormat}`,
-          (deploymentId) => personalSessionLabel(client, () => new Date())(deploymentId),
+          (deploymentId) => checkpointSession(deploymentId),
           {
             readHeader: async (path, maxHeaderBytes) => {
               // Settle any journal through the same private filesystem used for atomic writes.
@@ -417,6 +421,9 @@ function mobileClient(): MobileRoot {
     signInHintFilePath: `${root}${storeName}/sign-in-hint.json`,
     signedOutFilePath: `${root}${storeName}/signed-out.json`,
   });
+  const checkpointSession = client.guardCheckpointSession(
+    personalSessionLabel(client, () => new Date()),
+  );
   // Subscribe immediately so no push registration transition can be missed
   // before `onFirstFrame`; actual native preparation waits until first frame or
   // first authenticated reconcile.

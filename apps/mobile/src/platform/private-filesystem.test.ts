@@ -295,6 +295,17 @@ describe("createDocumentPrivateFilesystem", () => {
     expect(await files.fileExists(catalog)).toBe(false);
   });
 
+  it("propagates an unreadable Documents root instead of reporting no denial markers", async () => {
+    const files = createDocumentPrivateFilesystem(
+      Object.assign(new MemoryDocumentFilesystem(), {
+        listRoot: async () => {
+          throw new Error("Access denied");
+        },
+      }),
+    );
+    await expect(files.listFiles(files.root)).rejects.toThrow("Access denied");
+  });
+
   it("names the files in a directory, journals included, and none for a missing one", async () => {
     const { files, platform } = open();
     await files.writeFileAtomic(`${root}cache/a b.json`, "a");

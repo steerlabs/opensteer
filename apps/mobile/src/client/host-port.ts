@@ -121,7 +121,9 @@ export function createNetworkHostPort(options: {
   return ({ oauth, sessions, sessionExchange, onMoved }) => ({
     credentials: createDeploymentCredentials({ now: options.now, oauth, sessions }),
     clearPersonalStreamCache: async (deploymentId) => {
-      await options.streamCache?.(deploymentId).removeDeployment(deploymentId);
+      // An unavailable private root cannot certify deletion of an earlier launch's files.
+      if (!options.streamCache) throw new Error("Checkpoint storage is unavailable.");
+      await options.streamCache(deploymentId).removeDeployment(deploymentId);
     },
 
     desktopUpdates: ({ catalog, deploymentId }) => {

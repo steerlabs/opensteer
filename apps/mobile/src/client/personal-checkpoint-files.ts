@@ -13,6 +13,7 @@ import {
   type CheckpointFences,
   type CheckpointStorage,
 } from "@opensteer/client/host";
+import { DeploymentIdSchema, type DeploymentId } from "@opensteer/core";
 import { z } from "zod";
 import { createDeploymentCredentials } from "./deployment-credentials.js";
 import type { PersonalSessionStore } from "./personal-session-store.js";
@@ -46,6 +47,71 @@ export type CurrentCheckpointSession = (deploymentId: string) => Promise<Checkpo
 
 const noSession = { kind: "none" } as const;
 const unknownSession = { kind: "unknown" } as const;
+
+/** The Documents root always exists, independent of checkpoint files and fences. */
+export function checkpointDenials(
+  files: ListingPrivateFilesystem,
+  erase: (id: DeploymentId) => Promise<void>,
+) {
+  // A failed attempt stays here until another wipe or foreground retries it.
+  const pending = new Map<string, Promise<void> | null>();
+  const clear = async (id: DeploymentId) => {
+    const path = `${files.root.replace(/\/$/u, "")}/${id}.deny`;
+    // Exclusive creation is synchronous on both phones. Even an interrupted, empty
+    // file denies. Start the cache's in-memory revocation in this same turn, even
+    // if Documents refuses the marker.
+    const marker = files.writeFileExclusive(path, "").catch(async (error: unknown) => {
+      if (!(await files.fileExists(path))) throw error;
+    });
+    const [marked, erased] = await Promise.allSettled([marker, erase(id)]);
+    if (marked.status === "rejected" || erased.status === "rejected") {
+      pending.set(id, null);
+      return;
+    }
+    await files.removeFile(path);
+    pending.delete(id);
+  };
+  const invalidate = (id: DeploymentId) => {
+    const running = pending.get(id);
+    if (running) return running;
+    const attempt = clear(id).catch(() => {
+      pending.set(id, null);
+    });
+    pending.set(id, attempt);
+    return attempt;
+  };
+  const scan = async () => {
+    try {
+      for (const name of await files.listFiles(files.root)) {
+        if (!name.endsWith(".deny")) continue;
+        const id = DeploymentIdSchema.safeParse(name.slice(0, -5));
+        if (id.success) void invalidate(id.data);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // Only the directory listing gates saved state. Never wait for erasure here:
+  // its own sweep asks for the same session labels.
+  let ready = scan();
+  return {
+    invalidate,
+    async retry() {
+      if (!(await ready)) ready = scan();
+      await ready;
+      await Promise.all([...pending.keys()].map((id) => invalidate(DeploymentIdSchema.parse(id))));
+    },
+    guard:
+      (current: CurrentCheckpointSession): CurrentCheckpointSession =>
+      async (id) => {
+        if (!(await ready)) return unknownSession;
+        if (pending.has(id)) return noSession;
+        const session = await current(id);
+        return pending.has(id) ? noSession : session;
+      },
+  };
+}
 
 /** Only local credential state matters. A refreshable OAuth access token can expire offline. */
 export function personalSessionLabel(

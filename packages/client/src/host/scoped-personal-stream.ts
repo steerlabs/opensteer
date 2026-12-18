@@ -79,7 +79,7 @@ export interface ObservedDetail {
   /** Counts subscriptions; a checkpoint taken under an earlier one is not written. */
   subscriptions: number;
   /** A selected scope can share its pending read with the socket's attach. */
-  saved?: "read" | { read: Promise<void>; timer?: ReturnType<typeof setTimeout> };
+  saved?: "read" | { read: Promise<void>; timer?: ReturnType<typeof setTimeout> | null };
   /**
    * A saved cut whose task the current shell did not list: it only supplies the resume cursor, and
    * is installed once the Host's first reply on `generation` confirms the scope.
@@ -391,7 +391,17 @@ export class ScopedPersonalStream {
     this.#early.length = 0;
     this.#earlyBytes = 0;
     this.#deferred.clear();
-    for (const detail of this.#slots.values()) this.#deactivate(detail);
+    for (const detail of this.#slots.values()) {
+      this.#deactivate(detail);
+      // A read that missed this subscription's cursor can still paint after a transient close.
+      const late = detail.unconfirmed;
+      if (this.#startup && late?.generation === 0)
+        queueMicrotask(() => {
+          if (this.#send || detail.unconfirmed !== late || !this.#canShowSaved(detail)) return;
+          delete detail.unconfirmed;
+          this.#installDetail(detail, late.saved, detail.transcript.getSnapshot().generation);
+        });
+    }
     this.shell.begin(++this.#generation, true);
     // A refusal also disconnects, then clears the viewer in the same turn.
     if (this.#lateShell)
@@ -760,6 +770,7 @@ export class ScopedPersonalStream {
     for (const [key, detail] of this.#details) {
       if (detail.scope.threadId !== threadId) continue;
       delete detail.unconfirmed;
+      if (this.#startup) detail.saved = "read";
       if (detail.slot) continue;
       this.#dirty.delete(key);
       if (detail.observers > 0 || key === this.#selected) {
@@ -801,6 +812,7 @@ export class ScopedPersonalStream {
       this.#liveReset(detail, frame);
       return;
     }
+    if (this.#startup) detail.saved = "read";
     // The Host's first reply confirms a saved cut it resumed from; a snapshot or removal replaces it.
     const unconfirmed = detail.unconfirmed;
     if (unconfirmed) {
@@ -1031,11 +1043,25 @@ export class ScopedPersonalStream {
       pending.timer = setTimeout(() => {
         delete pending.timer;
         if (!this.#send || detail.saved !== pending) return;
-        detail.saved = "read";
+        // An immediate start may still need this read if the socket drops before replying.
+        if (this.#startup) pending.timer = null;
+        else detail.saved = "read";
         if (this.#details.get(scopeKey(detail.scope)) === detail) this.#reconcile();
       }, savedStartWaitMs);
     }
-    return true;
+    return pending.timer !== null;
+  }
+
+  #canShowSaved(detail: ObservedDetail) {
+    const { threadId } = detail.scope;
+    return (
+      this.showingSavedStart ||
+      this.#listsTask(threadId) ||
+      (this.#startup &&
+        !this.#send &&
+        this.#identity &&
+        this.shell.getSnapshot().tasks.has(threadId))
+    );
   }
 
   async #readDetail(detail: ObservedDetail, identity: Identity) {
@@ -1052,16 +1078,16 @@ export class ScopedPersonalStream {
       ? warm.read
       : this.#load(key));
     if (this.#authority !== authority || !detail.saved || detail.saved === "read") return;
-    clearTimeout(detail.saved.timer);
+    if (detail.saved.timer !== null) clearTimeout(detail.saved.timer);
     detail.saved = "read";
     const saved = held && validDetailCheckpoint(held, detail.scope, identity);
-    if (!detail.slot && !detail.transcript.getSnapshot().snapshot) {
+    if (!detail.transcript.getSnapshot().snapshot) {
       // A login-bound checkpoint can also cover a thread beyond the saved shell's bounded list.
       // Once the Host answers, unlisted scopes need their own subscription's confirmation.
-      if (saved && (this.showingSavedStart || this.#listsTask(detail.scope.threadId))) {
+      if (saved && !detail.slot && this.#canShowSaved(detail)) {
         this.#installDetail(detail, saved, detail.transcript.getSnapshot().generation);
       } else if (saved) detail.unconfirmed = { saved, generation: 0 };
-      else if (this.#startup) detail.transcript.begin(++this.#generation, false);
+      else if (this.#startup && !detail.slot) detail.transcript.begin(++this.#generation, false);
     }
     if (this.#details.get(scopeKey(detail.scope)) === detail) this.#reconcile();
   }

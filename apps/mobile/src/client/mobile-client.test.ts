@@ -15,7 +15,7 @@ import {
   clientScopeKey,
   connectionNotice,
   type DeploymentConnectionInput,
-  type PrivateFilesystem,
+  type ListingPrivateFilesystem,
 } from "@opensteer/client/connections";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { createMockHostPort } from "./mock-host-port.js";
@@ -268,8 +268,9 @@ function overtakenCatalogReads(privateFiles: MemoryPrivateFilesystem) {
   let overtake: (() => Promise<void>) | null = null;
   let wroteCatalog = false;
   let running = false;
-  const filesystem: PrivateFilesystem = {
+  const filesystem: ListingPrivateFilesystem = {
     root: privateFiles.root,
+    listFiles: (path) => privateFiles.listFiles(path),
     directoryEmpty: (path) => privateFiles.directoryEmpty(path),
     ensureDirectory: (path) => privateFiles.ensureDirectory(path),
     fileExists: (path) => privateFiles.fileExists(path),
@@ -305,8 +306,9 @@ function overtakenCatalogReads(privateFiles: MemoryPrivateFilesystem) {
 
 function failingSelectionWrites(privateFiles: MemoryPrivateFilesystem) {
   let fail = false;
-  const filesystem: PrivateFilesystem = {
+  const filesystem: ListingPrivateFilesystem = {
     root: privateFiles.root,
+    listFiles: (path) => privateFiles.listFiles(path),
     directoryEmpty: (path) => privateFiles.directoryEmpty(path),
     ensureDirectory: (path) => privateFiles.ensureDirectory(path),
     fileExists: (path) => privateFiles.fileExists(path),
@@ -336,8 +338,9 @@ function blockedSignedOutWrites(privateFiles: MemoryPrivateFilesystem) {
         readonly started: ReturnType<typeof deferred<void>>;
       }
     | undefined;
-  const filesystem: PrivateFilesystem = {
+  const filesystem: ListingPrivateFilesystem = {
     root: privateFiles.root,
+    listFiles: (path) => privateFiles.listFiles(path),
     directoryEmpty: (path) => privateFiles.directoryEmpty(path),
     ensureDirectory: (path) => privateFiles.ensureDirectory(path),
     fileExists: (path) => privateFiles.fileExists(path),
@@ -374,7 +377,7 @@ type SignalledDispatch = (
 
 function open(
   port: MobileHostPortFactory,
-  privateFiles: PrivateFilesystem = new MemoryPrivateFilesystem(),
+  privateFiles: ListingPrivateFilesystem = new MemoryPrivateFilesystem(),
   options: {
     readonly notificationPreviews?: NotificationPreviews;
     readonly lifecycle?: MobileClientOptions["lifecycle"];
@@ -2256,6 +2259,8 @@ describe("MobileClient attachment reconciliation", () => {
   });
 });
 
+const denialPath = (id: string) => `/private/${id}.deny`;
+
 describe("MobileClient private state", () => {
   it.each([
     "sign out",
@@ -2269,13 +2274,21 @@ describe("MobileClient private state", () => {
     "source change",
   ] as const)("hides the selected client before clearing the stream on %s", async (trigger) => {
     const port = testPort({ held: true });
-    const atClear: { id: string; host: HostClient | null }[] = [];
-    const { client } = open((options) => ({
-      ...port.factory(options),
-      clearPersonalStreamCache: async (id) => {
-        atClear.push({ id, host: client.getSnapshot().selection.hostClient });
-      },
-    }));
+    const files = new MemoryPrivateFilesystem();
+    const atClear: { id: string; host: HostClient | null; marker: string | null }[] = [];
+    const { client } = open(
+      (options) => ({
+        ...port.factory(options),
+        clearPersonalStreamCache: async (id) => {
+          atClear.push({
+            id,
+            marker: files.text(denialPath(id)),
+            host: client.getSnapshot().selection.hostClient,
+          });
+        },
+      }),
+      files,
+    );
     try {
       const home = testDeploymentConnection({ home: true, deploymentId: serverId });
       await client.catalog.upsertAndSelect(
@@ -2315,13 +2328,13 @@ describe("MobileClient private state", () => {
       if (trigger !== "catalog removal" && trigger !== "source change") {
         expect(client.getSnapshot().selection.hostClient).toBeNull();
         expect(events[0]).toBeNull();
-        expect(atClear[0]).toEqual({ id: serverId, host: null });
+        expect(atClear[0]).toEqual({ id: serverId, host: null, marker: "" });
       }
       await changed;
       await settle();
       expect(events).toContain(null);
-      expect(atClear[0]).toEqual({ id: serverId, host: null });
-      expect(atClear.every(({ host }) => host === null)).toBe(true);
+      expect(atClear[0]).toEqual({ id: serverId, host: null, marker: "" });
+      expect(atClear.every(({ host, marker }) => host === null && marker === "")).toBe(true);
     } finally {
       client.dispose();
     }
@@ -2397,7 +2410,8 @@ describe("MobileClient private state", () => {
     let subject = accountSubject;
     const account = accountFetch(() => subject);
     const port = testPort({ held: false, realCredentials: true });
-    const { client, opened } = open(port.factory, undefined, {
+    const files = new MemoryPrivateFilesystem();
+    const { client, opened } = open(port.factory, files, {
       accountOrigin,
       fetch: (input, init) =>
         String(input).startsWith(accountOrigin) ? account(input, init) : testFetch(input),
@@ -2428,6 +2442,7 @@ describe("MobileClient private state", () => {
     const signing = client.oauth.beginAccountSignIn();
     expect(client.getSnapshot().selection.hostClient).toBeNull();
     expect(port.streamCleared).toContain(serverId);
+    expect(files.text(denialPath(serverId))).toBe("");
     await signing;
     expect((await client.sessions.load(DeploymentIdSchema.parse(serverId)))?.viewLoginId).toBe(
       hostLogin,
@@ -2453,6 +2468,7 @@ describe("MobileClient private state", () => {
     const signingOut = client.signOutAccount();
     expect(client.getSnapshot().selection.hostClient).toBeNull();
     expect(port.streamCleared).toContain(serverId);
+    expect(files.text(denialPath(serverId))).toBe("");
     await signingOut;
     client.dispose();
   });
@@ -2460,14 +2476,15 @@ describe("MobileClient private state", () => {
   it("hides an account computer before clearing a replaced authority", async () => {
     const port = testPort({ held: true });
     const cleared = vi.fn();
+    const files = new MemoryPrivateFilesystem();
     const { client, opened } = open(
       (options) => ({
         ...port.factory(options),
         clearPersonalStreamCache: async (id) => {
-          cleared(id, client.getSnapshot().selection.hostClient);
+          cleared(id, client.getSnapshot().selection.hostClient, files.text(denialPath(id)));
         },
       }),
-      undefined,
+      files,
       { accountOrigin, fetch: accountFetch() },
     );
     try {
@@ -2487,7 +2504,7 @@ describe("MobileClient private state", () => {
         ...asInput(row),
         authority: signTestDiscoveryEnvelope(row.authority.document, testHostAuthorityKeys()),
       });
-      await vi.waitFor(() => expect(cleared).toHaveBeenCalledWith(serverId, null));
+      await vi.waitFor(() => expect(cleared).toHaveBeenCalledWith(serverId, null, ""));
     } finally {
       client.dispose();
     }
@@ -6450,6 +6467,56 @@ describe("mobile offline attachment", () => {
     },
   );
 
+  it("keeps a refused login hidden offline across a failed wipe and restart", async () => {
+    const first = await fixture();
+    const { files, deploymentId } = first;
+    first.verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    const connection = first.selection().session!.connection;
+    connection.retry();
+    await vi.waitFor(() => expect(connection.getSnapshot().phase).toBe("ready"));
+    const write = files.writeFileAtomic.bind(files);
+    const remove = files.removeFile.bind(files);
+    const blocked = new Error("Checkpoint storage unavailable");
+    const writes = vi.spyOn(files, "writeFileAtomic").mockImplementation(async (path, content) => {
+      if (path.startsWith("/checkpoints/")) throw blocked;
+      return write(path, content);
+    });
+    const removals = vi.spyOn(files, "removeFile").mockImplementation(async (path) => {
+      if (path.startsWith("/checkpoints/")) throw blocked;
+      return remove(path);
+    });
+    first.openWebSocket.mock.results.at(-1)!.value.emit("close", { code: 4403 });
+    await vi.waitFor(() => expect(connection.getSnapshot().issue?.code).toBe("access-lost"));
+    expect(first.selection().hostClient).toBeNull();
+    expect(await first.cache.latestShell(deploymentId)).toBeNull();
+    first.client.dispose();
+    const marker = denialPath(deploymentId);
+    writes.mockClear();
+    const next = await fixture(false, true, undefined, undefined, undefined, files);
+    await next.client.waitForInitialShell();
+    expect(next.selection().hostClient).toBeNull();
+    expect(next.attached.at(-1)!.getSnapshot().tasks).toBeNull();
+    expect(await next.cache.latestShell(deploymentId)).toBeNull();
+    expect(files.text(marker)).toBe("");
+    expect(writes).toHaveBeenCalledWith("/checkpoints/fences.json", expect.any(String));
+    writes.mockClear();
+    await next.client.foregrounded();
+    expect(writes).toHaveBeenCalledWith("/checkpoints/fences.json", expect.any(String));
+    expect(files.text(marker)).toBe("");
+    writes.mockRestore();
+    removals.mockRestore();
+    await next.client.foregrounded();
+    expect(files.text(marker)).toBeNull();
+    expect(await next.cache.latestShell(deploymentId)).toBeNull();
+    next.verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    next.selection().session!.connection.retry();
+    await vi.waitFor(() =>
+      expect(next.selection().session!.connection.getSnapshot().phase).toBe("ready"),
+    );
+    (next.selection().hostClient as HttpHostClient).flushSavedState();
+    await vi.waitFor(async () => expect(await next.cache.latestShell(deploymentId)).not.toBeNull());
+  });
+
   it("keeps an offline client hidden during a slow sign-out even on reconnect", async () => {
     const { client, selection, verifyEpoch, fetch, openWebSocket, threadId, deploymentId } =
       await fixture();
@@ -6865,7 +6932,8 @@ describe("mobile verification boundary", () => {
           verification: revalidate ? { status: "compatible", capabilities: [] } : refusal,
         };
         const port = testPort(options);
-        const { client } = open(port.factory);
+        const { client, privateFiles } = open(port.factory);
+        const mark = vi.spyOn(privateFiles, "writeFileExclusive");
         try {
           await client.catalog.upsertAndSelect(connectComputer(1));
           await client.initialize();
@@ -6876,6 +6944,9 @@ describe("mobile verification boundary", () => {
             if (typeof read !== "function") throw new Error("Expected a capability reader");
             await expect(read({ revalidate: true })).rejects.toMatchObject({ reason: refusal });
           }
+          expect(mark.mock.calls.filter(([path]) => path === denialPath(serverId))).toHaveLength(
+            refusal === "identity-mismatch" ? 1 : 0,
+          );
           expect(port.disposed).toEqual([serverId]);
           expect(port.streamCleared).toEqual(refusal === "identity-mismatch" ? [serverId] : []);
           expect(client.getSnapshot().selection.hostClient).toBeNull();

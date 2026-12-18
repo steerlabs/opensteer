@@ -59,7 +59,7 @@ import {
   type DeploymentConnection,
   type DeploymentConnectionInput,
   type DesktopUpdates,
-  type PrivateFilesystem,
+  type ListingPrivateFilesystem,
 } from "@opensteer/client/connections";
 import {
   PluginSignInDismissed,
@@ -108,6 +108,7 @@ import {
   personalSessionFrom,
   type PersonalSessionStore,
 } from "./personal-session-store.js";
+import { checkpointDenials, type CurrentCheckpointSession } from "./personal-checkpoint-files.js";
 import { createCollapsedTaskGroups } from "./collapsed-task-groups.js";
 import { createQuietSeen, type QuietSeen } from "./quiet-seen-file.js";
 import { createUsageNoticesFile } from "./usage-notices-file.js";
@@ -250,7 +251,7 @@ export interface MobileClientOptions {
   readonly oauthIdentity: NativeOAuthIdentity;
   readonly openAuthorization: (url: string, callback?: string) => Promise<void>;
   readonly openIntegrationAuthorization: (url: string, signal?: AbortSignal) => Promise<string>;
-  readonly privateFiles: PrivateFilesystem;
+  readonly privateFiles: ListingPrivateFilesystem;
   readonly randomBytes: (size: number) => Uint8Array;
   readonly records: SecureRecordStore;
   /**
@@ -320,6 +321,7 @@ export class MobileClient {
   readonly #authStore: ProtectedAuthStore;
   readonly #fence: HostAttachmentFence;
   readonly #host: MobileHostPort;
+  readonly #denials: ReturnType<typeof checkpointDenials> | undefined;
   readonly #desktopUpdates = new Map<DeploymentId, DesktopUpdates>();
   readonly #iphoneApps: IphoneAppsOwner | null;
   readonly #integrationAttempts: IntegrationAuthorizationAttempts;
@@ -634,6 +636,9 @@ export class MobileClient {
       // The account's list names the computer Opensteer moved to; the catalog follows it.
       onMoved: () => void this.directoryRefresh.request("host-moved").catch(() => undefined),
     });
+    if (this.#host.clearPersonalStreamCache) {
+      this.#denials = checkpointDenials(options.privateFiles, this.#host.clearPersonalStreamCache);
+    }
     this.#fence = new HostAttachmentFence({
       catalog: this.catalog,
       // Resolve identity and routing before credential refresh can contact a
@@ -1117,7 +1122,7 @@ export class MobileClient {
   async foregrounded(): Promise<void> {
     this.#connection?.wake();
     void this.#notificationPreviews?.reconcile().catch(noop);
-    await this.directoryRefresh.request("app-focus");
+    await Promise.all([this.#denials?.retry(), this.directoryRefresh.request("app-focus")]);
   }
 
   /**
@@ -2449,7 +2454,7 @@ export class MobileClient {
         await this.sessions.clear(id);
         this.#credentialsGeneration += 1;
         if (this.#attachedDeploymentId === id) this.#disposeHostClient();
-        await this.#host.clearPersonalStreamCache?.(id);
+        await this.#denials?.invalidate(id);
       }
     } catch (error) {
       await this.#republish();
@@ -2478,7 +2483,7 @@ export class MobileClient {
         await this.sessions.clear(id);
         this.#credentialsGeneration += 1;
         if (this.#attachedDeploymentId === id) this.#disposeHostClient();
-        await this.#host.clearPersonalStreamCache?.(id);
+        await this.#denials?.invalidate(id);
       }
     } catch (error) {
       await this.#republish();
@@ -2619,6 +2624,10 @@ export class MobileClient {
     }
   }
 
+  guardCheckpointSession(current: CurrentCheckpointSession): CurrentCheckpointSession {
+    return this.#denials?.guard(current) ?? current;
+  }
+
   /** Stop showing this login before deleting its cached tasks and transcripts. */
   async #clearPrivateState(id: DeploymentId): Promise<void> {
     this.#changingLogins.add(id);
@@ -2627,7 +2636,7 @@ export class MobileClient {
       this.#state = { ...this.#state, selection: { ...this.#state.selection, hostClient: null } };
       for (const listener of this.#listeners) listener();
     }
-    await this.#host.clearPersonalStreamCache?.(id).catch(noop);
+    await this.#denials?.invalidate(id);
   }
 
   #clearAccountPrivateState(): Promise<void> {

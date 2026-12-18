@@ -14,7 +14,10 @@ import {
 import { onTestFinished, vi } from "vitest";
 import { MobileClient } from "../src/client/mobile-client.js";
 import { createNetworkHostPort, type MobileHostPort } from "../src/client/host-port.js";
-import { fileCheckpointStorage } from "../src/client/personal-checkpoint-files.js";
+import {
+  fileCheckpointStorage,
+  type CurrentCheckpointSession,
+} from "../src/client/personal-checkpoint-files.js";
 import { createSecureRecordStore } from "../src/platform/secure-record-store.js";
 import { MemorySecureStore } from "../src/platform/memory-secure-store.js";
 import { asInput, testDeploymentConnection } from "./deployment-fixtures.js";
@@ -25,6 +28,7 @@ export async function offlineAttachment(
   read?: Promise<void>,
   difference?: "viewer" | "session",
   account?: NonNullable<ReturnType<MobileClient["oauth"]["accountIdentity"]>>,
+  files = new MemoryPrivateFilesystem(),
 ) {
   const home = new MockPersonalHost();
   const original = home.client.scopedShell();
@@ -50,12 +54,9 @@ export async function offlineAttachment(
   const { deploymentId, viewerId, epoch } = state;
   const threadId = state.tasks.find(({ id }) => home.client.scopedDetail(id)?.items.length)!.id;
   const identity = { deploymentId, viewerId, epoch };
-  const files = new MemoryPrivateFilesystem();
+  let session: CurrentCheckpointSession = async () => ({ kind: "held", label: "saved-login" });
   const cache = createPersonalStreamCache(
-    fileCheckpointStorage(files, "/checkpoints", async () => ({
-      kind: "held",
-      label: "saved-login",
-    })),
+    fileCheckpointStorage(files, "/checkpoints", (id) => session(id)),
   );
   if (saved) {
     const detail = home.client.scopedDetail(threadId)!;
@@ -158,6 +159,7 @@ export async function offlineAttachment(
       };
     },
   });
+  session = client.guardCheckpointSession(session);
   onTestFinished(() => {
     client.dispose();
     home.dispose();

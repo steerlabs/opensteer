@@ -24,6 +24,8 @@ export interface DocumentDirectory {
 export interface DocumentFilesystem {
   /** The application's private storage root, as a `file://` URI. */
   readonly root: string;
+  /** A listing of the always-present app root that rejects on I/O errors. */
+  listRoot?(): Promise<readonly string[]>;
   directory(uri: string): DocumentDirectory;
   file(uri: string): DocumentFile;
   /**
@@ -200,6 +202,7 @@ export function createDocumentPrivateFilesystem(
     },
 
     async listFiles(path): Promise<readonly string[]> {
+      if (path === root && filesystem.listRoot) return filesystem.listRoot();
       const directory = filesystem.directory(within(path));
       let listed: readonly unknown[];
       try {

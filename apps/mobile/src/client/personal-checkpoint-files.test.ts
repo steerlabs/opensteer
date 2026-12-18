@@ -1,5 +1,6 @@
 import { credentialStorageError, type NativeOAuthManager } from "@opensteer/client/auth";
 import { createPersonalStreamCache, personalCacheFormat } from "@opensteer/client/host";
+import { createId } from "@opensteer/core";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { expect, test, vi } from "vitest";
 import { testDeploymentConnection } from "../../test-support/deployment-fixtures.js";
@@ -7,6 +8,7 @@ import { MemorySecureStore } from "../platform/memory-secure-store.js";
 import { createSecureRecordStore } from "../platform/secure-record-store.js";
 import { createPersonalSessionStore } from "./personal-session-store.js";
 import {
+  checkpointDenials,
   dropObsoleteCheckpoints,
   fileCheckpointStorage,
   personalSessionLabel,
@@ -40,6 +42,90 @@ async function saved(fs: MemoryPrivateFilesystem) {
     expect(await storage.write(key(scope), record(scope), guard)).toBe(true);
   return storage;
 }
+
+test("a clean launch checks Documents once across all sessions and never waits on erasure", async () => {
+  const files = new MemoryPrivateFilesystem();
+  const list = vi.spyOn(files, "listFiles");
+  const exists = vi.spyOn(files, "fileExists");
+  const read = vi.spyOn(files, "readFile");
+  const mark = vi.spyOn(files, "writeFileExclusive");
+  const erase = vi.fn(async () => {});
+  const denials = checkpointDenials(files, erase);
+  const current = denials.guard(signedIn("login"));
+  const a = createId("deployment");
+  const b = createId("deployment");
+  await expect(Promise.all([current(a), current(b), current(a)])).resolves.toEqual(
+    Array(3).fill(session("login")),
+  );
+  expect(list).toHaveBeenCalledExactlyOnceWith(files.root);
+  expect(exists).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+  expect(mark).not.toHaveBeenCalled();
+  expect(erase).not.toHaveBeenCalled();
+});
+
+test("an empty marker retries on startup and blocks just its Deployment through successful erasure", async () => {
+  const files = new MemoryPrivateFilesystem();
+  const id = createId("deployment");
+  const path = `${files.root}/${id}.deny`;
+  files.put(path, "");
+  const clearing = Promise.withResolvers<void>();
+  const erase = vi.fn(() => clearing.promise);
+  const denials = checkpointDenials(files, erase);
+  const current = denials.guard(signedIn("login"));
+  expect(await current(id)).toEqual(session(null));
+  expect(erase).toHaveBeenCalledExactlyOnceWith(id);
+  expect(await current(createId("deployment"))).toEqual(session("login"));
+  const joined = denials.invalidate(id);
+  expect(files.text(path)).toBe("");
+  clearing.resolve();
+  await joined;
+  expect(erase).toHaveBeenCalledOnce();
+  expect(files.text(path)).toBeNull();
+  expect(await current(id)).toEqual(session("login"));
+});
+
+test("unreadable denial state preserves files but refuses reads and writes until foreground", async () => {
+  const files = new MemoryPrivateFilesystem();
+  await saved(files);
+  const before = await onDisk(files);
+  vi.spyOn(files, "listFiles").mockRejectedValueOnce(new Error("Documents unavailable"));
+  const denials = checkpointDenials(files, async () => {});
+  const storage = fileCheckpointStorage(files, directory, denials.guard(signedIn("login-1")));
+  expect(await storage.read(key("shell"))).toBeNull();
+  expect(await storage.write(key("new"), "private", guard)).toBe(false);
+  expect(await onDisk(files)).toEqual(before);
+  await denials.retry();
+  expect(await storage.read(key("shell"))).toBe(record("shell"));
+});
+
+test("a failed erasure denies a held credential, including in-flight lookups, until the next wipe succeeds", async () => {
+  const files = new MemoryPrivateFilesystem();
+  const id = createId("deployment");
+  const path = `${files.root}/${id}.deny`;
+  const erase = vi.fn(async () => {}).mockRejectedValueOnce(new Error("Busy"));
+  const denials = checkpointDenials(files, erase);
+  const lookup = Promise.withResolvers<ReturnType<typeof session>>();
+  const entered = Promise.withResolvers<void>();
+  const current = denials.guard(() => {
+    entered.resolve();
+    return lookup.promise;
+  });
+  const reading = current(id);
+  await entered.promise;
+  await denials.invalidate(id);
+  lookup.resolve(session("login"));
+  expect(await reading).toEqual(session(null));
+  expect(files.text(path)).toBe("");
+  const storage = fileCheckpointStorage(files, directory, current);
+  const scope = JSON.stringify([66, id, "viewer", "e", "shell", null]);
+  const held = { ...guard, deploymentId: id };
+  expect(await storage.write(scope, "private", held)).toBe(false);
+  await denials.invalidate(id);
+  expect(erase).toHaveBeenCalledTimes(2);
+  expect(files.text(path)).toBeNull();
+  expect(await storage.write(scope, "fresh", held)).toBe(true);
+});
 
 test("keeps one file per scope and an interrupted write leaves the previous value", async () => {
   const fs = new MemoryPrivateFilesystem();

@@ -13,7 +13,11 @@ import {
   type PersonalStreamCache,
   type PersonalStreamCheckpoint,
 } from "./personal-stream-cache.js";
-import { ScopedPersonalStream, type PersonalResourcePort } from "./scoped-personal-stream.js";
+import {
+  savedStartWaitMs,
+  ScopedPersonalStream,
+  type PersonalResourcePort,
+} from "./scoped-personal-stream.js";
 import { memoryCheckpointStorage } from "../test-support/memory-checkpoint-storage.js";
 import { detailThread } from "../test-support/scoped-transcript-fixture.js";
 
@@ -1252,6 +1256,100 @@ test.each(["viewer", "session", "deployment", "epoch"])(
       ]);
       expect(transcript.getSnapshot().entries).toEqual([]);
       await vi.waitFor(() => expect(storage.values.size).toBe(0));
+    } finally {
+      client.dispose();
+    }
+  },
+);
+
+test.each([
+  "disconnect",
+  "disconnect after shell confirmation",
+  "disconnect after disk read",
+  "sign out",
+  "session refusal",
+  "viewer mismatch",
+  "task revocation",
+] as const)(
+  "an immediate transcript arriving after the subscription deadline and %s",
+  async (outcome) => {
+    const { cache } = await savedCache();
+    const gate = Promise.withResolvers<void>();
+    const attached =
+      Promise.withResolvers<Extract<ScopedClientMessage, { type: "client.attach" }>>();
+    const warm = warmClient(
+      {
+        ...cache,
+        load: async (key) => {
+          const held = await cache.load(key);
+          await gate.promise;
+          return held;
+        },
+      },
+      (_, message) => attached.resolve(message),
+      immediate,
+    );
+    const { client } = warm;
+    try {
+      await client.initialSavedState;
+      void client.load();
+      const attach = await attached.promise;
+      const socket = warm.socket();
+      if (outcome === "disconnect after shell confirmation") {
+        socket.deliver({
+          type: "host.synchronized",
+          scope: shellScope,
+          subscriptionId: "shell",
+          generation: attach.generation,
+          throughSequence: "1",
+        });
+      }
+      vi.useFakeTimers();
+      client.activateThread(threadId);
+      const transcript = client.getThreadTranscript(threadId)!;
+      const shown: number[] = [];
+      transcript.subscribe(() => shown.push(transcript.getSnapshot().entries.length));
+      await vi.advanceTimersByTimeAsync(savedStartWaitMs);
+      const sent = socket.sent.map((raw) => JSON.parse(raw) as ScopedClientMessage);
+      const subscription = sent.find((frame) => frame.type === "client.subscribe")!;
+      expect(subscription.scope).toEqual(threadScope);
+      expect(subscription.cursor).toBeUndefined();
+      if (outcome === "sign out") {
+        warm.fetch.mockImplementation(async () => Response.json({ ok: true, data: {} }));
+        await client.rpc["auth.signOut"]({});
+      } else if (outcome === "session refusal") {
+        socket.emit("close", { code: 4401, reason: "Session ended" });
+      } else if (outcome === "task revocation") {
+        socket.emit("close", {
+          code: 4003,
+          reason: personalAuthorityChangedReason([subscription.subscriptionId]),
+        });
+      } else {
+        if (outcome === "viewer mismatch") {
+          const user = { ...session.user, id: createId("user") };
+          const shell = fixture().shellSnapshot();
+          socket.deliver({
+            ...shell,
+            generation: attach.generation,
+            snapshot: { ...shell.snapshot, viewerId: user.id, session: { ...session, user } },
+          });
+          expect(client.getSnapshot().user?.id).toBe(user.id);
+        }
+        if (outcome === "disconnect after disk read") {
+          gate.resolve();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(transcript.getSnapshot().entries).toEqual([]);
+        }
+        socket.emit("close", { code: 1006, reason: "" });
+      }
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      if (outcome.startsWith("disconnect"))
+        expect(transcript.getSnapshot().entries).toHaveLength(1);
+      else {
+        expect(transcript.getSnapshot().entries).toEqual([]);
+        expect(shown.every((count) => count === 0)).toBe(true);
+      }
     } finally {
       client.dispose();
     }
