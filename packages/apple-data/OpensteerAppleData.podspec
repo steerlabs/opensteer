@@ -22,5 +22,5 @@ Pod::Spec.new do |s|
   s.source = { :git => '' }
   s.static_framework = true
   s.frameworks = 'EventKit', 'Contacts'
-  s.source_files = 'Sources/OpensteerAppleData/**/*.swift'
+  s.source_files = 'Sources/{OpensteerAppleData,OpensteerHelperWire}/**/*.swift'
 end

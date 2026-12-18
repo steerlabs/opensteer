@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
-import OpensteerAppleData
+import OpensteerHelperWire
 
 /// One `session.observe`.
 @WorkActor

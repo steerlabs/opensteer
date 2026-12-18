@@ -10,12 +10,13 @@ import { buildSwiftProducts } from "./build-swift-products.js";
  * OPENSTEER_DEV_TRUST to Swift. Distributable release builds require valid signing
  * input and never pass that condition. See docs/releases.md#signing. --sign, if supplied, must match the input identity.
  */
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { arch } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { computerUseHelperProtocolVersion } from "@opensteer/protocol";
 import { signedHelperProtocolVersionKey } from "../src/signed-helpers/metadata.js";
@@ -129,6 +130,7 @@ async function main(): Promise<void> {
     const authorizationPlugin = products[authorizationPluginProduct];
     if (!executable || !guardian || !installer || !installerTool || !authorizationPlugin)
       throw Error("Computer use compiler product missing");
+    await refusePersonalDataFrameworks(executable);
 
     try {
       await rm(staging, { force: true, recursive: true });
@@ -220,6 +222,21 @@ async function main(): Promise<void> {
           "the first time it asks for a grant.\n"),
   );
   process.stdout.write(`${output}\n`);
+}
+
+/**
+ * The app holding the Accessibility and Screen Recording grants must not be able to ask for the
+ * person's data too: that belongs to Opensteer Apple Data.
+ */
+async function refusePersonalDataFrameworks(executable: string): Promise<void> {
+  const { stdout } = await promisify(execFile)("/usr/bin/otool", [
+    "-arch",
+    "all",
+    "-L",
+    executable,
+  ]);
+  const linked = stdout.match(/\b(?:Contacts|EventKit)(?=\.framework\/)/gu);
+  if (linked) throw Error(`Computer Use must not link ${[...new Set(linked)].join(" or ")}`);
 }
 
 /** Release output is universal; development explicitly targets this host. */
