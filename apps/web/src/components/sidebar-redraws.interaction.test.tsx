@@ -81,7 +81,7 @@ it("updates memoized TaskRowItem link hrefs when switching tabs or toggling Talk
   const [first, second] = placeList(client.getSnapshot()).filter(isMockPage);
   expect(first && second, "two pages to switch between").toBeTruthy();
   await mount(`/${tabSearch(first!)}`);
-  const taskLink = () => element<HTMLAnchorElement>(".side-task .side-task__main");
+  const taskLink = () => element<HTMLAnchorElement>(".side-task[data-thread-id] .side-task__main");
   const initialHref = taskLink().getAttribute("href") ?? "";
   expect(initialHref).toContain(`panel=browser`);
   expect(initialHref).toContain(`tab=${first!.key}`);
