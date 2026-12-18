@@ -211,21 +211,23 @@ export class ServerPart {
         await this.assertServerSupported(runnerId, input.server.kind);
 
         const onTarget = await store.forComputer(input.owner, input.pluginId, runnerId);
-        const primary =
-          onTarget ?? (await store.get(input.owner, input.installationId ?? input.pluginId));
-        const before =
-          onTarget ??
-          (input.server.kind === "start" || primary?.descriptor?.kind === "start" ? primary : null);
-        const installationId =
-          before?.installationId ?? (primary ? createIntegrationId("server") : input.pluginId);
-        if (
-          input.server.kind === "start" &&
-          (await store.installations(input.owner, input.pluginId)).length > 1
-        )
+        const sandbox = input.command.type === "plugins.publish" && !!input.command.parts.sandbox;
+        const single = input.server.kind === "start" || sandbox;
+        const live = single ? await store.installations(input.owner, input.pluginId) : [];
+        if (live.length > 1)
           throw refused(
             "conflict",
-            "Choose one installation before publishing a page or start server.",
+            sandbox
+              ? "Choose one installation before publishing a sandbox."
+              : "Choose one installation before publishing a page or start server.",
           );
+        const primary =
+          live[0] ??
+          onTarget ??
+          (await store.get(input.owner, input.installationId ?? input.pluginId));
+        const before = single || primary?.descriptor?.kind === "start" ? primary : onTarget;
+        const installationId =
+          before?.installationId ?? (primary ? createIntegrationId("server") : input.pluginId);
         if (
           input.server.kind === "start" ||
           !before ||
@@ -285,7 +287,19 @@ export class ServerPart {
     const runnerId = await this.#options.runnerForDevice(input.deviceId);
     const plugin = await this.#plugins.get(input.owner, input.pluginId);
     if (!plugin?.version?.server) throw raisedBeforeEffect(notFound());
-    if (plugin.version.server.kind === "start" && plugin.placement)
+    if (
+      plugin.version.sandbox &&
+      plugin.placement &&
+      plugin.placement.computerId !== runnerId &&
+      input.command.type === "plugins.server.install"
+    )
+      throw raisedBeforeEffect(
+        refused(
+          "conflict",
+          "This plugin has a sandbox. Its server runs on one computer at a time.",
+        ),
+      );
+    if ((plugin.version.server.kind === "start" || plugin.version.sandbox) && plugin.placement)
       return this.place({
         ...input,
         installationId: plugin.placement.installationId,

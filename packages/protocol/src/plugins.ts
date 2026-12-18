@@ -152,6 +152,8 @@ export const PluginAccountReadinessSchema = z.enum([
 export const PluginServerSummaryViewSchema = z.object({
   computerId: RunnerIdSchema.nullable(),
   state: AppStateSchema,
+  /** Whether the server can run on several computers at once. */
+  multiple: z.boolean().optional(),
   // Kept for 0.1.998: accept summaries from older Homes until they retire.
   installations: z
     .array(

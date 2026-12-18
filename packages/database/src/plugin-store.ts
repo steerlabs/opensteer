@@ -106,6 +106,7 @@ export interface PluginInventoryItem {
   readonly sandbox: boolean;
   readonly pages: boolean;
   readonly server: boolean;
+  readonly serverKind: PluginServerDescriptor["kind"] | null;
   readonly transportId: string | null;
   readonly decision?: import("@opensteer/core").AccessDecision | null;
   readonly pageSource: PluginPageSource;
@@ -1070,6 +1071,7 @@ export class PluginStore {
         sql<boolean>`version.sandbox is not null`.as("sandbox"),
         sql<boolean>`version.pages is not null`.as("pages"),
         sql<boolean>`version.server is not null`.as("server"),
+        sql<PluginInventoryItem["serverKind"]>`version.server->>'kind'`.as("serverKind"),
         sql<string | null>`version.server->>'transportId'`.as("transportId"),
         sql<
           PluginInventoryItem["access"]

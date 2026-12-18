@@ -266,6 +266,7 @@ export class PluginToolHandlers {
                   installations?.[0]?.state ??
                   (row.server.installations?.length ? "stopped" : row.server.state),
                 computerId: null,
+                multiple: row.server.multiple,
                 ...(installations
                   ? { installations: installations.map((i) => ({ ...i, lastError: null })) }
                   : {}),

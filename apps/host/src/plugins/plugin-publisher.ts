@@ -420,6 +420,8 @@ export class PluginPublisher {
     if (current.version!.sandbox && !target.sandbox) throw sandboxStays();
     // Kept for 0.1.808: refuse activating a version with a server part on an unsupported computer
     // before stopping a waiting server or committing the version switch.
+    if (target.sandbox && target.server && current.installations.length > 1)
+      throw invalidPublication("Choose one installation before activating a sandbox.");
     if (target.server?.kind === "start" && current.installations.length > 1)
       throw invalidPublication("Choose one installation before activating a page or start server.");
     if (target.server)

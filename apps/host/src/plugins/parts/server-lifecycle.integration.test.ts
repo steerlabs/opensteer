@@ -1258,6 +1258,23 @@ async function twoInstallations(test: TestContext) {
   };
 }
 
+it("keeps the server called by a sandbox on one device", async (test) => {
+  const { f, owner, server, install, catalogue, summary } = await twoInstallations(test);
+  expect((await summary()).multiple).toBe(true);
+  const pluginId = await versioned(f, [attached]);
+  await sql`update plugin_versions set sandbox='{"deploymentId":"fixture"}'::jsonb where plugin_id=${pluginId}`.execute(
+    f.database,
+  );
+  await expect(
+    server.install({ ...install, pluginId, command: { ...install.command, pluginId } }),
+  ).rejects.toThrow("This plugin has a sandbox");
+  expect((await catalogue.row(owner, pluginId))?.summary.server).toMatchObject({
+    multiple: false,
+    installations: [{ deviceId: f.deviceId }],
+  });
+  expect((await catalogue.detail(owner, pluginId))?.server?.multiple).toBe(false);
+});
+
 it("asks before widening a saved installation rule while the plugin is off", async (test) => {
   const { f, owner, pluginId, change, view } = await twoInstallations(test);
   const set = async (key: string, edit: Parameters<typeof setAccessRule>[1]["change"]) => {

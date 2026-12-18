@@ -264,7 +264,13 @@ export class PluginCatalogue {
         version: item.version,
         hasPage: item.pageSource !== null,
         taskId: item.threadId,
-        server: item.server ? this.#summary(placement, item.installations) : null,
+        server: item.server
+          ? this.#summary(
+              placement,
+              item.installations,
+              !item.sandbox && item.serverKind !== "start",
+            )
+          : null,
         shared: item.shared,
         updatedAt: item.updatedAt.toISOString(),
       },
@@ -283,9 +289,11 @@ export class PluginCatalogue {
 
   #summary(
     placement: PluginPlacement | null,
-    installations: PluginRecord["installations"] = [],
+    installations: PluginRecord["installations"],
+    multiple: boolean,
   ): PluginServerSummaryView {
     return {
+      multiple,
       installations: installations.flatMap((row) =>
         row.deviceId && row.version !== null
           ? [
@@ -321,7 +329,11 @@ export class PluginCatalogue {
     if (!server) return null;
     const { placement } = plugin;
     return {
-      ...this.#summary(placement, plugin.installations),
+      ...this.#summary(
+        placement,
+        plugin.installations,
+        !plugin.version?.sandbox && server.kind !== "start",
+      ),
       kind: server.kind,
       desiredState: placement?.desiredState ?? "stopped",
       lastError: placement?.lastError?.slice(0, 2_000) ?? null,

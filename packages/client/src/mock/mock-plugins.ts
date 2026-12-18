@@ -1372,6 +1372,7 @@ export class MockPlugins {
       taskId: plugin.taskId ?? null,
       server: plugin.server
         ? {
+            multiple: plugin.sandbox === false && plugin.server.kind !== "start",
             installations: this.#installations(plugin),
             computerId: plugin.server.computerId,
             state: plugin.server.state,
@@ -1444,6 +1445,7 @@ export class MockPlugins {
         : null,
       server: plugin.server
         ? {
+            multiple: plugin.sandbox === false && plugin.server.kind !== "start",
             installations: this.#installations(plugin),
             computerId: plugin.server.computerId,
             state: plugin.server.state,
@@ -2178,6 +2180,15 @@ export class MockPlugins {
           command.type === "plugins.server.place" ? command.targetDeviceId : command.deviceId;
         const version = this.versions(plugin).find((row) => row.active)?.version ?? 1;
         const rows = this.#installations(plugin);
+        if (
+          command.type === "plugins.server.install" &&
+          plugin.sandbox !== false &&
+          rows.some((row) => row.deviceId !== deviceId)
+        )
+          throw refusal(
+            "conflict",
+            "This plugin has a sandbox. Its server runs on one computer at a time.",
+          );
         const installations = rows.filter(
           (row) =>
             row.deviceId !== deviceId &&
