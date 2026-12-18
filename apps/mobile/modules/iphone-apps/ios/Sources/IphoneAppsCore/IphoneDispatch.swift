@@ -16,11 +16,30 @@ public final class IphoneDispatch: @unchecked Sendable {
   private let clock: any MonotonicClock
   private let providers: [String: any DataProvider]
   private let onWorkChange: (@Sendable () -> Void)?
+  private struct OpenSession {
+    let sessionId: String
+    let generation: UInt64
+  }
+  private struct PendingCall {
+    let sessionId: String
+    let sessionToken: UUID
+    let generation: UInt64
+    var cancelled: Bool
+  }
   private struct Request {
     let ticket: AdmissionTicket
     let sessionId: String?
+    let sessionToken: UUID?
     var task: Task<JSONValue, Error>?
+    var writeStarted = false
   }
+  private enum DispatchAdmission {
+    case accepted(AdmissionTicket)
+    case refused(AdmissionDecision)
+    case dropped
+  }
+  private var openSessions: [UUID: OpenSession] = [:]
+  private var pendingCalls: [String: PendingCall] = [:]
   private var requests: [String: Request] = [:]
 
   public init(gate: AdmissionGate, clock: any MonotonicClock,
@@ -35,22 +54,109 @@ public final class IphoneDispatch: @unchecked Sendable {
     InvokeRules.apps.contains(definitionId) && providers[definitionId] != nil
   }
 
-  public func cancel(_ requestId: String) {
+  /// Registers a live MCP session token so admission and write-start can atomically
+  /// fence against `cancelSession` and `cancelAll`.
+  public func openSession(_ token: UUID, sessionId: String, generation: UInt64) {
     lock.lock()
-    let request = requests[requestId]
-    let decision = gate.cancel(request?.ticket)
-    if decision == .notStarted { requests.removeValue(forKey: requestId) }
+    openSessions[token] = OpenSession(sessionId: sessionId, generation: generation)
     lock.unlock()
-    // A write that crossed its fence still reports its actual outcome.
-    if decision == .notStarted { request?.task?.cancel(); onWorkChange?() }
   }
 
-  public func cancelSession(_ sessionId: String) {
+  /// Reserves an MCP call before permission resolution or admission so a concurrent
+  /// `notifications/cancelled` or session close stops it before it can be admitted.
+  public func prepareCall(callId: String, sessionId: String, sessionToken: UUID, generation: UInt64) -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    guard openSessions[sessionToken] != nil else { return false }
+    pendingCalls[callId] = PendingCall(
+      sessionId: sessionId,
+      sessionToken: sessionToken,
+      generation: generation,
+      cancelled: false
+    )
+    return true
+  }
+
+  public func finishCall(_ callId: String) {
     lock.lock()
-    let matching = requests.filter { $0.value.sessionId == sessionId }
+    pendingCalls.removeValue(forKey: callId)
+    lock.unlock()
+  }
+
+  public func isPendingCallCancelled(_ callId: String) -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    return pendingCalls[callId]?.cancelled == true
+  }
+
+  public func cancel(_ requestId: String) {
+    lock.lock()
+    if pendingCalls[requestId] != nil {
+      pendingCalls[requestId]?.cancelled = true
+    }
+    let request = requests[requestId]
+    let decision = gate.cancel(request?.ticket)
+    let stopped = decision == .notStarted && request?.writeStarted != true
+    if stopped { requests.removeValue(forKey: requestId) }
+    lock.unlock()
+    // A write that crossed its fence still reports its actual outcome.
+    if stopped { request?.task?.cancel(); onWorkChange?() }
+  }
+
+  /// Ends the session token (when supplied) and cancels every request for that session
+  /// that has not crossed its write fence. Returns `true` when no write in the session
+  /// had already started, or `false` when an already-started write could not be stopped.
+  @discardableResult
+  public func cancelSession(_ sessionId: String, token: UUID? = nil) -> Bool {
+    lock.lock()
+    if let token {
+      openSessions.removeValue(forKey: token)
+      pendingCalls = pendingCalls.filter { $0.value.sessionToken != token }
+    } else {
+      let matchingTokens = openSessions.compactMap { $0.value.sessionId == sessionId ? $0.key : nil }
+      for matchingToken in matchingTokens {
+        openSessions.removeValue(forKey: matchingToken)
+      }
+      pendingCalls = pendingCalls.filter { $0.value.sessionId != sessionId }
+    }
+    let matching = requests.filter { _, request in
+      if let token {
+        return request.sessionToken == token || request.sessionId == sessionId
+      }
+      return request.sessionId == sessionId
+    }
+    var cancelled: [Request] = []
+    var hasStartedWrite = false
+    for (id, request) in matching {
+      let decision = gate.cancel(request.ticket)
+      if decision == .alreadyStarted || request.writeStarted {
+        hasStartedWrite = true
+      } else {
+        requests.removeValue(forKey: id)
+        cancelled.append(request)
+      }
+    }
+    lock.unlock()
+    for request in cancelled { request.task?.cancel() }
+    if !cancelled.isEmpty { onWorkChange?() }
+    return !hasStartedWrite
+  }
+
+  public func cancelAll(generation: UInt64? = nil) {
+    lock.lock()
+    if let generation {
+      let matchingTokens = openSessions.compactMap { $0.value.generation == generation ? $0.key : nil }
+      for matchingToken in matchingTokens {
+        openSessions.removeValue(forKey: matchingToken)
+      }
+      pendingCalls = pendingCalls.filter { $0.value.generation != generation }
+    } else {
+      openSessions.removeAll()
+      pendingCalls.removeAll()
+    }
+    let matching = requests.filter { generation == nil || $0.value.ticket.generation == generation }
     var cancelled: [Request] = []
     for (id, request) in matching {
-      if gate.cancel(request.ticket) != .alreadyStarted {
+      let decision = gate.cancel(request.ticket)
+      if decision != .alreadyStarted && !request.writeStarted {
         requests.removeValue(forKey: id)
         cancelled.append(request)
       }
@@ -60,25 +166,51 @@ public final class IphoneDispatch: @unchecked Sendable {
     if !cancelled.isEmpty { onWorkChange?() }
   }
 
-  public func cancelAll(generation: UInt64? = nil) {
-    lock.lock()
-    let removed = requests.filter { generation == nil || $0.value.ticket.generation == generation }
-    for (id, request) in removed {
-      _ = gate.cancel(request.ticket)
-      requests.removeValue(forKey: id)
+  private func admit(
+    _ callId: String,
+    sessionId: String?,
+    sessionToken: UUID?,
+    fence: String,
+    timeoutMs: Int,
+    effect: DataEffect
+  ) -> DispatchAdmission {
+    lock.lock(); defer { lock.unlock() }
+    let pending = pendingCalls.removeValue(forKey: callId)
+    if let sessionToken {
+      guard openSessions[sessionToken] != nil else { return .dropped }
     }
-    lock.unlock()
-    for request in removed.values { request.task?.cancel() }
-    if !removed.isEmpty { onWorkChange?() }
+    if pending?.cancelled == true { return .dropped }
+    guard requests[callId] == nil else { return .refused(.busy) }
+    // Admission and registration share a turn with cancel/close/cancelAll, so
+    // teardown cannot run between checking the session, accepting a ticket, and
+    // finding the task it owns.
+    let decision = gate.admit(fence: fence, timeoutMs: timeoutMs, effect: effect)
+    switch decision {
+    case .accepted(let ticket):
+      requests[callId] = Request(ticket: ticket, sessionId: sessionId, sessionToken: sessionToken)
+      return .accepted(ticket)
+    case .stale, .disconnected:
+      return .dropped
+    default:
+      return .refused(decision)
+    }
   }
 
-  private func admit(_ callId: String, sessionId: String?, fence: String, timeoutMs: Int, effect: DataEffect) -> AdmissionDecision {
+  private func beginWrite(callId: String, ticket: AdmissionTicket, sessionToken: UUID?) -> WriteStartDecision {
     lock.lock(); defer { lock.unlock() }
-    guard requests[callId] == nil else { return .busy }
-    // Admission and registration share a turn with cancelAll, so teardown
-    // cannot run between accepting a ticket and finding the task it owns.
-    let decision = gate.admit(fence: fence, timeoutMs: timeoutMs, effect: effect)
-    if let ticket = decision.ticket { requests[callId] = Request(ticket: ticket, sessionId: sessionId) }
+    if let sessionToken, openSessions[sessionToken] == nil {
+      if let request = requests[callId], request.ticket == ticket, !request.writeStarted {
+        _ = gate.cancel(ticket)
+        requests.removeValue(forKey: callId)
+      }
+      return .stale
+    }
+    guard var request = requests[callId], request.ticket == ticket else { return .stale }
+    let decision = gate.beginWrite(ticket)
+    if decision == .started {
+      request.writeStarted = true
+      requests[callId] = request
+    }
     return decision
   }
 
@@ -104,6 +236,7 @@ public final class IphoneDispatch: @unchecked Sendable {
   public func execute(
     callId: String,
     sessionId: String? = nil,
+    sessionToken: UUID? = nil,
     fence: AuxiliaryFence,
     receivedAt: UInt64,
     timeoutMs: Int,
@@ -118,8 +251,13 @@ public final class IphoneDispatch: @unchecked Sendable {
   ) async -> Result<JSONValue, IphoneDispatchFailure> {
     let elapsed = Int((clock.now() - receivedAt) / 1_000_000)
     let remainingMs = timeoutMs - elapsed
-    let decision = admit(callId, sessionId: sessionId, fence: fence.tag, timeoutMs: remainingMs, effect: effect)
-    guard let ticket = decision.ticket else {
+    let ticket: AdmissionTicket
+    switch admit(callId, sessionId: sessionId, sessionToken: sessionToken, fence: fence.tag, timeoutMs: remainingMs, effect: effect) {
+    case .accepted(let accepted):
+      ticket = accepted
+    case .dropped:
+      return .failure(.dropped)
+    case .refused(let decision):
       let sentence = decision == .background ? AdmissionGate.backgroundSentence(name: deviceName)
         : "This iPhone could not start that request."
       return .failure(.helper(HelperError(.failed, sentence)))
@@ -149,8 +287,13 @@ public final class IphoneDispatch: @unchecked Sendable {
       return .failure(.helper(HelperError(.unsupported, "This iPhone does not serve that app.")))
     }
     let budget = WorkBudget(requestEnd: Date().addingTimeInterval(Double(max(0, remainingMs - 1_000)) / 1_000),
-      writeStart: { [gate] in
-        guard gate.beginWrite(ticket) == .started else {
+      writeStart: { [self] in
+        switch self.beginWrite(callId: callId, ticket: ticket, sessionToken: sessionToken) {
+        case .started:
+          return
+        case .stale:
+          throw CancellationError()
+        case .background, .leaseExpired, .deadline:
           throw HelperError(.failed, AdmissionGate.backgroundSentence(name: deviceName))
         }
       })

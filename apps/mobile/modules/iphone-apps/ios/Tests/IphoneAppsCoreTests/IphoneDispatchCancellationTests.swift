@@ -37,6 +37,23 @@ final class IphoneDispatchCancellationTests: XCTestCase {
     XCTAssertEqual((result?["result"] as? [String: Any])?["kind"] as? String, "ok")
   }
 
+  func testHostCancelBeforeWriteFenceStopsInvokeWriteAndDropsReply() async throws {
+    let entered = expectation(description: "provider entered before write fence")
+    let cancelled = expectation(description: "invoke write cancelled before fence")
+    let provider = SuspendedProvider(started: entered, cancelled: cancelled, writeAfterResume: true)
+    let (dispatch, gate, fence) = try setup(provider)
+    let call = Task { await dispatch.run(frame(fence, write: true), fence: fence, receivedAt: 0,
+      permission: .granted, deviceName: "Test iPhone") }
+    await fulfillment(of: [entered], timeout: 1)
+    dispatch.cancel("request")
+    await fulfillment(of: [cancelled], timeout: 1)
+    provider.finish()
+    let result = await call.value
+    XCTAssertNil(result)
+    XCTAssertEqual(provider.writeStartedCount, 0)
+    XCTAssertEqual(gate.inFlight, 0)
+  }
+
   func testCancelledCompletionCannotForgetReplacement() async throws {
     let started = expectation(description: "two calls started"); started.expectedFulfillmentCount = 2
     let cancelled = expectation(description: "both cancelled"); cancelled.expectedFulfillmentCount = 2
@@ -101,26 +118,40 @@ private final class SuspendedProvider: DataProvider, @unchecked Sendable {
   private let lock = NSLock()
   private var continuations: [CheckedContinuation<JSONValue, Error>?] = []
   private var cancellations = 0
+  private var writesStarted = 0
   let started: XCTestExpectation
   let cancelled: XCTestExpectation?
   let write: Bool
+  let writeAfterResume: Bool
   var firstStarted: XCTestExpectation?
   var cancelCount: Int { lock.lock(); defer { lock.unlock() }; return cancellations }
-  init(started: XCTestExpectation, cancelled: XCTestExpectation? = nil, write: Bool = false) {
-    self.started = started; self.cancelled = cancelled; self.write = write
+  var writeStartedCount: Int { lock.lock(); defer { lock.unlock() }; return writesStarted }
+  init(started: XCTestExpectation, cancelled: XCTestExpectation? = nil, write: Bool = false, writeAfterResume: Bool = false) {
+    self.started = started; self.cancelled = cancelled; self.write = write; self.writeAfterResume = writeAfterResume
   }
   func invoke(operation: String, arguments: [String: JSONValue], budget: WorkBudget) async throws -> JSONValue {
-    if write { try budget.startWrite() }
-    return try await withTaskCancellationHandler {
+    if write {
+      try budget.startWrite()
+      lock.withLock { writesStarted += 1 }
+    }
+    let result = try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
-        lock.lock(); continuations.append(continuation); let first = continuations.count == 1; lock.unlock()
+        let first = lock.withLock { () -> Bool in
+          continuations.append(continuation)
+          return continuations.count == 1
+        }
         started.fulfill()
         if first { firstStarted?.fulfill() }
       }
     } onCancel: {
-      self.lock.lock(); self.cancellations += 1; self.lock.unlock()
+      self.lock.withLock { self.cancellations += 1 }
       self.cancelled?.fulfill()
     }
+    if writeAfterResume {
+      try budget.startWrite()
+      lock.withLock { writesStarted += 1 }
+    }
+    return result
   }
   func finish(index: Int = 0) {
     lock.lock()
