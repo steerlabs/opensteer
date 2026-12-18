@@ -102,6 +102,7 @@ export function localPlan(
     commands.push(
       ["--filter", "@opensteer/desktop", "build:computer-use-helper"],
       ["--filter", "@opensteer/desktop", "build:passwords-broker"],
+      ["--filter", "@opensteer/desktop", "build:apple-data-helper"],
     );
   const nodeTests = tests.filter((p) => /\.test\.[cm]js$/.test(p));
   if (nodeTests.length) commands.push(["exec", "node", "--test", ...nodeTests]);

@@ -70,7 +70,9 @@
       "vitest": [
         "tests/helper-data-contracts.test.ts",
         "packages/protocol/src/computer-use-helper-wire.test.ts",
+        "packages/protocol/src/apple-data-helper-wire.test.ts",
         "packages/protocol/src/passwords-broker-wire.test.ts",
+        "apps/desktop/src/apple-data/",
         "apps/desktop/src/computer-use/",
         "apps/desktop/src/passwords/"
       ],
@@ -82,6 +84,7 @@
         "scripts/mac-app-tree.py",
         "scripts/install.sh",
         "apps/desktop/native/computer-use/Tests/Fixtures/helper-wire.json",
+        "apps/desktop/native/apple-data-helper/Tests/Fixtures/apple-data-wire.json",
         "apps/desktop/native/passwords/Tests/Fixtures/passwords-wire.json",
         "packages/core/src/fixtures/notification-preview-v1.json",
         "packages/media/fixtures/wire-vectors.json",
@@ -137,6 +140,18 @@
       "extra": ["apps/desktop/package.json"]
     },
     {
+      "task": "apple-data-helper",
+      "timeout": 10,
+      "swift": [
+        "apps/desktop/native/apple-data-helper",
+        "packages/apple-data",
+        "packages/macos-signing"
+      ],
+      "tests": ["apps/desktop/native/apple-data-helper"],
+      "scripts": ["apps/desktop/scripts/build-apple-data-helper.ts"],
+      "extra": ["apps/desktop/package.json", "apps/web/public/computer-use.png"]
+    },
+    {
       "task": "release-native",
       "timeout": 28,
       "runner": "macos-26",
@@ -145,6 +160,7 @@
         "apps/desktop/native/computer-use",
         "apps/desktop/native/passwords",
         "apps/desktop/native/dictation",
+        "apps/desktop/native/apple-data-helper",
         "packages/apple-data",
         "packages/apple-dictation",
         "packages/macos-signing"
@@ -154,7 +170,8 @@
         "apps/desktop/scripts/release-native-cache-inputs.ts",
         "apps/desktop/scripts/build-computer-use-helper.ts",
         "apps/desktop/scripts/build-passwords-broker.ts",
-        "apps/desktop/scripts/build-dictation-helper.ts"
+        "apps/desktop/scripts/build-dictation-helper.ts",
+        "apps/desktop/scripts/build-apple-data-helper.ts"
       ],
       "extra": ["apps/desktop/native/passkeys"]
     }
