@@ -1636,7 +1636,7 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
         .selectFrom("pluginServerTools as tool")
         .leftJoin("pluginServerToolDefinitions as catalogue", (join) =>
           join
-            .onRef("catalogue.pluginId", "=", "tool.pluginId")
+            .onRef("catalogue.installationId", "=", "tool.installationId")
             .onRef("catalogue.version", "=", "tool.version")
             .onRef("catalogue.generation", "=", "tool.generation"),
         )

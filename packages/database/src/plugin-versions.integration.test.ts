@@ -1,3 +1,9 @@
+import { createIntegrationId } from "@opensteer/integration-core/ids";
+import { sql } from "kysely";
+import { createId } from "@opensteer/core";
+import { requireSelfDeviceId, upsertSelfDeviceInTransaction } from "./device-inventory-store.js";
+import { connectionGrantsAsHeld } from "./resource-access.js";
+import { runnerTransportGrantAccess } from "./agent-grant-targets.js";
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { appKvMaxKeysPerApp, appKvMaxValueBytes } from "@opensteer/core";
@@ -556,4 +562,126 @@ it("tells the Host a removed plugin's connection ended, in the commit that hides
     await database.destroy();
     await clone.drop();
   }
+});
+
+it("a device grant reaches just its installation, an installed plugin grant reaches both", async () => {
+  await withStore(async ({ store, database, publisher, scope }) => {
+    const { userId: ownerId, runnerId: computerId } = publisher;
+    const other = createId("runner");
+    await sql`insert into runners(id,owner_kind,owner_user_id,name,kind,public_key_pem,public_key_fingerprint,enrollment_token_hash,capabilities,allowed_modules,module_descriptors,connection_generation)
+    select ${other},'user',${ownerId},'Other','local','other-key','other-fingerprint','other-token',capabilities,allowed_modules,module_descriptors,1 from runners where id=${computerId}`.execute(
+      database,
+    );
+    await upsertSelfDeviceInTransaction(database, other, {
+      reach: "nobody",
+      commands: false,
+      forwarding: false,
+      shares: [],
+    });
+    const server = {
+      kind: "attach",
+      launch: { type: "streamable-http", url: "http://127.0.0.1:4012/mcp", headers: {} },
+    } as const;
+    const { pluginId, version } = await publishTestPlugin(database, {
+      ...scope,
+      ownerId,
+      name: "Two computers",
+      publishKey: "both",
+      pageSource: null,
+      server,
+      computerId,
+    });
+    const servers = new PluginServerStore(database);
+    const installationId = createIntegrationId("server");
+    const staged = await servers.stage({
+      ownerId,
+      pluginId,
+      installationId,
+      computerId: other,
+      descriptor: server,
+      version,
+    });
+    await commitPersonalMutation(database, (tx) =>
+      servers.commitPlacement(tx, {
+        ownerId,
+        pluginId,
+        installationId,
+        version,
+        stagedServer: { ...staged, tools: [] },
+      }),
+    );
+    const ids = (
+      await store.inventoryPage(ownerId, { limit: 1, serverProviderId: installationId })
+    ).items[0]!.installations.map((i) => i.installationId);
+    expect(ids).toEqual([pluginId, installationId]);
+    for (const id of ids) {
+      const placement = (await servers.get(ownerId, id))!;
+      await commitPersonalMutation(database, (tx) =>
+        servers.replaceTools(tx, placement, id, {
+          definitions: { Query: { type: "string", description: id } },
+          tools: [
+            {
+              id: createIntegrationId("tool"),
+              connectionId: null,
+              name: "search",
+              title: id,
+              description: "Search",
+              annotations: { readOnlyHint: true },
+              status: "active",
+              inputSchema: { type: "object", properties: { query: { $ref: "#/$defs/Query" } } },
+              outputSchema: null,
+            },
+          ],
+        }),
+      );
+      await servers.writeSecrets({
+        ownerId,
+        pluginId,
+        installationId: id,
+        computerId: placement.computerId,
+        generation: placement.generation,
+        transportId: pluginId,
+        update: async () => Buffer.from(id),
+      });
+    }
+    for (const id of ids) {
+      const placement = (await servers.get(ownerId, id))!;
+      expect(await servers.tools(ownerId, id)).toMatchObject([{ title: id, installationId: id }]);
+      expect(
+        await servers.toolDefinitions(ownerId, id, version, placement.generation),
+      ).toMatchObject({ Query: { description: id } });
+      expect(await servers.readSecrets(ownerId, id, placement.computerId, pluginId)).toEqual(
+        Buffer.from(id),
+      );
+    }
+    const [a, b, both] = await connectionGrantsAsHeld(database, ownerId, [
+      {
+        scope: "selected",
+        tasks: false,
+        resources: [{ kind: "device", deviceId: await requireSelfDeviceId(database, computerId) }],
+      },
+      {
+        scope: "selected",
+        tasks: false,
+        resources: [{ kind: "device", deviceId: await requireSelfDeviceId(database, other) }],
+      },
+      {
+        scope: "selected",
+        tasks: false,
+        resources: [{ kind: "plugin", target: { kind: "installed", pluginId }, access: "read" }],
+      },
+    ]);
+    expect(ids.map((id) => runnerTransportGrantAccess(a!, id))).toEqual(["read-write", null]);
+    expect(ids.map((id) => runnerTransportGrantAccess(b!, id))).toEqual([null, "read-write"]);
+    expect(ids.map((id) => runnerTransportGrantAccess(both!, id))).toEqual(["read", "read"]);
+    await servers.setDesiredState({
+      ownerId,
+      pluginId,
+      installationId,
+      expectedGeneration: staged.generation,
+      desiredState: "stopped",
+    });
+    expect((await servers.get(ownerId, pluginId))?.desiredState).toBe("running");
+    expect((await servers.get(ownerId, installationId))?.desiredState).toBe("stopped");
+  });
 });

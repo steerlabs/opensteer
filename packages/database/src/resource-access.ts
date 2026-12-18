@@ -179,21 +179,23 @@ export function grantCoverage(
         on drivers.device_id = whole.id and drivers.role = 'self' and drivers.detached_at is null
       join runners on runners.id = drivers.runner_id and runners.revoked_at is null
     ), reached_servers as (
-      select placement.plugin_id, true as writes, null::jsonb as tools
+      select placement.installation_id, true as writes, null::jsonb as tools
       from held join plugin_servers placement on placement.computer_id = held.runner_id
       union all
-      select entry->'target'->>'pluginId', entry->>'access' = 'read-write', entry->'tools'
-      from named where entry->>'kind' = 'plugin' and entry->'target'->>'kind' = 'installed'
+      select installed.installation_id, entry->>'access' = 'read-write', entry->'tools'
+      from named join plugin_servers installed on installed.plugin_id = entry->'target'->>'pluginId' where entry->>'kind' = 'plugin' and entry->'target'->>'kind' = 'installed'
     ), server_parts as (
-      select plugin.id, coalesce(version.server->>'transportId', plugin.id) as transport_id,
+      select placement.plugin_id as id, nullif(placement.installation_id, placement.plugin_id) as installation_id,
+        case when placement.installation_id = plugin.id then coalesce(version.server->>'transportId', plugin.id)
+          else placement.installation_id end as transport_id,
         case when bool_or(reached.writes) then 'read-write' else 'read' end as access,
         case when bool_and(reached.tools is not null) then (jsonb_agg(reached.tools)->0) end as tools
-      from reached_servers reached join plugins plugin on plugin.id = reached.plugin_id
-      join plugin_servers placement on placement.plugin_id = plugin.id and placement.version = plugin.active_version
+      from reached_servers reached join plugin_servers placement on placement.installation_id = reached.installation_id
+      join plugins plugin on plugin.id = placement.plugin_id and placement.version = plugin.active_version and not placement.retired
       join plugin_versions version on (version.plugin_id, version.version) = (plugin.id, placement.version)
       where plugin.owner_id = ${ownerUserId} and not plugin.deleting
         and (version.server->>'kind' in ('launch', 'attach') or version.server->'spec'->>'mcpPath' is not null)
-      group by plugin.id, transport_id
+      group by placement.installation_id, transport_id
     )
     select jsonb_build_object(
       'approvals', coalesce((select jsonb_agg(lower(approvals.id))
@@ -211,7 +213,7 @@ export function grantCoverage(
                 and approvals.computer_app->>'teamId' is not distinct from entry->'app'->>'teamId' end
             else approvals.computer_app is null end), '[]'::jsonb),
       'serverParts', coalesce((select jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-        'pluginId', id, 'transportId', transport_id, 'access', access, 'tools', tools))) from server_parts), '[]'::jsonb),
+        'pluginId', id, 'installationId', installation_id, 'transportId', transport_id, 'access', access, 'tools', tools))) from server_parts), '[]'::jsonb),
       'devices', coalesce((select jsonb_agg(distinct id) from live), '[]'::jsonb),
       'homes', coalesce((select jsonb_agg(distinct id) from live where device_kind = 'home'), '[]'::jsonb),
       'resources', coalesce((select jsonb_agg(resource) from (
@@ -251,6 +253,7 @@ const GrantCoverageSchema = z.object({
     .array(
       z.object({
         pluginId: z.string(),
+        installationId: z.string().optional(),
         transportId: z.string(),
         tools: z.array(z.string()).optional(),
         access: z.enum(["read", "read-write"]),
@@ -291,7 +294,10 @@ export function coveredPluginServers(grant: HeldGrant): readonly ServerPart[] {
 
 export function pluginServerAccess(grant: HeldGrant, id: string): ResourceAccessLevel | null {
   if (grant.scope === "everything") return "read-write";
-  return coveredPluginServers(grant).find((server) => server.pluginId === id)?.access ?? null;
+  return (
+    coveredPluginServers(grant).find((server) => (server.installationId ?? server.pluginId) === id)
+      ?.access ?? null
+  );
 }
 
 export type ExecutionGrantTarget =
@@ -397,10 +403,10 @@ export function intersectHeldGrants(ceiling: HeldGrant, parent: HeldGrant): Held
   const heldServers = coveredPluginServers(ceiling).flatMap((server) => {
     const access = intersectResourceAccess(
       server.access,
-      pluginServerAccess(parent, server.pluginId),
+      pluginServerAccess(parent, server.installationId ?? server.pluginId),
     );
     const parentServer = coveredPluginServers(parent).find(
-      (part) => part.pluginId === server.pluginId,
+      (part) => part.pluginId === server.pluginId && part.installationId === server.installationId,
     );
     const tools = intersectToolNames(server.tools, parentServer?.tools);
     return access ? [{ ...server, access, ...(tools ? { tools } : {}) }] : [];
@@ -3638,7 +3644,13 @@ async function commandPlugin(
     .select(["plugin.id", "plugin.originConnectionId", "plugin.activeVersion"])
     .$if(placement, (query) =>
       query
-        .leftJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
+        .leftJoin("pluginServers as placement", (join) =>
+          join
+            .onRef("placement.pluginId", "=", "plugin.id")
+            .on(
+              sql<boolean>`placement.installation_id = (select p.installation_id from plugin_servers p where p.plugin_id=plugin.id and not p.retired order by p.installation_id=p.plugin_id desc,p.installation_id limit 1)`,
+            ),
+        )
         .select("placement.computerId"),
     )
     .where("plugin.ownerId", "=", owner)
@@ -3651,6 +3663,7 @@ async function commandPlugin(
             eb.or([
               eb("plugin.id", "=", server),
               eb(sql<string | null>`version.server->>'transportId'`, "=", server),
+              sql<boolean>`exists(select 1 from plugin_servers i where i.plugin_id=plugin.id and i.installation_id=${server} and not i.retired)`,
             ]),
           ]),
     )
