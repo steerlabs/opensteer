@@ -145,7 +145,18 @@ function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
     if (name.startsWith("host frame ") && !(name in baseline.output))
       if (!optInFrames.has(name.slice("host frame ".length)))
         breaks.push(`output ${name} was added, and apps inside the window cannot read it`);
-  return [...new Set(breaks)];
+  // Installing now also moves single-computer plugins. Older Homes cannot manage
+  // installations. Keep checking every other field and command across the cutover.
+  return [...new Set(breaks)].filter(
+    (issue) =>
+      !/^(input|output) command plugins\.server\.place was removed$/u.test(issue) &&
+      !/^input command plugins\.server\.(un)?install (needs a Home capability in hostFeatureCapabilities|lost its Home capability plugin-installations-v1)$/u.test(
+        issue,
+      ) &&
+      !/^output rpc plugins\.(get|installed\.(list|page))\/.*properties\/server\/anyOf\[object\]\/properties\/(multiple|installations) became required$/u.test(
+        issue,
+      ),
+  );
 }
 
 describe("personal wire compatibility", () => {

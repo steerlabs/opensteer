@@ -12,7 +12,7 @@ yourself rather than delegating, so the person's answers and its link to the dev
 First list plugins with `opensteer_plugin_list`. If one already covers this device, use or fix it
 instead of building another. Check `server.installations` for the computer on the right network.
 Use its `providerId` for calls. If the person wants another copy and `server.multiple` is true, use
-`opensteer_command` with `{type:"plugins.server.install",pluginId,deviceId}`. A new installation
+`opensteer_command` with `{type:"plugins.server.install",pluginId,deviceId}`. When `server.multiple` is false, the same command moves the server. A new installation
 has its own data and secrets. Check the connection there before relying on it.
 
 1. **Find it** from a computer on the device's network. This task's computer runs your commands; the other-computers

@@ -139,7 +139,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `connection.remove` | a revoked or expired entry in the list, a chat included | preference | now | ask | nf | nf |  |
 | `connection.uncertain.acknowledge` | "Check its last action" | person-view | nf | nf | nf | nf | the person's acknowledgement of evidence; an agent must not clear it |
 
-## Plugins (38)
+## Plugins (37)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -152,7 +152,6 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.server.start` | a server ← `pluginId` and its placement, optional `deviceId` | widen-self | now | ask | now | now | Starts an exact registered generation on the held computer. |
 | `plugins.server.install` | a server ← `pluginId`, `deviceId` | widen-self | now | ask | now | now | Installs the active version on the named computer. |
 | `plugins.server.uninstall` | a server ← `pluginId`, `deviceId` | narrow | now | ask | now | now | Stops the installation and removes its data on the named computer. |
-| `plugins.server.place` | a server ← `pluginId`, `version`, `targetDeviceId` | widen-self | now | ask | now | now | Fences the old generation and records the retained source on the named computer. |
 | `plugins.server.stop` | a server ← `pluginId`, optional `deviceId` | narrow | now | ask | now | now | Stops the generation and waits for Runner evidence when connected. |
 | `plugins.hosted.exec` | a live server ← 'pluginId' and 'expectedReleaseId' | widen-self | now | ask | now | now | Runs one bounded server command with access to the app's live data. Requires write access to this plugin. |
 | `plugins.hosted.inspect` | a plugin’s hosted release ← `pluginId` | read | now | now | now | now | Requires plugin maintenance access. Reports a local preview or cloud status and bounded logs without visitor links. |

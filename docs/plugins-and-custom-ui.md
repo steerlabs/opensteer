@@ -41,8 +41,9 @@ provider identity when reconnecting.
 These settings apply to accounts a plugin uses on your behalf. A plugin can
 also have its own account or run a server on your computers. A server runs
 only where **Run tasks here** is on. A plugin can run on several computers,
-each with its own settings, secrets and data. A server that provides a page
-or works with a sandbox runs on one computer at a time.
+each with its own settings, secrets and data. A server that Opensteer starts on a port
+or that works with a sandbox runs on one computer at a time. Installing it
+on another computer moves it there.
 
 When you publish an update, offline computers catch up when they reconnect.
 Removing an installation deletes the plugin's data on that computer. Other

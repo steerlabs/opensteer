@@ -1147,13 +1147,11 @@ describeStore("one admission for Home commands", (it) => {
           ? { ...sample, input: { ...sample.input, plugin: pluginId } }
           : sample.type === "plugins.server.install" || sample.type === "plugins.server.uninstall"
             ? { ...sample, pluginId, deviceId: targetDeviceId }
-            : sample.type === "plugins.server.place"
-              ? { ...sample, pluginId, targetDeviceId }
-              : sample.type === "plugins.schedule.run"
-                ? { ...sample, pluginId, schedule: "tick" }
-                : sample.type === "plugins.publish" || "pluginId" in sample
-                  ? { ...sample, pluginId }
-                  : sample;
+            : sample.type === "plugins.schedule.run"
+              ? { ...sample, pluginId, schedule: "tick" }
+              : sample.type === "plugins.publish" || "pluginId" in sample
+                ? { ...sample, pluginId }
+                : sample;
       const answer = connectScreen.has(type)
         ? "not_found"
         : alwaysAsk.has(type) || (command.type === "plugins.access.set" && command.access === "all")

@@ -1278,7 +1278,7 @@ it("reads secret status only for the chosen installation", async (test) => {
   expect(read).toHaveBeenCalledWith(owner, id, otherRunnerId, pluginId);
 });
 
-it("keeps the server called by a sandbox on one device", async (test) => {
+it("moves a sandbox server on install and keeps one installation", async (test) => {
   const { f, owner, server, install, catalogue, summary } = await twoInstallations(test);
   expect((await summary()).multiple).toBe(true);
   const pluginId = await versioned(f, [attached]);
@@ -1287,10 +1287,10 @@ it("keeps the server called by a sandbox on one device", async (test) => {
   );
   await expect(
     server.install({ ...install, pluginId, command: { ...install.command, pluginId } }),
-  ).rejects.toThrow("This plugin has a sandbox");
+  ).resolves.toEqual({ version: 1 });
   expect((await catalogue.row(owner, pluginId))?.summary.server).toMatchObject({
     multiple: false,
-    installations: [{ deviceId: f.deviceId }],
+    installations: [{ deviceId: install.deviceId }],
   });
   expect((await catalogue.detail(owner, pluginId))?.server?.multiple).toBe(false);
 });
@@ -1472,17 +1472,15 @@ it("installs one server twice, preserves device rules and updates an offline cop
     ...stop,
     command: { type: "plugins.server.start", deviceId, pluginId, idempotencyKey: "start-second" },
   });
-  await server.place({
+  await server.uninstall({
     owner,
     pluginId,
-    runnerId: otherRunnerId,
-    version: 3,
+    deviceId: f.deviceId,
     command: {
-      type: "plugins.server.place",
-      targetDeviceId: deviceId,
+      type: "plugins.server.uninstall",
+      deviceId: f.deviceId,
       pluginId,
-      version: 3,
-      idempotencyKey: "legacy",
+      idempotencyKey: "remove-first",
     },
   });
   expect(await server.selectInstallation(owner, pluginId)).toBe(id);
@@ -1508,7 +1506,7 @@ it("installs one server twice, preserves device rules and updates an offline cop
   ).rejects.toThrow("This plugin runs on windows");
 });
 
-it("refuses publish, stage, place and activate before reserving, fencing, snapshotting or stopping, checking the actual stream (kept for 0.1.808)", async (test) => {
+it("refuses publish, stage, install and activate before reserving, fencing, snapshotting or stopping, checking the actual stream (kept for 0.1.808)", async (test) => {
   const f = await fixture(test);
   const { deviceId } = await f.database
     .selectFrom("deviceDrivers")
@@ -1756,7 +1754,7 @@ it("refuses publish, stage, place and activate before reserving, fencing, snapsh
   expect(await pluginsCount()).toBe(initialPlugins);
   expect(snapshotSpy).not.toHaveBeenCalled();
 
-  // 4. place(): moving an existing server (without snapshotDigest, so place() would otherwise
+  // 4. install(): moving an existing server (without snapshotDigest, so install() would otherwise
   // reserve a new version AND snapshot Agent home) onto an unsupported computer refuses first.
   primaryUnsupported = pluginServersUpdateReason;
   mcpUnsupported = pluginServersUpdateReason;
@@ -1764,16 +1762,14 @@ it("refuses publish, stage, place and activate before reserving, fencing, snapsh
   const versionsBefore = await f.plugins.versions(f.home.userId, existing.pluginId);
   const placementBefore = await f.store.get(f.home.userId, existing.pluginId);
   await expect(
-    server.place({
+    server.install({
       owner: f.home.userId,
       pluginId: existing.pluginId,
-      version: existing.version,
-      runnerId: otherRunnerId,
+      deviceId: otherDeviceId,
       command: {
-        type: "plugins.server.place",
+        type: "plugins.server.install",
         pluginId: existing.pluginId,
-        version: existing.version,
-        targetDeviceId: otherDeviceId,
+        deviceId: otherDeviceId,
         idempotencyKey: `place-refused-${randomUUID()}`,
       },
     }),

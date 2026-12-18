@@ -686,8 +686,6 @@ export class PluginOwnerApi {
           deviceId: command.deviceId,
         });
         return { type: command.type };
-      case "plugins.server.place":
-        return { type: command.type, ...(await publisher.place(context, command)) };
       case "plugins.hosted.exec":
         return hosting.exec(actor, command);
       case "plugins.hosted.inspect":
@@ -938,7 +936,6 @@ export const pluginCommandsAdmittedAtEffect: ReadonlySet<string> = new Set([
   "plugins.connection.set",
   "plugins.server.install",
   "plugins.server.uninstall",
-  "plugins.server.place",
   "plugins.hosted.exec",
   "plugins.hosted.inspect",
   "plugins.hosted.deploy",
@@ -979,7 +976,6 @@ const queuedForPerson: ReadonlySet<string> = new Set([
   "plugins.server.stop",
   "plugins.server.install",
   "plugins.server.uninstall",
-  "plugins.server.place",
   "plugins.hosted.deploy",
   "plugins.hosted.cancel",
   "plugins.hosted.remove",

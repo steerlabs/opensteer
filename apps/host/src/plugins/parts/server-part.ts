@@ -286,31 +286,22 @@ export class ServerPart {
 
   async install(input: ServerCommand & { deviceId: DeviceId }): Promise<{ version: number }> {
     const runnerId = await this.#options.runnerForDevice(input.deviceId);
-    const plugin = await this.#plugins.get(input.owner, input.pluginId);
-    if (!plugin?.version?.server) throw raisedBeforeEffect(notFound());
-    if (
-      plugin.version.sandbox &&
-      plugin.placement &&
-      plugin.placement.computerId !== runnerId &&
-      input.command.type === "plugins.server.install"
-    )
-      throw raisedBeforeEffect(
-        refused(
-          "conflict",
-          "This plugin has a sandbox. Its server runs on one computer at a time.",
-        ),
-      );
-    if ((plugin.version.server.kind === "start" || plugin.version.sandbox) && plugin.placement)
-      return this.place({
-        ...input,
-        installationId: plugin.placement.installationId,
-        version: plugin.version.version,
-        runnerId,
-      });
     return this.#mutations.run(input.pluginId, async () => {
+      const plugin = await this.#plugins.get(input.owner, input.pluginId);
+      if (!plugin?.version?.server) throw raisedBeforeEffect(notFound());
+      if ((plugin.version.server.kind === "start" || plugin.version.sandbox) && plugin.placement)
+        return this.#move(
+          {
+            ...input,
+            installationId: plugin.placement.installationId,
+            version: plugin.version.version,
+            runnerId,
+          },
+          false,
+        );
       const { store } = this.#options;
-      const descriptor = plugin.version!.server!;
-      const version = plugin.version!.version;
+      const descriptor = plugin.version.server;
+      const version = plugin.version.version;
       await this.#admit(store.database, input, runnerId);
       await this.assertServerSupported(runnerId, descriptor.kind, descriptor.platforms);
       const before = await store.forComputer(input.owner, input.pluginId, runnerId);
@@ -376,28 +367,6 @@ export class ServerPart {
     await this.deliverDataRemovals(runnerId);
   }
 
-  async place(
-    input: ServerCommand & {
-      readonly version: number;
-      readonly runnerId: RunnerId;
-    },
-  ): Promise<{ version: number }> {
-    // Kept for 0.1.998: older clients replace the set of installations with one.
-    if (input.command.type === "plugins.server.place" && !input.installationId) {
-      const rows = await this.#options.store.installations(input.owner, input.pluginId);
-      if (rows.length !== 1 || rows[0]!.installationId !== input.pluginId) {
-        const plugin = await this.#plugins.get(input.owner, input.pluginId);
-        if (plugin?.version?.version !== input.version) throw raisedBeforeEffect(notFound());
-        const result = await this.install({ ...input, deviceId: input.command.targetDeviceId });
-        for (const row of rows)
-          if (row.computerId !== input.runnerId && row.deviceId)
-            await this.uninstall({ ...input, deviceId: row.deviceId });
-        return result;
-      }
-    }
-    return this.#mutations.run(input.pluginId, () => this.#move(input, false));
-  }
-
   async #move(input: ServerCommand & { version: number; runnerId: RunnerId }, reinstall: boolean) {
     const { store, sources, files, agentHome } = this.#options;
     const before = await store.get(input.owner, input.installationId ?? input.pluginId);
@@ -422,7 +391,7 @@ export class ServerPart {
     if (!reinstall && before?.computerId === input.runnerId) return { version: input.version };
     const callerKey = input.authority?.caller.key ?? `person:${input.owner}`;
     const publishKey = JSON.stringify([
-      reinstall ? "server.install" : "server.place",
+      "server.install",
       "idempotencyKey" in input.command ? input.command.idempotencyKey : "",
     ]);
     const sameVersion = Boolean(plugin.version.sandbox);
@@ -1581,9 +1550,7 @@ export class ServerPart {
           ? command.deviceId
           : purpose === "stop"
             ? undefined
-            : command.type === "plugins.server.place"
-              ? command.targetDeviceId
-              : server?.targetDeviceId;
+            : server?.targetDeviceId;
     const placement = await admitServerPlacement(
       database,
       execution ?? person(input.owner),
@@ -1655,8 +1622,6 @@ export class ServerPart {
       const { type: _type, ...registration } = launch;
       const digest = await sources.snapshot(await source(), {
         name: "server",
-        // Kept for 0.1.998: the released Runner strictly parses this file. Home
-        // enforces platforms from the descriptor until those Runners retire.
         launch: registration,
       });
       return {

@@ -2659,29 +2659,6 @@
       }
     },
     {
-      "type": "plugins.server.place",
-      "family": "plugins",
-      "governs": "a server ← `pluginId`, `version`, `targetDeviceId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "widen-self",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "now"
-          }
-        }
-      ],
-      "note": "Fences the old generation and records the retained source on the named computer.",
-      "effect": {
-        "where": "outside",
-        "why": "plugin-owner-api.ts:1195 stops the old transport and may start the retained launch on the target",
-        "ongoing": true
-      }
-    },
-    {
       "type": "plugins.server.stop",
       "family": "plugins",
       "governs": "a server ← `pluginId`, optional `deviceId`",

@@ -2802,8 +2802,7 @@ export function commandHolds(type: CommandType, holder: CommandHolder): boolean 
   if (
     type === "plugins.publish" ||
     type === "plugins.server.start" ||
-    type === "plugins.server.install" ||
-    type === "plugins.server.place"
+    type === "plugins.server.install"
   )
     return grant.resources.some((entry) => entry.kind === "device");
   if (
@@ -3266,8 +3265,7 @@ async function commandReach(
     command.type === "plugins.server.start" ||
     command.type === "plugins.server.stop" ||
     command.type === "plugins.server.install" ||
-    command.type === "plugins.server.uninstall" ||
-    command.type === "plugins.server.place"
+    command.type === "plugins.server.uninstall"
   ) {
     const pluginId = command.pluginId;
     const placements = await database
@@ -3277,16 +3275,19 @@ async function commandReach(
           .onRef("version.pluginId", "=", "placement.pluginId")
           .onRef("version.version", "=", "placement.version"),
       )
-      .select(["placement.computerId", "placement.installationId", "version.server"])
+      .select([
+        "placement.computerId",
+        "placement.installationId",
+        "version.server",
+        "version.sandbox",
+      ])
       .where("placement.pluginId", "=", pluginId)
       .where("placement.retired", "=", false)
       .execute();
-    const deviceId =
-      command.type === "plugins.server.place" ? command.targetDeviceId : command.deviceId;
+    const deviceId = command.deviceId;
     const selected = deviceId ? await findPlacementRunner(database, deviceId) : undefined;
     if (deviceId && !selected) return outOfReach;
-    const installing =
-      command.type === "plugins.server.install" || command.type === "plugins.server.place";
+    const installing = command.type === "plugins.server.install";
     const placement = installing
       ? placements[0]
       : selected
@@ -3296,7 +3297,7 @@ async function commandReach(
           : undefined;
     if (!placement && !installing) return outOfReach;
     if (installing) {
-      const moving = command.type === "plugins.server.place" || placement?.server?.kind === "start";
+      const moving = placement?.sandbox || placement?.server?.kind === "start";
       if (moving) {
         for (const prior of placements)
           if (!(await reachesPluginForWrite(database, execution, pluginId, prior.computerId)))

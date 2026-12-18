@@ -184,16 +184,6 @@ export const commandResultReceipts: Partial<
       return result?.type === "plugins.server.install" ? result : undefined;
     },
   },
-  "plugins.server.place": {
-    capture: (output) => {
-      const result = PluginCommandResultSchema.safeParse(output).data;
-      return result?.type === "plugins.server.place" ? { status: "done", result } : undefined;
-    },
-    replay: (output) => {
-      const result = PluginCommandResultSchema.safeParse(output).data;
-      return result?.type === "plugins.server.place" ? result : undefined;
-    },
-  },
   "plugins.install": (output) => {
     const command = PluginCommandResultSchema.safeParse(output).data;
     if (command?.type !== "plugins.install") return undefined;

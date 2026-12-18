@@ -124,7 +124,6 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "plugins.server.start": "Start a plugin server",
   "plugins.server.install": "Install a plugin server",
   "plugins.server.uninstall": "Uninstall a plugin server",
-  "plugins.server.place": "Move a plugin server",
   "plugins.server.stop": "Stop a plugin server",
   "plugins.hosted.exec": "Run a command on a live app server",
   "plugins.hosted.inspect": "Check a plugin’s cloud release and logs",

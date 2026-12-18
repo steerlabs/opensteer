@@ -254,7 +254,7 @@ export class PluginToolHandlers {
     };
     const registryView = (id: string) => {
       const row = rows.get(id);
-      const installations = row?.server?.installations?.filter(
+      const installations = row?.server?.installations.filter(
         (i) => i.providerId && access(i.providerId) !== "off",
       );
       return {
@@ -265,7 +265,7 @@ export class PluginToolHandlers {
             ? {
                 state:
                   installations?.[0]?.state ??
-                  (row.server.installations?.length ? "stopped" : row.server.state),
+                  (row.server.installations.length ? "stopped" : row.server.state),
                 computerId: null,
                 multiple: row.server.multiple,
                 ...(installations

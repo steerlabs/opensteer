@@ -150,22 +150,20 @@ export const PluginAccountReadinessSchema = z.enum([
  * its computer is not connected.
  */
 export const PluginServerSummaryViewSchema = z.object({
+  // Kept for 0.1.998: mobile validates both computerId and state in every server view.
   computerId: RunnerIdSchema.nullable(),
   state: AppStateSchema,
   /** Whether the server can run on several computers at once. */
-  multiple: z.boolean().optional(),
-  // Kept for 0.1.998: accept summaries from older Homes until they retire.
-  installations: z
-    .array(
-      z.object({
-        deviceId: DeviceIdSchema,
-        state: AppStateSchema,
-        desiredState: z.enum(["running", "stopped"]),
-        lastError: z.string().nullable(),
-        version: z.number().int().positive(),
-      }),
-    )
-    .optional(),
+  multiple: z.boolean(),
+  installations: z.array(
+    z.object({
+      deviceId: DeviceIdSchema,
+      state: AppStateSchema,
+      desiredState: z.enum(["running", "stopped"]),
+      lastError: z.string().nullable(),
+      version: z.number().int().positive(),
+    }),
+  ),
 });
 export type PluginServerSummaryView = z.infer<typeof PluginServerSummaryViewSchema>;
 
@@ -915,14 +913,6 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     pluginId: PluginIdSchema,
     deviceId: DeviceIdSchema,
   }),
-  // Kept for 0.1.998: drop place once clients use install and uninstall.
-  z.strictObject({
-    type: z.literal("plugins.server.place"),
-    idempotencyKey,
-    pluginId: PluginIdSchema,
-    version: z.number().int().positive(),
-    targetDeviceId: DeviceIdSchema,
-  }),
   AppHostedExecSchema.extend({
     type: z.literal("plugins.hosted.exec"),
     idempotencyKey,
@@ -1135,7 +1125,6 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("plugins.server.stop") }),
   z.object({ type: z.literal("plugins.server.install"), version: z.number().int().positive() }),
   z.object({ type: z.literal("plugins.server.uninstall") }),
-  z.object({ type: z.literal("plugins.server.place"), version: z.number().int().positive() }),
   AppHostedExecResultSchema.extend({ type: z.literal("plugins.hosted.exec") }),
   z.object({
     type: z.literal("plugins.hosted.inspect"),

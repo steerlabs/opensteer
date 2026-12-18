@@ -35,7 +35,6 @@ it("fits a fully enabled Personal Host in the shipped deployment parsers", () =>
     "multi-mac-screen-drivers-v1",
     "automatic-models-v1",
     "plugin-account-access-v1",
-    "plugin-installations-v1",
     "model-access-v1",
     "notification-preview-v1",
     "tab-reopen-v1",

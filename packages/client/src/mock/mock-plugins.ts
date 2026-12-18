@@ -2212,7 +2212,6 @@ export class MockPlugins {
       case "plugins.publish":
       case "plugins.connection.set":
         throw refusal("not_found", "That item is unavailable.");
-      case "plugins.server.place":
       case "plugins.server.install":
       case "plugins.server.uninstall": {
         if (
@@ -2228,8 +2227,7 @@ export class MockPlugins {
         const plugin = this.#plugin(command.pluginId);
         const server = plugin.server;
         if (!server) throw refusal("not_found", "This plugin has no server.");
-        const deviceId =
-          command.type === "plugins.server.place" ? command.targetDeviceId : command.deviceId;
+        const deviceId = command.deviceId;
         const version = this.versions(plugin).find((row) => row.active)?.version ?? 1;
         const rows = this.#installations(plugin);
         if (
@@ -2237,20 +2235,10 @@ export class MockPlugins {
           !rows.some((row) => row.deviceId === deviceId)
         )
           throw refusal("not_found", "That item is unavailable.");
-        if (
-          command.type === "plugins.server.install" &&
-          plugin.sandbox !== false &&
-          rows.some((row) => row.deviceId !== deviceId)
-        )
-          throw refusal(
-            "conflict",
-            "This plugin has a sandbox. Its server runs on one computer at a time.",
-          );
         const installations = rows.filter(
           (row) =>
             row.deviceId !== deviceId &&
-            (command.type === "plugins.server.uninstall" ||
-              (command.type !== "plugins.server.place" && server.kind !== "start")),
+            (command.type === "plugins.server.uninstall" || server.multiple),
         );
         if (command.type !== "plugins.server.uninstall")
           installations.push(

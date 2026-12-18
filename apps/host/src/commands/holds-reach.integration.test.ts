@@ -528,12 +528,6 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
         pluginId: reservation.appId,
         deviceId,
       },
-      "plugins.server.place": {
-        type: "plugins.server.place",
-        pluginId: reservation.appId,
-        targetDeviceId: deviceId,
-        version: 1,
-      },
       "plugins.hosted.exec": {
         type: "plugins.hosted.exec",
         pluginId: reservation.appId,

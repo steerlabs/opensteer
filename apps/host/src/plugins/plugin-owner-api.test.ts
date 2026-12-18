@@ -411,7 +411,6 @@ function setup(
     install: vi.fn(async () => ({ status: "installed" as const, pluginId: "new" })),
     activate: vi.fn(async () => undefined),
     remove: vi.fn(async () => undefined),
-    place: vi.fn(),
   };
   const server = {
     install: vi.fn(async () => ({ version: 2 })),

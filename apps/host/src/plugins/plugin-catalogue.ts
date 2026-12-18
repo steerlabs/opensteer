@@ -504,7 +504,7 @@ export async function agentInventory(
         providers,
         server: plugin.server && {
           ...plugin.server,
-          installations: plugin.server.installations?.map((installation) => ({
+          installations: plugin.server.installations.map((installation) => ({
             ...installation,
             providerId: providers.find((p) => p.installation.deviceId === installation.deviceId)
               ?.alias,

@@ -49,7 +49,6 @@ type Publish = Extract<PluginCommand, { type: "plugins.publish" }>;
 type Install = Extract<PluginCommand, { type: "plugins.install" }>;
 type Activate = Extract<PluginCommand, { type: "plugins.version.activate" }>;
 type Remove = Extract<PluginCommand, { type: "plugins.remove" }>;
-type Place = Extract<PluginCommand, { type: "plugins.server.place" }>;
 
 /** Who asked for a change to a plugin, as the door or the person's session admitted it. */
 export interface PublisherContext {
@@ -82,7 +81,7 @@ export interface PluginPublisherOptions {
   readonly sandbox: Pick<SandboxPart, "source" | "install" | "activate" | "remove">;
   readonly server: Pick<
     ServerPart,
-    "stage" | "halt" | "start" | "stop" | "place" | "remove" | "deliverDataRemovals"
+    "stage" | "halt" | "start" | "stop" | "remove" | "deliverDataRemovals"
   > &
     Partial<Pick<ServerPart, "assertServerSupported" | "converge" | "online">>;
   readonly hosting: Pick<PluginHosting, "endVisits" | "removed">;
@@ -539,24 +538,6 @@ export class PluginPublisher {
   }
 
   /** Moves the server part to another computer; the store answers the version it now runs. */
-  async place(context: PublisherContext, command: Place): Promise<{ version: number }> {
-    const { owner } = context;
-    const runnerId = await beforeEffect(this.#options.deviceRunner(command.targetDeviceId));
-    if (!runnerId) throw notFound();
-    const placed = await this.#options.server.place({
-      ...serverContext(context, command),
-      pluginId: command.pluginId,
-      version: command.version,
-      runnerId,
-    });
-    this.#options.revoked(command.pluginId);
-    this.#options.changed(owner, {
-      pluginIds: [command.pluginId],
-      viewPluginIds: [command.pluginId],
-    });
-    return placed;
-  }
-
   /**
    * Finishes what a stopped Host left: a new plugin whose publish never committed (skipped while
    * an attempt of its server is open), and a removal whose row was still waiting, by the steps a
