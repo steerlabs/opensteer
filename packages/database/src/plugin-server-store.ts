@@ -67,6 +67,8 @@ export type PluginInstallation = PluginPlacement &
   > & { readonly deviceId: DeviceId | null };
 
 export interface PluginServerStage {
+  /** A move onto a retained installation retires its source only on promotion. */
+  readonly replaces?: Pick<PluginPlacement, "installationId" | "generation">;
   /** An offline target keeps its current generation and starter until reconnect. */
   readonly deferred?: true;
   readonly computerId: RunnerId;
@@ -372,14 +374,33 @@ export class PluginServerStore {
         throw pluginMissing();
 
       const plugin = await lockPlugin(tx, input.ownerId, input.pluginId, { draft: true });
-      const previous = await lockedPlacement(tx, input.installationId ?? input.pluginId);
+      const requested = input.installationId ?? input.pluginId;
+      // Lock the source and any retained destination in the same order in both directions.
+      const rows = await tx
+        .selectFrom("pluginServers")
+        .selectAll()
+        .where((eb) =>
+          eb.or([
+            eb("installationId", "=", requested),
+            eb.and([eb("pluginId", "=", input.pluginId), eb("computerId", "=", input.computerId)]),
+          ]),
+        )
+        .orderBy("installationId")
+        .forNoKeyUpdate()
+        .execute();
+      const source = rows.find((row) => row.installationId === requested);
+      const target = rows.find((row) => row.computerId === input.computerId);
       if (
-        (previous && previous.pluginId !== input.pluginId) ||
-        previous?.staged ||
+        (source && source.pluginId !== input.pluginId) ||
+        source?.staged ||
+        target?.staged ||
+        (target && target !== source && (!target.retired || !source || source.retired)) ||
         (input.expectedGeneration !== undefined &&
-          input.expectedGeneration !== (previous ? Number(previous.generation) : null))
+          input.expectedGeneration !== (source ? Number(source.generation) : null))
       )
         throw placementConflict();
+      const previous = target ?? source;
+      const installationId = previous?.installationId ?? requested;
       if (
         input.descriptor.kind === "launch" &&
         (await tx
@@ -402,6 +423,14 @@ export class PluginServerStore {
             (await allocatePort(tx, input.pluginId, input.computerId)))
           : null;
       const staged: PluginServerStage = {
+        ...(source && source !== previous
+          ? {
+              replaces: {
+                installationId: source.installationId,
+                generation: Number(source.generation),
+              },
+            }
+          : {}),
         ...(input.deferred ? { deferred: true as const } : {}),
         computerId: input.computerId,
         generation,
@@ -413,7 +442,7 @@ export class PluginServerStore {
         .insertInto("pluginServers")
         .values({
           pluginId: input.pluginId,
-          installationId: input.installationId ?? input.pluginId,
+          installationId,
           computerId: input.computerId,
           port: null,
           generation: 0,
@@ -432,7 +461,7 @@ export class PluginServerStore {
         .execute();
       const placement: PluginPlacement = {
         pluginId: input.pluginId,
-        installationId: input.installationId ?? input.pluginId,
+        installationId,
         computerId: staged.computerId,
         generation,
         port,
@@ -531,7 +560,20 @@ export class PluginServerStore {
     version: number,
     staged: PluginStagedServer,
   ): Promise<PluginPlacement> {
-    const row = await lockedPlacement(tx, installationId);
+    const sourceId = tx
+      .selectFrom("pluginServers")
+      .select(sql<string>`staged->'replaces'->>'installationId'`.as("source"))
+      .where("installationId", "=", installationId);
+    const rows = await tx
+      .selectFrom("pluginServers")
+      .selectAll()
+      .where((eb) =>
+        eb.or([eb("installationId", "=", installationId), eb("installationId", "=", sourceId)]),
+      )
+      .orderBy("installationId")
+      .forNoKeyUpdate()
+      .execute();
+    const row = rows.find((placement) => placement.installationId === installationId);
     const stage = row?.staged;
     if (
       !stage ||
@@ -541,6 +583,19 @@ export class PluginServerStore {
       stage.version !== version
     )
       throw placementConflict();
+    const { replaces } = stage;
+    if (replaces) {
+      const source = rows.find((placement) => placement.installationId === replaces.installationId);
+      if (
+        !source ||
+        source.pluginId !== row.pluginId ||
+        source.retired ||
+        source.staged ||
+        Number(source.generation) !== replaces.generation
+      )
+        throw placementConflict();
+      await this.#uninstall(tx, source);
+    }
     // Recheck under the plugin lock. An install may have landed while a sandbox built.
     const sibling = await tx
       .selectFrom("pluginVersions as version")
@@ -795,36 +850,66 @@ export class PluginServerStore {
         row.computerId !== prior.computerId
       )
         throw placementConflict();
-      // Keep the generation floor and pending stop evidence across a reinstall.
-      await tx
-        .updateTable("pluginServers")
-        .set({
-          retired: true,
-          desiredState: "stopped",
-          lastError: null,
-          launchPending: false,
-          accessRule: null,
-          accessLevel: null,
-          accessTools: null,
-          updatedAt: new Date(),
-        })
-        .where("installationId", "=", id)
-        .execute();
-      await tx.deleteFrom("pluginServerTools").where("installationId", "=", id).execute();
-      await tx.deleteFrom("pluginServerToolDefinitions").where("installationId", "=", id).execute();
-      await tx.deleteFrom("pluginServerSecrets").where("installationId", "=", id).execute();
-      const versions = await tx
-        .selectFrom("pluginVersions")
-        .select("server")
-        .where("pluginId", "=", prior.pluginId)
-        .execute();
-      const dataKeys = new Set(
-        versions.flatMap(({ server }) =>
-          server?.kind === "launch" ? [server.dataKey ?? prior.pluginId] : [],
-        ),
-      );
-      for (const key of dataKeys) await this.queueDataRemoval(tx, prior.computerId, key);
+      await this.#uninstall(tx, row);
     });
+  }
+
+  async #uninstall(tx: Transaction<DatabaseSchema>, prior: PluginPlacement) {
+    const id = prior.installationId;
+    // Keep the generation floor and pending stop evidence across a reinstall.
+    await tx
+      .updateTable("pluginServers")
+      .set({
+        retired: true,
+        desiredState: "stopped",
+        lastError: null,
+        launchPending: false,
+        accessRule: null,
+        accessLevel: null,
+        accessTools: null,
+        updatedAt: new Date(),
+      })
+      .where("installationId", "=", id)
+      .execute();
+    // A restart can leave definitions for several generations. Lock each set in key order
+    // before deleting it, including installations with multiple tools or sealed records.
+    await tx
+      .selectFrom("pluginServerSecrets")
+      .select("sealedRecordId")
+      .where("installationId", "=", id)
+      .orderBy("computerId")
+      .orderBy("sealedRecordId")
+      .forUpdate()
+      .execute();
+    await tx.deleteFrom("pluginServerSecrets").where("installationId", "=", id).execute();
+    await tx
+      .selectFrom("pluginServerTools")
+      .select("id")
+      .where("installationId", "=", id)
+      .orderBy("id")
+      .forUpdate()
+      .execute();
+    await tx.deleteFrom("pluginServerTools").where("installationId", "=", id).execute();
+    await tx
+      .selectFrom("pluginServerToolDefinitions")
+      .select("generation")
+      .where("installationId", "=", id)
+      .orderBy("version")
+      .orderBy("generation")
+      .forUpdate()
+      .execute();
+    await tx.deleteFrom("pluginServerToolDefinitions").where("installationId", "=", id).execute();
+    const versions = await tx
+      .selectFrom("pluginVersions")
+      .select("server")
+      .where("pluginId", "=", prior.pluginId)
+      .execute();
+    const dataKeys = new Set(
+      versions.flatMap(({ server }) =>
+        server?.kind === "launch" ? [server.dataKey ?? prior.pluginId] : [],
+      ),
+    );
+    for (const key of dataKeys) await this.queueDataRemoval(tx, prior.computerId, key);
   }
 
   async pendingDataRemovals(runnerId?: RunnerId) {
