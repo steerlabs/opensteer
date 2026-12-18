@@ -141,7 +141,11 @@ describe.skipIf(process.platform !== "darwin")("Opensteer Apple Data", () => {
     f.helper.state.answer = () => "never answers";
     // Read when the call gives up, which is long after the idle time has passed.
     const connections = await f.appleData
-      .request("data.invoke", {}, { deadline: Date.now() + 200 })
+      .request(
+        "plugins.mcp",
+        { message: { id: 1, jsonrpc: "2.0", method: "tools/list" }, pluginId: "apple-contacts" },
+        { deadline: Date.now() + 200 },
+      )
       .then(
         () => null,
         () => f.helper.connections(),
@@ -182,7 +186,7 @@ describe.skipIf(process.platform !== "darwin")("Opensteer Apple Data", () => {
   it("sends nothing for a request whose time has passed", async () => {
     const f = await setup({ installed: false, running: false });
     await expect(
-      f.appleData.request("data.invoke", {}, { deadline: Date.now() - 1 }),
+      f.appleData.request("data.status", {}, { deadline: Date.now() - 1 }),
     ).rejects.toMatchObject({ code: "failed" });
     expect(f.helper.commands).toEqual([]);
   });

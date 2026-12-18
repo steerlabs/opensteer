@@ -25,16 +25,15 @@ import {
 } from "./mac-window-video-relay.js";
 import type { HostTransport, MediaUplink } from "@opensteer/runner-client";
 import type { RunnerIntegrationsComputerViewResult } from "@opensteer/protocol";
-import { validateJsonSchema } from "@opensteer/shared/jsonSchemaValidation";
 import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
 import {
   isComputerAppDefinition,
   type ComputerAppOperation,
 } from "@opensteer/integration-core/computer-app";
-import { computerAppOperationContract } from "@opensteer/integration-core/computer-app-tools";
 import {
   computerAppMaxConcurrentInvokes,
   computerAppMaxFrameBytes,
+  computerUseDataApps,
   HostToIntegrationsModuleMessageSchema,
   IntegrationsModuleEventSchema,
   RunnerIntegrationsComputerAppWindowsResultSchema,
@@ -64,12 +63,10 @@ import type {
 import type { LocalMcpFrame, LocalMcpServers } from "./local-mcp-servers.js";
 import { computerUseUnsupportedSentence } from "./macos-app-provider.js";
 import {
-  ComputerAppError,
-  computerAppMessageMaxLength,
-  type ComputerAppInvocation,
   type ComputerAppOperationInspection,
   type ComputerAppProvider,
   type ComputerAppValue,
+  updateHomeSentence,
 } from "./provider.js";
 
 /** The integrations module's media uplink (`MediaUplink`), as this handler drives it. */
@@ -150,8 +147,6 @@ type OutboundEvent =
       "requestId" | "result" | "type" | "deviceId" | "driverGeneration"
     >;
 
-/** What an app is told to say when this Runner cannot name the reason. */
-const providerFailureSentence = "The app could not complete this request.";
 /**
  * A write whose outcome this handler cannot vouch for. Anything that ends a
  * write after the provider started it — a deadline, an exception, an answer
@@ -207,7 +202,6 @@ export class ComputerAppModuleHandler {
   #hostReadsMcpConfirmed = false;
   readonly #logger: RunnerLogger;
   readonly #providers: readonly ComputerAppProvider[];
-  readonly #providersByDefinitionId: ReadonlyMap<string, ComputerAppProvider>;
   readonly #statusIntervalMs: number;
   readonly #inFlight = new Map<string, InFlightInvoke>();
   /**
@@ -250,9 +244,6 @@ export class ComputerAppModuleHandler {
     this.#localMcp = options.localMcp;
     this.#logger = options.logger;
     this.#providers = options.providers;
-    this.#providersByDefinitionId = new Map(
-      options.providers.map((provider) => [provider.definitionId, provider]),
-    );
     this.#statusIntervalMs = options.statusIntervalMs ?? computerAppStatusIntervalMs;
   }
 
@@ -404,7 +395,7 @@ export class ComputerAppModuleHandler {
         });
         return;
       case "host.integrations.invoke":
-        await this.#registerInvoke(message);
+        await this.#refuseInvoke(message);
         return;
       case "host.integrations.window-resolve":
       case "host.integrations.computer-app-windows":
@@ -875,177 +866,27 @@ export class ComputerAppModuleHandler {
    * there asks for the whole list again when it connects.
    */
 
-  async #registerInvoke(message: HostIntegrationsInvoke): Promise<void> {
+  /**
+   * Nothing on this computer is reached through `invoke` any more: the plugins
+   * Opensteer Apple Data serves are reached only through MCP, which a Home from
+   * before `builtin-plugins-v1` does not speak, so it is told to update, as an
+   * iPhone tells it; computer use has its own frames.
+   */
+  async #refuseInvoke(message: HostIntegrationsInvoke): Promise<void> {
     const stream = this.#stream;
     if (!stream) throw new Error("The integrations module stream is detached");
-    if (this.#inFlight.has(message.requestId)) {
-      this.#logger.info("Ignoring a duplicate computer app request", {
-        requestId: message.requestId,
-      });
-      return;
-    }
-    const provider = this.#providersByDefinitionId.get(message.definitionId);
-    const definition = getDeviceDefinition(message.definitionId);
-    if (!provider || !definition || !isComputerAppDefinition(definition)) {
-      await this.#sendResult(
-        stream,
-        message.requestId,
-        unsupported("This app is not available here."),
-        null,
-      );
-      return;
-    }
-    const operation = definition.config.operations.find(({ name }) => name === message.operation);
-    if (!operation) {
-      await this.#sendResult(
-        stream,
-        message.requestId,
-        unsupported("This operation is not supported."),
-        null,
-      );
-      return;
-    }
-    if (message.contract !== computerAppOperationContract(operation)) {
-      await this.#sendResult(
-        stream,
-        message.requestId,
-        unsupported("This operation comes from a different Opensteer version."),
-        null,
-      );
-      return;
-    }
-    if (operation.effect === "write" && message.access === "read") {
-      await this.#sendResult(
-        stream,
-        message.requestId,
-        {
-          code: "failed",
-          kind: "error",
-          message: "This app is read only.",
-        },
-        null,
-      );
-      return;
-    }
-    if (validateJsonSchema(operation.inputSchema, message.arguments).length > 0) {
-      await this.#sendResult(
-        stream,
-        message.requestId,
-        {
-          code: "invalid-arguments",
-          kind: "error",
-          message: "The arguments do not match this operation.",
-        },
-        null,
-      );
-      return;
-    }
-    if (this.#executing >= computerAppMaxConcurrentInvokes) {
-      await this.#sendResult(
-        stream,
-        message.requestId,
-        {
-          code: "busy",
-          kind: "error",
-          message: "This app is busy with other requests.",
-        },
-        null,
-      );
-      return;
-    }
-
-    const abort = new AbortController();
-    this.#inFlight.set(message.requestId, { abort });
-    void this.#runInvoke(stream, provider, operation, message, abort).catch((error: unknown) => {
-      this.#logger.error("Computer app result could not be sent", {
-        reason: error instanceof Error ? error.message : String(error),
-        requestId: message.requestId,
-      });
-    });
-  }
-
-  async #runInvoke(
-    stream: RunnerModuleStream,
-    provider: ComputerAppProvider,
-    operation: ComputerAppOperation,
-    message: HostIntegrationsInvoke,
-    abort: AbortController,
-  ): Promise<void> {
-    const deadline = setTimeout(
-      () => abort.abort(new Error("Computer app call timed out")),
-      message.timeoutMs,
+    await this.#sendResult(
+      stream,
+      message.requestId,
+      unsupported(
+        Object.hasOwn(computerUseDataApps, message.definitionId)
+          ? updateHomeSentence
+          : this.#providers.some(({ definitionId }) => definitionId === message.definitionId)
+            ? "Computer use operations do not go through invoke."
+            : "This app is not available here.",
+      ),
+      null,
     );
-    deadline.unref();
-    // The work and the answer are held apart from here on. The race below
-    // decides the answer, which is sent exactly once and at once; the slot this
-    // call occupies belongs to `work`, and is given back only when the provider
-    // itself is done — see `#executing`.
-    this.#executing += 1;
-    const releaseSlot = (): void => {
-      this.#executing -= 1;
-    };
-    const invocation: ComputerAppInvocation = {
-      access: message.access,
-      contract: message.contract,
-      deadline: Date.now() + message.timeoutMs,
-      effect: operation.effect,
-    };
-    const invoke = (
-      args: HostIntegrationsInvoke["arguments"],
-      signal: AbortSignal,
-      invocation: ComputerAppInvocation,
-    ) => provider.invoke(message.operation, args, signal, invocation);
-    const movesFiles =
-      operation.files &&
-      (operation.files === "export" ||
-        message.files !== undefined ||
-        (Array.isArray(message.arguments.files) && message.arguments.files.length > 0));
-    const work = movesFiles
-      ? this.#files
-        ? this.#files.invoke(message, operation.files!, invocation, abort.signal, invoke)
-        : Promise.reject(
-            new ComputerAppError("unsupported", "File movement needs an updated Runner."),
-          )
-      : invokeProvider(provider, message, abort.signal, invocation);
-    void work.then(releaseSlot, releaseSlot);
-    let result: Result;
-    try {
-      const value = await Promise.race([work, rejectedWhenAborted(abort.signal)]);
-      result = { kind: "ok", value };
-    } catch (error) {
-      result = this.#invokeError(error, operation.effect, abort.signal.aborted);
-    } finally {
-      clearTimeout(deadline);
-    }
-
-    const active = this.#inFlight.get(message.requestId);
-    if (active?.abort !== abort) return;
-    this.#inFlight.delete(message.requestId);
-    await this.#sendResult(stream, message.requestId, result, operation.effect);
-    if (result.kind === "error" && result.code === "permission-required") {
-      this.#queueInspection(stream);
-    }
-  }
-
-  #invokeError(error: unknown, effect: ComputerAppOperation["effect"], aborted: boolean): Result {
-    if (aborted) {
-      return effect === "write"
-        ? writeMayHaveHappened
-        : { code: "failed", kind: "error", message: "Timed out." };
-    }
-    if (error instanceof ComputerAppError) {
-      return {
-        code: error.code,
-        kind: "error",
-        message: boundedMessage(error.message),
-      };
-    }
-    this.#logger.error("Computer app provider failed", {
-      reason: error instanceof Error ? error.message : String(error),
-    });
-    return effect === "write"
-      ? writeMayHaveHappened
-      : { code: "failed", kind: "error", message: providerFailureSentence };
   }
 
   /**
@@ -1572,19 +1413,6 @@ export class ComputerAppModuleHandler {
 }
 
 /**
- * Starts the provider's work as a promise, so a provider that throws before its
- * first `await` still holds — and then releases — the slot it was given.
- */
-async function invokeProvider(
-  provider: ComputerAppProvider,
-  message: HostIntegrationsInvoke,
-  signal: AbortSignal,
-  invocation: ComputerAppInvocation,
-): Promise<ComputerAppValue> {
-  return await provider.invoke(message.operation, message.arguments, signal, invocation);
-}
-
-/**
  * Whether a computer-use operation counts against the concurrency bound.
  *
  * `close` gives a Mac back; refusing it because the Mac is busy would keep a
@@ -1596,11 +1424,6 @@ function occupiesSlot(operation: HostIntegrationsComputerUse["operation"]): bool
 
 function unsupported(message: string): Result {
   return { code: "unsupported", kind: "error", message };
-}
-
-function boundedMessage(message: string): string {
-  const trimmed = message.trim();
-  return (trimmed || providerFailureSentence).slice(0, computerAppMessageMaxLength);
 }
 
 /**

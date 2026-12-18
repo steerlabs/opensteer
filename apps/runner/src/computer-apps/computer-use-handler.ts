@@ -42,7 +42,6 @@ import {
   type ComputerUseIMessagePollResult,
   type ComputerUseIMessageSendParamsSchema,
   type ComputerUseIMessageSendResultSchema,
-  type ComputerUseDataInvokeParams,
   type ComputerUsePermissions,
   type ComputerUseSessionApp,
   type ComputerUseSessionId,
@@ -557,18 +556,6 @@ export class ComputerUseHandler {
     if (this.#servesPlugins === serves) return;
     this.#servesPlugins = serves;
     for (const listener of this.#pluginListeners) listener();
-  }
-
-  /**
-   * One operation of an app the helper serves. It is not a session: nothing
-   * is claimed, nothing is opened, and the Mac's person sees no overlay; the
-   * helper checks the contract and the access itself before any app is read.
-   */
-  async dataInvoke(
-    params: ComputerUseDataInvokeParams,
-    options: RequestOptions,
-  ): Promise<ComputerAppValue> {
-    return (await this.#request("data.invoke", params, options)).value;
   }
 
   /** One JSON-RPC message of a plugin that comes with this Mac, and its answer. */

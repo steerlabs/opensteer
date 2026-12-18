@@ -18,6 +18,7 @@ import {
   RunnerBootIdSchema,
   RunnerConnectionIdSchema,
   RunnerConnectionLeaseIdSchema,
+  appleDataHelperProtocolVersion,
   computerUseDataApps,
   computerUseHelperProtocolVersion,
   type ComputerUseDataAppId,
@@ -161,67 +162,29 @@ describe.skipIf(!onMac)("approvals on the Mac's own Runner stream", () => {
 describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and back", () => {
   const waitLong = { interval: 10, timeout: 10_000 };
 
-  it("reads Contacts through the helper, carrying the Host's access and contract to it", async () => {
+  it("tells a Home that still invokes a helper app to update, and the helper never hears of it", async () => {
     const harness = await dataHarness();
-    await vi.waitFor(
-      () =>
-        expect(contactsStatus(harness.hostStream)).toEqual([
-          { detail: "Ready to read", operation: "search_contacts", remedy: null, state: "ready" },
-        ]),
-      waitLong,
-    );
-    harness.helper.state.answer = () => ({
-      result: {
-        value: {
-          contacts: [
-            {
-              birthday: null,
-              emails: [],
-              id: "c-ada",
-              name: "Ada Lovelace",
-              organization: null,
-              phones: [],
-            },
-          ],
-          nextCursor: null,
-        },
-      },
-    });
+    harness.helper.state.grants = allGranted;
+    await vi.waitFor(() => expect(contactsStatus(harness.hostStream)).not.toBeNull(), waitLong);
 
     await harness.invoke("contacts-1", { query: "Ada" });
+    await harness.invokeApp("calendar-create", {
+      access: "read-write",
+      arguments: { end: "2026-10-01T10:00", start: "2026-10-01T09:00", title: "Review" },
+      definitionId: "apple-calendar",
+      operation: "create_event",
+    });
 
-    await vi.waitFor(
-      () =>
-        expect(invokeResultOf(harness.hostStream, "contacts-1")?.result).toEqual({
-          kind: "ok",
-          value: {
-            contacts: [
-              {
-                birthday: null,
-                emails: [],
-                id: "c-ada",
-                name: "Ada Lovelace",
-                organization: null,
-                phones: [],
-              },
-            ],
-            nextCursor: null,
-          },
-        }),
-      waitLong,
-    );
-    // What reached the process holding the grant is what the Host resolved,
-    // not what any hop before it assumed.
-    expect(harness.helper.params("data.invoke")).toEqual([
-      {
-        access: "read",
-        arguments: { query: "Ada" },
-        contract: searchContactsContract,
-        definitionId: "apple-contacts",
-        effect: "read",
-        operation: "search_contacts",
-      },
-    ]);
+    const update = {
+      code: "unsupported",
+      kind: "error",
+      message: "Update Opensteer on your main computer.",
+    };
+    await vi.waitFor(() => {
+      expect(invokeResultOf(harness.hostStream, "contacts-1")?.result).toEqual(update);
+      expect(invokeResultOf(harness.hostStream, "calendar-create")?.result).toEqual(update);
+    }, waitLong);
+    expect(harness.helper.frames.map(({ method }) => method)).not.toContain("data.invoke");
   });
 
   it("reports a Mac where Contacts was never set up as a grant to allow, installing nothing", async () => {
@@ -243,47 +206,7 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
     expect(harness.helper.frames).toEqual([]);
   });
 
-  it("answers the helper's permission refusal in the grant's words, and looks again", async () => {
-    const harness = await dataHarness();
-    await vi.waitFor(() => expect(contactsStatus(harness.hostStream)).not.toBeNull(), waitLong);
-    // The person turned Contacts off in System Settings since the last look.
-    harness.helper.state.grants = { ...harness.helper.state.grants, contacts: "denied" };
-    harness.helper.state.answer = () => ({
-      error: { code: "permission-required", message: "Reading Contacts needs macOS access." },
-    });
-
-    await harness.invoke("contacts-denied", {});
-
-    await vi.waitFor(
-      () =>
-        expect(invokeResultOf(harness.hostStream, "contacts-denied")?.result).toEqual({
-          code: "permission-required",
-          kind: "error",
-          message: "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data.",
-        }),
-      waitLong,
-    );
-    await vi.waitFor(
-      () =>
-        expect(contactsStatus(harness.hostStream)?.[0]).toMatchObject({
-          remedy: "contacts",
-          state: "permission-required",
-        }),
-      waitLong,
-    );
-  });
-
-  /*
-   * How a change to Calendar or Reminders can go wrong between the Host and
-   * the process holding the grant, written before the helper served them:
-   * - full access not yet allowed reads as the grant to allow, per operation;
-   * - a read-only connection's change never reaches the helper;
-   * - a change reaches the helper with the Host's access, contract and effect;
-   * - a change whose answer is lost — the helper quits, or never answers by
-   *   the deadline — may have happened, so it is never repeated or reported
-   *   as not done;
-   * - a read whose answer is lost changed nothing, so it is a plain failure.
-   */
+  /* Full access not yet allowed reads as the grant to allow, per operation. */
   it("reads Calendar and Reminders as needing full access until it is allowed", async () => {
     const harness = await dataHarness();
     await vi.waitFor(
@@ -381,131 +304,6 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
     expect(harness.helper.commands).not.toContain("/usr/bin/open");
   });
 
-  it("carries a change to the helper with the Host's read-write access, contract and effect", async () => {
-    const harness = await dataHarness();
-    harness.helper.state.grants = allGranted;
-    const created = { event: { id: "E1@1790000000" } };
-    harness.helper.state.answer = () => ({ result: { value: created } });
-    const args = { end: "2026-10-01T10:00", start: "2026-10-01T09:00", title: "Review" };
-
-    await harness.invokeApp("calendar-create", {
-      access: "read-write",
-      arguments: args,
-      definitionId: "apple-calendar",
-      operation: "create_event",
-    });
-
-    await vi.waitFor(
-      () =>
-        expect(invokeResultOf(harness.hostStream, "calendar-create")?.result).toEqual({
-          kind: "ok",
-          value: created,
-        }),
-      waitLong,
-    );
-    expect(harness.helper.params("data.invoke")).toEqual([
-      {
-        access: "read-write",
-        arguments: args,
-        contract: contractOf("apple-calendar", "create_event"),
-        definitionId: "apple-calendar",
-        effect: "write",
-        operation: "create_event",
-      },
-    ]);
-  });
-
-  it("never lets a read-only connection's change reach the helper", async () => {
-    const harness = await dataHarness();
-    await harness.invokeApp("reminder-read-only", {
-      access: "read",
-      arguments: { title: "Call Ada" },
-      definitionId: "apple-reminders",
-      operation: "create_reminder",
-    });
-    await vi.waitFor(
-      () =>
-        expect(invokeResultOf(harness.hostStream, "reminder-read-only")?.result).toEqual({
-          code: "failed",
-          kind: "error",
-          message: "This app is read only.",
-        }),
-      waitLong,
-    );
-    expect(harness.helper.params("data.invoke")).toEqual([]);
-  });
-
-  it("reports a change lost when the helper quit as possibly made, and never repeats it", async () => {
-    const harness = await dataHarness();
-    harness.helper.state.grants = allGranted;
-    harness.helper.state.answer = () => "quits";
-
-    await harness.invokeApp("reminder-lost", {
-      access: "read-write",
-      arguments: { title: "Call Ada" },
-      definitionId: "apple-reminders",
-      operation: "create_reminder",
-    });
-
-    await vi.waitFor(
-      () =>
-        expect(invokeResultOf(harness.hostStream, "reminder-lost")?.result).toMatchObject({
-          code: "outcome-unknown",
-          kind: "error",
-        }),
-      waitLong,
-    );
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(harness.helper.params("data.invoke")).toHaveLength(1);
-  });
-
-  it("reports a read lost when the helper quit as a plain failure", async () => {
-    const harness = await dataHarness();
-    harness.helper.state.grants = allGranted;
-    harness.helper.state.answer = () => "quits";
-
-    await harness.invokeApp("events-lost", {
-      access: "read",
-      arguments: { end: "2026-10-02", start: "2026-10-01" },
-      definitionId: "apple-calendar",
-      operation: "list_events",
-    });
-
-    await vi.waitFor(
-      () =>
-        expect(invokeResultOf(harness.hostStream, "events-lost")?.result).toMatchObject({
-          code: "failed",
-          kind: "error",
-        }),
-      waitLong,
-    );
-  });
-
-  it("reports a change the helper never answered as possibly made once its deadline passes", async () => {
-    const harness = await dataHarness();
-    harness.helper.state.grants = allGranted;
-    harness.helper.state.answer = () => "never answers";
-
-    await harness.invokeApp("event-silent", {
-      access: "read-write",
-      arguments: { id: "E1@1790000000" },
-      definitionId: "apple-calendar",
-      operation: "delete_event",
-      // The helper must receive the call before its deadline even under suite load.
-      timeoutMs: 2_000,
-    });
-
-    await vi.waitFor(
-      () =>
-        expect(invokeResultOf(harness.hostStream, "event-silent")?.result).toMatchObject({
-          code: "outcome-unknown",
-          kind: "error",
-        }),
-      waitLong,
-    );
-    expect(harness.helper.params("data.invoke")).toHaveLength(1);
-  });
-
   it("has its Runner look again once the person answers macOS, rather than on its next round", async () => {
     const harness = await dataHarness();
     await vi.waitFor(
@@ -601,7 +399,7 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
     harness.helper.state.protocolVersion = 99;
     await bridge.dataGrants().catch(() => undefined);
     expect(bridge.servesPlugins()).toBe(false);
-    harness.helper.state.protocolVersion = 1;
+    harness.helper.state.protocolVersion = appleDataHelperProtocolVersion;
     await bridge.dataGrants();
     expect(bridge.servesPlugins()).toBe(true);
     expect(changed).toHaveBeenCalledTimes(2);
@@ -1771,8 +1569,6 @@ const runnerFence = {
  * Host reaches this Mac only through the Runner. The person is whoever calls
  * the panel's two bridge methods.
  */
-const searchContactsContract = contractOf("apple-contacts", "search_contacts");
-
 const allGranted: ComputerUseDataGrants = {
   automation: "granted",
   calendars: "granted",
