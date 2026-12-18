@@ -1,4 +1,5 @@
 import { appOriginResponseHeaders, appOriginRequestHeaders } from "../plugins/plugin-tunnel.js";
+import type { RouteShorthandOptions } from "fastify";
 import Fastify from "fastify";
 import { chromium } from "playwright-core";
 import { expect, it } from "vitest";
@@ -107,8 +108,8 @@ it("gives foreign images, frames and fetches neither a Home session nor callback
   const paths = ["/v1/auth/session", "/v1/auth/oidc/callback"] as const;
   const seen: string[] = [];
   for (const path of paths) {
-    const config =
-      path === paths[0] ? apiRead() : { config: { browser: "identity-return" as const } };
+    const config: RouteShorthandOptions =
+      path === paths[0] ? apiRead() : { config: { browser: "identity-return" } };
     home.get(path, config, async (request) => {
       const headers = request.headers;
       seen.push(
