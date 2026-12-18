@@ -2,6 +2,8 @@ import {
   idleCompactionTitle,
   idleCompactionChoices,
   idleCompactionHelp,
+  usageLimitRecoverySettingHelp,
+  usageLimitRecoverySettingTitle,
 } from "@opensteer/client/host";
 import {
   Button,
@@ -57,6 +59,7 @@ export function AiSettingsForm(
     SettingsFormProps,
     | "idleCompaction"
     | "modelAccess"
+    | "usageLimitRecovery"
     | "aiAccounts"
     | "page"
     | "onChooseModel"
@@ -97,6 +100,26 @@ export function AiSettingsForm(
           ))}
           <Text modifiers={[secondary, footnote]}>{idleCompactionHelp}</Text>
           {props.idleCompaction.error ? <ErrorText detail={props.idleCompaction.error} /> : null}
+        </Section>
+      ) : null}
+      {props.usageLimitRecovery ? (
+        <Section title="Usage limits">
+          <VStack alignment="leading" spacing={2}>
+            <Toggle
+              isOn={props.usageLimitRecovery.policy.autoResume}
+              label={usageLimitRecoverySettingTitle}
+              modifiers={[
+                accessibilityLabel(usageLimitRecoverySettingTitle),
+                accessibilityHint(usageLimitRecoverySettingHelp),
+                disabled(props.usageLimitRecovery.pending),
+              ]}
+              onIsOnChange={(autoResume) => props.usageLimitRecovery?.save({ autoResume })}
+            />
+            <Text modifiers={[secondary, footnote]}>{usageLimitRecoverySettingHelp}</Text>
+          </VStack>
+          {props.usageLimitRecovery.error ? (
+            <ErrorText detail={props.usageLimitRecovery.error} />
+          ) : null}
         </Section>
       ) : null}
     </>

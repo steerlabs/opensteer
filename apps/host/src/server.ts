@@ -463,6 +463,8 @@ export interface HostServerDependencies {
   ) => Promise<import("./main-computer/transfer-archive.js").ServedTransferArchive | null>;
   /** The one rule for changes while this Home is sealed for a move (`sealed-edge.ts`). */
   readonly sealedHome?: import("./main-computer/sealed-home.js").SealedHome;
+  /** A task's usage-limit schedule, or the limit it waits on, changed. */
+  readonly onUsageLimitRecoveryChanged?: () => void;
   /**
    * Moving Opensteer to another computer: the person's alone. Absent on a Home without an
    * Opensteer account's main computer (development, `deploy/home`).
@@ -2841,6 +2843,12 @@ export async function createHostServer(
           type: command.type,
         };
 
+      case "thread.limitRecovery.set":
+        return {
+          ...(await threadService.setLimitRecovery({ kind: "person", userId }, command)),
+          type: command.type,
+        };
+
       case "thread.stop.recheck":
         return {
           ...(await threadService.recheckThreadStop(
@@ -4185,6 +4193,7 @@ export function advertisedCapabilities(
     "task-arrangement-v1",
     "task-groups-v1",
     "task-group-order-v1",
+    "usage-limit-recovery-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
     "iphone-apps-v1",

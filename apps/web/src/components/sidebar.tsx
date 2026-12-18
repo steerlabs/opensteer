@@ -65,6 +65,7 @@ import {
   useTabLayout,
   useTabStrip,
   useTabsSyncing,
+  useTaskUsageLimitLabel,
   useTabDeviceChoice,
   useTabFilterMatches,
 } from "@opensteer/client/react";
@@ -1485,6 +1486,8 @@ const TaskRowItem = memo(function TaskRowItem({
   const matches = useCallback((value: Highlight) => value.threadIds.includes(threadId), [threadId]);
   const lit = useHighlightMatch(highlight, matches);
   const needsYou = row.tone === "needs-you" && ask !== null;
+  const limit = useTaskUsageLimitLabel(row);
+  const work = limit ?? row.workLine;
   // Open, a task reads like the conversation beside it.
   const quiet = row.quiet && !open;
   const classes = [
@@ -1494,7 +1497,7 @@ const TaskRowItem = memo(function TaskRowItem({
     branch === "active" ? "is-active-group" : "",
     openTone === "open" ? "is-open" : openTone === "filled" ? "is-filled" : quiet ? "is-quiet" : "",
     lit ? "is-match" : "",
-    needsYou || origin || row.workLine ? "has-ask" : "",
+    needsYou || origin || work ? "has-ask" : "",
   ];
   const words = taskStateWords(row.tone);
   const mainRef = useRef<HTMLAnchorElement | null>(null);
@@ -1505,7 +1508,7 @@ const TaskRowItem = memo(function TaskRowItem({
   const label = [
     row.unread && row.tone !== "needs-you" ? `${row.title}, unread` : row.title,
     origin ? isolatedPlainSentence(origin) : null,
-    needsYou && ask ? `asking: ${ask}` : (row.workLine ?? words),
+    needsYou && ask ? `asking: ${ask}` : (work ?? words),
     unsent ? "unsent draft" : null,
   ]
     .filter(Boolean)
@@ -1582,9 +1585,7 @@ const TaskRowItem = memo(function TaskRowItem({
             <span className="side-task__title">{row.title}</span>
             <TaskOriginLine parts={origin} />
             {needsYou ? <span className="side-task__ask">{ask}</span> : null}
-            {row.workLine && row.workLine !== ask ? (
-              <span className="side-task__work">{row.workLine}</span>
-            ) : null}
+            {work && work !== ask ? <span className="side-task__work">{work}</span> : null}
           </span>
           {unsent ? <UnsentMark /> : null}
           {row.badge ? (
@@ -1593,7 +1594,8 @@ const TaskRowItem = memo(function TaskRowItem({
               {row.badge}
             </span>
           ) : null}
-          <TaskState state={row.tone} unread={row.unread} />
+          {/* A limit passes by itself: the work waits, it did not break. */}
+          <TaskState state={limit ? "waiting" : row.tone} unread={row.unread} />
         </Link>
       )}
       {changingIcon && mainRef.current && canChangeIcon ? (

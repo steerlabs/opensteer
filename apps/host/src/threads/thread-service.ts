@@ -90,6 +90,8 @@ export class ThreadService {
     readonly placeContext: Pick<PlaceContextService, "assertIncludable">;
     readonly browser: Pick<BrowserService, "announceUsage">;
     readonly onIntegrationContinuation?: () => void;
+    /** A task's usage-limit schedule, or the limit it waits on, changed. */
+    readonly onUsageLimitRecoveryChanged?: () => void;
   };
   constructor(options: ThreadService["options"]) {
     this.options = options;
@@ -403,6 +405,8 @@ export class ThreadService {
       );
       if (requests.length > 0) this.options.onIntegrationContinuation?.();
     }
+    if (thread.usageLimitResetAt || updated.thread.usageLimitResetAt)
+      this.options.onUsageLimitRecoveryChanged?.();
     return {
       ...updated,
       type: command.type,
@@ -511,6 +515,27 @@ export class ThreadService {
             authority: doorAuthority(actor, door),
           }),
     });
+    return {
+      thread: result.thread,
+      asOfSequence: result.asOfSequence,
+    };
+  }
+  async setLimitRecovery(
+    actor: ThreadActor,
+    command: Command<"thread.limitRecovery.set">,
+    door?: CommandAuthority,
+  ) {
+    if (actor.kind !== "person") await this.assertTarget(actor, command.threadId);
+    const result = await this.options.commands.setThreadLimitRecovery({
+      ...command,
+      requestedBy: actor.userId,
+      ...(actor.kind === "person"
+        ? {}
+        : {
+            authority: doorAuthority(actor, door),
+          }),
+    });
+    if (!result.resumedImmediately) this.options.onUsageLimitRecoveryChanged?.();
     return {
       thread: result.thread,
       asOfSequence: result.asOfSequence,

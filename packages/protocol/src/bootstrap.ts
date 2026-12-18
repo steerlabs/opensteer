@@ -1,7 +1,11 @@
 import { MachineSummarySchema } from "./machines.js";
 import { HostedBrowserBootstrapSchema } from "./browser.js";
 import { TabBootstrapSchema } from "./tabs.js";
-import { IdleCompactionPolicyViewSchema, PersonalSettingsSchema } from "@opensteer/core";
+import {
+  IdleCompactionPolicyViewSchema,
+  PersonalSettingsSchema,
+  UsageLimitRecoveryPolicyViewSchema,
+} from "@opensteer/core";
 import {
   AuthSessionIdSchema,
   IdentityEmailSchema,
@@ -115,6 +119,7 @@ export const PersonalSettingsViewSchema = z
     ...PersonalSettingsSchema.shape,
     agentHome: z.object(PersonalSettingsSchema.shape.agentHome.shape),
     idleCompactionPolicy: IdleCompactionPolicyViewSchema.optional(),
+    usageLimitRecovery: UsageLimitRecoveryPolicyViewSchema.optional(),
     /** Conversation history survives permanent removal of its computer. */
     voiceHistories: z
       .array(

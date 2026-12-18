@@ -1,6 +1,7 @@
 import {
   SequenceSchema,
   contentSaysSomething,
+  harnessUsageLimitFailureCode,
   utf8Prefix,
   type ContentPart,
   type MessageId,
@@ -8,6 +9,7 @@ import {
   nonTerminalRunStatuses,
   type RunId,
   type ThreadId,
+  type ThreadLimitRecovery,
   type TaskWork,
   type ExecutionNodeId,
 } from "@opensteer/core";
@@ -23,6 +25,7 @@ import {
 import { isOfflineSettlement } from "./personal-transaction.js";
 import { refreshLatestRunCompletion, unreadTaskSql } from "./personal-attention-store.js";
 import { refreshAssignmentWorkerSummaries } from "./assignment-store.js";
+import { jsonValue } from "./store-primitives.js";
 import {
   taskPageThreadsFromRows,
   threadProviderRetry,
@@ -225,6 +228,24 @@ export async function publishRunQueue(tx: Tx, threadId: ThreadId, runId?: RunId)
   });
 }
 
+/**
+ * The schedule that stands after a Run failed on a usage limit. A message sent early can meet the
+ * limit the person already scheduled around; their schedule then moves to the newer Run.
+ */
+function limitRecoveryFor(
+  run: { readonly id: RunId; readonly completedAt: Date | null; readonly resetAt: Date | null },
+  recovery: ThreadLimitRecovery | null,
+): ThreadLimitRecovery | null {
+  if (!recovery || recovery.runId === run.id) return recovery;
+  const endedAt = run.completedAt?.getTime() ?? Number.POSITIVE_INFINITY;
+  return recovery.autoResume &&
+    Date.parse(recovery.resetAt) > endedAt &&
+    run.resetAt !== null &&
+    run.resetAt.getTime() > endedAt
+    ? { ...recovery, runId: run.id, resetAt: run.resetAt.toISOString() }
+    : null;
+}
+
 /** Callers hold the domain locks. Intrinsic summary facts are read from the same commit. */
 export async function projectThreadState(
   tx: Tx,
@@ -258,9 +279,12 @@ export async function projectThreadState(
           eb
             .selectFrom("runs")
             .select([
+              "runs.id as lastId",
               "runs.status as lastStatus",
               "runs.maintenance as lastMaintenance",
               "runs.failure as lastFailure",
+              "runs.harnessInstanceId as lastHarnessInstanceId",
+              "runs.completedAt as lastCompletedAt",
             ])
             .where("runs.threadId", "=", threadId)
             .orderBy("runs.runOrdinal", "desc")
@@ -270,16 +294,23 @@ export async function projectThreadState(
       )
       .select([
         "threads.status",
+        "threads.harnessInstanceId",
         "threads.inputQueuePaused",
         "threads.failureCode",
+        "threads.failureProviderCode",
         "threads.failurePreview",
+        "threads.usageLimitResetAt",
+        "threads.limitRecovery",
         "threads.runStartHoldReason",
         "threads.latestRunCompletedAt",
         "active.activeStatus",
         "active.activeStartHoldReason",
+        "last.lastId",
         "last.lastStatus",
         "last.lastMaintenance",
         "last.lastFailure",
+        "last.lastHarnessInstanceId",
+        "last.lastCompletedAt",
         unreadTaskSql.as("unread"),
       ])
       .where("threads.id", "=", threadId)
@@ -290,7 +321,14 @@ export async function projectThreadState(
       ? { status: row.activeStatus, startHoldReason: row.activeStartHoldReason }
       : undefined;
     const last = row.lastStatus
-      ? { status: row.lastStatus, maintenance: row.lastMaintenance, failure: row.lastFailure }
+      ? {
+          id: row.lastId,
+          status: row.lastStatus,
+          maintenance: row.lastMaintenance,
+          failure: row.lastFailure,
+          harnessInstanceId: row.lastHarnessInstanceId,
+          completedAt: row.lastCompletedAt,
+        }
       : undefined;
     const failed = last?.status === "failed" && last.maintenance === null;
     const status =
@@ -307,13 +345,32 @@ export async function projectThreadState(
       failed && failure
         ? plainTextExcerpt(failure.ownerMessage ?? failure.message, taskLineMaxLength)
         : null;
+    // A limit belongs to the account that reported it: on another account the task is free to go on.
+    const limited =
+      failureCode === harnessUsageLimitFailureCode &&
+      last?.harnessInstanceId === thread.harnessInstanceId;
+    const usageLimitResetAt =
+      limited && failure?.usageLimitResetAt ? new Date(failure.usageLimitResetAt) : null;
+    const failureProviderCode = (limited && failure?.providerCode) || null;
+    // A newer Run keeps the schedule until it ends, for the same limit may stop it too.
+    const limitRecovery = limited
+      ? limitRecoveryFor(
+          { id: last.id!, completedAt: last.completedAt, resetAt: usageLimitResetAt },
+          thread.limitRecovery,
+        )
+      : active
+        ? thread.limitRecovery
+        : null;
     // A hold shows while its Run is queued; it ends when the Run starts or ends.
     const runStartHoldReason =
       active?.status === "queued" ? (active.startHoldReason ?? null) : null;
     const changed =
       status !== thread.status ||
       failureCode !== thread.failureCode ||
+      failureProviderCode !== thread.failureProviderCode ||
       failurePreview !== thread.failurePreview ||
+      (usageLimitResetAt?.getTime() ?? null) !== (thread.usageLimitResetAt?.getTime() ?? null) ||
+      limitRecovery !== thread.limitRecovery ||
       runStartHoldReason !== thread.runStartHoldReason;
     if (changed || force) {
       await tx
@@ -321,7 +378,10 @@ export async function projectThreadState(
         .set({
           status,
           failureCode,
+          failureProviderCode,
           failurePreview,
+          usageLimitResetAt,
+          limitRecovery: limitRecovery && jsonValue(limitRecovery),
           runStartHoldReason,
           ...(last?.maintenance ? {} : { updatedAt }),
         })

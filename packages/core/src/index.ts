@@ -53,6 +53,7 @@ export * from "./task-selection.js";
 export * from "./personal.js";
 
 export * from "./idle-compaction.js";
+export * from "./usage-limit-recovery.js";
 
 export * from "./references.js";
 export * from "./hrefs.js";

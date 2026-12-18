@@ -72,6 +72,7 @@ import {
   type ProviderContinuationIdentity,
   type ProviderSessionId,
   ProviderContinuationIdentitySchema,
+  harnessUsageLimitFailureCode,
   nonTerminalRunStatuses,
   normalizeThreadFolder,
   canContinueSession,
@@ -1785,22 +1786,37 @@ export async function updateThreadExecutionSelection(
           message: "The selected provider session changed before this AI engine update",
         });
       }
-      const row = await transaction
+      const now = new Date();
+      const selectionChanged =
+        input.harnessInstanceId !== thread.harnessInstanceId ||
+        !isDeepStrictEqual(modelSelection, thread.modelSelection);
+      const leavesLimit = selectionChanged && thread.failureCode === harnessUsageLimitFailureCode;
+      let row = await transaction
         .updateTable("threads")
         .set({
           harnessInstanceId: input.harnessInstanceId,
           modelSelection: jsonValue(modelSelection),
+          // It was set for the limit the task moves away from. Calling it off still stands.
+          ...(leavesLimit && thread.limitRecovery?.autoResume ? { limitRecovery: null } : {}),
           // A confirmed end of a session that could have continued is a fresh start, and so is a
           // confirmed start once it was lost. One that cannot continue ends anyway, so its
           // confirmation is not kept past a pick back.
           startsFresh:
             thread.startsFresh ||
             (input.continuation !== undefined && (continues || session === undefined)),
-          updatedAt: new Date(),
+          updatedAt: now,
         })
         .where("id", "=", thread.id)
         .returningAll()
         .executeTakeFirstOrThrow();
+      if (leavesLimit) {
+        await projectThreadState(transaction, thread.id, now, true);
+        row = await transaction
+          .selectFrom("threads")
+          .selectAll()
+          .where("id", "=", thread.id)
+          .executeTakeFirstOrThrow();
+      }
       const parsedThread = {
         ...threadFromRow({ ...thread, ...row }),
         returnHint: await compactionReturnHint(transaction, thread.id),

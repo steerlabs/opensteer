@@ -3384,6 +3384,7 @@ export function runOutcomeTitle(
   options?: { readonly conversation?: boolean | undefined; readonly mobile?: boolean | undefined },
 ): string {
   if (isRunTerminationUnproven(run)) return "Couldn’t confirm this stopped";
+  if (run.error?.code === "harness_usage_limit") return "Usage limit reached";
   if (options?.conversation === true) return "Opensteer couldn’t finish";
   return options?.mobile === true ? "This run failed" : "Run failed";
 }
@@ -3391,6 +3392,9 @@ export function runOutcomeTitle(
 export function runOutcomeMessage(run: Pick<RunEntry, "error" | "status">): string | null {
   if (isRunTerminationUnproven(run)) {
     return "Stopping could not be confirmed. Something from this Run may still be running on that device.";
+  }
+  if (run.error?.code === "harness_usage_limit") {
+    return null;
   }
   return run.error?.ownerMessage ?? run.error?.message ?? null;
 }

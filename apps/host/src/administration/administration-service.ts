@@ -66,6 +66,7 @@ export type AdministrationDependencies = Pick<
   | "deviceDrivers"
 > & {
   readonly reconcileIdleCompaction?: () => Promise<void>;
+  readonly reconcileUsageLimitRecovery?: () => Promise<void>;
   readonly integrations: Pick<HostServerDependencies["integrations"], "devices" | "continuations">;
 };
 const coreTypes = [
@@ -77,6 +78,7 @@ const coreTypes = [
   "task.group.delete",
   "viewer.name.update",
   "settings.idleCompaction.set",
+  "settings.usageLimitRecovery.set",
   "execution.preferences.remember",
   "harness.model.configure",
   "harness.rename",
@@ -360,6 +362,15 @@ export class AdministrationService {
           userId,
         });
         await dependencies.reconcileIdleCompaction?.();
+        return { type: command.type, policy };
+      }
+      case "settings.usageLimitRecovery.set": {
+        const policy = await dependencies.store.notificationState.setUsageLimitRecoveryPolicy({
+          administration,
+          policy: command.policy,
+          userId,
+        });
+        await dependencies.reconcileUsageLimitRecovery?.();
         return { type: command.type, policy };
       }
       case "viewer.quietTasks.update":

@@ -1,7 +1,7 @@
 import { useAccessRequest } from "@opensteer/client/react";
 import { AccessReceipt } from "./access-receipt.js";
 import { accessCopy, accessProposal } from "@opensteer/client/access";
-import { agentAskAnswers, pausedTaskDetail } from "@opensteer/client/host";
+import { agentAskAnswers } from "@opensteer/client/host";
 import { TranscriptImageContext, useThreadTranscript } from "@opensteer/client/react";
 import { setPhoneDisplayAccess } from "@opensteer/client/integrations";
 import { classifyClientFailure, isMissingClientResource } from "@opensteer/client/connections";
@@ -769,13 +769,12 @@ export function RequestSheetContent(props: {
   // gutter stands inside it.
   const sides = { marginLeft: insets.left, marginRight: insets.right };
   // The agent's reason is labelled as the agent's in the password body below.
-  const shownDetail = pausedTaskDetail(request);
   const detail =
-    shownDetail === undefined ||
-    shownDetail === "" ||
+    request.presentation.detail === undefined ||
+    request.presentation.detail === "" ||
     request.payload.kind === "browser.password-sign-in"
       ? null
-      : shownDetail;
+      : request.presentation.detail;
   // While an answer is in flight the busy control already says so, and where.
   const blocked = session.pendingId === null ? props.disabledReason : null;
   // "Say why" comes from the card's menu by route, or from this sheet's own.
@@ -1190,18 +1189,6 @@ function RequestBody(props: {
             }}
             onDecline={() => decline("unified-decline")}
             {...(props.onOpenAiAccounts ? { onSignIn: props.onOpenAiAccounts } : {})}
-            onSwitchAccount={(selection) =>
-              origin.kind !== "task"
-                ? Promise.resolve()
-                : responder.attempt("paused-switch", { shareWithAi: false }, async () => {
-                    // The Home continues the task on the new account once the switch lands.
-                    await props.hostClient.updateThreadExecution(origin.threadId, {
-                      harnessInstanceId: selection.harnessInstanceId,
-                      modelSelection: selection.modelSelection,
-                    });
-                    responder.admitted();
-                  })
-            }
             pendingId={session.pendingId}
             request={request}
             settlement={request.settlement}

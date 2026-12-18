@@ -45,6 +45,7 @@ export * from "./waiting-inputs.js";
 export * from "./waiting-draft.js";
 export * from "./transcript.js";
 export * from "./usage-notice.js";
+export * from "./usage-limit-recovery.js";
 export * from "./paused-task.js";
 export * from "./browser-presentation.js";
 export * from "./surfaces.js";

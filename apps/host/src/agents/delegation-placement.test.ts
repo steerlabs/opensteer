@@ -329,6 +329,53 @@ describe("delegationPlacement on another machine", () => {
       modelSelection,
     });
   });
+  it("prefers a non-usage-limited account when another matching account is exhausted", async () => {
+    const exhausted = harness("Exhausted default", { isDefault: true });
+    const healthy = harness("Spare healthy");
+    const futureReset = new Date(Date.now() + 60 * 60_000).toISOString();
+    const exhaustedCatalog = HarnessInstanceCatalogSchema.parse({
+      ...catalog(exhausted.id, modelSelection.modelId),
+      connections: [
+        {
+          authKind: "subscription",
+          connectionSlot: "primary",
+          label: "Primary",
+          status: "connected",
+          usage: {
+            limitReached: true,
+            observedAt: new Date().toISOString(),
+            windows: [
+              {
+                label: "5h",
+                usedPercent: 100,
+                resetsAt: futureReset,
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const store = placementStore(
+      [exhausted, healthy],
+      new Map([
+        [exhausted.id, exhaustedCatalog],
+        [healthy.id, catalog(healthy.id, modelSelection.modelId)],
+      ]),
+    );
+    await expect(
+      place(
+        store,
+        {
+          id: environmentId,
+          name: "Build machine",
+        },
+        thread(),
+      ),
+    ).resolves.toEqual({
+      harnessInstanceId: healthy.id,
+      modelSelection,
+    });
+  });
 });
 function place(
   store: Parameters<typeof delegationPlacement>[0],

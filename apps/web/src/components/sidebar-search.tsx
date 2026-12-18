@@ -538,7 +538,7 @@ function TaskResult({
             </span>
           ) : null}
         </span>
-        <TaskState state={task.tone} unread={task.unread} />
+        <TaskState state={task.usageLimit ? "waiting" : task.tone} unread={task.unread} />
       </span>
     </div>
   );

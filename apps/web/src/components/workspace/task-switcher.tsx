@@ -105,10 +105,11 @@ function TaskSwitcherRow({
     [row.threadId],
   );
   const mark = useHostSelector(hostClient, selectMark);
+  const state = row.usageLimit ? "waiting" : row.tone;
   return (
     <button
       aria-current={current ? "true" : undefined}
-      aria-label={`${row.title}, ${taskStateWords(row.tone)}`}
+      aria-label={`${row.title}, ${taskStateWords(state)}`}
       className="picker__row task-switcher__row"
       onClick={onChoose}
       title={row.title}
@@ -116,7 +117,7 @@ function TaskSwitcherRow({
     >
       <span aria-hidden className="task-switcher__mark">
         <TaskMark mark={mark} size={16} />
-        {row.tone === "working" ? <WorkingRing mark={mark} /> : <TaskBadge state={row.tone} />}
+        {row.tone === "working" ? <WorkingRing mark={mark} /> : <TaskBadge state={state} />}
       </span>
       <span className="picker__label">{row.title}</span>
     </button>

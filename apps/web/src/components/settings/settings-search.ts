@@ -1,5 +1,5 @@
 import { accessCopy, type AccessView } from "@opensteer/client/access";
-import { idleCompactionTitle } from "@opensteer/client/host";
+import { idleCompactionTitle, usageLimitRecoverySettingTitle } from "@opensteer/client/host";
 import { settingsItems, settingsSections, type SettingsSection } from "./copy.js";
 
 interface SearchTarget {
@@ -152,6 +152,12 @@ const destinations: readonly SearchTarget[] = [
     label: settingsItems.passwords.label,
     suffix: "/passwords",
     keywords: "password manager",
+  },
+  {
+    section: "ai",
+    label: usageLimitRecoverySettingTitle,
+    suffix: "#usage-limit-recovery",
+    keywords: "usage limit auto resume reset rate limit",
   },
   {
     section: "ai",

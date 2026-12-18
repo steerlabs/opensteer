@@ -13,7 +13,7 @@ import {
   type TaskRow,
 } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
-import { iconNames } from "@opensteer/core";
+import { harnessUsageLimitFailureCode, iconNames } from "@opensteer/core";
 import { color } from "../theme.js";
 
 /* Interaction failures: identity disappears behind state; unread replaces state;
@@ -151,8 +151,8 @@ vi.mock("../ui/symbol.js", () => ({
   Symbol: (props: { name: string }) => <i data-symbol={props.name} />,
 }));
 vi.mock("../ui/primitives.js", () => ({
-  AppText: (props: Children & { style?: unknown; role?: string }) => (
-    <span data-type={props.role} data-style={JSON.stringify(props.style)}>
+  AppText: (props: Children & { style?: unknown; role?: string; tone?: string }) => (
+    <span data-type={props.role} data-style={JSON.stringify(props.style)} data-tone={props.tone}>
       {props.children}
     </span>
   ),
@@ -239,6 +239,42 @@ function row(): TaskRow {
     color: "teal",
   };
 }
+
+it("says when a task stopped by a usage limit can go on, quietly", () => {
+  const draw = (resetAt: string | null, scheduled: boolean) =>
+    render(
+      <TaskRowView
+        hostClient={null}
+        live
+        row={{
+          ...row(),
+          tone: "failed",
+          unread: false,
+          failureCode: harnessUsageLimitFailureCode,
+          usageLimit: { resetAt, scheduled },
+        }}
+        shelf="open"
+        time={null}
+        selected={false}
+        onOpen={vi.fn()}
+        onSetDone={vi.fn()}
+      />,
+    );
+  const hour = 60 * 60_000;
+  const later = new Date(Date.now() + 30 * 24 * hour);
+  const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(later);
+  for (const [resetAt, scheduled, said] of [
+    [null, false, "Limited"],
+    [later.toISOString(), false, "Limited"],
+    [later.toISOString(), true, `Resumes ${date}`],
+    [new Date(Date.now() - hour).toISOString(), false, "Ready to resume"],
+  ] as const) {
+    const view = draw(resetAt, scheduled);
+    expect(view.querySelector('[data-tone="muted"]')?.textContent).toBe(said);
+    expect(view.querySelector('[data-tone="danger"]')).toBeNull();
+    expect(button(`Tokyo flights, ${said[0]!.toLowerCase()}${said.slice(1)}`)).toBeDefined();
+  }
+});
 
 it("keeps subject, state, unread, time, quiet styling and long-press actions independent", async () => {
   const original = row();

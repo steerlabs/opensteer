@@ -310,7 +310,7 @@
     "apps/host/src/agents/runner-authenticator.ts",
     "apps/host/src/agents/runner-enrollment-grant.ts",
     "apps/host/src/agents/thread-naming.ts",
-    "apps/host/src/agents/usage-limit-resume.ts",
+    "apps/host/src/agents/usage-limit-recovery-service.ts",
     "apps/host/src/assets/asset-service.ts",
     "apps/host/src/attachments/attachment-service.ts",
     "apps/host/src/browser-use/browser-guest-source.ts",

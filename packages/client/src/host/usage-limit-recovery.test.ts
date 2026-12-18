@@ -1,0 +1,371 @@
+import {
+  CHATGPT_USAGE_LIMIT_CODE,
+  CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
+  harnessUsageLimitFailureCode,
+  idleTaskWork,
+  ModelSelectionSchema,
+  ProviderContinuationIdentitySchema,
+  RunIdSchema,
+  ThreadAccessModeSchema,
+} from "@opensteer/core";
+import { HarnessModelDescriptorSchema } from "@opensteer/protocol";
+import { describe, expect, it } from "vitest";
+import type { RunEntry, ThreadSummary } from "./client.js";
+import type { ThreadPlacementOption } from "./thread-placement.js";
+import {
+  usageLimitActions,
+  usageLimitRecoveryModel,
+  taskUsageLimitLabel,
+  type UsageLimitRecoveryModel,
+} from "./usage-limit-recovery.js";
+
+const codexContinuation = ProviderContinuationIdentitySchema.parse({
+  continuationKey: `runner:v1:${"a".repeat(43)}`,
+  driverKind: "codex",
+});
+const solDescriptor = HarnessModelDescriptorSchema.parse({
+  displayName: "GPT-5.6-Sol",
+  isDefault: true,
+  modelId: "gpt-5.6-sol",
+  options: [],
+  providerId: "openai",
+});
+const modelSelection = ModelSelectionSchema.parse({
+  modelId: "gpt-5.6-sol",
+  options: {},
+  providerId: "openai",
+});
+
+function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
+  return {
+    lastVisitedAt: null,
+    latestRunCompletedAt: null,
+    doneAt: null,
+    doneReason: null,
+    icon: null,
+    color: null,
+    accessMode: "auto",
+    continuationIdentity: codexContinuation,
+    askedAt: "2026-09-04T00:00:00.000Z",
+    createdAt: "2026-09-04T00:00:00.000Z",
+    environmentId: "environment-main",
+    harnessInstanceId: "harness-work",
+    harnessLabel: "Codex Work",
+    id: "thread-1",
+    providerSessionId: null,
+    inputQueuePaused: false,
+    listed: true,
+    modelLabel: "GPT-5.6 Sol",
+    modelSelection,
+    parentThreadId: null,
+    pendingRequests: 0,
+    purpose: "task",
+    runnerLabel: "Main runner",
+    status: "failed",
+    work: idleTaskWork,
+    title: "Ship the fix",
+    unread: false,
+    updatedAt: "2026-09-05T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function placement(overrides: Partial<ThreadPlacementOption> = {}): ThreadPlacementOption {
+  return {
+    accessModes: [...ThreadAccessModeSchema.options],
+    available: true,
+    availability: "configured",
+    continuationIdentity: codexContinuation,
+    detail: "Ready",
+    driverKind: "codex",
+    accountName: "Codex Work",
+    engineName: "Codex",
+    defaultAccount: true,
+    environmentId: "environment-main",
+    environmentKind: "main",
+    harnessAuthenticationAllowed: true,
+    harnessInstanceId: "harness-work",
+    models: [solDescriptor],
+    modelSelection,
+    observedConnections: [],
+    setupAvailable: false,
+    setupMethods: [],
+    source: {
+      fields: [],
+      kind: "first-party",
+      label: "OpenAI",
+      quota: "windows",
+      sourceId: "openai",
+      stateKinds: ["ambient", "isolated"],
+    },
+    sourceId: "openai",
+    whereLabel: "Main",
+    ...overrides,
+  };
+}
+
+// Local times, so what a reader sees does not depend on where the test runs.
+const now = new Date(2026, 11, 18, 12, 0).getTime();
+const today = new Date(2026, 11, 18, 17, 28).toISOString();
+const later = new Date(2026, 11, 21, 17, 28).toISOString();
+const ended = new Date(2026, 11, 18, 11, 55).toISOString();
+const runId = RunIdSchema.parse("run_00000000-0000-4000-8000-000000000001");
+/** Newer runtimes put a narrow no-break space before AM and PM. */
+const plain = (text: string | null | undefined) => text?.replaceAll("\u202f", " ") ?? null;
+
+function failedRun(error: Partial<NonNullable<RunEntry["error"]>> = {}, overrides = {}): RunEntry {
+  return {
+    kind: "run",
+    id: `run:${runId}`,
+    runId,
+    status: "failed",
+    createdAt: ended,
+    endedAt: ended,
+    replyMessageId: null,
+    error: {
+      code: harnessUsageLimitFailureCode,
+      message: "Usage limit reached.",
+      providerCode: CHATGPT_USAGE_LIMIT_CODE,
+      retryable: false,
+      ...error,
+    },
+    ...overrides,
+  };
+}
+
+function limited(
+  input: {
+    readonly resetAt?: string | null;
+    readonly scheduled?: boolean;
+    readonly thread?: Partial<ThreadSummary>;
+    readonly run?: RunEntry;
+    readonly placements?: readonly ThreadPlacementOption[];
+    readonly heldCount?: number;
+    readonly hasPendingRequest?: boolean;
+    readonly now?: number;
+  } = {},
+): UsageLimitRecoveryModel | null {
+  const resetAt = input.resetAt === undefined ? later : input.resetAt;
+  return usageLimitRecoveryModel({
+    thread: thread({
+      failureCode: harnessUsageLimitFailureCode,
+      latestRunCompletedAt: ended,
+      usageLimitResetAt: resetAt,
+      limitRecovery:
+        input.scheduled === true && resetAt !== null ? { runId, resetAt, autoResume: true } : null,
+      ...input.thread,
+    }),
+    entries: [input.run ?? failedRun()],
+    placements: input.placements ?? [placement()],
+    heldCount: input.heldCount ?? 0,
+    hasPendingRequest: input.hasPendingRequest ?? false,
+    now: input.now ?? now,
+  });
+}
+
+const claude = placement({ driverKind: "claudeAgent", engineName: "Claude" });
+const claudeRun = failedRun({ providerCode: null });
+
+describe("usageLimitRecoveryModel", () => {
+  it("offers to resume at a reset still ahead", () => {
+    const model = limited();
+    expect(model).toMatchObject({
+      runId,
+      driverKind: "codex",
+      chatGptKind: "personal",
+      title: "ChatGPT usage limit reached",
+      detail: null,
+      resetPassed: false,
+      canSchedule: true,
+      scheduled: false,
+      resuming: false,
+      resumeActionLabel: "Resume at reset",
+      holdsMessages: true,
+    });
+    expect(plain(model?.timing)).toBe("Resets Dec 21, 5:28 PM");
+    expect(plain(limited({ resetAt: today })?.timing)).toBe("Resets 5:28 PM");
+  });
+
+  it("says when a scheduled task goes on, and with what", () => {
+    const model = limited({ scheduled: true });
+    expect(model).toMatchObject({ scheduled: true, resumeActionLabel: "Cancel auto-resume" });
+    expect(plain(model?.timing)).toBe("Resumes Dec 21, 5:28 PM");
+    expect(plain(limited({ scheduled: true, heldCount: 1 })?.timing)).toBe(
+      "Resumes Dec 21, 5:28 PM with your 1 held message",
+    );
+    expect(plain(limited({ scheduled: true, resetAt: today, heldCount: 3 })?.timing)).toBe(
+      "Resumes 5:28 PM with your 3 held messages",
+    );
+    // What is held goes nowhere by itself until it is scheduled.
+    expect(plain(limited({ heldCount: 2 })?.timing)).toBe("Resets Dec 21, 5:28 PM");
+  });
+
+  it("offers nothing while a scheduled task is about to go on", () => {
+    expect(limited({ scheduled: true, now: Date.parse(later) })).toMatchObject({
+      timing: "Resuming…",
+      resuming: true,
+      resumeActionLabel: null,
+      holdsMessages: false,
+    });
+  });
+
+  it("offers to resume now once an unscheduled reset has passed", () => {
+    const model = limited({ now: Date.parse(later) + 60 * 60_000 });
+    expect(model).toMatchObject({
+      resetPassed: true,
+      resuming: false,
+      resumeActionLabel: "Resume now",
+      holdsMessages: false,
+    });
+    expect(plain(model?.timing)).toBe("Limit reset 5:28 PM");
+    expect(plain(limited({ now: Date.parse(later) + 2 * 86_400_000 })?.timing)).toBe(
+      "Limit reset Dec 21, 5:28 PM",
+    );
+  });
+
+  it("says what to do where no reset is known", () => {
+    const unknown = { resetAt: null } as const;
+    expect(limited(unknown)).toMatchObject({
+      timing: null,
+      detail: "Review your usage settings in ChatGPT.",
+      canSchedule: false,
+      resumeActionLabel: null,
+      // Nothing says the limit still stands, so what is held may be tried again.
+      holdsMessages: false,
+    });
+    expect(limited({ ...unknown, placements: [claude], run: claudeRun })).toMatchObject({
+      title: "Claude usage limit reached",
+      driverKind: "claudeAgent",
+      chatGptKind: null,
+      timing: null,
+      detail: "No reset time given. Send a message to try again.",
+    });
+  });
+
+  it("asks a workspace's admin, whether or not a reset is known", () => {
+    const run = failedRun({ providerCode: CHATGPT_WORKSPACE_USAGE_LIMIT_CODE });
+    const detail =
+      "You’ve reached your workspace’s limit for using your ChatGPT plan in other apps. Copy a request to ask your workspace admin for increased usage limits.";
+    expect(limited({ run, resetAt: null })).toMatchObject({
+      chatGptKind: "workspace",
+      title: "ChatGPT usage limit reached",
+      timing: null,
+      detail,
+      canSchedule: false,
+    });
+    expect(limited({ run })).toMatchObject({ detail, resumeActionLabel: "Resume at reset" });
+  });
+
+  it("names the engine, or its label once its account is no longer listed", () => {
+    expect(limited({ placements: [claude], run: claudeRun })?.title).toBe(
+      "Claude usage limit reached",
+    );
+    expect(limited({ placements: [], run: claudeRun })).toMatchObject({
+      title: "Codex Work usage limit reached",
+      driverKind: null,
+    });
+  });
+
+  it("reads a reset from the Run, then from its words, where the task has none", () => {
+    expect(limited({ resetAt: null, run: failedRun({ usageLimitResetAt: today }) })?.resetAt).toBe(
+      today,
+    );
+    expect(
+      limited({ resetAt: null, run: failedRun({ message: "Try again in 2 hours." }) })?.resetAt,
+    ).toBe(new Date(Date.parse(ended) + 2 * 60 * 60_000).toISOString());
+  });
+
+  it("does not schedule a done task, one that asks something, or on a window already over", () => {
+    expect(limited({ thread: { doneAt: ended } })?.canSchedule).toBe(false);
+    expect(limited({ hasPendingRequest: true })).toMatchObject({
+      canSchedule: false,
+      resumeActionLabel: null,
+    });
+    expect(limited({ resetAt: ended })?.canSchedule).toBe(false);
+  });
+
+  it("is scheduled only by its own Run and reset", () => {
+    const other = RunIdSchema.parse("run_00000000-0000-4000-8000-000000000002");
+    for (const limitRecovery of [
+      { runId: other, resetAt: later, autoResume: true },
+      { runId, resetAt: today, autoResume: true },
+      { runId, resetAt: later, autoResume: false },
+    ])
+      expect(limited({ thread: { limitRecovery } })?.scheduled).toBe(false);
+  });
+
+  it("waits on nothing once the task has gone on or changed accounts", () => {
+    expect(limited({ thread: { status: "running" } })).toBeNull();
+    expect(limited({ run: failedRun({}, { harnessInstanceId: "harness-personal" }) })).toBeNull();
+    expect(limited({ run: failedRun({}, { harnessInstanceId: "harness-work" }) })).not.toBeNull();
+    expect(limited({ run: failedRun({ code: "harness_failed" }) })).toBeNull();
+  });
+});
+
+describe("usageLimitActions", () => {
+  const reader = { canRespond: true, copied: false, switchTo: null };
+  const labels = (model: UsageLimitRecoveryModel | null, given = {}) =>
+    usageLimitActions(model!, { ...reader, ...given }).map(
+      ({ label, primary }) => `${label}${primary ? " (primary)" : ""}`,
+    );
+  const workspaceRun = failedRun({ providerCode: CHATGPT_WORKSPACE_USAGE_LIMIT_CODE });
+
+  it("leads with going on, and steps back once that is settled", () => {
+    expect(labels(limited(), { switchTo: "Codex Personal" })).toEqual([
+      "Resume at reset (primary)",
+      "Manage usage",
+      "Switch to Codex Personal",
+    ]);
+    expect(labels(limited({ scheduled: true }))).toEqual(["Cancel auto-resume", "Manage usage"]);
+    expect(labels(limited({ now: Date.parse(later) }))).toEqual([
+      "Resume now (primary)",
+      "Manage usage",
+    ]);
+    expect(labels(limited({ scheduled: true, now: Date.parse(later) }))).toEqual([]);
+    expect(labels(limited({ placements: [claude], run: claudeRun }))).toEqual([
+      "Resume at reset (primary)",
+    ]);
+  });
+
+  it("asks a workspace's admin first only when there is nothing to schedule", () => {
+    expect(labels(limited({ run: workspaceRun, resetAt: null }))).toEqual([
+      "Copy request for admin (primary)",
+    ]);
+    expect(labels(limited({ run: workspaceRun, resetAt: null }), { copied: true })).toEqual([
+      "Copy again",
+    ]);
+    expect(labels(limited({ run: workspaceRun }))).toEqual([
+      "Resume at reset (primary)",
+      "Copy request for admin",
+    ]);
+  });
+
+  it("keeps only what needs no Host when the reader cannot answer", () => {
+    const away = { canRespond: false, switchTo: "Codex Personal" };
+    expect(labels(limited(), away)).toEqual(["Manage usage"]);
+    expect(labels(limited({ run: workspaceRun }), away)).toEqual([
+      "Copy request for admin (primary)",
+    ]);
+  });
+});
+
+describe("taskUsageLimitLabel", () => {
+  const label = (resetAt: string | null, scheduled: boolean, at = now) =>
+    plain(taskUsageLimitLabel({ resetAt, scheduled }, at));
+  const day = (date: number) => new Date(2026, 11, date, 17, 28).toISOString();
+
+  it("says when a scheduled task goes on, as near as the reader needs", () => {
+    expect(label(today, true)).toBe("Resumes 5:28 PM");
+    expect(label(day(21), true)).toBe("Resumes Mon");
+    expect(label(day(24), true)).toBe("Resumes Dec 24");
+    expect(label(day(31), true)).toBe("Resumes Dec 31");
+    expect(label(today, true, Date.parse(today))).toBe("Resuming…");
+  });
+
+  it("stays quiet about an unscheduled one until it can go on", () => {
+    expect(label(null, false)).toBe("Limited");
+    expect(label(null, true)).toBe("Limited");
+    expect(label(later, false)).toBe("Limited");
+    expect(label(later, false, Date.parse(later))).toBe("Ready to resume");
+  });
+});
