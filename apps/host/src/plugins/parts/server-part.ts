@@ -478,7 +478,7 @@ export class ServerPart {
       await this.#haltStaged(staged);
       throw this.#stageFailure(error);
     } finally {
-      this.#staging.delete(input.installationId ?? input.pluginId);
+      this.#staging.delete(staged.installationId);
     }
     this.#changed(staged);
     return { version };
@@ -1073,9 +1073,12 @@ export class ServerPart {
 
   async #clearStage(server: ServerGeneration, restore: boolean) {
     const { store } = this.#options;
+    const source = restore
+      ? (await store.get(server.owner, server.installationId))?.staged?.replaces
+      : undefined;
     if (!(await store.finishStage(server.installationId, server.generation, { confirmed: true })))
       throw unknown(stoppedMessage);
-    const previous = await store.get(server.owner, server.installationId);
+    const previous = await store.get(server.owner, source?.installationId ?? server.installationId);
     if (!restore) {
       if (previous?.version === null && server.installationId === server.pluginId)
         await this.#plugins.remove(server.owner, server.pluginId, { draft: true });
@@ -1083,6 +1086,7 @@ export class ServerPart {
     }
     if (
       previous &&
+      (!source || previous.generation === source.generation) &&
       previous.desiredState === "running" &&
       !previous.lastError &&
       !previous.retired
