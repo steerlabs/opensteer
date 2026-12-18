@@ -162,7 +162,7 @@ export class ServerPart {
   readonly #mutations = new KeyedMutationQueue();
   readonly #computers = new Map<RunnerId, Computer>();
   readonly #actual = new Map<string, Observation>();
-  readonly #httpIds = new Map<string, { owner: UserId; pluginId: string }>();
+  readonly #httpIds = new Map<string, { owner: UserId; installationId: string }>();
   readonly #staging = new Set<string>();
   readonly #unconfirmedMcpStops = new Map<string, string>();
 
@@ -857,17 +857,18 @@ export class ServerPart {
     if (this.#computers.get(runnerId)?.connection.connectionId !== connectionId) return;
     const target = this.#httpIds.get(report.appId);
     if (!target) return;
-    const { pluginId } = target;
-    const stored = await this.#options.store.get(target.owner, pluginId);
+    const { installationId } = target;
+    const stored = await this.#options.store.get(target.owner, installationId);
     if (
       !stored ||
+      stored.retired ||
       stored.computerId !== runnerId ||
       stored.generation !== report.generation ||
       stored.descriptor?.kind !== "start" ||
       (stored.launchPending && report.state !== "running")
     )
       return;
-    this.#actual.set(pluginId, {
+    this.#actual.set(installationId, {
       runnerId,
       generation: report.generation,
       connectionId,
@@ -875,11 +876,11 @@ export class ServerPart {
     });
     if (report.state === "failed")
       await this.#options.store.setLastError(
-        pluginId,
+        installationId,
         report.generation,
         report.error ?? "The plugin server failed.",
       );
-    this.#notice(stored.ownerId, pluginId);
+    this.#notice(stored.ownerId, stored.pluginId);
   }
 
   async stopTaskServers(taskId: ThreadId, mode: ThreadAccessMode): Promise<void> {
@@ -1665,7 +1666,7 @@ export class ServerPart {
     if (server.descriptor.kind !== "start" || server.port === null) throw notFound();
     const { spec } = server.descriptor;
     const appId = httpId(server.descriptor.transportId ?? server.pluginId, server.pluginId);
-    this.#httpIds.set(appId, { owner: server.owner, pluginId: server.pluginId });
+    this.#httpIds.set(appId, { owner: server.owner, installationId: server.installationId });
     return {
       appId,
       version: server.version,

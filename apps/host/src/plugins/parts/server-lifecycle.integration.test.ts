@@ -118,9 +118,11 @@ async function fixture(test: TestContext) {
       const appId = start ? request.spec.appId : request.appId;
       const generation = start ? request.spec.generation : request.generation;
       if (start) {
-        const attempt = (await store.attempts({ pluginId: appId, generation }))[0];
+        const placement = await store.forComputer(home.userId, appId, _runnerId);
+        const resourceId = placement?.installationId ?? appId;
+        const attempt = (await store.attempts({ pluginId: resourceId, generation }))[0];
         expect(attempt).toMatchObject({
-          resourceId: appId,
+          resourceId,
           generation,
           runnerBootId: connection.bootId,
           runnerConnectionId: connection.connectionId,
@@ -185,11 +187,25 @@ async function fixture(test: TestContext) {
       ),
       notices: { pluginChanged: () => {}, dataChanged: () => {} },
       agentHome: async () => home.agentHome,
-      files: async () => {
-        throw new Error("This fixture uses in-place source");
-      },
-      runnerForDevice: async () => home.runnerId,
-      deviceId: async () => deviceId,
+      files: async () => ({ list: vi.fn(), download: vi.fn() }),
+      runnerForDevice: async (id) =>
+        (
+          await database
+            .selectFrom("deviceDrivers")
+            .select("runnerId")
+            .where("deviceId", "=", id)
+            .where("role", "=", "self")
+            .executeTakeFirstOrThrow()
+        ).runnerId,
+      deviceId: async (id) =>
+        (
+          await database
+            .selectFrom("deviceDrivers")
+            .select("deviceId")
+            .where("runnerId", "=", id)
+            .where("role", "=", "self")
+            .executeTakeFirstOrThrow()
+        ).deviceId,
     });
     test.onTestFinished(() => booted.close());
     return booted;
@@ -263,6 +279,8 @@ async function fixture(test: TestContext) {
   return {
     database,
     databaseUrl: clone.url,
+    connection,
+    sources,
     home,
     deviceId,
     store,
@@ -1001,6 +1019,59 @@ async function otherComputer(f: Awaited<ReturnType<typeof fixture>>, deviceId: t
 
   return { otherRunnerId, otherDeviceId };
 }
+
+async function retiredStart(test: TestContext, spec: object) {
+  const f = await fixture(test);
+  const { otherRunnerId, otherDeviceId } = await otherComputer(f, f.deviceId);
+  const owner = f.home.userId;
+  const pluginId = await versioned(f, [
+    { kind: "start", spec: { folder: f.home.agentHome, command: "start", ...spec } },
+  ]);
+  f.reconnectData();
+  await f.part.uninstall({
+    owner,
+    pluginId,
+    deviceId: f.deviceId,
+    command: {
+      type: "plugins.server.uninstall",
+      pluginId,
+      deviceId: f.deviceId,
+      idempotencyKey: "remove",
+    },
+  });
+  await f.part.reconcile(otherRunnerId);
+  const install = () =>
+    f.part.install({
+      owner,
+      pluginId,
+      deviceId: otherDeviceId,
+      command: {
+        type: "plugins.server.install",
+        pluginId,
+        deviceId: otherDeviceId,
+        idempotencyKey: "install",
+      },
+    });
+  return { f, owner, pluginId, otherRunnerId, install };
+}
+
+it("records a crash against the new installation after uninstall and reinstall elsewhere", async (test) => {
+  const { f, owner, pluginId, otherRunnerId, install } = await retiredStart(test, {
+    snapshotDigest: "a".repeat(64),
+  });
+  await install();
+  const row = (await f.store.forComputer(owner, pluginId, otherRunnerId))!;
+  expect(row.installationId).not.toBe(pluginId);
+  await f.part.onAppState(otherRunnerId, f.connection.connectionId, {
+    appId: pluginId,
+    generation: row.generation,
+    state: "failed",
+    error: "crashed",
+  });
+  expect(await f.store.get(owner, row.installationId)).toMatchObject({ lastError: "crashed" });
+  expect(f.part.observed(row.installationId, row.generation)).toBe("failed");
+  expect(await f.store.get(owner, pluginId)).toMatchObject({ lastError: null, retired: true });
+});
 
 async function twoInstallations(test: TestContext) {
   const f = await fixture(test);
