@@ -28,9 +28,11 @@ public enum HelperErrorCode: String, Codable, Sendable, CaseIterable {
 public struct HelperError: Error, Sendable, Equatable {
   public let code: HelperErrorCode
   public let message: String
+  public let remedy: String?
 
-  public init(_ code: HelperErrorCode, _ message: String) {
+  public init(_ code: HelperErrorCode, _ message: String, remedy: String? = nil) {
     self.code = code
     self.message = message
+    self.remedy = remedy
   }
 }
