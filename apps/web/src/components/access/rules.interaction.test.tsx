@@ -625,6 +625,7 @@ it("shows Set up on a built-in permission need on this Mac, but plain text only 
   const openSetup = vi.spyOn(bridge, "openComputerAppSetup");
   const get = client.getAccess.bind(client);
   let title = "Allow Calendar on Studio Mac";
+  let kind: "permission" | "update" = "permission";
   vi.spyOn(client, "getAccess").mockImplementation(async (signal) => {
     const view = await get(signal);
     return {
@@ -636,7 +637,7 @@ it("shows Set up on a built-in permission need on this Mac, but plain text only 
               ...plugin,
               sources: plugin.sources.map((source) =>
                 source.source.kind === "device" && source.source.deviceId === macMini
-                  ? { ...source, needs: { title, detail: null } }
+                  ? { ...source, needs: { kind, title, detail: null } }
                   : source,
               ),
             },
@@ -659,6 +660,7 @@ it("shows Set up on a built-in permission need on this Mac, but plain text only 
   });
 
   title = "Update Opensteer on this Mac";
+  kind = "update";
   openSetup.mockClear();
   act(() => root.unmount());
   document.body.replaceChildren();

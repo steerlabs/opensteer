@@ -650,7 +650,14 @@ it("shows a built-in update need as plain text without OS permission buttons on 
               tools: [],
               sources: plugin.sources.map((source) =>
                 source.source.kind === "device" && source.source.deviceId === phone.deviceId
-                  ? { ...source, needs: { title: "Update Opensteer on this iPhone", detail: null } }
+                  ? {
+                      ...source,
+                      needs: {
+                        kind: "update" as const,
+                        title: "Update Opensteer on this iPhone",
+                        detail: null,
+                      },
+                    }
                   : source,
               ),
             },

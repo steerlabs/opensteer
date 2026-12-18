@@ -160,17 +160,17 @@ describe("Plugin access", () => {
         ...source,
         needs:
           index === 0
-            ? { title: "Allow Calendar on Studio Mac", detail: null }
+            ? { kind: "permission" as const, title: "Allow Calendar on Studio Mac", detail: null }
             : index === 1
-              ? { title: "Update Opensteer on this Mac", detail: null }
-              : { title: "Update Opensteer on this iPhone", detail: null },
+              ? { kind: "update" as const, title: "Update Opensteer on this Mac", detail: null }
+              : { title: "Plugin unavailable", detail: null },
       })),
     };
     const page = pluginAccessView(view, withNeeds);
     expect(page.sources.map((s) => ({ title: s.needs?.title, perm: s.needsPermission }))).toEqual([
       { title: "Allow Calendar on Studio Mac", perm: true },
       { title: "Update Opensteer on this Mac", perm: false },
-      { title: "Update Opensteer on this iPhone", perm: false },
+      { title: "Plugin unavailable", perm: false },
     ]);
   });
   it("keeps the other account and tool choice intact and writes only the field changed", () => {
