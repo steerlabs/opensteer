@@ -199,6 +199,10 @@ export function MediaStreamCanvas({
     const syncSurface = () => {
       if (!attachment) return;
       const next = readStageSurface();
+      canvas.toggleAttribute(
+        "data-stage-canvas",
+        next !== null && typeof attachment.setSurface === "function",
+      );
       if (sameStageSurface(reportedSurface, next)) return;
       reportedSurface = next;
       attachment.setSurface?.(next);
@@ -286,6 +290,10 @@ export function MediaStreamCanvas({
         onStateRef.current(snapshot, frame);
       },
     });
+    canvas.toggleAttribute(
+      "data-stage-canvas",
+      reportedSurface !== null && typeof attachment.setSurface === "function",
+    );
     // A source can report the initial picture synchronously during attachment.
     updateRef.current();
     observer?.observe(parent);

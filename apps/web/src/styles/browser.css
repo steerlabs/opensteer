@@ -1237,7 +1237,7 @@ button.surface-chip:hover {
    letterboxes atomically inside drawImage (eliminating canvas reallocations and CSS/pixel races).
    object-fit: contain matches fill whenever backing matches stage and prevents stretching a stale
    canvas after hide -> resize -> show before the next keyframe arrives. */
-.browser-canvas.browser-frame > canvas {
+.browser-canvas.browser-frame > canvas[data-stage-canvas] {
   left: 0;
   top: 0;
   width: 100%;
@@ -1623,7 +1623,7 @@ button.browser-download__file:hover {
   transform-origin: calc(0px - var(--browser-frame-left, 0px))
     calc(0px - var(--browser-frame-top, 0px));
 }
-.browser-touch-view .browser-canvas.browser-frame > canvas {
+.browser-touch-view .browser-canvas.browser-frame > canvas[data-stage-canvas] {
   transform-origin: 0 0;
 }
 
