@@ -3052,12 +3052,13 @@ function RunOutcome({
       return <UsageLimitOutcome limit={activeLimit} />;
     const message = runOutcomeMessage(run);
     const unproven = isRunTerminationUnproven(run);
+    const quiet = usageLimit || unproven;
     return (
       <TurnNotice
-        icon={usageLimit ? "clock" : "alert-circle"}
-        role={usageLimit ? "status" : "alert"}
+        icon={usageLimit ? "clock" : unproven ? "stop" : "alert-circle"}
+        role={quiet ? "status" : "alert"}
         title={runOutcomeTitle(run, { conversation })}
-        tone={usageLimit ? "quiet" : "failed"}
+        tone={quiet ? "quiet" : "failed"}
       >
         {message ? <p className="turn-notice__message">{message}</p> : null}
         {unproven && client && threadId ? (
@@ -3102,11 +3103,7 @@ function RunOutcome({
     const message = runInterruptedMessage(run);
     if (retired && message) {
       return (
-        <TurnNotice
-          icon="alert-circle"
-          role="status"
-          title={runInterruptedTitle(run, { conversation })}
-        >
+        <TurnNotice icon="stop" role="status" title={runInterruptedTitle(run, { conversation })}>
           <p className="turn-notice__message">{message}</p>
         </TurnNotice>
       );

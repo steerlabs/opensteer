@@ -302,6 +302,7 @@ export async function projectThreadState(
         "threads.usageLimitResetAt",
         "threads.limitRecovery",
         "threads.runStartHoldReason",
+        "threads.unconfirmedStopRunId",
         "threads.latestRunCompletedAt",
         "active.activeStatus",
         "active.activeStartHoldReason",
@@ -362,8 +363,13 @@ export async function projectThreadState(
         ? thread.limitRecovery
         : null;
     // A hold shows while its Run is queued; it ends when the Run starts or ends.
+    // While an earlier stop is still unconfirmed, dispatch is held before the
+    // Runner can reject it, so reflect that hold on the queued Run immediately.
     const runStartHoldReason =
-      active?.status === "queued" ? (active.startHoldReason ?? null) : null;
+      active?.status === "queued"
+        ? (active.startHoldReason ??
+          (thread.unconfirmedStopRunId ? "previous-stop-unconfirmed" : null))
+        : null;
     const changed =
       status !== thread.status ||
       failureCode !== thread.failureCode ||

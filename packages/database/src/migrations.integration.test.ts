@@ -1866,7 +1866,7 @@ it("migrates baseline read positions, including the declared message-only and ne
     { name: "missing-marker", status: "completed", unread: true },
     { name: "read", status: "completed", marker: 1, unread: false },
     { name: "unread-failed", status: "failed", marker: 0, unread: true },
-    { name: "interrupted", status: "interrupted", unread: true },
+    { name: "interrupted", status: "interrupted", unread: false },
     { name: "newer-active", status: "completed", active: true, unread: false },
     { name: "blank-only", blank: true, unread: false },
     { name: "message-after-completion", status: "completed", afterCompletion: true, unread: false },
@@ -1927,7 +1927,9 @@ it("migrates baseline read positions, including the declared message-only and ne
     expect(row.unread, item.name).toBe(item.unread);
     if (item.marker !== undefined) expect(row.updatedAt).toEqual(updatedAt);
     if (item.status && !item.active && !item.future)
-      expect(row.lastVisitedAt).toEqual(new Date(completedAt.getTime() - (item.unread ? 1 : 0)));
+      expect(row.lastVisitedAt).toEqual(
+        new Date(completedAt.getTime() - (item.unread || item.status === "interrupted" ? 1 : 0)),
+      );
   }
   expect(
     (

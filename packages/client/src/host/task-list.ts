@@ -25,7 +25,7 @@ import { threadStartWait } from "./thread-activity.js";
 import { mergeTaskEntries, taskOrderKeyOf } from "./task-entries.js";
 import { conversationSurfaces, type SurfaceItem } from "./surfaces.js";
 import { formatRelativeTime } from "./thread-list-model.js";
-import { isThreadUnread } from "./thread-unread.js";
+import { hasUnseenRunFailure, isThreadUnread } from "./thread-unread.js";
 import { providerRetryLabel } from "./provider-retry.js";
 import { taskWorkView, type TaskWorkView } from "./task-work-view.js";
 import { taskUsageLimitLabel, type TaskUsageLimit } from "./usage-limit-recovery.js";
@@ -43,7 +43,7 @@ export interface TaskRow {
   readonly icon: IconName | null;
   readonly color: MarkColor | null;
   readonly tone: TaskTone;
-  /** Machine failure code when `tone === "failed"`, e.g. `execution_termination_unproven`. */
+  /** Machine failure code while surfaced as a failure or unconfirmed stop hold. */
   readonly failureCode?: string | null;
   /** Stopped on a usage limit: `taskUsageLimitLabel` says it as the row draws, for it passes. */
   readonly usageLimit?: TaskUsageLimit;
@@ -510,15 +510,34 @@ function rowOf(
   const held = snapshot.threads.find(({ id }) => id === thread.id) ?? thread;
   const originConnectionId = thread.originConnectionId ?? held.originConnectionId;
   const work = taskWorkView(thread);
-  const tone = thread.pendingRequests > 0 || asks.length > 0 ? "needs-you" : taskTone(thread, work);
-  const failureCode = entry.failureCode ?? thread.failureCode ?? null;
+  const rawFailureCode = entry.failureCode ?? thread.failureCode ?? null;
+  const lastVisitedAt = snapshot.threadVisits[thread.id] ?? thread.lastVisitedAt;
+  const unread = isThreadUnread({ ...thread, lastVisitedAt });
+  const unprovenStop = thread.status === "failed" && rawFailureCode === runTerminationUnprovenCode;
+  const usageLimit = thread.status === "failed" && rawFailureCode === harnessUsageLimitFailureCode;
+  const unseenFailure =
+    thread.status === "failed" &&
+    !unprovenStop &&
+    !usageLimit &&
+    hasUnseenRunFailure({ ...thread, lastVisitedAt });
+  const onlyStalledChildren =
+    thread.inputQueuePaused &&
+    thread.work.phase === "none" &&
+    thread.work.subagents === 0 &&
+    thread.work.commands === 0 &&
+    thread.work.tasks.working === 0 &&
+    thread.work.tasks.needsYou === 0 &&
+    thread.work.tasks.stalled > 0;
+  const tone =
+    thread.pendingRequests > 0 || asks.length > 0
+      ? "needs-you"
+      : taskTone(thread, work, { unprovenStop, usageLimit, unseenFailure, onlyStalledChildren });
+  const failureCode =
+    tone === "failed" || (tone === "waiting" && unprovenStop) ? rawFailureCode : null;
   const done = thread.doneAt !== null;
-  const stopped = tone === "finished" || tone === "failed";
-  const unread = isThreadUnread({
-    ...thread,
-    lastVisitedAt: snapshot.threadVisits[thread.id] ?? thread.lastVisitedAt,
-  });
+  const stopped = tone === "finished" || tone === "failed" || (tone === "waiting" && unprovenStop);
   const surface = tone === "working" ? workingSurface(snapshot, thread.id) : null;
+  const workLine = onlyStalledChildren ? null : work.line;
   const place = taskPlaceOf(thread);
   return {
     threadId: thread.id,
@@ -528,7 +547,7 @@ function rowOf(
     color: held.color,
     tone,
     ...(failureCode ? { failureCode } : {}),
-    ...(tone === "failed" && failureCode === harnessUsageLimitFailureCode
+    ...(tone === "failed" && usageLimit
       ? {
           usageLimit: {
             resetAt: thread.usageLimitResetAt ?? null,
@@ -538,11 +557,18 @@ function rowOf(
       : {}),
     line:
       tone === "waiting"
-        ? (taskWaitingReason(snapshot, thread.id)?.label ?? work.line ?? "Waiting")
+        ? unprovenStop
+          ? "Couldn’t confirm it stopped"
+          : (taskWaitingReason(snapshot, thread.id)?.label ??
+            (thread.runStartHoldReason === "previous-stop-unconfirmed"
+              ? "Couldn’t confirm it stopped"
+              : null) ??
+            workLine ??
+            "Waiting")
         : tone === "needs-you" && asks.length === 0
           ? "Waiting for your answer"
-          : taskLine(entry, tone, asks, surface, work),
-    workLine: work.line,
+          : taskLine(entry, tone, asks, surface, workLine),
+    workLine,
     badge: work.badge,
     place: surface === null ? null : placeName(surface),
     done,
@@ -584,13 +610,28 @@ function placeName(surface: SurfaceItem): string | null {
   }
 }
 
-function taskTone(thread: ThreadSummary, work: TaskWorkView): Exclude<TaskTone, "needs-you"> {
+function taskTone(
+  thread: ThreadSummary,
+  work: TaskWorkView,
+  options: {
+    readonly unprovenStop: boolean;
+    readonly usageLimit: boolean;
+    readonly unseenFailure: boolean;
+    readonly onlyStalledChildren: boolean;
+  },
+): Exclude<TaskTone, "needs-you"> {
+  if (thread.runStartHoldReason === "previous-stop-unconfirmed") return "waiting";
   if (work.tone === "working") return "working";
   if (thread.status === "waiting") return "waiting";
-  if (thread.status === "failed") return "failed";
+  if (thread.status === "failed") {
+    if (options.unprovenStop) return "waiting";
+    if (options.usageLimit || options.unseenFailure) return "failed";
+    return "finished";
+  }
   // Unawaited commands can leave the Run active while the task is idle.
   if (work.outstanding && work.stoppable) return "idle";
   if (thread.status === "running") return "working";
+  if (options.onlyStalledChildren) return "finished";
   return work.outstanding ? "waiting" : "finished";
 }
 
@@ -599,9 +640,9 @@ function taskLine(
   tone: TaskTone,
   asks: readonly WaitingRequest[],
   surface: SurfaceItem | null,
-  work: TaskWorkView,
+  workLine: string | null,
 ): string {
-  if (tone !== "needs-you" && work.line !== null) return work.line;
+  if (tone !== "needs-you" && workLine !== null) return workLine;
   switch (tone) {
     case "needs-you": {
       const [first] = asks;
@@ -621,7 +662,6 @@ function taskLine(
       return "Idle";
     case "failed": {
       const code = entry.failureCode ?? entry.thread.failureCode;
-      if (code === runTerminationUnprovenCode) return "Couldn’t confirm it stopped";
       if (code === harnessUsageLimitFailureCode) return "Limited";
       return entry.failure ?? "Couldn’t finish";
     }
@@ -651,14 +691,14 @@ export function taskRowLabel(row: TaskRow, now: number = Date.now()): string {
     const limit = taskUsageLimitLabel(row.usageLimit, now);
     return `${head}, ${limit[0]!.toLocaleLowerCase()}${limit.slice(1)}`;
   }
-  const state = stateWord(row.tone, row.failureCode);
+  const state = stateWord(row.tone);
   if (state === null) return `${head}: ${row.line}`;
   return row.line.toLocaleLowerCase() === state.toLocaleLowerCase()
     ? `${head}, ${state}`
     : `${head}, ${state}: ${row.line}`;
 }
 
-function stateWord(tone: TaskTone, failureCode?: string | null): string | null {
+function stateWord(tone: TaskTone): string | null {
   switch (tone) {
     case "needs-you":
       return "asking";
@@ -669,9 +709,7 @@ function stateWord(tone: TaskTone, failureCode?: string | null): string | null {
       // The line already says it.
       return null;
     case "failed":
-      return failureCode === runTerminationUnprovenCode
-        ? "couldn’t confirm it stopped"
-        : "couldn’t finish";
+      return "couldn’t finish";
     case "finished":
       return "finished";
   }

@@ -153,6 +153,7 @@ import { applyTaskGroups, taskGroupsMigrationName } from "./task-groups-migratio
 export { taskGroupOrderMigrationName } from "./task-group-order-migration.js";
 export const usageLimitRecoveryMigrationName = "0221_usage_limit_recovery";
 export const messagePhaseMigrationName = "0222_message_phase";
+export const interruptedRunsNotNewsMigrationName = "0223_interrupted_runs_are_not_news";
 export { taskGroupsMigrationName } from "./task-groups-migration.js";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
@@ -1788,6 +1789,63 @@ export function migrationProvider(options?: {
                     alter table messages add column if not exists phase text
                       check (phase in ('commentary', 'partial_answer', 'final_answer'));
                   `.execute(database);
+                },
+              },
+              [interruptedRunsNotNewsMigrationName]: {
+                async up(database) {
+                  // Frozen at 0223: only completed Runs and genuine failures (not interrupted
+                  // Runs or unproven stop holds) produce unread completion news.
+                  const updated = await sql<{ readonly id: string }>`
+                    update threads
+                    set latest_run_completed_at = news.at
+                    from (
+                      select
+                        source.id,
+                        (
+                          select case
+                            when runs.status = 'completed'
+                              or (
+                                runs.status = 'failed'
+                                and runs.failure->>'code' is distinct from 'execution_termination_unproven'
+                              )
+                            then runs.completed_at
+                          end
+                          from runs
+                          where runs.thread_id = source.id and runs.maintenance is null
+                          order by runs.run_ordinal desc
+                          limit 1
+                        ) as at
+                      from threads source
+                      where source.latest_run_completed_at is not null
+                    ) news
+                    where threads.id = news.id
+                      and threads.latest_run_completed_at is distinct from news.at
+                    returning threads.id
+                  `.execute(database);
+                  if (updated.rows.length > 0) {
+                    await sql`
+                      update client_sync_state
+                      set epoch = gen_random_uuid(),
+                          unread_task_count = (
+                            select count(*)::int
+                            from threads
+                            where (
+                              select (t.purpose = 'task' and t.parent_thread_id is null)
+                                and t.status <> 'archived'
+                                and t.removed_at is null
+                                and greatest(t.latest_run_completed_at, t.latest_direct_message_at) is not null
+                                and (
+                                  v.last_visited_at is null
+                                  or greatest(t.latest_run_completed_at, t.latest_direct_message_at) > v.last_visited_at
+                                )
+                              from threads t
+                              left join thread_visits v
+                                on v.thread_id = t.id and v.user_id = t.created_by
+                              where t.id = threads.id
+                            )
+                          )
+                    `.execute(database);
+                  }
                 },
               },
             }

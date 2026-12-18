@@ -6230,6 +6230,139 @@ describe("RunnerRuntime", () => {
       }
     });
 
+    it("rechecks containment when an already-open shared session settles after stopGraceMs within sharedEngineSettleMs", async () => {
+      const stopGate = deferred<void>();
+      let stopSettled = false;
+      let listCalls = 0;
+      const session = new SharedEngineSession(stopGate.promise, "shared");
+      const f = sharedStopFixture({
+        session: () => session,
+        listProcesses: async () => {
+          listCalls += 1;
+          if (!stopSettled) throw new Error("transient ps read failed during initial stop grace");
+          return [];
+        },
+        settleMs: 2_000,
+        retryMs: 60_000,
+        unprovenLastResortMs: 60_000,
+      });
+      const execute = executeCommand(f.environmentId);
+      await reconcile(f.registry, execute);
+      try {
+        await f.runtime.handleCommand(execute, f.sink);
+        await waitUntil(() => f.driver.contexts.length === 1);
+        await f.runtime.handleCommand(stopOf(execute), f.sink);
+        // Pass 1 runs before stopEngine(); Pass 2 runs after stopGraceMs expires and fails.
+        await waitUntil(() => listCalls >= 2);
+        const callsBeforeSettle = listCalls;
+        stopSettled = true;
+        stopGate.resolve();
+        await waitUntil(() => f.ends().length === 1);
+        expect(listCalls).toBeGreaterThan(callsBeforeSettle);
+        expect(f.ends()[0]).toMatchObject({ type: "run.interrupted" });
+        await waitUntil(() => f.runtime.activeRunIds().length === 0);
+        expect(await f.runtime.handleCommand(nextTurn(execute), f.sink)).toEqual({
+          status: "accepted",
+        });
+      } finally {
+        stopGate.resolve();
+        await f.runtime.close();
+      }
+    });
+
+    it("lifts an unproven hold when scoped retireEngine resolves after sharedEngineSettleMs while session.stop remains hung", async () => {
+      const neverSettlingStop = deferred<void>();
+      const retireGate = deferred<void>();
+      let retireCalls = 0;
+      const session = new SharedEngineSession(neverSettlingStop.promise, "shared", async () => {
+        retireCalls += 1;
+        await retireGate.promise;
+      });
+      const f = sharedStopFixture({
+        session: () => session,
+        listProcesses: async () => [],
+        settleMs: 30,
+        retryMs: 60_000,
+        unprovenLastResortMs: 60_000,
+      });
+      const execute = executeCommand(f.environmentId);
+      await reconcile(f.registry, execute);
+      try {
+        await f.runtime.handleCommand(execute, f.sink);
+        await waitUntil(() => f.driver.contexts.length === 1);
+        await f.runtime.handleCommand(stopOf(execute), f.sink);
+        await waitUntil(() => f.ends().length === 1);
+        expect(f.ends()[0]).toMatchObject({
+          type: "run.failed",
+          data: { code: runTerminationUnprovenCode },
+        });
+        await waitUntil(() => f.runtime.activeRunIds().length === 0);
+
+        expect(await f.runtime.recheckThreadStop(execute.context.threadId)).toEqual({
+          proven: false,
+        });
+        expect(retireCalls).toBe(1);
+        expect(await f.runtime.recheckThreadStop(execute.context.threadId)).toEqual({
+          proven: false,
+        });
+        expect(retireCalls).toBe(1);
+
+        retireGate.resolve();
+        await waitUntil(() => f.ends().some((event) => event.type === "run.interrupted"));
+        expect(await f.runtime.handleCommand(nextTurn(execute), f.sink)).toEqual({
+          status: "accepted",
+        });
+      } finally {
+        retireGate.resolve();
+        neverSettlingStop.resolve();
+        await f.runtime.close();
+      }
+    });
+
+    it("rejects repeated run.interrupt without polling containment while a shared engine stop is still pending", async () => {
+      const stopGate = deferred<void>();
+      let listCalls = 0;
+      const session = new SharedEngineSession(stopGate.promise, "shared");
+      const f = sharedStopFixture({
+        session: () => session,
+        listProcesses: async () => {
+          listCalls += 1;
+          return [];
+        },
+        settleMs: 30,
+        retryMs: 60_000,
+        unprovenLastResortMs: 60_000,
+      });
+      const execute = executeCommand(f.environmentId);
+      await reconcile(f.registry, execute);
+      try {
+        await f.runtime.handleCommand(execute, f.sink);
+        await waitUntil(() => f.driver.contexts.length === 1);
+        await f.runtime.handleCommand(stopOf(execute), f.sink);
+        await waitUntil(() => f.ends().length === 1);
+        await waitUntil(() => f.runtime.activeRunIds().length === 0);
+
+        const callsBeforeRetry = listCalls;
+        await expect(
+          f.runtime.handleCommand(
+            { ...stopOf(execute), bindingGeneration: execute.context.bindingGeneration },
+            f.sink,
+          ),
+        ).resolves.toMatchObject({
+          status: "rejected",
+          error: { retryable: true, message: "Run containment could not be verified" },
+        });
+        expect(listCalls).toBe(callsBeforeRetry);
+        expect(f.ends().some((event) => event.type === "run.interrupted")).toBe(false);
+
+        stopGate.resolve();
+        await waitUntil(() => f.ends().some((event) => event.type === "run.interrupted"));
+      } finally {
+        stopGate.resolve();
+        await f.runtime.close();
+      }
+    });
+
     it("A2: refuses trigger.execute and omits Watches for an anchor thread held on an unconfirmed Stop", async () => {
       const stopGate = deferred<void>();
       const session = new SharedEngineSession(stopGate.promise, "shared");

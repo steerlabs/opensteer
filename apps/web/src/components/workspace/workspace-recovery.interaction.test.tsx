@@ -581,20 +581,16 @@ describe("stopping a task and finishing it: one Stop", () => {
     });
   });
 
-  it("dismisses the task Stop review when its Run ends", async () => {
+  it("stops a task directly from its header menu without a confirmation prompt", async () => {
     const own = await startOwnTask("Review a short proposal");
     await openMenu();
-    await click(menuRow("Stop task…")!);
-    expect(element(".conversation-menu__confirm").textContent).toContain(
-      "This stops its work and the tasks it handed out",
+    const stopRow = menuRow("Stop task");
+    expect(stopRow).not.toBeNull();
+    await click(stopRow!);
+    expect(document.querySelector(".conversation-menu__confirm")).toBeNull();
+    await until("Menu Stop never paused the task's input", () =>
+      expect(thread(own).inputQueuePaused).toBe(true),
     );
-    // Another client ends the run while this client is still reading the question.
-    await act(async () => client.stopRun(own));
-    await until("The ended run never dismissed Stop", () =>
-      expect(document.querySelector(".conversation-menu__confirm")).toBeNull(),
-    );
-    expect(document.querySelector(".conversation-menu__actions")).not.toBeNull();
-    expect(menuRow("Mark Done")).not.toBeNull();
     expect(document.querySelector(".shell-error, .toast--error")).toBeNull();
   });
 
