@@ -137,7 +137,16 @@ export async function setAccessRule(
     const result = await administrationCommand<AccessSetResult>(tx, identity, async () => {
       const change = command.change;
       const deviceId = accessDeviceId(change);
-      if (!deviceId)
+      if (
+        !deviceId ||
+        (change.kind === "plugin" &&
+          (await tx
+            .selectFrom("plugins")
+            .select("id")
+            .where("ownerId", "=", ownerUserId)
+            .where("id", "=", change.pluginId)
+            .executeTakeFirst()))
+      )
         return setPluginRule(tx, command, {
           ...writer,
           pluginChanged: (effect) => (savedEffects.plugin = effect),

@@ -16,6 +16,8 @@ import {
   connectionGrantsAsHeld,
   defaultPluginRules,
   effectivePluginRule,
+  installationRule,
+  type PluginInstallation,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { integrationToolEffect } from "@opensteer/integration-core/effect";
@@ -23,13 +25,23 @@ import type { AccessPluginView, AccessPluginSourceView } from "@opensteer/protoc
 import type { Kysely } from "kysely";
 import { installedPluginSources } from "../plugins/engine-storage.js";
 
-function given(grant: AgentGrant | null, pluginId: string, accountId?: string, tool?: RuledTool) {
+function given(
+  grant: AgentGrant | null,
+  pluginId: string,
+  accountId?: string,
+  tool?: RuledTool,
+  installationId?: string,
+) {
   if (!grant || grant.scope === "everything") return true;
   const resource = pluginGrantResource(grant, { kind: "installed", pluginId });
   const held =
     resource ??
     (!accountId
-      ? coveredPluginServers(grant).find((part) => part.pluginId === pluginId)
+      ? coveredPluginServers(grant).find(
+          (part) =>
+            part.pluginId === pluginId &&
+            (!installationId || (part.installationId ?? part.pluginId) === installationId),
+        )
       : undefined);
   if (!held) return false;
   const account = resource?.accounts?.find((row) => row.accountId === accountId);
@@ -55,6 +67,20 @@ export async function pluginAccessView(
   const plugins = items.filter((row) => given(grant, row.id));
   if (!plugins.length) return [];
   const settings = await new PluginAgentStore(database).settings(owner);
+  const ids = plugins.flatMap((p) =>
+    p.installations.flatMap((i) => (i.deviceId ? [i.deviceId] : [])),
+  );
+  const devices = new Map(
+    ids.length
+      ? (
+          await database
+            .selectFrom("devices")
+            .select(["id", "name"])
+            .where("id", "in", ids)
+            .execute()
+        ).map((d) => [d.id, d.name])
+      : [],
+  );
   const linked = await installedPluginSources(
     database,
     plugins.filter((row) => row.sandbox).map((row) => row.id),
@@ -132,10 +158,20 @@ export async function pluginAccessView(
         : plugin.server && !plugin.placement
           ? { title: "Choose a computer", detail: null }
           : null;
-    const source = (name: string, accountId?: string): AccessPluginSourceView => {
-      const rule = effectivePluginRule(rules, accountId);
+    const source = (
+      name: string,
+      accountId?: string,
+      installation?: PluginInstallation,
+    ): AccessPluginSourceView => {
+      const rule = installation
+        ? installationRule(rules, installation)
+        : effectivePluginRule(rules, accountId);
       return {
-        source: accountId ? { kind: "account", accountId } : { kind: "plugin" },
+        source: installation?.deviceId
+          ? { kind: "device", deviceId: installation.deviceId }
+          : accountId
+            ? { kind: "account", accountId }
+            : { kind: "plugin" },
         name,
         grantTarget: { kind: "installed", pluginId },
         ...rule,
@@ -145,18 +181,22 @@ export async function pluginAccessView(
                 kind: "selected",
                 names: rule.tools.names.filter((name) =>
                   tools.some(
-                    (tool) => tool.name === name && given(grant, pluginId, accountId, tool),
+                    (tool) =>
+                      tool.name === name &&
+                      given(grant, pluginId, accountId, tool, installation?.installationId),
                   ),
                 ),
               },
             }
           : {}),
-        own: accountId
-          ? (rules.accountRules.find((row) => row.accountId === accountId)?.decision ?? null)
-          : rules.decision,
+        own: installation
+          ? installation.accessRule
+          : accountId
+            ? (rules.accountRules.find((row) => row.accountId === accountId)?.decision ?? null)
+            : rules.decision,
         needs,
         agents: agents.flatMap((agent, i) =>
-          given(held[i]!, pluginId, accountId)
+          given(held[i]!, pluginId, accountId, undefined, installation?.installationId)
             ? [
                 {
                   connectionId: agent.id,
@@ -175,9 +215,15 @@ export async function pluginAccessView(
       fromDevice: false,
       revision: String(saved?.revision ?? 0),
       tools: tools.length ? tools.slice(0, 1000) : null,
-      sources: accounts.length
-        ? accounts.slice(0, 200).map((row) => source(row.label, row.accountId))
-        : [source(plugin.name)],
+      sources: [
+        ...accounts.map((row) => source(row.label, row.accountId)),
+        ...plugin.installations.flatMap((row) =>
+          row.deviceId && given(grant, pluginId, undefined, undefined, row.installationId)
+            ? [source(devices.get(row.deviceId) ?? plugin.name, undefined, row)]
+            : [],
+        ),
+        ...(!accounts.length && !plugin.installations.length ? [source(plugin.name)] : []),
+      ].slice(0, 200),
     };
   });
 }

@@ -97,14 +97,23 @@ export async function pluginAccessTarget(
         }
       : null;
   }
-  const pluginId = plugin.startsWith("app_server_")
-    ? (
-        await new PluginStore(access.database).inventoryPage(caller.userId, {
-          serverProviderId: plugin.slice("app_server_".length),
-          limit: 1,
-        })
-      ).items[0]?.id
-    : plugin;
+  if (plugin.startsWith("app_server_")) {
+    const id = plugin.slice("app_server_".length);
+    const item = (
+      await new PluginStore(access.database).inventoryPage(caller.userId, {
+        serverProviderId: id,
+        limit: 1,
+      })
+    ).items[0];
+    const row = item?.installations.find(
+      (i) =>
+        (i.installationId === item.id ? (item.transportId ?? item.id) : i.installationId) === id,
+    );
+    return item && row?.deviceId
+      ? { kind: "plugin", pluginId: item.id, source: { kind: "device", deviceId: row.deviceId } }
+      : null;
+  }
+  const pluginId = plugin;
   if (!pluginId) return null;
   const whole = { kind: "plugin", pluginId, source: { kind: "plugin" } } as const;
   const account = (accountId: string) => ({

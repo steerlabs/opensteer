@@ -10,7 +10,12 @@ import {
   thingDecision,
   thingDefinitionId,
 } from "./device-access-compiler.js";
-import { defaultPluginRules, effectivePluginRule } from "./plugin-rule-store.js";
+import {
+  defaultPluginRules,
+  effectivePluginRule,
+  installationOnDevice,
+  installationRule,
+} from "./plugin-rule-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import { desktopAppSigner, desktopAppStorageKey, type AgentGrant } from "@opensteer/core";
 import type { AccessChange, AccessTarget } from "@opensteer/protocol";
@@ -45,6 +50,16 @@ export function reachesAccessTarget(
   }
   const deviceId = accessDeviceId(target);
   if (grant.resources.some((r) => r.kind === "device" && r.deviceId === deviceId)) return true;
+  if (
+    target.kind === "plugin" &&
+    grant.resources.some(
+      (r) =>
+        r.kind === "plugin" &&
+        r.target.kind === "installed" &&
+        r.target.pluginId === target.pluginId,
+    )
+  )
+    return true;
   switch (target.kind) {
     case "device":
       return false;
@@ -109,7 +124,11 @@ export async function accessSubject(
   target: AccessTarget,
 ) {
   const deviceId = accessDeviceId(target);
-  if (!deviceId) {
+  const installed =
+    deviceId && target.kind === "plugin"
+      ? await installationOnDevice(db, target.pluginId, deviceId).executeTakeFirst()
+      : undefined;
+  if (!deviceId || installed) {
     if (target.kind !== "plugin") return null;
     const plugin = await db
       .selectFrom("plugins")
@@ -127,8 +146,10 @@ export async function accessSubject(
       .executeTakeFirst();
     const account = target.source.kind === "account" ? target.source.accountId : undefined;
     return {
-      name: plugin.name,
-      rule: effectivePluginRule(saved ?? defaultPluginRules, account),
+      name: installed?.name ?? plugin.name,
+      rule: installed
+        ? installationRule(saved ?? defaultPluginRules, installed)
+        : effectivePluginRule(saved ?? defaultPluginRules, account),
       rows: [],
       row: undefined,
     };

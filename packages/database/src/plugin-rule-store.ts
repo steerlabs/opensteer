@@ -4,6 +4,7 @@ import {
   accessRuleWidens,
   allTools,
   pluginAccountRule,
+  toolScopeOf,
   OpensteerError,
   raisedBeforeEffect,
   readOnlyTools,
@@ -38,6 +39,45 @@ export function effectivePluginRule(settings: PluginRules, accountId?: string): 
     settings.accountRules.find((row) => row.accountId === accountId),
     settings.askUnlisted,
   );
+}
+
+type InstallationRule = Pick<
+  Selectable<DatabaseSchema["pluginServers"]>,
+  "accessRule" | "accessLevel" | "accessTools"
+>;
+export function installationRule(parent: AccessRule, row: InstallationRule): AccessRule {
+  return pluginAccountRule(
+    parent,
+    {
+      decision: row.accessRule,
+      ...(row.accessLevel ? { tools: toolScopeOf(row.accessLevel, row.accessTools) } : {}),
+    },
+    false,
+  );
+}
+
+export function installationOnDevice(
+  db: Kysely<DatabaseSchema>,
+  pluginId: string,
+  deviceId: import("@opensteer/core").DeviceId,
+) {
+  return db
+    .selectFrom("pluginServers as server")
+    .innerJoin("deviceDrivers as driver", "driver.runnerId", "server.computerId")
+    .innerJoin("devices as device", "device.id", "driver.deviceId")
+    .where("driver.role", "=", "self")
+    .where("driver.detachedAt", "is", null)
+    .where("driver.deviceId", "=", deviceId)
+    .where("device.removedAt", "is", null)
+    .where("server.pluginId", "=", pluginId)
+    .where("server.retired", "=", false)
+    .select([
+      "server.accessRule",
+      "server.accessLevel",
+      "server.accessTools",
+      "server.installationId",
+      "device.name",
+    ]);
 }
 
 function widens(before: PluginRules, after: PluginRules) {
@@ -230,8 +270,52 @@ export async function setPluginRule(
       await identity?.face?.(tx, { face: "narrow" });
       return { type: "access.set", outcome: "conflict", decision: null, revision: null };
     }
-    const next =
-      "kind" in edit
+    let installation: { previous: AccessRule; current: AccessRule; changed: boolean } | undefined;
+    if ("kind" in edit && edit.source.kind === "device") {
+      const row = await installationOnDevice(tx, pluginId, edit.source.deviceId)
+        .forNoKeyUpdate("server")
+        .executeTakeFirst();
+      if (!row)
+        throw new OpensteerError({
+          code: "not_found",
+          message: "That plugin is not installed on this device.",
+        });
+      const patch: InstallationRule = {
+        accessRule: edit.rule === undefined ? row.accessRule : edit.rule,
+        accessLevel: edit.tools
+          ? edit.tools.kind === "readOnly"
+            ? "read"
+            : "read-write"
+          : edit.rule === null
+            ? null
+            : row.accessLevel,
+        accessTools: edit.tools
+          ? edit.tools.kind === "selected"
+            ? edit.tools.names
+            : null
+          : edit.rule === null
+            ? null
+            : row.accessTools,
+      };
+      const changed =
+        row.accessRule !== patch.accessRule ||
+        row.accessLevel !== patch.accessLevel ||
+        !isDeepStrictEqual(row.accessTools, patch.accessTools);
+      installation = {
+        previous: installationRule(before, row),
+        current: installationRule(before, patch),
+        changed,
+      };
+      if (changed)
+        await tx
+          .updateTable("pluginServers")
+          .set({ ...patch, updatedAt: new Date() })
+          .where("installationId", "=", row.installationId)
+          .execute();
+    }
+    const next = installation
+      ? before
+      : "kind" in edit
         ? await changeRule(tx, before, edit)
         : olderEdit(
             before,
@@ -244,8 +328,12 @@ export async function setPluginRule(
       next.accountRules.sort((a, b) =>
         a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0,
       );
-    const changed = !isDeepStrictEqual(before, next);
-    const wider = changed && widens(before, next);
+    const changed = installation?.changed ?? !isDeepStrictEqual(before, next);
+    const wider =
+      changed &&
+      (installation
+        ? accessRuleWidens(installation.previous, installation.current)
+        : widens(before, next));
     await identity?.face?.(tx, { face: wider ? "approve" : "narrow" });
     if (wider) await writer.widens?.(tx);
     if (changed) {
@@ -266,14 +354,18 @@ export async function setPluginRule(
     writer.pluginChanged?.({
       pluginId,
       accessChanged: before.decision !== next.decision,
-      narrowed: changed && widens(next, before),
+      narrowed:
+        changed &&
+        (installation
+          ? accessRuleWidens(installation.current, installation.previous)
+          : widens(next, before)),
       off: legacyPluginAccess(next).access === "off",
     });
     const id = "kind" in edit && edit.source.kind === "account" ? edit.source.accountId : undefined;
     return {
       type: "access.set",
       outcome: "saved",
-      decision: effectivePluginRule(next, id).decision,
+      decision: installation?.current.decision ?? effectivePluginRule(next, id).decision,
       revision: String(revision + Number(changed)),
     };
   });

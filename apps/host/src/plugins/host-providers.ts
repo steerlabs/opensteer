@@ -1,3 +1,4 @@
+import { pluginDecision } from "./plugin-permission.js";
 import {
   devicePlugins,
   reachesAccessTarget,
@@ -208,6 +209,8 @@ export class HostProviders {
       );
       if (
         !permission.allowed ||
+        pluginDecision(permission, input.plugin, { name: input.tool, readOnly: !!tool.readOnly })
+          .answer !== "allow" ||
         permission.grants?.[input.plugin] === "off" ||
         (permission.grants?.[input.plugin] === "read-only" && !tool.readOnly)
       ) {
@@ -420,6 +423,8 @@ export class HostProviders {
       );
       if (
         !permission.allowed ||
+        pluginDecision(permission, input.plugin, { name: input.tool, readOnly: !!tool.readOnly })
+          .answer !== "allow" ||
         permission.grants?.[input.plugin] === "off" ||
         (permission.grants?.[input.plugin] === "read-only" && !tool.readOnly)
       )
