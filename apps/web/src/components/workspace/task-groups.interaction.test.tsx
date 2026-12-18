@@ -162,7 +162,9 @@ it("starts a task in the group its + was pressed in, and the next one in none", 
   await act(async () => void (groups = await grouped(client)));
   await settle();
   const create = vi.spyOn(client, "createThread");
-  await click(element('[aria-label="New task in Hiring"]'));
+  const add = element<HTMLButtonElement>('[aria-label="New task in Hiring"]');
+  expect(add.previousElementSibling?.getAttribute("aria-label")).toBe("Hiring actions");
+  await click(add);
   expect(element(".task-folder-pill").textContent).toContain("Hiring");
   const field = element<HTMLElement>("[data-composer-input]");
   await write(field, "Draft the job post");

@@ -231,15 +231,6 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
       ) : (
         <>
           <button
-            aria-label={`New task in ${name}`}
-            className="side-row-action side-group__add"
-            onClick={() => onNewTask(groupId)}
-            title="New task"
-            type="button"
-          >
-            <Icon name="plus" />
-          </button>
-          <button
             aria-haspopup="menu"
             aria-label={`${name} actions`}
             className="side-row-action"
@@ -251,6 +242,15 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
             type="button"
           >
             <Icon name="more" />
+          </button>
+          <button
+            aria-label={`New task in ${name}`}
+            className="side-row-action side-group__add"
+            onClick={() => onNewTask(groupId)}
+            title="New task"
+            type="button"
+          >
+            <Icon name="plus" />
           </button>
         </>
       )}

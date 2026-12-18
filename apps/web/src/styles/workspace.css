@@ -2159,6 +2159,11 @@
     opacity var(--duration-fast) var(--ease-out);
 }
 
+/* Keep the adjacent menu and New task targets stationary as they appear. */
+.side-group .side-row-action {
+  transition-property: opacity;
+}
+
 :is(.side-task, .side-tab, .side-group):is(:hover, :focus-within) .side-row-action {
   width: var(--row-action-size);
   margin-right: var(--space-4);
@@ -5081,6 +5086,7 @@ html[data-row-sorting] * {
   .side-tab,
   .side-task,
   .side-group,
+  .side-group .side-row-action,
   :is(.side-list, .side-pins)[data-sorting] > [data-motion-key],
   .side-chevron,
   .workspace--work:not(.workspace--phone-stage) .workspace__conversation,

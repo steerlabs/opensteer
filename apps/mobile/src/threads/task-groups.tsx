@@ -408,6 +408,8 @@ export const TaskGroupHeader = memo(function TaskGroupHeader(
         ) : (
           title
         )}
+        {plain && !closed && count > 0 && <TaskGroupStem active={props.current} />}
+        {showMenu && <MoreMenu label={`More actions for ${name}`} options={menu} />}
         {plain ? null : (
           <Pressable
             accessibilityLabel={`New task in ${name}`}
@@ -418,8 +420,6 @@ export const TaskGroupHeader = memo(function TaskGroupHeader(
             <Symbol name="plus" tint={color.muted} size={18} />
           </Pressable>
         )}
-        {plain && !closed && count > 0 && <TaskGroupStem active={props.current} />}
-        {showMenu && <MoreMenu label={`More actions for ${name}`} options={menu} />}
       </View>
       {!closed && count === 0 ? (
         <View style={!plain && styles.inGroup}>

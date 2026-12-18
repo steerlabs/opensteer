@@ -860,7 +860,21 @@ try {
         for (const header of await headings.all()) {
           if (name === "desktop") {
             await header.hover();
+            const add = header.locator(".side-group__add");
+            const start = await add.boundingBox();
             await settle(page);
+            const end = await add.boundingBox();
+            const menu = await header.getByRole("button", { name: / actions$/u }).boundingBox();
+            expectThat(
+              { start, end, menu },
+              !!start &&
+                !!end &&
+                !!menu &&
+                menu.x + menu.width <= end.x &&
+                start.x === end.x &&
+                start.width === end.width,
+              "New task should appear to the right of the menu without moving on hover",
+            );
           }
           const actions = await header.locator(".side-row-action:visible").count();
           expectThat(
