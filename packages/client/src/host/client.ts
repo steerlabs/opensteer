@@ -97,7 +97,6 @@ import type { BrowserPreferences } from "./browser-preferences.js";
 import type { ComputerViewRetention } from "./computer-view-retention.js";
 import type { ExecutionChoice, ExecutionSelection } from "./execution-preferences.js";
 import type { WebSocketClient } from "./host-session-client.js";
-import type { SavedViewReadiness } from "./saved-host-view.js";
 import type { NativeViewerSource } from "./surfaces.js";
 
 import type { BrowserContextCandidate } from "@opensteer/protocol";
@@ -273,6 +272,12 @@ export interface ThreadSummary {
   runStartHoldReason?: import("@opensteer/core").RunStartHoldReason | null;
   /** Machine failure code when the task's latest Run failed. */
   failureCode?: string | null;
+  /** Provider-specific failure code when the task's latest Run failed. */
+  failureProviderCode?: string | null;
+  /** Reported reset timestamp when the latest Run stopped on a usage limit. */
+  usageLimitResetAt?: string | null;
+  /** Per-thread usage-limit auto-resume state, bound to one failed Run and reset timestamp. */
+  limitRecovery?: import("@opensteer/core").ThreadLimitRecovery | null;
   /** A connected agent or a chat started this task, so the person's own engine rules do not apply. */
   startedByOther?: boolean | undefined;
   /** The connection lineage the Home disclosed in the person's task view. */
@@ -371,6 +376,8 @@ export interface MessageEntry {
   readonly clientSendKey?: string;
   /** Explicitly addressed to the person (`send_to_person`); never folded into a Run's steps. */
   readonly direct?: true;
+  /** Semantic phase reported or promoted for an assistant reply. */
+  readonly phase?: import("@opensteer/core").MessagePhase;
   /** Transcript order position from the Home (`TranscriptItem.position`). */
   readonly position?: string;
   /** False for work drawn for its sender before the Run has received it. */
@@ -592,8 +599,12 @@ export interface RunEntry {
     code: string;
     message: string;
     ownerMessage?: string | undefined;
+    providerCode?: string | null | undefined;
+    usageLimitResetAt?: string | null | undefined;
     retryable: boolean;
   } | null;
+  /** The AI account it ran on, when a usage limit stopped it. */
+  harnessInstanceId?: string;
   id: string;
   kind: "run";
   /**
@@ -912,7 +923,6 @@ export interface HostSnapshot {
    * tells each agent with open work again). Read it through `agentLiveOf`.
    */
   readonly agentLive?: Readonly<Record<string, import("@opensteer/core").AgentLive>>;
-  readonly savedViewReadiness?: SavedViewReadiness;
   /**
    * Per conversation this client shows, whether its browser usage has been
    * read: `loading` only until the first answer, never on a later reread.
@@ -1248,6 +1258,8 @@ export interface WaitingMessageEditor {
 }
 
 export interface HostClient extends TabsClient {
+  /** Settles after an immediate local shell read, including a cache miss. */
+  readonly initialSavedState?: Promise<void>;
   readonly connection: import("../connections/connection-controller.js").ClientConnection;
   /**
    * The person's own copy of everything in this Opensteer, as one file: the Home's export, for
@@ -1465,6 +1477,15 @@ export interface HostClient extends TabsClient {
   loadDoneTasks(deploymentId?: string): Promise<void>;
   loadEarlierDoneTasks(deploymentId?: string): Promise<void>;
   setIdleCompactionPolicy(policy: import("@opensteer/core").IdleCompactionPolicy): Promise<void>;
+  setUsageLimitRecoveryPolicy(
+    policy: import("@opensteer/core").UsageLimitRecoveryPolicy,
+  ): Promise<void>;
+  setThreadLimitRecovery(input: {
+    readonly threadId: string;
+    readonly runId: string;
+    readonly resetAt: string;
+    readonly autoResume: boolean;
+  }): Promise<ThreadSummary>;
   setQuietTaskDays(days: QuietTaskDays): Promise<void>;
   /** False when the Account already had a newer name, which the snapshot then shows. */
   setOwnerName(

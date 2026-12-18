@@ -168,6 +168,11 @@ export const HostCapabilitySchema = z.enum([
   "unified-phones-v1",
   "automatic-models-v1",
   "plugin-account-access-v1",
+  /**
+   * A plugin's server can be on several computers: `plugins.server.install` and
+   * `plugins.server.uninstall` exist, and a plugin's views list its `installations`.
+   */
+  "plugin-installations-v1",
   /** One set of rules for what agents may use: `access.get` and `access.set`. */
   "access-rules-v1",
   "model-access-v1",
@@ -273,6 +278,11 @@ export const HostCapabilitySchema = z.enum([
    * place of the task it takes. A Home with only `task-groups-v1` keeps its groups last.
    */
   "task-group-order-v1",
+  /**
+   * Tasks stopped on a usage limit carry `usageLimitResetAt` and `limitRecovery`, and
+   * `thread.limitRecovery.set` / `settings.usageLimitRecovery.set` control automatic resume.
+   */
+  "usage-limit-recovery-v1",
 ]);
 export type HostCapability = z.infer<typeof HostCapabilitySchema>;
 

@@ -102,6 +102,7 @@ const registry = agentCommandRegistry({
     "write",
     "sendMessage",
     "resume",
+    "setLimitRecovery",
     "steer",
     "cancel",
     "move",

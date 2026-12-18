@@ -9,7 +9,7 @@ import {
   isTemporaryComputer,
 } from "../computers/devices.js";
 import type { EnvironmentSummary, HarnessSummary } from "./client.js";
-import { deviceReasonLabel } from "./device-projection.js";
+import { deviceReasonLabel, machineSelfRunnerId } from "./device-projection.js";
 import {
   lastExecutionSelection,
   type ExecutionHistory,
@@ -76,21 +76,18 @@ export interface ExecutionComputersInput {
  * comes first, then other computers in name order.
  */
 export function executionComputers(input: ExecutionComputersInput): ExecutionComputer[] {
-  const machinesById = new Map(input.machines.map((machine) => [machine.id, machine]));
   const localRunner = input.localRunner ?? null;
   const now = input.now ?? new Date();
-  const included = input.environments.filter((environment) => {
-    const machine = environment.runnerId ? machinesById.get(environment.runnerId) : undefined;
-    return (
-      configuredForTasks(environment, machine) ||
-      (input.selectedEnvironmentId != null && environment.id === input.selectedEnvironmentId)
-    );
-  });
+  const included = input.environments.filter(
+    (environment) =>
+      configuredForTasks(environment, environmentMachine(environment, input.machines)) ||
+      (input.selectedEnvironmentId != null && environment.id === input.selectedEnvironmentId),
+  );
   return included
     .map((environment) =>
       toExecutionComputer(
         environment,
-        environment.runnerId ? machinesById.get(environment.runnerId) : undefined,
+        environmentMachine(environment, input.machines),
         localRunner,
         now,
       ),
@@ -170,12 +167,9 @@ export function executionComputerForEnvironment(input: {
   if (!input.environmentId) return null;
   const environment = input.environments.find((candidate) => candidate.id === input.environmentId);
   if (environment) {
-    const machine = environment.runnerId
-      ? input.machines.find((candidate) => candidate.id === environment.runnerId)
-      : undefined;
     return toExecutionComputer(
       environment,
-      machine,
+      environmentMachine(environment, input.machines),
       input.localRunner ?? null,
       input.now ?? new Date(),
     );
@@ -224,12 +218,8 @@ export function showTaskComputerLabel(input: {
   readonly machines?: readonly MachineSummary[];
 }): boolean {
   if (!input.environmentId || input.environments.length === 0) return false;
-  const machinesById = new Map((input.machines ?? []).map((machine) => [machine.id, machine]));
   const configuredCount = input.environments.filter((environment) =>
-    configuredForTasks(
-      environment,
-      environment.runnerId ? machinesById.get(environment.runnerId) : undefined,
-    ),
+    configuredForTasks(environment, environmentMachine(environment, input.machines ?? [])),
   ).length;
   if (configuredCount > 1) return true;
   const environment = input.environments.find((candidate) => candidate.id === input.environmentId);
@@ -388,7 +378,23 @@ export function resolveComposerExecution(
   };
 }
 
-function configuredForTasks(
+/**
+ * The device a computer is. The Home names a device by its own id and says which Runner is its
+ * own, while an older Host names the device by that Runner.
+ */
+export function environmentMachine(
+  environment: Pick<EnvironmentSummary, "runnerId">,
+  machines: readonly MachineSummary[],
+): MachineSummary | undefined {
+  const { runnerId } = environment;
+  if (!runnerId) return undefined;
+  return machines.find(
+    (machine) => machineSelfRunnerId(machine) === runnerId || machine.id === runnerId,
+  );
+}
+
+/** Whether the person has this computer run tasks, whether or not it can right now. */
+export function configuredForTasks(
   environment: EnvironmentSummary,
   machine: MachineSummary | undefined,
 ): boolean {
@@ -399,7 +405,7 @@ function configuredForTasks(
   return environment.can.executeTasks || !environment.connected;
 }
 
-function toExecutionComputer(
+export function toExecutionComputer(
   environment: EnvironmentSummary,
   machine: MachineSummary | undefined,
   localRunner: LocalRunnerIdentity | null,

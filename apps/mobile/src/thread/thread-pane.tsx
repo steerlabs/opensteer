@@ -13,6 +13,7 @@ import { useOutboxTranscript } from "@opensteer/client/react";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
 import { useConnectionReady, useShowsLive } from "../ui/connection-live.js";
+import { ConnectionGate } from "../ui/connection-gate.js";
 import { ConnectionRouteGate } from "../ui/route-gate.js";
 import { UnavailableState } from "../ui/unavailable-state.js";
 import { MessageDeliveryContext, type MessageDeliveryControls } from "./message-delivery.js";
@@ -32,6 +33,7 @@ import {
   passwordsSetupOffer,
   incomingTranscriptMessages,
   observedPosition,
+  placementAccountTitle,
   removedDeviceForEnvironment,
   removedDeviceLabel,
   showTaskComputerLabel,
@@ -49,7 +51,9 @@ import {
   transcriptVoice,
   turnFolds,
   turnWords,
+  usageLimitAlternative,
   usageLimitNotice,
+  usageLimitRecoverySelection,
   visibleTranscript,
   withoutOwnAssignment,
   type HostClient,
@@ -68,7 +72,13 @@ import {
 import { computerUseNowSummary, threadComputerUseNow } from "@opensteer/client/integrations";
 import type { BrowserPageContentPart, TabId } from "@opensteer/core";
 import { taskComputerRemovedSentence } from "@opensteer/core";
-import { useClientConnection, useHostSelector, useWaitingInputs } from "@opensteer/client/react";
+import {
+  ActiveUsageLimitContext,
+  useClientConnection,
+  useHostSelector,
+  useUsageLimitRecovery,
+  useWaitingInputs,
+} from "@opensteer/client/react";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { conversationActions } from "./conversation-actions.js";
 import {
@@ -229,6 +239,9 @@ function selectThreadStructure(view: ThreadTranscriptSnapshot) {
     moreTools: view.moreTools,
     moreNodes: view.moreNodes,
     moreRequests: view.moreRequests,
+    // No transcript has been installed, saved or live: an empty list says nothing of the task yet.
+    opening: !view.synchronized && (view.cuts ?? 0) === 0,
+    savedStateRead: view.savedStateRead === true,
   };
 }
 
@@ -246,7 +259,9 @@ function sameThreadStructure(
     left.hasMore === right.hasMore &&
     left.moreTools === right.moreTools &&
     left.moreNodes === right.moreNodes &&
-    left.moreRequests === right.moreRequests
+    left.moreRequests === right.moreRequests &&
+    left.opening === right.opening &&
+    left.savedStateRead === right.savedStateRead
   );
 }
 
@@ -631,6 +646,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const connectionLive = useShowsLive(props.hostClient.connection);
   const live = threadDetail.synchronized && connectionLive && environment?.status === "connected";
   const connectionReady = useConnectionReady(props.hostClient.connection);
+  // Nothing of this task is on this phone, and nothing can be read until there is a connection.
+  const unsaved = threadDetail.opening && threadDetail.savedStateRead && !connectionReady;
   // A failed read is asked again once the connection is back; it says nothing until then.
   const subscribeConnection = useCallback(
     (listener: () => void) => hostClient.connection.subscribe(listener),
@@ -1241,6 +1258,81 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     },
     [onOpenThread, threadId],
   );
+  // Access capabilities follow the engine that will enforce them.
+  const placements = useMemo(
+    () => threadPlacementOptions(snapshot.environments, snapshot.harnesses),
+    [snapshot.environments, snapshot.harnesses],
+  );
+  const placement =
+    placements.find((option) => option.harnessInstanceId === thread?.harnessInstanceId) ?? null;
+  const limitRecovery = useUsageLimitRecovery({
+    entries,
+    hasPendingRequest: dockableRequests.some(({ status }) => status === "pending"),
+    heldCount: held ? inputQueue!.items.length : 0,
+    placements,
+    thread,
+  });
+  const usageAlternative = useMemo(
+    () => (thread === null ? null : usageLimitAlternative(placements, thread)),
+    [placements, thread],
+  );
+  const threadRuns = useMemo(
+    () => threadDetail.runQueue.filter((run) => run.threadId === threadId),
+    [threadDetail.runQueue, threadId],
+  );
+  const usageAlternativeBlocked = !canRespond || mutationOwner !== null || threadRuns.length > 0;
+  const usageLimit = useMemo(
+    () =>
+      limitRecovery !== null && !voiceThread && endedMessage === null
+        ? {
+            canRespond,
+            model: limitRecovery,
+            switchAccount:
+              usageAlternative && thread
+                ? {
+                    disabled: usageAlternativeBlocked,
+                    run: async () => {
+                      const claim = mutationGate.acquire("settings");
+                      if (claim === null) return;
+                      const { harnessInstanceId, modelSelection } = usageLimitRecoverySelection(
+                        usageAlternative,
+                        thread.modelSelection,
+                      );
+                      await hostClient
+                        .updateThreadExecution(threadId, { harnessInstanceId, modelSelection })
+                        .finally(() => mutationGate.release(claim));
+                    },
+                    title: placementAccountTitle(usageAlternative),
+                  }
+                : null,
+          }
+        : null,
+    [
+      canRespond,
+      endedMessage,
+      hostClient,
+      limitRecovery,
+      mutationGate,
+      thread,
+      threadId,
+      usageAlternative,
+      usageAlternativeBlocked,
+      voiceThread,
+    ],
+  );
+  const heldByLimit = usageLimit?.model.holdsMessages === true;
+  const usageNotice = useMemo(
+    () =>
+      thread === null || viewerUserId === null || usageLimit !== null
+        ? null
+        : usageLimitNotice({
+            entries,
+            placements,
+            scope: { deploymentId, userId: viewerUserId },
+            selection: thread,
+          }),
+    [deploymentId, entries, placements, thread, usageLimit, viewerUserId],
+  );
   const renderItem = useCallback(
     ({ item }: ListRenderItemInfo<TranscriptItem>) =>
       item.kind === "working" ? (
@@ -1348,10 +1440,12 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         time: place?.time ?? null,
       };
     });
-    if (indicator !== null) rows.push({ indicator, key: "working", kind: "working" });
+    // A task with nothing to draw but its own row's "Working" says why it is empty instead.
+    if (indicator !== null && !(unsaved && rows.length === 0))
+      rows.push({ indicator, key: "working", kind: "working" });
     // Spaced as if the held turn were drawn, so drawing it later changes nothing below it.
     return heldHead === 0 ? rows : rows.slice(heldHead);
-  }, [conversational, drawn, groups, heldHead, indicator, outcomes, viewerUserId]);
+  }, [conversational, drawn, groups, heldHead, indicator, outcomes, unsaved, viewerUserId]);
   useLayoutEffect(() => {
     const position = above.current;
     position.rows = items;
@@ -1415,7 +1509,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           local={local.afterQueue}
           onOpenThread={props.onOpenThread}
           paused={inputQueue?.paused ?? false}
-          resumable={held && canRespond && endedMessage === null}
+          resumable={held && !heldByLimit && canRespond && endedMessage === null}
           threadId={threadId}
           transcript={withOutbox}
           viewerUserId={viewerUserId}
@@ -1431,6 +1525,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       canRespond,
       endedMessage,
       held,
+      heldByLimit,
       hostClient,
       local.afterQueue,
       withOutbox,
@@ -1664,33 +1759,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     [dragging, earlierState, loadEarlier, scrolling],
   );
 
-  // Access capabilities follow the engine that will enforce them.
-  const placements = useMemo(
-    () => threadPlacementOptions(snapshot.environments, snapshot.harnesses),
-    [snapshot.environments, snapshot.harnesses],
-  );
-  const placement =
-    placements.find((option) => option.harnessInstanceId === thread?.harnessInstanceId) ?? null;
-  // A task paused by its usage limit says so, and when it continues, in its own request; the
-  // line under the composer would only say it twice.
-  const pausedByUsage = threadDetail.requests.some(
-    ({ settlement, status }) =>
-      status === "pending" &&
-      settlement?.subjectKind === "home-auth" &&
-      settlement.authReason === "usage-limit",
-  );
-  const usageNotice = useMemo(
-    () =>
-      thread === null || viewerUserId === null || pausedByUsage
-        ? null
-        : usageLimitNotice({
-            entries,
-            placements,
-            scope: { deploymentId, userId: viewerUserId },
-            selection: thread,
-          }),
-    [deploymentId, entries, pausedByUsage, placements, thread, viewerUserId],
-  );
   const openSettings = useCallback(
     (conversation?: boolean) =>
       navigation.navigate("ThreadSettings", {
@@ -1713,14 +1781,19 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     [besidePage, deploymentId, navigation, threadId],
   );
   // Beside a page, before anything has been said, the page is the subject.
-  const lookupLoading = snapshot.lookup === "loading";
+  const opening = threadDetail.opening || snapshot.lookup === "loading";
   const hasWaiting = Boolean(waiting?.length);
+  const { connection } = hostClient;
   const listEmpty = useMemo(
     () =>
-      !besidePage && (lookupLoading || !hasWaiting) ? (
-        <EmptyThread loading={lookupLoading} voice={voiceThread} />
+      unsaved || (opening && !besidePage) ? (
+        <View style={styles.opening}>
+          <ThreadOpening connection={connection} unsaved={unsaved} voice={voiceThread} />
+        </View>
+      ) : !besidePage && !hasWaiting ? (
+        <EmptyThread voice={voiceThread} />
       ) : undefined,
-    [besidePage, hasWaiting, lookupLoading, voiceThread],
+    [besidePage, connection, hasWaiting, opening, unsaved, voiceThread],
   );
 
   const onAnchorReleased = props.onAnchorReleased;
@@ -1738,14 +1811,16 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     // connection's to explain, and the gate does, or the read is under way. Its way
     // out is the page's own Back or the companion's Close, and it leaves on its own.
     if (snapshot.lookup === "missing") return <UnavailableState />;
-    if (!connectionReady)
+    if (snapshot.lookup !== "failed" || !connectionReady)
       return (
-        <ConnectionRouteGate
+        <ThreadOpening
           connection={hostClient.connection}
-          secondary={{ label: "Back", onPress: onGone }}
+          onBack={onGone}
+          unsaved={!connectionReady}
+          voice={false}
         />
       );
-    return snapshot.lookup === "failed" ? (
+    return (
       <View style={[styles.centred, sides]}>
         <ActionLine
           line={issueLine({ code: "read-failed", resource: "this task" }, "lookup", {
@@ -1754,7 +1829,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           })}
         />
       </View>
-    ) : null;
+    );
   }
 
   const disabledReason =
@@ -1776,50 +1851,53 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     <View onTouchStart={composerMenu.held ? composerMenu.settle : undefined} style={styles.body}>
       {/* Rows and footer open the files messages carry through this Thread's own client. */}
       <TranscriptHostClientContext value={hostClient}>
-        <MessageDeliveryContext value={deliveryControls}>
-          <ScrollEdgeSurface enabled={companion === null}>
-            <TranscriptList
-              automaticallyAdjustsScrollIndicatorInsets={false}
-              contentInsetAdjustmentBehavior="never"
-              clearance={clearance}
-              contentTop={
-                headerClearance +
-                pageInset +
-                space[12] +
-                (companion === null && snapshot.connectionInterrupted ? pillRowClearance : 0)
-              }
-              indicatorTop={headerClearance + pageInset}
-              paddingLeft={sides.paddingLeft}
-              paddingRight={sides.paddingRight}
-              data={items}
-              keyboardDismissMode="interactive"
-              keyboardShouldPersistTaps="handled"
-              keyExtractor={transcriptItemKey}
-              ListFooterComponent={listFooter}
-              ListEmptyComponent={listEmpty}
-              ListHeaderComponent={listHeader}
-              // Paging upward inserts entries above what is being read; this is
-              // what keeps the reader's place instead of jumping them to the top.
-              maintainVisibleContentPosition={transcriptPosition}
-              onContentSizeChange={onContentSizeChange}
-              onLayout={onListLayout}
-              onMomentumScrollBegin={onMomentumScrollBegin}
-              onMomentumScrollEnd={onMomentumScrollEnd}
-              onScroll={handleScroll}
-              onViewableItemsChanged={onVisibleItems}
-              onScrollBeginDrag={onScrollBeginDrag}
-              onScrollEndDrag={onEndDrag}
-              onScrollToIndexFailed={onScrollToIndexFailed}
-              onTouchCancel={onEndDrag}
-              listRef={listRef}
-              renderItem={renderItem}
-              renderScrollComponent={renderScroll}
-              // The pill and the load-earlier trigger both read scroll position, so
-              // the list reports it every frame rather than every fourth one.
-              scrollEventThrottle={16}
-            />
-          </ScrollEdgeSurface>
-        </MessageDeliveryContext>
+        <ActiveUsageLimitContext value={usageLimit}>
+          <MessageDeliveryContext value={deliveryControls}>
+            <ScrollEdgeSurface enabled={companion === null}>
+              <TranscriptList
+                automaticallyAdjustsScrollIndicatorInsets={false}
+                contentInsetAdjustmentBehavior="never"
+                clearance={clearance}
+                contentTop={
+                  headerClearance +
+                  pageInset +
+                  space[12] +
+                  (companion === null && snapshot.connectionInterrupted ? pillRowClearance : 0)
+                }
+                indicatorTop={headerClearance + pageInset}
+                paddingLeft={sides.paddingLeft}
+                paddingRight={sides.paddingRight}
+                data={items}
+                fill={items.length === 0 && (unsaved || opening)}
+                keyboardDismissMode="interactive"
+                keyboardShouldPersistTaps="handled"
+                keyExtractor={transcriptItemKey}
+                ListFooterComponent={listFooter}
+                ListEmptyComponent={listEmpty}
+                ListHeaderComponent={listHeader}
+                // Paging upward inserts entries above what is being read; this is
+                // what keeps the reader's place instead of jumping them to the top.
+                maintainVisibleContentPosition={transcriptPosition}
+                onContentSizeChange={onContentSizeChange}
+                onLayout={onListLayout}
+                onMomentumScrollBegin={onMomentumScrollBegin}
+                onMomentumScrollEnd={onMomentumScrollEnd}
+                onScroll={handleScroll}
+                onViewableItemsChanged={onVisibleItems}
+                onScrollBeginDrag={onScrollBeginDrag}
+                onScrollEndDrag={onEndDrag}
+                onScrollToIndexFailed={onScrollToIndexFailed}
+                onTouchCancel={onEndDrag}
+                listRef={listRef}
+                renderItem={renderItem}
+                renderScrollComponent={renderScroll}
+                // The pill and the load-earlier trigger both read scroll position, so
+                // the list reports it every frame rather than every fourth one.
+                scrollEventThrottle={16}
+              />
+            </ScrollEdgeSurface>
+          </MessageDeliveryContext>
+        </ActiveUsageLimitContext>
       </TranscriptHostClientContext>
       {snapshot.user === null ? null : (
         <RunPageSlot
@@ -2034,7 +2112,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   {...(threadDetail.moreRequests ? { onMoreRequests: loadMoreRequests } : {})}
                   focusDraft={focusDraft}
                   running={stoppable}
-                  resumable={held}
+                  resumable={held && !heldByLimit}
                   replyStopRunId={conversational ? (stopTarget?.id ?? null) : null}
                   stopLabel={conversational ? "Stop the reply" : "Stop the task"}
                   runStopping={activity === "stopping"}
@@ -2190,6 +2268,7 @@ const TranscriptRowItem = memo(function TranscriptRowItem(props: {
 const TranscriptList = memo(function TranscriptList({
   clearance,
   contentTop,
+  fill,
   indicatorTop,
   listRef,
   paddingLeft,
@@ -2198,6 +2277,8 @@ const TranscriptList = memo(function TranscriptList({
 }: FlatListProps<TranscriptItem> & {
   clearance: number;
   contentTop: number;
+  /** The empty list is the gate's whole room, which still scrolls where that room is short. */
+  fill: boolean;
   indicatorTop: number;
   listRef: React.RefObject<FlatList<TranscriptItem> | null>;
   paddingLeft: number;
@@ -2209,8 +2290,9 @@ const TranscriptList = memo(function TranscriptList({
       paddingRight,
       paddingBottom: clearance + space[16],
       paddingTop: contentTop,
+      ...(fill ? { flexGrow: 1 } : {}),
     }),
-    [clearance, contentTop, paddingLeft, paddingRight],
+    [clearance, contentTop, fill, paddingLeft, paddingRight],
   );
   const scrollIndicatorInsets = useMemo(
     () => ({ bottom: clearance, top: indicatorTop }),
@@ -2364,6 +2446,7 @@ function sameGroup(left: TranscriptGroup, right: TranscriptGroup): boolean {
       sameEntries(left.turn.nodes ?? [], right.turn.nodes ?? []) &&
       sameEntries(left.turn.deferredWork ?? [], right.turn.deferredWork ?? []) &&
       left.turn.reply === right.turn.reply &&
+      sameEntries(left.turn.answers ?? [], right.turn.answers ?? []) &&
       sameEntries(left.turn.assignments, right.turn.assignments)
     );
   }
@@ -2379,16 +2462,32 @@ function sameEntries(left: readonly object[], right: readonly object[]): boolean
   return left.length === right.length && left.every((entry, index) => entry === right[index]);
 }
 
-/** Opening reads back past turns it does not draw, so "nothing yet" waits for that. */
-function EmptyThread(props: { readonly loading: boolean; readonly voice: boolean }): ReactNode {
-  if (props.loading)
+/**
+ * A task whose messages aren't here: on their way, said in one quiet line only once that takes a
+ * moment, or not saved on this phone and out of reach, with the way to try again. Both stand in
+ * the same place, so a connection that comes back goes from one to the other to the messages.
+ */
+function ThreadOpening(props: {
+  readonly connection: HostClient["connection"];
+  readonly onBack?: () => void;
+  readonly unsaved: boolean;
+  readonly voice: boolean;
+}): ReactNode {
+  if (!props.unsaved)
     return (
-      <View style={styles.empty}>
-        <AppText role="secondary" tone="muted">
-          Loading messages…
-        </AppText>
-      </View>
+      <ConnectionGate detail="Loading messages…" stateKey="loading" symbol={null} title={null} />
     );
+  return (
+    <ConnectionRouteGate
+      connection={props.connection}
+      missing={`This ${props.voice ? "conversation" : "task"} isn't saved on this phone, so it needs a connection to open.`}
+      secondary={props.onBack ? { label: "Back", onPress: props.onBack } : null}
+    />
+  );
+}
+
+/** A task nothing has been said in yet. */
+function EmptyThread(props: { readonly voice: boolean }): ReactNode {
   return (
     <View style={styles.empty}>
       <DisplayTitle size="small">
@@ -2407,6 +2506,7 @@ const styles = StyleSheet.create({
   body: { flex: 1 },
   centred: { flex: 1, gap: space[12], justifyContent: "center" },
   empty: { gap: space[12], paddingVertical: space[48] },
+  opening: { flexGrow: 1, minHeight: 320 },
   header: { gap: space[8] },
   requester: {
     alignItems: "center",

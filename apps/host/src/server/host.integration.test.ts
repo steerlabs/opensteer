@@ -533,6 +533,7 @@ describe("Host signing keys", () => {
           "task-arrangement-v1",
           "task-groups-v1",
           "task-group-order-v1",
+          "usage-limit-recovery-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
           "iphone-apps-v1",
@@ -551,7 +552,8 @@ describe("Host signing keys", () => {
       await app.inject({
         headers: {
           [hostApiVersionHeader]: String(hostApiVersion),
-          cookie: "opensteer_session=test",
+          cookie: "opensteer_session=discard; __Host-opensteer.session=test",
+          host: "opensteer.example",
           origin: "https://opensteer.example",
         },
         method: "GET",
@@ -559,7 +561,7 @@ describe("Host signing keys", () => {
       });
       expect(authenticateSession).toHaveBeenCalledWith(
         expect.objectContaining({
-          cookie: "opensteer_session=test",
+          cookie: "__Host-opensteer.session=test",
           origin: "https://opensteer.example",
         }),
         { mutation: true },
@@ -690,6 +692,7 @@ describe("Host signing keys", () => {
           "task-arrangement-v1",
           "task-groups-v1",
           "task-group-order-v1",
+          "usage-limit-recovery-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
           "iphone-apps-v1",

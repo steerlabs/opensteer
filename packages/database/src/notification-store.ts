@@ -9,6 +9,7 @@ import { settleCommandAttempt } from "./command-attempts.js";
 import {
   placeContentLabel,
   ContentPartSchema,
+  isThinReply,
   notificationBodyMaxCharacters,
   notificationPushWindowMilliseconds,
   NotificationIdSchema,
@@ -32,6 +33,7 @@ import {
 import { plainTextExcerpt } from "@opensteer/shared/plainTextExcerpt";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { runWasStopped } from "./run-grants.js";
+import { runNotificationAnswer } from "./run-reply.js";
 import { deviceConnectedNoticeLifetimeMs } from "./device-inventory-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import type { PersonalCommitReaction } from "./personal-mutation.js";
@@ -595,7 +597,22 @@ async function replyCandidates(
   }
   const content = ContentPartSchema.array().safeParse(reply.content);
   if (!content.success) return [];
-  const body = replyBody(content.data);
+  let previewContent: readonly ContentPart[] = content.data;
+  if (addressed === undefined && change.runId !== null) {
+    const hasRichParts = content.data.some((part) => part.type !== "text");
+    const text = content.data
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("\n");
+    if (isThinReply(text, hasRichParts)) {
+      const answer = await runNotificationAnswer(
+        transaction,
+        { id: change.runId, threadId: change.threadId },
+        replyMessageId,
+      );
+      if (answer) previewContent = answer.content;
+    }
+  }
+  const body = replyBody(previewContent) ?? replyBody(content.data);
   if (!body) return [];
   return [
     {

@@ -67,6 +67,18 @@ public final class IphoneAppsModule: Module {
       if #available(iOS 17, *) { IphoneExecutorRuntime.shared.setObserver(nil) }
       if #available(iOS 17, *) { IphoneBrowserTransport.shared.setObserver(nil, erasure: nil) }
     }
+    // Expo FileSystem accepts this file URL but cannot set the backup resource value.
+    // Only publish the persistent directory after the whole subtree is excluded.
+    Function("checkpointRoot") { () throws -> String in
+      let manager = FileManager.default
+      var root = try manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
+        appropriateFor: nil, create: true).appendingPathComponent("checkpoints", isDirectory: true)
+      try manager.createDirectory(at: root, withIntermediateDirectories: true)
+      var values = URLResourceValues()
+      values.isExcludedFromBackup = true
+      try root.setResourceValues(values)
+      return root.absoluteString
+    }
     Function("getSnapshot") { () -> [String: Any?] in
       guard #available(iOS 17, *) else { return Self.unsupported("ios-version") }
       return IphoneExecutorRuntime.shared.snapshot()

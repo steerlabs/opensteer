@@ -153,17 +153,23 @@ export const PluginServerSummaryViewSchema = z.object({
   // Kept for 0.1.998: mobile requires computerId and state, plus desiredState and lastError on detail.
   computerId: RunnerIdSchema.nullable(),
   state: AppStateSchema,
-  /** Whether the server can run on several computers at once. */
-  multiple: z.boolean(),
-  installations: z.array(
-    z.object({
-      deviceId: DeviceIdSchema,
-      state: AppStateSchema,
-      desiredState: z.enum(["running", "stopped"]),
-      lastError: z.string().nullable(),
-      version: z.number().int().positive(),
-    }),
-  ),
+  /**
+   * Whether the server can run on several computers at once, and each computer it is on. A Home
+   * from before `plugin-installations-v1` sends neither, and reads as on no computer the app can
+   * manage until it updates.
+   */
+  multiple: z.boolean().default(false),
+  installations: z
+    .array(
+      z.object({
+        deviceId: DeviceIdSchema,
+        state: AppStateSchema,
+        desiredState: z.enum(["running", "stopped"]),
+        lastError: z.string().nullable(),
+        version: z.number().int().positive(),
+      }),
+    )
+    .default([]),
 });
 export type PluginServerSummaryView = z.infer<typeof PluginServerSummaryViewSchema>;
 
@@ -437,6 +443,8 @@ export const PluginCatalogEntryViewSchema = z.object({
   auth: z
     .array(z.object({ method: name, kind: z.enum(["secrets", "oauth2"]), label: text(240) }))
     .max(8),
+  /** Whether this exact catalog entry is installed on this Home. Older Hosts omit it. */
+  installed: z.boolean().optional(),
 });
 export type PluginCatalogEntryView = z.infer<typeof PluginCatalogEntryViewSchema>;
 export const PluginCatalogPageViewSchema = z.object({

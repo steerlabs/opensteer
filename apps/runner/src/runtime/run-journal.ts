@@ -50,6 +50,7 @@ export class RunJournal {
   #memoryBytes = 0;
   #spill: Spill | undefined;
   #lastRetryOrdinal: number | undefined;
+  #lastMessagePhaseOrdinal: number | undefined;
   #firstOrdinal: number;
   #nextOrdinal: number;
 
@@ -98,6 +99,12 @@ export class RunJournal {
     }
     this.#nextOrdinal += 1;
     if (event.type === "run.retry") this.#lastRetryOrdinal = event.ordinal;
+    if (
+      event.type === "assistant.message.phase" ||
+      (event.type === "assistant.message" && event.data.phase !== undefined)
+    ) {
+      this.#lastMessagePhaseOrdinal = event.ordinal;
+    }
   }
 
   /** Keep one final wire-sized event when a disk write fails. */
@@ -163,7 +170,7 @@ export class RunJournal {
     if (spill && spill.readOrdinal < next) this.#rewind(spill);
     if (spill && spill.head.offset >= Math.max(this.#maxMemoryBytes, Math.floor(spill.end / 2))) {
       try {
-        await this.#rewriteSpill(spill, false);
+        await this.#rewriteSpill(spill, {});
       } catch (error) {
         return new RunJournalError("compact", error);
       }
@@ -173,25 +180,44 @@ export class RunJournal {
 
   async stripRetries(): Promise<void> {
     if (this.#lastRetryOrdinal === undefined || this.#lastRetryOrdinal < this.#firstOrdinal) return;
+    await this.#stripEvents({ stripRetries: true });
+    this.#lastRetryOrdinal = undefined;
+  }
+
+  async stripMessagePhases(): Promise<void> {
+    if (
+      this.#lastMessagePhaseOrdinal === undefined ||
+      this.#lastMessagePhaseOrdinal < this.#firstOrdinal
+    ) {
+      return;
+    }
+    await this.#stripEvents({ stripMessagePhases: true });
+    this.#lastMessagePhaseOrdinal = undefined;
+  }
+
+  async #stripEvents(options: {
+    readonly stripRetries?: boolean;
+    readonly stripMessagePhases?: boolean;
+  }): Promise<void> {
     if (this.#spill) {
       try {
-        await this.#rewriteSpill(this.#spill, true);
+        await this.#rewriteSpill(this.#spill, options);
       } catch (error) {
         throw new RunJournalError("rewrite", error);
       }
-    } else {
-      let next = this.#firstOrdinal;
-      for (let ordinal = this.#firstOrdinal; ordinal < this.#nextOrdinal; ordinal += 1) {
-        const entry = this.#memory.get(ordinal)!;
-        this.#memory.delete(ordinal);
-        this.#memoryBytes -= entry.bytes;
-        if (entry.event.type === "run.retry") continue;
-        const event = { ...entry.event, ordinal: next++ };
-        this.#remember(event, serialize(event).length);
-      }
-      this.#nextOrdinal = next;
+      return;
     }
-    this.#lastRetryOrdinal = undefined;
+    let next = this.#firstOrdinal;
+    for (let ordinal = this.#firstOrdinal; ordinal < this.#nextOrdinal; ordinal += 1) {
+      const entry = this.#memory.get(ordinal)!;
+      this.#memory.delete(ordinal);
+      this.#memoryBytes -= entry.bytes;
+      const rewritten = rewriteStrippedEvent(entry.event, options);
+      if (!rewritten) continue;
+      const event = { ...rewritten, ordinal: next++ };
+      this.#remember(event, serialize(event).length);
+    }
+    this.#nextOrdinal = next;
   }
 
   async dispose(): Promise<void> {
@@ -199,6 +225,7 @@ export class RunJournal {
     this.#memory.clear();
     this.#memoryBytes = 0;
     this.#lastRetryOrdinal = undefined;
+    this.#lastMessagePhaseOrdinal = undefined;
     const spill = this.#spill;
     this.#spill = undefined;
     if (spill) await this.#retireSpill(spill.file, spill.path);
@@ -235,16 +262,20 @@ export class RunJournal {
     }
   }
 
-  async #rewriteSpill(previous: Spill, stripRetries: boolean): Promise<void> {
+  async #rewriteSpill(
+    previous: Spill,
+    options: { readonly stripRetries?: boolean; readonly stripMessagePhases?: boolean },
+  ): Promise<void> {
     // Switch files only once the complete retained suffix is written. A
     // failed rewrite leaves the original ordinals and events available.
     const path = this.#nextSpillPath();
     let rewritten: Spill | undefined;
     let end = 0;
     let next = this.#firstOrdinal;
+    const stripping = options.stripRetries === true || options.stripMessagePhases === true;
     try {
       rewritten = createSpill(path, await open(path, "wx+", 0o600), 0, this.#firstOrdinal);
-      if (!stripRetries) {
+      if (!stripping) {
         end = await copyRange(previous.file, previous.head.offset, previous.end, rewritten.file);
         for (const { event } of this.#memory.values()) {
           end = await writeLine(rewritten.file, end, serialize(event));
@@ -253,8 +284,9 @@ export class RunJournal {
       } else {
         for (let ordinal = this.#firstOrdinal; ordinal < this.#nextOrdinal; ordinal += 1) {
           const event = (await this.get(ordinal))!;
-          if (event.type === "run.retry") continue;
-          end = await writeLine(rewritten.file, end, serialize({ ...event, ordinal: next }));
+          const updated = rewriteStrippedEvent(event, options);
+          if (!updated) continue;
+          end = await writeLine(rewritten.file, end, serialize({ ...updated, ordinal: next }));
           next += 1;
         }
       }
@@ -409,4 +441,19 @@ class LineReader {
     this.#position = this.#length = 0;
     throw new Error("The Run event journal has an incomplete record");
   }
+}
+
+function rewriteStrippedEvent(
+  event: PendingAgentEvent,
+  options: { readonly stripRetries?: boolean; readonly stripMessagePhases?: boolean },
+): PendingAgentEvent | null {
+  if (options.stripRetries && event.type === "run.retry") return null;
+  if (options.stripMessagePhases) {
+    if (event.type === "assistant.message.phase") return null;
+    if (event.type === "assistant.message" && event.data.phase !== undefined) {
+      const { phase: _phase, ...rest } = event.data;
+      return { ...event, data: rest };
+    }
+  }
+  return event;
 }

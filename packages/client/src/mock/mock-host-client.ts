@@ -198,6 +198,8 @@ import {
   type AgentHomeSettings,
   type BackgroundModelRole,
   type QuietTaskDays,
+  type UsageLimitRecoveryPolicy,
+  usageLimitContinuationCause,
   type PersonName,
 } from "@opensteer/core";
 import {
@@ -3497,6 +3499,9 @@ async function executeMockCommand(
     case "settings.idleCompaction.set":
       client.setIdleCompactionPolicy(command.policy);
       return rpcSuccess({ type: command.type, policy: command.policy });
+    case "settings.usageLimitRecovery.set":
+      client.setUsageLimitRecoveryPolicy(command.policy);
+      return rpcSuccess({ type: command.type, policy: command.policy });
     case "viewer.quietTasks.update":
       client.setQuietTaskDays(command.quietTaskDays);
       return rpcSuccess({ quietTaskDays: command.quietTaskDays, type: command.type });
@@ -3517,6 +3522,12 @@ async function executeMockCommand(
     case "thread.inputQueue.resume":
       return rpcSuccess({
         thread: mockThread(client.resumeThreadInputQueue(command.threadId)),
+        asOfSequence: SequenceSchema.parse(String(client.getSnapshot().revision)),
+        type: command.type,
+      });
+    case "thread.limitRecovery.set":
+      return rpcSuccess({
+        thread: mockThread(client.setThreadLimitRecovery(command)),
         asOfSequence: SequenceSchema.parse(String(client.getSnapshot().revision)),
         type: command.type,
       });
@@ -4176,6 +4187,13 @@ function mockThread(thread: ThreadSummary): Thread {
     lastVisitedAt: thread.lastVisitedAt,
     latestRunCompletedAt: thread.latestRunCompletedAt,
     latestDirectMessageAt: thread.latestDirectMessageAt ?? null,
+    ...(thread.usageLimitResetAt === undefined
+      ? {}
+      : { usageLimitResetAt: thread.usageLimitResetAt }),
+    ...(thread.failureProviderCode === undefined
+      ? {}
+      : { failureProviderCode: thread.failureProviderCode }),
+    ...(thread.limitRecovery === undefined ? {} : { limitRecovery: thread.limitRecovery }),
     providerSessionId: thread.providerSessionId,
     doneAt: thread.doneAt,
     doneReason: thread.doneReason,
@@ -5966,6 +5984,28 @@ export class MockHostClient implements HostClient {
     });
   }
 
+  async setThreadLimitRecovery(input: {
+    readonly threadId: string;
+    readonly runId: string;
+    readonly resetAt: string;
+    readonly autoResume: boolean;
+  }): Promise<ThreadSummary> {
+    const result = await this.dispatch({
+      idempotencyKey: `mock-limit-recovery:${crypto.randomUUID()}`,
+      threadId: input.threadId,
+      runId: input.runId,
+      resetAt: input.resetAt,
+      autoResume: input.autoResume,
+      type: "thread.limitRecovery.set",
+    });
+    if (result.type !== "thread.limitRecovery.set") {
+      throw new Error(`Unexpected thread.limitRecovery.set response: ${result.type}`);
+    }
+    const updated = this.getSnapshot().threads.find(({ id }) => id === input.threadId);
+    if (!updated) throw new Error(`Thread not found: ${input.threadId}`);
+    return updated;
+  }
+
   async recheckThreadStop(threadId: string): Promise<{ readonly proven: boolean }> {
     const result = await this.dispatch({
       idempotencyKey: `mock-stop-recheck:${crypto.randomUUID()}`,
@@ -6277,6 +6317,14 @@ export class MockHostClient implements HostClient {
       type: "settings.idleCompaction.set",
       policy,
       idempotencyKey: `idle-compaction:${Date.now()}`,
+    });
+  }
+
+  async setUsageLimitRecoveryPolicy(policy: UsageLimitRecoveryPolicy): Promise<void> {
+    await this.dispatch({
+      type: "settings.usageLimitRecovery.set",
+      policy,
+      idempotencyKey: `usage-limit-recovery:${Date.now()}`,
     });
   }
   async dispatch(command: ClientCommandInput): Promise<HostApiCommandOutput> {
@@ -7715,6 +7763,7 @@ class MockHostState {
       case "thread.execution.update":
       case "thread.access.update":
       case "thread.inputQueue.resume":
+      case "thread.limitRecovery.set":
         this.update({
           ...this.snapshot,
           threads: this.snapshot.threads.map((thread) =>
@@ -7727,6 +7776,9 @@ class MockHostState {
                     icon: result.thread.icon ?? null,
                     color: result.thread.color ?? null,
                     folder: result.thread.folder ?? null,
+                    failureProviderCode: result.thread.failureProviderCode ?? null,
+                    usageLimitResetAt: result.thread.usageLimitResetAt ?? null,
+                    limitRecovery: result.thread.limitRecovery ?? null,
                   },
                   result.asOfSequence,
                   thread,
@@ -16445,7 +16497,6 @@ class MockHostState {
     ) {
       this.snapshot = {
         ...this.snapshot,
-        savedViewReadiness: { tasksReady: true },
       };
     }
     this.snapshot = {
@@ -16494,6 +16545,81 @@ class MockHostState {
         ...this.snapshot,
         personalSettings: { ...this.snapshot.personalSettings, idleCompactionPolicy: policy },
       });
+  }
+
+  setUsageLimitRecoveryPolicy(policy: UsageLimitRecoveryPolicy): void {
+    if (this.snapshot.personalSettings)
+      this.update({
+        ...this.snapshot,
+        personalSettings: { ...this.snapshot.personalSettings, usageLimitRecovery: policy },
+      });
+  }
+
+  setThreadLimitRecovery(input: {
+    readonly threadId: string;
+    readonly runId: string;
+    readonly resetAt: string;
+    readonly autoResume: boolean;
+  }): ThreadSummary {
+    const existing = this.snapshot.threads.find((thread) => thread.id === input.threadId);
+    if (!existing) throw new Error(`Thread not found: ${input.threadId}`);
+    const timestamp = this.now().toISOString();
+    const resumes = input.autoResume && Date.parse(input.resetAt) <= Date.parse(timestamp);
+    const updated: ThreadSummary = {
+      ...existing,
+      usageLimitResetAt: resumes ? null : input.resetAt,
+      limitRecovery: resumes
+        ? null
+        : {
+            runId: RunIdSchema.parse(input.runId),
+            resetAt: input.resetAt,
+            autoResume: input.autoResume,
+          },
+      updatedAt: timestamp,
+    };
+    this.update({
+      ...this.snapshot,
+      threads: this.snapshot.threads.map((thread) => (thread.id === updated.id ? updated : thread)),
+    });
+    if (!resumes) return updated;
+    // As the Host does: what was held goes on; with nothing held, the task itself does.
+    if (!this.threadInputQueues.get(updated.id)?.length) {
+      const message = MessageSchema.parse({
+        author: {
+          cause: usageLimitContinuationCause,
+          kind: "platform",
+          referenceId: input.runId,
+        },
+        content: [{ text: "Continue where you left off.", type: "text" }],
+        createdAt: timestamp,
+        id: this.nextId("message"),
+        kind: "continuation",
+        runId: null,
+        sequence: String(++this.sequence),
+        threadId: updated.id,
+      });
+      this.threadInputQueues.set(updated.id, [
+        {
+          body: "Continue where you left off.",
+          input: ThreadInputSchema.parse({
+            assignmentId: null,
+            cancelReason: null,
+            causalChainId: createId("causalChain"),
+            createdAt: timestamp,
+            deliveredAt: null,
+            messageId: message.id,
+            policy: "queue",
+            replyTarget: null,
+            runId: null,
+            state: "pending",
+            threadId: updated.id,
+            updatedAt: timestamp,
+          }),
+          message,
+        },
+      ]);
+    }
+    return this.resumeThreadInputQueue(updated.id);
   }
   /** Where the preview's Home would send its report: by default nowhere, as a Mac. */
   problemDestination: "operator" | "own" | "none" = "none";

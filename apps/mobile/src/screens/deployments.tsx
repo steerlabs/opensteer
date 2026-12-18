@@ -59,9 +59,10 @@ import {
   type AttentionBadge,
   type ComputerAttention,
 } from "./computer-signals.js";
+import type { MobileClientState } from "../client/mobile-client.js";
 import {
   useMobileClient,
-  useMobileState,
+  useMobileSelector,
   useSelectedHostClient,
 } from "../ui/mobile-client-context.js";
 import { useOptionalMobileNotifications } from "../ui/notifications-context.js";
@@ -430,6 +431,35 @@ export function deploymentsOptions({
  * - Signed in, unreachable directory / computer: unreachable state, never offering to add/create.
  * - More than one openable entry: plain list named by computer.
  */
+interface DeploymentsMobileSlice {
+  readonly account: MobileClientState["account"];
+  readonly accountSignIn: MobileClientState["accountSignIn"];
+  readonly directory: MobileClientState["directory"];
+  readonly rows: MobileClientState["rows"];
+  readonly selectedDeploymentId: MobileClientState["selection"]["deploymentId"];
+  readonly signInHint: MobileClientState["signInHint"];
+}
+
+const selectDeploymentsMobile = (state: MobileClientState): DeploymentsMobileSlice => ({
+  account: state.account,
+  accountSignIn: state.accountSignIn,
+  directory: state.directory,
+  rows: state.rows,
+  selectedDeploymentId: state.selection.deploymentId,
+  signInHint: state.signInHint,
+});
+
+const sameDeploymentsMobile = (
+  left: DeploymentsMobileSlice,
+  right: DeploymentsMobileSlice,
+): boolean =>
+  left.account === right.account &&
+  left.accountSignIn === right.accountSignIn &&
+  left.directory === right.directory &&
+  left.rows === right.rows &&
+  left.selectedDeploymentId === right.selectedDeploymentId &&
+  left.signInHint === right.signInHint;
+
 export function DeploymentsScreen(): ReactNode {
   const client = useMobileClient();
   const notifications = useOptionalMobileNotifications();
@@ -439,15 +469,15 @@ export function DeploymentsScreen(): ReactNode {
     accountSignIn,
     directory,
     rows: everyRow,
-    selection,
+    selectedDeploymentId,
     signInHint,
-  } = useMobileState();
+  } = useMobileSelector(selectDeploymentsMobile, sameDeploymentsMobile);
   const rows = useMemo(
-    () => shownDeployments(everyRow, selection.deploymentId),
-    [everyRow, selection.deploymentId],
+    () => shownDeployments(everyRow, selectedDeploymentId),
+    [everyRow, selectedDeploymentId],
   );
   const enrollment = useIphoneAppsState(useIphoneApps()).snapshot.enrollment;
-  const attention = useOtherComputersAttention(rows, selection.deploymentId);
+  const attention = useOtherComputersAttention(rows, selectedDeploymentId);
   const cloudIds = useCloudComputerIds();
   const listInsets = useListContentInsets(space[32]);
   const [refreshing, setRefreshing] = useState(false);
@@ -751,10 +781,10 @@ export function DeploymentsScreen(): ReactNode {
       autoOpenedId.current = null;
       return;
     }
-    if (selection.deploymentId !== null || autoOpenedId.current === singleton.deploymentId) return;
+    if (selectedDeploymentId !== null || autoOpenedId.current === singleton.deploymentId) return;
     autoOpenedId.current = singleton.deploymentId;
     open(singleton);
-  }, [open, presentation, selection.deploymentId, singleton]);
+  }, [open, presentation, selectedDeploymentId, singleton]);
 
   // Welcome, Opening, empty, and unreachable states title themselves; a bar title above them
   // would say it twice.
@@ -899,7 +929,7 @@ export function DeploymentsScreen(): ReactNode {
           {rows.map((row) => (
             <DeploymentListRow
               attention={attention.get(row.deploymentId)}
-              current={selection.deploymentId === row.deploymentId}
+              current={selectedDeploymentId === row.deploymentId}
               key={row.deploymentId}
               onDetails={showDetails}
               onOpen={openFromRow}

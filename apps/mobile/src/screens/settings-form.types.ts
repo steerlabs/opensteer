@@ -12,6 +12,8 @@ export interface BackgroundModelsForm {
   readonly view: AutomaticModelsView | null;
   /** Why nothing arrived, with Try again; null while waiting or once loaded. */
   readonly line: NativeSettingsFooter | null;
+  /** How these are changed, and which computer they run on where that could be mistaken. */
+  readonly note: string;
 }
 
 export interface AiAccountAction {
@@ -141,6 +143,7 @@ export interface InterfaceSetting {
 export interface SettingsFormProps extends SettingsFormActionHandlers {
   readonly modelAccess?: import("@opensteer/client/react").ModelAccessSettingsView;
   readonly idleCompaction?: import("@opensteer/client/react").IdleCompactionSettings;
+  readonly usageLimitRecovery?: import("@opensteer/client/react").UsageLimitRecoverySettings;
   readonly page?: SettingsPage;
   readonly deployment: DeploymentSettingsModel;
   /** Null when there is no open Deployment, or its Host refuses this person. */

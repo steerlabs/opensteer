@@ -33,6 +33,11 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     counts: { kind: 1 },
     reason: "A server device updates separately from the computers that follow the main one.",
   },
+  "packages/client/src/host/usage-limit-recovery.ts": {
+    counts: { chatGptKind: 1, "model.chatGptKind": 1 },
+    reason:
+      "Distinguishes a personal vs workspace ChatGPT subscription plan, not Opensteer Deployment policy.",
+  },
   "apps/mobile/src/screens/settings-setup.tsx": {
     counts: { kind: 1 },
     reason: "Setup overview maps the projected Home kind to its host form, not Deployment policy.",

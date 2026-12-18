@@ -807,16 +807,34 @@ export interface NativePlacement {
   readonly overflowParked?: boolean;
 }
 
+/** How far inside the stage an overflow-parked viewport must fit before it returns to the window. */
+const overflowExitMarginPx = 8;
+
 export function nativePlacement(
   mount: ({ readonly stage: WindowRect } & NativeStageOptions) | null,
   geometry: PageGeometry,
-  options: { readonly hidden?: boolean; readonly sizeHolder?: string | null } = {},
+  options: {
+    readonly hidden?: boolean;
+    readonly sizeHolder?: string | null;
+    /** Already parked for overflow: a size that wavers at the stage's edge keeps it there. */
+    readonly wasOverflowParked?: boolean;
+  } = {},
 ): NativePlacement {
-  const overflow =
-    mount !== null &&
-    (geometry.person.width > mount.stage.width || geometry.person.height > mount.stage.height);
   const holder = options.sizeHolder;
   const remote = holder != null && !mount?.holdsSize?.(holder);
+  // A local unfocused window whose panel closed returns to its exact stage size;
+  // do not leave it parked while remote-held views keep the 8 px jitter margin.
+  const localExactFit =
+    !remote &&
+    mount !== null &&
+    geometry.person.width <= mount.stage.width &&
+    geometry.person.height <= mount.stage.height &&
+    (geometry.person.width === mount.stage.width || geometry.person.height === mount.stage.height);
+  const margin = options.wasOverflowParked && !localExactFit ? overflowExitMarginPx : 0;
+  const overflow =
+    mount !== null &&
+    (geometry.person.width > mount.stage.width - margin ||
+      geometry.person.height > mount.stage.height - margin);
   const overflowParked = overflow && (remote || !mount.focused);
   const parked = !mount || options.hidden === true || overflowParked;
   const stage = parked ? undefined : mount.stage;
@@ -2761,6 +2779,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     return nativePlacement(this.#mount, this.#geometry, {
       hidden: this.#hidden,
       sizeHolder: this.#sizeHolder?.() ?? null,
+      wasOverflowParked: this.#desiredPlacement.overflowParked === true,
     });
   }
 

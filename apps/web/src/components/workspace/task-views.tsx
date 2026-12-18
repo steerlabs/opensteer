@@ -48,12 +48,14 @@ export function taskViewLabel(view: TaskView): string {
 /** Like the Tabs filter, show the choice beside the icon only away from the default. */
 export function TaskViewSwitch({
   counts,
+  onArrange,
   onChange,
   onNewGroup,
   view,
 }: {
   /** How many each view holds, where known. */
   readonly counts: Partial<Record<TaskView, number>>;
+  readonly onArrange: (() => void) | null;
   readonly onChange: (view: TaskView) => void;
   /** Makes a group of this name; null where this Home keeps no groups. */
   readonly onNewGroup: ((name: string) => void) | null;
@@ -117,23 +119,41 @@ export function TaskViewSwitch({
               </button>
             ))}
           </div>
-          {onNewGroup ? (
+          {onNewGroup || onArrange ? (
             <div className="picker__section">
-              <button
-                className="picker__row"
-                data-action="new-group"
-                onClick={() => {
-                  setOpen(false);
-                  setNaming(true);
-                }}
-                role="menuitem"
-                type="button"
-              >
-                <span className="picker__check picker__check--icon">
-                  <Icon name="plus" />
-                </span>
-                <span className="picker__label">New group…</span>
-              </button>
+              {onArrange ? (
+                <button
+                  className="picker__row"
+                  onClick={() => {
+                    setOpen(false);
+                    onArrange();
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  <span className="picker__check picker__check--icon">
+                    <Icon name="grip" />
+                  </span>
+                  <span className="picker__label">Arrange tasks…</span>
+                </button>
+              ) : null}
+              {onNewGroup ? (
+                <button
+                  className="picker__row"
+                  data-action="new-group"
+                  onClick={() => {
+                    setOpen(false);
+                    setNaming(true);
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  <span className="picker__check picker__check--icon">
+                    <Icon name="plus" />
+                  </span>
+                  <span className="picker__label">New group…</span>
+                </button>
+              ) : null}
             </div>
           ) : null}
         </Popover>

@@ -6,6 +6,7 @@ import {
   type TaskMark as ResolvedTaskMark,
   type TaskTone,
 } from "@opensteer/client/host";
+import { observeOffscreenCssAnimation } from "../../lib/visible-animation.js";
 import { Icon } from "../icon.js";
 import { IconGlyph } from "../icon-glyph.js";
 
@@ -109,6 +110,7 @@ export function WorkingRing({
 }) {
   return (
     <span
+      ref={settling ? undefined : observeOffscreenCssAnimation}
       aria-hidden="true"
       className="working-ring"
       data-settling={settling || undefined}

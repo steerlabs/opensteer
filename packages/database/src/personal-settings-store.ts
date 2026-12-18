@@ -125,6 +125,7 @@ function settingsOf(
   return row
     ? PersonalSettingsSchema.parse({
         idleCompactionPolicy: row.idleCompactionPolicy,
+        usageLimitRecovery: row.usageLimitRecovery,
         ownerId: row.ownerId,
         agentHome: { computerId: row.agentHomeComputerId, path: row.agentHomePath },
         voiceThreadId: row.voiceThreadId,

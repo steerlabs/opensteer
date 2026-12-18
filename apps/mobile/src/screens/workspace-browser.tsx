@@ -138,7 +138,8 @@ import { ThreadPane, type ThreadHeaderState } from "../thread/thread-pane.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
 import { InsetView, Pane, TopBandRow, useContentInsets, useTopBand } from "../ui/pane.js";
 import { topRowRegion } from "../ui/top-band.js";
-import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
+import type { MobileClientState } from "../client/mobile-client.js";
+import { useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
 import { ActionLine } from "../ui/action-line.js";
 import { useConnectionReady } from "../ui/connection-live.js";
 import { refusal, useScreenAction } from "../ui/client-feedback.js";
@@ -181,16 +182,21 @@ export function OpeningTabScreen({ route }: StaticScreenProps<OpeningTabRoute>):
  * the agent goes to it.
  */
 export function WorkspaceBrowserScreen({ route }: StaticScreenProps<TabRoute>): ReactNode {
-  const { selection } = useMobileState();
+  const { deploymentId } = route.params;
+  const selectHost = useCallback(
+    ({ selection }: MobileClientState) =>
+      selection.deploymentId === deploymentId ? selection.hostClient : null,
+    [deploymentId],
+  );
+  const hostClient = useMobileSelector(selectHost);
   useArrivalSettled(route.params.arrival);
-  if (selection.deploymentId !== route.params.deploymentId || selection.hostClient === null)
-    return <DeploymentGate deploymentId={route.params.deploymentId} />;
+  if (hostClient === null) return <DeploymentGate deploymentId={deploymentId} />;
   return (
     <Surfaces
       // A saved tab moving to its restored session is the same page, so the
       // screen stays mounted through it.
-      key={route.params.deploymentId}
-      hostClient={selection.hostClient}
+      key={deploymentId}
+      hostClient={hostClient}
       route={route.params}
     />
   );

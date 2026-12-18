@@ -9,11 +9,20 @@ let unsubscribeBridge: (() => void) | undefined;
 let bridgeGeneration = 0;
 let notifyVisibilityChanged: (() => void) | null = null;
 
+function visibilityBridge(): ReturnType<typeof desktopBridge> {
+  const bridge = desktopBridge();
+  return bridge !== null &&
+    typeof bridge.onLocalVisibilityChanged === "function" &&
+    typeof bridge.getLocalVisibility === "function"
+    ? bridge
+    : null;
+}
+
 /** The one local viewing decision, shared by transport and picture retainers. */
 export function pageVisible(): boolean {
   return (
     (typeof document === "undefined" || document.visibilityState === "visible") &&
-    (desktopBridge() === null || nativeVisible)
+    (visibilityBridge() === null || nativeVisible)
   );
 }
 
@@ -40,7 +49,7 @@ export function syncPageVisibilityBridge(): void {
     syncPageHiddenAttribute(pageVisible());
     return;
   }
-  const current = desktopBridge();
+  const current = visibilityBridge();
   if (current === observedBridge) return;
   detachDesktopBridge();
   observedBridge = current;

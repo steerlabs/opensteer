@@ -3,9 +3,9 @@ import { useWorkspaceSidebar } from "../voice/workspace-sidebar.js";
 import { earlierCallsLabel } from "@opensteer/client/voice";
 import { useVoiceAction } from "../voice/use-voice-action.js";
 import { useListScrolling } from "../lib/use-list-scrolling.js";
-import { useShowsLive } from "../ui/connection-live.js";
+import { retryConnection, useConnectionLine, useShowsLive } from "../ui/connection-live.js";
 import type { MobileClientState } from "../client/mobile-client.js";
-import { presentClientIssue } from "@opensteer/client/feedback";
+import { clientIssueActions, presentClientIssue } from "@opensteer/client/feedback";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -23,7 +23,7 @@ import {
   type SidebarBlocks,
 } from "./phone-tree.js";
 import { useTaskOrigins } from "../threads/use-task-origins.js";
-import { SavedTasks } from "./saved-tasks.js";
+import { deploymentStatusDetail } from "../client/deployment-rows.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import {
   doneTaskList,
@@ -87,29 +87,23 @@ import { deriveComposerBottomInset, useDuoBottomBarInset } from "../ui/native-la
 import {
   color,
   controlFontScaleLimit,
-  groupIndent,
   heroFontScaleLimit,
   material,
   radius,
   space,
   touchTarget,
 } from "../theme.js";
-import {
-  useHostUserId,
-  useMobileClient,
-  useMobileSelector,
-  useSavedSurface,
-} from "../ui/mobile-client-context.js";
+import { useHostUserId, useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
 import {
   plainTaskTextInset,
   setTaskDone,
   TaskRowView,
+  type TaskBranch,
   type TaskMenuItem,
   type TaskShelf,
 } from "../threads/task-row.js";
 import { tabsGlanceLabel, useTabsGlance } from "../tabs/use-tabs-at-work.js";
 import {
-  InGroup,
   taskSections,
   ListOptions,
   TaskGroupHeader,
@@ -250,6 +244,52 @@ function useSidebarModel(
   return useSyncExternalStore(subscribe, read, read);
 }
 
+const selectSelection = (state: MobileClientState) => state.selection;
+
+/** Explain the empty task area without taking over the route or its connection pill. */
+function TaskConnection({ deploymentId }: { deploymentId: string }): ReactNode {
+  const client = useMobileClient();
+  const selection = useMobileSelector(selectSelection);
+  const current = selection.deploymentId === deploymentId;
+  const row = current ? selection.row : null;
+  const connection = (current ? selection.session?.connection : null) ?? null;
+  const line = useConnectionLine(connection, row?.name);
+  // A row that owes a sign-in or a repair says so itself; otherwise the connection speaks.
+  const owed = row && (row.signIn || row.verification || !connection);
+  const title = (owed ? deploymentStatusDetail(row) : null) || line;
+  const retry = () => {
+    if (connection && !row?.verification && !row?.signIn) retryConnection(connection);
+    else if (current) void client.retrySelection().catch(() => undefined);
+    else void client.select(deploymentId).catch(() => undefined);
+  };
+  return (
+    <View style={styles.connection}>
+      <AppText role="secondary" tone="muted">
+        {title}
+      </AppText>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={clientIssueActions.retry}
+        onPress={retry}
+        style={styles.retry}
+      >
+        <AppText role="secondaryMedium">{clientIssueActions.retry}</AppText>
+      </Pressable>
+    </View>
+  );
+}
+
+const sameFooterMobile = (
+  left: {
+    readonly account: MobileClientState["account"]["account"];
+    readonly status: FooterStatus | null;
+  },
+  right: {
+    readonly account: MobileClientState["account"]["account"];
+    readonly status: FooterStatus | null;
+  },
+): boolean => left.account === right.account && sameFooterStatus(left.status, right.status);
+
 /** The person and any problem status for the drawer footer, held across unrelated updates. */
 function useFooterIdentity(
   deploymentId: string | null,
@@ -265,10 +305,7 @@ function useFooterIdentity(
     },
     [deploymentId],
   );
-  const mobile = useMobileSelector(
-    selectMobile,
-    (left, right) => left.account === right.account && sameFooterStatus(left.status, right.status),
-  );
+  const mobile = useMobileSelector(selectMobile, sameFooterMobile);
   const subscribe = useCallback(
     (listener: () => void) => hostClient?.subscribe(listener) ?? (() => undefined),
     [hostClient],
@@ -390,12 +427,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   );
   const hostClient = useMobileSelector(selectHost);
   const live = useShowsLive(hostClient?.connection ?? null);
-  const savedTasks = useSavedSurface(deploymentId, "tasks");
-  const model = useSidebarModel(
-    savedTasks.source !== "saved" ? hostClient : null,
-    selectedThreadId,
-    props.shelves,
-  );
+  const model = useSidebarModel(hostClient, selectedThreadId, props.shelves);
   const rail = props.rail === true && !docked;
   const rtl = I18nManager.isRTL;
   const duoBarInset = useDuoBottomBarInset();
@@ -593,7 +625,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     create: createGroup,
     sheet,
   } = useTaskGroups(hostClient, list, groupsAvailable, actions.onNewTaskInGroup, showGroup);
-  const menuFor = useTaskPlaceMenus(hostClient, arranges, arrange, moveGroup);
+  const menuFor = useTaskPlaceMenus(hostClient, arranges, arrange, moveGroup, list);
   const origins = useTaskOrigins(
     hostClient,
     shown.some((row) => row.originConnectionId !== undefined),
@@ -700,7 +732,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       shelf: TaskShelf,
       nested: boolean,
       menu?: readonly TaskMenuItem[],
-      grouped = false,
+      branch?: TaskBranch,
     ): ReactNode => {
       // Times are read as the list draws, so a row that has not changed still ages.
       const now = Date.now();
@@ -717,7 +749,8 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           onSetDone={moveTask}
           plain
           row={task}
-          rowWidth={nested ? undefined : rowWidth - (grouped ? groupIndent : 0)}
+          branch={branch}
+          rowWidth={nested ? undefined : rowWidth}
           selected={task.threadId === selectedRowId}
           shelf={shelf}
           time={shelf === "done" ? doneTime(task, now) : taskTime(task, now)}
@@ -775,11 +808,9 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         ),
       // Tasks asking something carry their own amber dot.
       needsYou: null,
-      // Pinned, Recent and the person’s groups, or what stands in for them while the
-      // Host's tasks are saved or still on their way.
       tasks: (exclude, nested) => {
-        const saved = savedTasks.source === "saved";
-        if (loaded === null && !saved && !waitingModel) return null;
+        if (hostClient === null)
+          return deploymentId === null ? null : <TaskConnection deploymentId={deploymentId} />;
         const omitted = exclude?.length ? new Set(exclude) : null;
         const { pinned, rest } = loaded
           ? taskSections(
@@ -811,28 +842,17 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           </Arrive>
         );
         // Keyed by its task, so a row keeps its place and state however the list moves around it.
-        const listedRow = (task: TaskRow, at: number, grouped = false) => (
+        const listedRow = (task: TaskRow, at: number, branch?: TaskBranch) => (
           <Animated.View
             key={task.threadId}
             layout={move}
             style={rowArrives[Math.min(at, rowArrives.length - 1)]}
           >
-            {grouped ? (
-              <InGroup>{taskRow(task, "open", nested, menuFor(task), true)}</InGroup>
-            ) : (
-              taskRow(task, "open", nested, menuFor(task))
-            )}
+            {taskRow(task, "open", nested, menuFor(task), branch)}
           </Animated.View>
         );
-        const listed = (tasks: readonly TaskRow[], from: number, grouped = false) =>
-          tasks.map((task, index) => listedRow(task, from + index, grouped));
         return (
           <View>
-            {saved ? (
-              <Arrive order={3} progress={progress} style={styles.saved}>
-                <SavedTasks tasks={savedTasks.content} capturedAt={savedTasks.capturedAt} />
-              </Arrive>
-            ) : null}
             {waitingModel ? (
               <Arrive order={3} progress={progress} style={styles.loading}>
                 <PlaceholderRows />
@@ -843,7 +863,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                 {pinned.length === 0 ? null : (
                   <>
                     {heading("Pinned")}
-                    {listed(pinned, 0)}
+                    {pinned.map((task, index) => listedRow(task, index))}
                   </>
                 )}
                 {heading("Recent")}
@@ -863,6 +883,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                     <Animated.View
                       key={entry.key}
                       layout={move}
+                      style={styles.taskGroup}
                       ref={(view: ViewInstance | null) => {
                         if (view) groupViews.set(entry.header.id, view);
                         else groupViews.delete(entry.header.id);
@@ -871,11 +892,18 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                       <TaskGroupHeader
                         {...entry.header}
                         plain
+                        rowWidth={nested ? undefined : rowWidth}
+                        onArrange={arranges ? arrange : undefined}
                         live={rowLive}
                         toggle={toggle}
                         select={select}
                       />
-                      {listed(entry.rows, rowArrives.length, true)}
+                      {entry.rows.map((task, at) =>
+                        listedRow(task, rowArrives.length, {
+                          active: entry.header.current,
+                          last: at === entry.rows.length - 1,
+                        }),
+                      )}
                     </Animated.View>
                   ),
                 )}
@@ -973,11 +1001,11 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       selectedRowId,
       props.viewedThreadId,
       rowLive,
+      rowWidth,
       moveGroup,
       movedCount,
       progress,
       rowArrives,
-      savedTasks,
       shown,
       taskRow,
       waitingModel,
@@ -1517,6 +1545,8 @@ function RoundButton(props: {
 }
 
 const styles = StyleSheet.create({
+  // Clip newly revealed rows to the animated height as siblings slide out of the way.
+  taskGroup: { overflow: "hidden" },
   askingDot: { backgroundColor: color.amber, borderRadius: radius.full, height: 8, width: 8 },
   capsule: {
     alignItems: "center",
@@ -1645,7 +1675,8 @@ const styles = StyleSheet.create({
     width: touchTarget,
   },
   roundPressed: { ...material.quiet, transform: [{ scale: 0.94 }] },
-  saved: { paddingHorizontal: space[12], paddingTop: space[16] },
+  connection: { paddingHorizontal: space[12], paddingTop: space[16] },
+  retry: { justifyContent: "center", minHeight: touchTarget },
   scheduled: { marginTop: 0, paddingStart: plainTaskTextInset },
   scroll: { flex: 1 },
 });

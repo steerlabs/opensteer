@@ -106,43 +106,6 @@ export function usageLimitNotice(input: UsageLimitNoticeInput): UsageLimitNotice
   };
 }
 
-/**
- * When a task paused by its account's usage limit continues on its own, in the words its line
- * says it: "Continues automatically at 3:40 PM". The time is the one the Home stored on the ask
- * (`settlement.resumesAt`), so every client says what the Home will do. Null until the Home dates
- * a reset: the task then waits for its person.
- */
-export function pausedTaskResumeText(
-  resumesAt: string | undefined,
-  now: number = Date.now(),
-): string | null {
-  const at = resumesAt ? Date.parse(resumesAt) : Number.NaN;
-  if (Number.isNaN(at)) return null;
-  return at > now
-    ? `Continues automatically ${describeMoment(at, now)}.`
-    : "Continues automatically soon.";
-}
-
-/** "at 3:40 PM" today, "tomorrow at 12:35 AM", "Wed at 3:40 PM" this week, "Jan 15 at 3:40 PM". */
-function describeMoment(at: number, now: number): string {
-  const moment = new Date(at);
-  const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(
-    moment,
-  );
-  const day = (offset: number) => {
-    const date = new Date(now);
-    date.setDate(date.getDate() + offset);
-    return date.toDateString();
-  };
-  if (moment.toDateString() === day(0)) return `at ${time}`;
-  if (moment.toDateString() === day(1)) return `tomorrow at ${time}`;
-  const named = new Intl.DateTimeFormat(
-    undefined,
-    at - now < 6 * 24 * 60 * 60 * 1_000 ? { weekday: "short" } : { day: "numeric", month: "short" },
-  ).format(moment);
-  return `${named} at ${time}`;
-}
-
 /** The line itself, the same words on every surface. */
 export function usageLimitNoticeText(notice: UsageLimitNotice): string {
   return notice.resetsAt === null

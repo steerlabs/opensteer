@@ -145,17 +145,11 @@ function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
     if (name.startsWith("host frame ") && !(name in baseline.output))
       if (!optInFrames.has(name.slice("host frame ".length)))
         breaks.push(`output ${name} was added, and apps inside the window cannot read it`);
-  // Installing now also moves single-computer plugins. Older Homes cannot manage
-  // installations. Keep checking every other field and command across the cutover.
+  // `plugins.server.place` is gone by decision: `plugins.server.install` adds a plugin to a
+  // computer or moves it. No released phone app sends it, and the desktop's interface comes from
+  // its own Home. Every other field and command is still checked across that cut.
   return [...new Set(breaks)].filter(
-    (issue) =>
-      !/^(input|output) command plugins\.server\.place was removed$/u.test(issue) &&
-      !/^input command plugins\.server\.(un)?install (needs a Home capability in hostFeatureCapabilities|lost its Home capability plugin-installations-v1)$/u.test(
-        issue,
-      ) &&
-      !/^output rpc plugins\.(get|installed\.(list|page))\/.*properties\/server\/anyOf\[object\]\/properties\/(multiple|installations) became required$/u.test(
-        issue,
-      ),
+    (issue) => !/^(input|output) command plugins\.server\.place was removed$/u.test(issue),
   );
 }
 

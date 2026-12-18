@@ -99,6 +99,7 @@ function setup(
     staleConsent?: boolean;
     /** The engine has not started: no read starts it. */
     idle?: boolean;
+    installedCatalogIds?: readonly string[];
   } = {},
 ) {
   const engineStatus: "idle" | "ready" = options.idle ? "idle" : "ready";
@@ -396,6 +397,10 @@ function setup(
         : [],
     ),
     rename: vi.fn(async () => undefined),
+    installedCatalogIds: vi.fn(async (_owner: UserId, ids: readonly string[]) => {
+      const present = new Set(options.installedCatalogIds ?? []);
+      return new Set(ids.filter((id) => present.has(id)));
+    }),
   };
   const hosting = {
     detail: vi.fn(async () => ({ share: null, hosted: null })),
@@ -910,11 +915,65 @@ describe("the person's plugin API", () => {
             .update("catalog\nhttps://catalog.example/icons/light.svg")
             .digest("base64url"),
           auth: [{ method: "key", kind: "secrets", label: "API key" }],
+          installed: false,
         },
       ],
       cursor: "next-page",
       catalog: "listed",
     });
+  });
+
+  it("marks catalog entries installed by exact catalog ID, not display name", async () => {
+    const { api, service } = setup({ installedCatalogIds: ["google-calendar"] });
+    service.catalogList.mockResolvedValueOnce({
+      items: [
+        {
+          id: "google-calendar-mcp",
+          package: "@opensteer-plugins/google-calendar-mcp",
+          name: "Google Calendar",
+          description: "Official Calendar MCP",
+          icons: [],
+          auth: [{ method: "oauth", kind: "oauth2" }],
+        },
+      ],
+      cursor: null,
+      feed: { status: "listed" },
+    });
+    const listNotInstalled = await api.reads()["plugins.catalog.list"]({}, context(ownerId));
+    expect(listNotInstalled.ok && listNotInstalled.data.items[0]?.installed).toBe(false);
+
+    service.catalogDetail.mockResolvedValueOnce({
+      id: "google-calendar-mcp",
+      package: "@opensteer-plugins/google-calendar-mcp",
+      name: "Google Calendar",
+      description: "Official Calendar MCP",
+      icons: [],
+      auth: [{ method: "oauth", kind: "oauth2" }],
+    });
+    const detailNotInstalled = await api
+      .reads()
+      ["plugins.catalog.get"]({ catalogId: "google-calendar-mcp" }, context(ownerId));
+    expect(detailNotInstalled.ok && detailNotInstalled.data.installed).toBe(false);
+
+    const installedApi = setup({ installedCatalogIds: ["google-calendar-mcp"] });
+    installedApi.service.catalogList.mockResolvedValueOnce({
+      items: [
+        {
+          id: "google-calendar-mcp",
+          package: "@opensteer-plugins/google-calendar-mcp",
+          name: "Google Calendar",
+          description: "Official Calendar MCP",
+          icons: [],
+          auth: [{ method: "oauth", kind: "oauth2" }],
+        },
+      ],
+      cursor: null,
+      feed: { status: "listed" },
+    });
+    const listInstalled = await installedApi.api
+      .reads()
+      ["plugins.catalog.list"]({}, context(ownerId));
+    expect(listInstalled.ok && listInstalled.data.items[0]?.installed).toBe(true);
   });
 
   it("reads icons from the engine for the person alone", async () => {

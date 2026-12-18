@@ -2886,6 +2886,16 @@ function handleTurnStart(message) {
     sendTurnCompleted("completed");
     return;
   }
+  if (scenario === "message-phases") {
+    for (const phase of ["commentary", "partial_answer", "unknown", "final_answer"]) {
+      send({
+        method: "item/completed",
+        params: { threadId, turnId, item: { id: phase, phase, text: phase, type: "agentMessage" } },
+      });
+    }
+    sendTurnCompleted("completed");
+    return;
+  }
   if (scenario === "reasoning") {
     send({
       method: "item/started",

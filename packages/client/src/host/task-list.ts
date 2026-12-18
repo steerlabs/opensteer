@@ -1,6 +1,7 @@
 import { assignmentTitle, workerAssignment } from "./assignment-presentation.js";
 import {
   compareOrderKeys,
+  harnessUsageLimitFailureCode,
   requestTitleText,
   runTerminationUnprovenCode,
   taskPlaceOf,
@@ -27,6 +28,7 @@ import { formatRelativeTime } from "./thread-list-model.js";
 import { isThreadUnread } from "./thread-unread.js";
 import { providerRetryLabel } from "./provider-retry.js";
 import { taskWorkView, type TaskWorkView } from "./task-work-view.js";
+import { taskUsageLimitLabel, type TaskUsageLimit } from "./usage-limit-recovery.js";
 
 /**
  * What a task is doing, in the order a reader has to care. `idle`: its Run is still active but
@@ -43,6 +45,8 @@ export interface TaskRow {
   readonly tone: TaskTone;
   /** Machine failure code when `tone === "failed"`, e.g. `execution_termination_unproven`. */
   readonly failureCode?: string | null;
+  /** Stopped on a usage limit: `taskUsageLimitLabel` says it as the row draws, for it passes. */
+  readonly usageLimit?: TaskUsageLimit;
   /** What is happening, in words: what it needs, where it works, why it stopped, what it said. */
   readonly line: string;
   /** Live work supplies a second line and a count of live subagents and working tasks. */
@@ -524,6 +528,14 @@ function rowOf(
     color: held.color,
     tone,
     ...(failureCode ? { failureCode } : {}),
+    ...(tone === "failed" && failureCode === harnessUsageLimitFailureCode
+      ? {
+          usageLimit: {
+            resetAt: thread.usageLimitResetAt ?? null,
+            scheduled: thread.limitRecovery?.autoResume === true,
+          },
+        }
+      : {}),
     line:
       tone === "waiting"
         ? (taskWaitingReason(snapshot, thread.id)?.label ?? work.line ?? "Waiting")
@@ -607,10 +619,12 @@ function taskLine(
       return "Waiting";
     case "idle":
       return "Idle";
-    case "failed":
-      return (entry.failureCode ?? entry.thread.failureCode) === runTerminationUnprovenCode
-        ? "Couldn’t confirm it stopped"
-        : (entry.failure ?? "Couldn’t finish");
+    case "failed": {
+      const code = entry.failureCode ?? entry.thread.failureCode;
+      if (code === runTerminationUnprovenCode) return "Couldn’t confirm it stopped";
+      if (code === harnessUsageLimitFailureCode) return "Limited";
+      return entry.failure ?? "Couldn’t finish";
+    }
     case "finished":
       return entry.lastReply ?? "Finished";
   }
@@ -630,9 +644,13 @@ export function taskTime(row: TaskRow, now: number): string | null {
  * shows, then what is happening. "Reply to Ana about the contract, asking:
  * Approve sending the reply to Ana".
  */
-export function taskRowLabel(row: TaskRow): string {
+export function taskRowLabel(row: TaskRow, now: number = Date.now()): string {
   const title = row.title;
   const head = row.unread && row.tone !== "needs-you" ? `${title}, unread` : title;
+  if (row.usageLimit) {
+    const limit = taskUsageLimitLabel(row.usageLimit, now);
+    return `${head}, ${limit[0]!.toLocaleLowerCase()}${limit.slice(1)}`;
+  }
   const state = stateWord(row.tone, row.failureCode);
   if (state === null) return `${head}: ${row.line}`;
   return row.line.toLocaleLowerCase() === state.toLocaleLowerCase()
@@ -669,6 +687,8 @@ export function sameTaskRow(left: TaskRow, right: TaskRow): boolean {
     left.color === right.color &&
     left.tone === right.tone &&
     (left.failureCode ?? null) === (right.failureCode ?? null) &&
+    (left.usageLimit?.resetAt ?? null) === (right.usageLimit?.resetAt ?? null) &&
+    left.usageLimit?.scheduled === right.usageLimit?.scheduled &&
     left.line === right.line &&
     left.workLine === right.workLine &&
     left.badge === right.badge &&

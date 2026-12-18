@@ -30,6 +30,7 @@ import {
 import { bindingAgentConnectionId } from "./resource-access.js";
 import { admitThreadWrite, requireThreadWriteAuthority } from "./task-done.js";
 import { TransactionScopeChanged } from "./connection.js";
+import { resumeLimitedThread, usageLimitResumeKey } from "./usage-limit-recovery-store.js";
 import { prepareThreadInsertion } from "./thread-insertion.js";
 import type { Sequence } from "@opensteer/core";
 import {
@@ -72,6 +73,7 @@ import {
   type ProviderContinuationIdentity,
   type ProviderSessionId,
   ProviderContinuationIdentitySchema,
+  harnessUsageLimitFailureCode,
   nonTerminalRunStatuses,
   normalizeThreadFolder,
   canContinueSession,
@@ -1655,9 +1657,61 @@ export async function updateThreadExecutionSelection(
     modelSelection,
     threadId: input.threadId,
   };
-  return commitPersonalMutation(database, (tx) =>
-    withThreadCallerTransaction(tx, input, async (transaction) => {
-      await lockCommandIdempotency(transaction, input.requestedBy, input.idempotencyKey);
+  return commitPersonalMutation(
+    database,
+    async (transaction, mutation) => {
+      await requirePersonalOwner(transaction, input.requestedBy);
+      const peek = await transaction
+        .selectFrom("threads")
+        .select([
+          "id",
+          "harnessInstanceId",
+          "status",
+          "failureCode",
+          "doneAt",
+          "pendingRequestCount",
+          "purpose",
+        ])
+        .where("id", "=", input.threadId)
+        .where("removedAt", "is", null)
+        .executeTakeFirst();
+      let peekResumeRunId: RunId | null = null;
+      if (
+        peek &&
+        peek.harnessInstanceId !== input.harnessInstanceId &&
+        peek.status === "failed" &&
+        peek.failureCode === harnessUsageLimitFailureCode &&
+        peek.doneAt === null &&
+        peek.pendingRequestCount === 0 &&
+        peek.purpose !== "voice"
+      ) {
+        const latestRun = await transaction
+          .selectFrom("runs")
+          .select(["id", "harnessInstanceId"])
+          .where("threadId", "=", peek.id)
+          .orderBy("runOrdinal", "desc")
+          .limit(1)
+          .executeTakeFirst();
+        if (latestRun?.harnessInstanceId === peek.harnessInstanceId) peekResumeRunId = latestRun.id;
+      }
+      const keys = peekResumeRunId
+        ? [input.idempotencyKey, usageLimitResumeKey(peekResumeRunId)].sort()
+        : [input.idempotencyKey];
+      for (const key of keys) await lockCommandIdempotency(transaction, input.requestedBy, key);
+      if (input.authority)
+        await lockThreadCaller(
+          transaction,
+          input.authority,
+          peekResumeRunId ? [peekResumeRunId] : [],
+        );
+      else if (peekResumeRunId)
+        await transaction
+          .selectFrom("runs")
+          .select("id")
+          .where("id", "=", peekResumeRunId)
+          .where("threadId", "=", input.threadId)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
       const existingCommand = await findCommandByIdempotency(
         transaction,
         input.requestedBy,
@@ -1689,6 +1743,7 @@ export async function updateThreadExecutionSelection(
           input.requestedBy,
           "Only the execution owner can change this task's AI account",
         );
+        await assertThreadCaller(transaction, input.authority, { threadId: current.id });
         return {
           asOfSequence: await threadMutationHead(transaction, current.id),
           thread: threadFromRow(current),
@@ -1705,10 +1760,9 @@ export async function updateThreadExecutionSelection(
           code: "not_found",
           message: "Task not found",
         });
-      await requirePersonalOwner(transaction, input.requestedBy);
       const requestedHarness = await transaction
         .selectFrom("harnessInstances")
-        .select(["driverKind", "enabled", "environmentId"])
+        .select(["driverKind", "enabled", "environmentId", "name"])
         .where("id", "=", input.harnessInstanceId)
         .forShare()
         .executeTakeFirst();
@@ -1785,22 +1839,76 @@ export async function updateThreadExecutionSelection(
           message: "The selected provider session changed before this AI engine update",
         });
       }
-      const row = await transaction
+      let actualResumeRunId: RunId | null = null;
+      if (
+        input.harnessInstanceId !== thread.harnessInstanceId &&
+        thread.status === "failed" &&
+        thread.failureCode === harnessUsageLimitFailureCode &&
+        thread.doneAt === null &&
+        thread.pendingRequestCount === 0 &&
+        thread.purpose !== "voice"
+      ) {
+        const latestRun = await transaction
+          .selectFrom("runs")
+          .select(["id", "harnessInstanceId"])
+          .where("threadId", "=", thread.id)
+          .orderBy("runOrdinal", "desc")
+          .limit(1)
+          .executeTakeFirst();
+        if (latestRun?.harnessInstanceId === thread.harnessInstanceId)
+          actualResumeRunId = latestRun.id;
+      }
+      if (actualResumeRunId !== peekResumeRunId)
+        throw new TransactionScopeChanged("Task changed while updating AI account");
+      await assertThreadCaller(transaction, input.authority, {
+        threadId: thread.id,
+        activate: actualResumeRunId !== null,
+      });
+      const now = new Date();
+      const selectionChanged =
+        input.harnessInstanceId !== thread.harnessInstanceId ||
+        !isDeepStrictEqual(modelSelection, thread.modelSelection);
+      const leavesLimit = selectionChanged && thread.failureCode === harnessUsageLimitFailureCode;
+      let row = await transaction
         .updateTable("threads")
         .set({
           harnessInstanceId: input.harnessInstanceId,
           modelSelection: jsonValue(modelSelection),
+          // It was set for the limit the task moves away from. Calling it off still stands unless
+          // moving onto another account resumes the stopped task right away.
+          ...(actualResumeRunId !== null || (leavesLimit && thread.limitRecovery?.autoResume)
+            ? { limitRecovery: null }
+            : {}),
           // A confirmed end of a session that could have continued is a fresh start, and so is a
           // confirmed start once it was lost. One that cannot continue ends anyway, so its
           // confirmation is not kept past a pick back.
           startsFresh:
             thread.startsFresh ||
             (input.continuation !== undefined && (continues || session === undefined)),
-          updatedAt: new Date(),
+          updatedAt: now,
         })
         .where("id", "=", thread.id)
         .returningAll()
         .executeTakeFirstOrThrow();
+      if (actualResumeRunId !== null) {
+        await resumeLimitedThread(transaction, row, {
+          requestedBy: input.requestedBy,
+          runId: actualResumeRunId,
+          switchedTo: requestedHarness.name || requestedHarness.driverKind,
+        });
+        row = await transaction
+          .selectFrom("threads")
+          .selectAll()
+          .where("id", "=", thread.id)
+          .executeTakeFirstOrThrow();
+      } else if (leavesLimit) {
+        await projectThreadState(transaction, thread.id, now, true);
+        row = await transaction
+          .selectFrom("threads")
+          .selectAll()
+          .where("id", "=", thread.id)
+          .executeTakeFirstOrThrow();
+      }
       const parsedThread = {
         ...threadFromRow({ ...thread, ...row }),
         returnHint: await compactionReturnHint(transaction, thread.id),
@@ -1827,12 +1935,15 @@ export async function updateThreadExecutionSelection(
         })
         .executeTakeFirstOrThrow();
       await publishThreadSummary(transaction, thread.id);
+      if (thread.usageLimitResetAt || row.usageLimitResetAt)
+        mutation.react({ type: "usageLimitRecoveryChanged" });
       return {
         asOfSequence: await threadMutationHead(transaction, parsedThread.id),
         thread: parsedThread,
         wasDuplicate: false,
       };
-    }),
+    },
+    (error) => error instanceof TransactionScopeChanged,
   );
 }
 /**

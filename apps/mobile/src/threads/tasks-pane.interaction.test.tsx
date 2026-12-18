@@ -239,6 +239,9 @@ it("opens only groups with matches and restores the collapsed list after search"
     expect(node.textContent).toContain("Hiring");
     expect(node.textContent).toContain("No open tasks");
     const header = node.querySelector<HTMLButtonElement>('[aria-label^="Sales, 1 task"]')!;
+    expect(header.parentElement?.lastElementChild?.getAttribute("aria-label")).toBe(
+      "New task in Sales",
+    );
     act(() => header.click());
     expect(node.textContent).not.toContain(first.title);
     await draw(first.title);

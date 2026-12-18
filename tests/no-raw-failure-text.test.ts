@@ -216,6 +216,11 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
   "packages/client/src/host/host-session-client.ts": { count: 1, reason: reasons.wire },
   "packages/client/src/host/rpc-result.ts": { count: 1, reason: reasons.wire },
   "packages/client/src/host/remote-access.ts": { count: 1, reason: reasons.local },
+  "packages/client/src/host/usage-limit-recovery.ts": {
+    count: 2,
+    reason:
+      "Reads a failed Run's provider message only to parse a legacy reset time or classify a ChatGPT plan limit; never drawn on screen.",
+  },
   "packages/client/src/mock/chat-parity.ts": { count: 2, reason: reasons.mock },
   "packages/client/src/mock/mock-host-client.ts": { count: 3, reason: reasons.mock },
   "packages/client/src/mock/mock-tabs.ts": { count: 1, reason: reasons.mock },

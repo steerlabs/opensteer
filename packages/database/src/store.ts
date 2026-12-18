@@ -199,6 +199,7 @@ import { readPersonalTaskPage } from "./personal-task-store.js";
 import { drainRunFinish } from "./run-finalization.js";
 import { lockCommandIdempotency, threadPathLinks, type ChannelLinks } from "./store-primitives.js";
 import * as taskStop from "./task-stop.js";
+import { setThreadLimitRecovery } from "./usage-limit-recovery-store.js";
 import * as taskDone from "./task-done.js";
 import * as taskPlacement from "./task-placement.js";
 import * as quietTasks from "./quiet-tasks.js";
@@ -1755,6 +1756,9 @@ export class OpensteerStore {
     readonly thread: Thread;
   }> {
     return threadStore.resumeThreadInputQueue(this.#database, input);
+  }
+  setThreadLimitRecovery(input: Parameters<typeof setThreadLimitRecovery>[1]) {
+    return setThreadLimitRecovery(this.#database, input);
   }
   taskStopScope(input: taskStop.TaskStopInput) {
     return taskStop.taskStopScope(this.#database, input);

@@ -6,14 +6,14 @@ import {
 } from "@opensteer/client/feedback";
 import { useClientConnection } from "@opensteer/client/react";
 import { useCallback, useMemo, useSyncExternalStore, type ReactNode } from "react";
-import type { MobileClient } from "../client/mobile-client.js";
+import type { MobileClient, MobileClientState } from "../client/mobile-client.js";
 import { navigationRef } from "../navigation-ref.js";
 import { runDeploymentRecovery } from "../screens/deployment-recovery.js";
 import { deploymentMark, type DeploymentMark } from "../threads/deployment-identity.js";
 import { updateNow, useAppUpdates, useUpdateAction } from "../updates/use-app-updates.js";
 import { ConnectionPillView, type ConnectionPillNotice } from "./connection-pill.js";
 import { saysInBar } from "./connection-status.js";
-import { useMobileClient, useMobileState } from "./mobile-client-context.js";
+import { useMobileClient, useMobileSelector } from "./mobile-client-context.js";
 import { connectionIssueKey, retryConnection, shellIssue } from "./connection-live.js";
 import { gated, saidInBar, subscribeBars, subscribeGates } from "./shell-gate.js";
 
@@ -36,24 +36,42 @@ export interface ShellSession {
   readonly signIn: () => Promise<void>;
 }
 
+interface ShellSessionTarget {
+  readonly connection: ClientConnection | null;
+  readonly deploymentId: string | null;
+  readonly name: string | null;
+}
+
+const selectShellSessionTarget = ({ selection }: MobileClientState): ShellSessionTarget => ({
+  connection: selection.session?.connection ?? null,
+  deploymentId: selection.row?.deploymentId ?? null,
+  name: selection.row?.name ?? null,
+});
+
+const sameShellSessionTarget = (left: ShellSessionTarget, right: ShellSessionTarget): boolean =>
+  left.connection === right.connection &&
+  left.deploymentId === right.deploymentId &&
+  left.name === right.name;
+
 /** The open computer's session, when there is one. */
 export function useShellSessions(): readonly ShellSession[] {
   const client = useMobileClient();
-  const { selection } = useMobileState();
-  const personal = selection.session?.connection ?? null;
-  const row = selection.row;
+  const { connection, deploymentId, name } = useMobileSelector(
+    selectShellSessionTarget,
+    sameShellSessionTarget,
+  );
   return useMemo(() => {
     const sessions: ShellSession[] = [];
-    if (personal !== null && row !== null)
+    if (connection !== null && deploymentId !== null && name !== null)
       sessions.push({
-        connection: personal,
+        connection,
         key: "tasks",
-        mark: deploymentMark(row),
-        name: row.name,
-        signIn: () => signInPersonal(client, row.deploymentId),
+        mark: deploymentMark({ deploymentId, name }),
+        name,
+        signIn: () => signInPersonal(client, deploymentId),
       });
     return sessions;
-  }, [client, personal, row]);
+  }, [client, connection, deploymentId, name]);
 }
 
 async function signInPersonal(client: MobileClient, deploymentId: string): Promise<void> {

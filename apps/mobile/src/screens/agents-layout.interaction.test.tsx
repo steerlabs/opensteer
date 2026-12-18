@@ -43,6 +43,13 @@ vi.mock("@react-navigation/native", () => ({
   StackActions: { push: () => ({}) },
   useNavigation: () => ({ dispatch: () => undefined, goBack: () => undefined }),
 }));
+vi.mock("./deployment-gate.js", async () =>
+  (await import("../../test-support/gate-mocks.js")).deploymentGate(() => state.host),
+);
+vi.mock(
+  "../ui/route-gate.js",
+  async () => (await import("../../test-support/gate-mocks.js")).routeGate,
+);
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileState: () => ({ selection: { deploymentId: "deployment-a", hostClient: state.host } }),
 }));

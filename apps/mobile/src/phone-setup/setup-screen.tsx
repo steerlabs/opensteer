@@ -3,7 +3,7 @@ import { hostsDeployment, isServiceMachine } from "@opensteer/client/computers";
 import type { HostClient } from "@opensteer/client/host";
 import { deviceAccess } from "@opensteer/protocol";
 import { useNavigation, usePreventRemove, type StaticScreenProps } from "@react-navigation/native";
-import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Linking, Platform } from "react-native";
 import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { resetToDeployment } from "../navigation-ref.js";
@@ -11,7 +11,8 @@ import { useIphoneApps } from "../iphone-apps/context.js";
 import { opensteerOn } from "../iphone-apps/model.js";
 import { aiCompanies, aiCompanyNames, genericAiCompany } from "@opensteer/client/ai-sharing";
 import { DeploymentGate, useAttachedHost } from "../screens/deployment-gate.js";
-import { useHostValue, useMobileState } from "../ui/mobile-client-context.js";
+import type { MobileClientState } from "../client/mobile-client.js";
+import { useHostValue, useMobileSelector } from "../ui/mobile-client-context.js";
 import { useMobileNotifications } from "../ui/notifications-context.js";
 import {
   PhoneSetup,
@@ -51,7 +52,12 @@ function SetUpPhone(props: { readonly deploymentId: string; readonly hostClient:
   const navigation = useNavigation();
   const controller = useIphoneApps();
   const { registration } = useMobileNotifications();
-  const { rows } = useMobileState();
+  const selectDeploymentName = useCallback(
+    ({ rows }: MobileClientState) =>
+      rows.find((row) => row.deploymentId === props.deploymentId)?.name ?? "Opensteer",
+    [props.deploymentId],
+  );
+  const deploymentName = useMobileSelector(selectDeploymentName);
   const platform = Platform.OS === "android" ? "android" : "ios";
   const progress = controller.getState().phoneSetups?.[props.deploymentId];
   const [draft, setDraft] = useState<PhoneSetupDraft>(
@@ -94,9 +100,7 @@ function SetUpPhone(props: { readonly deploymentId: string; readonly hostClient:
     noun: thisPhoneNoun,
     state,
   });
-  const opensteer = opensteerOn(
-    rows.find((row) => row.deploymentId === props.deploymentId)?.name ?? "Opensteer",
-  );
+  const opensteer = opensteerOn(deploymentName);
 
   const run = (): void => {
     if (busy || draft.name.trim() === "") return;

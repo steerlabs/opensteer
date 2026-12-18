@@ -26,10 +26,10 @@ import { refreshInputQueue } from "./waiting-inputs.js";
 import { senderUnlinkedFailure } from "./bridge-admission.js";
 import {
   OpensteerError,
-  MessageContentSchema,
   createId,
   harnessSessionBrokenFailureCode,
   harnessUsageLimitFailureCode,
+  parseUsageLimitResetAt,
   runTerminationUnprovenCode,
   ReplyTargetSchema,
   type RequestCancellationReason,
@@ -47,7 +47,7 @@ import {
 } from "./steer-delivery.js";
 import { jsonValue, type ChannelLinks } from "./store-primitives.js";
 import { enqueueChannelConversationStatus, enqueueChannelReply } from "./channel-deliveries.js";
-import { runReply } from "./run-reply.js";
+import { runAnswers, runReply, undeliveredRunAnswers } from "./run-reply.js";
 import type { CommandRow, DatabaseSchema, RunRow } from "./schema.js";
 import { settleAssignmentAfterRun, threadOrAssignmentHasPendingWork } from "./assignment-store.js";
 import { endLiveExecutionNodes } from "./execution-nodes.js";
@@ -637,17 +637,14 @@ async function finalizeRunOutcome(
   // notice when it did not.
   const replyTarget = run.replyTarget ? ReplyTargetSchema.parse(run.replyTarget) : null;
   if (replyTarget?.kind === "channel" && input.status === "completed") {
-    const reply = replyId
-      ? await transaction
-          .selectFrom("messages")
-          .select(["id", "content"])
-          .where("id", "=", replyId)
-          .executeTakeFirst()
-      : null;
-    // A reply its channel already heard when a turn ended in the background.
-    if (reply && reply.id !== run.turnReplyMessageId) {
+    const answers = replyId
+      ? await runAnswers(transaction, run, { terminalMessageId: replyId })
+      : [];
+    // Skip any answers the channel already heard when an earlier turn ended in the background.
+    const pending = await undeliveredRunAnswers(transaction, answers, run.turnReplyMessageId);
+    for (const reply of pending) {
       await enqueueChannelReply(transaction, {
-        content: MessageContentSchema.parse(reply.content),
+        content: reply.content,
         conversationId: replyTarget.conversationId,
         links: input.links,
         messageId: reply.id,
@@ -845,6 +842,20 @@ async function finalizeRunOutcome(
     .execute();
   for (const row of [...cancelled, ...unconfirmedReports])
     await publishExecutionInput(transaction, row);
+  const normalizedFailure =
+    input.status === "failed" && input.failure
+      ? input.failure.code === harnessUsageLimitFailureCode && !input.failure.usageLimitResetAt
+        ? (() => {
+            const parsedReset = parseUsageLimitResetAt(
+              input.failure.message,
+              input.completedAt.getTime(),
+            );
+            return parsedReset
+              ? { ...input.failure, usageLimitResetAt: parsedReset }
+              : input.failure;
+          })()
+        : input.failure
+      : null;
   const finalizedRun = await transaction
     .updateTable("runs")
     .set({
@@ -852,7 +863,7 @@ async function finalizeRunOutcome(
       terminalReplyMessageId: replyId,
       runnerSafetyTerminal: input.source === "runner" && input.status !== "completed",
       ...(mutation ? { revision: mutation.sequence } : {}),
-      failure: input.status === "failed" ? jsonValue(input.failure!) : null,
+      failure: normalizedFailure ? jsonValue(normalizedFailure) : null,
       interruptedCause: interruptedCause ?? null,
       startHoldReason: null,
       providerRetry: null,
@@ -920,6 +931,7 @@ async function finalizeRunOutcome(
           pinned: false,
           inputQueuePaused: false,
           inputQueuePausedBy: null,
+          limitRecovery: null,
         })
         .where("id", "=", run.threadId)
         .where("doneAt", "is", null)
@@ -937,11 +949,24 @@ async function finalizeRunOutcome(
   // A corrupt selection must not roll back an already accepted terminal event.
   // Pending work remains queued until an explicit engine selection repairs it.
   if (!offline) {
-    // When a shared engine had to retire under an innocent neighbour, pause
-    // queued follow-ups rather than silently continuing over work whose state
-    // may be partial.
+    // When a shared engine had to retire under an innocent neighbour, or when a Run hit its
+    // usage limit while follow-up messages are already queued, pause queued follow-ups rather
+    // than silently continuing over partial work or hammering an exhausted account.
+    const pauseForEngineRetired = interruptedCause === "engine-retired";
+    const pauseForUsageLimit =
+      input.status === "failed" &&
+      input.failure?.code === harnessUsageLimitFailureCode &&
+      !run.maintenance &&
+      (await transaction
+        .selectFrom("threadInputs")
+        .select("messageId")
+        .where("threadId", "=", run.threadId)
+        .where("state", "=", "pending")
+        .where("policy", "in", ["queue", "steer"])
+        .limit(1)
+        .executeTakeFirst()) !== undefined;
     if (
-      interruptedCause === "engine-retired" &&
+      (pauseForEngineRetired || pauseForUsageLimit) &&
       thread.purpose !== "voice" &&
       !thread.doneAt &&
       !thread.inputQueuePaused

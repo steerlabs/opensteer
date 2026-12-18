@@ -1,6 +1,7 @@
 import {
   harnessSessionBrokenFailureCode,
   harnessUsageLimitFailureCode,
+  parseUsageLimitResetAt,
   runOutOfMemoryCode,
   runTerminationUnprovenCode,
 } from "@opensteer/core";
@@ -508,6 +509,11 @@ interface ActiveRun {
   /** Streaming text not yet completed by a durable event. */
   readonly live: LiveProgressBuffer;
   assistantMessageId?: import("@opensteer/core").MessageId;
+  /** Maps harness-chosen assistant message IDs to the durable IDs emitted to the Host. */
+  readonly driverMessageIds: Map<
+    import("@opensteer/core").MessageId,
+    import("@opensteer/core").MessageId
+  >;
   readonly cancelledRequestIds: Set<RequestId>;
   readonly pendingRequestIds: Set<RequestId>;
   requestAnswersRevoked?: true;
@@ -770,6 +776,11 @@ export class RunnerRuntime {
   /** Records whether the connected Host confirmed `run.retry` support on `host.welcome`. */
   setHostRunRetryEvents(supported: boolean): void {
     this.#hostSupportsRunRetry = supported;
+  }
+  #hostSupportsMessagePhase = true;
+  /** Records whether the connected Host confirmed `message-phase-v1` support on `host.welcome`. */
+  setHostMessagePhaseEvents(supported: boolean): void {
+    this.#hostSupportsMessagePhase = supported;
   }
   #hostSupportsRunPlacement = false;
   setHostRunPlacement(supported: boolean) {
@@ -3710,14 +3721,16 @@ export class RunnerRuntime {
       const { journal } = active;
       const current = () => this.#connection === sink && !journal.discarded;
       const supportsRetry = this.#hostSupportsRunRetry;
+      const supportsMessagePhase = this.#hostSupportsMessagePhase;
       void journal.queue
         .run(async () => {
           if (!current()) return;
           await this.#acknowledgeJournal(active, nextOrdinal - 1);
           // Older Hosts need the unacknowledged suffix rebased before replay.
-          while (current() && !supportsRetry) {
+          while (current() && (!supportsRetry || !supportsMessagePhase)) {
             try {
-              await journal.events.stripRetries();
+              if (!supportsRetry) await journal.events.stripRetries();
+              if (!supportsMessagePhase) await journal.events.stripMessagePhases();
               this.#alignRunEndReceipt(active);
               break;
             } catch (error) {
@@ -4506,6 +4519,7 @@ export class RunnerRuntime {
       containmentScope: runExecutionId(context),
       credentialLifetime: new AbortController(),
       cancelledRequestIds: new Set(),
+      driverMessageIds: new Map(),
       pendingRequestIds: new Set(),
       saturatedToolDeltaCallIds: new Set(),
       fileTasks: new Set(),
@@ -6036,13 +6050,24 @@ export class RunnerRuntime {
    * the stream it completes starts again from nothing.
    */
   async #emitDurable(active: ActiveRun, event: HarnessDurableEvent): Promise<void> {
+    if (event.type === "assistant.message.phase") {
+      const durableId = active.driverMessageIds.get(event.data.messageId);
+      if (!durableId) return;
+      await this.#emit(active, { ...event, data: { ...event.data, messageId: durableId } });
+      return;
+    }
     void active.live.flush();
-    await this.#emit(
-      active,
-      event.type === "assistant.message" && active.assistantMessageId
-        ? { ...event, data: { ...event.data, messageId: active.assistantMessageId } }
-        : event,
-    );
+    const mapped: HarnessDurableEvent =
+      event.type === "assistant.message"
+        ? (() => {
+            const durableId = active.assistantMessageId ?? event.data.messageId;
+            active.driverMessageIds.set(event.data.messageId, durableId);
+            return durableId === event.data.messageId
+              ? event
+              : { ...event, data: { ...event.data, messageId: durableId } };
+          })()
+        : event;
+    await this.#emit(active, mapped);
     switch (event.type) {
       case "tool.started":
         if (event.data.nodeId) active.toolNodeIds.set(event.data.callId, event.data.nodeId);
@@ -6140,15 +6165,25 @@ export class RunnerRuntime {
     if (active.journal.discarded || active.journal.terminal) return;
     if (original.type === "run.retry" && (!this.#hostSupportsRunRetry || active.interruptionCause))
       return;
+    if (original.type === "assistant.message.phase" && !this.#hostSupportsMessagePhase) return;
+    const gated: HarnessDurableEvent =
+      original.type === "assistant.message" &&
+      !this.#hostSupportsMessagePhase &&
+      original.data.phase !== undefined
+        ? (() => {
+            const { phase: _phase, ...rest } = original.data;
+            return { ...original, data: rest };
+          })()
+        : original;
     const outcome: HarnessDurableEvent =
       active.interruptionCause &&
-      terminalEventTypes.has(original.type) &&
-      !(original.type === "run.failed" && original.data.code === runTerminationUnprovenCode)
+      terminalEventTypes.has(gated.type) &&
+      !(gated.type === "run.failed" && gated.data.code === runTerminationUnprovenCode)
         ? {
             type: "run.interrupted",
             data: { status: "interrupted", cause: active.interruptionCause },
           }
-        : original;
+        : gated;
     const redaction =
       outcome.type === "run.failed" || outcome.type === "run.retry"
         ? this.#runRedactionContext(active)
@@ -7075,6 +7110,8 @@ function failureEvent(
   ownerMessage?: string,
   retryable = false,
 ): HarnessDurableEvent {
+  const usageLimitResetAt =
+    code === harnessUsageLimitFailureCode ? parseUsageLimitResetAt(message) : null;
   return {
     data: {
       code,
@@ -7082,6 +7119,7 @@ function failureEvent(
       ...(ownerMessage ? { ownerMessage } : {}),
       retryable,
       status: "failed",
+      ...(usageLimitResetAt ? { usageLimitResetAt } : {}),
     },
     type: "run.failed",
   };

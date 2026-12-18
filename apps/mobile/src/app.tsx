@@ -17,7 +17,7 @@ import {
 import { confirmRemoveOtherDevice, isThisPhoneDevice } from "./screens/device-removal.js";
 import { OpenComputerOverlay } from "./screens/open-computer-overlay.js";
 import {
-  dropEarlierCheckpointFormats,
+  dropObsoleteCheckpoints,
   fileCheckpointStorage,
   personalSessionLabel,
 } from "./client/personal-checkpoint-files.js";
@@ -28,7 +28,7 @@ import { createBrowsingChoiceStorage } from "./client/browsing-choice-storage.js
 import { browserLoginId, BrowserResume } from "./browser-resume.js";
 import { notificationPreviewNative } from "../modules/notification-preview/index.js";
 import { NotificationPreviews } from "./notifications/notification-preview.js";
-import { createExpoSavedViews } from "./platform/expo-saved-views.js";
+import { dropObsoleteTaskCache } from "./platform/obsolete-task-cache.js";
 import { ConnectionPill } from "./ui/connection-shell.js";
 import { OverlayPortalProvider } from "./ui/overlay-portal.js";
 import { VoiceOverlay } from "./voice/controls.js";
@@ -45,9 +45,11 @@ import {
   opensteerMobileHostOAuthCallback,
   opensteerMobileOAuthClientId,
 } from "@opensteer/core";
+import { requireNativeModule } from "expo";
 import Constants from "expo-constants";
 import { getRandomValues } from "expo-crypto";
 import { Directory, File, FileMode, Paths } from "expo-file-system";
+import { readDirectoryAsync } from "expo-file-system/legacy";
 import * as Linking from "expo-linking";
 import * as Network from "expo-network";
 import * as Notifications from "expo-notifications";
@@ -75,7 +77,7 @@ import {
 } from "react-native-safe-area-context";
 import { createNetworkHostPort } from "./client/host-port.js";
 import { createMockMobileRuntime } from "./client/mock-host-port.js";
-import { MobileClient } from "./client/mobile-client.js";
+import { MobileClient, type MobileClientState } from "./client/mobile-client.js";
 import { mobileOAuthCallbacks } from "./client/oauth-callbacks.js";
 import { forgetDraftFiles } from "./thread/draft-attachments.js";
 import { readMobileConfiguration } from "./config.js";
@@ -104,7 +106,7 @@ import {
 } from "./platform/authorization-browser.js";
 import { createMobileLifecycle } from "./platform/lifecycle.js";
 import { mobileHostFetch } from "./platform/expo-host-fetch.js";
-import { createDocumentPrivateFilesystem } from "./platform/private-filesystem.js";
+import { checkpointRoot, createDocumentPrivateFilesystem } from "./platform/private-filesystem.js";
 import { openReactNativeSocket } from "./platform/react-native-socket.js";
 import { createSecureRecordStore } from "./platform/secure-record-store.js";
 import { color, space } from "./theme.js";
@@ -127,6 +129,7 @@ import {
   MobileClientProvider,
   useMobileClient,
   useMobileSelector,
+  useSelectedHostClient,
 } from "./ui/mobile-client-context.js";
 import { MobileNotificationsProvider } from "./ui/notifications-context.js";
 import { Notice } from "./ui/primitives.js";
@@ -211,6 +214,9 @@ function mobileClient(): MobileRoot {
   const root = Paths.document.uri.endsWith("/") ? Paths.document.uri : `${Paths.document.uri}/`;
   const privateFiles = createDocumentPrivateFilesystem({
     root,
+    // Android's Directory.list turns a failed listFiles() into an empty array.
+    // The native async listing rejects, so unreadable denials stay closed.
+    listRoot: () => readDirectoryAsync(root),
     directory: (uri) => new Directory(uri),
     file: (uri) => new File(uri),
     // The adapter only ever moves onto a path it has just freed, which is the
@@ -314,36 +320,48 @@ function mobileClient(): MobileRoot {
       );
   const storageRoot = `${root}${storeName}`;
   const browserResume = new BrowserResume(privateFiles, `${storageRoot}/browser-resume.json`);
-  const checkpointDirectory = `${storageRoot}/personal-stream-v${personalCacheFormat}`;
-  const personalStreamCache = createPersonalStreamCache(
-    fileCheckpointStorage(
-      privateFiles,
-      checkpointDirectory,
-      (deploymentId) => personalSessionLabel(client.sessions, () => new Date())(deploymentId),
-      {
-        readHeader: async (path, maxHeaderBytes) => {
-          // Settle any journal through the same private filesystem used for atomic writes.
-          if (!(await privateFiles.fileExists(path))) return null;
-          const handle = new File(path).open(FileMode.ReadOnly);
-          try {
-            const size = handle.size;
-            if (size === null) throw new Error("The saved checkpoint could not be opened.");
-            return { prefix: await handle.readBytes(maxHeaderBytes), size };
-          } finally {
-            handle.close();
-          }
-        },
-      },
-    ),
-    { whenQuiet },
+  const excludedRoot = checkpointRoot(platform, root, () =>
+    requireNativeModule<{ checkpointRoot(): string }>("IphoneApps").checkpointRoot(),
   );
+  const checkpointFiles = excludedRoot
+    ? createDocumentPrivateFilesystem({
+        root: excludedRoot,
+        directory: (uri) => new Directory(uri),
+        file: (uri) => new File(uri),
+        replace: (source, target) => new File(source).moveSync(new File(target)),
+      })
+    : null;
+  const personalStreamCache = checkpointFiles
+    ? createPersonalStreamCache(
+        fileCheckpointStorage(
+          checkpointFiles,
+          `${checkpointFiles.root}${storeName}/personal-stream-v${personalCacheFormat}`,
+          (deploymentId) => checkpointSession(deploymentId),
+          {
+            readHeader: async (path, maxHeaderBytes) => {
+              // Settle any journal through the same private filesystem used for atomic writes.
+              if (!(await checkpointFiles.fileExists(path))) return null;
+              const handle = new File(path).open(FileMode.ReadOnly);
+              try {
+                const size = handle.size;
+                if (size === null) throw new Error("The saved checkpoint could not be opened.");
+                return { prefix: await handle.readBytes(maxHeaderBytes), size };
+              } finally {
+                handle.close();
+              }
+            },
+          },
+        ),
+        // A phone shows these with no connection, so it keeps more tasks than a browser does.
+        { whenQuiet, detailBudget: { entries: 64, bytes: 32 * 1024 * 1024 } },
+      )
+    : null;
   const client: MobileClient = new MobileClient({
     afterMessageSent: () => {
       void notifications.registration.sync();
     },
     notificationPreviews: previews,
     lifecycle,
-    ...(!configuration.mock ? { savedViewStore: createExpoSavedViews(storeName) } : {}),
     portalOrigin: configuration.portalOrigin,
     accountOrigin: configuration.accountOrigin,
     ...(mockRuntime ? { cloudComputers: mockRuntime.cloudComputers } : {}),
@@ -360,7 +378,7 @@ function mobileClient(): MobileRoot {
         browserPreferencesStorage: createBrowsingChoiceStorage(
           new File(`${root}${storeName}/browsing-choices.json`),
         ),
-        streamCache: () => personalStreamCache,
+        ...(personalStreamCache ? { streamCache: () => personalStreamCache } : {}),
         presence: (deploymentId) =>
           phonePresenceProver({ deploymentId, bridge: androidPhoneBridge ?? iphoneApps }),
         fetch: mobileHostFetch,
@@ -403,6 +421,9 @@ function mobileClient(): MobileRoot {
     signInHintFilePath: `${root}${storeName}/sign-in-hint.json`,
     signedOutFilePath: `${root}${storeName}/signed-out.json`,
   });
+  const checkpointSession = client.guardCheckpointSession(
+    personalSessionLabel(client, () => new Date()),
+  );
   // Subscribe immediately so no push registration transition can be missed
   // before `onFirstFrame`; actual native preparation waits until first frame or
   // first authenticated reconcile.
@@ -425,9 +446,13 @@ function mobileClient(): MobileRoot {
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         warmPrimaryRoutes();
-        void dropEarlierCheckpointFormats(privateFiles, storageRoot, personalCacheFormat).catch(
-          () => undefined,
-        );
+        if (!configuration.mock) void dropObsoleteTaskCache(storeName).catch(() => undefined);
+        void dropObsoleteCheckpoints(
+          privateFiles,
+          storeName,
+          personalCacheFormat,
+          checkpointFiles,
+        ).catch(() => undefined);
         void privateFiles.removeFile(`${storageRoot}/unsent-edits-v1.json`).catch(() => undefined);
       });
     });
@@ -448,9 +473,12 @@ const startupRefusal: StartupFailure | null =
     ? null
     : { detail: configuration.refusal, title: "This build cannot run" };
 
+const selectAccountSubject = (state: MobileClientState) => state.account.account;
+const selectSelectedDeploymentId = (state: MobileClientState) => state.selection.deploymentId;
+
 function MobileCloudSession({ children }: { readonly children: ReactNode }) {
   const client = useMobileClient();
-  const account = useMobileSelector((state) => state.account.account);
+  const account = useMobileSelector(selectAccountSubject);
   const session = useCloudComputerSession(
     client.cloudComputers,
     account.status === "signed-in"
@@ -620,28 +648,14 @@ export function App(): ReactNode {
             destinations.received,
           );
         });
-        // When opening directly onto Home's NewTask place (never Tabs), give the
-        // in-flight local saved-view read a brief bounded window to land before
-        // committing the navigator so frame 1 renders the composer immediately
-        // instead of flashing an empty DeploymentGate, while never blocking
-        // launch if Keychain is slow.
+        // Give Home up to 150 ms to open directly on the restored composer.
         const rootRoute = initialState.routes[0];
         if (
           initialState.routes.length === 1 &&
           rootRoute?.name === "Home" &&
-          homePlace(rootRoute) === "NewTask" &&
-          client.savedViews.getSnapshot().tasks.source === "pending"
-        ) {
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          await Promise.race([
-            client.waitForInitialSavedView(),
-            new Promise<void>((resolve) => {
-              timer = setTimeout(resolve, 150);
-            }),
-          ]).finally(() => {
-            if (timer !== undefined) clearTimeout(timer);
-          });
-        }
+          homePlace(rootRoute) === "NewTask"
+        )
+          await client.waitForInitialShell();
         setInitialNavigationState(initialState);
         void notifications.start().catch(() => undefined);
       })
@@ -949,18 +963,14 @@ const selectConnectedProfiles = (snapshot: HostSnapshot) => snapshot.browserProf
 
 /** Unobtrusive passing notice shown on your other devices when a new device signs in. */
 function DeviceConnectedNotice(props: { readonly controller: IphoneAppsController }): ReactNode {
-  const client = useMobileClient();
-  const selection = useSyncExternalStore(
-    client.subscribe,
-    () => client.getSnapshot().selection,
-    () => client.getSnapshot().selection,
-  );
-  if (selection.deploymentId === null || selection.hostClient === null) return null;
+  const deploymentId = useMobileSelector(selectSelectedDeploymentId);
+  const hostClient = useSelectedHostClient();
+  if (deploymentId === null || hostClient === null) return null;
   return (
     <DeploymentDeviceConnectedNotice
       controller={props.controller}
-      deploymentId={selection.deploymentId}
-      hostClient={selection.hostClient}
+      deploymentId={deploymentId}
+      hostClient={hostClient}
     />
   );
 }

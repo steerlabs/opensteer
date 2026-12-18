@@ -258,4 +258,45 @@ describe("RunJournal", () => {
     await cleanupPriorRunJournals(stateDirectory);
     expect(await readdir(stateDirectory)).toEqual(["other-state"]);
   });
+
+  it("strips message phases and assistant.message.phase events on downgrade, rebasing ordinals", async () => {
+    const log = create(8_192, 0);
+    const msgId = createId("message");
+    const first: PendingAgentEvent = {
+      ...address,
+      data: {
+        content: [{ text: "First answer", type: "text" }],
+        messageId: msgId,
+        phase: "commentary",
+      },
+      ordinal: 0,
+      type: "assistant.message",
+    };
+    const promotion: PendingAgentEvent = {
+      ...address,
+      data: { messageId: msgId, phase: "final_answer" },
+      ordinal: 1,
+      type: "assistant.message.phase",
+    };
+    const second = message(2, "Trailing note");
+    await log.append(first);
+    await log.append(promotion);
+    await log.append(second);
+
+    await log.stripMessagePhases();
+    expect(log.nextOrdinal).toBe(2);
+    const zero = await log.get(0);
+    expect(zero).toMatchObject({
+      ordinal: 0,
+      type: "assistant.message",
+      data: { messageId: msgId, content: [{ text: "First answer", type: "text" }] },
+    });
+    expect(zero?.type === "assistant.message" && "phase" in zero.data).toBe(false);
+    expect(await log.get(1)).toMatchObject({
+      ordinal: 1,
+      type: "assistant.message",
+      data: { content: [{ text: "Trailing note", type: "text" }] },
+    });
+    expect(await log.get(2)).toBeUndefined();
+  });
 });

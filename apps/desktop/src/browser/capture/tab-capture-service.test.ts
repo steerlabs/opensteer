@@ -964,6 +964,32 @@ describe("TabCaptureService", () => {
       height: 1200,
     });
 
+    const churn = {
+      recreationsInWindow: 3,
+      keyRequestsInWindow: 1,
+      initialEncoders: 1,
+      dimensionChanges: 3,
+      recoveries: 0,
+      keyRequests: 1,
+      idrs: 5,
+      blankIdrs: 2,
+      width: 1920,
+      height: 1200,
+    };
+    rendererEvent(window, {
+      type: "diagnostic",
+      kind: "stream-churn",
+      captureId: started.payload.captureId,
+      stream: 1,
+      ...churn,
+    });
+    expect(leaseDiagnostic).toHaveBeenCalledWith({
+      event: "media.capture.stream-churn",
+      owner: "home-a",
+      stream: 1,
+      ...churn,
+    });
+
     // If a live track ends unexpectedly (source-lost), enter still mode without tearing down or recycling renderer!
     rendererEvent(window, {
       type: "source-lost",

@@ -3,8 +3,10 @@ import type { KeyboardHandler } from "react-native-keyboard-controller";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { NativeLayoutMetrics } from "../../modules/native-layout/index.js";
 import { DictationController } from "@opensteer/client/dictation";
 import { createUsageNoticeDismissals } from "@opensteer/client/host";
+import { createConnectionController } from "@opensteer/client/connections";
 import { MockHostClient } from "@opensteer/client/mock";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { createThreadDraftStore, newTaskDraftKey } from "../client/thread-drafts.js";
@@ -46,6 +48,7 @@ const geometry = vi.hoisted(() => ({
   insets: { bottom: 0, left: 0, right: 0, top: 0 },
   keyboardProgress: 0,
   keyboardListeners: new Map<string, () => void>(),
+  metrics: null as NativeLayoutMetrics | null,
 }));
 
 vi.mock(
@@ -99,6 +102,10 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => geometry.insets,
   useSafeAreaFrame: () => ({ ...geometry.frame, x: 0, y: 0 }),
   SafeAreaProvider: (props: { children?: ReactNode }) => props.children,
+}));
+vi.mock("../ui/native-layout.js", async (actual) => ({
+  ...(await actual<typeof import("../ui/native-layout.js")>()),
+  useNativeLayoutMetrics: () => geometry.metrics,
 }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: { push: () => ({}) },
@@ -242,6 +249,7 @@ afterEach(() => {
   document.body.replaceChildren();
   layoutWindow.fontScale = 1;
   geometry.keyboardProgress = 0;
+  geometry.metrics = null;
   typed.text = null;
 });
 
@@ -281,6 +289,18 @@ async function home(
 ): Promise<{ readonly container: HTMLElement; readonly frames: Frames }> {
   geometry.insets = phone.insets;
   geometry.frame = phone.window;
+  geometry.metrics =
+    phone.insets.left !== phone.insets.right
+      ? {
+          hasHinge: true,
+          ...phone.window,
+          horizontalSizeClass: "compact",
+          reservedRegions: [],
+          safeArea: phone.insets,
+          verticalBarEdge: phone.insets.right > phone.insets.left ? "right" : "left",
+          verticalBarInset: 24,
+        }
+      : null;
   Object.assign(layoutWindow, phone.window, { fontScale });
   typed.text = options.text ?? null;
   if (options.live) {
@@ -303,6 +323,23 @@ async function home(
         options.text,
       );
     }
+  } else {
+    liveClient = new MockHostClient({
+      connectionController: createConnectionController({
+        driver: {
+          connect: async () => {
+            throw new Error("offline");
+          },
+        },
+      }),
+    });
+    liveClient.goOffline();
+    vi.spyOn(liveClient, "getSnapshot").mockReturnValue({
+      ...liveClient.getSnapshot(),
+      environments: [],
+      harnesses: [],
+      loadedResources: [],
+    });
   }
   const { paneTop, topInset } = posture(phone);
   const container = document.createElement("div");
@@ -316,11 +353,10 @@ async function home(
           <NewTaskPane
             autoFocus={false}
             avoidKeyboard
-            deploymentId={liveClient?.getSnapshot().deploymentId ?? "dep_mock"}
+            deploymentId={options.live ? liveClient!.getSnapshot().deploymentId! : "dep_mock"}
             hostClient={liveClient}
             onStarted={() => false}
             root={options.root ? { scrollRef: { current: null } } : undefined}
-            savedUserId={liveClient === null ? ("usr_mock" as never) : null}
             topInset={topInset}
           />
         </View>
@@ -392,8 +428,8 @@ describe("the Tasks screen's empty state", () => {
           "a text a person reads is broken or cut",
         ).toEqual([]);
         const dock = byTestId(container, "composer-dock-stack");
-        // What was saved on this phone, and from which computer: whole, never cut.
-        const context = textElement(container, "Studio Mac · Saved on this phone");
+        // The computer and its connection status stay together.
+        const context = textElement(container, "Studio Mac · Offline");
         expect(frames.cut(context), "the status line is cut").toBe(false);
         expect(
           readableAboveDock(frames, context, dock),

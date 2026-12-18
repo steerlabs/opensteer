@@ -188,31 +188,33 @@ export interface HarnessModelCommandContext {
  * Host-owned facts (durable inputs, delegation settlement, queueing, and
  * Thread state) intentionally cannot cross this boundary from a harness.
  */
-export type HarnessDurableEventType = Extract<
-  AgentEventType,
-  | "assistant.message"
-  | "voice.heard"
-  | "message.injected"
-  | "node.completed"
-  | "node.message"
-  | "node.started"
-  | "node.updated"
-  | "reasoning.completed"
-  | "request.cancelled"
-  | "request.opened"
-  | "run.completed"
-  | "run.failed"
-  | "run.interrupted"
-  | "run.phase"
-  | "run.started"
-  | "run.status"
-  | "run.context-measured"
-  | "run.compaction"
-  | "run.retry"
-  | "run.usage"
-  | "tool.completed"
-  | "tool.started"
->;
+export type HarnessDurableEventType =
+  | Extract<
+      AgentEventType,
+      | "assistant.message"
+      | "voice.heard"
+      | "message.injected"
+      | "node.completed"
+      | "node.message"
+      | "node.started"
+      | "node.updated"
+      | "reasoning.completed"
+      | "request.cancelled"
+      | "request.opened"
+      | "run.completed"
+      | "run.failed"
+      | "run.interrupted"
+      | "run.phase"
+      | "run.started"
+      | "run.status"
+      | "run.context-measured"
+      | "run.compaction"
+      | "run.retry"
+      | "run.usage"
+      | "tool.completed"
+      | "tool.started"
+    >
+  | "assistant.message.phase";
 
 export type HarnessDurableEvent = {
   [Type in HarnessDurableEventType]: {

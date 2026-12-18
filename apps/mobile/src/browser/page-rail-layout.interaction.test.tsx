@@ -7,7 +7,8 @@ import type { NativeLayoutMetrics } from "../../modules/native-layout/index.js";
 import { pagePictureStyle } from "./browser-frame.js";
 
 /*
- * iPhone Duo cover screen (466×678, verticalBarEdge right/left, 84pt rail column, bottomBarInset 14)
+ * iPhone Duo cover screen (466×678, verticalBarEdge right/left, 84pt rail column whose own bar
+ * UIKit stands 24pt from the edge, bottomBarInset 14)
  * laid out by Yoga. Verifies that PageRail lands on the exact same frame as TabDock, More stands
  * above Tabs, the bottom address capsule fills the 382pt column minus gutters, and nothing overlaps.
  */
@@ -27,6 +28,7 @@ function coverMetrics(): NativeLayoutMetrics {
     reservedRegions: [],
     safeArea: { bottom: 20, left, right, top: 0 },
     verticalBarEdge: state.side,
+    verticalBarInset: 24,
     width: 466,
   };
 }
@@ -230,7 +232,7 @@ describe("iPhone Duo cover vertical rail layout", () => {
         state.side = side;
         try {
           const { container, frames } = await draw();
-          const expected = railDockFrame({ bottom: 14, column: 84, rtl, side })!;
+          const expected = railDockFrame({ bottom: 14, column: 84, inset: 24, rtl, side })!;
 
           const railFrame = frames.frame(container.querySelector('[data-testid="page-rail"]')!);
           const toolbarFrame = frames.frame(
@@ -249,7 +251,7 @@ describe("iPhone Duo cover vertical rail layout", () => {
           expect(
             Math.abs(678 - (railFrame.y + railFrame.height) - expected.bottom),
           ).toBeLessThanOrEqual(1);
-          const expectedOffset = (84 - expected.width) / 2;
+          const expectedOffset = 24;
           if (side === "right") {
             expect(
               Math.abs(466 - (railFrame.x + railFrame.width) - expectedOffset),

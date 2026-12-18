@@ -1,3 +1,4 @@
+import type { ClientConnection } from "@opensteer/client/connections";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import type { HostClient } from "@opensteer/client/host";
 import type { DeploymentId } from "@opensteer/core";
@@ -9,7 +10,9 @@ import {
   deploymentStatusDetail,
   deploymentStatusLabel,
   isMacHomeRow,
+  type DeploymentRow,
 } from "../client/deployment-rows.js";
+import type { MobileClientState } from "../client/mobile-client.js";
 import { GateAsleepLine } from "./gate-asleep-line.js";
 import { resetToDeployments } from "../navigation-ref.js";
 import { deploymentsTitle } from "./deployments-title.js";
@@ -18,7 +21,7 @@ import { ConnectionGate, type ConnectionGateButton } from "../ui/connection-gate
 import { ConnectionRouteGate } from "../ui/route-gate.js";
 import { useShellGate } from "../ui/shell-gate.js";
 import { useContentInsets } from "../ui/pane.js";
-import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
+import { useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
 import {
   AppText,
   DisplayTitle,
@@ -44,11 +47,16 @@ import { RemovedView } from "../phone-setup/removed-view.js";
  * a screen shows `DeploymentGate` rather than another Host's work.
  */
 export function useAttachedHost(deploymentId: string): HostClient | null {
-  const { rows, selection } = useMobileState();
-  const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
-  return row !== undefined && row.signIn === null && selection.deploymentId === deploymentId
-    ? selection.hostClient
-    : null;
+  const select = useCallback(
+    ({ rows, selection }: MobileClientState) => {
+      const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
+      return row !== undefined && row.signIn === null && selection.deploymentId === deploymentId
+        ? selection.hostClient
+        : null;
+    },
+    [deploymentId],
+  );
+  return useMobileSelector(select);
 }
 
 /** `useAttachedHost`, read narrowly: a layout around every screen redraws only when it changes. */
@@ -65,6 +73,19 @@ export function useAttachedHostOf(deploymentId: string | null): HostClient | nul
   return useSyncExternalStore(client.subscribe, read, read);
 }
 
+interface DeploymentGateState {
+  readonly row: DeploymentRow | undefined;
+  readonly multipleRows: boolean;
+  readonly selectedHere: boolean;
+  readonly connection: ClientConnection | null;
+}
+
+const sameDeploymentGateState = (left: DeploymentGateState, right: DeploymentGateState): boolean =>
+  left.row === right.row &&
+  left.multipleRows === right.multipleRows &&
+  left.selectedHere === right.selectedHere &&
+  left.connection === right.connection;
+
 /**
  * What a Deployment-bound screen says while it cannot show that Deployment's
  * work, and the one thing that would fix it.
@@ -80,15 +101,33 @@ export function DeploymentGate(props: {
    * stack lays the screen out below it), and one with no bar too: the gate clears the status bar.
    */
   readonly paddingTop?: number;
+  /** In a route sheet, whose own ground it stands on and whose Close is the one way out. */
+  readonly sheet?: boolean;
 }): ReactNode {
   const navigation = useNavigation();
   const client = useMobileClient();
   const column = useReadingColumn();
-  const { rows, selection } = useMobileState();
+  const { deploymentId } = props;
+  const selectGate = useCallback(
+    ({ rows, selection }: MobileClientState): DeploymentGateState => {
+      const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
+      const selectedHere = selection.deploymentId === deploymentId;
+      return {
+        row,
+        multipleRows: row === undefined && rows.length > 1,
+        selectedHere,
+        connection: selectedHere ? (selection.session?.connection ?? null) : null,
+      };
+    },
+    [deploymentId],
+  );
+  const { row, multipleRows, selectedHere, connection } = useMobileSelector(
+    selectGate,
+    sameDeploymentGateState,
+  );
   const [working, setWorking] = useState(false);
   // A door that didn't open says so in the gate's own words, until the next try.
   const [refused, setRefused] = useState<string | null>(null);
-  const { deploymentId } = props;
   const act = (operation: () => Promise<void>, action = "open it"): void => {
     setWorking(true);
     setRefused(null);
@@ -100,15 +139,18 @@ export function DeploymentGate(props: {
       .finally(() => setWorking(false));
   };
   // Back on a route a person came to.
-  const away: ConnectionGateButton | null = navigation.canGoBack()
-    ? { label: "Back", onPress: () => navigation.goBack() }
-    : null;
-  const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
+  const away: ConnectionGateButton | null =
+    props.sheet !== true && navigation.canGoBack()
+      ? { label: "Back", onPress: () => navigation.goBack() }
+      : null;
   const insets = useContentInsets();
   // The safe-area provider stands outside the stack: under an opaque bar its top inset is still the
   // status bar's, which that bar already clears. Only a route with no bar clears it here.
   const bar = useContext(HeaderHeightContext);
-  const top = { paddingTop: props.paddingTop ?? (bar ? 0 : insets.top) };
+  const top = {
+    paddingTop: props.paddingTop ?? (bar || props.sheet === true ? 0 : insets.top),
+    ...(props.sheet === true ? { backgroundColor: color.surfaceElevated } : {}),
+  };
   const iphone = useOptionalIphoneApps();
   const removedFrom = useRemovedFrom(iphone);
   // Every branch below explains this computer, so the pill would only repeat it.
@@ -148,7 +190,7 @@ export function DeploymentGate(props: {
             This computer isn’t on this phone any more.
           </AppText>
           <SecondaryButton
-            label={rows.length > 1 ? deploymentsTitle : "Back to Opensteer"}
+            label={multipleRows ? deploymentsTitle : "Back to Opensteer"}
             onPress={resetToDeployments}
           />
         </ScrollView>
@@ -158,7 +200,7 @@ export function DeploymentGate(props: {
 
   // A route that names another computer than the open one: opening it is the
   // person's own choice, never the gate's.
-  if (selection.deploymentId !== deploymentId) {
+  if (!selectedHere) {
     return (
       <View style={[styles.gate, top]}>
         <ConnectionGate
@@ -209,7 +251,7 @@ export function DeploymentGate(props: {
   return (
     <View style={[styles.gate, top]}>
       <ConnectionRouteGate
-        connection={selection.session?.connection ?? null}
+        connection={connection}
         issue={
           row.signIn !== null
             ? {

@@ -2218,8 +2218,8 @@ export class BrowserService {
             this.#media?.notifyTargetClosed(sessionId, surfaceId);
           }
         },
-        onViewerInput: (userId, surfaceId) => {
-          this.#media?.markViewerInput(userId, sessionId, surfaceId);
+        onViewerInput: (userId, surfaceId, authSessionId) => {
+          this.#media?.markViewerInput(userId, sessionId, surfaceId, authSessionId);
         },
         ...(this.#admitViewerSend ? { admitViewerSend: this.#admitViewerSend } : {}),
         onTabDialog: (surfaceId, open) =>
@@ -9468,6 +9468,7 @@ export class BrowserService {
         ownerId,
         options.signedIn,
         {
+          authSessionId: options.authSessionId,
           basicInput: options.basicInput,
           surfaceState: options.surfaceState,
           mobileViewport: options.mobileViewport,
@@ -10424,8 +10425,8 @@ export class BrowserService {
                 this.#media?.notifyTargetClosed(sessionId, surfaceId);
               }
             },
-            onViewerInput: (userId, surfaceId) => {
-              this.#media?.markViewerInput(userId, sessionId, surfaceId);
+            onViewerInput: (userId, surfaceId, authSessionId) => {
+              this.#media?.markViewerInput(userId, sessionId, surfaceId, authSessionId);
             },
             ...(this.#admitViewerSend ? { admitViewerSend: this.#admitViewerSend } : {}),
             onTabDialog: (surfaceId, open) =>
@@ -11965,7 +11966,11 @@ interface HostedBrowserBrokerOptions {
     state?: "live" | "asleep" | "removed",
     url?: string,
   ) => void;
-  readonly onViewerInput?: (userId: UserId, surfaceId: string) => void;
+  readonly onViewerInput?: (
+    userId: UserId,
+    surfaceId: string,
+    authSessionId?: AuthSessionId,
+  ) => void;
   /** `BrowserServiceOptions.admitViewerSend`. */
   readonly admitViewerSend?: () => (() => void) | undefined;
   /** A JavaScript dialog opened or closed on a tab, for whoever owes its picture. */
@@ -12936,6 +12941,7 @@ export class HostedBrowserBroker {
     userId: UserId,
     signedIn: () => Promise<boolean>,
     negotiation: {
+      readonly authSessionId?: AuthSessionId;
       readonly basicInput?: 1 | undefined;
       readonly surfaceState?: 1 | undefined;
       readonly mobileViewport?: 1 | undefined;
@@ -12979,6 +12985,7 @@ export class HostedBrowserBroker {
       if (wasSubscribed) void this.#reconcileStreaming().catch(() => undefined);
     });
     outlet.userId = userId;
+    outlet.authSessionId = negotiation.authSessionId;
     outlet.passkeys = this.passkeys ? passkeys : undefined;
     outlet.popups = popups && mode === "control";
     outlet.autofill = mode === "control" ? (negotiation.autofill ?? 0) : 0;
@@ -14834,7 +14841,7 @@ export class HostedBrowserBroker {
     ) {
       message.targeted = true;
       if (outlet.userId && addressedSurface) {
-        this.#onViewerInput?.(outlet.userId, addressedSurface);
+        this.#onViewerInput?.(outlet.userId, addressedSurface, outlet.authSessionId);
       }
     }
     // While this Home is sealed for a move nothing the person does here leaves it: the other
@@ -15367,6 +15374,7 @@ export class BrowserConsumerOutlet {
   readonly #sentIcons = new Set<string>();
   #surfaceSending = false;
   userId: UserId | null = null;
+  authSessionId: AuthSessionId | undefined;
   passkeys: PasskeyMode | undefined;
   /** Understands `browser.popup.opened`, and hears its own token for reporting native input. */
   popups = false;

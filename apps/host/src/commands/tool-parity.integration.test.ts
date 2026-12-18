@@ -294,6 +294,8 @@ const withoutTool: Readonly<Record<string, string>> = {
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "settings.idleCompaction.set":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "settings.usageLimitRecovery.set":
+    "only opensteer_command sends it: sets the owner's usage-limit auto-resume preference",
   "settings.plugin.enabled.set":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "tab.group.close":
@@ -302,6 +304,8 @@ const withoutTool: Readonly<Record<string, string>> = {
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "thread.access.update":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "thread.limitRecovery.set":
+    "only opensteer_command sends it: schedules or cancels a task's usage-limit auto-resume",
   "browser.profile.create":
     "no tool makes a profile: access_request opens a browser.access Request for the person (and holds the Run's call for their answer); the door's own answers are held below",
 };

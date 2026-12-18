@@ -630,6 +630,18 @@ async function recordDefaultPlugin(
   activePersonalMutation(tx)?.bumpResource("settings");
 }
 
+function catalogIdFromCopyReference(reference: unknown): string | undefined {
+  if (typeof reference !== "string") return undefined;
+  let pathname: string;
+  try {
+    pathname = new URL(reference, "https://catalog.invalid/").pathname;
+  } catch {
+    return undefined;
+  }
+  const match = /\/apps\/([^/]+?)(?:\/[0-9a-f]{64})?\.json$/u.exec(pathname);
+  return match?.[1];
+}
+
 export class PluginStore {
   readonly database: Kysely<DatabaseSchema>;
 
@@ -655,6 +667,54 @@ export class PluginStore {
       where settings.singleton_key = 'personal' and settings.owner_id = ${owner}
     `.execute(this.database);
     return new Set(rows.map(({ key }) => key));
+  }
+
+  /** The catalog IDs in `catalogIds` that this owner currently has installed. */
+  async installedCatalogIds(
+    owner: UserId,
+    catalogIds: readonly string[],
+  ): Promise<ReadonlySet<string>> {
+    const wanted = new Set(catalogIds);
+    if (wanted.size === 0) return new Set();
+    const ids = [...wanted];
+    const rows = await this.database
+      .selectFrom("plugins")
+      .select(["id", sql<string | null>`source->>'catalogId'`.as("catalogId")])
+      .where("ownerId", "=", owner)
+      .where("deleting", "=", false)
+      .where("activeVersion", "is not", null)
+      .where(sql<string>`source->>'origin'`, "=", "catalog")
+      .where((eb) =>
+        eb.or([
+          eb(sql<string>`source->>'catalogId'`, "in", ids),
+          eb(sql<string | null>`source->>'catalogId'`, "is", null),
+        ]),
+      )
+      .execute();
+    const installed = new Set<string>();
+    const migratedPluginIds: string[] = [];
+    for (const row of rows) {
+      if (row.catalogId !== null) installed.add(row.catalogId);
+      else migratedPluginIds.push(row.id);
+    }
+    if (migratedPluginIds.length > 0) {
+      const { rows: present } = await sql<{ exists: boolean }>`
+        select to_regclass('plugin_engine.plugin_engine_apps') is not null as exists
+      `.execute(this.database);
+      if (present[0]?.exists) {
+        const { rows: origins } = await sql<{ reference: string | null }>`
+          select copied_from->>'reference' as reference
+          from plugin_engine.plugin_engine_apps
+          where id in (${sql.join(migratedPluginIds)})
+            and copied_from is not null
+        `.execute(this.database);
+        for (const { reference } of origins) {
+          const id = catalogIdFromCopyReference(reference);
+          if (id !== undefined && wanted.has(id)) installed.add(id);
+        }
+      }
+    }
+    return installed;
   }
 
   /** The receipt of the publish a caller made under a key, once it committed. It only reads. */

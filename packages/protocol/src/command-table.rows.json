@@ -125,6 +125,29 @@
       }
     },
     {
+      "type": "thread.limitRecovery.set",
+      "family": "tasks",
+      "governs": "task usage-limit recovery ← `threadId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "now",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "X11: lets a stopped task go on, now or at its reset, in that task's lineage",
+      "effect": {
+        "where": "database",
+        "why": "thread-service.ts:529 → command-service.ts:255: one store write; the recovery timer and wake are in memory",
+        "ongoing": true
+      }
+    },
+    {
       "type": "thread.input.steer",
       "family": "tasks",
       "governs": "waiting input ← `threadId`,`messageId`",
@@ -894,6 +917,29 @@
       "effect": {
         "where": "outside",
         "why": "administration-service.ts:330: reconciles after the write",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "settings.usageLimitRecovery.set",
+      "family": "settings",
+      "governs": "usage-limit auto-resume policy",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "persists the global usage-limit auto-resume preference and reconciles waiting tasks",
+      "effect": {
+        "where": "outside",
+        "why": "administration-service.ts:367: reconciles usage-limit recovery after the write",
         "ongoing": false
       }
     },
@@ -4683,6 +4729,8 @@
     "mainComputer.change.start target.kind": "does not decide: every target is the same face, and no agent runs the command (person only)",
     "ui.update request": "Instructions for the update task, supplied by the owner.",
     "ui.update expectedActiveBuildId": "Reject a stale update request.",
-    "ui.activate expectedActiveBuildId": "Reject a stale switch."
+    "ui.activate expectedActiveBuildId": "Reject a stale switch.",
+    "settings.usageLimitRecovery.set policy.autoResume": "same class (preference)",
+    "thread.limitRecovery.set autoResume": "same class (widen-self): both scheduling and cancelling operate on the task's usage-limit recovery schedule"
   }
 }

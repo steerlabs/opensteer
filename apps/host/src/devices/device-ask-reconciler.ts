@@ -348,17 +348,16 @@ const signedOutMessagePattern =
   /(not signed in|not logged in|not authenticated|sign in to (?:use )?(?:claude|codex|cursor|grok|muse|antigravity|opencode|pi)\b|sign this opencode account in again|antigravity requires google authentication|authentication required|authentication_error|invalid api key|api key is invalid|no api key found|(?:needs|rejected) (?:an |the )?api key)/iu;
 
 /**
- * Classifies an AI engine Run failure into a Home-originated auth ask (`usage-limit`
- * or `signed-out`), or `null` for ordinary task/tool/network failures.
+ * Classifies an AI engine Run failure into a Home-originated auth ask (`signed-out`),
+ * or `null` for usage limits and ordinary task/tool/network failures.
  *
+ * Usage limits are transient capacity states handled via structured `usageLimitResetAt`
+ * and `UsageLimitRecoveryService` rather than blocking `person.question` Requests.
  * Intentionally avoids generic phrases like `oauth expired` or `session expired` so a
  * plugin or website error reported inside a Run never opens an AI engine sign-in ask.
  */
-export function classifyHomeAuthFailure(
-  code: string,
-  message: string,
-): "usage-limit" | "signed-out" | null {
-  if (code === harnessUsageLimitFailureCode) return "usage-limit";
+export function classifyHomeAuthFailure(code: string, message: string): "signed-out" | null {
+  if (code === harnessUsageLimitFailureCode) return null;
   const normalizedCode = code.trim().toLowerCase().replaceAll("-", "_");
   // Older ACP Runners replaced the refusal code at both session start and prompt time.
   if (

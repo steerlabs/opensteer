@@ -402,6 +402,37 @@
   letter-spacing: -0.015em;
 }
 
+/* A group whose card one control decides: its heading, and what that choice means now. */
+.settings-group__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-16);
+}
+
+.settings-group__head > :first-child {
+  min-width: 0;
+}
+
+.settings-group__head > .settings-select {
+  flex: none;
+  max-width: 55%;
+}
+
+.settings-group__detail {
+  margin: var(--space-2) 0 0;
+  color: var(--settings-secondary);
+  font-size: var(--text-md);
+}
+
+/* The line is as tall with a link in it as without, and the link wraps as one. */
+.settings-group__detail > .settings-link {
+  padding: 0;
+  color: var(--text-soft);
+  font-size: inherit;
+  white-space: nowrap;
+}
+
 .settings-layout .settings-footnote {
   margin: 0 var(--space-2);
   font-size: var(--text-sm);
@@ -496,9 +527,6 @@
 .settings-layout .settings-preferences > .card__row {
   padding: var(--space-12) 0;
 }
-.settings-layout .settings-location {
-  padding-inline: 0;
-}
 
 .settings-preferences .settings-switch-target {
   justify-content: flex-end;
@@ -514,15 +542,6 @@
 
 .settings-select:hover:not(:disabled) {
   background-color: var(--fill-plate-hover);
-}
-
-.settings-layout .settings-location {
-  padding-top: 0;
-  border-bottom: 1px solid var(--line);
-}
-
-.settings-layout .settings-location .card__row-actions {
-  max-width: 55%;
 }
 
 .settings-disclosure + .settings-disclosure {
@@ -817,6 +836,14 @@
 }
 
 @media (max-width: 600px) {
+  .settings-group__head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-8);
+  }
+  .settings-group__head > .settings-select {
+    max-width: none;
+  }
   .settings-layout .card > .card__row,
   .settings-layout .devices-list .card__row {
     padding: var(--space-12);

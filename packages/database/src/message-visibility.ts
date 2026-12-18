@@ -141,6 +141,7 @@ export async function syncTranscriptMessage(
       seedInRun: runId !== null && runId === seed?.id,
       assigned: assigned?.assignmentId != null,
       direct: message.addressedToUserId !== null,
+      phase: message.phase,
     });
     if (published !== message.published)
       await tx.updateTable("messages").set({ published }).where("id", "=", messageId).execute();

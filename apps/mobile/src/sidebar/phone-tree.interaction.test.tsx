@@ -255,7 +255,6 @@ vi.mock("../ui/pane.js", () => ({
   usePaneClearance: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
   useTopBand: () => ({ inBand: false, left: 0, right: 0, rowTop: 0, under: 0 }),
 }));
-vi.mock("./saved-tasks.js", () => ({ SavedTasks: () => null }));
 vi.mock("../threads/use-task-origins.js", () => ({ useTaskOrigins: () => new Map() }));
 vi.mock("../account/person-avatar.js", () => ({ PersonAvatar: () => null }));
 vi.mock("../ui/agent-orb.js", () => ({ AgentOrb: () => null }));
@@ -313,7 +312,6 @@ vi.mock("../ui/mobile-client-context.js", () => {
         rows,
         selection: { deploymentId: "dep_1", hostClient: harness.host },
       }),
-    useSavedSurface: () => ({ source: "live" }),
   };
 });
 vi.mock("@opensteer/client/react", async (load) => ({

@@ -112,6 +112,7 @@ export function registerSessionExchangeRoute(
     {
       bodyLimit: maximumSessionExchangeBodyBytes,
       config: {
+        browser: "protocol",
         // The Account portal submits a browser form, which cannot carry version headers.
         apiVersion: (request) =>
           mediaType(request.headers["content-type"]) === "application/x-www-form-urlencoded",

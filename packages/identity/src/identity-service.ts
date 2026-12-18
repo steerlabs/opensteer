@@ -1,3 +1,4 @@
+import { writeCookies } from "@opensteer/shared/browserCookies";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { digestSecret, equalSecretDigests } from "@opensteer/shared/secretDigest";
@@ -1265,8 +1266,8 @@ export class IdentityService {
       // It lives as long as the session can, and the Host refuses it sooner
       // when the row has gone idle.
       const maxAge = Math.max(0, Math.floor((absoluteExpiresAt.getTime() - now.getTime()) / 1_000));
-      responseHeaders.append(
-        "set-cookie",
+      writeCookies(
+        responseHeaders,
         `${personalRemoteCookieName}=${encodeURIComponent(credential)}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`,
       );
       return { data: { delivery: "cookie", session }, headers: responseHeaders, status: 200 };
@@ -1943,9 +1944,9 @@ export class IdentityService {
       { present },
     );
     const merged = new Headers();
-    for (const cookie of authenticated.headers.getSetCookie()) merged.append("set-cookie", cookie);
+    for (const cookie of authenticated.headers.getSetCookie()) writeCookies(merged, cookie);
     for (const cookie of clearAdmissionCookie(this.#options.publicOrigin).getSetCookie())
-      merged.append("set-cookie", cookie);
+      writeCookies(merged, cookie);
     return { data: { session: authenticated.data.session }, headers: merged, status: 200 };
   }
 
@@ -2320,7 +2321,7 @@ export class IdentityService {
         : undefined;
     if (!completionHeaders) return response;
     const headers = new Headers(response.headers);
-    for (const cookie of completionHeaders.getSetCookie()) headers.append("set-cookie", cookie);
+    for (const cookie of completionHeaders.getSetCookie()) writeCookies(headers, cookie);
     headers.set("location", this.#options.publicOrigin.origin);
     return new Response(response.body, { headers, status: response.status });
   }
@@ -2371,7 +2372,7 @@ export class IdentityService {
     const restartedState = new URL(begun.data.redirectUrl).searchParams.get("state");
     if (restartedState) this.#restartedSignIns.set(restartedState, now + restartedSignInLifetimeMs);
     const headers = new Headers({ "cache-control": "no-store", location: begun.data.redirectUrl });
-    for (const cookie of begun.headers.getSetCookie()) headers.append("set-cookie", cookie);
+    for (const cookie of begun.headers.getSetCookie()) writeCookies(headers, cookie);
     return new Response(null, { headers, status: 302 });
   }
 
@@ -2649,8 +2650,8 @@ export class IdentityService {
         .executeTakeFirstOrThrow();
     });
     const headers = new Headers();
-    headers.append(
-      "set-cookie",
+    writeCookies(
+      headers,
       admissionCookie(
         `${id}.${nonce}`,
         this.#options.publicOrigin,
@@ -3410,8 +3411,8 @@ function admissionCookie(value: string, origin: URL, lifetimeMilliseconds: numbe
 
 function clearAdmissionCookie(origin: URL): Headers {
   const headers = new Headers();
-  headers.append(
-    "set-cookie",
+  writeCookies(
+    headers,
     `${admissionCookieName(origin)}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${
       origin.protocol === "https:" ? "; Secure" : ""
     }`,

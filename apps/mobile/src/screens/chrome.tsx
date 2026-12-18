@@ -13,12 +13,13 @@ import type {
   BrowserSourcesState,
 } from "@opensteer/protocol/browser-sources";
 import { useIsFocused, type StaticScreenProps } from "@react-navigation/native";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, Alert, AppState, ScrollView, StyleSheet, View } from "react-native";
 import { color, material, radius, space, touchTarget } from "../theme.js";
-import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
+import { ActionLine } from "../ui/action-line.js";
 import { notDone, readLine, useScreenAction, useScreenRead } from "../ui/client-feedback.js";
-import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
+import type { MobileClientState } from "../client/mobile-client.js";
+import { useMobileSelector } from "../ui/mobile-client-context.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import {
   AppText,
@@ -31,6 +32,7 @@ import {
 import { Screen, useListContentInsets } from "../ui/screen.js";
 import { Symbol } from "../ui/symbol.js";
 import { CopyableAddressText } from "../ui/copyable-address-text.js";
+import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 
 export type ChromeDestination = { readonly deploymentId: string };
 
@@ -44,45 +46,16 @@ const refreshEveryMs = 15_000;
  */
 export function ChromeScreen({ route }: StaticScreenProps<ChromeDestination>): ReactNode {
   const { deploymentId } = route.params;
-  const client = useMobileClient();
-  const { rows, selection } = useMobileState();
-  const [opening, setOpening] = useState(false);
-  const [failure, setFailure] = useState<ActionLineValue | null>(null);
-  const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
-  const hostClient =
-    selection.deploymentId === deploymentId && row?.signIn === null ? selection.hostClient : null;
-
-  if (hostClient === null || row === undefined) {
-    return (
-      <Screen>
-        <View style={styles.away}>
-          <AppText role="secondary" tone="muted">
-            {row === undefined
-              ? "This Opensteer is no longer on this phone."
-              : `Open ${row.name} to manage its Chrome.`}
-          </AppText>
-          {failure === null ? null : <ActionLine line={failure} />}
-          {row === undefined ? null : (
-            <SecondaryButton
-              busy={opening}
-              label={`Open ${row.name}`}
-              onPress={() => {
-                setOpening(true);
-                setFailure(null);
-                void client
-                  .openDeployment(deploymentId)
-                  .catch(() =>
-                    setFailure({ key: "open", text: `Couldn't open ${row.name}.`, tone: "muted" }),
-                  )
-                  .finally(() => setOpening(false));
-              }}
-            />
-          )}
-        </View>
-      </Screen>
-    );
-  }
-  return <SignedInChrome deploymentName={row.name} hostClient={hostClient} />;
+  const hostClient = useAttachedHost(deploymentId);
+  const name = useMobileSelector(
+    useCallback(
+      ({ rows }: MobileClientState) =>
+        rows.find((row) => row.deploymentId === deploymentId)?.name ?? "",
+      [deploymentId],
+    ),
+  );
+  if (hostClient === null) return <DeploymentGate deploymentId={deploymentId} />;
+  return <SignedInChrome deploymentName={name} hostClient={hostClient} />;
 }
 
 /** Keyed by who is signed in, so a changed account never sees the last one's Chrome. */
@@ -460,7 +433,6 @@ const selectUserId = (snapshot: HostSnapshot) =>
 
 const styles = StyleSheet.create({
   actions: { flexDirection: "row", flexWrap: "wrap", gap: space[8] },
-  away: { gap: space[12], paddingTop: space[24] },
   connect: {
     ...material.attention,
     borderRadius: radius.lg,

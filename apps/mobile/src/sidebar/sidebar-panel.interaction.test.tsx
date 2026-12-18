@@ -61,6 +61,8 @@ const harness = vi.hoisted(() => ({
     status: string;
   }[],
   host: null as unknown,
+  retry: vi.fn(),
+  retrySelection: vi.fn(async () => undefined),
   /** What each connected agent's open session is doing. */
   agents: [] as { state: "working" | "needs-you" | "quiet" }[],
   /** Sign-ins waiting for the reader's answer. */
@@ -178,6 +180,34 @@ vi.mock(
 vi.mock("../ui/sheet.js", () => ({
   Sheet: ({ children }: { children: ReactNode }) => <section>{children}</section>,
 }));
+vi.mock("@expo/ui/community/menu", () => ({
+  MenuView: (props: {
+    children?: ReactNode;
+    actions: { id: string; title: string }[];
+    onPressAction: (event: { nativeEvent: { event: string } }) => void;
+    shouldOpenOnLongPress: boolean;
+  }) => {
+    const [open, setOpen] = useState(false);
+    return (
+      <div onContextMenu={() => setOpen(props.shouldOpenOnLongPress)}>
+        {props.children}
+        {open &&
+          props.actions.map(({ id, title }) => (
+            <button
+              data-choice={id}
+              key={id}
+              onClick={() => {
+                setOpen(false);
+                props.onPressAction({ nativeEvent: { event: id } });
+              }}
+            >
+              {title}
+            </button>
+          ))}
+      </div>
+    );
+  },
+}));
 // The platform's menu: opened by its trigger, and gone with a choice.
 vi.mock("../thread/composer-menu.js", () => ({
   NativeMenu: (props: {
@@ -227,7 +257,6 @@ vi.mock("../ui/retained-scroll.js", () => ({
     },
   }),
 }));
-vi.mock("./saved-tasks.js", () => ({ SavedTasks: () => null }));
 vi.mock("../threads/use-task-origins.js", () => ({ useTaskOrigins: () => new Map() }));
 vi.mock("../account/person-avatar.js", () => ({
   PersonAvatar: (props: { person: { initials: string; image: string | null } }) => (
@@ -243,13 +272,15 @@ vi.mock("../threads/task-row.js", () => ({
   PlainMark: ({ row }: { row: { tone: string } }) => (
     <i data-mark={row.tone === "working" ? "working" : "unread"} />
   ),
-  plainTaskTextInset: 20,
+  plainTaskTextInset: 24,
+  TaskGroupStem: () => null,
   plainRowSize: { minHeight: 52, paddingVertical: 8 },
   setTaskDone: () => undefined,
   TaskRowView: (props: {
     menu?: readonly { title: string; onPress: () => void }[];
     onOpen: (threadId: string) => void;
     plain?: boolean;
+    branch?: { active: boolean; last: boolean };
     row: { threadId: string; title: string };
   }) => (
     <>
@@ -257,6 +288,8 @@ vi.mock("../threads/task-row.js", () => ({
         aria-label={props.row.title}
         data-menu={props.menu?.map((item) => item.title).join(",")}
         data-plain={props.plain === true}
+        data-branch={props.branch ? (props.branch.last ? "last" : "middle") : undefined}
+        data-active-group={props.branch?.active}
         data-task
         data-thread={props.row.threadId}
         onClick={() => props.onOpen(props.row.threadId)}
@@ -284,6 +317,7 @@ vi.mock("../ui/mobile-client-context.js", async () => {
       getSummaryVersion: () => 0,
     },
     getSnapshot: () => ({ rows: harness.rows }),
+    retrySelection: harness.retrySelection,
     collapsedTaskGroups: createCollapsedTaskGroups(new MemoryPrivateFilesystem(), "/groups.json"),
     quietSeen: quiet,
     subscribe: () => () => undefined,
@@ -295,9 +329,27 @@ vi.mock("../ui/mobile-client-context.js", async () => {
       select({
         account: { account: harness.account },
         rows: harness.rows,
-        selection: { deploymentId: "dep_1", hostClient: harness.host },
+        selection: {
+          deploymentId: "dep_1",
+          hostClient: harness.host,
+          row: harness.rows[0],
+          session:
+            harness.rows[0]?.status === "connecting"
+              ? null
+              : {
+                  connection: {
+                    subscribe: () => () => undefined,
+                    getSnapshot: () => ({
+                      network: "offline",
+                      issue: { code: "connection", reason: "offline" },
+                      showInterruption: true,
+                      target: "computer",
+                    }),
+                    retry: harness.retry,
+                  },
+                },
+        },
       }),
-    useSavedSurface: () => ({ source: "live" }),
   };
 });
 vi.mock("@opensteer/client/react", async (load) => ({
@@ -428,7 +480,7 @@ function actions(): Actions {
 
 async function panel(
   options: {
-    readonly host?: MockHostClient;
+    readonly host?: MockHostClient | null;
     readonly selected?: string;
     readonly agentWork?: boolean;
     readonly history?: boolean | "multiple";
@@ -453,14 +505,16 @@ async function panel(
     },
   ];
   harness.host =
-    options.host ??
-    hostWaiting(
-      options.needsYou ?? 0,
-      options.ownerName,
-      options.agentWork,
-      options.history,
-      options.pinned,
-    );
+    options.host === null
+      ? null
+      : (options.host ??
+        hostWaiting(
+          options.needsYou ?? 0,
+          options.ownerName,
+          options.agentWork,
+          options.history,
+          options.pinned,
+        ));
   const chosen = actions();
   const container = document.createElement("div");
   document.body.append(container);
@@ -496,6 +550,33 @@ function control(container: HTMLElement, label: RegExp): HTMLButtonElement {
   if (found.length !== 1) throw new Error(`${found.length} controls named ${label}`);
   return found[0]!;
 }
+
+it("opens a task from the real tree while the client shows an offline shell", async () => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  host.goOffline();
+  const { actions, container } = await panel({ host, status: "offline" });
+  const task = container.querySelector<HTMLButtonElement>("[data-task]")!;
+  expect(host.getSnapshot().connection).toBe("offline");
+  expect(task).not.toBeNull();
+  await act(async () => task.click());
+  expect(actions.onOpenTask).toHaveBeenCalledWith("dep_1", task.dataset.thread, undefined);
+  host.dispose();
+});
+
+it("shows the connection's offline wording and retries when there is no client", async () => {
+  const { container } = await panel({ host: null, status: "offline" });
+  expect(container.textContent).toContain("You're offline");
+  expect(container.querySelector("[data-task]")).toBeNull();
+  await act(async () => control(container, /^Retry$/u).click());
+  expect(harness.retry).toHaveBeenCalledOnce();
+});
+
+it("offers Retry even before a connection controller exists", async () => {
+  const { container } = await panel({ host: null, status: "connecting" });
+  expect(container.textContent).toContain("This phone is opening the connection.");
+  await act(async () => control(container, /^Retry$/u).click());
+  expect(harness.retrySelection).toHaveBeenCalledOnce();
+});
 
 it("keeps task rows mounted when the drawer opens and closes", async () => {
   const { container, draw } = await panel({ visible: false });
@@ -834,7 +915,7 @@ describe("the drawer's head and recent tasks", () => {
     const menuOf = (threadId: string) =>
       container.querySelector<HTMLElement>(`[data-thread="${threadId}"]`)!.dataset["menu"];
     expect(menuOf(pinnedRow.threadId)).toBe("Unpin,Move to group,Arrange Tasks…");
-    expect(menuOf(openRow.threadId)).toBe("Pin,Move to group,Arrange Tasks…");
+    expect(menuOf(openRow.threadId)).toBe("Pin,Move to group,Arrange Tasks…,Move down");
     const place = vi.spyOn(host, "placeTask").mockResolvedValue();
     await act(async () => control(container, new RegExp(`^${openRow.title}: Pin$`, "u")).click());
     await vi.waitFor(() =>
@@ -1011,6 +1092,45 @@ describe("task groups", () => {
     await press(node, menu);
     await act(async () => node.querySelector<HTMLElement>(`[data-choice="${choice}"]`)!.click());
   };
+  it("steps past groups as a unit and limits task actions to their own section", async () => {
+    const host = await start();
+    const [first, second, third] = taskList(host.getSnapshot()).open.filter((row) => !row.done);
+    const id = await host.createTaskGroup("Sales", second!.threadId);
+    await host.placeTask(third!.threadId, { pinned: false, groupId: id, after: second!.threadId });
+    const { container } = await panel({ host });
+    const menu = (row: { threadId: string }) =>
+      container.querySelector<HTMLElement>(`[data-thread="${row.threadId}"]`)!;
+    const click = async (row: { threadId: string }, label: string) => {
+      const option = [...container.querySelectorAll("button")].find(
+        (btn) => btn.getAttribute("aria-label") === menu(row).textContent + ": " + label,
+      );
+      expect(option).toBeDefined();
+      await act(async () => option!.click());
+    };
+    expect(menu(second!).dataset["menu"]).not.toContain("Move up");
+    expect(menu(third!).dataset["menu"]).not.toContain("Move down");
+    await click(first!, "Move down");
+    await act(async () =>
+      vi.waitFor(() =>
+        expect(
+          taskList(host.getSnapshot())
+            .items.slice(0, 2)
+            .map((item) => item.id),
+        ).toEqual([id, first!.threadId]),
+      ),
+    );
+    await click(third!, "Move up");
+    await act(async () =>
+      vi.waitFor(() =>
+        expect(taskList(host.getSnapshot()).groups[0]!.rows.map((row) => row.threadId)).toEqual([
+          third!.threadId,
+          second!.threadId,
+        ]),
+      ),
+    );
+    expect(menu(third!).dataset["menu"]).not.toContain("Move up");
+  });
+
   it("makes the first group from Recent, renames, starts in it, moves and confirms deletion", async () => {
     const host = await start();
     const { container, actions } = await panel({ host });
@@ -1024,10 +1144,10 @@ describe("task groups", () => {
     );
     const id = host.getSnapshot().taskGroups![0]!.id;
     expect(container.textContent).toContain("No open tasks");
-    await press(container, /^New task in Sales$/);
-    expect(actions.onNewTaskInGroup).toHaveBeenLastCalledWith(id);
+    await choose(container, /^More actions for Sales$/, "arrange");
+    expect(actions.onArrangeTasks).toHaveBeenCalledWith("dep_1");
     await choose(container, /^More actions for Sales$/, "new");
-    expect(actions.onNewTaskInGroup).toHaveBeenCalledTimes(2);
+    expect(actions.onNewTaskInGroup).toHaveBeenLastCalledWith(id);
     await choose(container, /^More actions for Sales$/, "rename");
     typeName(container, "Hiring");
     await press(container, /^Save$/);
@@ -1174,7 +1294,7 @@ describe("task groups", () => {
     expect(drawn).toHaveLength(1);
   });
 
-  it("leaves the selected row visible and reports only what a collapsed heading hides", async () => {
+  it("folds the entire group, marking the current task and reporting hidden activity", async () => {
     const host = await start();
     const id = await host.createTaskGroup("Sales");
     const tasks = taskList(host.getSnapshot())
@@ -1200,17 +1320,30 @@ describe("task groups", () => {
     const header = control(container, /^Sales, 2\+ tasks/);
     expect(header.getAttribute("aria-expanded")).toBe("true");
     await press(container, /^Sales, 2\+ tasks/);
-    const closed = control(container, /^Sales, 2\+ tasks, 1 needs you$/);
+    const closed = control(container, /^Sales, 2\+ tasks/);
+    expect(closed.getAttribute("aria-label")).toBe(
+      "Sales, 2+ tasks, 2 need you, contains current task",
+    );
     expect(container.querySelector('[aria-label="New task in Sales"]')).toBeNull();
-    await choose(container, /^More actions for Sales$/, "new");
+    expect(container.querySelector('[aria-label="More actions for Sales"]')).toBeNull();
+    expect(closed.textContent).toContain("2+");
+    act(() => void closed.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
+    act(() => container.querySelector<HTMLButtonElement>('[data-choice="new"]')!.click());
     expect(actions.onNewTaskInGroup).toHaveBeenCalledWith(id);
     expect(closed.querySelector('[data-mark="asking"]')).not.toBeNull();
     expect(closed.getAttribute("aria-expanded")).toBe("false");
-    expect(container.querySelector(`[data-thread="${tasks[0]!.threadId}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-thread="${tasks[0]!.threadId}"]`)).toBeNull();
     expect(container.querySelector(`[data-thread="${tasks[1]!.threadId}"]`)).toBeNull();
     await press(container, /^Sales, 2\+ tasks/);
-    expect(control(container, /^New task in Sales$/)).toBeDefined();
+    expect(container.querySelector('[aria-label="New task in Sales"]')).toBeNull();
+    expect(container.querySelector(`[data-thread="${tasks[0]!.threadId}"]`)).not.toBeNull();
     expect(container.querySelector(`[data-thread="${tasks[1]!.threadId}"]`)).not.toBeNull();
+    expect(container.querySelector('[aria-label="More actions for Sales"]')).not.toBeNull();
+    expect(
+      [...container.querySelectorAll('[data-active-group="true"]')].map((row) =>
+        row.getAttribute("data-branch"),
+      ),
+    ).toEqual(["middle", "last"]);
   });
 
   it("shows no group controls on an older Home", async () => {

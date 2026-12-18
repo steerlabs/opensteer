@@ -93,6 +93,7 @@ import {
   publicFileKey,
   CurrentActor,
   InvocationStep,
+  ResolvingWorkflowRun,
   ToolApprovalTtlMs,
   RepositoryHost,
   WorkflowHost,
@@ -347,27 +348,31 @@ export async function startEngine(
               Effect.asVoid,
             ),
           authorizeBackground: (plugin) =>
-            Effect.flatMap(CurrentPluginRequest, (request) =>
-              callback("authorize", {
+            Effect.gen(function* () {
+              const run = yield* ResolvingWorkflowRun;
+              // The account read fails as storage whatever refused it, so a workflow step's own
+              // refusal goes past it: the run ends with the reason its later check would give.
+              if (run !== undefined)
+                return yield* standing(plugin, undefined, run).pipe(
+                  Effect.catchIf(Schema.is(WorkflowFailure), Effect.die),
+                );
+              const request = yield* CurrentPluginRequest;
+              const permission = yield* callback("authorize", {
                 caller: config.owner,
                 mode: "automatic",
                 operation: request ? "resolve" : "background",
                 plugin,
-              }),
-            ).pipe(
-              Effect.flatMap((permission) =>
-                permission.allowed
-                  ? Effect.void
-                  : Effect.fail(
-                      new PluginServiceError(
-                        "forbidden",
-                        permission.reason === "plugin-ask"
-                          ? pluginAskMessage
-                          : "Plugin access does not allow this work",
-                      ),
-                    ),
-              ),
-            ),
+              });
+              if (!permission.allowed)
+                return yield* Effect.fail(
+                  new PluginServiceError(
+                    "forbidden",
+                    permission.reason === "plugin-ask"
+                      ? pluginAskMessage
+                      : "Plugin access does not allow this work",
+                  ),
+                );
+            }),
         });
         phase("sdk");
         const hostScope = yield* Scope.Scope;

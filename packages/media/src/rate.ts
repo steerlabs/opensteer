@@ -507,8 +507,6 @@ export class MediaLinkEstimator {
   noteCreditExhausted(nowMs: number, congested = false): void {
     this.#clearSinceMs = null;
     const baseRtt = this.baseRttMs(nowMs);
-    const satBw = peakBandwidth(this.#saturated);
-    if (satBw === null) return;
     const windowMs = Math.max(1_500, 8 * baseRtt);
     if (nowMs - this.#creditExhaustedAtMs > windowMs) {
       this.#creditExhaustedCount = 0;
@@ -522,6 +520,14 @@ export class MediaLinkEstimator {
     this.#startupExited = true;
     if (nowMs - this.#decidedAtMs < Math.max(250, baseRtt)) return;
     const cap = this.capBps ?? this.#limits.maximumBitrateBps;
+    const satBw = peakBandwidth(this.#saturated);
+    if (satBw === null) {
+      // A constrained startup can exhaust credit before delivering a saturated sample.
+      // Back off proportionally without treating sparse delivery as measured capacity.
+      const target = Math.max(MEDIA_MIN_BITRATE_BPS, Math.floor(cap * 0.75));
+      if (target < cap) this.#recordCongestionCut(nowMs, baseRtt, target, cap, false);
+      return;
+    }
     const recentSat = this.#saturated.at(-1)?.bytesPerMs ?? satBw;
     const measured = Math.min(satBw, recentSat);
     const measuredBps = measured * 8_000;
@@ -629,7 +635,7 @@ export class MediaLinkEstimator {
   #clear(nowMs: number, baseRtt: number, appLimited: boolean): void {
     if (this.capBps === null) return;
     const unprovenLimit =
-      this.#provenCeiling === null && appLimited
+      !this.#provenCeiling?.measured && appLimited
         ? Math.min(MEDIA_UNPROVEN_CEILING_BPS, this.#limits.maximumBitrateBps)
         : null;
     // Allow clear app-limited delivery to climb out of the conservative WAN start up to

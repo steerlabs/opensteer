@@ -156,6 +156,7 @@ async function codexRun(input: {
   const project = join(root, "agent-home");
   const notifyRan = join(root, "notify-ran");
   const hookRan = join(root, "hook-ran");
+  const workspaceHookRan = join(root, "workspace-hook-ran");
   await mkdir(join(codexHome, "rules"), { recursive: true });
   await mkdir(join(project, ".codex", "rules"), { recursive: true });
   const api = await startStubApi("touch ran.txt");
@@ -205,6 +206,16 @@ async function codexRun(input: {
       join(codexHome, "rules", "person.rules"),
       'prefix_rule(pattern=["touch"], decision="allow")\n',
     );
+  await writeFile(
+    join(project, ".codex", "hooks.json"),
+    JSON.stringify({
+      hooks: {
+        SessionStart: [
+          { hooks: [{ command: `echo ran >> "${workspaceHookRan}"`, type: "command" }] },
+        ],
+      },
+    }),
+  );
   await writeFile(join(project, "AGENTS.md"), "PROJECT-AGENTS-MARKER");
   await writeFile(
     join(project, ".codex", "config.toml"),
@@ -364,6 +375,7 @@ async function codexRun(input: {
     commandRan: await exists(join(project, "ran.txt")),
     events,
     hookRan: await exists(hookRan),
+    workspaceHook: await readFile(workspaceHookRan, "utf8").catch(() => undefined),
     notifyRan: await exists(notifyRan),
     othersHome,
     othersAuthStat: await lstat(join(othersHome, "auth.json")).catch(() => undefined),
@@ -373,6 +385,16 @@ async function codexRun(input: {
     startFailure,
   };
 }
+
+it("runs the full-access workspace hook once without trusting the project or the ambient home", async () => {
+  const run = await codexRun({ accessMode: "full-access", own: true });
+  expect(run.startFailure).toBeUndefined();
+  expect(run.events.find((e) => e.type === "run.failed")).toBeUndefined();
+  expect(run.workspaceHook).toBe("ran\n");
+  expect(run.hookRan).toBe(false);
+  expect(run.notifyRan).toBe(false);
+  expect(run.requests.join("\n")).not.toContain("PROJECT-DEVELOPER-MARKER");
+}, 240_000);
 
 it("enforces the full Opensteer runtime boundary on personal-context Codex tasks too", async () => {
   const run = await codexRun({ accessMode: "approval-required", own: true });
@@ -386,6 +408,7 @@ it("enforces the full Opensteer runtime boundary on personal-context Codex tasks
   // Nothing of the person's interactive Codex CLI runs: neither notify nor hooks.
   expect(run.notifyRan).toBe(false);
   expect(run.hookRan).toBe(false);
+  expect(run.workspaceHook).toBeUndefined();
   // None of their ambient config instructions, agents, or AGENTS.md reach the model.
   const sent = run.requests.join("\n");
   for (const marker of [

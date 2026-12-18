@@ -41,7 +41,6 @@ import { shadowRunsTouched } from "../browser/shadow-host.js";
 import { createReturnHintRefresh } from "./personal-return-hints.js";
 import { withUpgradeHeartbeat } from "./upgrade-heartbeat.js";
 import { RequestDeadlines, settleEach } from "../agents/request-deadlines.js";
-import { UsageLimitResume } from "../agents/usage-limit-resume.js";
 import { harnessUsageLimitFailureCode, minThreadAccessMode, TabIdSchema } from "@opensteer/core";
 import { type PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PluginChange } from "@opensteer/protocol";
@@ -123,7 +122,15 @@ import {
 } from "@opensteer/database";
 import { AuthSessionIdSchema } from "@opensteer/core";
 import { IdleCompactionService } from "../agents/idle-compaction-service.js";
+import { UsageLimitRecoveryService } from "../agents/usage-limit-recovery-service.js";
 import { admitIdleCompaction, idleCompactionCandidates } from "@opensteer/database/idle-compaction";
+import {
+  admitUsageLimitResume,
+  autoArmUsageLimitRecovery,
+  autoDisarmUsageLimitRecovery,
+  backfillUsageLimitResetAt,
+  listLimitRecoveryCandidates,
+} from "@opensteer/database/usage-limit-recovery";
 import { DeviceAccessService } from "../administration/device-access-service.js";
 import { requireDeviceAccess, requireRunnerDeviceAccess } from "../administration/device-access.js";
 import { classifyHomeAuthFailure, DeviceAskReconciler } from "../devices/device-ask-reconciler.js";
@@ -2517,6 +2524,7 @@ export async function createHostRuntime(
       console.warn("Run computer-use teardown failed", { runId }, error);
     };
     let idleCompactionService: IdleCompactionService | undefined;
+    let usageLimitRecoveryService: UsageLimitRecoveryService | undefined;
     const dispatchedRunCapabilities = new Map<
       RunId,
       { readonly bindingGeneration: number; readonly capabilities: RunToolCapabilities }
@@ -2567,21 +2575,29 @@ export async function createHostRuntime(
       if (runs !== undefined) browser.shadowRunsChanged(runs);
       switch (reaction.type) {
         case "harnessCatalogRecorded": {
-          const { harnessInstanceId, status, inspectedAt } = reaction;
+          const { environmentId, exhaustedUsage, harnessInstanceId, status, inspectedAt } =
+            reaction;
           // Every accepted capture, including a manual refresh, has already
           // reconciled its evidence with any provider refusal in the store. The account's own
           // warning settles first, so an agent told its sign-in is done reads the account clear.
-          // A new reading may date when a task paused by a usage limit can continue.
-          if (store.requests.mayNeedHomeAuth(harnessInstanceId)) deadlines?.wake();
           void (async () => {
             if (status === "ready" && store.requests.mayNeedHomeAuth(harnessInstanceId))
               await settleAccountRequests(harnessInstanceId, {
                 inspectedAt: new Date(inspectedAt),
               }).catch(reportMutationFailure);
+            if (exhaustedUsage)
+              await backfillUsageLimitResetAt(store.database, {
+                environmentId,
+                harnessInstanceId,
+                usage: exhaustedUsage,
+              }).catch((error: unknown) => reportUsageLimitInspectionError(environmentId, error));
             await commandRequestsForTools?.actions.observeAccounts(harnessInstanceId);
           })().catch(reportMutationFailure);
           break;
         }
+        case "usageLimitRecoveryChanged":
+          void usageLimitRecoveryService?.reconcile();
+          break;
         case "deadlinesChanged":
           deadlines?.wake();
           break;
@@ -2666,6 +2682,9 @@ export async function createHostRuntime(
           if (reaction.transition === "finishing") {
             finishLoop?.wake();
             executionLeaseLoop?.wake();
+          }
+          if (reaction.transition === "usage-limit") {
+            void usageLimitRecoveryService?.reconcile();
           }
           if (reaction.transition === "usage-limit" && runnerRegistry) {
             void inspectHarnessCatalogsAfterUsageLimit({
@@ -4188,9 +4207,6 @@ export async function createHostRuntime(
       if (authReason === "signed-out") {
         // Let local status catch up. A repeated ready cannot erase a refusal.
         catalogConvergence?.owe(run.harnessInstanceId);
-      } else {
-        // Its account's reading may already date the reset.
-        deadlines?.wake();
       }
     };
     async function settleAccountRequests(
@@ -4912,6 +4928,8 @@ export async function createHostRuntime(
           channels: { service: channels, relay: messagingRelay },
           realtime,
           reconcileIdleCompaction: () => idleCompactionService?.reconcile() ?? Promise.resolve(),
+          reconcileUsageLimitRecovery: () =>
+            usageLimitRecoveryService?.reconcile() ?? Promise.resolve(),
           integrations: { continuations, devices },
         },
         (id) => administrationCatalogs?.schedule(id),
@@ -5997,6 +6015,20 @@ export async function createHostRuntime(
       onError: (error) => app.log.error({ err: error }, "Idle compaction failed"),
     });
     if (!leaseKeeper?.superseded) await idleCompactionService.start();
+    usageLimitRecoveryService = new UsageLimitRecoveryService({
+      list: () => listLimitRecoveryCandidates(store.database),
+      autoArm: (input) => autoArmUsageLimitRecovery(store.database, input),
+      autoDisarm: (input) => autoDisarmUsageLimitRecovery(store.database, input),
+      admit: async (input) => {
+        const resumed = await admitUsageLimitResume(store.database, input);
+        if (resumed) coordinator.wake();
+        return resumed;
+      },
+      onError: (error) => app.log.error({ err: error }, "Usage-limit recovery failed"),
+    });
+    if (!leaseKeeper?.superseded) {
+      await usageLimitRecoveryService.start({ skipInitialReconcile: isFreshDeploymentBoot });
+    }
     const triggerScheduleLoop = new TriggerScheduleLoop({
       onChanged: () => realtime.publishTriggersChanged(),
       onError: (error) => app.log.error({ err: error }, "Trigger scheduling failed"),
@@ -6018,6 +6050,7 @@ export async function createHostRuntime(
         watchService?.close(),
         channels.close(),
         idleCompactionService?.close(),
+        usageLimitRecoveryService?.close(),
         hostAuthorityPublisher?.close(),
       ]);
     };
@@ -6044,32 +6077,14 @@ export async function createHostRuntime(
     );
     executionLeaseLoop = executionLeases;
     executionLeases.start();
-    // A task paused by a usage limit continues once its account's reading says the limit reset.
-    const usageLimitResume = new UsageLimitResume({
-      asks: () => store.requests.pendingUsageLimitAsks(),
-      catalog: (environmentId, harnessInstanceId) =>
-        store.getHarnessCatalog(environmentId, harnessInstanceId),
-      date: (requestId, resumesAt) => store.requests.dateUsageLimitAsk(requestId, resumesAt),
-      resume: async (harnessInstanceId, threadId, requestIds, now) => {
-        const { requests } = await store.requests.settleHomeAuthForHarness(harnessInstanceId, {
-          threadId,
-          requestIds,
-          includeUsageLimit: true,
-          usageResetBy: now,
-        });
-        if (requests.length > 0) notifyIntegrationContinuations();
-        return requests.length;
-      },
-    });
     deadlines = new RequestDeadlines({
       ...(options.executionClock ? { clock: options.executionClock } : {}),
       next: async () => {
-        const times = [
+        const [stored, local] = [
           await store.requests.nextDeadline(),
           passwordSignIns.nextDeadline(),
-          await usageLimitResume.next(),
-        ].filter((time): time is Date => time !== null && time !== undefined);
-        return times.length > 0 ? new Date(Math.min(...times.map((time) => time.getTime()))) : null;
+        ];
+        return !local || (stored && stored <= local) ? stored : local;
       },
       // Progress is what these sweeps settled, never another writer's commit.
       settle: (now) =>
@@ -6078,7 +6093,6 @@ export async function createHostRuntime(
           () => store.requests.expirePasswordSignIns(now),
           async () => (await store.expireThreadInputLeases()).settled,
           () => devices.computerAppApprovals.expireComputerAppSetupRequests(),
-          () => usageLimitResume.settle(now),
         ]),
       onError: reportMutationFailure,
     });
@@ -6134,6 +6148,9 @@ export async function createHostRuntime(
         await step("problem reports", () => homeProblems.close());
         await step("idle compaction", async () => {
           await idleCompactionService?.close();
+        });
+        await step("usage-limit recovery", async () => {
+          await usageLimitRecoveryService?.close();
         });
         await step("trigger schedule loop", () => triggerScheduleLoop.close());
         firingInterrupts?.close();

@@ -2508,6 +2508,7 @@ integration("Host vertical slice", () => {
     });
     const remoteCookies = [`__Host-opensteer.session=${encodeURIComponent(remoteCredential)}`];
     const remoteHeaders = {
+      ...httpsIngress(privateOrigin),
       [hostApiVersionHeader]: String(hostApiVersion),
       cookie: remoteCookies.join("; "),
       origin: privateOrigin,
@@ -2579,8 +2580,8 @@ integration("Host vertical slice", () => {
       {},
       {
         headers: {
+          ...remoteHeaders,
           cookie: `__Host-opensteer.session=${encodeURIComponent(nativeSession.credential.token)}`,
-          origin: privateOrigin,
         },
       },
     );
@@ -2629,7 +2630,7 @@ integration("Host vertical slice", () => {
       runtime.store.database,
       "off",
       () =>
-        fetch(`${origin}/v1/personal-remote-access`, {
+        fetchWithExplicitHost(`${origin}/v1/personal-remote-access`, {
           body: JSON.stringify({ mode: "off", routeOrigin: null, schemaVersion: 1 }),
           headers: {
             [hostApiVersionHeader]: String(hostApiVersion),
@@ -2666,6 +2667,7 @@ integration("Host vertical slice", () => {
       {
         headers: {
           [hostApiVersionHeader]: String(hostApiVersion),
+          ...httpsIngress(privateOrigin),
           cookie: remoteHeaders.cookie,
           "sec-fetch-site": "same-origin",
         },
@@ -2829,11 +2831,8 @@ integration("Host vertical slice", () => {
       credentialDelivery: "cookie",
       schemaVersion: 2,
     });
-    const connectIngress = {
-      "content-type": "application/json",
-      host: new URL(connectOrigin).host,
-      "x-forwarded-proto": "https",
-    };
+    const connectHost = httpsIngress(connectOrigin);
+    const connectIngress = { "content-type": "application/json", ...connectHost };
     const missingRouteOrigin = await fetchWithExplicitHost(`${origin}${sessionExchangePath}`, {
       body: sessionBody,
       headers: {
@@ -2963,7 +2962,7 @@ integration("Host vertical slice", () => {
     const routeSocket = new WebSocket(
       `ws://127.0.0.1:${hostPort}/v1/realtime?opensteer_api_version=${hostApiVersion}`,
       {
-        headers: { cookie: browserCookiePair, origin: connectOrigin },
+        headers: { ...connectHost, cookie: browserCookiePair, origin: connectOrigin },
       },
     );
     await new Promise<void>((resolve, reject) => {
@@ -2974,7 +2973,7 @@ integration("Host vertical slice", () => {
     const refusedPortalSocket = new WebSocket(
       `ws://127.0.0.1:${hostPort}/v1/realtime?opensteer_api_version=${hostApiVersion}`,
       {
-        headers: { cookie: browserCookiePair, origin: portalOrigin },
+        headers: { ...connectHost, cookie: browserCookiePair, origin: portalOrigin },
       },
     );
     await new Promise<void>((resolve, reject) => {
@@ -2990,7 +2989,7 @@ integration("Host vertical slice", () => {
       refusedPortalSocket.once("open", () => reject(new Error("Portal-origin socket opened")));
       refusedPortalSocket.once("error", () => undefined);
     });
-    const portalCannotMutate = await fetch(`${origin}/v1/rpc/commands.dispatch`, {
+    const portalCannotMutate = await fetchWithExplicitHost(`${origin}/v1/rpc/commands.dispatch`, {
       body: JSON.stringify({
         idempotencyKey: randomUUID(),
         intent: { action: "configure", mode: "off", privateOrigin: null },
@@ -3001,6 +3000,7 @@ integration("Host vertical slice", () => {
         ...Object.fromEntries(
           new Headers({
             "content-type": "application/json",
+            ...connectHost,
             cookie: browserCookiePair,
             origin: portalOrigin,
           }),
@@ -3025,7 +3025,7 @@ integration("Host vertical slice", () => {
         origin,
         "personal.shell.get",
         {},
-        { headers: { cookie: browserCookiePair, "sec-fetch-site": "same-origin" } },
+        { headers: { ...connectHost, cookie: browserCookiePair, "sec-fetch-site": "same-origin" } },
       );
     // Once the Account's word is older than a check, the browser's next request asks it again,
     // and only about that browser.
@@ -3053,7 +3053,7 @@ integration("Host vertical slice", () => {
     );
     const signedOutSocket = new WebSocket(
       `ws://127.0.0.1:${hostPort}/v1/realtime?opensteer_api_version=${hostApiVersion}`,
-      { headers: { cookie: browserCookiePair, origin: connectOrigin } },
+      { headers: { ...connectHost, cookie: browserCookiePair, origin: connectOrigin } },
     );
     await new Promise<void>((resolve, reject) => {
       signedOutSocket.once("unexpected-response", (_request, response) => {
@@ -3071,7 +3071,13 @@ integration("Host vertical slice", () => {
     });
     const desktopSocket = new WebSocket(
       `ws://127.0.0.1:${hostPort}/v1/realtime?opensteer_api_version=${hostApiVersion}`,
-      { headers: { cookie: connectRemoteCookie!.split(";", 1)[0]!, origin: connectOrigin } },
+      {
+        headers: {
+          ...connectHost,
+          cookie: connectRemoteCookie!.split(";", 1)[0]!,
+          origin: connectOrigin,
+        },
+      },
     );
     await new Promise<void>((resolve, reject) => {
       desktopSocket.once("open", resolve);
@@ -3098,7 +3104,7 @@ integration("Host vertical slice", () => {
         ?.split(";", 1)[0] ?? "";
     const openTab = new WebSocket(
       `ws://127.0.0.1:${hostPort}/v1/realtime?opensteer_api_version=${hostApiVersion}`,
-      { headers: { cookie: openTabCookie, origin: connectOrigin } },
+      { headers: { ...connectHost, cookie: openTabCookie, origin: connectOrigin } },
     );
     const openTabClosed = new Promise<{ code: number; reason: string }>((resolve) =>
       openTab.once("close", (code, reason) => resolve({ code, reason: reason.toString() })),
@@ -3123,7 +3129,7 @@ integration("Host vertical slice", () => {
       origin,
       "personal.shell.get",
       {},
-      { headers: { cookie: openTabCookie, "sec-fetch-site": "same-origin" } },
+      { headers: { ...connectHost, cookie: openTabCookie, "sec-fetch-site": "same-origin" } },
     );
     expect(openTabRead.status).toBe(401);
     // While the Account can't answer, a browser stays signed in, for a bounded time after the
@@ -3149,7 +3155,7 @@ integration("Host vertical slice", () => {
         origin,
         "personal.shell.get",
         {},
-        { headers: { cookie: unansweredCookie, "sec-fetch-site": "same-origin" } },
+        { headers: { ...connectHost, cookie: unansweredCookie, "sec-fetch-site": "same-origin" } },
       );
     accountAnswersBrowserSessions = false;
     await vi.waitFor(async () => {
@@ -3271,7 +3277,7 @@ integration("Host vertical slice", () => {
       "personal.shell.get",
       {},
       {
-        headers: { cookie: connectCookieHeader!, origin: connectOrigin },
+        headers: { ...connectHost, cookie: connectCookieHeader!, origin: connectOrigin },
       },
     );
     // Remote access is off, so the Connect route's origin is no longer the Home's: a request
@@ -3282,7 +3288,9 @@ integration("Host vertical slice", () => {
       origin,
       "personal.shell.get",
       {},
-      { headers: { cookie: connectCookieHeader!, "sec-fetch-site": "same-origin" } },
+      {
+        headers: { ...connectHost, cookie: connectCookieHeader!, "sec-fetch-site": "same-origin" },
+      },
     );
     expect(revokedConnectCookie.status).toBe(401);
     await runtime.close();
@@ -3566,6 +3574,7 @@ integration("Host vertical slice", () => {
       userId: ownerRow.id,
     });
     const remoteHeaders = {
+      ...httpsIngress(privateOrigin),
       cookie: `__Host-opensteer.session=${encodeURIComponent(privateCookie)}`,
       origin: privateOrigin,
     };
@@ -3974,8 +3983,13 @@ function authorization(token: string): Record<string, string> {
   return { authorization: `Bearer ${token}` };
 }
 
+function httpsIngress(origin: string) {
+  return { host: new URL(origin).host, "x-forwarded-proto": "https" };
+}
+
 async function jsonFetch(url: string, init?: RequestInit): Promise<any> {
-  const response = await fetch(url, {
+  const send = new Headers(init?.headers).has("host") ? fetchWithExplicitHost : fetch;
+  const response = await send(url, {
     ...init,
     headers: {
       [hostApiVersionHeader]: String(hostApiVersion),

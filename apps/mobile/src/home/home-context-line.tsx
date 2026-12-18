@@ -16,9 +16,8 @@ interface HomeComputerStatus {
 
 export function homeComputerStatus(
   computer: ExecutionComputer | null,
-  connection: "saved" | "offline" | "ready",
+  connection: "offline" | "ready",
 ): HomeComputerStatus | null {
-  if (connection === "saved") return { label: "Saved on this phone", dot: color.amber };
   if (connection === "offline" || computer?.online === false)
     return { label: "Offline", dot: color.mutedDim };
   if (computer && !canStartTaskOnComputer(computer))

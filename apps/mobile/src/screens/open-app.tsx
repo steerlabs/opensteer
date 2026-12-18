@@ -41,7 +41,6 @@ import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { readLine } from "../ui/client-feedback.js";
 import { EdgeFade } from "../ui/edge-fade.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
-import { useMobileState } from "../ui/mobile-client-context.js";
 import { appear } from "../ui/motion.js";
 import { deriveComposerBottomInset, useDuoBottomBarInset } from "../ui/native-layout.js";
 import { useContentInsets } from "../ui/pane.js";
@@ -58,6 +57,7 @@ import {
   tileMetrics,
   type TileMenuEntry,
 } from "./new-tab-library.js";
+import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { NewTabPlaces } from "./new-tab-places.js";
 
 export type OpenAppRoute = {
@@ -84,9 +84,9 @@ export type OpenAppScreenProps = StaticScreenProps<OpenAppRoute>;
  */
 export function OpenAppScreen(props: OpenAppScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
-  const { selection } = useMobileState();
-  if (selection.deploymentId !== deploymentId || selection.hostClient === null) return null;
-  return <OpenApp {...props.route.params} hostClient={selection.hostClient} />;
+  const hostClient = useAttachedHost(deploymentId);
+  if (hostClient === null) return <DeploymentGate deploymentId={deploymentId} />;
+  return <OpenApp {...props.route.params} hostClient={hostClient} />;
 }
 
 /** An app's windows as its Mac last said, or null while unknown or unreadable. */

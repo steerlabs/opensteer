@@ -2,11 +2,9 @@ import { type HostClient, type RunningNow } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useCallback, useEffect, type ReactNode } from "react";
-import { FlatList, StyleSheet, View } from "react-native";
+import { FlatList, StyleSheet } from "react-native";
 import { color, space } from "../theme.js";
-import { useMobileState } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
-import { AppText } from "../ui/primitives.js";
 import { useGutter } from "../ui/screen.js";
 import { SheetBar } from "../ui/sheet-bar.js";
 import { RunningCommandView, RunningRowView, useRunningHere } from "../thread/running-now.js";
@@ -15,6 +13,8 @@ import { AgentGround } from "../thread/agent-ground.js";
 import { AgentsLive } from "../thread/subagent-rows.js";
 import { useShowsLive } from "../ui/connection-live.js";
 import { useScreenShowing } from "../thread/screen-showing.js";
+import { useAttachedHost } from "./deployment-gate.js";
+import { DeploymentSheetGate } from "./sheet-gate.js";
 
 export type RunningNowScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -35,27 +35,10 @@ type Item =
  */
 export function RunningNowScreen(props: RunningNowScreenProps): ReactNode {
   const { deploymentId, threadId } = props.route.params;
-  const { selection } = useMobileState();
-  const navigation = useNavigation();
-  if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
-    return (
-      <View style={styles.sheet}>
-        <SheetBar onClose={() => navigation.goBack()} title="Running now" />
-        <View style={styles.gone}>
-          <AppText role="secondary" tone="muted">
-            This Opensteer is no longer open.
-          </AppText>
-        </View>
-      </View>
-    );
-  }
-  return (
-    <RunningList
-      deploymentId={deploymentId}
-      hostClient={selection.hostClient}
-      threadId={threadId}
-    />
-  );
+  const hostClient = useAttachedHost(deploymentId);
+  if (hostClient === null)
+    return <DeploymentSheetGate deploymentId={deploymentId} title="Running now" />;
+  return <RunningList deploymentId={deploymentId} hostClient={hostClient} threadId={threadId} />;
 }
 
 function RunningList(props: {
@@ -156,6 +139,5 @@ function RunningList(props: {
 }
 
 const styles = StyleSheet.create({
-  gone: { alignItems: "center", flex: 1, justifyContent: "center", padding: space[24] },
   sheet: { backgroundColor: color.surfaceElevated, flex: 1 },
 });

@@ -217,6 +217,7 @@ vi.mock("./iphone-apps/context.js", () => ({
 vi.mock("./ui/mobile-client-context.js", () => ({
   useHostValue: () => harness.getAttention(),
   useMobileClient: () => harness.client,
+  useMobileSelector: (select: (state: unknown) => unknown) => select(harness.client.getSnapshot()),
   useMobileState: () => harness.client.getSnapshot(),
   useSelectedHostClient: () => null,
 }));

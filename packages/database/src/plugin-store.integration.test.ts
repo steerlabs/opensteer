@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { KyselyPlugin } from "kysely";
+import { sql, type KyselyPlugin } from "kysely";
 import { expect } from "vitest";
 import { PluginStore } from "./plugin-store.js";
 import { PluginSettingsStore } from "./plugin-settings-store.js";
@@ -281,5 +281,103 @@ describeStore("personal plugin packages", (test) => {
     expect(
       (await new PluginStore(f.database).inventoryPage(outsider, { limit: 500 })).items,
     ).toEqual([]);
+  });
+
+  test("returns only active, non-deleting catalog IDs installed by the owner", async ({
+    storeFixture: f,
+  }) => {
+    const owner = await f.createRunFixture("plugin-catalog-ids");
+    const outsider = await f.store.createUser("Other person");
+    const plugins = new PluginStore(f.database);
+    const installCatalog = async (catalogId: string, name: string, commit = true) => {
+      const reserved = await plugins.reserve({
+        ownerId: owner.userId,
+        name,
+        callerKey: "person",
+        publishKey: `install-${catalogId}`,
+        command: "plugins.install",
+        source: { origin: "catalog", catalogId },
+      });
+      if (reserved.kind === "replay") return reserved.receipt.pluginId;
+      if (commit) {
+        await commitPersonalMutation(f.database, (tx) =>
+          plugins.commitVersion(tx, {
+            ownerId: owner.userId,
+            pluginId: reserved.pluginId,
+            nextVersion: reserved.nextVersion,
+            callerKey: "person",
+            publishKey: `install-${catalogId}`,
+            command: "plugins.install",
+            name,
+            pageSource: "pages",
+            pages: { sha256: "b".repeat(64), sizeBytes: 4 },
+          }),
+        );
+      }
+      return reserved.pluginId;
+    };
+
+    const legacyId = await installCatalog("google-calendar", "Google Calendar", true);
+    const deletingId = await installCatalog("linear", "Linear", true);
+    await installCatalog("draft-only", "Draft Only", false);
+    await f.database
+      .updateTable("plugins")
+      .set({ deleting: true })
+      .where("id", "=", deletingId)
+      .execute();
+
+    expect([...(await plugins.installedCatalogIds(owner.userId, []))]).toEqual([]);
+    // Same display name ("Google Calendar") does not match a different catalog ID.
+    expect([
+      ...(await plugins.installedCatalogIds(owner.userId, [
+        "google-calendar",
+        "google-calendar-mcp",
+        "linear",
+        "draft-only",
+      ])),
+    ]).toEqual(["google-calendar"]);
+    expect([...(await plugins.installedCatalogIds(outsider, ["google-calendar"]))]).toEqual([]);
+    expect(legacyId).toBeTruthy();
+
+    // Migrated catalog plugins without `source.catalogId` recover exact ID from `copied_from.reference`.
+    const migratedLinear = await installCatalog("linear-temp", "Linear", true);
+    const migratedCal = await installCatalog("cal-temp", "Google Calendar", true);
+    await f.database
+      .updateTable("plugins")
+      .set({ source: { origin: "catalog" } })
+      .where("id", "in", [migratedLinear, migratedCal])
+      .execute();
+    await sql`create schema if not exists plugin_engine`.execute(f.database);
+    await sql`
+      create table if not exists plugin_engine.plugin_engine_apps (
+        id varchar(255) primary key,
+        copied_from jsonb
+      )
+    `.execute(f.database);
+    await sql`
+      insert into plugin_engine.plugin_engine_apps (id, copied_from)
+      values
+        (${migratedLinear}, ${jsonValue({
+          reference: `https://catalog.opensteer.com/apps/slack/${"a".repeat(64)}.json`,
+          name: "@opensteer-plugins/slack",
+          commit: null,
+        })}),
+        (${migratedCal}, ${jsonValue({
+          reference: "https://catalog.opensteer.com/apps/google-calendar.json",
+          name: "@opensteer-plugins/google-calendar",
+          commit: null,
+        })})
+      on conflict (id) do update set copied_from = excluded.copied_from
+    `.execute(f.database);
+
+    expect(
+      [
+        ...(await plugins.installedCatalogIds(owner.userId, [
+          "slack",
+          "google-calendar-mcp",
+          "google-calendar",
+        ])),
+      ].sort(),
+    ).toEqual(["google-calendar", "slack"]);
   });
 });

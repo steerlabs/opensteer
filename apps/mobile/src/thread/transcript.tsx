@@ -1,7 +1,14 @@
 import { accessSteps, useAccessReceipt } from "@opensteer/client/react";
 import { AccessReceipt, AccessFailure } from "./access-receipt.js";
 import type { HostClient } from "@opensteer/client/host";
-import { useRunLabel, useTranscriptMessage, useTranscriptText } from "@opensteer/client/react";
+import {
+  ActiveUsageLimitContext,
+  useRunLabel,
+  useTranscriptMessage,
+  useTranscriptText,
+  useUsageLimitSteps,
+  type ActiveUsageLimit,
+} from "@opensteer/client/react";
 import {
   compactionDisclosure,
   compactionLabel,
@@ -22,6 +29,7 @@ import {
   isRunEngineRetired,
   isRunRestarting,
   isRunTerminationUnproven,
+  isUsageLimitRunFailure,
   runInterruptedMessage,
   runInterruptedTitle,
   runOutcomeMessage,
@@ -79,7 +87,8 @@ import {
   type ReactNode,
 } from "react";
 import { AsleepActivityLine, asleepToolsOf } from "./asleep-activity-line.js";
-import { Pressable, StyleSheet, View } from "react-native";
+import * as Clipboard from "expo-clipboard";
+import { Linking, Pressable, StyleSheet, View } from "react-native";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
 import { CodeLines, Markdown, PlainProse } from "../markdown/markdown.js";
 import { color, controlBorderWidth, material, radius, space, touchTarget } from "../theme.js";
@@ -114,6 +123,7 @@ import {
   type TaskScope,
 } from "./task-line.js";
 import { AppCard } from "./app-card.js";
+import { EngineMark } from "./settings/engine-mark.js";
 import { MessageAttachments, TranscriptHostClientContext } from "./attachment-views.js";
 import { Bubble, bubble, bubbleEdge } from "./bubble.js";
 import { ComputerUseLine, KeptComputerStopLine, useComputerLine } from "./computer-use-line.js";
@@ -510,10 +520,23 @@ function ConversationTurn(props: {
       ) : null}
       {turn.source ? <TurnSource source={turn.source} onOpenThread={props.onOpenThread} /> : null}
       <ConversationAgents live={props.live} turn={turn} />
+      {view.answers.map((answer) => (
+        <ReplyBubble
+          arrived={false}
+          continued
+          key={answer.id}
+          message={answer}
+          onActivity={onActivity}
+          onReply={props.onReply}
+          showSurfaces={false}
+          turnKey={null}
+        />
+      ))}
       {view.reply !== null ? (
         <ReplyBubble
           arrived={typed.current}
           continued={props.continued}
+          key={view.reply.id}
           turn={turn}
           turnKey={props.turnKey}
           message={view.reply}
@@ -570,6 +593,7 @@ function ConversationTurn(props: {
 function ReplyBubble(props: {
   readonly arrived?: boolean;
   readonly continued: boolean;
+  readonly showSurfaces?: boolean;
   readonly turn?: Turn;
   readonly turnKey: string | null;
   readonly message: MessageEntry;
@@ -623,7 +647,8 @@ function ReplyBubble(props: {
       <MessagePages pages={message.pages ?? []} />
       <MessagePlaces places={message.places ?? []} />
       {/* The record of a finished reply; while its Run works, the conversation's header follows it. */}
-      {props.turn === undefined || turnState(props.turn) === "settled" ? (
+      {props.showSurfaces !== false &&
+      (props.turn === undefined || turnState(props.turn) === "settled") ? (
         <ReplySurfaces
           turn={props.turn ?? { runId: message.runId, work: [] }}
           turnKey={props.turnKey}
@@ -893,10 +918,31 @@ function TurnRows(
     held.current = next;
     return drawn;
   }, [active, closed, props.entries, turn]);
-  const replyId = status && !active ? turn.reply?.id : undefined;
+  const answerIds = useMemo(
+    () => new Set((turn.answers ?? []).map((answer) => answer.id)),
+    [turn.answers],
+  );
+  const replyIds = useMemo(() => {
+    if (!status || active) return undefined;
+    const anchorId =
+      turn.reply?.id ??
+      (turn.answers && turn.answers.length > 0
+        ? turn.work.findLast((entry) => entry.kind === "message")?.id
+        : undefined);
+    const ids = [
+      ...(turn.answers ?? []).map((answer) => answer.id),
+      ...(anchorId ? [anchorId] : []),
+    ];
+    return ids.length > 0 ? ids : undefined;
+  }, [active, status, turn.answers, turn.reply, turn.work]);
   const shown = useMemo(
-    () => traceWindow(items, { showAll: closed || showAll, keep: props.reveal ?? null, replyId }),
-    [closed, items, props.reveal, showAll, replyId],
+    () =>
+      traceWindow(items, {
+        showAll: closed || showAll,
+        keep: props.reveal ?? null,
+        replyIds,
+      }),
+    [closed, items, props.reveal, replyIds, showAll],
   );
   const drawnItems = useMemo(() => withAgentsInTrace(shown.items, agents), [agents, shown.items]);
   const cards = useMemo(
@@ -1014,7 +1060,10 @@ function TurnRows(
               const content = (
                 <WorkRowView
                   active={active}
-                  answer={row === lastWord}
+                  answer={
+                    row === lastWord ||
+                    (!active && row.kind === "note" && answerIds.has(row.entry.id))
+                  }
                   {...(surfacesInReply && row === lastWord ? { surfaces: props.surfaces } : {})}
                   highlightRequestId={highlightRequestId}
                   live={props.live}
@@ -2080,6 +2129,72 @@ function Attribution(props: {
 
 /* ---- Run outcomes ---- */
 
+/** The limit the Thread waits on, where it stopped the work: when it resets, and what can be done. */
+function UsageLimitOutcome({ limit }: { readonly limit: ActiveUsageLimit }): ReactNode {
+  const client = useContext(TranscriptHostClientContext);
+  const scope = useContext(TaskScopeContext);
+  const { driverKind, timing, title } = limit.model;
+  const steps = useUsageLimitSteps({
+    client,
+    copy: (text) => Clipboard.setStringAsync(text).catch(() => false),
+    limit,
+    open: (url) => Linking.openURL(url),
+    threadId: scope?.threadId ?? null,
+  });
+  return (
+    <TurnNotice
+      role="summary"
+      title={
+        <View style={styles.limitTitle}>
+          {driverKind === null ? (
+            <Symbol name="clock" size={14} tint={color.textSoft} />
+          ) : (
+            <EngineMark driverKind={driverKind} />
+          )}
+          <AppText role="secondaryMedium" style={styles.limitTitleText} tone="soft">
+            {title}
+          </AppText>
+        </View>
+      }
+      tone="quiet"
+    >
+      {[timing, steps.detail].map((line, index) =>
+        line === null ? null : (
+          <AppText key={index} role="secondary" tone="muted">
+            {line}
+          </AppText>
+        ),
+      )}
+      {steps.actions.length === 0 ? null : (
+        <View style={styles.limitActions}>
+          {steps.actions.map(({ disabled, kind, label, primary }) => (
+            <Pressable
+              accessibilityRole={kind === "manage-usage" ? "link" : "button"}
+              accessibilityState={{ busy: steps.busy, disabled: disabled || steps.busy }}
+              disabled={disabled || steps.busy}
+              key={kind}
+              onPress={() => void steps.take(kind)}
+              style={[styles.noticeAction, kind === "manage-usage" && styles.limitActionLink]}
+            >
+              <AppText role="secondaryMedium" tone={primary ? "default" : "muted"}>
+                {label}
+              </AppText>
+              {kind === "manage-usage" ? (
+                <Symbol name="arrow.up.right" size={12} tint={color.muted} />
+              ) : null}
+            </Pressable>
+          ))}
+        </View>
+      )}
+      {steps.error === null ? null : (
+        <AppText role="caption" tone="danger">
+          {steps.error}
+        </AppText>
+      )}
+    </TurnNotice>
+  );
+}
+
 function RunOutcome(props: {
   /** A conversation says what happened to the reply, not to a run. */
   readonly conversation?: boolean;
@@ -2088,17 +2203,21 @@ function RunOutcome(props: {
   const { run } = props;
   const client = useContext(TranscriptHostClientContext);
   const scope = useContext(TaskScopeContext);
+  const activeLimit = useContext(ActiveUsageLimitContext);
   const [rechecking, setRechecking] = useState(false);
   const [recheckNote, setRecheckNote] = useState<string | null>(null);
   if (run.status === "failed") {
+    const usageLimit = isUsageLimitRunFailure(run);
+    if (usageLimit && activeLimit?.model.runId === (run.runId ?? run.id))
+      return <UsageLimitOutcome limit={activeLimit} />;
     const message = runOutcomeMessage(run);
     const unproven = isRunTerminationUnproven(run);
     const threadId = scope?.threadId ?? null;
     return (
       <TurnNotice
-        role="alert"
+        role={usageLimit ? "summary" : "alert"}
         title={runOutcomeTitle(run, { conversation: props.conversation === true, mobile: true })}
-        tone="danger"
+        tone={usageLimit ? "quiet" : "danger"}
       >
         {message === null ? null : (
           <AppText role="secondary" selectable tone="soft">
@@ -2139,7 +2258,7 @@ function RunOutcome(props: {
             )}
           </View>
         ) : null}
-        {run.error?.retryable === true && !unproven ? (
+        {run.error?.retryable === true && !unproven && !usageLimit ? (
           <AppText role="caption" tone="muted">
             This looks temporary. Sending again may work.
           </AppText>
@@ -2423,6 +2542,10 @@ const styles = StyleSheet.create({
   },
   noticeDanger: { backgroundColor: color.redWash, borderColor: color.redLine },
   noticeAction: { alignSelf: "flex-start", justifyContent: "center", minHeight: touchTarget },
+  limitTitle: { alignItems: "center", flexDirection: "row", gap: space[6] },
+  limitTitleText: { flexShrink: 1 },
+  limitActions: { columnGap: space[16], flexDirection: "row", flexWrap: "wrap" },
+  limitActionLink: { alignItems: "center", flexDirection: "row", gap: space[4] },
 });
 
 function CompactionDivider({ run }: { readonly run: RunEntry }): ReactNode {

@@ -1,6 +1,7 @@
 import {
   DeploymentConnectionSchema,
   type DeploymentConnection,
+  type DeploymentConnectionInput,
 } from "@opensteer/client/connections";
 import {
   signTestDiscoveryEnvelope,
@@ -51,6 +52,19 @@ export function testHomeProofAnswer(
     connection.authority,
     replaced ? testHostAuthorityKeys() : keys,
   );
+}
+
+/** The catalog takes a connection without the timestamps it stamps itself. */
+export function asInput(
+  connection: ReturnType<typeof testDeploymentConnection>,
+): DeploymentConnectionInput {
+  const {
+    createdAt: _createdAt,
+    lastUsedAt: _lastUsedAt,
+    updatedAt: _updatedAt,
+    ...input
+  } = connection;
+  return input;
 }
 
 export function testDeploymentConnection(input: {

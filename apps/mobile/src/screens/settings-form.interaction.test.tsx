@@ -54,7 +54,7 @@ describe("Settings on a phone", () => {
     expect(document.body.textContent).not.toContain("Chrome");
   });
   it("shows the storage problem in General Settings", async () => {
-    const storageError = "Saved views and pending messages are unavailable for this sign-in.";
+    const storageError = "Offline tasks and pending messages are unavailable for this sign-in.";
     await render({ page: "general", storageError });
     expect(document.body.textContent).toContain(storageError);
   });
@@ -298,6 +298,15 @@ describe("Settings → AI services on a phone", () => {
     expect(form.onEngineAction).toHaveBeenCalledWith("claude", "install");
     await act(async () => rowTitled("How to install")?.click());
     expect(form.onOpenGuide).toHaveBeenCalledWith("https://kiro.dev/docs/cli");
+  });
+
+  it("says under Background models which computer they run on", async () => {
+    const note = "Runs on MacBook Pro (Main). Ask your agent to change these.";
+    await render({
+      backgroundModels: { line: null, note, view: null },
+      page: "ai",
+    });
+    expect(document.body.textContent).toContain(note);
   });
 
   it("says why an engine has no account", async () => {

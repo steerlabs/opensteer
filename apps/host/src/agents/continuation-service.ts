@@ -830,10 +830,8 @@ export function personQuestionContinuation(request: Request): string {
       response?.kind === "external" && typeof response.value?.switchedTo === "string"
         ? response.value.switchedTo
         : null;
-    if (switchedTo)
-      return `Switched to ${switchedTo} (Request ${request.id}). Continue where you left off.`;
-    return response?.kind === "external" && response.value?.cause === "usage-reset"
-      ? `Your AI account's usage limit has reset (Request ${request.id}). Continue where you left off.`
+    return switchedTo
+      ? `Switched to ${switchedTo} (Request ${request.id}). Continue where you left off.`
       : `Your AI account is ready again (Request ${request.id}). Continue where you left off.`;
   }
   const title = JSON.stringify(presentation.title);

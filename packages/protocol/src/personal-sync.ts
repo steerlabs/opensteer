@@ -21,6 +21,7 @@ import {
   TaskWorkSchema,
   ThreadFolderSchema,
   ThreadIdSchema,
+  ThreadLimitRecoveryViewSchema,
   ThreadStatusSchema,
   ThreadDoneReasonSchema,
   ThreadViewSchema,
@@ -238,7 +239,10 @@ export const PersonalShellTaskSchema = z.object({
   pendingRequestCount: z.int().nonnegative(),
   lastReplyPreview: z.string().max(1120).nullable(),
   failureCode: z.string().max(255).nullable().optional(),
+  failureProviderCode: z.string().min(1).max(160).nullable().optional(),
   failurePreview: z.string().max(1120).nullable(),
+  usageLimitResetAt: z.iso.datetime().nullable().optional(),
+  limitRecovery: ThreadLimitRecoveryViewSchema.nullable().optional().catch(null),
   latestRunCompletedAt: z.iso.datetime().nullable(),
   latestDirectMessageAt: z.iso.datetime().nullable().optional(),
   /** Where it runs and on which account: a task list says when that account is getting ready. */

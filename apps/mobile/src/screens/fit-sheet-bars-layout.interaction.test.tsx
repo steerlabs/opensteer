@@ -59,6 +59,13 @@ vi.mock("../markdown/markdown.js", async () => {
   const { Text } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
   return { Markdown: (props: { text: string }) => <Text>{props.text}</Text> };
 });
+vi.mock("./deployment-gate.js", async () =>
+  (await import("../../test-support/gate-mocks.js")).deploymentGate(() => history),
+);
+vi.mock(
+  "../ui/route-gate.js",
+  async () => (await import("../../test-support/gate-mocks.js")).routeGate,
+);
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileState: () => ({ selection: { deploymentId: "dep", hostClient: history } }),
 }));
@@ -68,7 +75,9 @@ const versions = [
   "Book the ferry for Saturday and send me the times",
   "Book the ferry",
 ];
+const { heldConnection } = await import("../../test-support/gate-mocks.js");
 const history = {
+  connection: heldConnection(),
   getSnapshot: () => ({ user: { id: "usr" } }),
   listMessageRevisions: async () => ({
     hasMore: false,

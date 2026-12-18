@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  readCodexWorkspaceHooks,
   checkCodexEffectiveConfig,
   checkCodexOthersHome,
   codexAmbientHome,
@@ -278,4 +279,55 @@ it("fails closed on partial POSIX environments without HOME and resolves USERPRO
   } finally {
     platformSpy.mockRestore();
   }
+});
+
+it("imports only valid workspace hook groups when the managed home has no hooks file", async () => {
+  const root = await mkdtemp(join(tmpdir(), "opensteer-codex-hooks-"));
+  temporaryDirectories.push(root);
+  const home = join(root, "managed");
+  const dir = join(root, ".codex");
+  await mkdir(home);
+  await mkdir(dir);
+  const path = join(dir, "hooks.json");
+  const read = () => readCodexWorkspaceHooks(root, home);
+  expect(await read()).toBeUndefined();
+  for (const data of ["{", "null", '{"hooks":[]}', '{"hooks":{"Stop":[{"hooks":[{}]}]}}']) {
+    await writeFile(path, data);
+    expect(await read()).toBeUndefined();
+  }
+  const hooks = { Stop: [{ hooks: [{ type: "command", command: "echo stop" }] }] };
+  await writeFile(path, JSON.stringify({ hooks, notify: ["unrelated"] }));
+  expect(await read()).toEqual(hooks);
+
+  // An empty event array or an unsupported/prompt handler does not discard valid handlers.
+  await writeFile(
+    path,
+    JSON.stringify({
+      hooks: {
+        PreToolUse: [],
+        Stop: [
+          {
+            hooks: [
+              { type: "command", command: "echo stop" },
+              { type: "prompt", prompt: "Double check the diff." },
+              { type: "unknown", bad: true },
+            ],
+          },
+        ],
+      },
+    }),
+  );
+  expect(await read()).toEqual({
+    Stop: [
+      {
+        hooks: [
+          { type: "command", command: "echo stop" },
+          { type: "prompt", prompt: "Double check the diff." },
+        ],
+      },
+    ],
+  });
+
+  await writeFile(join(home, "hooks.json"), "{}");
+  expect(await read()).toBeUndefined();
 });

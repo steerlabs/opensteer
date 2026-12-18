@@ -52,6 +52,12 @@ export function ConnectionRouteGate(props: {
   readonly secondary?: ConnectionGateButton | null;
   /** What the last tap on the gate's own button came to, in place of its detail. */
   readonly line?: string | null;
+  /**
+   * What this phone holds no copy of ("This task isn't saved on this phone…"), in place of the
+   * detail while the connection is all that is in the way. Nothing else on the screen can ask
+   * again, so Try again stands here even while the app tries on its own.
+   */
+  readonly missing?: string | undefined;
   /** Shown under the explanation only while the computer can't be reached. */
   readonly unreachable?: ReactNode;
 }): ReactNode {
@@ -75,8 +81,9 @@ export function ConnectionRouteGate(props: {
     issue.signedOut !== true &&
     state.signedOut !== true;
   // Asleep: Try again really asks it again, and "Can't wake it?" says what to try.
+  const missing = issue.code === "connection" ? props.missing : undefined;
   const retry =
-    asleep && connection !== null
+    (asleep || missing !== undefined) && connection !== null
       ? {
           busy: state.trying,
           label: clientIssueActions.tryAgain,
@@ -96,7 +103,9 @@ export function ConnectionRouteGate(props: {
           ) : null
         }
         detail={
-          props.line ?? (issue.code === "update-app" ? phoneUpdateDetail : (words.detail ?? ""))
+          props.line ??
+          missing ??
+          (issue.code === "update-app" ? phoneUpdateDetail : (words.detail ?? ""))
         }
         primary={
           retry ??

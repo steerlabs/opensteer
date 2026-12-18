@@ -11,7 +11,7 @@ import type { TaskList, TaskListItem, TaskPlacement, TaskRow } from "@opensteer/
  */
 
 /**
- * One line of the sheet: a heading (Pinned's, Recent's, or a group's), a task, or the end of a
+ * One line of the sheet: a fixed heading (Pinned or Recent), a movable group, a task, or the end of a
  * group, which stands nowhere and takes no room: a task dropped below it goes just after the group.
  */
 export type ArrangeLine =
@@ -21,6 +21,15 @@ export type ArrangeLine =
       readonly pinned: boolean;
       readonly groupId: string | null;
       readonly title: string;
+    }
+  | {
+      readonly kind: "group";
+      readonly key: string;
+      readonly groupId: string;
+      readonly pinned: false;
+      readonly title: string;
+      readonly index: number;
+      readonly size: number;
     }
   | {
       readonly kind: "task";
@@ -91,7 +100,9 @@ export function arrangeLines(list: ArrangeList): readonly ArrangeLine[] {
     }
     const { id, name, rows } = item.group;
     lines.push({
-      kind: "heading",
+      kind: "group",
+      index,
+      size: list.items.length,
       key: `arrange:group:${id}`,
       title: name,
       groupId: id,
@@ -138,6 +149,20 @@ export function dropPlacement(
   return lines[from]!.kind === "task" ? placementBelow(above) : null;
 }
 
+/** Groups move between whole rows in Recent. A group's end represents the whole group. */
+export function groupDrop(
+  lines: readonly ArrangeLine[],
+  groupId: string,
+  aboveKey: string,
+): string | null | undefined {
+  const from = lines.findIndex((line) => line.kind === "group" && line.groupId === groupId);
+  const above = lines.find((line) => line.key === aboveKey);
+  if (from < 1 || !above || lines[from - 1]!.key === aboveKey) return undefined;
+  if (above.kind === "end") return above.groupId === groupId ? undefined : above.groupId;
+  if (above.pinned || above.groupId !== null) return undefined;
+  return above.kind === "task" ? above.key : null;
+}
+
 /** How a placement reads: its section, and the task's place in it, counted from 1. */
 export function placementWords(
   list: ArrangeList,
@@ -180,7 +205,7 @@ export function arrangeLayout(
   return {
     keys: lines.map((line) => line.key),
     heights: lines.map((line) =>
-      line.kind === "task" ? heights.task : line.kind === "heading" ? heights.heading : 0,
+      line.kind === "heading" ? heights.heading : line.kind === "end" ? 0 : heights.task,
     ),
     grouped: lines.map(landsInGroup),
     ends: lines.map((line) => line.kind === "end"),
@@ -189,6 +214,11 @@ export function arrangeLayout(
 
 /** A drag's lines without the one it holds: where each would stand, and how tall it is. */
 export interface ArrangeRest {
+  /** Indices of legal predecessors. A group has no stops inside Pinned or another group. */
+  readonly gaps: readonly number[];
+  readonly movingGroup: boolean;
+  readonly folded: number;
+  readonly height: number;
   readonly keys: readonly string[];
   readonly tops: readonly number[];
   readonly heights: readonly number[];
@@ -216,17 +246,28 @@ export function heightOf(layout: Pick<ArrangeLayout, "heights">): number {
   return height;
 }
 
-/** The lines a drag moves among: every line but the one at `from`, closed up. */
-export function restOf(layout: ArrangeLayout, from: number): ArrangeRest {
+/** A lifted group folds into its header. All other rows keep their measured positions
+ * relative to one another, including the two task destinations at each group's foot. */
+export function restOf(layout: ArrangeLayout, from: number, movingGroup = false): ArrangeRest {
   "worklet";
+  const gaps: number[] = [];
   const keys: string[] = [];
   const tops: number[] = [];
   const heights: number[] = [];
   const grouped: boolean[] = [];
   const ends: boolean[] = [];
+  const recent = movingGroup ? layout.keys.indexOf(recentHeading) : 0;
+  let folded = 0;
   let top = 0;
   for (let index = 0; index < layout.keys.length; index++) {
-    if (index === from) continue;
+    if (index === from) {
+      if (movingGroup) {
+        while (++index < layout.keys.length && !layout.ends[index])
+          folded += layout.heights[index]!;
+      }
+      continue;
+    }
+    if (!movingGroup || (index >= recent && !layout.grouped[index])) gaps.push(keys.length);
     keys.push(layout.keys[index]!);
     tops.push(top);
     heights.push(layout.heights[index]!);
@@ -234,7 +275,7 @@ export function restOf(layout: ArrangeLayout, from: number): ArrangeRest {
     ends.push(layout.ends[index]!);
     top += layout.heights[index]!;
   }
-  return { keys, tops, heights, grouped, ends };
+  return { keys, tops, heights, grouped, ends, gaps, movingGroup, folded, height: top };
 }
 
 /** Where the held line's top stands when it would drop below `rest.keys[gap]`. */
@@ -250,7 +291,13 @@ export function gapTop(rest: ArrangeRest, gap: number): number {
  */
 function gapAim(rest: ArrangeRest, gap: number, height: number): number {
   "worklet";
-  const foot = rest.ends[gap] ? height / 4 : rest.ends[gap + 1] ? -height / 4 : 0;
+  const foot = rest.movingGroup
+    ? 0
+    : rest.ends[gap]
+      ? height / 4
+      : rest.ends[gap + 1]
+        ? -height / 4
+        : 0;
   return gapTop(rest, gap) + height / 2 + foot;
 }
 
@@ -268,7 +315,7 @@ export function nearestGap(
   "worklet";
   let best = current;
   let distance = Math.abs(gapAim(rest, current, height) - middle) - height / 6;
-  for (let gap = 0; gap < rest.keys.length; gap++) {
+  for (const gap of rest.gaps) {
     const away = Math.abs(gapAim(rest, gap, height) - middle);
     if (away < distance) {
       best = gap;

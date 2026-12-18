@@ -4,6 +4,7 @@ import type { NativeStackNavigationOptions } from "@react-navigation/native-stac
 import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { NativeLayoutMetrics } from "../../modules/native-layout/index.js";
 import { layoutPanes, type LayoutPhone } from "../../test-support/layout-phones.js";
 import {
   layout,
@@ -35,6 +36,7 @@ const geometry = vi.hoisted(() => ({
   keyboardHeight: 0,
   keyboardProgress: 0,
   keyboardDismisses: 0,
+  metrics: null as NativeLayoutMetrics | null,
   plusLongPress: null as (() => void) | null,
   inputHandlers: null as {
     readonly onBlur?: (() => void) | undefined;
@@ -132,6 +134,10 @@ vi.mock("react-native-safe-area-context", () => ({
   SafeAreaProvider: (props: { children?: ReactNode }) => props.children,
   useSafeAreaFrame: () => ({ ...geometry.frame, x: 0, y: 0 }),
   useSafeAreaInsets: () => geometry.insets,
+}));
+vi.mock("../ui/native-layout.js", async (actual) => ({
+  ...(await actual<typeof import("../ui/native-layout.js")>()),
+  useNativeLayoutMetrics: () => geometry.metrics,
 }));
 
 vi.mock("@react-navigation/native", () => ({
@@ -247,6 +253,7 @@ afterEach(() => {
   geometry.keyboardHeight = 0;
   geometry.keyboardProgress = 0;
   geometry.keyboardDismisses = 0;
+  geometry.metrics = null;
   geometry.plusLongPress = null;
   geometry.inputHandlers = null;
 });
@@ -279,6 +286,17 @@ async function mountTabs(
   geometry.frame = pane.window;
   Object.assign(layoutWindow, pane.window, { fontScale: options.fontScale ?? 1 });
   const verticalBar = pane.insets.left !== pane.insets.right;
+  geometry.metrics = verticalBar
+    ? {
+        hasHinge: true,
+        ...pane.window,
+        horizontalSizeClass: "compact",
+        reservedRegions: [],
+        safeArea: pane.insets,
+        verticalBarEdge: pane.insets.right > pane.insets.left ? "right" : "left",
+        verticalBarInset: 24,
+      }
+    : null;
   const sidebar = pane.window.width >= 860;
   const placement =
     options.placement === undefined

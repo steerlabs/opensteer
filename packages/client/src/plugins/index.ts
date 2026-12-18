@@ -35,6 +35,7 @@ import {
   type PluginCallResult,
 } from "@opensteer/protocol";
 import { isHostRefusal, type HostClient } from "../host/client.js";
+import { hostSnapshotStore } from "../host/host-snapshot-store.js";
 import { clientScopeKey } from "../connections/connection-controller.js";
 import { ClientOperationError } from "../connections/operation-error.js";
 import { presentClientIssue, type ClientIssue } from "../feedback/client-issue.js";
@@ -172,6 +173,27 @@ export function pluginCatalogReader(
         retryable: false,
       });
     return { items: page.items, nextCursor: page.cursor };
+  };
+}
+
+/** Invalidates a catalog listing whenever installed plugins change or the Home reconnects. */
+export function subscribePluginCatalogInvalidation(
+  hostClient: HostClient,
+): (invalidate: () => void) => () => void {
+  const store = hostSnapshotStore(hostClient);
+  return (invalidate) => {
+    let revision = store.getSnapshot().pluginsRevision;
+    const stopSnapshot = store.subscribe(() => {
+      const next = store.getSnapshot().pluginsRevision;
+      if (next === revision) return;
+      revision = next;
+      invalidate();
+    });
+    const stopPlugins = hostClient.subscribePluginsChanged?.(() => undefined);
+    return () => {
+      stopSnapshot();
+      stopPlugins?.();
+    };
   };
 }
 
@@ -718,11 +740,12 @@ export function pluginWorkflowRunLabel(run: PluginWorkflowRunView) {
   }
 }
 
-/** Catalog entries already installed, matched by name: a hint only, the Host decides. */
+/** Whether a catalog entry is installed: uses the Host's exact ID match, or name on older Hosts. */
 export function pluginCatalogInstalled(
-  entry: Pick<PluginCatalogEntryView, "name">,
+  entry: Pick<PluginCatalogEntryView, "name" | "installed">,
   installed: readonly Pick<PluginSummaryView, "name">[],
 ) {
+  if (entry.installed !== undefined) return entry.installed;
   const name = entry.name.toLocaleLowerCase();
   return installed.some((plugin) => plugin.name.toLocaleLowerCase() === name);
 }

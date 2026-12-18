@@ -1,5 +1,6 @@
 import { presentClientIssue } from "@opensteer/client/feedback";
 import {
+  taskGroupStep,
   taskList,
   taskMark,
   tasksArrangeable,
@@ -56,7 +57,8 @@ import {
   touchTarget,
 } from "../theme.js";
 import { outcomeLine } from "../ui/client-feedback.js";
-import { useMobileState } from "../ui/mobile-client-context.js";
+import { useAttachedHost } from "../screens/deployment-gate.js";
+import { DeploymentSheetGate } from "../screens/sheet-gate.js";
 import { useContentInsets } from "../ui/pane.js";
 import { AppText, Notice } from "../ui/primitives.js";
 import { SheetBar } from "../ui/sheet-bar.js";
@@ -68,6 +70,7 @@ import {
   arrangeLayout,
   arrangeLines,
   dropPlacement,
+  groupDrop,
   heightOf,
   nearestGap,
   placementWords,
@@ -78,7 +81,7 @@ import {
   type ArrangeLine,
   type ArrangeRest,
 } from "./task-arrangement.js";
-import { placeTask, sameMobileTaskList } from "./task-place.js";
+import { placeGroup, placeTask, sameMobileTaskList } from "./task-place.js";
 import { plainRowHeight } from "./task-row.js";
 
 export type ArrangeTasksScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
@@ -88,17 +91,16 @@ const title = "Arrange Tasks";
 /**
  * Every open task in the person's order, Pinned first, to put in the order they
  * want by its handle: up, down, into Pinned or out of it, into a group or out of
- * one. A group's tasks stand indented under its heading; at its foot, the upper
+ * one. A group moves by its own handle. At its foot, the upper
  * half of the gap is last in the group and the lower half just after it. A drop
  * is the move; nothing else moves a task here. Done tasks are not listed: they
  * are not arranged.
  */
 export function ArrangeTasksScreen(props: ArrangeTasksScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
-  const { selection } = useMobileState();
-  if (selection.deploymentId !== deploymentId || selection.hostClient === null)
-    return <Unavailable detail="It may have been deleted, or you don't have access." />;
-  return <ArrangeTasks hostClient={selection.hostClient} />;
+  const hostClient = useAttachedHost(deploymentId);
+  if (hostClient === null) return <DeploymentSheetGate deploymentId={deploymentId} title={title} />;
+  return <ArrangeTasks hostClient={hostClient} />;
 }
 
 /** How far a line slides to a new place, as every list here slides; Reduce Motion lands it. */
@@ -111,7 +113,7 @@ const slide = {
 /** Most an edge scrolls the list under a held line, in points a millisecond. */
 const edgeSpeed = 0.8;
 
-type ArrangeTask = Extract<ArrangeLine, { kind: "task" }>;
+type MovableLine = Extract<ArrangeLine, { kind: "task" | "group" }>;
 
 /** What a drag shares between the UI thread's lines and the sheet. */
 interface Drag {
@@ -121,11 +123,9 @@ interface Drag {
   /** How far the held line stands in: a group's indent while it would land in one. */
   readonly indent: SharedValue<number>;
   readonly tops: SharedValue<Record<string, number>>;
-  /** Counts the list changing under a held line: the held line goes back on each. */
-  readonly ended: SharedValue<number>;
-  readonly lift: (key: string, top: number) => void;
+  readonly lift: (key: string, top: number, movingGroup: boolean) => void;
   readonly move: (key: string, translation: number) => void;
-  readonly drop: (key: string, commit: boolean, y: SharedValue<number>) => void;
+  readonly drop: (key: string, commit: boolean) => void;
 }
 
 function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
@@ -170,8 +170,11 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   const lifted = useSharedValue<string | null>(null);
   const landing = useSharedValue(false);
   const stale = useSharedValue(false);
-  const ended = useSharedValue(0);
   const rest = useSharedValue<ArrangeRest>({
+    gaps: [],
+    height: 0,
+    folded: 0,
+    movingGroup: false,
     keys: [],
     tops: [],
     heights: [],
@@ -197,6 +200,14 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   const latest = useRef({ hostClient, lines, list, layout });
   latest.current = { hostClient, lines, list, layout };
 
+  // The UI thread's side of a drag, made once: it reads only shared values, and reaches the
+  // sheet through `heard`, which always calls the sheet's latest handlers.
+  const heard = useRef({ lifted: () => {}, dropped: (_key: string, _above: string | null) => {} });
+  const [trampolines] = useState(() => ({
+    lifted: () => heard.current.lifted(),
+    dropped: (key: string, above: string | null) => heard.current.dropped(key, above),
+  }));
+
   // The list as it now stands: a new order (a drop the Home took, another device's move) slides
   // every line to its place. A held line goes back first when the list changed under it. A
   // landing one settles once it lands, even to an unchanged list: a drop never sent or refused
@@ -208,14 +219,20 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
         "worklet";
         if (changed) shape.value = next;
         if (lifted.value !== null) {
-          if (landing.value) stale.value = true;
-          else if (changed) ended.value += 1;
-          return;
+          if (landing.value) {
+            stale.value = true;
+            return;
+          }
+          if (!changed) return;
+          // End the gesture here even if the row itself disappeared on another device.
+          const key = lifted.value;
+          lifted.value = null;
+          scheduleOnRN(trampolines.dropped, key, null);
         }
         tops.value = topsOf(next);
       });
     },
-    [ended, landing, lifted, shape, stale, tops],
+    [landing, lifted, shape, stale, tops, trampolines],
   );
   const synced = useRef(signature);
   useLayoutEffect(() => {
@@ -247,14 +264,28 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
     [say, sync],
   );
 
-  // The UI thread's side of a drag, made once: it reads only shared values, and reaches the
-  // sheet through `heard`, which always calls the sheet's latest handlers.
-  const heard = useRef({ lifted: () => {}, dropped: (_key: string, _above: string | null) => {} });
-  const [trampolines] = useState(() => ({
-    lifted: () => heard.current.lifted(),
-    dropped: (key: string, above: string | null) => heard.current.dropped(key, above),
-  }));
+  const moveGroup = useCallback(
+    (groupId: string, after: string | null) => {
+      const { hostClient, list } = latest.current;
+      AccessibilityInfo.announceForAccessibility(
+        placementWords(list, groupId, { pinned: false, groupId: null, after }),
+      );
+      void placeGroup(hostClient, groupId, after)
+        .then(say)
+        .finally(() => sync(false));
+    },
+    [say, sync],
+  );
+
   const motion = useMemo(() => {
+    // Worklets capture other worklets when defined, so declare this before follow.
+    /** Eases the held line into a group's indent, or out of it. */
+    function dress(into: boolean): void {
+      "worklet";
+      if (into === inside.value) return;
+      inside.value = into;
+      indent.value = withTiming(into ? groupIndent : 0, slide);
+    }
     /** Where the held line stands under the finger, and the gap it opens. */
     function follow(): void {
       "worklet";
@@ -264,7 +295,7 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
       // The line stays within the list; its gap follows the finger, past the list's end too,
       // where just after a last group is nearer than last in it.
       const top = startTop.value + translation.value + scrollY.value - startScroll.value;
-      liftTop.value = Math.min(Math.max(0, top), Math.max(0, heightOf(shape.value) - height));
+      liftTop.value = Math.min(Math.max(0, top), rest.value.height);
       const next = nearestGap(rest.value, height, top + height / 2, gap.value);
       if (next === gap.value) return;
       gap.value = next;
@@ -272,26 +303,18 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
       dress(rest.value.grouped[next]!);
       scheduleOnRN(tick);
     }
-    /** Eases the held line into a group's indent, or out of it. */
-    function dress(into: boolean): void {
-      "worklet";
-      if (into === inside.value) return;
-      inside.value = into;
-      indent.value = withTiming(into ? groupIndent : 0, slide);
-    }
     const drag: Drag = {
       lifted,
       landing,
       liftTop,
       indent,
       tops,
-      ended,
-      lift: (key, top) => {
+      lift: (key, top, movingGroup) => {
         "worklet";
         if (lifted.value !== null || landing.value) return;
         const from = shape.value.keys.indexOf(key);
         if (from < 1) return;
-        rest.value = restOf(shape.value, from);
+        rest.value = restOf(shape.value, from, movingGroup);
         liftHeight.value = shape.value.heights[from]!;
         startTop.value = top;
         startScroll.value = scrollY.value;
@@ -302,6 +325,7 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
         inside.value = rest.value.grouped[from - 1]!;
         indent.value = inside.value ? groupIndent : 0;
         lifted.value = key;
+        if (movingGroup) tops.value = topsWith(rest.value, gap.value, key, liftHeight.value);
         scheduleOnRN(trampolines.lifted);
       },
       move: (key, moved) => {
@@ -310,7 +334,7 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
         translation.value = moved;
         follow();
       },
-      drop: (key, commit, y) => {
+      drop: (key, commit) => {
         "worklet";
         if (lifted.value !== key || landing.value) return;
         landing.value = true;
@@ -323,11 +347,9 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
         // It lands where the gap it opened stands; the line takes that top as its own.
         liftTop.value = withTiming(tops.value[key] ?? liftTop.value, slide, () => {
           "worklet";
-          y.value = liftTop.value;
-          if (stale.value) {
+          if (stale.value || rest.value.movingGroup) {
             stale.value = false;
             tops.value = topsOf(shape.value);
-            y.value = withTiming(tops.value[key] ?? y.value, slide);
           }
           lifted.value = null;
           landing.value = false;
@@ -351,7 +373,11 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
             ? Math.min(1, (top + height - lower) / height)
             : 0;
       if (speed === 0) return;
-      const most = Math.max(0, contentHeight.value - viewport.value);
+      // The lifted group's members take no room until the drop.
+      const most = Math.max(
+        scrollY.value,
+        contentHeight.value - rest.value.folded - viewport.value,
+      );
       const next = Math.min(most, Math.max(0, scrollY.value + speed * step * edgeSpeed));
       if (Math.abs(next - scrollY.value) < 0.5) return;
       scrollTo(scroller, 0, next, false);
@@ -362,7 +388,6 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   }, [
     contentHeight,
     cover,
-    ended,
     gap,
     home,
     indent,
@@ -392,20 +417,34 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
       autoscroll.setActive(true);
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     },
-    dropped: (threadId, aboveKey) => {
+    dropped: (key, aboveKey) => {
       setDragging(false);
       autoscroll.setActive(false);
       if (aboveKey === null) return;
-      const placement = dropPlacement(latest.current.lines, threadId, aboveKey);
+      const { lines } = latest.current;
+      const line = lines.find((item) => item.key === key);
+      if (line?.kind === "group") {
+        const after = groupDrop(lines, line.groupId, aboveKey);
+        if (after === undefined) return sync(false);
+        void Haptics.selectionAsync();
+        return moveGroup(line.groupId, after);
+      }
+      const placement = dropPlacement(lines, key, aboveKey);
       if (placement === null) return sync(false);
       void Haptics.selectionAsync();
-      place(threadId, placement);
+      place(key, placement);
     },
   };
 
   const onAction = useCallback(
-    (line: ArrangeTask, action: string) => {
+    (line: MovableLine, action: string) => {
       const { list } = latest.current;
+      if (line.kind === "group") {
+        if (action !== "decrement" && action !== "increment") return;
+        const after = taskGroupStep(list, line.groupId, action === "decrement" ? -1 : 1);
+        if (after !== undefined) moveGroup(line.groupId, after);
+        return;
+      }
       const placement =
         action === "pin"
           ? { pinned: !line.pinned, after: null }
@@ -414,7 +453,7 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
             : null;
       if (placement !== null) place(line.key, placement);
     },
-    [place],
+    [moveGroup, place],
   );
 
   const scrolled = useAnimatedScrollHandler({
@@ -446,7 +485,7 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
           }}
         >
           <SheetBar
-            detail="Drag a task by its handle. Above Recent, it’s pinned."
+            detail="Drag to reorder. Pin tasks at the top."
             onClose={() => navigation.goBack()}
             title={title}
           />
@@ -485,17 +524,21 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
                     </View>
                   </Line>
                 ) : (
-                  <TaskLine
+                  <MovableRow
                     canDown={line.index + 1 < line.size}
                     canUp={line.index > 0}
                     drag={drag}
                     height={lineHeight}
-                    indent={line.groupId !== null && !line.pinned ? groupIndent : 0}
+                    indent={
+                      line.kind === "task" && line.groupId !== null && !line.pinned
+                        ? groupIndent
+                        : 0
+                    }
                     key={line.key}
                     line={line}
                     onAction={onAction}
                     top={tops0[line.key]!}
-                    words={`In ${line.title}, ${line.index + 1} of ${line.size}`}
+                    words={`In ${line.kind === "group" ? "Recent" : line.title}, ${line.index + 1} of ${line.size}`}
                   />
                 ),
               )}
@@ -590,7 +633,8 @@ const Line = memo(function Line(props: {
     (next, previous) => {
       if (next === undefined || previous === null || next === previous) return;
       if (drag.lifted.value === key) return;
-      y.value = withTiming(next, slide);
+      // Members return directly under their group, never across intervening rows.
+      y.value = previous === undefined ? next : withTiming(next, slide);
     },
   );
   useAnimatedReaction(
@@ -600,6 +644,9 @@ const Line = memo(function Line(props: {
       raise.value = withTiming(held ? 1 : 0, slide);
       // Let go, it eases on from where the drag had it to where its group puts it.
       if (!held) {
+        y.value = drag.liftTop.value;
+        const top = drag.tops.value[key];
+        if (top !== undefined && top !== y.value) y.value = withTiming(top, slide);
         x.value = drag.indent.value;
         x.value = withTiming(indent.value, slide);
       }
@@ -609,6 +656,8 @@ const Line = memo(function Line(props: {
     const held = drag.lifted.value === key;
     return {
       left: space[8] + (held ? drag.indent.value : x.value),
+      // A moving group's members stay mounted, out of the way of the other rows.
+      opacity: drag.tops.value[key] === undefined ? 0 : 1,
       elevation: 8 * raise.value,
       shadowOpacity: 0.32 * raise.value,
       transform: [
@@ -628,26 +677,27 @@ const Line = memo(function Line(props: {
   );
 });
 
-const TaskLine = memo(function TaskLine(props: {
+const MovableRow = memo(function MovableRow(props: {
   readonly canDown: boolean;
   readonly canUp: boolean;
   readonly drag: Drag;
   readonly height: number;
   readonly indent: number;
-  readonly line: ArrangeTask;
-  readonly onAction: (line: ArrangeTask, action: string) => void;
+  readonly line: MovableLine;
+  readonly onAction: (line: MovableLine, action: string) => void;
   readonly top: number;
   readonly words: string;
 }): ReactNode {
   const { drag, line } = props;
   const key = line.key;
+  const movingGroup = line.kind === "group";
   const y = useSharedValue(props.top);
   const pan = usePanGesture({
     minDistance: 0,
     shouldCancelWhenOutside: false,
     onActivate: () => {
       "worklet";
-      drag.lift(key, y.value);
+      drag.lift(key, y.value, movingGroup);
     },
     onUpdate: (event) => {
       "worklet";
@@ -655,20 +705,13 @@ const TaskLine = memo(function TaskLine(props: {
     },
     onDeactivate: (event) => {
       "worklet";
-      drag.drop(key, !event.canceled, y);
+      drag.drop(key, !event.canceled);
     },
     onFinalize: () => {
       "worklet";
-      drag.drop(key, false, y);
+      drag.drop(key, false);
     },
   });
-  // The list changing under the held line ends its drag: it goes back, and the new order slides.
-  useAnimatedReaction(
-    () => drag.ended.value,
-    (next, previous) => {
-      if (previous !== null && next !== previous) drag.drop(key, false, y);
-    },
-  );
   return (
     <Line
       drag={drag}
@@ -686,16 +729,18 @@ const TaskLine = memo(function TaskLine(props: {
           importantForAccessibility="no-hide-descendants"
           style={styles.words}
         >
-          <View style={styles.mark}>
-            <TaskMark mark={taskMark(line.row)} quiet size={16} />
-          </View>
+          {line.kind === "task" ? (
+            <View style={styles.mark}>
+              <TaskMark mark={taskMark(line.row)} quiet size={16} />
+            </View>
+          ) : null}
           <AppText
             maxFontSizeMultiplier={controlFontScaleLimit}
             numberOfLines={1}
-            role="body"
+            role={movingGroup ? "bodyMedium" : "body"}
             style={styles.title}
           >
-            {line.row.title}
+            {line.kind === "task" ? line.row.title : line.title}
           </AppText>
         </View>
         <GestureDetector gesture={pan}>
@@ -703,10 +748,14 @@ const TaskLine = memo(function TaskLine(props: {
             accessibilityActions={[
               ...(props.canUp ? [{ name: "decrement", label: "Move up" }] : []),
               ...(props.canDown ? [{ name: "increment", label: "Move down" }] : []),
-              { name: "pin", label: line.pinned ? "Unpin" : "Pin" },
+              ...(movingGroup ? [] : [{ name: "pin", label: line.pinned ? "Unpin" : "Pin" }]),
             ]}
-            accessibilityHint="Swipe up or down to move it. Other actions pin or unpin it."
-            accessibilityLabel={line.row.title}
+            accessibilityHint={
+              movingGroup
+                ? "Swipe up or down to move the whole group."
+                : "Swipe up or down to move it. Other actions pin or unpin it."
+            }
+            accessibilityLabel={line.kind === "task" ? line.row.title : `${line.title}, group`}
             accessibilityRole="adjustable"
             accessibilityValue={{ text: props.words }}
             accessible
@@ -724,18 +773,6 @@ const TaskLine = memo(function TaskLine(props: {
   );
 });
 
-function Unavailable(props: { readonly detail: string }): ReactNode {
-  const navigation = useNavigation();
-  return (
-    <View style={styles.sheet}>
-      <SheetBar onClose={() => navigation.goBack()} title={title} />
-      <View style={styles.unavailable}>
-        <Notice detail={props.detail} title="This isn't available" tone="neutral" />
-      </View>
-    </View>
-  );
-}
-
 /** A task's mark, and where its title starts in the sheet: past the line's inset, the mark and its gap. */
 const markWidth = 24;
 const titleInset = space[8] + space[12] + markWidth + space[12];
@@ -744,9 +781,9 @@ const styles = StyleSheet.create({
   failed: { paddingStart: titleInset, paddingVertical: space[8] },
   handle: {
     alignItems: "center",
-    height: touchTarget,
+    height: 48,
     justifyContent: "center",
-    width: touchTarget,
+    width: 48,
   },
   heading: {
     flex: 1,
@@ -789,20 +826,20 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: "row",
     gap: space[12],
-    paddingLeft: space[12],
-    paddingRight: space[4],
+    paddingStart: space[12],
+    paddingEnd: space[4],
   },
   title: {
     color: color.text,
     flex: 1,
-  },
-  unavailable: {
-    padding: space[24],
   },
   words: {
     alignItems: "center",
     flex: 1,
     flexDirection: "row",
     gap: space[12],
+  },
+  unavailable: {
+    padding: space[24],
   },
 });

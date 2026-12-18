@@ -11,6 +11,7 @@ import {
   OpensteerError,
   createId,
   harnessSessionBrokenFailureCode,
+  isShortInterimNarration,
   requestFormAnswersProblem,
   requestTitleMaxLength,
   type HarnessInstanceId,
@@ -108,7 +109,15 @@ interface ActivePrompt {
     | undefined;
 }
 
+interface RootReply {
+  readonly messageId: MessageId;
+  readonly text: string;
+}
+
 interface ActiveTurn {
+  readonly promotedMessageIds: Set<MessageId>;
+  completedNoToolReply: MessageId | undefined;
+  readonly closingSegments: RootReply[];
   readonly nodeResults: Map<string, string>;
   readonly settledNodes: Set<string>;
   readonly childSessions: Map<string, string>;
@@ -407,6 +416,9 @@ class AcpHarnessSession implements HarnessSession {
     }
     assertSameEnvironment(this.#context.environment, run.environment);
     const active: ActiveTurn = {
+      promotedMessageIds: new Set(),
+      closingSegments: [],
+      completedNoToolReply: undefined,
       nodeResults: new Map(),
       settledNodes: new Set(),
       childSessions: new Map(),
@@ -792,6 +804,7 @@ class AcpHarnessSession implements HarnessSession {
         if (!active.terminal) {
           this.#flushAssistant(active);
           this.#flushReasoning(active);
+          this.#resetReplies(active);
         }
       } catch (error) {
         if (isExplicitAcpSteerRefusal(error) || error instanceof OpensteerError) throw error;
@@ -900,6 +913,7 @@ class AcpHarnessSession implements HarnessSession {
       this.#setPhase(active, "turn");
       this.#flushAssistant(active);
       this.#flushReasoning(active);
+      this.#resetReplies(active);
       entry.acknowledged = true;
       void this.#completePromptResolution(active, entry, outcome.result);
       return;
@@ -919,6 +933,7 @@ class AcpHarnessSession implements HarnessSession {
           void this.#resumeSettledPrompt(active, current);
         } else if (active.replyEndedDuringSteer && active.pendingSteers === 0 && !active.terminal) {
           active.replyEndedDuringSteer = false;
+          this.#promoteClosingSegments(active);
           this.#enterBackgroundIfIdle(active);
         }
         const detail =
@@ -980,6 +995,7 @@ class AcpHarnessSession implements HarnessSession {
     this.#setPhase(active, "turn");
     this.#flushAssistant(active);
     this.#flushReasoning(active);
+    this.#resetReplies(active);
     entry.acknowledged = true;
     active.promptSequence = sequence;
     active.stderrStart = stderrStart;
@@ -1383,6 +1399,7 @@ class AcpHarnessSession implements HarnessSession {
           return;
         }
         if (!update.text) return;
+        this.#resumeReply(active);
         active.replyEndedDuringSteer = false;
         this.#setPhase(active, "turn");
         // Model prose after a tool call implies earlier open tools are async,
@@ -1409,6 +1426,7 @@ class AcpHarnessSession implements HarnessSession {
       }
       case "thought": {
         if (!update.text) return;
+        this.#resumeReply(active);
         active.replyEndedDuringSteer = false;
         this.#setPhase(active, "turn");
         this.#flushAssistant(active);
@@ -1486,13 +1504,25 @@ class AcpHarnessSession implements HarnessSession {
         return;
       case "reply-ended": {
         this.#flushReasoning(active);
-        this.#flushAssistant(active);
+        const reply = this.#flushAssistant(active);
         const startedTool = active.replyStartedTool;
         active.replyStartedTool = false;
         if (startedTool) return;
         if (active.pendingSteers > 0) {
           active.replyEndedDuringSteer = true;
           return;
+        }
+        this.#promoteClosingSegments(active);
+        if (
+          reply &&
+          active.phase !== "background" &&
+          active.tools.size === 0 &&
+          active.nodes.liveKeys().length === 0 &&
+          this.#pending.size === 0 &&
+          reply.text.length >= 180 &&
+          !isShortInterimNarration(reply.text)
+        ) {
+          active.completedNoToolReply = reply.messageId;
         }
         this.#enterBackgroundIfIdle(active);
         return;
@@ -1531,6 +1561,9 @@ class AcpHarnessSession implements HarnessSession {
     const merged = { ...earlier, ...call };
     const terminal = isTerminalAcpToolCall(merged);
     if (!nodeKey && !earlier) {
+      this.#resumeReply(active);
+      this.#flushAssistant(active);
+      this.#resetReplies(active);
       active.replyEndedDuringSteer = false;
       active.replyStartedTool = true;
     }
@@ -1589,14 +1622,60 @@ class AcpHarnessSession implements HarnessSession {
       );
   }
 
-  #flushAssistant(active: ActiveTurn): void {
+  #resetReplies(active: ActiveTurn): void {
+    active.closingSegments.length = 0;
+    active.completedNoToolReply = undefined;
+  }
+
+  #promote(active: ActiveTurn, messageId: MessageId): void {
+    if (active.promotedMessageIds.has(messageId) || active.pendingSteers > 0) return;
+    active.promotedMessageIds.add(messageId);
+    this.#publish({ type: "assistant.message.phase", data: { messageId, phase: "final_answer" } });
+  }
+
+  // Only promote earlier segments once a no-tool closing boundary is confirmed
+  // (`reply-ended` or turn finish), so pre-tool progress notes are never promoted.
+  #promoteClosingSegments(active: ActiveTurn): void {
+    if (active.closingSegments.length < 2) return;
+    const lastIndex = active.closingSegments.length - 1;
+    for (let index = 0; index < lastIndex; index += 1) {
+      const candidate = active.closingSegments[index]!;
+      const supersededNarration =
+        candidate.text.length < 180 &&
+        isShortInterimNarration(candidate.text) &&
+        active.closingSegments
+          .slice(index + 1)
+          .some((later) => later.text.length > 2 * candidate.text.length);
+      if (!supersededNarration) {
+        this.#promote(active, candidate.messageId);
+      }
+    }
+    const last = active.closingSegments[lastIndex]!;
+    active.closingSegments.length = 0;
+    active.closingSegments.push(last);
+  }
+
+  // A substantive reply ended without tools, yet the same prompt resumed
+  // (for example a Stop hook requested a follow-up edit).
+  #resumeReply(active: ActiveTurn): void {
+    if (active.completedNoToolReply) this.#promote(active, active.completedNoToolReply);
+    active.completedNoToolReply = undefined;
+  }
+
+  #flushAssistant(active: ActiveTurn): RootReply | undefined {
     const segment = active.openAssistant;
     active.openAssistant = null;
     if (!segment?.text) return;
+    const messageId = createId("message");
     this.#publish({
-      data: { content: [{ text: segment.text, type: "text" }], messageId: createId("message") },
+      data: { content: [{ text: segment.text, type: "text" }], messageId },
       type: "assistant.message",
     });
+    const text = segment.text.trim();
+    if (!text) return;
+    const reply: RootReply = { messageId, text };
+    active.closingSegments.push(reply);
+    return reply;
   }
 
   #flushReasoning(active: ActiveTurn): void {
@@ -1915,6 +1994,7 @@ class AcpHarnessSession implements HarnessSession {
   #finish(active: ActiveTurn, status: "completed" | "interrupted"): void {
     if (!this.#publisher.claimTerminal(active)) return;
     this.#flushTurn(active);
+    this.#promoteClosingSegments(active);
     active.nodes.endAll(status === "completed" ? "completed" : "interrupted");
     this.#cancelPending("run-ended");
     this.#publishUsage(active);
@@ -1933,6 +2013,9 @@ class AcpHarnessSession implements HarnessSession {
       runFailedEvent({
         ...failure,
         message: this.#sanitizePublicMessage(failure.message),
+        ...(failure.ownerMessage
+          ? { ownerMessage: this.#sanitizePublicMessage(failure.ownerMessage) }
+          : {}),
       }),
     );
     active.completion.resolve();
@@ -2022,6 +2105,7 @@ class AcpHarnessSession implements HarnessSession {
     }
     const nextHolds = holdsCompletion ?? active.backgroundHoldsCompletion ?? true;
     if (active.phase === "background" && active.backgroundHoldsCompletion === nextHolds) return;
+    this.#resetReplies(active);
     active.phase = "background";
     active.backgroundHoldsCompletion = nextHolds;
     this.#publish({
@@ -2171,12 +2255,18 @@ class AcpHarnessSession implements HarnessSession {
 function acpFailure(error: OpensteerError): {
   readonly code: string;
   readonly message: string;
+  readonly ownerMessage?: string;
   readonly retryable: boolean;
 } {
   const nativeCode = error.details?.acpFailureCode;
+  const ownerMessage =
+    "ownerMessage" in error && typeof error.ownerMessage === "string"
+      ? error.ownerMessage
+      : undefined;
   return {
     code: typeof nativeCode === "string" ? nativeCode : error.code,
     message: error.message,
+    ...(ownerMessage ? { ownerMessage } : {}),
     retryable: error.retryable,
   };
 }

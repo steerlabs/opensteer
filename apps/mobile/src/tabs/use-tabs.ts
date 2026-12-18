@@ -68,6 +68,14 @@ export function useTaskTabs(
   return useMemo(() => (key ? new Set(key.split("\n")) : null), [key]);
 }
 
+/** Whether this phone holds any tab rows, re-rendering only when that changes. */
+export function useTabsHeld(hostClient: HostClient): boolean {
+  const tabs = hostClient.getSnapshot().tabs;
+  const subscribe = useCallback((listener: () => void) => tabs.subscribe(listener), [tabs]);
+  const read = useCallback(() => tabs.rows.size > 0, [tabs]);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
 /** Start with this task's tabs when it has any. An empty scope always gives way to All. */
 export function useTaskTabScope(hostClient: HostClient, threadId: string | null, tabId?: string) {
   const ids = useTaskTabs(hostClient, threadId, tabId);

@@ -70,13 +70,24 @@ vi.mock("../ui/screen.js", () => ({
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
-vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileClient: () => ({ openDeployment: vi.fn() }),
-  useMobileState: () => ({
+vi.mock("./deployment-gate.js", async () =>
+  (await import("../../test-support/gate-mocks.js")).deploymentGate(() => state.hostClient),
+);
+vi.mock(
+  "../ui/route-gate.js",
+  async () => (await import("../../test-support/gate-mocks.js")).routeGate,
+);
+vi.mock("../ui/mobile-client-context.js", () => {
+  const snapshot = () => ({
     rows: [{ deploymentId: "deployment-a", name: "Home", signIn: null }],
     selection: { deploymentId: "deployment-a", hostClient: state.hostClient },
-  }),
-}));
+  });
+  return {
+    useMobileClient: () => ({ openDeployment: vi.fn() }),
+    useMobileSelector: (select: (state: unknown) => unknown) => select(snapshot()),
+    useMobileState: snapshot,
+  };
+});
 vi.mock("../ui/primitives.js", () => {
   const Button = ({
     accessibilityLabel,

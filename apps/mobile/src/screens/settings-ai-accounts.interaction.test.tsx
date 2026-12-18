@@ -76,10 +76,12 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 let client: MockHostClient;
 let form: AiAccountsForm;
+let backgroundNote: string;
 
 function Page(props: { readonly host: HostClient }): ReactNode {
   const accounts = useAiAccounts(props.host);
   form = accounts.form;
+  backgroundNote = accounts.backgroundNote;
   return accounts.sheet;
 }
 
@@ -462,5 +464,29 @@ describe("an engine's version and updates on a phone", () => {
       expect(codex().status.manual).toMatchObject({ command: manualCommand, lead });
       expect(form.confirmation).toBeNull();
     }
+  });
+
+  it("opens on the main computer when another sorts first and hides computers with tasks off", async () => {
+    const initial = client.getSnapshot();
+    const main = initial.environments.find(({ kind }) => kind === "main")!;
+    const locals = initial.environments.filter(({ kind }) => kind !== "main");
+    const [firstLocal, secondLocal] = locals;
+    const hiddenMachine = initial.machines.find((machine) => machine.id === secondLocal!.runnerId)!;
+    await act(async () =>
+      client.updateMachineAccess({
+        deviceId: hiddenMachine.id,
+        expectedRevision: hiddenMachine.access!.revision,
+        policy: { ...hiddenMachine.access!.policy, agents: false },
+      }),
+    );
+    const { environments } = client.getSnapshot();
+    environments.splice(0, environments.length, ...locals, main);
+    await act(async () => root!.unmount());
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root!.render(<Page host={client} />));
+    expect(form.locationId).toBe(main.id);
+    expect(form.locations.map(({ id }) => id)).toEqual([main.id, firstLocal!.id]);
+    expect(form.locations[0]?.title).toBe("Mac mini (Main)");
+    expect(backgroundNote).toBe("Runs on Mac mini (Main). Ask your agent to change these.");
   });
 });

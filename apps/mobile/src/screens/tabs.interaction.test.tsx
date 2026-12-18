@@ -339,14 +339,18 @@ vi.mock("../ui/pane.js", () => ({
   useContentInsets: () => ({ bottom: 0, left: 0, right: 0, top: 24 }),
 }));
 vi.mock("../ui/vertical-bar.js", () => ({ useVerticalBar: () => harness.verticalBar }));
-vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileState: () => ({
+vi.mock("../ui/mobile-client-context.js", () => {
+  const snapshot = () => ({
     selection: {
       deploymentId: harness.client?.getSnapshot().deploymentId ?? deploymentId,
       hostClient: harness.client,
     },
-  }),
-}));
+  });
+  return {
+    useMobileSelector: (select: (value: unknown) => unknown) => select(snapshot()),
+    useMobileState: snapshot,
+  };
+});
 vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => null,
   useAttachedHost: () => harness.client,

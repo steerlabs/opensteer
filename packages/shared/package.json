@@ -19,6 +19,7 @@
     "./boundedAsyncInbox": "./src/boundedAsyncInbox.ts",
     "./boundedCache": "./src/boundedCache.ts",
     "./boundedJson": "./src/boundedJson.ts",
+    "./browserCookies": "./src/browserCookies.ts",
     "./browserPage": "./src/browserPage.ts",
     "./browserTouch": "./src/browserTouch.ts",
     "./browserPresentation": "./src/browserPresentation.ts",
@@ -94,6 +95,7 @@
   "devDependencies": {
     "@types/mdast": "4.0.4",
     "@types/node": "catalog:",
+    "fastify": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },

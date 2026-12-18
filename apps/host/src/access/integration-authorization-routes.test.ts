@@ -49,10 +49,13 @@ describe("integration authorization transaction routes", () => {
     expect(response.headers.location).toContain("redirect_uri=");
     expect(response.headers["cache-control"]).toBe("no-store");
     expect(response.headers["referrer-policy"]).toBe("no-referrer");
-    expect(response.headers["set-cookie"]).toContain("HttpOnly; SameSite=Lax; Secure");
-    expect(readIntegrationAuthorizationBinding(response.headers["set-cookie"], attemptId)).toBe(
-      browserBinding,
+    expect(response.headers["set-cookie"]).toMatch(
+      /^__Host-opensteer_integration_authorization_[^=]+=.+; Path=\/;/u,
     );
+    expect(response.headers["set-cookie"]).toContain("HttpOnly; SameSite=Lax; Secure");
+    expect(
+      readIntegrationAuthorizationBinding(response.headers["set-cookie"], attemptId, true),
+    ).toBe(browserBinding);
     expect(launch).toHaveBeenCalledWith({ id: attemptId, launchTicket });
   });
 

@@ -697,7 +697,7 @@ async function functionLocks(client: Client, fingerprint: string): Promise<Funct
             !/perform opensteer_flush_plugin_placement_checks\(\);\s*for authority_owner_id in/u.test(
               flush,
             ) ||
-            // One row per plugin before 0222; since then one per installation, locked in
+            // One row per plugin before 0224; since then one per installation, locked in
             // plugin then installation order and joined back by installation.
             !/order by placement\.plugin_id(?:, placement\.installation_id)? for no key update of placement\s*\)\s*update plugin_servers placement[\s\S]*?from locked where placement\.(plugin_id|installation_id) = locked\.\1;/u.test(
               placements,
