@@ -56,6 +56,7 @@ const reasons = {
 const allowed: Readonly<Record<string, { readonly count: number; readonly reason: string }>> = {
   "apps/desktop/src/app/background-mode.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/apple-data/apple-data-helper.ts": { count: 3, reason: reasons.desktop },
+  "apps/desktop/src/apple-data/earlier-helper.ts": { count: 3, reason: reasons.desktop },
   "apps/desktop/src/app/local-stop.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/app/menu-bar.ts": { count: 4, reason: reasons.desktop },
   "apps/desktop/src/app/quit-routing.ts": { count: 1, reason: reasons.desktop },
