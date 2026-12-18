@@ -958,22 +958,14 @@ async function recountPendingRequests(
     .set({ pendingRequestCount: pending })
     .where("id", "=", threadId)
     .where("pendingRequestCount", "<>", pending)
-    .returning([
-      "id",
-      "pendingRequestCount",
-      "doneAt",
-      "status",
-      "failureCode",
-      "usageLimitResetAt",
-    ])
+    .returning(["id", "pendingRequestCount", "doneAt", "status", "failureCode"])
     .executeTakeFirst();
   if (
     changed &&
     changed.pendingRequestCount === 0 &&
     changed.doneAt === null &&
     changed.status === "failed" &&
-    changed.failureCode === harnessUsageLimitFailureCode &&
-    changed.usageLimitResetAt !== null
+    changed.failureCode === harnessUsageLimitFailureCode
   )
     mutation.react({ type: "usageLimitRecoveryChanged" });
   return changed !== undefined;
