@@ -662,6 +662,7 @@ interface ActiveTurn {
   readonly subagents: Set<string>;
   readonly childIds: Set<string>;
   readonly childSessionIds: Set<string>;
+  readonly deferredChildApprovals: ApprovalRequestParams[];
   beforeStart?: Array<(active: ActiveTurn) => void>;
   guidance?: GuidanceTicket;
   interruptRequested: boolean;
@@ -761,6 +762,7 @@ class MuseHarnessSession implements HarnessSession {
       subagents: new Set(),
       childIds: new Set(),
       childSessionIds: new Set(),
+      deferredChildApprovals: [],
     };
     this.#active = active;
     const abort = () => {
@@ -1165,6 +1167,23 @@ class MuseHarnessSession implements HarnessSession {
         this.#item(active, parseMuseItem(parsed.data.item), method);
       return;
     }
+    if (method === "approval/resolved") {
+      if (
+        active.deferredChildApprovals.length > 0 &&
+        typeof params === "object" &&
+        params !== null &&
+        "approvalId" in params &&
+        typeof params.approvalId === "string"
+      ) {
+        const approvalId = params.approvalId;
+        for (let i = active.deferredChildApprovals.length - 1; i >= 0; i -= 1) {
+          if (active.deferredChildApprovals[i]?.approvalId === approvalId) {
+            active.deferredChildApprovals.splice(i, 1);
+          }
+        }
+      }
+      return;
+    }
     if (method === "turn/completed") {
       const completed = parseMuseTurnCompleted(params);
       if (completed.turnId !== active.turnId) return;
@@ -1291,6 +1310,8 @@ class MuseHarnessSession implements HarnessSession {
           result !== undefined ? { result } : {},
         );
         this.#settleBackground(active);
+      } else {
+        this.#flushDeferredApprovals(active);
       }
       return;
     }
@@ -1370,6 +1391,7 @@ class MuseHarnessSession implements HarnessSession {
             );
         } else finish(child.failureReason ?? null);
       }
+      if (!complete) this.#flushDeferredApprovals(active);
       if (complete) {
         active.settledNodes.add(workflowKey);
         active.nodes.complete(
@@ -1426,6 +1448,42 @@ class MuseHarnessSession implements HarnessSession {
     );
   }
 
+  #deferChildApproval(active: ActiveTurn, request: ApprovalRequestParams): void {
+    const existing = active.deferredChildApprovals.findIndex(
+      (candidate) => candidate.approvalId === request.approvalId,
+    );
+    if (existing !== -1) active.deferredChildApprovals[existing] = request;
+    else active.deferredChildApprovals.push(request);
+  }
+
+  #routeApproval(active: ActiveTurn, request: ApprovalRequestParams): boolean {
+    if (this.#acceptsApproval(active, request)) {
+      this.#dispatchApproval(request);
+      return true;
+    }
+    if (request.subagentOrigin) {
+      this.#deferChildApproval(active, request);
+      return true;
+    }
+    return false;
+  }
+
+  #flushDeferredApprovals(active: ActiveTurn): void {
+    if (active.deferredChildApprovals.length === 0) return;
+    const remaining: ApprovalRequestParams[] = [];
+    const ready: ApprovalRequestParams[] = [];
+    for (const request of active.deferredChildApprovals) {
+      if (this.#acceptsApproval(active, request)) ready.push(request);
+      else remaining.push(request);
+    }
+    if (ready.length === 0) return;
+    active.deferredChildApprovals.splice(0, active.deferredChildApprovals.length, ...remaining);
+    for (const request of ready) {
+      if (active.terminal) break;
+      this.#dispatchApproval(request);
+    }
+  }
+
   #dispatchApproval(request: ApprovalRequestParams): void {
     const tools = this.#context.agentTools.tools;
     const tool = museToolIdentity(request.toolName, tools);
@@ -1449,14 +1507,13 @@ class MuseHarnessSession implements HarnessSession {
       if (!active || active.terminal) throw new Error("Muse Code requested approval outside a Run");
       if (active.beforeStart) {
         active.beforeStart.push((started) => {
-          if (this.#acceptsApproval(started, request)) this.#dispatchApproval(request);
+          this.#routeApproval(started, request);
         });
         return {};
       }
-      if (!active.turnId || !this.#acceptsApproval(active, request)) {
+      if (!active.turnId || !this.#routeApproval(active, request)) {
         throw new Error("Muse Code requested approval for another turn");
       }
-      this.#dispatchApproval(request);
       return {};
     }
     if (method === "userInput/request") {

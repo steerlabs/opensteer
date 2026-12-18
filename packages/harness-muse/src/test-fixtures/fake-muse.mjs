@@ -377,6 +377,50 @@ function serve() {
           },
         });
       }
+      if (scenario === "early-child-approval-before-item") {
+        send({
+          jsonrpc: "2.0",
+          id: 97,
+          method: "approval/request",
+          params: {
+            approvalId: "early-child-approval-1",
+            availableChoices: [
+              {
+                acceptsFeedback: false,
+                choiceId: "approve-once",
+                decision: "approved",
+                label: "Allow once",
+                scope: "once",
+              },
+            ],
+            currentRequirementId: { approvalId: "early-child-approval-1", sourceIndex: 0 },
+            itemId: "tool-item-early-child",
+            rawArgs: "pwd",
+            sessionId,
+            subagentOrigin: {
+              childRunId: "early-child-run-1",
+              childSessionId: "019a6666-6666-7666-8666-666666666666",
+              subagentId: "early-child-1",
+            },
+            subject: { command: "pwd", kind: "command" },
+            toolCallId: "tool-call-early-child",
+            toolName: "shell",
+            turnId: "019a7777-7777-7777-8777-777777777777",
+          },
+        });
+        notification("item/started", {
+          item: {
+            childSessionId: "019a6666-6666-7666-8666-666666666666",
+            itemId: "early-subagent-item",
+            kind: "subagent",
+            objective: "Check early child",
+            revision: 1,
+            status: "running",
+            subagentId: "early-child-1",
+            turnId,
+          },
+        });
+      }
       response(id, {
         commandId: params.commandId,
         disposition: "started",
@@ -384,7 +428,13 @@ function serve() {
         status: "accepted",
         turnId,
       });
-      if (scenario === "early-output" || scenario === "early-approval") return;
+      if (
+        scenario === "early-output" ||
+        scenario === "early-approval" ||
+        scenario === "early-child-approval-before-item"
+      ) {
+        return;
+      }
       queueMicrotask(() => {
         notification("turn/started", {
           commandId: params.commandId,
@@ -580,6 +630,51 @@ function serve() {
             item: { ...base, revision: 2, status: "inProgress", children: [child] },
           });
           finishTurn();
+          return;
+        }
+        if (scenario === "child-approval-before-item") {
+          send({
+            jsonrpc: "2.0",
+            id: 96,
+            method: "approval/request",
+            params: {
+              approvalId: "child-approval-before-item-1",
+              availableChoices: [
+                {
+                  acceptsFeedback: false,
+                  choiceId: "approve-once",
+                  decision: "approved",
+                  label: "Allow once",
+                  scope: "once",
+                },
+              ],
+              currentRequirementId: { approvalId: "child-approval-before-item-1", sourceIndex: 0 },
+              itemId: "tool-item-child-before",
+              rawArgs: "pwd",
+              sessionId,
+              subagentOrigin: {
+                childRunId: "child-before-run-1",
+                childSessionId: "019a8888-8888-7888-8888-888888888888",
+                subagentId: "child-before-1",
+              },
+              subject: { command: "pwd", kind: "command" },
+              toolCallId: "tool-call-child-before",
+              toolName: "shell",
+              turnId: "019a9999-9999-7999-8999-999999999999",
+            },
+          });
+          notification("item/started", {
+            item: {
+              childSessionId: "019a8888-8888-7888-8888-888888888888",
+              itemId: "child-before-item",
+              kind: "subagent",
+              objective: "Check child after approval",
+              revision: 1,
+              status: "running",
+              subagentId: "child-before-1",
+              turnId,
+            },
+          });
           return;
         }
         if (scenario === "workflow-child-approval") {
@@ -780,6 +875,31 @@ function serve() {
       // Muse can apply a decision and finish before it answers the command.
       if (scenario === "child-approval-session") setTimeout(accepted, 200);
       else accepted();
+      if (
+        scenario === "early-child-approval-before-item" ||
+        scenario === "child-approval-before-item"
+      ) {
+        const early = scenario === "early-child-approval-before-item";
+        queueMicrotask(() => {
+          notification("item/completed", {
+            item: {
+              childSessionId: early
+                ? "019a6666-6666-7666-8666-666666666666"
+                : "019a8888-8888-7888-8888-888888888888",
+              controlStatus: "closed",
+              itemId: early ? "early-subagent-item" : "child-before-item",
+              kind: "subagent",
+              objective: early ? "Check early child" : "Check child after approval",
+              revision: 2,
+              status: "completed",
+              subagentId: early ? "early-child-1" : "child-before-1",
+              turnId,
+            },
+          });
+          finishTurn();
+        });
+        return;
+      }
       if (scenario === "early-approval") {
         queueMicrotask(finishTurn);
         return;

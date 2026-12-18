@@ -547,6 +547,61 @@ describe("Muse Code sessions", () => {
     );
   });
 
+  it.each([
+    ["early-child-approval-before-item", "early-child-approval-1", "early-child-1"],
+    ["child-approval-before-item", "child-approval-before-item-1", "child-before-1"],
+  ] as const)(
+    "defers and dispatches a child approval arriving before its subagent item (%s)",
+    async (scenario, approvalId, subagentId) => {
+      const fixture = await setup(scenario);
+      const adapter = await fixture.driver.create({
+        config: {},
+        instanceId: fixture.context.harnessInstanceId,
+        sourceId: "meta",
+      });
+      const session = await adapter.startSession({
+        ...fixture.context,
+        accessMode: "approval-required",
+      });
+      const observer = observe(session.events);
+      const running = session.execute(fixture.turn("hello"));
+      try {
+        const opened = await withTimeout(observer.waitFor("request.opened"), 2_000, {
+          timeoutError: () => new Error(`Muse dropped child approval for ${scenario}`),
+        });
+        expect(opened.data.request.originatingNodeId).toBeTruthy();
+        await session.resolveRequest(opened.data.request.id, {
+          kind: "choice",
+          optionId: "approve-once",
+        });
+        await withTimeout(running, 2_000, {
+          timeoutError: () => new Error(`Muse did not finish after decision for ${scenario}`),
+        });
+      } finally {
+        await adapter.close();
+        await observer.done;
+      }
+      const messages = await fixture.messages();
+      expect(messages).toContainEqual(
+        expect.objectContaining({
+          message: expect.objectContaining({
+            method: "approval/decide",
+            params: expect.objectContaining({ approvalId, choiceId: "approve-once" }),
+          }),
+        }),
+      );
+      expect(observer.events).toContainEqual(
+        expect.objectContaining({
+          type: "node.started",
+          data: expect.objectContaining({ nativeRef: subagentId }),
+        }),
+      );
+      expect(observer.events).toContainEqual(
+        expect.objectContaining({ type: "run.completed", data: { status: "completed" } }),
+      );
+    },
+  );
+
   it("auto-approves workflow child approvals carrying the child's own turnId in full-access", async () => {
     const fixture = await setup("workflow-child-approval");
     const adapter = await fixture.driver.create({
