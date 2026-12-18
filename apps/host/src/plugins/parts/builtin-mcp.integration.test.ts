@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
@@ -50,6 +51,14 @@ it("uses the device's tools across access edits, calls, reconnect and downgrade"
       },
     );
   };
+  await db
+    .updateTable("runners")
+    .set({
+      capabilities: sql`'["builtin-plugins-v1"]'::jsonb`,
+      moduleDescriptors: sql`'{"integrations":{"platform":"darwin","protocolVersion":2}}'::jsonb`,
+    })
+    .where("id", "=", runnerId)
+    .execute();
   await edit("allow");
   const hub = new ComputerAppHub({
     knownDefinitionIds: () => new Set([pluginId]),
@@ -107,9 +116,6 @@ it("uses the device's tools across access edits, calls, reconnect and downgrade"
       },
     };
   });
-  const invoke = vi
-    .spyOn(hub, "send")
-    .mockResolvedValue({ outcome: Promise.resolve({ kind: "ok", value: { legacy: true } }) });
   const store = new IntegrationPlatformStore(db);
   const builtins = new BuiltinMcp(db, hub);
   const service = new DeviceService({
@@ -130,10 +136,11 @@ it("uses the device's tools across access edits, calls, reconnect and downgrade"
     (await list({ kind: "person", ownerUserId: userId })).filter(
       (t) => t.installation.name === pluginId,
     );
-  const previous = (await calendar())[0]!;
+  expect(await calendar()).toEqual([]);
   const caller = { run: null, agentBindingId: "test", authorize: vi.fn(async () => {}) };
   await builtins.refresh(runnerId);
   expect((await calendar()).map((t) => t.tool.name)).toEqual(["from_device_1"]);
+  const previous = (await calendar())[0]!;
   await edit("ask");
   expect(await calendar()).toEqual([]);
   expect(
@@ -185,22 +192,27 @@ it("uses the device's tools across access edits, calls, reconnect and downgrade"
     { structuredContent: { success: true } },
   ]);
   expect(opens).toHaveBeenCalledTimes(count + 1);
-  expect(invoke).not.toHaveBeenCalled();
   peer.build = "2";
   peer.connection = RunnerAuxiliaryStreamIdSchema.parse("rax_" + randomUUID());
   await builtins.refresh(runnerId);
   expect((await calendar()).map((t) => t.tool.name)).toEqual(["from_device_2"]);
   expect(sent.filter((m) => m === "tools/list")).toHaveLength(count * 2 + 1);
   peer.capable = false;
+  await db
+    .updateTable("runners")
+    .set({ capabilities: sql`'[]'::jsonb` })
+    .where("id", "=", runnerId)
+    .execute();
   await builtins.refresh(runnerId);
   expect(opens).toHaveBeenCalledTimes(count * 2 + 1);
-  expect((await calendar()).map((t) => t.tool.name)).toContain(previous.tool.name);
-  const legacy = (await calendar()).find((t) => t.tool.name === "list_calendars")!;
-  expect(await service.callTool(legacy, {}, caller)).toMatchObject({
-    structuredContent: { legacy: true },
-  });
-  expect(invoke).toHaveBeenCalledWith(
-    expect.objectContaining({ operation: "list_calendars", contract: expect.any(String) }),
-  );
+  expect(await calendar()).toEqual([]);
+  await expect(service.callTool(tool, {}, caller)).rejects.toThrow("Update Opensteer on this Mac");
+  expect(
+    await db
+      .selectFrom("integrationTools")
+      .select("id")
+      .where("connectionId", "=", tool.grant.connectionId!)
+      .execute(),
+  ).toEqual([]);
   hub.close();
 });

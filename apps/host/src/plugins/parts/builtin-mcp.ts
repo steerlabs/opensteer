@@ -89,8 +89,7 @@ export class BuiltinMcp {
     if (!device || !current()) return;
     const keys = devicePlugins(device.platform).map(({ id }) => id);
     if (!peer.capable) {
-      // Kept for 0.1.998: remove downgrade reconciliation after retiring invoke.
-      await this.#save(runnerId, new Map(keys.map((key) => [key, null])), current);
+      await this.#save(runnerId, new Map(keys.map((key) => [key, []])), current);
       return;
     }
     const errors = await this.#list(deviceId, runnerId, keys, current, sessions, firstRetryMs);
@@ -154,7 +153,7 @@ export class BuiltinMcp {
 
   async #save(
     runnerId: RunnerId,
-    lists: ReadonlyMap<string, ComputerAppOperation[] | null>,
+    lists: ReadonlyMap<string, ComputerAppOperation[]>,
     current: () => boolean,
   ) {
     if (!current() || !lists.size) return;
@@ -211,13 +210,13 @@ export class BuiltinMcp {
     pluginId: string,
     sessions: Map<string, Session>,
   ) {
-    const current = () => this.#peers.get(runnerId) === sessions && this.capable(runnerId);
+    const current = () => this.#peers.get(runnerId) === sessions && this.#capable(runnerId);
     const session = await this.#open(deviceId, runnerId, pluginId, current, sessions);
     await this.#save(runnerId, new Map([[pluginId, session.operations]]), current);
     session.ready = true;
   }
 
-  capable(runnerId: RunnerId) {
+  #capable(runnerId: RunnerId) {
     return this.#hub.builtinPeer(runnerId)?.capable === true;
   }
 
@@ -237,7 +236,7 @@ export class BuiltinMcp {
     let reopening = session?.reopening;
     // Turning device access off closes open calls. Once allowed again, only this plugin
     // needs a new session, on this same stream.
-    if (!session && sessions && this.capable(runnerId)) {
+    if (!session && sessions && this.#capable(runnerId)) {
       reopening = this.#reopen(input.deviceId, runnerId, pluginId, sessions);
       session = sessions.get(pluginId);
       if (session) session.reopening = reopening;

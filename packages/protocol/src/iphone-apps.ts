@@ -31,7 +31,7 @@ export function runnerDescriptorProfileRefusal(
   if (profile === "android-screen") return isAndroidScreenDescriptor(descriptor) ? null : mismatch;
   if (
     descriptor.runnerKind !== "local" ||
-    descriptor.capabilities.length !== 0 ||
+    descriptor.capabilities.some((capability) => capability !== "builtin-plugins-v1") ||
     descriptor.device?.form !== "phone" ||
     descriptor.device.platform !== "ios" ||
     !modules.includes("integrations") ||

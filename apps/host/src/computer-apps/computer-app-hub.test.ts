@@ -17,7 +17,6 @@ import {
   RunnerBootIdSchema,
   RunnerConnectionIdSchema,
   RunnerConnectionLeaseIdSchema,
-  type ComputerAppErrorCode,
   type HostIntegrationsOperation,
   type IntegrationsModuleEvent,
   type MachineAppStatus,
@@ -28,17 +27,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ComputerAppHub,
   ComputerAppSubmissionNotStartedError,
-  computerAppSubmitTimeoutMs,
   computerUseAnswerGraceMs,
   type ComputerAppControlPeer,
-  type ComputerAppInvokeInput,
-  type ComputerAppInvokeOutcome,
   type ComputerUseSendInput,
 } from "./computer-app-hub.js";
 import { releasedRunnerCapabilities } from "./released-runner.test-support.js";
 
 const messages = "apple-messages";
-const contract = "a".repeat(43);
 
 function integrationsStream(input: {
   readonly runnerId: RunnerId;
@@ -131,20 +126,6 @@ function computerUseResultFrame(
   };
 }
 
-function resultFrame(
-  stream: RunnerAuxiliaryStream,
-  requestId: RunnerAuxiliaryRequestId,
-  result: Extract<IntegrationsModuleEvent, { type: "runner.integrations.result" }>["result"],
-): IntegrationsModuleEvent {
-  return {
-    ...stream.fence,
-    module: "integrations",
-    requestId,
-    result,
-    type: "runner.integrations.result",
-  };
-}
-
 function ready(definitionId: string): MachineAppStatus {
   return {
     definitionId,
@@ -157,14 +138,6 @@ function ready(definitionId: string): MachineAppStatus {
       },
     ],
   };
-}
-
-/** The last invoke a peer was sent, which is what a result has to name. */
-function lastRequestId(peer: ReturnType<typeof controlPeer>): RunnerAuxiliaryRequestId {
-  const invokes = peer.sent.filter((message) => message.type === "host.integrations.invoke");
-  const last = invokes.at(-1);
-  if (!last) throw new Error("No invoke was sent.");
-  return last.requestId;
 }
 
 describe("ComputerAppHub", () => {
@@ -522,19 +495,6 @@ describe("ComputerAppHub", () => {
     });
   });
 
-  function invokeInput(overrides: Partial<ComputerAppInvokeInput> = {}): ComputerAppInvokeInput {
-    return {
-      access: "read",
-      arguments: { limit: 25 },
-      contract,
-      definitionId: messages,
-      effect: "read",
-      operation: "query_messages",
-      runnerId,
-      ...overrides,
-    };
-  }
-
   describe("a Windows or Linux computer's desktop entry", () => {
     const heldSeat = PhysicalInputSeatLeaseSchema.parse({
       leaseId: "00000000-0000-4000-8000-0000000000c1",
@@ -844,7 +804,7 @@ describe("ComputerAppHub", () => {
       expect(changed).toBe(3);
     });
 
-    it("drops app readiness with duplicate or unknown catalog operations", async () => {
+    it("drops duplicate readiness but accepts device-defined operations", async () => {
       const peer = controlPeer();
       const stream = integrationsStream({ runnerId });
       hub.attach(peer, stream);
@@ -863,11 +823,11 @@ describe("ComputerAppHub", () => {
         statusFrame(stream, [
           {
             definitionId: messages,
-            operations: [{ ...operation, operation: "delete_everything" }],
+            operations: [{ ...operation, operation: "from_newer_device" }],
           },
         ]),
       );
-      expect(hub.appStatus(runnerId, messages)).toBeNull();
+      expect(hub.appStatus(runnerId, messages)?.operations[0]?.operation).toBe("from_newer_device");
     });
 
     it("refuses a frame from a stream it never admitted", async () => {
@@ -1102,343 +1062,6 @@ describe("ComputerAppHub", () => {
     });
   });
 
-  describe("invoking", () => {
-    it("answers offline when no stream is attached, without sending anything", async () => {
-      expect(await hub.invoke(invokeInput())).toEqual({
-        code: "offline",
-        kind: "error",
-        message: "That computer is offline.",
-        retryable: true,
-      });
-    });
-
-    it("sends one fenced invoke and resolves with its value", async () => {
-      const peer = controlPeer();
-      const stream = integrationsStream({ runnerId });
-      hub.attach(peer, stream);
-      const pending = hub.invoke(invokeInput());
-      await vi.advanceTimersByTimeAsync(0);
-      const sent = peer.sent[0];
-      expect(sent).toMatchObject({
-        access: "read",
-        arguments: { limit: 25 },
-        auxiliaryStreamId: stream.fence.auxiliaryStreamId,
-        contract,
-        definitionId: messages,
-        module: "integrations",
-        operation: "query_messages",
-        timeoutMs: 60_000,
-        type: "host.integrations.invoke",
-      });
-      await hub.handleMessage(
-        peer,
-        stream,
-        resultFrame(stream, lastRequestId(peer), { kind: "ok", value: { conversations: [] } }),
-      );
-      expect(await pending).toEqual({ kind: "ok", value: { conversations: [] } });
-    });
-
-    it.each([
-      ["invalid-arguments", false],
-      ["permission-required", false],
-      ["unsupported", false],
-      ["busy", true],
-      ["failed", false],
-      ["outcome-unknown", false],
-    ] as const)("passes a %s result through as retryable=%s", async (code, retryable) => {
-      const peer = controlPeer();
-      const stream = integrationsStream({ runnerId });
-      hub.attach(peer, stream);
-      const pending = hub.invoke(invokeInput());
-      await vi.advanceTimersByTimeAsync(0);
-      await hub.handleMessage(
-        peer,
-        stream,
-        resultFrame(stream, lastRequestId(peer), {
-          code: code satisfies ComputerAppErrorCode,
-          kind: "error",
-          message: "Messages said no.",
-        }),
-      );
-      expect(await pending).toEqual({
-        code,
-        kind: "error",
-        message: "Messages said no.",
-        retryable,
-      });
-    });
-
-    it("refuses a fifth concurrent call and frees the slot when one finishes", async () => {
-      const peer = controlPeer();
-      const stream = integrationsStream({ runnerId });
-      hub.attach(peer, stream);
-      const inFlight: Promise<ComputerAppInvokeOutcome>[] = [];
-      for (let index = 0; index < 4; index += 1) inFlight.push(hub.invoke(invokeInput()));
-      await vi.advanceTimersByTimeAsync(0);
-      expect(peer.sent).toHaveLength(4);
-
-      expect(await hub.invoke(invokeInput())).toEqual({
-        code: "busy",
-        kind: "error",
-        message: "That computer is already running as many requests as it accepts.",
-        retryable: true,
-      });
-      expect(peer.sent).toHaveLength(4);
-
-      await hub.handleMessage(
-        peer,
-        stream,
-        resultFrame(stream, lastRequestId(peer), { kind: "ok", value: null }),
-      );
-      expect(await inFlight[3]).toEqual({ kind: "ok", value: null });
-      const admitted = hub.invoke(invokeInput());
-      await vi.advanceTimersByTimeAsync(0);
-      expect(peer.sent).toHaveLength(5);
-      await hub.handleMessage(
-        peer,
-        stream,
-        resultFrame(stream, lastRequestId(peer), { kind: "ok", value: 1 }),
-      );
-      expect(await admitted).toEqual({ kind: "ok", value: 1 });
-    });
-
-    it("gives up on a read at its deadline and tells the computer to stop", async () => {
-      const peer = controlPeer();
-      const stream = integrationsStream({ runnerId });
-      hub.attach(peer, stream);
-      const pending = hub.invoke(invokeInput({ timeoutMs: 5_000 }));
-      await vi.advanceTimersByTimeAsync(0);
-      const requestId = lastRequestId(peer);
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(await pending).toEqual({
-        code: "lost",
-        kind: "error",
-        message: "That computer did not answer in time.",
-        retryable: true,
-      });
-      expect(peer.sent.at(-1)).toMatchObject({
-        module: "integrations",
-        requestId,
-        type: "host.integrations.cancel",
-      });
-    });
-
-    it("reports a write whose deadline passed as unknown rather than failed", async () => {
-      const peer = controlPeer();
-      const stream = integrationsStream({ runnerId });
-      hub.attach(peer, stream);
-      const pending = hub.invoke(
-        invokeInput({ effect: "write", operation: "send_message", timeoutMs: 5_000 }),
-      );
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(await pending).toEqual({
-        code: "outcome-unknown",
-        kind: "error",
-        message: "That computer did not answer in time.",
-        retryable: false,
-      });
-    });
-
-    it("caps the deadline the computer is given at the protocol maximum", async () => {
-      const peer = controlPeer();
-      const stream = integrationsStream({ runnerId });
-      hub.attach(peer, stream);
-      const pending = hub.invoke(invokeInput({ timeoutMs: 600_000 }));
-      await vi.advanceTimersByTimeAsync(0);
-      expect(peer.sent[0]).toMatchObject({ timeoutMs: 60_000 });
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect((await pending).kind).toBe("error");
-    });
-
-    it("answers an aborted read as lost and an aborted write as unknown", async () => {
-      const peer = controlPeer();
-      const stream = integrationsStream({ runnerId });
-      hub.attach(peer, stream);
-      const readAbort = new AbortController();
-      const writeAbort = new AbortController();
-      const read = hub.invoke(invokeInput({ signal: readAbort.signal }));
-      const write = hub.invoke(
-        invokeInput({ effect: "write", operation: "send_message", signal: writeAbort.signal }),
-      );
-      await vi.advanceTimersByTimeAsync(0);
-      readAbort.abort();
-      writeAbort.abort();
-      expect(await read).toEqual({
-        code: "lost",
-        kind: "error",
-        message: "The request was cancelled.",
-        retryable: true,
-      });
-      expect(await write).toEqual({
-        code: "outcome-unknown",
-        kind: "error",
-        message: "The request was cancelled.",
-        retryable: false,
-      });
-      expect(
-        peer.sent.filter((message) => message.type === "host.integrations.cancel"),
-      ).toHaveLength(2);
-    });
-
-    it("sends nothing for a call that was already cancelled", async () => {
-      const peer = controlPeer();
-      hub.attach(peer, integrationsStream({ runnerId }));
-      const aborted = AbortSignal.abort();
-      expect(await hub.invoke(invokeInput({ effect: "write", signal: aborted }))).toEqual({
-        code: "lost",
-        kind: "error",
-        message: "The request was cancelled before it was sent.",
-        retryable: true,
-      });
-      expect(peer.sent).toHaveLength(0);
-    });
-
-    it("reports a rejected write submission as unknown because delivery was attempted", async () => {
-      const peer = controlPeer({ fail: true });
-      hub.attach(peer, integrationsStream({ runnerId }));
-      expect(await hub.invoke(invokeInput({ effect: "write", operation: "send_message" }))).toEqual(
-        {
-          code: "outcome-unknown",
-          kind: "error",
-          message: "That computer's connection ended while the request was being sent.",
-          retryable: false,
-        },
-      );
-    });
-
-    it("keeps a write retryable when the socket refuses it before submission", async () => {
-      let peer!: ReturnType<typeof controlPeer>;
-      peer = controlPeer({
-        notSubmitted: { code: 4009, reason: "slow module consumer" },
-        // A transport may publish its close immediately. The invoke must be
-        // settled as unsent before that detach applies the in-flight loss rule.
-        onClose: () => hub.detach(peer, "transport-disconnected"),
-      });
-      hub.attach(peer, integrationsStream({ runnerId }));
-      expect(await hub.invoke(invokeInput({ effect: "write", operation: "send_message" }))).toEqual(
-        {
-          code: "offline",
-          kind: "error",
-          message: "That computer's connection ended before the request was sent.",
-          retryable: true,
-        },
-      );
-      expect(peer.sent).toHaveLength(0);
-      expect(peer.closes).toEqual([{ code: 4009, reason: "slow module consumer" }]);
-    });
-
-    it("keeps a rejected read submission retryable", async () => {
-      const peer = controlPeer({ fail: true });
-      hub.attach(peer, integrationsStream({ runnerId }));
-      expect(await hub.invoke(invokeInput())).toEqual({
-        code: "offline",
-        kind: "error",
-        message: "That computer's connection ended while the request was being sent.",
-        retryable: true,
-      });
-    });
-
-    it("ends a read as lost and a write as unknown when the stream goes", async () => {
-      const peer = controlPeer();
-      const stream = integrationsStream({ runnerId });
-      hub.attach(peer, stream);
-      const read = hub.invoke(invokeInput());
-      const write = hub.invoke(invokeInput({ effect: "write", operation: "send_message" }));
-      await vi.advanceTimersByTimeAsync(0);
-      hub.detach(peer, "transport-disconnected");
-      expect(await read).toEqual({
-        code: "lost",
-        kind: "error",
-        message: "That computer went offline.",
-        retryable: true,
-      });
-      expect(await write).toEqual({
-        code: "outcome-unknown",
-        kind: "error",
-        message: "That computer went offline.",
-        retryable: false,
-      });
-    });
-
-    it("says a revoked computer was removed rather than that it went offline", async () => {
-      const peer = controlPeer();
-      hub.attach(peer, integrationsStream({ runnerId }));
-      const pending = hub.invoke(invokeInput());
-      await vi.advanceTimersByTimeAsync(0);
-      hub.detachRunner(runnerId, "revoked");
-      expect(await pending).toEqual({
-        code: "lost",
-        kind: "error",
-        message: "That computer was removed.",
-        retryable: true,
-      });
-      expect(peer.closes).toEqual([{ code: 4003, reason: "integrations stream revoked" }]);
-    });
-
-    it("ends a superseded stream's calls and starts the new one empty", async () => {
-      const first = controlPeer();
-      const firstStream = integrationsStream({ runnerId });
-      hub.attach(first, firstStream);
-      await hub.handleMessage(first, firstStream, statusFrame(firstStream, [ready(messages)]));
-      const pending = hub.invoke(invokeInput({ effect: "write", operation: "send_message" }));
-      await vi.advanceTimersByTimeAsync(0);
-      const stale = lastRequestId(first);
-
-      // What the registry does on supersession: the old stream is reported lost
-      // and the new one attaches.
-      hub.detachRunner(runnerId, "superseded");
-      const second = controlPeer();
-      const secondStream = integrationsStream({ runnerId });
-      hub.attach(second, secondStream);
-
-      expect(await pending).toEqual({
-        code: "outcome-unknown",
-        kind: "error",
-        message: "That computer went offline.",
-        retryable: false,
-      });
-      expect(hub.status(runnerId)).toEqual([]);
-      // The old computer's answer arrives late; it belongs to nothing here.
-      await expect(
-        hub.handleMessage(
-          first,
-          firstStream,
-          resultFrame(firstStream, stale, { kind: "ok", value: "sent" }),
-        ),
-      ).rejects.toThrow("not attached");
-      expect(hub.status(runnerId)).toEqual([]);
-    });
-
-    it("ignores a result whose request this stream no longer holds", async () => {
-      const peer = controlPeer();
-      const stream = integrationsStream({ runnerId });
-      hub.attach(peer, stream);
-      const pending = hub.invoke(invokeInput());
-      await vi.advanceTimersByTimeAsync(0);
-      const requestId = lastRequestId(peer);
-      await hub.handleMessage(
-        peer,
-        stream,
-        resultFrame(stream, requestId, { kind: "ok", value: "first" }),
-      );
-      expect(await pending).toEqual({ kind: "ok", value: "first" });
-      // A duplicate, and an id this Host never minted, are both simply dropped.
-      await hub.handleMessage(
-        peer,
-        stream,
-        resultFrame(stream, requestId, { kind: "ok", value: "second" }),
-      );
-      await hub.handleMessage(
-        peer,
-        stream,
-        resultFrame(stream, "cai:unknown" as RunnerAuxiliaryRequestId, {
-          kind: "ok",
-          value: "third",
-        }),
-      );
-    });
-  });
-
   describe("admission", () => {
     it("serialises one computer's turns", async () => {
       const order: string[] = [];
@@ -1459,66 +1082,6 @@ describe("ComputerAppHub", () => {
       release();
       await Promise.all([first, second]);
       expect(order).toEqual(["first-in", "first-out", "second"]);
-    });
-
-    it("lets go of the turn once the frame is sent, before the answer arrives", async () => {
-      const peer = controlPeer();
-      const stream = integrationsStream({ runnerId });
-      hub.attach(peer, stream);
-      const order: string[] = [];
-      const sent = await hub.withRunnerAdmission(runnerId, async () => {
-        order.push("admitted");
-        return hub.send(invokeInput());
-      });
-      await hub.withRunnerAdmission(runnerId, () => {
-        order.push("disconnect");
-      });
-      expect(order).toEqual(["admitted", "disconnect"]);
-      await hub.handleMessage(
-        peer,
-        stream,
-        resultFrame(stream, lastRequestId(peer), { kind: "ok", value: "late" }),
-      );
-      expect(await sent.outcome).toEqual({ kind: "ok", value: "late" });
-    });
-
-    it("drops a peer whose invoke submission stalls and releases admission", async () => {
-      let settleSend!: () => void;
-      const stalled = new Promise<void>((resolve) => {
-        settleSend = resolve;
-      });
-      const peer = controlPeer({ send: () => stalled });
-      hub.attach(peer, integrationsStream({ runnerId }));
-      const order: string[] = [];
-      const first = hub.withRunnerAdmission(runnerId, async () => {
-        order.push("invoke");
-        return hub.send(
-          invokeInput({ effect: "write", operation: "send_message", timeoutMs: 1_000 }),
-        );
-      });
-      const second = hub.withRunnerAdmission(runnerId, () => {
-        order.push("queued");
-      });
-
-      await vi.advanceTimersByTimeAsync(computerAppSubmitTimeoutMs);
-      const sent = await first;
-      await second;
-      expect(await sent.outcome).toEqual({
-        code: "outcome-unknown",
-        kind: "error",
-        message: "That computer's connection stalled while the request was being sent.",
-        retryable: false,
-      });
-      expect(order).toEqual(["invoke", "queued"]);
-      expect(peer.closes).toEqual([
-        { code: 1011, reason: "integrations stream submission timed out" },
-      ]);
-      expect(hub.status(runnerId)).toBeNull();
-
-      settleSend();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(await sent.outcome).toMatchObject({ code: "outcome-unknown" });
-      expect(peer.closes).toHaveLength(1);
     });
   });
 
@@ -1837,15 +1400,9 @@ describe("ComputerAppHub", () => {
     const peer = controlPeer();
     const stream = integrationsStream({ runnerId });
     hub.attach(peer, stream);
-    const read = hub.invoke(invokeInput());
-    const write = hub.invoke(invokeInput({ effect: "write", operation: "send_message" }));
-    await vi.advanceTimersByTimeAsync(0);
     hub.close();
-    expect(await read).toMatchObject({ code: "lost", message: "Opensteer is shutting down." });
-    expect(await write).toMatchObject({ code: "outcome-unknown" });
     expect(peer.closes).toEqual([{ code: 1001, reason: "Host stopping" }]);
     expect(hub.status(runnerId)).toBeNull();
-    expect(await hub.invoke(invokeInput())).toMatchObject({ code: "offline" });
   });
 });
 
@@ -3425,15 +2982,6 @@ describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
     hub.attach(macPeer, macStream);
     hub.attach(appPeer, appStream);
     await hub.refreshDeviceDrivers();
-    const appCall = await hub.send({
-      access: "read",
-      arguments: {},
-      contract: "example-data-app:read",
-      definitionId: "example-data-app",
-      effect: "read",
-      operation: "read",
-      runnerId: app,
-    });
     const screenCall = await hub.sendComputerUse({
       access: "read",
       app: null,
@@ -3457,7 +3005,6 @@ describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
     });
     expect(accessChecks).toContainEqual({ deviceId: phone, definitionId: "iphone-screen" });
     await hub.disableAgentAccess(phone);
-    expect(await appCall.outcome).toMatchObject({ kind: "error", message: /turned off/ });
     expect(await screenCall.outcome).toMatchObject({ kind: "error", message: /turned off/ });
     // Unrelated Mac call on the same Mac runner is untouched.
     let macSettled = false;

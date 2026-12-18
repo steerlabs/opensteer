@@ -494,6 +494,27 @@ export class PluginToolHandlers {
       const visible = resolved.map((r) =>
         r && (!grant || grantHolds(grant, r.plugin, false)) ? r : null,
       );
+      // An old device has no tools to resolve. A caller that can see that
+      // device's plugin can still learn why its previously known path stopped working.
+      const missing = new Set(
+        paths.flatMap((path, index) => {
+          if (resolved[index]) return [];
+          const { namespace } = parseToolPath(path);
+          return namespace?.startsWith("local-") ? [namespace] : [];
+        }),
+      );
+      if (missing.size && o.localProviders) {
+        for (const provider of await o.localProviders.providers(o.authority.admit(call.caller))) {
+          if (
+            provider.id.startsWith("app_device_") &&
+            !provider.tools.length &&
+            provider.blocked?.code === "unavailable" &&
+            (!grant || grantHolds(grant, provider.id, false)) &&
+            missing.has(localNamespace(provider.slug, provider.id))
+          )
+            throw new ToolBlockedError(provider.blocked);
+        }
+      }
       const plugins = new Set(visible.flatMap((r) => (r ? [r.plugin] : [])));
       if (call.caller.kind === "connection" && plugins.size > 1)
         throw new OpensteerError({

@@ -234,10 +234,7 @@ export class HostProviders {
           current.blocked ||
           current.version !== provider.version ||
           !live.callables.some(
-            (entry) =>
-              entry.grant.id === callable.grant.id &&
-              entry.tool.id === callable.tool.id &&
-              entry.tool.schemaDigest === callable.tool.schemaDigest,
+            (entry) => entry.grant.id === callable.grant.id && entry.tool.id === callable.tool.id,
           )
         )
           throw failure(
@@ -688,9 +685,8 @@ export class HostProviders {
             // whole app) is its most basic reason; a call is about one operation and says that
             // operation's own (`#withToolBlockers`).
             const state = appReason(states);
-            if (!ready && !state) continue;
             const connection = await facts.connectionFor(account.connectionId);
-            if (!connection) continue;
+            if (!connection || (!ready && !state && !connection.builtinUpdate)) continue;
             readOnlyConnections.set(account.connectionId, connection.access === "read");
             located.push(
               provider({
@@ -707,31 +703,39 @@ export class HostProviders {
                 connectionId: account.connectionId,
                 requestName: dataAppName(definition),
                 title: entry.installation.title,
-                blocked: ready
-                  ? undefined
-                  : state?.code === "INTEGRATION_UNAVAILABLE" && state.detail
-                    ? // What the device reports, as discover and the device's state read it.
-                      deviceAppUnavailable({
-                        detail: state.detail,
-                        app: entry.installation.title,
-                        device: connection.runnerName,
-                      })
-                    : localTargetBlocked(
-                        state,
-                        `${entry.installation.title} on ${connection.runnerName}`,
-                        {
-                          dataApp: dataAppName(definition),
-                          computerId: connection.deviceId,
-                        },
-                      ),
-                unavailable: ready
-                  ? undefined
-                  : (state?.detail ??
-                    (state?.code === "ACCESS_GRANT_REQUIRED"
-                      ? "This device needs an access grant."
-                      : `${entry.installation.title} is unavailable on ${connection.runnerName}.`)),
+                blocked: connection.builtinUpdate
+                  ? {
+                      code: "unavailable",
+                      message: connection.builtinUpdate,
+                      next: "Ask the person to update Opensteer.",
+                    }
+                  : ready
+                    ? undefined
+                    : state?.code === "INTEGRATION_UNAVAILABLE" && state.detail
+                      ? // What the device reports, as discover and the device's state read it.
+                        deviceAppUnavailable({
+                          detail: state.detail,
+                          app: entry.installation.title,
+                          device: connection.runnerName,
+                        })
+                      : localTargetBlocked(
+                          state,
+                          `${entry.installation.title} on ${connection.runnerName}`,
+                          {
+                            dataApp: dataAppName(definition),
+                            computerId: connection.deviceId,
+                          },
+                        ),
+                unavailable:
+                  connection.builtinUpdate ??
+                  (ready
+                    ? undefined
+                    : (state?.detail ??
+                      (state?.code === "ACCESS_GRANT_REQUIRED"
+                        ? "This device needs an access grant."
+                        : `${entry.installation.title} is unavailable on ${connection.runnerName}.`))),
                 tools: deviceTools(
-                  connection.builtinOperations ?? definition.config.operations,
+                  connection.builtinOperations ?? [],
                   metadataOnly,
                   connection.tools,
                 ),
@@ -859,11 +863,7 @@ export class HostProviders {
                     message: name + " is off for agents.",
                     next: "Continue without it.",
                   },
-            tools: deviceTools(
-              row.builtinOperations ?? definition.config.operations,
-              false,
-              row.computerTools,
-            ),
+            tools: deviceTools(row.builtinOperations ?? [], false, row.computerTools),
           }),
         );
       }

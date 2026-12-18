@@ -1,3 +1,4 @@
+import { isComputerAppDefinition } from "@opensteer/integration-core";
 import { createId } from "@opensteer/core";
 import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
@@ -159,6 +160,7 @@ it.each(["start", "launch", "attach"] as const)(
 
 it("returns an outcome_unknown blocker to sandbox code after an unconfirmed device-app write", async () => {
   const definition = deviceDefinitions.find(({ id }) => id === "apple-calendar")!;
+  if (!isComputerAppDefinition(definition)) throw new Error("Expected a computer app");
   const callable = computerCallable("write", definition);
   const error = new OperationOutcomeUnknown("The computer did not confirm this write.");
   const write = vi.fn(async () => {
@@ -188,6 +190,7 @@ it("returns an outcome_unknown blocker to sandbox code after an unconfirmed devi
       localDeviceAccessBlocked: async () => undefined,
       localDiscoveryFacts: () => ({
         connectionFor: async () => ({
+          builtinOperations: definition.config.operations,
           deviceId: "dev_mac",
           runnerName: "Studio Mac",
           access: "read-write",

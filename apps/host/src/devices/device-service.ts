@@ -68,7 +68,6 @@ import {
   type ComputerAppDefinition,
   type ComputerAppOperation,
 } from "@opensteer/integration-core/computer-app";
-import { computerAppOperationContract } from "@opensteer/integration-core/computer-app-tools";
 import {
   integrationDefinitionDigest,
   integrationSchemaDigest,
@@ -87,7 +86,7 @@ import type {
 } from "@opensteer/integration-core/models";
 import {
   ComputerUseBindParamsSchema,
-  HostIntegrationsInvokeSchema,
+  type ComputerAppFiles,
   computerUseActHeadline,
   computerUseHeadline,
   computerUseToolRequiredSentence,
@@ -114,8 +113,7 @@ import {
 } from "../computer-apps/computer-app-availability.js";
 import type {
   ComputerAppHub,
-  ComputerAppInvokeInput,
-  ComputerAppInvokeSend,
+  ComputerAppInvokeOutcome,
 } from "../computer-apps/computer-app-hub.js";
 import {
   ComputerReplService,
@@ -197,7 +195,7 @@ interface DiscoveryInventoryEntry {
 
 interface RunFileRoute {
   close(failure?: Error): void;
-  readonly files: NonNullable<ComputerAppInvokeInput["files"]>;
+  readonly files: ComputerAppFiles;
   /** The Run's side, when it is on another Runner. */
   readonly peer?: Promise<RunnerRunFileResult>;
 }
@@ -349,7 +347,7 @@ export type DeviceTabUsed = (
 ) => void;
 
 export class DeviceService {
-  readonly #builtins: BuiltinMcp | undefined;
+  readonly #builtins: Pick<BuiltinMcp, "call"> | undefined;
   readonly #listConnections: (
     ownerUserId: UserId,
   ) => Promise<readonly IntegrationConnectionSummary[]>;
@@ -357,7 +355,6 @@ export class DeviceService {
     ComputerAppHub,
     | "appStatus"
     | "attached"
-    | "send"
     | "requireAgentAccess"
     | "withRunnerAdmission"
     | "withDeviceAdmission"
@@ -399,7 +396,7 @@ export class DeviceService {
     readonly listConnections: (
       ownerUserId: UserId,
     ) => Promise<readonly (IntegrationConnectionSummary | LegacyIntegrationConnectionSummary)[]>;
-    readonly builtins?: BuiltinMcp;
+    readonly builtins?: Pick<BuiltinMcp, "call">;
     readonly computerApps: Pick<
       ComputerAppHub,
       | "appStatus"
@@ -407,7 +404,6 @@ export class DeviceService {
       | "compatibilityReason"
       | "attached"
       | "machinesFor"
-      | "send"
       | "requireAgentAccess"
       | "withRunnerAdmission"
       | "withDeviceAdmission"
@@ -893,15 +889,14 @@ export class DeviceService {
     if (!placement) throw new IntegrationAuthorizationRequiredError(callable);
     const found = this.#definitions.find(({ id }) => id === transport.definitionId);
     const definition = found && isComputerAppDefinition(found) ? found : undefined;
-    const listed = placement.builtinOperations;
-    const operation = (listed ?? definition?.config.operations)?.find(
-      ({ name }) => name === callable.tool.name,
-    );
-    // Kept for 0.1.998: drop the data-plugin catalog pin with invoke, keeping it for screens.
+    const screen = definition?.config.kind;
+    const operations = screen ? definition.config.operations : placement.builtinOperations;
+    if (!screen && placement.builtinUpdate) throw refused("conflict", placement.builtinUpdate);
+    const operation = operations?.find(({ name }) => name === callable.tool.name);
     if (
       !definition ||
       !operation ||
-      (!listed &&
+      (screen &&
         (callable.installation.provenance.definitionId !== definition.id ||
           callable.installation.provenance.definitionDigest !==
             integrationDefinitionDigest(definition) ||
@@ -931,7 +926,7 @@ export class DeviceService {
           (candidate) =>
             candidate.grant.id === callable.grant.id &&
             candidate.tool.id === callable.tool.id &&
-            (listed
+            (!screen
               ? candidate.tool.annotations?.readOnlyHint === (operation.effect === "read")
               : candidate.tool.schemaDigest === callable.tool.schemaDigest &&
                 candidate.installation.provenance.definitionDigest ===
@@ -940,7 +935,6 @@ export class DeviceService {
         if (
           !connection ||
           !current ||
-          Boolean(listed) !== Boolean(connection.builtinOperations) ||
           connection.connection.status !== "connected" ||
           connection.runnerRevoked ||
           connection.deviceId !== placement.deviceId ||
@@ -1008,7 +1002,15 @@ export class DeviceService {
         message: `Invalid ${operation.title} arguments at ${issue.path}: ${issue.message}`,
       });
     const runnerId = await this.#store.requireDeviceSelfRunnerId(placement.deviceId);
-    const files = definition.config.operations.find((op) => op.name === operation.name)?.files;
+    // The relay carries files for these Messages tools outside the JSON-RPC payload.
+    const files =
+      definition.id === "apple-messages"
+        ? operation.name === "send_message"
+          ? ("send" as const)
+          : operation.name === "export_attachment"
+            ? ("export" as const)
+            : undefined
+        : undefined;
     const routed = files ? { ...operation, files } : operation;
     const route = this.#runFileRoute(
       routed,
@@ -1023,51 +1025,24 @@ export class DeviceService {
     if (typeof route === "string")
       return { content: [{ type: "text", text: route }], isError: true };
     try {
-      if (placement.builtinOperations) {
-        if (!this.#builtins) throw refused("conflict", "Device plugins are unavailable.");
-        const outcome = this.#builtins.call({
-          deviceId: placement.deviceId,
-          runnerId,
-          pluginId: definition.id,
-          operation,
-          args,
-          signal,
-          files: route?.files,
-          handoff: (send) =>
-            admit(async (connection) => {
-              if ((await this.#store.requireDeviceSelfRunnerId(connection.deviceId)) !== runnerId)
-                throw new IntegrationAuthorizationRequiredError(callable);
-              await caller.authorize?.();
-              await send();
-            }),
-        });
-        return await this.#finishComputerTool({ outcome }, route, callable, routed, placement);
-      }
-      // Kept for 0.1.998: remove this invoke branch before removing catalog materialization.
-      return await this.#finishComputerTool(
-        await admit(async (connection, access) => {
-          signal?.throwIfAborted();
-          const live = await this.#store.requireDeviceSelfRunnerId(connection.deviceId);
-          if (live !== runnerId || this.#builtins?.capable(live))
-            throw refused("conflict", "This device is listing its tools. Search again.");
-          return this.#computerApps.send({
-            ...(caller.authorize ? { authorize: caller.authorize } : {}),
-            access,
-            arguments: HostIntegrationsInvokeSchema.shape.arguments.parse(args),
-            contract: computerAppOperationContract(operation),
-            definitionId: definition.id,
-            effect: operation.effect,
-            ...(route ? { files: route.files } : {}),
-            operation: operation.name,
-            runnerId: live,
-            ...(signal ? { signal } : {}),
-          });
-        }),
-        route,
-        callable,
+      if (!this.#builtins) throw refused("conflict", "Device plugins are unavailable.");
+      const outcome = this.#builtins.call({
+        deviceId: placement.deviceId,
+        runnerId,
+        pluginId: definition.id,
         operation,
-        placement,
-      );
+        args,
+        signal,
+        files: route?.files,
+        handoff: (send) =>
+          admit(async (connection) => {
+            if ((await this.#store.requireDeviceSelfRunnerId(connection.deviceId)) !== runnerId)
+              throw new IntegrationAuthorizationRequiredError(callable);
+            await caller.authorize?.();
+            await send();
+          }),
+      });
+      return await this.#finishComputerTool(outcome, route, callable, routed, placement);
     } finally {
       route?.close();
     }
@@ -1146,13 +1121,13 @@ export class DeviceService {
   }
 
   async #finishComputerTool(
-    sent: ComputerAppInvokeSend,
+    result: Promise<ComputerAppInvokeOutcome>,
     route: RunFileRoute | undefined,
     callable: CallableIntegrationTool,
     operation: ComputerAppOperation,
     placement: ComputerPlacement,
   ): Promise<ServerToolResult> {
-    const answer = await sent.outcome;
+    const answer = await result;
     if (answer.kind !== "ok") route?.close();
     const peer = route?.peer ? await route.peer.catch(() => null) : undefined;
     // A send keeps the app's answer unless the app definitely never sent: a transfer error
@@ -1179,9 +1154,7 @@ export class DeviceService {
           outcome.value !== null &&
           !Array.isArray(outcome.value)
             ? {
-                structuredContent: HostIntegrationsInvokeSchema.shape.arguments.parse(
-                  outcome.value,
-                ),
+                structuredContent: z.record(z.string(), z.json()).parse(outcome.value),
               }
             : {}),
         },
@@ -2799,8 +2772,7 @@ export class DeviceService {
 
   /**
    * What installing a computer app's definition stores. Its tools belong to
-   * each connection and are materialized by the store callback, never as
-   * server-level authority.
+   * each connection. Only screen controls have a static tool list.
    */
   prepareDefinition(input: {
     readonly current?: IntegrationInstallation;

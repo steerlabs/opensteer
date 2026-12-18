@@ -1,5 +1,6 @@
 import {
   AgentConnectionIdSchema,
+  builtinPluginUpdate,
   DeviceFactsSchema,
   emptyDeviceFacts,
   toolScopeOf,
@@ -57,18 +58,15 @@ export async function accessView(
           ? []
           : (await new AgentConnectionStore(tx).list(owner)).slice(0, 200);
       // A Mac always has apps to control. Another computer has them once its Runner says so.
-      const computerUse = new Set(
-        (
-          await tx
-            .selectFrom("deviceDrivers")
-            .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
-            .select("deviceDrivers.deviceId")
-            .where("deviceDrivers.role", "=", "self")
-            .where("deviceDrivers.detachedAt", "is", null)
-            .where(sql<boolean>`runners.module_descriptors ? 'integrations'`)
-            .execute()
-        ).map((row) => row.deviceId),
-      );
+      const drivers = await tx
+        .selectFrom("deviceDrivers")
+        .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+        .select(["deviceDrivers.deviceId", "runners.capabilities"])
+        .where("deviceDrivers.role", "=", "self")
+        .where("deviceDrivers.detachedAt", "is", null)
+        .where(sql<boolean>`runners.module_descriptors ? 'integrations'`)
+        .execute();
+      const computerUse = new Map(drivers.map((row) => [row.deviceId, row.capabilities]));
       const reaches = (target: AccessTarget) => reachesAccessTarget(grant, target, rows);
       const also = (target: AccessTarget) =>
         agents
@@ -123,7 +121,8 @@ export async function accessView(
             tools: [],
           };
           plugin.tools ??= [];
-          for (const op of row?.builtinOperations ?? def.config.operations) {
+          const capable = computerUse.get(deviceId)?.includes("builtin-plugins-v1");
+          for (const op of capable ? (row?.builtinOperations ?? []) : []) {
             const existing = plugin.tools.find((tool) => tool.name === op.name);
             if (existing) {
               if (op.effect === "write") existing.readOnly = false;
@@ -148,8 +147,9 @@ export async function accessView(
             own,
             decision: thingDecision(ruled, platform, def.id, own),
             tools: toolScopeOf(row?.computerAccess ?? "read-write", row?.computerTools),
-            needs:
-              permission && permission !== "granted"
+            needs: !capable
+              ? { title: builtinPluginUpdate(platform), detail: null }
+              : permission && permission !== "granted"
                 ? { title: `Allow ${def.name} on ${name}`, detail: null }
                 : null,
             agents: also(target),

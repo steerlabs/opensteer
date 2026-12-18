@@ -656,7 +656,6 @@ export class DeviceToolHandlers {
                 (!ask.computerId || d.id === ask.computerId),
             )
             .map((p) => ({
-              operations: p.config.operations,
               target: {
                 kind: "plugin" as const,
                 pluginId: p.id,
@@ -679,7 +678,7 @@ export class DeviceToolHandlers {
           .executeTakeFirst();
         // This older input names a level, not an operation. Any tool of that level
         // suffices, but a read-only grant must never advertise a writable plugin.
-        for (const item of discovered?.builtinOperations ?? choice.operations) {
+        for (const item of discovered?.builtinOperations ?? []) {
           const readOnly = item.effect === "read";
           if (readOnly !== (ask.access === "read")) continue;
           operation = { name: item.name, readOnly };
