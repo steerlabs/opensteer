@@ -295,6 +295,7 @@ function PluginDetail(props: {
     pluginId,
     name: data?.plugin.name ?? "this plugin",
     server: data?.server ?? null,
+    version: data?.plugin.version ?? null,
   });
   const sharing = usePluginShareSections({
     host,
