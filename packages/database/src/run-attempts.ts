@@ -11,6 +11,12 @@ import { sqlPayloadFlag } from "./steer-delivery.js";
 import { jsonValue } from "./store-primitives.js";
 
 export type RunAttemptRow = Selectable<RunAttemptTable>;
+/**
+ * The attempt a Runner statement is admitted against. The statement that locks the Run names these
+ * columns, and an update's ordinary cleanup reaches it on the schema of its own migration, so it
+ * leaves out `after_planned_stop` (added by 0199), which only run recovery reads, by its own query.
+ */
+export type RunnerStatementAttempt = Omit<RunAttemptRow, "afterPlannedStop">;
 export type RunAttemptOutcome = NonNullable<RunAttemptTable["outcome"]>;
 
 /**

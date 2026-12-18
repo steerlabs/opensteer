@@ -8,13 +8,14 @@ import {
   type RunnerId,
   type ThreadId,
 } from "@opensteer/core";
-import { sql, type Selectable } from "kysely";
+import { sql } from "kysely";
 import type { ExecutionBindingFacts } from "./execution-authority.js";
 import { executionEnvironmentAdmitted, threadExecutionAdmitted } from "./resource-access.js";
 import type { PersonalMutation, PersonalMutationTransaction } from "./personal-mutation.js";
 import { executionDate } from "./personal-transaction.js";
 import type { FinishIntent, RunnerEventReceiptTable } from "./personal-state-schema.js";
-import type { RunAttemptTable, RunRow } from "./schema.js";
+import type { RunRow } from "./schema.js";
+import type { RunnerStatementAttempt } from "./run-attempts.js";
 import { storableJson } from "./storable-json.js";
 
 interface RunnerStatement<Data = unknown> {
@@ -71,7 +72,7 @@ type Authority = {
 /** The rows a Runner statement was admitted against, read once under the Run lock. */
 export interface RunnerStatementContext {
   readonly run: RunRow;
-  readonly attempt: Selectable<RunAttemptTable>;
+  readonly attempt: RunnerStatementAttempt;
   /** Undefined when the Run has no active session or its requester is not the owner. */
   readonly binding: ExecutionBindingFacts | undefined;
   readonly threadAdmitted: boolean;
@@ -212,7 +213,10 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
       .limit(1)
       .executeTakeFirst();
 
-  type BoundRow = NonNullable<Awaited<ReturnType<typeof queryBoundAfterLock>>>;
+  type BoundRow = Omit<
+    NonNullable<Awaited<ReturnType<typeof queryBoundAfterLock>>>,
+    "afterPlannedStop"
+  >;
 
   let loadedRun: RunRow | undefined;
   let receiptRunnerId: RunnerId | null = null;
@@ -252,7 +256,6 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
               "runAttempts.runnerId as attemptRunnerId",
               "runAttempts.runnerBootId as attemptRunnerBootId",
               "runAttempts.machineBootId as attemptMachineBootId",
-              "runAttempts.afterPlannedStop as attemptAfterPlannedStop",
               "runAttempts.modelSelection as attemptModelSelection",
               "runAttempts.dispatchedAt as attemptDispatchedAt",
               "runAttempts.engineStart as attemptEngineStart",
@@ -301,7 +304,6 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
         "attempt.attemptRunnerId",
         "attempt.attemptRunnerBootId",
         "attempt.attemptMachineBootId",
-        "attempt.attemptAfterPlannedStop",
         "attempt.attemptModelSelection",
         "attempt.attemptDispatchedAt",
         "attempt.attemptEngineStart",
@@ -366,7 +368,6 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
         attemptRunnerId,
         attemptRunnerBootId,
         attemptMachineBootId,
-        attemptAfterPlannedStop,
         attemptModelSelection,
         attemptDispatchedAt,
         attemptEngineStart,
@@ -418,7 +419,6 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
           runnerId: attemptRunnerId,
           runnerBootId: attemptRunnerBootId,
           machineBootId: attemptMachineBootId,
-          afterPlannedStop: attemptAfterPlannedStop!,
           modelSelection: attemptModelSelection,
           dispatchedAt: attemptDispatchedAt,
           engineStart: attemptEngineStart,

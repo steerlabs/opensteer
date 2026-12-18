@@ -26,7 +26,7 @@ import { assignmentActivityEventsForRun } from "./assignment-store.js";
 import { computeFreshSessionInitialContext, freshContextBoundary } from "./fresh-context.js";
 import { isMemoryPassWake } from "./memory-pass-store.js";
 import { moveTranscriptMessageToTail } from "./message-visibility.js";
-import { endAttempt, type RunAttemptRow } from "./run-attempts.js";
+import { endAttempt, type RunAttemptRow, type RunnerStatementAttempt } from "./run-attempts.js";
 import { settleFinishChildren, finalizeRunTransaction } from "./run-finalization.js";
 import { sqlPayloadFlag } from "./steer-delivery.js";
 import { runWasStopped, type RevokedRunGrant } from "./run-grants.js";
@@ -626,7 +626,7 @@ export async function recoverPreStartBrokenSessionTransaction(
   tx: Transaction<DatabaseSchema>,
   mutation: PersonalMutation,
   input: {
-    readonly attempt: RunAttemptRow;
+    readonly attempt: RunnerStatementAttempt;
     readonly bindingGeneration: number;
     readonly failure: RunFailure;
     readonly now: Date;

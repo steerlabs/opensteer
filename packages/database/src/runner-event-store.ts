@@ -101,7 +101,7 @@ import {
   markAttemptStarted,
   recordAttemptUsage,
   supersedeCurrentAttempt,
-  type RunAttemptRow,
+  type RunnerStatementAttempt,
 } from "./run-attempts.js";
 function assertRunnerEventTransition(
   run: Pick<
@@ -192,7 +192,7 @@ async function publishRunnerMessage(
   tx: Transaction<DatabaseSchema>,
   mutation: PersonalMutation,
   row: Selectable<DatabaseSchema["messages"]>,
-  attempt: RunAttemptRow,
+  attempt: RunnerStatementAttempt,
 ) {
   const message = messageFromRow(row);
   const { published, visible, isTurnStart, view, refs, messageText } = describeTranscriptMessage({
@@ -257,7 +257,7 @@ async function applyEventProjection(
   mutation: PersonalMutation | null,
   event: PendingAgentEvent,
   links: ChannelLinks,
-  attempt: RunAttemptRow,
+  attempt: RunnerStatementAttempt,
   run: RunRow,
   thread: StatementThread,
   integration?: IntegrationCallSubject,
