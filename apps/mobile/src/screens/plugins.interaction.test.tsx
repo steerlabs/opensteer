@@ -639,7 +639,20 @@ const macBookPro = DeviceIdSchema.parse("rnr_33333333-3333-4333-8333-33333333333
 
 it("manages server installations per computer on mobile: add, start/stop, secrets, remove, and refusal", async () => {
   const home = await host();
+  // Set the secret on Mac mini first so we can confirm the second computer's sheet lists its own unset state.
+  await home.dispatch({
+    type: "plugins.server.secrets.set",
+    pluginId: "plg_notes_search",
+    deviceId: studioMac,
+    secrets: { NOTES_TOKEN: "sk-studio-only" },
+    idempotencyKey: "seed-studio-secret",
+  });
   const dispatch = vi.spyOn(home, "dispatch");
+  const secretsList = vi.fn(home.rpc["plugins.server.secrets.list"]);
+  Object.defineProperty(home.rpc, "plugins.server.secrets.list", {
+    configurable: true,
+    value: secretsList,
+  });
   await render(detail("plg_notes_search"));
   await until(() => has(undefined, "Add to another computer"), "server section loaded");
 
@@ -672,13 +685,18 @@ it("manages server installations per computer on mobile: add, start/stop, secret
     }),
   );
 
-  // Change secrets for the second computer passes its deviceId.
+  // Change secrets for the second computer passes its deviceId on both list and set, and shows its own unset state.
   const secondSecrets = second().rows.find((candidate) => candidate.label === "Change secrets");
   if (secondSecrets?.kind !== "button")
     throw new Error("Missing Change secrets on second computer");
   await act(async () => secondSecrets.onPress());
   const secretSheet = "Notes search’s secrets · Alex's MacBook Pro";
   await until(() => has(secretSheet, "Save"), "per-computer secrets sheet opened");
+  expect(secretsList).toHaveBeenCalledWith({
+    pluginId: "plg_notes_search",
+    deviceId: macBookPro,
+  });
+  expect(has(secretSheet, "Notes API token · not set")).toBe(true);
   await enter(secretSheet, "Notes API token · not set", "sk-mobile-macbook");
   await press(secretSheet, "Save");
   expect(dispatch).toHaveBeenLastCalledWith(
@@ -689,6 +707,20 @@ it("manages server installations per computer on mobile: add, start/stop, secret
       secrets: { NOTES_TOKEN: "sk-mobile-macbook" },
     }),
   );
+
+  // Opening Mac mini's secrets passes Mac mini's deviceId and shows its stored state without "· not set".
+  const first = () => page().sections.find((section) => section.key === `server:${studioMac}`)!;
+  const firstSecrets = first().rows.find((candidate) => candidate.label === "Change secrets");
+  if (firstSecrets?.kind !== "button") throw new Error("Missing Change secrets on first computer");
+  await act(async () => firstSecrets.onPress());
+  const firstSecretSheet = "Notes search’s secrets · Mac mini";
+  await until(() => has(firstSecretSheet, "Notes API token"), "first computer secrets loaded");
+  expect(secretsList).toHaveBeenLastCalledWith({
+    pluginId: "plg_notes_search",
+    deviceId: studioMac,
+  });
+  expect(has(firstSecretSheet, "Notes API token · not set")).toBe(false);
+  await act(async () => page(firstSecretSheet).sheet!.onClose());
 
   // Remove from the second computer dispatches uninstall with deviceId.
   const secondRemove = second().rows.find((candidate) => candidate.label === "Remove");
@@ -727,12 +759,40 @@ it("manages server installations per computer on mobile: add, start/stop, secret
   expect(studioMac).toBeTruthy();
 });
 
+it("omits Add and Remove for a launch server with multiple: false on mobile", async () => {
+  const home = await host();
+  const originalGet = home.rpc["plugins.get"];
+  Object.defineProperty(home.rpc, "plugins.get", {
+    configurable: true,
+    value: async (input: Parameters<typeof originalGet>[0]) => {
+      const result = await originalGet(input);
+      if (!result.ok || !result.data.server) return result;
+      return {
+        ...result,
+        data: {
+          ...result.data,
+          server: { ...result.data.server, kind: "launch", multiple: false },
+        },
+      };
+    },
+  });
+  await render(detail("plg_notes_search"));
+  await until(() => has(undefined, "Stop"), "single-computer server loaded");
+  expect(has(undefined, "Add to another computer")).toBe(false);
+  expect(has(undefined, "Remove from Mac mini")).toBe(false);
+});
+
 it("keeps older-Home single-computer server behavior without deviceId on mobile", async () => {
   client = new MockHostClient({ latencyMs: 0, pluginInstallationsAvailable: false });
   await client.load();
   await client.rpc["plugins.accounts.list"]({});
   state.host = client;
   const dispatch = vi.spyOn(client, "dispatch");
+  const secretsList = vi.fn(client.rpc["plugins.server.secrets.list"]);
+  Object.defineProperty(client.rpc, "plugins.server.secrets.list", {
+    configurable: true,
+    value: secretsList,
+  });
   await render(detail("plg_notes_search"));
   await until(() => has(undefined, "Stop"), "legacy server section loaded");
   expect(has(undefined, "Add to another computer")).toBe(false);
@@ -741,4 +801,10 @@ it("keeps older-Home single-computer server behavior without deviceId on mobile"
   const stopCall = dispatch.mock.calls.at(-1)?.[0];
   expect(stopCall).toMatchObject({ type: "plugins.server.stop", pluginId: "plg_notes_search" });
   expect(stopCall).not.toHaveProperty("deviceId");
+
+  await press(undefined, "Change secrets");
+  const secretSheet = "Notes search’s secrets";
+  await until(() => has(secretSheet, "Notes API token · not set"), "legacy secrets sheet loaded");
+  expect(secretsList).toHaveBeenCalledWith({ pluginId: "plg_notes_search" });
+  expect(secretsList.mock.calls.at(-1)?.[0]).not.toHaveProperty("deviceId");
 });

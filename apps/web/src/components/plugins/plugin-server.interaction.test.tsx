@@ -273,8 +273,107 @@ it("keeps Move wording and omits Remove for a start server", async () => {
   );
 });
 
+it("keeps Move wording and omits Remove for a launch server with multiple: false", async () => {
+  const ui = await mountServer({
+    mutate: (detail) => ({
+      ...detail,
+      server: {
+        ...detail.server!,
+        kind: "launch",
+        multiple: false,
+      },
+    }),
+  });
+  expect(ui.section().textContent).toContain("Run on another computer");
+  expect(ui.button("Move")).toBeDefined();
+  expect(ui.button("Add")).toBeUndefined();
+  expect(ui.button("Remove")).toBeUndefined();
+
+  await ui.selectComputer(macBook);
+  await ui.click("Move");
+  expect(ui.dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "plugins.server.place",
+      pluginId: "plg_notes_search",
+      targetDeviceId: macBook,
+      version: 1,
+    }),
+  );
+});
+
+it("requests the selected computer's secrets list and shows its own stored state", async () => {
+  const ui = await mountServer();
+  await ui.host.dispatch({
+    type: "plugins.server.install",
+    pluginId: "plg_notes_search",
+    deviceId: macBook,
+    idempotencyKey: "install-macbook-for-secrets",
+  });
+  await ui.host.dispatch({
+    type: "plugins.server.secrets.set",
+    pluginId: "plg_notes_search",
+    deviceId: macMini,
+    secrets: { NOTES_TOKEN: "sk-mac-mini-only" },
+    idempotencyKey: "set-mac-mini-secret",
+  });
+  await ui.rerender();
+
+  const secretsList = vi.fn(ui.host.rpc["plugins.server.secrets.list"]);
+  Object.defineProperty(ui.host.rpc, "plugins.server.secrets.list", {
+    configurable: true,
+    value: secretsList,
+  });
+
+  await ui.click("Edit secrets on Alex's MacBook Pro");
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      "Edit server secrets — Alex's MacBook Pro",
+    ),
+  );
+  const macBookDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  await vi.waitFor(() =>
+    expect(macBookDialog.querySelector('input[type="password"]')).not.toBeNull(),
+  );
+  expect(secretsList).toHaveBeenCalledWith({
+    pluginId: "plg_notes_search",
+    deviceId: macBook,
+  });
+  expect(
+    macBookDialog
+      .querySelector<HTMLInputElement>('input[type="password"]')
+      ?.getAttribute("placeholder"),
+  ).toBeNull();
+  await ui.click("Cancel", macBookDialog);
+
+  secretsList.mockClear();
+  await ui.click("Edit secrets on Mac mini");
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      "Edit server secrets — Mac mini",
+    ),
+  );
+  const macMiniDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  await vi.waitFor(() =>
+    expect(macMiniDialog.querySelector('input[type="password"]')).not.toBeNull(),
+  );
+  expect(secretsList).toHaveBeenCalledWith({
+    pluginId: "plg_notes_search",
+    deviceId: macMini,
+  });
+  expect(
+    macMiniDialog
+      .querySelector<HTMLInputElement>('input[type="password"]')
+      ?.getAttribute("placeholder"),
+  ).toBe("Saved. Leave blank to keep it.");
+});
+
 it("falls back to single-computer plugins.server.place without deviceId on an older Home", async () => {
   const ui = await mountServer({ pluginInstallationsAvailable: false });
+  const secretsList = vi.fn(ui.host.rpc["plugins.server.secrets.list"]);
+  Object.defineProperty(ui.host.rpc, "plugins.server.secrets.list", {
+    configurable: true,
+    value: secretsList,
+  });
   expect(ui.section().textContent).toContain("Run on another computer");
   expect(ui.button("Move")).toBeDefined();
   expect(ui.button("Remove")).toBeUndefined();
@@ -302,6 +401,8 @@ it("falls back to single-computer plugins.server.place without deviceId on an ol
   await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   await vi.waitFor(() => expect(dialog.querySelector('input[type="password"]')).not.toBeNull());
+  expect(secretsList).toHaveBeenCalledWith({ pluginId: "plg_notes_search" });
+  expect(secretsList.mock.calls.at(-1)?.[0]).not.toHaveProperty("deviceId");
   await ui.typeInput(
     dialog.querySelector<HTMLInputElement>('input[type="password"]')!,
     "legacy-key",
@@ -331,6 +432,20 @@ it("shows Home refusals with the Home's own reason", async () => {
   await ui.click("Add");
   await vi.waitFor(() =>
     expect(ui.section().querySelector('[role="alert"]')?.textContent).toBe(reason),
+  );
+
+  const sandboxReason = "This plugin has a sandbox. Its server runs on one computer at a time.";
+  ui.dispatch.mockRejectedValueOnce(
+    new HostClientRequestError({
+      code: "conflict",
+      message: sandboxReason,
+      provenance: "host",
+      status: 409,
+    }),
+  );
+  await ui.click("Add");
+  await vi.waitFor(() =>
+    expect(ui.section().querySelector('[role="alert"]')?.textContent).toBe(sandboxReason),
   );
 
   const offlineReason =

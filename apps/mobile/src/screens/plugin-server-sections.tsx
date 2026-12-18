@@ -378,12 +378,21 @@ function ServerSecrets(props: {
   const { host, pluginId, deviceId } = props;
   const read = usePluginRead(
     host,
-    () => host.rpc["plugins.server.secrets.list"]({ pluginId }).then(unwrapRpcResult),
-    `server-secrets:${pluginId}`,
+    () =>
+      host.rpc["plugins.server.secrets.list"]({
+        pluginId,
+        ...(deviceId ? { deviceId } : {}),
+      }).then(unwrapRpcResult),
+    `server-secrets:${pluginId}:${deviceId ?? "single"}`,
     "its secrets",
     { pluginId },
   );
-  const save = usePluginAction(host, `server-secrets:${pluginId}`, "save these values", "saved");
+  const save = usePluginAction(
+    host,
+    `server-secrets:${pluginId}:${deviceId ?? "single"}`,
+    "save these values",
+    "saved",
+  );
   const [values, setValues] = useState<Readonly<Record<string, string>>>({});
   const secrets = read.data?.secrets ?? null;
   return (

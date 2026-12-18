@@ -303,8 +303,12 @@ function EditSecrets({
 }) {
   const { hostClient } = useShell();
   const read = useSettingsRead(
-    () => hostClient.rpc["plugins.server.secrets.list"]({ pluginId }).then(unwrapRpcResult),
-    `plugin-server-secrets:${pluginId}`,
+    () =>
+      hostClient.rpc["plugins.server.secrets.list"]({
+        pluginId,
+        ...(deviceId ? { deviceId } : {}),
+      }).then(unwrapRpcResult),
+    `plugin-server-secrets:${pluginId}:${deviceId ?? "single"}`,
     false,
     { pluginId },
   );
