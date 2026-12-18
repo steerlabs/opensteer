@@ -474,21 +474,21 @@ export class ServerPart {
     await this.deliverDataRemovals();
   }
 
-  async connect(owner: UserId, pluginId: string, version: number, signal: AbortSignal) {
-    const row = await this.#options.store.get(owner, pluginId);
+  async connect(owner: UserId, installationId: string, version: number, signal: AbortSignal) {
+    const row = await this.#options.store.get(owner, installationId);
     const server = currentGeneration(row);
     if (!server || server.version !== version || server.descriptor.kind !== "start")
       throw notFound();
     if (
       row!.desiredState !== "running" ||
       row!.lastError ||
-      this.observed(pluginId, server.generation) !== "running"
+      this.observed(installationId, server.generation) !== "running"
     )
       throw refused("conflict", "This plugin's server is stopped or offline.");
     const fence = await this.#fence(server.runnerId, "start", signal);
-    const attempt = (await this.#attempts({ pluginId, generation: server.generation })).find(
-      (attempt) => attempt.backend === "http" && sameFence(attempt, fence),
-    );
+    const attempt = (
+      await this.#attempts({ pluginId: installationId, generation: server.generation })
+    ).find((attempt) => attempt.backend === "http" && sameFence(attempt, fence));
     if (!attempt) throw notFound();
     await this.#validateHandoff(attempt);
     const result = await this.#options.tunnels.connect(
@@ -507,10 +507,10 @@ export class ServerPart {
 
   async generation(
     owner: UserId,
-    pluginId: string,
+    installationId: string,
     version?: number,
   ): Promise<ServerGeneration | null> {
-    const row = await this.#options.store.get(owner, pluginId);
+    const row = await this.#options.store.get(owner, installationId);
     const server = currentGeneration(row);
     return server && !row!.retired && (version === undefined || server.version === version)
       ? server
@@ -533,8 +533,8 @@ export class ServerPart {
     );
   }
 
-  observed(pluginId: string, generation: number): ServerObservation | undefined {
-    const matched = this.#actual.get(pluginId);
+  observed(installationId: string, generation: number): ServerObservation | undefined {
+    const matched = this.#actual.get(installationId);
     return matched?.generation === generation ? matched.state : undefined;
   }
 
