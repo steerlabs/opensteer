@@ -15,7 +15,7 @@ import {
  * The helper serves apps whose operations the catalog defines, and checks
  * every call against a contract table generated from that catalog. These two
  * ends are different languages, so this guard reads what the helper itself
- * wrote — `helper-wire.json`, from its own types — and holds it to the
+ * wrote — `apple-data-wire.json`, from its own types — and holds it to the
  * catalog: for every operation, the contract it compiled in and an answer its
  * own rules wrote.
  */
@@ -23,7 +23,7 @@ const fixture = JSON.parse(
   readFileSync(
     path.resolve(
       import.meta.dirname,
-      "../apps/desktop/native/computer-use/Tests/Fixtures/helper-wire.json",
+      "../apps/desktop/native/apple-data-helper/Tests/Fixtures/apple-data-wire.json",
     ),
     "utf8",
   ),
@@ -56,8 +56,8 @@ function operation(definitionId: string, name: string) {
 const regenerateContractsHint =
   "Regenerate compiled Apple data contracts with: pnpm exec tsx scripts/generate-apple-data-contracts.ts";
 const regenerateFixtureHint =
-  "Regenerate helper-wire.json after updating contracts with: " +
-  "(cd apps/desktop && OPENSTEER_WRITE_WIRE_FIXTURE=1 swift test --package-path native/computer-use --filter HelperWireFixtureTests)";
+  "Regenerate apple-data-wire.json after updating contracts with: " +
+  "(cd apps/desktop && OPENSTEER_WRITE_WIRE_FIXTURE=1 swift test --package-path native/apple-data-helper --filter HelperWireFixtureTests)";
 
 describe("the helper's data contracts", () => {
   it("compiles the ordered grants each effect requires", () => {

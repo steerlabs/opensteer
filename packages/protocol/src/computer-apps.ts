@@ -498,6 +498,8 @@ export type HostIntegrationsMcpOpen = z.infer<typeof HostIntegrationsMcpOpenSche
 
 export const HostIntegrationsMcpMessageSchema = z.strictObject({
   ...integrationsFrameBase,
+  /** A `builtin` session's `tools/call` that moves files: as an invoke's `files`. */
+  files: ComputerAppFilesSchema.optional(),
   message: z.json(),
   sessionId: McpSessionIdSchema,
   type: z.literal("host.integrations.mcp.message"),
