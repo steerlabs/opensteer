@@ -1,4 +1,15 @@
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sql } from "kysely";
@@ -148,14 +159,74 @@ test("starts at boot for a claimed scheduled run and stops once the engine has r
 const caches = async (directory: string) =>
   (await readdir(directory)).filter((name) => name.startsWith("plugin-engine-cache-")).sort();
 
-test("a new release prunes ten old release caches", async (context) => {
+const cacheName = (hash: string) => "plugin-engine-cache-" + hash;
+
+test("a new release prunes ten old release caches and preserves their neighbours", async (context) => {
   const { open, directory } = await fixture(context);
-  for (let n = 0; n < 10; n++) {
-    await mkdir(join(directory, "plugin-engine-cache-" + String(n).padStart(64, "0")));
+  const stale = Array.from({ length: 10 }, (_, n) => cacheName(String(n).padStart(64, "0")));
+  for (const name of stale) await mkdir(join(directory, name));
+
+  const releaseVersion = "2.0.0";
+  const keep = [
+    "plugins",
+    "unrelated",
+    cacheName(""),
+    cacheName("a".repeat(63)),
+    cacheName("a".repeat(65)),
+    cacheName("A".repeat(64)),
+    cacheName("a".repeat(64) + ".bak"),
+    cacheName(createHash("sha256").update(releaseVersion).digest("hex")),
+  ];
+  for (const name of keep) {
+    await mkdir(join(directory, name));
+    await writeFile(join(directory, name, "entry"), name);
   }
-  const current = await open({ releaseVersion: "2.0.0" });
+  const file = join(directory, cacheName("b".repeat(64)));
+  await writeFile(file, "regular file");
+  const outside = await mkdtemp(join(tmpdir(), "opensteer-cache-target-"));
+  context.onTestFinished(() => rm(outside, { recursive: true, force: true }));
+  await writeFile(join(outside, "entry"), "outside");
+  const link = join(directory, cacheName("c".repeat(64)));
+  await symlink(outside, link, process.platform === "win32" ? "junction" : "dir");
+
+  const current = await open({ releaseVersion });
   await current.health({}, caller);
-  await vi.waitFor(async () => expect(await caches(directory)).toHaveLength(1));
+  await vi.waitFor(async () =>
+    expect((await caches(directory)).filter((name) => stale.includes(name))).toEqual([]),
+  );
+  await current.close();
+  for (const name of keep) {
+    expect(await readFile(join(directory, name, "entry"), "utf8")).toBe(name);
+  }
+  expect((await lstat(file)).isFile()).toBe(true);
+  expect(await readFile(file, "utf8")).toBe("regular file");
+  expect((await lstat(link)).isSymbolicLink()).toBe(true);
+  expect(await readFile(join(link, "entry"), "utf8")).toBe("outside");
+  expect(await readFile(join(outside, "entry"), "utf8")).toBe("outside");
+});
+
+test("an inherited cache outside the Home cannot trigger pruning in either directory", async (context) => {
+  const { open, directory } = await fixture(context);
+  const outside = await mkdtemp(join(tmpdir(), "opensteer-other-home-"));
+  context.onTestFinished(() => rm(outside, { recursive: true, force: true }));
+  const stale = cacheName("d".repeat(64));
+  for (const root of [directory, outside]) {
+    await mkdir(join(root, stale));
+    await writeFile(join(root, stale, "entry"), root);
+  }
+  const inherited = join(outside, cacheName("e".repeat(64)));
+  vi.stubEnv("NODE_DISABLE_COMPILE_CACHE", undefined);
+  vi.stubEnv("NODE_COMPILE_CACHE", inherited);
+  context.onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const service = await open();
+  await service.health({}, caller);
+  await service.close();
+  expect((await readdir(inherited)).length).toBeGreaterThan(0);
+  for (const root of [directory, outside]) {
+    expect(await readFile(join(root, stale, "entry"), "utf8")).toBe(root);
+  }
 });
 
 test(
