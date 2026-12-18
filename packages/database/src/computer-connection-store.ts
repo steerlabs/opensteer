@@ -900,6 +900,8 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
     readonly connection: IntegrationConnectionSummary;
     readonly recordedAppName?: string | null;
     readonly tools?: readonly string[] | null;
+    readonly builtinOperations?:
+      readonly import("@opensteer/integration-core").ComputerAppOperation[] | null;
     readonly deviceId: DeviceId;
     readonly deviceName: string;
     readonly deviceAddedAt: Date;
@@ -964,6 +966,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
     return {
       access: row.computerAccess,
       tools: row.computerTools,
+      ...(row.builtinOperations ? { builtinOperations: row.builtinOperations } : {}),
       connection: integrationConnectionFromRow(row),
       ...(input.includeRecordedAppName ? { recordedAppName: row.recordedAppName ?? null } : {}),
       deviceId: row.deviceId,

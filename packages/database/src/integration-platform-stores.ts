@@ -1,3 +1,4 @@
+import { computerOperationTools } from "@opensteer/integration-core/computer-app-tools";
 import { narrowComputerRule, editComputerGrant } from "./access-rule-store.js";
 import {
   lockConnectionDeviceAccess,
@@ -1971,7 +1972,7 @@ async function reconcileComputerConnectionToolsInTransaction(
   }
   const connections = await transaction
     .selectFrom("integrationConnections")
-    .select(["computerAccess", "computerTools", "status", "id"])
+    .select(["computerAccess", "computerTools", "status", "id", "builtinOperations"])
     .where("connectionKind", "=", "computer")
     .where("integrationDefinitionId", "=", input.definitionId)
     .where("integrationServerId", "=", server.id)
@@ -2006,12 +2007,16 @@ async function reconcileComputerConnectionToolsInTransaction(
         definitions: {},
         tools:
           connection.status === "connected"
-            ? input
-                .tools(connection.id, connection.computerAccess)
-                .filter(
-                  (tool) =>
-                    !connection.computerTools || connection.computerTools.includes(tool.name),
-                )
+            ? (connection.builtinOperations
+                ? computerOperationTools(
+                    connection.builtinOperations,
+                    connection.computerAccess,
+                    connection.id,
+                  )
+                : input.tools(connection.id, connection.computerAccess)
+              ).filter(
+                (tool) => !connection.computerTools || connection.computerTools.includes(tool.name),
+              )
             : [],
       },
       now,
