@@ -1,6 +1,7 @@
 export const signedMacHelpers = [
   { script: "build-passwords-broker.ts", command: "build:passwords-broker" },
   { script: "build-dictation-helper.ts", command: "build:dictation-helper" },
+  { script: "build-apple-data-helper.ts", command: "build:apple-data-helper" },
 ] as const;
 
 const ciDeveloperDirectory = "/Applications/Xcode_26.3.app/Contents/Developer";

@@ -52,10 +52,13 @@ extraResources:
     to: computer-use
     filter:
       - "**/*"
-  # `Opensteer Passwords.app` and its import worker, which the broker build
-  # already signed with its provisioning profile.
   - from: generated-resources/dictation
     to: dictation
+  # `Opensteer Apple Data.app`, which its build already signed.
+  - from: generated-resources/apple-data
+    to: apple-data
+  # `Opensteer Passwords.app` and its import worker, which the broker build
+  # already signed with its provisioning profile.
   - from: generated-resources/passwords
     to: passwords
     filter:
@@ -142,6 +145,9 @@ mac:
     # it and the worker inside it, and re-signing would drop both.
     - /Contents/Resources/passwords/
     - /Contents/Resources/dictation/
+    # Holds the Contacts, Calendars, Reminders, Automation and Full Disk Access
+    # grants: its signature is its identity, as the computer use helper's is.
+    - /Contents/Resources/apple-data/
     - /Contents/Resources/personal-runtime/
     - /Contents/Resources/iphone-bridge/
     - /Contents/Resources/process-supervisor/

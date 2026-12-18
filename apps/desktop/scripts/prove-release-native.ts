@@ -10,6 +10,7 @@ for (const [directory, products] of [
   ["computer-use", ["ComputerUseHelper"]],
   ["passwords", ["PasswordsBroker", "PasswordsImportWorker"]],
   ["dictation", ["DictationHelper"]],
+  ["apple-data-helper", ["AppleDataHelper"]],
 ] as const) {
   const bin = buildSwiftProducts(path.join(root, "apps/desktop/native", directory), products, [
     "arm64",

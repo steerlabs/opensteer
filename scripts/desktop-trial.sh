@@ -10,8 +10,8 @@
 # as a development launch with OPENSTEER_DESKTOP_TRIAL_ROOT (apps/desktop/src/config.ts), which:
 # keeps the Opensteer account off; registers no callback scheme (the installed app keeps
 # com.opensteer.opensteer); runs none of the helpers every Opensteer on a Mac shares (Computer
-# use, Passwords, Dictation: their install, socket and macOS grants are inside the installed
-# app's folder); and names itself "Opensteer Trial", so its keychain item is its own.
+# use, Apple Data, Passwords, Dictation: their install, socket and macOS grants are inside the
+# installed app's folder); and names itself "Opensteer Trial", so its keychain item is its own.
 #
 # It prints every path, port and identity before it starts, refuses to start when one of them
 # meets the installed app's, stops everything it started (by PID and start time) when the app
@@ -233,7 +233,7 @@ Opensteer trial
   Callback scheme   $scheme: not registered; it opens $handler_before
   Home ports        ${host_port:-chosen at first start}${postgres_port:+ and $postgres_port}${installed_host_port:+ (installed Opensteer: $installed_host_port and $installed_postgres_port)}
   Opensteer account off: no sign-in, no Remote access through Opensteer Connect, no Cloud Computer
-  Off in a trial    Computer use, Opensteer Passwords, Dictation (they share the installed app's helpers and grants)
+  Off in a trial    Computer use, Opensteer Apple Data, Opensteer Passwords, Dictation (they share the installed app's helpers and grants)
   Your own agents   use your real Claude Code, Codex, ... sign-ins, as the installed app does
 
   Nothing above is the installed Opensteer's ($installed_data, ~/Opensteer).
