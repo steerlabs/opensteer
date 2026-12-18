@@ -7,7 +7,8 @@ import {
   ComputerAppFilesSchema,
   ComputerUseDataAppIdSchema,
   computerAppFrameFits,
-  computerUseMaxTimeoutMs,
+  computerAppMaxTimeoutMs,
+  computerUseOutOfTimeSentence,
   type AppleDataPluginsMcpParams,
   type ComputerAppFiles,
 } from "@opensteer/protocol";
@@ -53,7 +54,6 @@ const CancelledSchema = z.object({
 });
 const ToolCallSchema = z.object({
   id: idSchema,
-  method: z.literal("tools/call"),
   params: z
     .object({
       _meta: z.record(z.string(), z.json()).optional(),
@@ -67,6 +67,12 @@ interface ToolCall {
   readonly id: string | number;
   readonly params: { readonly arguments: JsonObject; readonly name: string } & JsonObject;
 }
+const toolCallMessage = ({ id, params }: ToolCall): JsonObject => ({
+  jsonrpc: "2.0",
+  id,
+  method: "tools/call",
+  params,
+});
 const ToolRefusalSchema = z.looseObject({
   result: z.looseObject({
     isError: z.literal(true),
@@ -117,6 +123,9 @@ export class BuiltinPluginTransport implements Transport {
 
   /** Settles once the message is answered. */
   async send(input: JSONRPCMessage): Promise<void> {
+    // The Host stops waiting this long after it sends, so staging files and the Mac's own work
+    // share it: nothing may begin a write later.
+    const deadline = Date.now() + computerAppMaxTimeoutMs;
     const message = MessageSchema.parse(input);
     const cancelled = CancelledSchema.safeParse(message);
     if (cancelled.success) {
@@ -128,7 +137,7 @@ export class BuiltinPluginTransport implements Transport {
     if (id.success) this.#inFlight.set(id.data, abort);
     const signal = AbortSignal.any([abort.signal, this.#closed.signal]);
     try {
-      const reply = await this.#answer(message, signal);
+      const reply = await this.#answer(message, deadline, signal);
       // Nobody reads the answer to a request its caller withdrew.
       if (!reply || signal.aborted) return;
       const refusal = ToolRefusalSchema.safeParse(reply);
@@ -143,7 +152,11 @@ export class BuiltinPluginTransport implements Transport {
     }
   }
 
-  async #answer(message: JsonObject, signal: AbortSignal): Promise<JsonObject | null> {
+  async #answer(
+    message: JsonObject,
+    deadline: number,
+    signal: AbortSignal,
+  ): Promise<JsonObject | null> {
     const carry: Carry = async (message, signal, scratchDirectory) =>
       await this.#plugins.request(
         {
@@ -151,33 +164,38 @@ export class BuiltinPluginTransport implements Transport {
           pluginId: this.#pluginId,
           ...(scratchDirectory === undefined ? {} : { scratchDirectory }),
         },
-        { deadline: Date.now() + computerUseMaxTimeoutMs, signal },
+        { deadline, signal },
       );
-    const call = ToolCallSchema.safeParse(message);
+    const { data: id } = idSchema.safeParse(message.id);
+    const calls = message.method === "tools/call";
+    const call = calls ? ToolCallSchema.safeParse(message) : undefined;
     try {
-      const reply = call.success
-        ? await this.#call(message, call.data, signal, carry)
+      // A call is only ever sent on as this Runner read it: one it cannot read may still carry
+      // the Host's `_meta`.
+      if (call && !call.success)
+        return id === undefined ? null : rpcError(id, -32_602, "The parameters are not valid.");
+      const reply = call
+        ? await this.#call(call.data, deadline, signal, carry)
         : await carry(message, signal);
       if (reply && !computerAppFrameFits({ message: reply, fence: "x".repeat(1_024) }))
         throw new ComputerUseBridgeError("failed", "That answer is too large. Ask for less.");
       return reply;
     } catch (error) {
-      const id = idSchema.safeParse(message.id);
-      if (!id.success) return null;
+      if (id === undefined) return null;
       const refusal =
         error instanceof ComputerUseBridgeError || error instanceof ComputerAppError
           ? { code: error.code, message: error.message }
           : { code: "failed", message: "The request could not be completed." };
-      return call.success
-        ? toolReply(id.data, { error: refusal }, refusal.message, true)
-        : { jsonrpc: "2.0", id: id.data, error: { code: -32_603, message: refusal.message } };
+      return calls
+        ? toolReply(id, { error: refusal }, refusal.message, true)
+        : rpcError(id, -32_603, refusal.message);
     }
   }
 
   /** One `tools/call`, with the files its `_meta` names. */
   async #call(
-    message: JsonObject,
     { id, params: { _meta: meta, ...params } }: z.infer<typeof ToolCallSchema>,
+    deadline: number,
     signal: AbortSignal,
     carry: Carry,
   ): Promise<JsonObject | null> {
@@ -187,8 +205,8 @@ export class BuiltinPluginTransport implements Transport {
     const call: ToolCall = { id, params };
     const moves = this.#moves(call, files.data);
     return moves
-      ? await this.#callWithFiles(message, call, moves, files.data, signal, carry)
-      : await carry({ ...message, params }, signal);
+      ? await this.#callWithFiles(call, moves, files.data, deadline, signal, carry)
+      : await carry(toolCallMessage(call), signal);
   }
 
   /** Which way this call's files go, or undefined when it moves none. */
@@ -204,25 +222,31 @@ export class BuiltinPluginTransport implements Transport {
 
   /** The same file handling an invoke has, around one `tools/call`. */
   async #callWithFiles(
-    message: JsonObject,
     call: ToolCall,
     moves: "export" | "send",
     files: ComputerAppFiles | undefined,
+    deadline: number,
     signal: AbortSignal,
     carry: Carry,
   ): Promise<JsonObject | null> {
     if (!this.#options.files)
       throw new ComputerAppError("unsupported", "File movement needs an updated Runner.");
     let refused: JsonObject | null | undefined;
+    let staged = false;
+    const late = new AbortController();
+    const timer = setTimeout(() => {
+      late.abort();
+    }, deadline - Date.now());
     try {
       const value = await this.#options.files.invoke(
         { arguments: call.params.arguments, ...(files ? { files } : {}) },
         moves,
         {},
-        signal,
+        AbortSignal.any([signal, late.signal]),
         async (args, signal, { scratchDirectory }) => {
+          staged = true;
           const reply = await carry(
-            { ...message, params: { ...call.params, arguments: args } },
+            toolCallMessage({ ...call, params: { ...call.params, arguments: args } }),
             signal,
             scratchDirectory,
           ).catch((error: unknown) => {
@@ -247,9 +271,17 @@ export class BuiltinPluginTransport implements Transport {
       return toolReply(call.id, value, resultText, false);
     } catch (error) {
       if (refused !== undefined) return refused;
+      if (late.signal.aborted && !staged)
+        throw new ComputerAppError("failed", computerUseOutOfTimeSentence);
       throw error;
+    } finally {
+      clearTimeout(timer);
     }
   }
+}
+
+function rpcError(id: string | number, code: number, message: string): JsonObject {
+  return { jsonrpc: "2.0", id, error: { code, message } };
 }
 
 function toolReply(
