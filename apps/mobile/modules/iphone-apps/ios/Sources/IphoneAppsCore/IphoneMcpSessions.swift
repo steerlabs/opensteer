@@ -48,9 +48,9 @@ public struct PreparedMcpMessage: Sendable {
   fileprivate let callId: String
 }
 
-/// Bridges `PluginMCPResponder` onto `IphoneDispatch` so MCP `tools/call` and
-/// legacy `host.integrations.invoke` share one admission, permission, effect,
-/// concurrency, and work-budget implementation.
+/// Bridges `PluginMCPResponder` onto `IphoneDispatch`, so every MCP `tools/call`
+/// passes the one admission, permission, effect, concurrency and work-budget
+/// implementation.
 private struct IphonePluginHost: PluginHost, Sendable {
   let dispatch: IphoneDispatch
   let fence: AuxiliaryFence

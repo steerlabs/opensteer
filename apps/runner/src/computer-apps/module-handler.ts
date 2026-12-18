@@ -106,7 +106,7 @@ export interface ComputerAppModuleHandlerOptions {
   readonly statusIntervalMs?: number;
 }
 
-interface InFlightInvoke {
+interface InFlightCall {
   readonly abort: AbortController;
   act?: { readonly sessionId: string; readonly sent: Promise<void> };
   readonly target?: DeviceDriverTarget;
@@ -189,7 +189,7 @@ export class ComputerAppModuleHandler {
     DeviceDriverTarget["deviceId"],
     DeviceScreenDriverAssignment
   >();
-  readonly #screenInFlight = new Map<string, InFlightInvoke>();
+  readonly #screenInFlight = new Map<string, InFlightCall>();
   readonly #screenStatus = new Map<string, string>();
   readonly #screenPresence = new Map<string, string>();
   readonly #hostTransport: HostTransport | undefined;
@@ -203,7 +203,7 @@ export class ComputerAppModuleHandler {
   readonly #logger: RunnerLogger;
   readonly #providers: readonly ComputerAppProvider[];
   readonly #statusIntervalMs: number;
-  readonly #inFlight = new Map<string, InFlightInvoke>();
+  readonly #inFlight = new Map<string, InFlightCall>();
   /**
    * Calls whose provider promise has not settled, answered or not.
    *
@@ -890,9 +890,8 @@ export class ComputerAppModuleHandler {
   }
 
   /**
-   * One computer-use frame, which shares everything an invoke has — this
-   * stream's fence, the concurrency bound, cancellation by request id — and
-   * differs only in where it goes and what it may answer.
+   * One computer-use frame: it holds this stream's fence, counts against the
+   * concurrency bound, and is cancelled by its request id.
    */
   async #registerComputerUse(message: HostIntegrationsComputerUse): Promise<void> {
     // The Host's deadline counts from here: every hop after this one is given
@@ -949,8 +948,8 @@ export class ComputerAppModuleHandler {
       return;
     }
     const abort = new AbortController();
-    const invoke: InFlightInvoke = { abort, ...(target ? { target } : {}) };
-    calls.set(key, invoke);
+    const inFlight: InFlightCall = { abort, ...(target ? { target } : {}) };
+    calls.set(key, inFlight);
     const sent = this.#runComputerUse(stream, computerUse, message, abort, receivedAt).catch(
       (error: unknown) => {
         this.#logger.error("Computer use result could not be sent", {
@@ -959,7 +958,8 @@ export class ComputerAppModuleHandler {
         });
       },
     );
-    if (!target && message.operation === "act") invoke.act = { sessionId: message.sessionId, sent };
+    if (!target && message.operation === "act")
+      inFlight.act = { sessionId: message.sessionId, sent };
   }
 
   async #runComputerUse(
@@ -972,9 +972,9 @@ export class ComputerAppModuleHandler {
     // No timer here: the deadline travels with the call, every hop answers by
     // it, and the bridge client gives up on a call that outlives it. A timer
     // of this module's own would answer before the Mac could say what it did.
-    // The slot belongs to the work, exactly as it does for an invoke: the
-    // helper finishes the batch it started whatever this end decides, so a
-    // cancelled `act` must not free a slot for a second batch in the same app.
+    // The slot belongs to the work, not the answer: the helper finishes the
+    // batch it started whatever this end decides, so a cancelled `act` must
+    // not free a slot for a second batch in the same app.
     const target = messageTarget(message);
     const calls = target ? this.#screenInFlight : this.#inFlight;
     const key = target ? screenRequestKey(target, message.requestId) : message.requestId;
@@ -1399,8 +1399,8 @@ export class ComputerAppModuleHandler {
     this.#stream = undefined;
     this.#lastStatus = undefined;
     this.#publishedStatus = undefined;
-    for (const invoke of this.#inFlight.values()) {
-      invoke.abort.abort(new Error("Computer app module detached"));
+    for (const call of this.#inFlight.values()) {
+      call.abort.abort(new Error("Computer app module detached"));
     }
     // The requests are gone; the work they started may not be. `#executing` is
     // deliberately left alone, so the next stream on this handler sees the
