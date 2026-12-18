@@ -634,6 +634,54 @@ it("offers iOS permission and limited pickers only on this phone’s own source"
   }
 });
 
+it("shows a built-in update need as plain text without OS permission buttons on mobile", async () => {
+  const home = await host(true);
+  const phone = (await home.getAccess()).devices[2]!;
+  const get = home.getAccess.bind(home);
+  vi.spyOn(home, "getAccess").mockImplementation(async (signal) => {
+    const view = await get(signal);
+    return {
+      ...view,
+      plugins: view.plugins.map((plugin) =>
+        plugin.pluginId !== "apple-contacts"
+          ? plugin
+          : {
+              ...plugin,
+              tools: [],
+              sources: plugin.sources.map((source) =>
+                source.source.kind === "device" && source.source.deviceId === phone.deviceId
+                  ? { ...source, needs: { title: "Update Opensteer on this iPhone", detail: null } }
+                  : source,
+              ),
+            },
+      ),
+    };
+  });
+  const { bridge, device } = createFakeIphoneApps({ runnerId: phone.deviceId });
+  device.enrolledTo({ deploymentId: "dep_fixture", name: phone.name });
+  const controller = new IphoneAppsController({
+    bridge,
+    shownApprovals: { read: async () => [], write: async () => undefined },
+  });
+  await controller.load();
+  try {
+    await render(
+      <IphoneAppsProvider controller={controller}>{detail("apple-contacts")}</IphoneAppsProvider>,
+    );
+    await until(() => has(undefined, phone.name), "phone source");
+    await press(undefined, phone.name);
+    await until(() => has(undefined, "Update Opensteer on this iPhone"), "update need shown");
+    expect(row(page(), (r) => r.label === "Update Opensteer on this iPhone")).toMatchObject({
+      kind: "status",
+      tone: "attention",
+    });
+    expect(has(undefined, "Set up")).toBe(false);
+    expect(has(undefined, "Allow on this iPhone")).toBe(false);
+  } finally {
+    controller.dispose();
+  }
+});
+
 const studioMac = DeviceIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111");
 const macBookPro = DeviceIdSchema.parse("rnr_33333333-3333-4333-8333-333333333333");
 
