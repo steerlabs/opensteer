@@ -78,6 +78,7 @@ export interface PluginServerStage {
 }
 
 export interface PluginPlacedServer extends PluginPlacement {
+  readonly activeVersion?: number | null;
   readonly staged: PluginServerStage | null;
   readonly ownerId: UserId;
   readonly descriptor: PluginServerDescriptor | null;
@@ -186,6 +187,7 @@ function placedServers(database: Kysely<DatabaseSchema>) {
     .select([
       "plugin.ownerId",
       "placement.staged",
+      "plugin.activeVersion",
       "placement.accessRule",
       "placement.accessLevel",
       "placement.accessTools",

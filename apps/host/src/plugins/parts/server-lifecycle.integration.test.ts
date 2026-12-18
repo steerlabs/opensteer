@@ -9,6 +9,7 @@ import { createId, OpensteerError } from "@opensteer/core";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import {
   AgentConnectionStore,
+  connectionGrantsAsHeld,
   createDatabase,
   IntegrationPlatformStore,
   migrateToLatest,
@@ -1124,6 +1125,13 @@ it("installs one server twice, preserves device rules and updates an offline cop
     decision: "ask",
     tools: { kind: "readOnly" },
   });
+  const [one] = await connectionGrantsAsHeld(f.database, owner, [
+    { scope: "selected", tasks: false, resources: [{ kind: "device", deviceId }] },
+  ]);
+  const restricted = await pluginAccessView(f.database, owner, one!);
+  expect(restricted.find((p) => p.pluginId === pluginId)?.sources.map((s) => s.source)).toEqual([
+    { kind: "device", deviceId },
+  ]);
   const catalogue = new PluginCatalogue({
     plugins: f.plugins,
     server,
@@ -1197,6 +1205,45 @@ it("installs one server twice, preserves device rules and updates an offline cop
   expect(await server.selectInstallation(owner, pluginId)).toBe(pluginId);
   expect(await f.store.tools(owner, id)).toEqual([]);
   expect((await summary()).installations).toHaveLength(1);
+  await server.install({ ...install, command: { ...install.command, idempotencyKey: "again" } });
+  expect(await server.selectInstallation(owner, pluginId, otherDeviceId)).toBe(id);
+  const stop = {
+    owner,
+    pluginId,
+    installationId: id,
+    command: {
+      type: "plugins.server.stop" as const,
+      deviceId,
+      pluginId,
+      idempotencyKey: "stop-second",
+    },
+  };
+  await server.stop(stop);
+  expect((await summary()).installations).toMatchObject([
+    { deviceId: f.deviceId, state: "running" },
+    { deviceId, state: "stopped" },
+  ]);
+  await server.start({
+    ...stop,
+    command: { type: "plugins.server.start", deviceId, pluginId, idempotencyKey: "start-second" },
+  });
+  await server.place({
+    owner,
+    pluginId,
+    runnerId: otherRunnerId,
+    version: 3,
+    command: {
+      type: "plugins.server.place",
+      targetDeviceId: deviceId,
+      pluginId,
+      version: 3,
+      idempotencyKey: "legacy",
+    },
+  });
+  expect(await server.selectInstallation(owner, pluginId)).toBe(id);
+  expect((await summary()).installations).toMatchObject([
+    { deviceId, version: 3, state: "running" },
+  ]);
   const limited = await versioned(f, [{ ...attached, platforms: ["windows"] }]);
   await expect(
     server.install({

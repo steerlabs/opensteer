@@ -107,6 +107,7 @@ export interface PluginInventoryItem {
   readonly pages: boolean;
   readonly server: boolean;
   readonly transportId: string | null;
+  readonly decision?: import("@opensteer/core").AccessDecision | null;
   readonly pageSource: PluginPageSource;
   readonly placement: PluginPlacement | null;
   readonly installations: readonly PluginInstallation[];
@@ -1059,6 +1060,7 @@ export class PluginStore {
         "plugin.createdAt",
         "plugin.updatedAt",
         "version.pageSource",
+        "settings.decision",
       ])
       .select([
         sql<boolean>`version.sandbox is not null`.as("sandbox"),

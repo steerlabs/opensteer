@@ -506,7 +506,14 @@ export class ServerPart {
         row.retired
       )
         throw raisedBeforeEffect(notFound());
-      await this.#start(row, input);
+      const active =
+        row.version !== row.activeVersion
+          ? (await this.#plugins.get(row.ownerId, row.pluginId))?.version
+          : undefined;
+      await this.#start(
+        active?.server ? { ...row, descriptor: active.server, version: active.version } : row,
+        input,
+      );
     });
   }
 
@@ -748,6 +755,7 @@ export class ServerPart {
           !row.staged &&
           row.computerId === runnerId &&
           row.descriptor?.kind !== "start" &&
+          row.version !== row.activeVersion &&
           mcpFence
         ) {
           const active = (await this.#plugins.get(row.ownerId, row.pluginId))?.version;
@@ -1539,15 +1547,20 @@ export class ServerPart {
         ? await admitExecution(database, { ownerUserId: input.owner, subject })
         : await admitPluginServerCommand(database, input.owner, subject, input.command)
       : undefined;
-    const deviceId = !purpose
-      ? (server?.targetDeviceId ??
-        (input.command.type === "plugins.server.place"
-          ? input.command.targetDeviceId
-          : input.command.type === "plugins.server.install" ||
-              input.command.type === "plugins.server.start"
-            ? input.command.deviceId
-            : undefined))
-      : undefined;
+    const command = input.command;
+    const deviceId =
+      purpose === "files"
+        ? undefined
+        : command.type === "plugins.server.stop" ||
+            command.type === "plugins.server.uninstall" ||
+            command.type === "plugins.server.start" ||
+            command.type === "plugins.server.install"
+          ? command.deviceId
+          : purpose === "stop"
+            ? undefined
+            : command.type === "plugins.server.place"
+              ? command.targetDeviceId
+              : server?.targetDeviceId;
     const placement = await admitServerPlacement(
       database,
       execution ?? person(input.owner),

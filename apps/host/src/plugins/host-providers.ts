@@ -281,8 +281,13 @@ export class HostProviders {
       ...(serverProviderId !== undefined ? { serverProviderId } : {}),
     });
     const entries = items.flatMap((item) =>
-      item.server && item.access !== "off"
+      item.server && (item.access !== "off" || item.decision === "ask")
         ? item.installations.flatMap((placement) => {
+            if (
+              placement.accessRule === "refuse" ||
+              (item.access === "off" && placement.accessRule !== "allow")
+            )
+              return [];
             const providerId = `app_server_${placement.installationId === item.id ? (item.transportId ?? item.id) : placement.installationId}`;
             return (!id || id === providerId) && placement.version === item.version
               ? [{ ...item, placement, providerId }]
