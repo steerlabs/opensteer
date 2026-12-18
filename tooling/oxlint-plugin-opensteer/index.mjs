@@ -19,6 +19,11 @@ export const isRunnerRawNetworkCheckedPath = (file) =>
   !/\.test(?:-support)?\.tsx?$/.test(file) &&
   !/(?:^|\/)test-fixtures\//.test(file) &&
   !runnerRawNetworkAllowlist.has(file);
+/** Desktop main-process sources: where Electron's default session is the app window's alone. */
+export const isDesktopMainProcessPath = (file) =>
+  file.startsWith("apps/desktop/src/") &&
+  !/\.test(?:-support)?\.tsx?$/.test(file) &&
+  !file.startsWith("apps/desktop/src/test-support/");
 const testFile = (file) =>
   /\.test(?:-support)?\.tsx?$/.test(file) || /^tests\/.*\.[cm]?[jt]sx?$/.test(file);
 const name = (node) => node?.name ?? node?.value;
@@ -491,6 +496,77 @@ const rules = {
           if (isUndiciModule(node.source?.value)) {
             report(node, message);
           }
+        },
+      };
+    },
+    "all",
+  ),
+  // Electron's default session is the app window's: its request policy refuses every request no
+  // window made, so a main-process request sent through it fails with net::ERR_BLOCKED_BY_CLIENT
+  // (a Beta release once shipped unable to check for updates this way).
+  "no-default-session-network": rule(
+    "no-default-session-network",
+    (source, report, file) => {
+      if (!isDesktopMainProcessPath(file)) return {};
+      const message =
+        "Main-process requests must not use Electron's default session: the app window's request policy refuses them (net::ERR_BLOCKED_BY_CLIENT). Use ElectronServiceNetwork, ElectronHostNetwork or updateFeedFetch, or pass a dedicated `session`.";
+      // `net` from "electron", by named import (aliased or not), namespace or default import.
+      const isElectronNet = (node) => {
+        if (imported(source, node, "net", ["electron"])) return true;
+        if (node?.type !== "MemberExpression" || member(node) !== "net") return false;
+        if (node.object.type !== "Identifier") return false;
+        const def = binding(source, node.object);
+        return (
+          def?.type === "ImportBinding" &&
+          def.parent.source.value === "electron" &&
+          def.node.type === "ImportDefaultSpecifier"
+        );
+      };
+      // `x.defaultSession`, directly or through a local it was assigned to.
+      const isDefaultSession = (node) => {
+        const value = unwrap(node);
+        if (member(value) === "defaultSession") return true;
+        if (value?.type !== "Identifier") return false;
+        const init = binding(source, value)?.node?.init;
+        return init !== undefined && init !== null && member(unwrap(init)) === "defaultSession";
+      };
+      // An options object that names a session of its own: not the default session, by object or
+      // by its partition name (the empty string).
+      const ownSession = (options) =>
+        options?.type === "ObjectExpression" &&
+        options.properties.some((prop) => {
+          if (prop.type !== "Property") return false;
+          if (name(prop.key) === "session") return !isDefaultSession(prop.value);
+          if (name(prop.key) === "partition")
+            return !(prop.value.type === "Literal" && prop.value.value === "");
+          return false;
+        });
+      return {
+        MemberExpression(node) {
+          if (member(node) === "fetch") {
+            // net.fetch always travels the default session; so does defaultSession.fetch.
+            if (isElectronNet(node.object) || isDefaultSession(node.object)) report(node, message);
+            return;
+          }
+          if (member(node) !== "request" || !isElectronNet(node.object)) return;
+          const call = node.parent;
+          if (
+            call?.type === "CallExpression" &&
+            call.callee === node &&
+            ownSession(call.arguments[0])
+          )
+            return;
+          report(node, message);
+        },
+        NewExpression(node) {
+          const callee = node.callee;
+          if (
+            callee.type === "MemberExpression" &&
+            ["WebSocket", "ClientRequest"].includes(member(callee)) &&
+            isElectronNet(callee.object) &&
+            !node.arguments.some(ownSession)
+          )
+            report(node, message);
         },
       };
     },

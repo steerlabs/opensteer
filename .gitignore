@@ -15,6 +15,7 @@ apps/desktop/generated-native
 apps/desktop/generated-resources
 apps/desktop/.electron-smoke
 apps/desktop/.electron-capture-lifecycle
+apps/desktop/.electron-update-network
 apps/runner/native-fs-helper/opensteer-native-fs
 apps/runner/native-fs-helper/opensteer-native-fs.exe
 apps/runner/native-fs-helper/opensteer-native-fs-test

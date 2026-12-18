@@ -727,6 +727,14 @@ jobs:
             pnpm --filter @opensteer/desktop run test:electron-capture-lifecycle:build
             xvfb-run -a -s "-screen 0 1280x1024x24" pnpm --filter @opensteer/desktop exec electron .electron-capture-lifecycle/electron-capture-lifecycle-smoke.mjs
           } 2>&1 | tee "$RUNNER_TEMP/evidence/electron-capture-lifecycle.log"
+      - name: Run Electron update network contract
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            pnpm --filter @opensteer/desktop run test:electron-update-network:build
+            xvfb-run -a -s "-screen 0 1280x1024x24" pnpm --filter @opensteer/desktop exec electron .electron-update-network/electron-update-network-smoke.mjs
+          } 2>&1 | tee "$RUNNER_TEMP/evidence/electron-update-network.log"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

@@ -636,6 +636,7 @@ async function runDesktop(
     },
     () => attachedHostOrigin(hostTransport),
     admitsHomeUi,
+    (origin) => reportEvent("desktop.network.windowless-request-refused", { origin }),
   );
   const detachUsbDevices = usbDevices.attach(session.defaultSession);
 

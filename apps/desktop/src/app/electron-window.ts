@@ -65,6 +65,13 @@ export function configureDesktopSession(
   downloads: Pick<DesktopDownloads, "accept">,
   attachedHost?: () => Promise<import("./navigation-policy.js").AttachedHost | null>,
   admitsHomeUi?: (origin: string) => boolean,
+  /**
+   * Called with the request's origin when this policy refuses a request no window made: main-process
+   * code, or a library it loads, used the window's session (`net.fetch`, a session-less
+   * `net.request`). Such a request always fails here, and its caller only sees
+   * `net::ERR_BLOCKED_BY_CLIENT`; main-process traffic belongs on its own session.
+   */
+  onWindowlessRefusal?: (origin: string) => void,
 ): void {
   configureDesktopPermissions(
     session,
@@ -83,16 +90,18 @@ export function configureDesktopSession(
     },
     (details: OnBeforeRequestListenerDetails, callback) => {
       const source = details.initiatorOrigin ?? details.frame?.url ?? "";
-      const decide = () =>
-        callback({
-          cancel: !policy.allowsNetworkRequest(details.url, {
-            url: details.frame?.url ?? "",
-            resourceType: details.resourceType,
-            ...(details.initiatorOrigin === undefined
-              ? {}
-              : { initiatorOrigin: details.initiatorOrigin }),
-          }),
+      const decide = () => {
+        const cancel = !policy.allowsNetworkRequest(details.url, {
+          url: details.frame?.url ?? "",
+          resourceType: details.resourceType,
+          ...(details.initiatorOrigin === undefined
+            ? {}
+            : { initiatorOrigin: details.initiatorOrigin }),
         });
+        if (cancel && details.webContentsId === undefined)
+          onWindowlessRefusal?.(URL.parse(details.url)?.origin ?? "null");
+        callback({ cancel });
+      };
       // Resolving the attachment can wait on the route; the app's own files must not.
       if (!attachedHost || !(isAppOriginUrl(details.url) || isAppOriginUrl(source))) {
         decide();

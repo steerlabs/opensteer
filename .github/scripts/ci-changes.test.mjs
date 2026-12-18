@@ -804,6 +804,13 @@ void test("plugin built-artifact tests select on resource and build inputs outsi
 
 test("electron-contract runs on capture/stream/media/Electron changes and full runs, skipping unrelated PRs", () => {
   for (const file of [
+    // The update network smoke and what it imports: the feed's transport and the window policy.
+    "apps/desktop/scripts/electron-update-network-smoke.ts",
+    "apps/desktop/scripts/tsup.electron-update-network.config.ts",
+    "apps/desktop/src/app/electron-update-network.ts",
+    "apps/desktop/src/app/insider-release.ts",
+    "apps/desktop/src/app/electron-window.ts",
+    "apps/desktop/src/app/navigation-policy.ts",
     "apps/desktop/package.json",
     "apps/desktop/src/browser/capture/tab-capture-service.ts",
     "apps/desktop/src/browser/capture/encoder-worker.ts",

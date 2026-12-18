@@ -17,7 +17,9 @@ const mocks = await vi.hoisted(async () => {
       logger: null,
     }),
     native: new EventEmitter(),
-    net: {
+    // The update feed's transport (electron-updater's own session); Electron's `net` is absent
+    // from the electron mock below, so a default-session request fails here as it does in the app.
+    feed: {
       fetch: vi.fn(async (url: string) => {
         if (url.includes("/releases.atom")) {
           return {
@@ -38,9 +40,9 @@ const mocks = await vi.hoisted(async () => {
 vi.mock("electron", () => ({
   app: mocks.app,
   autoUpdater: mocks.native,
-  net: mocks.net,
   powerMonitor: mocks.power,
 }));
+vi.mock("./electron-update-network.js", () => ({ updateFeedFetch: mocks.feed.fetch }));
 vi.mock("electron-updater", () => ({
   autoUpdater: mocks.updater,
   AppImageUpdater: mocks.AppImageUpdater,
@@ -58,6 +60,7 @@ import {
   desktopUpdateResumeDelayMs,
   desktopUpdateUnavailableReason,
   handOffDesktopUpdate,
+  updateFailureCode,
   isDebVersionInstalled,
   rawDebInstallerPath,
   shouldRepairDebDependencies,
@@ -384,6 +387,49 @@ it("logs a fixed failure reason and never the native message", () => {
     ["desktop.update.failed", { reason: "downgrade" }],
     ["desktop.update.failed", { reason: "other" }],
   ]);
+});
+
+// "Couldn't check for updates" once logged only `reason: "other"`; the code names the cause.
+it("logs the failure's code, never its message", () => {
+  const log = vi.fn();
+  new DesktopUpdater({ updates: insider, log });
+  mocks.updater.emit(
+    "error",
+    Object.assign(
+      new Error(
+        "Cannot find insider-mac.yml in the latest release artifacts (https://github.com/steerlabs/opensteer/releases/download/v1/insider-mac.yml)",
+      ),
+      { code: "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" },
+    ),
+  );
+  mocks.updater.emit("error", new Error("net::ERR_INTERNET_DISCONNECTED"));
+  mocks.updater.emit(
+    "error",
+    Object.assign(new Error("HttpError: 403 https://objects.example/private-token"), {
+      statusCode: 403,
+    }),
+  );
+  const failures = log.mock.calls.filter(([event]) => event === "desktop.update.failed");
+  expect(failures).toEqual([
+    ["desktop.update.failed", { reason: "other", code: "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" }],
+    ["desktop.update.failed", { reason: "other", code: "net::ERR_INTERNET_DISCONNECTED" }],
+    ["desktop.update.failed", { reason: "other", code: "http-403" }],
+  ]);
+  expect(JSON.stringify(failures)).not.toMatch(/https?:|private-token/u);
+});
+
+it("names a code only when the failure carries one", () => {
+  expect(updateFailureCode(new Error("net::ERR_BLOCKED_BY_CLIENT"))).toBe(
+    "net::ERR_BLOCKED_BY_CLIENT",
+  );
+  expect(updateFailureCode(new Error("Failed to read releases.atom (HTTP 429)."))).toBe("http-429");
+  expect(updateFailureCode(new Error("Timed out resolving Insider release after 15000ms."))).toBe(
+    "timeout",
+  );
+  // Squirrel's numeric codes and plain messages name nothing worth keeping.
+  expect(updateFailureCode(Object.assign(new Error("Update failed"), { code: 2 }))).toBeNull();
+  expect(updateFailureCode(new Error("https://example.test/private"))).toBeNull();
+  expect(updateFailureCode("net::ERR_FAILED")).toBeNull();
 });
 
 it("waits out an old check, clears its offer before saving, and never downloads it after an offline switch", async () => {
@@ -1945,6 +1991,27 @@ describe("following the account's main computer", () => {
     );
   });
 
+  // Beta 0.1.981-0.1.992 read releases.atom with `net.fetch`: the window's session, whose
+  // request policy refuses every request no window made, so every Beta check failed at once.
+  it("reads the Beta feed through electron-updater's transport, never the window's session", async () => {
+    mocks.feed.fetch.mockClear();
+    const updater = new DesktopUpdater({
+      updates: insider,
+      preference: { channel: "beta", save: vi.fn(async () => undefined) },
+      log: vi.fn(),
+    });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("9.9.9-insider"));
+    await updater.check();
+    expect(mocks.feed.fetch.mock.calls.map(([url]) => url)).toEqual([
+      "https://github.com/steerlabs/opensteer/releases.atom",
+      "https://github.com/steerlabs/opensteer/releases/download/v9.9.9-insider/insider-mac.yml",
+    ]);
+    expect(updater.state()).toMatchObject({
+      status: "available",
+      availableVersion: "9.9.9-insider",
+    });
+  });
+
   it("resolves unpinned Beta to the newest platform-compatible Insider feed and resets to GitHub on Stable", async () => {
     const save = vi.fn(async () => undefined);
     const resolveInsiderVersion = vi.fn<
@@ -2001,13 +2068,16 @@ describe("following the account's main computer", () => {
       updates: insider,
       preference: { channel: "beta", save },
       resolveInsiderVersion: vi.fn(async () => {
-        throw new Error("network down");
+        throw new Error("net::ERR_BLOCKED_BY_CLIENT");
       }),
       onFailure,
       log,
     });
     await failingUpdater.check();
-    expect(log).toHaveBeenCalledWith("desktop.update.failed", { reason: "other" });
+    expect(log).toHaveBeenCalledWith("desktop.update.failed", {
+      reason: "other",
+      code: "net::ERR_BLOCKED_BY_CLIENT",
+    });
     expect(onFailure).toHaveBeenCalledWith({ reason: "other", phase: "check" });
 
     // Returning to Stable switches the provider back to GitHubProvider.

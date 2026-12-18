@@ -200,6 +200,49 @@ it("decides the app's own files without waiting on the attached Host", async () 
   await vi.waitFor(() => expect(appFrame).toHaveBeenCalledExactlyOnceWith({ cancel: false }));
 });
 
+it("reports a request no window made, which the window's session always refuses", () => {
+  let listener!: (
+    details: Pick<OnBeforeRequestListenerDetails, "url" | "resourceType" | "webContentsId">,
+    callback: (response: { cancel: boolean }) => void,
+  ) => void;
+  const session = new Proxy(
+    {
+      getPreloadScripts: () => [],
+      webRequest: {
+        onBeforeRequest: (_filter: unknown, handler: typeof listener) => (listener = handler),
+      },
+    },
+    { get: (target, name) => Reflect.get(target, name) ?? vi.fn() },
+  );
+  const onWindowlessRefusal = vi.fn();
+  configureDesktopSession(
+    session as unknown as Session,
+    new DesktopAppOriginPolicy(),
+    null,
+    { accept: vi.fn() } as unknown as DesktopDownloads,
+    undefined,
+    undefined,
+    onWindowlessRefusal,
+  );
+  // `net.fetch` from the main process: no webContents, refused, and reported by origin only.
+  const mainProcess = vi.fn();
+  listener(
+    { url: "https://github.com/steerlabs/opensteer/releases.atom?token=x", resourceType: "other" },
+    mainProcess,
+  );
+  expect(mainProcess).toHaveBeenCalledExactlyOnceWith({ cancel: true });
+  expect(onWindowlessRefusal).toHaveBeenCalledExactlyOnceWith("https://github.com");
+  // A window's own refused request is the policy working, not a misrouted caller.
+  const fromWindow = vi.fn();
+  listener({ url: "https://tracker.example/", resourceType: "xhr", webContentsId: 1 }, fromWindow);
+  expect(fromWindow).toHaveBeenCalledExactlyOnceWith({ cancel: true });
+  // A windowless request the policy admits is not reported either.
+  const admitted = vi.fn();
+  listener({ url: "app://opensteer/index.html", resourceType: "other" }, admitted);
+  expect(admitted).toHaveBeenCalledExactlyOnceWith({ cancel: false });
+  expect(onWindowlessRefusal).toHaveBeenCalledTimes(1);
+});
+
 it("leaves a frame an app embeds to the network policy", () => {
   const origin = `http://${"a".repeat(26)}.localhost:4310`;
   const policy = new DesktopAppOriginPolicy();
