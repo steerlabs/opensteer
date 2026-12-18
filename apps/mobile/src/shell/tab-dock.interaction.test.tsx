@@ -2,6 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { NativeLayoutMetrics } from "../../modules/native-layout/index.js";
 import type { TabsHoldProps } from "../tabs/pins.js";
 
 /*
@@ -30,6 +31,7 @@ const harness = vi.hoisted(() => ({
   asking: 0,
   insets: { bottom: 34, left: 0, right: 0, top: 59 },
   keyboard: false,
+  metrics: null as NativeLayoutMetrics | null,
   selection: vi.fn(async () => undefined),
   working: 0,
 }));
@@ -96,6 +98,9 @@ vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => harness.keyboard
 vi.mock("../ui/pane.js", () => ({
   useContentInsets: () => harness.insets,
 }));
+vi.mock("../ui/native-layout.js", () => ({
+  useNativeLayoutMetrics: () => harness.metrics,
+}));
 vi.mock("./bottom-bar.js", async () => {
   const metrics = await import("./bottom-bar-metrics.js");
   return {
@@ -127,10 +132,26 @@ afterEach(() => {
     asking: 0,
     insets: { bottom: 34, left: 0, right: 0, top: 59 },
     keyboard: false,
+    metrics: null,
     working: 0,
   });
   harness.selection.mockClear();
 });
+
+function setDuoCoverRail(): void {
+  harness.insets = { bottom: 20, left: 0, right: 84, top: 0 };
+  harness.metrics = {
+    bottomBarInset: 14,
+    hasHinge: true,
+    height: 678,
+    horizontalSizeClass: "compact",
+    reservedRegions: [],
+    safeArea: harness.insets,
+    verticalBarEdge: "right",
+    verticalBarInset: 24,
+    width: 466,
+  };
+}
 
 /** A place's bottom field: the room it keeps at its end for the dock, and whether it is in use. */
 function Field(props: { readonly inUse?: boolean; readonly onTop?: () => void }): ReactNode {
@@ -148,6 +169,7 @@ function mount(props: {
   readonly onSelect?: (destination: "NewTask" | "Tabs" | "Thread" | "ThreadTabs") => void;
   readonly onTop?: () => void;
 }) {
+  if (props.placement === "rail") setDuoCoverRail();
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -200,6 +222,7 @@ function mount(props: {
 function heldAt(current: "NewTask" | "Tabs" | "Thread", placement: "bar" | "rail" = "bar") {
   const held: TabsHoldProps[] = [];
   const opened: string[] = [];
+  if (placement === "rail") setDuoCoverRail();
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -348,7 +371,6 @@ describe("the tab dock", () => {
   });
 
   it("keeps no room in the field where it stands in the vertical bar's column", () => {
-    harness.insets = { bottom: 34, left: 0, right: 84, top: 59 };
     const container = mount({ current: "NewTask", placement: "rail" });
     expect(shown(container)).toBe(true);
     expect(room(container)).toBe(0);
