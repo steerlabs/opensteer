@@ -707,7 +707,11 @@ export class HostProviders {
                     (state?.code === "ACCESS_GRANT_REQUIRED"
                       ? "This device needs an access grant."
                       : `${entry.installation.title} is unavailable on ${connection.runnerName}.`)),
-                tools: deviceTools(definition, metadataOnly, connection.tools),
+                tools: deviceTools(
+                  connection.builtinOperations ?? definition.config.operations,
+                  metadataOnly,
+                  connection.tools,
+                ),
               }),
             );
           }
@@ -832,7 +836,11 @@ export class HostProviders {
                     message: name + " is off for agents.",
                     next: "Continue without it.",
                   },
-            tools: deviceTools(definition, false, row.computerTools),
+            tools: deviceTools(
+              row.builtinOperations ?? definition.config.operations,
+              false,
+              row.computerTools,
+            ),
           }),
         );
       }
@@ -914,11 +922,11 @@ function providerTarget(id: string) {
 }
 
 function deviceTools(
-  definition: ReturnType<typeof devicePlugins>[number],
+  operations: readonly import("@opensteer/integration-core").ComputerAppOperation[],
   metadataOnly: boolean,
   names?: readonly string[] | null,
 ) {
-  return definition.config.operations
+  return operations
     .filter((operation) => !names || names.includes(operation.name))
     .map((operation) => ({
       name: operation.name,
