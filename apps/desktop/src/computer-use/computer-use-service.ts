@@ -20,14 +20,13 @@ import {
   ComputerViewHelperRequestSchema,
   ComputerUseHelperRequestSchema,
   computerUseMaxInstalledApps,
-  computerUseMaxTimeoutMs,
   computerUseOutOfTimeSentence,
   type LoginReceiverKey,
   type ComputerUseHelperEvent,
   type ComputerUseLockedConsole,
   type ComputerUseHelperMethod,
-  type ComputerUseDataGrant,
-  type ComputerUseDataGrants,
+  ComputerUseDataStatusResultSchema,
+  type AppleDataBridgeMethod,
   type ComputerUsePermissions,
   type ComputerUsePermissionPane,
   type ComputerUseResolvedApp,
@@ -36,6 +35,7 @@ import {
   ComputerUseBridgeServer,
   ComputerUseSessionCleanupCoordinator,
   ComputerUseSessionOwnership,
+  type AppleDataBridgePort,
   type ComputerUseAgentSession,
   type ComputerUseBridgeHelperPort,
   type ComputerUseBridgeServerOptions,
@@ -109,22 +109,6 @@ const notSetUpPermissions: ComputerUsePermissions = {
   screenRecording: "denied",
 };
 
-/**
- * A Mac whose helper was never installed has never been asked for a data
- * grant, so each is one the person can allow from here.
- */
-/**
- * A Mac with no helper installed. Full Disk Access is never requestable: only
- * System Settings grants it, where the helper's first refused probe lists it.
- */
-const notSetUpDataGrants: ComputerUseDataGrants = {
-  automation: "requestable",
-  calendars: "requestable",
-  contacts: "requestable",
-  "full-disk-access": "denied",
-  reminders: "requestable",
-};
-
 export interface ComputerUseBridgeHandle {
   readonly token: string;
   readonly url: URL;
@@ -138,6 +122,8 @@ export type ComputerUseDataPermissionPort = NonNullable<
 >;
 
 export interface ComputerUseServiceOptions {
+  /** The Mac's app data, whose Runner requests arrive on the same bridges. */
+  readonly appleData?: AppleDataBridgePort & { forgetGrants(): void };
   readonly macSession?: ComputerUseBridgeServerOptions["macSession"];
   readonly appBundleId: string;
   readonly appVersion: string;
@@ -237,7 +223,6 @@ export class ComputerUseService {
   #loginReceiver: LoginReceiverKey | null = null;
   readonly #capabilityListeners = new Set<() => void>();
   #lastKnownPermissions: ComputerUsePermissions | null = null;
-  #lastKnownDataGrants: ComputerUseDataGrants | null = null;
   #lockedUse: DesktopLockedUseStatus = {
     state: "unavailable",
     detail: "Locked Use has not been checked on this Mac yet.",
@@ -293,7 +278,7 @@ export class ComputerUseService {
     return this.#portable?.status();
   }
 
-  /** The Swift helper's paths: its install, grants, Locked Use and Apple data. A Mac's alone. */
+  /** The Swift helper's paths: its install, grants and Locked Use. A Mac's alone. */
   get #macHelper(): boolean {
     return this.#platform === "darwin" && this.#options.unsupported === undefined;
   }
@@ -512,6 +497,7 @@ export class ComputerUseService {
     }
     const server = new ComputerUseBridgeServer({
       cleanup: this.#cleanup,
+      appleData: this.#appleDataPort(),
       helper: this.#bridgeHelper,
       lockedUse: {
         available: () =>
@@ -658,38 +644,15 @@ export class ComputerUseService {
     return (await this.#request("permissions.request", { pane })).permissions;
   }
 
-  /** The data grants, read without prompting, for somebody at this Mac. */
-  async dataGrants(): Promise<ComputerUseDataGrants> {
-    this.#assertMacHelper();
-    return (await this.#request("data.status", {})).grants;
-  }
-
   /**
-   * Asks macOS for the one data grant the person chose. Only somebody at this
-   * keyboard reaches it; the bridge refuses it from every Runner. macOS's
-   * question waits for that person, so it has the longest deadline the helper
-   * takes rather than the default one.
-   */
-  async requestDataGrant(grant: ComputerUseDataGrant): Promise<ComputerUseDataGrants> {
-    this.#assertMacHelper();
-    const { grants } = await this.#request(
-      "data.request",
-      { grant },
-      { deadline: this.#now() + computerUseMaxTimeoutMs },
-    );
-    this.announceGrantsChanged();
-    return grants;
-  }
-
-  /**
-   * The person at this Mac may have changed a grant. Forget what the helper
+   * The person at this Mac may have changed a grant. Forget what each helper
    * last reported so every slot's Runner reads its apps' readiness from the
    * helper again, reconnecting or launching an installed helper if needed,
    * rather than waiting for the Runner's next round.
    */
   announceGrantsChanged(): void {
     this.#lastKnownPermissions = null;
-    this.#lastKnownDataGrants = null;
+    this.#options.appleData?.forgetGrants();
     for (const bridge of this.#bridges.values()) bridge.announceGrantsChanged();
   }
 
@@ -806,6 +769,25 @@ export class ComputerUseService {
     }
   }
 
+  /** Opensteer Apple Data on a Mac; a Windows or Linux driver refuses it all as Apple's. */
+  #appleDataPort(): AppleDataBridgePort {
+    const { appleData } = this.#options;
+    if (appleData) return appleData;
+    const refuse = async (
+      method: AppleDataBridgeMethod,
+      params: unknown,
+      options: { readonly deadline: number },
+    ): Promise<unknown> => {
+      if (this.#portable) return await this.#portable.request(method, params, options);
+      throw new ComputerUseHelperFailure("unsupported", "This is only available on a Mac.");
+    };
+    return {
+      readinessDataGrants: async (options) =>
+        ComputerUseDataStatusResultSchema.parse(await refuse("data.status", {}, options)).grants,
+      request: refuse,
+    };
+  }
+
   /**
    * One helper client for every slot: a second connection would be a second
    * peer for the helper to verify and a second place for a session to be
@@ -850,7 +832,6 @@ export class ComputerUseService {
         );
         return await client.attachDisplay(token, onFrame, onLost, options);
       },
-      readinessDataGrants: async (options) => await this.#readinessDataGrants(options),
       readinessPermissions: async (options) => await this.#readinessPermissions(options),
       request: async (method, params, options) => await this.#request(method, params, options),
     };
@@ -891,28 +872,6 @@ export class ComputerUseService {
     });
     if (installed === null) return notSetUpPermissions;
     return (await this.#request("permissions.get", {}, options)).permissions;
-  }
-
-  /** The data grants as a Runner's status probe asks for them, read like `#readinessPermissions`. */
-  async #readinessDataGrants(
-    options: ComputerUseHelperRequestOptions,
-  ): Promise<ComputerUseDataGrants> {
-    this.#assertMacHelper();
-    const client = this.#client;
-    if (client?.connected) {
-      const result = await client.request("data.status", {}, options);
-      this.#lastKnownDataGrants = result.grants;
-      return result.grants;
-    }
-    if (this.#lastKnownDataGrants) return this.#lastKnownDataGrants;
-    const installed = await installedComputerUseHelperVersion({
-      ...(this.#options.homeDirectory === undefined
-        ? {}
-        : { homeDirectory: this.#options.homeDirectory }),
-      ...(this.#options.run === undefined ? {} : { run: this.#options.run }),
-    });
-    if (installed === null) return notSetUpDataGrants;
-    return (await this.#request("data.status", {}, options)).grants;
   }
 
   /**
@@ -1024,9 +983,6 @@ export class ComputerUseService {
       this.#requireCurrentClient(client);
       if (method === "permissions.get" || method === "permissions.request") {
         this.#rememberPermissions(result);
-      }
-      if (method === "data.status" || method === "data.request") {
-        this.#lastKnownDataGrants = (result as { readonly grants: ComputerUseDataGrants }).grants;
       }
       return result;
     } catch (error) {

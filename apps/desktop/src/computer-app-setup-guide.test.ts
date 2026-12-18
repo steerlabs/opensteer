@@ -57,7 +57,7 @@ function harness(start: Partial<ComputerUseDataGrants> = {}) {
       return grants;
     }),
     helperAppPath:
-      "/Users/person/Library/Application Support/Opensteer/Computer Use/Opensteer Computer Use.app",
+      "/Users/person/Library/Application Support/Opensteer/Apple Data/Opensteer Apple Data.app",
     log: vi.fn(),
     now: () => clock,
     openSettings: vi.fn(async (_grant: ComputerUseDataGrant) => undefined),

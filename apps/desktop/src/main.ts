@@ -89,6 +89,8 @@ import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { ComputerAppSetupGuide, dataGrantSettingsUrls } from "./computer-app-setup-guide.js";
 import { homedir, release } from "node:os";
+import { AppleDataHelper, appleDataShutdownStep } from "./apple-data/apple-data-helper.js";
+import { appleDataHelperAppPath, bundledAppleDataHelperPath } from "./apple-data/paths.js";
 import { DictationService } from "./dictation/dictation-service.js";
 import { NativeDictationHelperClient } from "./dictation/helper-client.js";
 import { LocalWhisperDictationClient } from "./dictation/local-whisper-provider.js";
@@ -280,10 +282,7 @@ import {
 } from "./computer-use/computer-use-service.js";
 import { ComputerUsePermissionsPanel } from "./computer-use/computer-use-permissions-panel.js";
 import { ComputerAppSetupPanel } from "./computer-use/computer-app-setup-panel.js";
-import {
-  bundledComputerUseHelperPath,
-  computerUseHelperAppPath,
-} from "./computer-use/helper-paths.js";
+import { bundledComputerUseHelperPath } from "./computer-use/helper-paths.js";
 import {
   portableComputerUseHelperLocation,
   resolvePortableComputerUseHelper,
@@ -847,7 +846,21 @@ async function runDesktop(
   });
   void iphone.start().catch(() => reportEvent("desktop.iphone.unavailable"));
   const nativeHelpers = nativeHelpersEnabled(loaded.config);
+  // The Mac's own apps: Messages, Calendar, Contacts and Reminders.
+  const appleData = new AppleDataHelper({
+    bundledAppPath: () =>
+      bundledAppleDataHelperPath({
+        developmentRoot: path.resolve(import.meta.dirname, "..", "..", ".."),
+        packaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+      }),
+    development: !app.isPackaged,
+    enabled: nativeHelpers && process.platform === "darwin",
+    log: (event, fields) => reportEvent(event, fields),
+  });
+  shutdown.add(appleDataShutdownStep(appleData));
   const computerUse = new ComputerUseService({
+    ...(process.platform === "darwin" ? { appleData } : {}),
     ...(process.platform === "darwin" ? { macSession: localVisibility.macSession } : {}),
     appBundleId: loaded.config.release.id,
     appVersion: app.getVersion(),
@@ -2251,13 +2264,17 @@ async function runDesktop(
   const computerAppSetup = new ComputerAppSetupGuide({
     appIcon: (bundleId) => computerUse.appIcon(bundleId),
     appName: app.getName(),
-    dataGrants: () => computerUse.dataGrants(),
-    helperAppPath: computerUseHelperAppPath(),
+    dataGrants: () => appleData.dataGrants(),
+    helperAppPath: appleDataHelperAppPath(!app.isPackaged),
     log: (event, fields) => reportEvent(event, fields),
     openSettings: (grant) => shell.openExternal(dataGrantSettingsUrls[grant], { activate: true }),
     ownFullDiskAccess: () => probeFullDiskAccess(loaded.config.localExecution.nativeFsHelperBinary),
     panel: computerAppSetupPanel,
-    requestDataGrant: (grant) => computerUse.requestDataGrant(grant),
+    requestDataGrant: async (grant) => {
+      const grants = await appleData.requestDataGrant(grant);
+      computerUse.announceGrantsChanged();
+      return grants;
+    },
   });
   const detachSetupOffers = computerUse.supported
     ? computerUse.attachDataPermissionOffers((input) => computerAppSetup.offerForAgent(input))

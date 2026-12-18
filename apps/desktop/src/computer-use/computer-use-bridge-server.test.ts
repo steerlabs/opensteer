@@ -36,6 +36,7 @@ import {
   type ComputerUseBridgeServerOptions,
   ComputerUseSessionCleanupCoordinator,
   ComputerUseSessionOwnership,
+  type AppleDataBridgePort,
   type ComputerUseBridgeHelperPort,
   type PasswordsAuthorityPort,
 } from "./computer-use-bridge-server.js";
@@ -1030,6 +1031,87 @@ describe("ComputerUseBridgeServer", () => {
       owner: "o",
     });
     expect(harness.permissionRequired).not.toHaveBeenCalled();
+  });
+
+  it("sends the Mac's app data to Opensteer Apple Data, and nothing to computer use", async () => {
+    const harness = await bridgeHarness();
+    const socket = await harness.connect(harness.token);
+    const poll = {
+      accountId: "A1B2C3D4-0000-4000-8000-000000000001",
+      after: { guid: "8C5A1E2F-3B4D-4E6F-8A9B-0C1D2E3F4A5B", rowId: 4182 },
+      limit: 100,
+      owner: "cha_01J9Z6Q0Y2E8C9T8Q5V6X7W8Y9",
+    };
+    const ping = { message: { id: 7, jsonrpc: "2.0", method: "ping" }, pluginId: "apple-contacts" };
+    const pong = { message: { id: 7, jsonrpc: "2.0", result: {} } };
+    harness.reply("data.invoke", () => ({ value: { messages: [] } }));
+    harness.reply("imessage.poll", () => ({ messages: [] }));
+    harness.reply("plugins.mcp", () => pong);
+
+    const invoke = dataInvoke("apple-messages", "read");
+    expect(await socket.call(1, "data.invoke", invoke)).toMatchObject({
+      result: { value: { messages: [] } },
+    });
+    expect(await socket.call(2, "imessage.poll", poll)).toMatchObject({
+      result: { messages: [] },
+    });
+    expect(await socket.call(3, "plugins.mcp", ping)).toMatchObject({ result: pong });
+    expect(harness.appleDataCalls.map(([method, params]) => [method, params])).toEqual([
+      ["data.invoke", invoke],
+      ["imessage.poll", poll],
+      ["plugins.mcp", ping],
+    ]);
+    expect(harness.calls).toEqual([]);
+    expect(harness.permissionRequired).not.toHaveBeenCalled();
+  });
+
+  it("lets no Runner ask macOS for a grant, or send a malformed plugin message", async () => {
+    const harness = await bridgeHarness();
+    const socket = await harness.connect(harness.token);
+    for (const [id, method, params] of [
+      [2, "permissions.request", { permission: "accessibility" }],
+      [3, "plugins.mcp", { message: "ping", pluginId: "apple-contacts" }],
+    ] as const)
+      expect(await socket.call(id, method, params)).toHaveProperty("error");
+    expect(await socket.call(4, "data.request", { grant: "full-disk-access" })).toMatchObject({
+      error: { code: "unsupported" },
+    });
+    expect(harness.appleDataCalls).toEqual([]);
+    expect(harness.calls).toEqual([]);
+  });
+
+  it("offers setup when a plugin's tool answers that a grant is missing", async () => {
+    const harness = await bridgeHarness();
+    const socket = await harness.connect(harness.token);
+    const refused = (code: string) => ({
+      message: {
+        id: 1,
+        jsonrpc: "2.0",
+        result: {
+          content: [{ text: "No.", type: "text" }],
+          isError: true,
+          structuredContent: { error: { code, message: "No." } },
+        },
+      },
+    });
+    const toolCall = (name: string) => ({
+      message: { id: 1, jsonrpc: "2.0", method: "tools/call", params: { arguments: {}, name } },
+      pluginId: "apple-messages",
+    });
+    harness.reply("plugins.mcp", () => refused("failed"));
+    await socket.call(1, "plugins.mcp", toolCall("query_messages"));
+    expect(harness.permissionRequired).not.toHaveBeenCalled();
+
+    harness.reply("plugins.mcp", () => refused("permission-required"));
+    // The Runner reads the tool's own refusal; only this Mac's setup is extra.
+    expect(await socket.call(2, "plugins.mcp", toolCall("query_messages"))).toMatchObject({
+      result: refused("permission-required"),
+    });
+    await socket.call(3, "plugins.mcp", toolCall("send_message"));
+    expect(harness.permissionRequired.mock.calls).toEqual([
+      [{ access: "read", definitionId: "apple-messages" }],
+      [{ access: "read-write", definitionId: "apple-messages" }],
+    ]);
   });
 
   it("refuses a session another slot's Runner opened", async () => {
@@ -2089,6 +2171,8 @@ async function bridgeHarness(
   } = {},
 ) {
   const calls: [string, unknown][] = [];
+  /** What went to Opensteer Apple Data instead, with the deadline it was given. */
+  const appleDataCalls: [string, unknown, number][] = [];
   const requestOptions = new Map<string, ComputerUseHelperRequestOptions | undefined>();
   const handlers = new Map<string, (params: unknown) => unknown>();
   const failures = new Map<string, unknown>();
@@ -2116,17 +2200,6 @@ async function bridgeHarness(
     onEvent: (listener) => {
       eventListeners.add(listener);
       return () => eventListeners.delete(listener);
-    },
-    readinessDataGrants: async (options) => {
-      readinessProbes += 1;
-      readinessOptions.push(options);
-      return {
-        automation: "unknown",
-        calendars: "requestable",
-        contacts: "granted",
-        "full-disk-access": "denied",
-        reminders: "denied",
-      };
     },
     readinessPermissions: async (options) => {
       readinessProbes += 1;
@@ -2161,6 +2234,26 @@ async function bridgeHarness(
       return (handlers.get(method)?.(params) ?? defaultResult) as never;
     },
   };
+  const appleData: AppleDataBridgePort = {
+    readinessDataGrants: async (options) => {
+      readinessProbes += 1;
+      readinessOptions.push(options);
+      return {
+        automation: "unknown",
+        calendars: "requestable",
+        contacts: "granted",
+        "full-disk-access": "denied",
+        reminders: "denied",
+      };
+    },
+    request: async (method, params, requested) => {
+      appleDataCalls.push([method, params, requested.deadline]);
+      await gates.get(method)?.waiting;
+      const failure = failures.get(method);
+      if (failure) throw failure;
+      return handlers.get(method)?.(params) ?? {};
+    },
+  };
   const ownership = new ComputerUseSessionOwnership();
   const cleanupCoordinator = new ComputerUseSessionCleanupCoordinator({
     helper,
@@ -2177,6 +2270,7 @@ async function bridgeHarness(
       ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }),
       ...(options.passwords ? { passwords: options.passwords } : {}),
       macSession: options.macSession,
+      appleData,
       helper,
       ...(options.lockedUsePort
         ? { lockedUse: options.lockedUsePort }
@@ -2267,6 +2361,7 @@ async function bridgeHarness(
   };
   return {
     agentSessions: () => ownership.agentSessions(),
+    appleDataCalls,
     calls,
     closedSockets: () => closedSockets,
     connect: async (

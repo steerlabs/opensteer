@@ -19,7 +19,6 @@ import {
   RunnerConnectionLeaseIdSchema,
   computerUseDataApps,
   computerUseHelperProtocolVersion,
-  computerUseMaxTimeoutMs,
   type ComputerUseDataAppId,
   type ComputerUseDataGrants,
   type ComputerUsePermissions,
@@ -41,6 +40,8 @@ import { ComputerAppModuleHandler } from "../../../runner/src/computer-apps/modu
 import { EventEmitter } from "node:events";
 import type { App, PowerMonitor } from "electron";
 import { DesktopShutdown } from "../app/desktop-shutdown.js";
+import { AppleDataHelper } from "../apple-data/apple-data-helper.js";
+import { fakeAppleDataHelper } from "../apple-data/apple-data-helper.test-support.js";
 import { ComputerUseService, computerUseShutdownStep } from "./computer-use-service.js";
 import { computerUseFrameReader, encodeComputerUseFrame } from "./helper-frames.js";
 import type { ComputerUseHelperProcess } from "./helper-install.js";
@@ -168,19 +169,21 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
         ]),
       waitLong,
     );
-    harness.helper.state.dataInvoke = () => ({
-      value: {
-        contacts: [
-          {
-            birthday: null,
-            emails: [],
-            id: "c-ada",
-            name: "Ada Lovelace",
-            organization: null,
-            phones: [],
-          },
-        ],
-        nextCursor: null,
+    harness.helper.state.answer = () => ({
+      result: {
+        value: {
+          contacts: [
+            {
+              birthday: null,
+              emails: [],
+              id: "c-ada",
+              name: "Ada Lovelace",
+              organization: null,
+              phones: [],
+            },
+          ],
+          nextCursor: null,
+        },
       },
     });
 
@@ -208,7 +211,7 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
     );
     // What reached the process holding the grant is what the Host resolved,
     // not what any hop before it assumed.
-    expect(harness.helper.invocations).toEqual([
+    expect(harness.helper.params("data.invoke")).toEqual([
       {
         access: "read",
         arguments: { query: "Ada" },
@@ -226,7 +229,7 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
       () =>
         expect(contactsStatus(harness.hostStream)).toEqual([
           {
-            detail: "Reading Contacts needs macOS access to Contacts for Opensteer Computer Use.",
+            detail: "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data.",
             operation: "search_contacts",
             remedy: "contacts",
             state: "permission-required",
@@ -236,15 +239,15 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
     );
     expect(harness.helper.commands).not.toContain("/usr/bin/ditto");
     expect(harness.helper.commands).not.toContain("/usr/bin/open");
-    expect(harness.helper.methods).toEqual([]);
+    expect(harness.helper.frames).toEqual([]);
   });
 
   it("answers the helper's permission refusal in the grant's words, and looks again", async () => {
     const harness = await dataHarness();
     await vi.waitFor(() => expect(contactsStatus(harness.hostStream)).not.toBeNull(), waitLong);
     // The person turned Contacts off in System Settings since the last look.
-    harness.helper.state.dataGrants = { ...harness.helper.state.dataGrants, contacts: "denied" };
-    harness.helper.state.dataInvoke = () => ({
+    harness.helper.state.grants = { ...harness.helper.state.grants, contacts: "denied" };
+    harness.helper.state.answer = () => ({
       error: { code: "permission-required", message: "Reading Contacts needs macOS access." },
     });
 
@@ -255,7 +258,7 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
         expect(invokeResultOf(harness.hostStream, "contacts-denied")?.result).toEqual({
           code: "permission-required",
           kind: "error",
-          message: "Reading Contacts needs macOS access to Contacts for Opensteer Computer Use.",
+          message: "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data.",
         }),
       waitLong,
     );
@@ -290,12 +293,12 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
       [
         "apple-calendar",
         "calendars",
-        "Calendar needs macOS full access to calendars for Opensteer Computer Use.",
+        "Calendar needs macOS full access to calendars for Opensteer Apple Data.",
       ],
       [
         "apple-reminders",
         "reminders",
-        "Reminders needs macOS full access to reminders for Opensteer Computer Use.",
+        "Reminders needs macOS full access to reminders for Opensteer Apple Data.",
       ],
     ] as const) {
       const operations = appStatus(harness.hostStream, definitionId);
@@ -314,13 +317,13 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
     );
     expect(appStatus(harness.hostStream, "apple-messages")).toEqual([
       {
-        detail: "Reading Messages needs macOS Full Disk Access for Opensteer Computer Use.",
+        detail: "Reading Messages needs macOS Full Disk Access for Opensteer Apple Data.",
         operation: "query_messages",
         remedy: "full-disk-access",
         state: "permission-required",
       },
       {
-        detail: "Reading Messages needs macOS Full Disk Access for Opensteer Computer Use.",
+        detail: "Reading Messages needs macOS Full Disk Access for Opensteer Apple Data.",
         operation: "export_attachment",
         remedy: "full-disk-access",
         state: "permission-required",
@@ -343,9 +346,9 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
       waitLong,
     );
     await vi.waitFor(() => expect(harness.helper.connections()).toBe(0), { timeout: 2_000 });
-    const hellos = harness.helper.methods.filter((method) => method === "hello").length;
-    harness.helper.state.dataGrants = {
-      ...harness.helper.state.dataGrants,
+    const connections = harness.helper.accepted();
+    harness.helper.state.grants = {
+      ...harness.helper.state.grants,
       "full-disk-access": "granted",
       contacts: "requestable",
     };
@@ -361,7 +364,7 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
         ).toMatchObject({ remedy: "contacts", state: "permission-required" }),
       { interval: 10, timeout: 2_000 },
     );
-    harness.helper.state.dataGrants = { ...harness.helper.state.dataGrants, contacts: "granted" };
+    harness.helper.state.grants = { ...harness.helper.state.grants, contacts: "granted" };
     harness.computerUse.announceGrantsChanged();
 
     await vi.waitFor(
@@ -373,15 +376,15 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
         ).toMatchObject({ remedy: null, state: "ready" }),
       { interval: 10, timeout: 2_000 },
     );
-    expect(harness.helper.methods.filter((method) => method === "hello")).toHaveLength(hellos + 1);
+    expect(harness.helper.accepted()).toBe(connections + 1);
     expect(harness.helper.commands).not.toContain("/usr/bin/open");
   });
 
   it("carries a change to the helper with the Host's read-write access, contract and effect", async () => {
     const harness = await dataHarness();
-    harness.helper.state.dataGrants = allGranted;
+    harness.helper.state.grants = allGranted;
     const created = { event: { id: "E1@1790000000" } };
-    harness.helper.state.dataInvoke = () => ({ value: created });
+    harness.helper.state.answer = () => ({ result: { value: created } });
     const args = { end: "2026-10-01T10:00", start: "2026-10-01T09:00", title: "Review" };
 
     await harness.invokeApp("calendar-create", {
@@ -399,7 +402,7 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
         }),
       waitLong,
     );
-    expect(harness.helper.invocations).toEqual([
+    expect(harness.helper.params("data.invoke")).toEqual([
       {
         access: "read-write",
         arguments: args,
@@ -428,13 +431,13 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
         }),
       waitLong,
     );
-    expect(harness.helper.invocations).toEqual([]);
+    expect(harness.helper.params("data.invoke")).toEqual([]);
   });
 
   it("reports a change lost when the helper quit as possibly made, and never repeats it", async () => {
     const harness = await dataHarness();
-    harness.helper.state.dataGrants = allGranted;
-    harness.helper.state.dataInvoke = () => "quits";
+    harness.helper.state.grants = allGranted;
+    harness.helper.state.answer = () => "quits";
 
     await harness.invokeApp("reminder-lost", {
       access: "read-write",
@@ -452,13 +455,13 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
       waitLong,
     );
     await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(harness.helper.invocations).toHaveLength(1);
+    expect(harness.helper.params("data.invoke")).toHaveLength(1);
   });
 
   it("reports a read lost when the helper quit as a plain failure", async () => {
     const harness = await dataHarness();
-    harness.helper.state.dataGrants = allGranted;
-    harness.helper.state.dataInvoke = () => "quits";
+    harness.helper.state.grants = allGranted;
+    harness.helper.state.answer = () => "quits";
 
     await harness.invokeApp("events-lost", {
       access: "read",
@@ -479,8 +482,8 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
 
   it("reports a change the helper never answered as possibly made once its deadline passes", async () => {
     const harness = await dataHarness();
-    harness.helper.state.dataGrants = allGranted;
-    harness.helper.state.dataInvoke = () => "never answers";
+    harness.helper.state.grants = allGranted;
+    harness.helper.state.answer = () => "never answers";
 
     await harness.invokeApp("event-silent", {
       access: "read-write",
@@ -499,7 +502,7 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
         }),
       waitLong,
     );
-    expect(harness.helper.invocations).toHaveLength(1);
+    expect(harness.helper.params("data.invoke")).toHaveLength(1);
   });
 
   it("has its Runner look again once the person answers macOS, rather than on its next round", async () => {
@@ -512,12 +515,14 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
       waitLong,
     );
     // The person allows full access in the dialog macOS shows.
-    harness.helper.state.dataGrants = { ...harness.helper.state.dataGrants, calendars: "granted" };
-    const probes = harness.helper.methods.filter((method) => method === "data.status").length;
+    harness.helper.state.grants = { ...harness.helper.state.grants, calendars: "granted" };
+    const probes = harness.helper.params("data.status").length;
 
-    await expect(harness.computerUse.requestDataGrant("calendars")).resolves.toMatchObject({
+    // As the setup guide does once macOS has been answered.
+    await expect(harness.appleData.requestDataGrant("calendars")).resolves.toMatchObject({
       calendars: "granted",
     });
+    harness.computerUse.announceGrantsChanged();
 
     // The status cadence here is an hour, so only the announcement can do it.
     await vi.waitFor(
@@ -531,18 +536,8 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
         ]),
       waitLong,
     );
-    expect(
-      harness.helper.methods.filter((method) => method === "data.status").length,
-    ).toBeGreaterThan(probes);
+    expect(harness.helper.params("data.status").length).toBeGreaterThan(probes);
     expect(harness.helper.commands).not.toContain("/usr/bin/open");
-  });
-
-  it("refuses a Runner that asks macOS for a grant: only the person at the Mac does", async () => {
-    const harness = await lifetimeHarness({});
-    await expect(harness.call("data.request", { grant: "contacts" })).resolves.toMatchObject({
-      error: { code: "unsupported" },
-    });
-    expect(harness.helper.methods).not.toContain("data.request");
   });
 });
 
@@ -559,16 +554,6 @@ describe.skipIf(!onMac)("the helper connection's lifetime", () => {
     await expect(harness.probe()).resolves.toEqual({
       permissions: { accessibility: "denied", screenRecording: "denied" },
     });
-    await expect(harness.call("data.status", {})).resolves.toEqual({
-      grants: {
-        automation: "requestable",
-        calendars: "requestable",
-        contacts: "requestable",
-        "full-disk-access": "denied",
-        reminders: "requestable",
-      },
-    });
-
     expect(harness.helper.commands).not.toContain("/usr/bin/ditto");
     expect(harness.helper.commands).not.toContain("/usr/bin/open");
     expect(harness.helper.methods).toEqual([]);
@@ -593,34 +578,6 @@ describe.skipIf(!onMac)("the helper connection's lifetime", () => {
       permissions: { accessibility: "granted", screenRecording: "granted" },
     });
     // A readiness probe does not bring an asleep helper back.
-    expect(harness.helper.methods.filter((method) => method === "hello")).toHaveLength(hellos);
-    expect(harness.helper.commands).not.toContain("/usr/bin/open");
-  });
-
-  // Failure: a macOS question the person is still answering times out after the
-  // default thirty seconds, so the setup step after it never runs.
-  it("gives a macOS question the longest deadline the helper takes", async () => {
-    const harness = await lifetimeHarness({});
-    await harness.computerUse.requestDataGrant("contacts");
-    expect(harness.helper.frames).toContainEqual(
-      expect.objectContaining({ method: "data.request", timeoutMs: computerUseMaxTimeoutMs }),
-    );
-  });
-
-  it("answers routine data-grant probes from the last report after the helper idles and quits", async () => {
-    const harness = await lifetimeHarness({ idleDisconnectMs: 50 });
-    await expect(harness.call("data.status", {})).resolves.toMatchObject({
-      grants: { "full-disk-access": "denied" },
-    });
-    await vi.waitFor(() => expect(harness.helper.connections()).toBe(0), { timeout: 2_000 });
-    await harness.helper.offline();
-    harness.helper.state.dataGrants = allGranted;
-    const hellos = harness.helper.methods.filter((method) => method === "hello").length;
-
-    await expect(harness.call("data.status", {})).resolves.toMatchObject({
-      grants: { "full-disk-access": "denied" },
-    });
-
     expect(harness.helper.methods.filter((method) => method === "hello")).toHaveLength(hellos);
     expect(harness.helper.commands).not.toContain("/usr/bin/open");
   });
@@ -1513,31 +1470,8 @@ async function fakeHelper(
       risk: "standard",
       running: false,
     } as ComputerUseResolvedApp,
-    /** The data grants this Mac's person has allowed. */
-    dataGrants: {
-      automation: "unknown",
-      calendars: "requestable",
-      contacts: "granted",
-      "full-disk-access": "denied",
-      reminders: "requestable",
-    } as ComputerUseDataGrants,
-    /**
-     * How the helper answers one `data.invoke`: a value, its own refusal, no
-     * answer at all, or by quitting mid-call.
-     */
-    dataInvoke: (
-      _params: Record<string, unknown>,
-    ):
-      | { readonly value: unknown }
-      | { readonly error: { readonly code: string; readonly message: string } }
-      | "never answers"
-      | "quits" => ({
-      value: { contacts: [], nextCursor: null },
-    }),
   };
   const methods: string[] = [];
-  /** Every `data.invoke` the helper read, exactly as it arrived. */
-  const invocations: Record<string, unknown>[] = [];
   const frames: { readonly method: string; readonly timeoutMs?: number }[] = [];
   const commands: string[] = [];
   const sockets = new Set<Socket>();
@@ -1555,7 +1489,7 @@ async function fakeHelper(
           ...(options.ownerViewVersion === undefined
             ? {}
             : { ownerViewVersion: options.ownerViewVersion }),
-          minProtocolVersion: 11,
+          minProtocolVersion: computerUseHelperProtocolVersion,
           routes: { windowLocation: true, windowGroups: true },
           permissions: state.permissions,
           protocolVersion: computerUseHelperProtocolVersion,
@@ -1596,9 +1530,6 @@ async function fakeHelper(
         return { observation };
       case "session.close":
         return {};
-      case "data.status":
-      case "data.request":
-        return { grants: state.dataGrants };
       default:
         throw new Error(`The fake helper has no ${method}`);
     }
@@ -1622,20 +1553,6 @@ async function fakeHelper(
         };
         methods.push(method);
         frames.push(frame as { readonly method: string; readonly timeoutMs?: number });
-        if (method === "data.invoke") {
-          invocations.push(params);
-          const outcome = state.dataInvoke(params);
-          if (outcome === "never answers") continue;
-          if (outcome === "quits") {
-            socket.destroy();
-            continue;
-          }
-          writeToClient(
-            socket,
-            "error" in outcome ? { error: outcome.error, id } : { id, result: outcome },
-          );
-          continue;
-        }
         if (method === "hello" && (state.helloGate || state.helloFails)) {
           const held = state.helloGate;
           void (async () => {
@@ -1722,7 +1639,6 @@ async function fakeHelper(
     connections: () => sockets.size,
     /** Every method the helper was asked, in order. */
     methods,
-    invocations,
     /** Every frame the helper read, with the time it said it had left. */
     frames,
     run,
@@ -1809,7 +1725,7 @@ function appStatus(events: readonly IntegrationsModuleEvent[], definitionId: str
 }
 
 /**
- * Desktop main's service and a fake helper, and one Runner's integrations
+ * Desktop main's service, a fake Opensteer Apple Data, and one Runner's integrations
  * module serving Contacts through them: every hop an app the helper serves
  * crosses, from the Host's invoke frame to the helper's socket and back.
  */
@@ -1818,23 +1734,34 @@ async function dataHarness(
     readonly idleDisconnectMs?: number;
     readonly installed?: boolean;
     readonly running?: boolean;
-    readonly ownerViewVersion?: number;
   } = {},
 ) {
   const home = await mkdtemp(path.join(process.platform === "darwin" ? "/tmp" : tmpdir(), "oscu-"));
   cleanups.push(async () => rm(home, { force: true, recursive: true }));
-  const helper = await fakeHelper(home, options);
+  const helper = await fakeAppleDataHelper(home, options);
   cleanups.push(async () => helper.stop());
-  const computerUse = new ComputerUseService({
-    appBundleId: "com.opensteer.desktop",
-    appVersion: "0.0.0",
-    bundledHelperPath: () => helper.bundledAppPath,
+  const appleData = new AppleDataHelper({
+    bundledAppPath: () => helper.bundledAppPath,
+    development: true,
+    enabled: true,
     homeDirectory: home,
     ...(options.idleDisconnectMs === undefined
       ? {}
       : { idleDisconnectMs: options.idleDisconnectMs }),
-    platform: "darwin",
     run: helper.run,
+  });
+  cleanups.push(async () => appleData.stop());
+  const computerUse = new ComputerUseService({
+    appBundleId: "com.opensteer.desktop",
+    appleData,
+    appVersion: "0.0.0",
+    // An app's data never needs the computer use helper, so this Mac has none.
+    bundledHelperPath: () => "/nowhere",
+    homeDirectory: home,
+    platform: "darwin",
+    run: async (file) => {
+      throw new Error(`computer use ran ${file}`);
+    },
     teamId: null,
   });
   cleanups.push(async () => computerUse.stop());
@@ -1862,6 +1789,7 @@ async function dataHarness(
     },
   } satisfies RunnerModuleStream);
   return {
+    appleData,
     computerUse,
     helper,
     hostStream,
