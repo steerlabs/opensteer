@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const builtinToolsContractMigrationName = "0225_builtin_tools_contract";
+export const builtinToolsContractMigrationName = "0226_builtin_tools_contract";
 
 export async function applyBuiltinToolsContract<DB>(database: Kysely<DB>) {
   // Grants and discovery still join the installation and server. Only the

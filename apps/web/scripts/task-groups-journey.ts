@@ -3,8 +3,8 @@
  * the list) and from a task (where the task stood, never drawn anywhere else on the way), dragging
  * tasks into, between and out of groups, at a group's foot last in it or just after it, and onto
  * a collapsed heading, moving groups among the tasks by drag and key, collapsing, renaming,
- * deleting (its tasks staying where it stood), starting a task in one, and the list at a phone's
- * width. Screenshots at each step.
+ * deleting (its tasks staying where it stood), starting a task in one, pinning one whole by menu
+ * and by drag, and the list at a phone's width. Screenshots at each step.
  */
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -35,6 +35,16 @@ async function drawn(page: Page): Promise<string[]> {
       return row.dataset.threadId ? [row.dataset.threadId] : [];
     }),
   );
+}
+/** What is drawn under Pinned, as `drawn` says it; nothing where the list draws no Pinned. */
+async function drawnPinned(page: Page): Promise<string[]> {
+  const above = await page.locator(listSelector).evaluate((list) => {
+    const rows = [...list.querySelectorAll(":scope > [data-motion-key]")];
+    const drawn = rows.filter((row) => row.matches(".side-group, .side-group__empty, .side-task"));
+    const rule = rows.findIndex((row) => row.matches(".side-rule"));
+    return drawn.filter((row) => rows.indexOf(row) < rule).length;
+  });
+  return (await drawn(page)).slice(0, above);
 }
 const row = (page: Page, key: string) =>
   page.locator(`${listSelector} > [data-motion-key="${key}"]`);
@@ -806,6 +816,106 @@ try {
   );
   expectThat({ errors: second.errors }, second.errors.length === 0, "the page threw");
   await second.context.close();
+
+  await check("a group pins whole, and tasks and groups drag in and out of Pinned", async () => {
+    const { context, page, errors } = await open(desk);
+    const { tasks, sales, hiring } = await seed(page);
+    const loose = tasks[5]!;
+    const salesKey = await groupId(page, "Sales");
+    const hiringKey = await groupId(page, "Hiring");
+    const inPinned = ["# Sales", ...sales];
+    let motion = await watchMotion(page);
+    await menu(page, "group", salesKey, "Pin");
+    expectSmooth(await motion.jumps(), "pinning a group");
+    let pinned = await drawnPinned(page);
+    await page.mouse.move(desk.width - 1, 0);
+    await settle(page);
+    await shot(page, "18c-pinned-group.png");
+    expectThat({ pinned }, pinned.join() === inPinned.join(), "Sales is not whole in Pinned");
+
+    // The label starts where the list's own does, and where every row's mark does.
+    const edges = await page.locator(".side-section--tasks").evaluate((section) => {
+      const left = (selector: string) => {
+        const range = document.createRange();
+        range.selectNodeContents(section.querySelector(selector)!);
+        return range.getBoundingClientRect().left;
+      };
+      const mark = section.querySelector(".side-group .side-chevron")!.getBoundingClientRect();
+      return {
+        label: left(".side-pinned .side-day__title"),
+        list: left(".side-head__title"),
+        mark: mark.left,
+      };
+    });
+    expectThat(
+      edges,
+      Math.abs(edges.label - edges.list) < 1 && Math.abs(edges.label - edges.mark) <= 2,
+      "the Pinned label does not line up with the list's edge",
+    );
+
+    // A task from below goes into it, and is not pinned itself.
+    await drag(page, loose, (await middle(page, sales[0]!)) + 20, () =>
+      shot(page, "18d-drag-into-pinned-group.png"),
+    );
+    pinned = await drawnPinned(page);
+    expectThat(
+      { pinned },
+      pinned.join() === ["# Sales", sales[0], loose, sales[1]].join() &&
+        (await homeGroup(page, loose)) === "Sales",
+      "the task did not go into the pinned group",
+    );
+    const own = await page.evaluate((threadId) => {
+      const snapshot = (Reflect.get(window, "opensteerMock") as MockHostClient).getSnapshot();
+      return snapshot.threads.find((entry) => entry.id === threadId)?.pinned ?? false;
+    }, loose);
+    expectThat({ own }, own === false, "the group's task was pinned itself");
+
+    // Another group drags in above it, and lands without a jump.
+    await drag(
+      page,
+      hiringKey,
+      async () => (await middle(page, salesKey)) - 10,
+      async () => {
+        await shot(page, "18e-drag-group-into-pinned.png");
+        motion = await watchMotion(page);
+      },
+    );
+    expectSmooth(await motion.jumps(), "a group dropped in Pinned");
+    pinned = await drawnPinned(page);
+    expectThat(
+      { pinned },
+      pinned.join() === ["# Hiring", ...hiring, "# Sales", sales[0], loose, sales[1]].join(),
+      "Hiring did not go above Sales in Pinned",
+    );
+    // And back out, below the line.
+    const top = (await drawn(page)).find((entry) => !pinned.includes(entry) && entry !== "# Ops")!;
+    const below = top === "(empty)" ? await groupId(page, "Ops") : top;
+    await drag(page, hiringKey, async () => (await middle(page, below)) - 10);
+    pinned = await drawnPinned(page);
+    expectThat(
+      { pinned },
+      pinned[0] === "# Sales" && pinned.length === 4,
+      "Hiring did not leave Pinned",
+    );
+
+    // Folded it stays there; unpinned it goes atop the rest, and Pinned goes with it.
+    await heading(page, "Sales").locator(".side-group__main").click();
+    await settle(page);
+    pinned = await drawnPinned(page);
+    expectThat({ pinned }, pinned.join() === "# Sales", "folding lost the pinned group");
+    motion = await watchMotion(page);
+    await menu(page, "group", salesKey, "Unpin");
+    expectSmooth(await motion.jumps(), "unpinning a group");
+    const rows = await drawn(page);
+    expectThat(
+      { rows },
+      rows[0] === "# Sales" && (await page.locator(".side-pinned").count()) === 0,
+      "Sales did not go atop the rest, or Pinned stayed with nothing in it",
+    );
+    expectThat({ errors }, errors.length === 0, "the page threw");
+    await context.close();
+    return { edges, rows: rows.slice(0, 4) };
+  });
 
   await check("a group made out of sight comes into view", async () => {
     const { context, page } = await open({ width: 1440, height: 560 });

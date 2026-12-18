@@ -30,11 +30,13 @@ import { publishThreadSummary } from "./thread-status.js";
 /** One section: rows that stand in one order together. */
 export interface TaskListSection {
   readonly ownerId: UserId;
+  /** Pinned: the tasks and groups pinned there, in one order. `groupId` says nothing of it. */
   readonly pinned: boolean;
   /**
-   * Below Pinned: the group whose tasks these are, or null for the list itself, where the groups
-   * stand among the tasks in none. Absent, every task below Pinned whatever its group, with the
-   * groups: the one flat list an app from before groups shows.
+   * Not Pinned: the group whose tasks these are, wherever it stands, or null for the rest of the
+   * list, where the other groups stand among the tasks in none. Absent, every task not pinned
+   * itself, whatever its group, with those groups: the one flat list an app from before groups
+   * shows.
    */
   readonly groupId?: TaskGroupId | null | undefined;
 }
@@ -44,7 +46,7 @@ export interface TaskListRow {
   readonly orderKey: string;
 }
 
-/** A row to write: its key, and for a task being moved, the rest of where it is. */
+/** A row to write: its key, and for one being moved, the rest of where it is. A group is in none. */
 export type TaskListWrite = TaskListRow & {
   readonly moved?: { readonly pinned: boolean; readonly groupId: TaskGroupId | null };
 };
@@ -118,19 +120,20 @@ export function sectionTasks(
     .$if(limit !== undefined, (query) => query.limit(limit!));
 }
 
-/** A section's rows in list order: its tasks, and, in the list itself, the groups among them. */
+/** A section's rows in list order: its tasks, and, unless it is a group, the groups among them. */
 async function sectionRows(
   tx: PersonalMutationTransaction,
   section: TaskListSection,
   read: RowsRead,
 ): Promise<TaskListRow[]> {
   const tasks: TaskListRow[] = await sectionTasks(tx, section, read).execute();
-  if (section.pinned || section.groupId) return tasks;
+  if (!section.pinned && section.groupId) return tasks;
   // A person's groups are few, and all read.
   const groups = await tx
     .selectFrom("taskGroups")
     .select(["id", "orderKey"])
     .where("ownerId", "=", section.ownerId)
+    .where("pinned", "=", section.pinned)
     .execute();
   const { without, id, below, limit } = read;
   return [
@@ -171,9 +174,11 @@ async function keysFor(
 ): Promise<{ readonly keys: readonly string[]; readonly others: readonly TaskListRow[] }> {
   const now = Date.now();
   if (!(upper && lower && upper.orderKey === lower.orderKey)) {
+    const below = lower?.orderKey ?? null;
+    const top = upper?.orderKey ?? taskOrderKeyFirst(below, now);
     const keys = upper
-      ? taskOrderKeysBetween(upper.orderKey, lower?.orderKey ?? null, count)
-      : [taskOrderKeyFirst(lower?.orderKey ?? null, now)];
+      ? taskOrderKeysBetween(top, below, count)
+      : [top, ...taskOrderKeysBetween(top, below, count - 1)];
     if (keys.every((key) => key.length <= taskOrderKeyMaxLength)) return { keys, others: [] };
   }
   const rows = await sectionRows(tx, section, { without });
@@ -218,13 +223,14 @@ export async function placeInList(
 }
 
 /**
- * What a group leaves when it goes: its open tasks, standing in the list in their order where it
- * stood, and any others that had to make room.
+ * What a group leaves when it goes: its open tasks, standing in their order where it stood, and
+ * any others that had to make room. Its person pinned the group and none of its tasks, so a pinned
+ * one leaves them at the top of the rest, where a task taken out of Pinned goes.
  */
 export async function ungrouped(
   tx: PersonalMutationTransaction,
   ownerId: UserId,
-  group: { readonly id: TaskGroupId; readonly orderKey: string },
+  group: { readonly id: TaskGroupId; readonly pinned: boolean; readonly orderKey: string },
 ): Promise<TaskListWrite[]> {
   const tasks = await sectionRows(
     tx,
@@ -233,8 +239,9 @@ export async function ungrouped(
   );
   if (tasks.length === 0) return [];
   const list: TaskListSection = { ownerId, pinned: false, groupId: null };
-  const lower = await rowBelow(tx, list, group.id, group);
-  const { keys, others } = await keysFor(tx, list, group.id, [group, lower], tasks.length);
+  const upper = group.pinned ? null : group;
+  const lower = await rowBelow(tx, list, group.id, upper);
+  const { keys, others } = await keysFor(tx, list, group.id, [upper, lower], tasks.length);
   const moved = { pinned: false, groupId: null };
   return [...tasks.map(({ id }, index) => ({ id, orderKey: keys[index]!, moved })), ...others];
 }
@@ -271,22 +278,34 @@ export async function lockListedTasks(
 export async function writeTaskList(
   database: PersonalMutationTransaction,
   writes: readonly TaskListWrite[],
+  options: { readonly deleteGroupId?: TaskGroupId } = {},
 ): Promise<void> {
   await commitPersonalMutation(database, async (tx, mutation) => {
     const updatedAt = new Date();
     await lockListedTasks(tx, writes);
+    const entries: readonly (
+      TaskListWrite | { readonly id: TaskGroupId; readonly remove: true }
+    )[] =
+      options.deleteGroupId === undefined
+        ? writes
+        : [...writes, { id: options.deleteGroupId, remove: true }];
     // In the order their rows lock (`databaseLockOrder`): tasks, then groups, as their ids sort.
-    for (const { id, orderKey, moved } of writes.toSorted((left, right) =>
-      left.id < right.id ? -1 : 1,
+    for (const write of entries.toSorted((left, right) =>
+      left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
     ))
-      if (isTaskGroup(id)) {
+      if ("remove" in write) {
+        await tx.deleteFrom("taskGroups").where("id", "=", write.id).execute();
+        mutation.bumpResource("settings");
+      } else if (isTaskGroup(write.id)) {
+        const { id, orderKey, moved } = write;
         await tx
           .updateTable("taskGroups")
-          .set({ orderKey, updatedAt })
+          .set(moved ? { orderKey, pinned: moved.pinned, updatedAt } : { orderKey, updatedAt })
           .where("id", "=", id)
           .execute();
         mutation.bumpResource("settings");
       } else {
+        const { id, orderKey, moved } = write;
         await tx
           .updateTable("threads")
           .set(moved ? { orderKey, ...moved, updatedAt } : { orderKey })

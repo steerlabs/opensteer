@@ -495,7 +495,7 @@
           }
         }
       ],
-      "note": "its tasks stay, in the list where it stood; nothing is lost but the name",
+      "note": "its tasks stay in the list; nothing is lost but the name",
       "effect": {
         "where": "database",
         "why": "administration-service.ts:405 → task-groups.ts:203: one personal mutation",
@@ -4541,6 +4541,7 @@
     "thread.input.edit leaseId": "same class; omitted: the edit without a lease, refused to agents today (thread-service.ts:339-347)",
     "thread.done.set done": "face: true narrow, false widen-self",
     "task.group.create threadId": "selects the class: present, person-view, as it arranges the person's list; omitted, the group goes on top (task-groups.ts createTaskGroup)",
+    "task.group.move pinned": "person-view: not an agent's; omitted: the rest of the list, not Pinned",
     "thread.place pinned": "person-view: not an agent's",
     "thread.place groupId": "person-view: not an agent's; omitted: the task keeps its group",
     "settings.idleCompaction.set policy.mode": "same class",

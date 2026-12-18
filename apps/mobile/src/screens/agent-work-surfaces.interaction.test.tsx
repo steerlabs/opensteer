@@ -84,7 +84,7 @@ function host(agentWork: boolean) {
 }
 const rowsOf = (client: MockHostClient): TaskRow[] => {
   const list = taskList(client.getSnapshot());
-  return [...list.pinned, ...list.open, ...list.done];
+  return [...list.open, ...list.done];
 };
 const agentNames = ["Claude", "Grok", "Errand", "ChatGPT", "Shop helper"];
 

@@ -1,7 +1,7 @@
 import { sql, type Kysely } from "kysely";
-export const pluginInstallationsMigrationName = "0224_plugin_installations_contract";
+export const pluginInstallationsMigrationName = "0225_plugin_installations_contract";
 
-// Contract: rollback past 0224 is unsupported. Earlier Homes upsert by plugin_id,
+// Contract: rollback past 0225 is unsupported. Earlier Homes upsert by plugin_id,
 // which no longer identifies a server once a plugin can run on several computers.
 export async function applyPluginInstallations(database: Kysely<unknown>) {
   // The first installation keeps the plugin ID. Existing attempts (resource_id), provider

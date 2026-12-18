@@ -2885,7 +2885,9 @@ export interface TaskGroupTable {
   id: TaskGroupId;
   ownerId: UserId;
   name: string;
-  /** Where it stands among the person's open tasks in no group (`TaskOrderKey`). */
+  /** It stands in Pinned, rather than in the rest of the list. */
+  pinned: Generated<boolean>;
+  /** Where it stands there among the person's open tasks (`TaskOrderKey`). */
   orderKey: string;
   createdAt: Generated<Date>;
   updatedAt: Generated<Date>;

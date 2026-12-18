@@ -866,7 +866,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   /**
    * A person puts one of their open tasks in their list: into Pinned or out of it, directly below
    * `after` in that section, or at its top when `after` is null. Nothing else ever moves a task,
-   * except deleting its group, which leaves it where the group stood; a Done task leaves the list.
+   * except deleting its group (`task.group.delete`); a Done task leaves the list.
    * Sent only to a Home advertising `task-arrangement-v1`.
    */
   z.strictObject({
@@ -874,7 +874,10 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     idempotencyKey: idempotencyKeySchema,
     threadId: ThreadIdSchema,
     pinned: z.boolean(),
-    /** A group, for a task going in none, only to a Home advertising `task-group-order-v1`. */
+    /**
+     * A group, for a task going in none, only to a Home advertising `task-group-order-v1`; in
+     * Pinned, only to one advertising `task-group-pins-v1`.
+     */
     after: z.union([ThreadIdSchema, TaskGroupIdSchema, z.null()]),
     /**
      * The group it goes in, or null for none; absent keeps its group. With a group, `after` is a
@@ -902,6 +905,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     name: TaskGroupNameSchema,
     /**
      * The open task the person makes it from: the group stands where that task stood, holding it.
+     * A Home without `task-group-pins-v1` puts one made from a Pinned task at the list's top.
      * Sent only to a Home advertising `task-group-order-v1`.
      */
     threadId: ThreadIdSchema.optional(),
@@ -914,16 +918,24 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     name: TaskGroupNameSchema,
   }),
   /**
-   * Puts a group, with its tasks, directly below `after` in its person's list, or at the top when
-   * null. A Home with only `task-groups-v1` takes no task for `after`.
+   * Puts a group, with its tasks, into Pinned or out of it, directly below `after` in that
+   * section, or at its top when null. A Home with only `task-groups-v1` takes no task for `after`.
    */
   z.strictObject({
     type: z.literal("task.group.move"),
     idempotencyKey: idempotencyKeySchema,
     groupId: TaskGroupIdSchema,
+    /**
+     * Absent from an app that knows no pinned groups and shows every one in the rest of the list:
+     * the group goes there. Sent only to a Home advertising `task-group-pins-v1`.
+     */
+    pinned: z.boolean().optional(),
     after: z.union([ThreadIdSchema, TaskGroupIdSchema, z.null()]),
   }),
-  /** Deletes a group. Its open tasks stay in the list where it stood, in no group. */
+  /**
+   * Deletes a group. Its open tasks stay in the list where it stood, in no group; a pinned one's
+   * go to the top of the rest, as they were not pinned themselves.
+   */
   z.strictObject({
     type: z.literal("task.group.delete"),
     idempotencyKey: idempotencyKeySchema,

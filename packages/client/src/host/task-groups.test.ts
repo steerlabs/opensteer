@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { TaskGroupView } from "@opensteer/core";
 import {
+  taskGroupDeletion,
   taskGroupEmpty,
   taskGroupState,
   taskGroupWords,
@@ -155,4 +156,13 @@ describe("changes the Home has not answered", () => {
     // Another Home counts from its own start.
     expect(names(changes.read([group("d")], "1"))).toEqual(["d"]);
   });
+});
+
+it("says where a deleted group's tasks go: where it stood, or out of Pinned with it", () => {
+  expect(taskGroupDeletion({ pinned: false })).toBe(
+    "Its tasks stay where they are in your list, in no group.",
+  );
+  expect(taskGroupDeletion({ pinned: true })).toBe(
+    "Its tasks stay in your list, below Pinned and in no group.",
+  );
 });

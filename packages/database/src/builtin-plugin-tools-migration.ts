@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const builtinPluginToolsMigrationName = "0223_builtin_plugin_tools";
+export const builtinPluginToolsMigrationName = "0224_builtin_plugin_tools";
 
 export async function applyBuiltinPluginTools(database: Kysely<unknown>) {
   // Keep the whole list even while an approval allows only some tools, or none.

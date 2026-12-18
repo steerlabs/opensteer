@@ -279,6 +279,11 @@ export const HostCapabilitySchema = z.enum([
    */
   "task-group-order-v1",
   /**
+   * A person pins a group as they pin a task: it carries `pinned`, `task.group.move` takes
+   * `pinned`, and `thread.place` goes directly below a group in Pinned too.
+   */
+  "task-group-pins-v1",
+  /**
    * Tasks stopped on a usage limit carry `usageLimitResetAt` and `limitRecovery`, and
    * `thread.limitRecovery.set` / `settings.usageLimitRecovery.set` control automatic resume.
    */

@@ -42,7 +42,7 @@ import {
   isolatedPlainSentence,
   taskGroupEmpty,
   taskGroupState,
-  taskGroupStep,
+  taskOutOfGroup,
   taskList,
   taskStep,
   tasksArrangeable,
@@ -427,6 +427,7 @@ export function Sidebar({
     [hostClient, toast],
   );
   const groupsAvailable = directory.snapshot.taskGroupsAvailable === true;
+  const groupsPinnable = directory.snapshot.taskGroupPinsAvailable === true;
   const [collapsedGroups, collapseGroup] = useCollapsedTaskGroups(
     quietSeenScope(directory.snapshot),
     list.groups,
@@ -447,10 +448,11 @@ export function Sidebar({
       taskSortRows(list, {
         collapsed: collapsedGroups,
         draft: draftShown ? { groupId: writingIn } : null,
+        groupsPinnable,
         openThreadId: openRowThreadId,
         showPinned: arranging,
       }),
-    [arranging, collapsedGroups, draftShown, list, openRowThreadId, writingIn],
+    [arranging, collapsedGroups, draftShown, groupsPinnable, list, openRowThreadId, writingIn],
   );
   const [madeGroup, setMadeGroup] = useState<string | null>(null);
   /** Makes a group, with a task in it when one is named, and shows it. */
@@ -500,7 +502,7 @@ export function Sidebar({
             label: "move this group",
             done: "moved",
             happened: "this group moved",
-            execute: () => hostClient.moveTaskGroup(move.groupId, move.after),
+            execute: () => hostClient.moveTaskGroup(move.groupId, move.placement),
           }).then(toastOutcome(toast)),
     announce,
   });
@@ -526,7 +528,7 @@ export function Sidebar({
   };
 
   // Search keeps the full directory.
-  const allTasks = useMemo(() => [...list.pinned, ...list.open, ...list.done], [list]);
+  const allTasks = useMemo(() => [...list.open, ...list.done], [list]);
   const wantsOrigins =
     allTasks.some(({ originConnectionId }) => originConnectionId !== undefined) ||
     doneRows.some(({ originConnectionId }) => originConnectionId !== undefined);
@@ -677,7 +679,7 @@ export function Sidebar({
       .catch(() => undefined)
       .finally(() => setLoadingEarlier(false));
   };
-  const activeCount = list.pinned.length + list.open.length;
+  const activeCount = list.open.length;
   const keptTabKeys = useMemo(
     () => [shownPlaceKey ?? "", editingGroup ?? "", "filter-empty", "syncing"],
     [editingGroup, shownPlaceKey],
@@ -919,7 +921,6 @@ export function Sidebar({
             collapsed={row.collapsed}
             count={row.count}
             current={row.current}
-            down={taskGroupStep(list, row.groupId, 1)}
             groupId={row.groupId}
             hasMore={list.hasMore}
             hostClient={hostClient}
@@ -927,8 +928,9 @@ export function Sidebar({
             name={row.name}
             onCollapse={collapseGroup}
             onNewTask={newTaskIn}
+            pinnable={row.pinnable}
+            pinned={row.pinned}
             sort={taskSort.handle}
-            up={taskGroupStep(list, row.groupId, -1)}
           />
         );
       case "empty":
@@ -1738,14 +1740,14 @@ const TaskRowItem = memo(function TaskRowItem({
               hostClient={hostClient}
               onMove={(groupId) => {
                 setMenuAt(null);
-                // A Pinned task leaves Pinned for the group the person sends it to. Into a group,
-                // it goes atop it; out of one, directly below the group it leaves.
+                // A Pinned task leaves Pinned for the group the person sends it to, atop it.
                 if (pinned || groupId !== row.groupId)
-                  onPlace?.(threadId, {
-                    pinned: false,
-                    groupId,
-                    after: groupId === null ? row.groupId : null,
-                  });
+                  onPlace?.(
+                    threadId,
+                    groupId === null
+                      ? taskOutOfGroup(taskList(hostClient.getSnapshot()), row.groupId)
+                      : { pinned: false, groupId, after: null },
+                  );
               }}
               onNewGroup={() => {
                 setMenuAt(null);

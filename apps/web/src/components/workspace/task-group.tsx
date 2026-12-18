@@ -7,8 +7,11 @@ import {
 } from "@opensteer/core";
 import {
   taskGroupDeletion,
+  taskGroupStep,
   taskGroupWords,
+  taskList,
   type HostClient,
+  type TaskGroupPlacement,
   type TaskGroupState,
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
@@ -112,7 +115,6 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
   collapsed,
   count: held,
   current,
-  down,
   groupId,
   hasMore,
   hostClient,
@@ -120,9 +122,10 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
   onArrange,
   onCollapse,
   onNewTask,
+  pinnable,
+  pinned,
   sort,
   unread,
-  up,
   working,
 }: TaskGroupState & {
   readonly announce: (words: string) => void;
@@ -132,13 +135,10 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
   /** How many tasks it holds, drawn or not. */
   readonly count: number;
   readonly current: boolean;
-  /**
-   * Where Move up and Move down put it in the list: directly below this task or group, or first
-   * for null; undefined at that end of the list.
-   */
-  readonly up: string | null | undefined;
-  readonly down: string | null | undefined;
   readonly groupId: string;
+  /** The Home takes it into Pinned. */
+  readonly pinnable: boolean;
+  readonly pinned: boolean;
   /** The Home holds more open tasks than were read, so the group may too. */
   readonly hasMore: boolean;
   readonly hostClient: HostClient;
@@ -165,11 +165,15 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
       execute,
     }).then(toastOutcome(toast));
   const { count, label } = taskGroupWords(name, held, hasMore, { asking, unread, working });
+  const place = (label: string, done: string, placement: TaskGroupPlacement) =>
+    change(label, done, () => hostClient.moveTaskGroup(groupId, placement));
+  const stepNow = (direction: "up" | "down") =>
+    taskGroupStep(taskList(hostClient.getSnapshot()), groupId, direction === "up" ? -1 : 1);
   const step = (direction: "up" | "down") => {
-    const after = direction === "up" ? up : down;
-    if (after === undefined) return;
+    const placement = stepNow(direction);
+    if (!placement) return;
     announce(`${name} moved ${direction}`);
-    change("move", "moved", () => hostClient.moveTaskGroup(groupId, after));
+    place("move", "moved", placement);
   };
   const item = (label: string, choose: () => void, disabled = false, danger = false) => (
     <button
@@ -265,9 +269,18 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
           <div className="picker__section">
             {item("New task", () => onNewTask(groupId))}
             {item("Rename…", () => setDialog("rename"))}
+            {/* To the top of Pinned, or of the rest, as a task is pinned and unpinned. */}
+            {pinnable
+              ? item(pinned ? "Unpin" : "Pin", () =>
+                  place(pinned ? "unpin" : "pin", pinned ? "unpinned" : "pinned", {
+                    pinned: !pinned,
+                    after: null,
+                  }),
+                )
+              : null}
             {onArrange ? item("Arrange tasks…", onArrange) : null}
-            {item("Move up", () => step("up"), up === undefined)}
-            {item("Move down", () => step("down"), down === undefined)}
+            {item("Move up", () => step("up"), stepNow("up") === null)}
+            {item("Move down", () => step("down"), stepNow("down") === null)}
           </div>
           <div className="picker__section">
             {item("Delete group…", () => setDialog("delete"), false, true)}
@@ -310,7 +323,7 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
           returnFocusTo={main.current}
           title={`Delete “${name}”?`}
         >
-          {taskGroupDeletion}
+          {taskGroupDeletion({ pinned })}
         </Dialog>
       ) : null}
     </li>

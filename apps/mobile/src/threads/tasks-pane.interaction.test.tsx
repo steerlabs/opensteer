@@ -61,7 +61,7 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("../ui/primitives.js", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
-  SectionLabel: () => null,
+  SectionLabel: ({ children }: { children?: ReactNode }) => <h2>{children}</h2>,
 }));
 vi.mock("../ui/placeholder.js", () => ({ PlaceholderRows: () => null }));
 vi.mock("../ui/connection-live.js", () => ({ refreshNow: vi.fn(), useShowsLive: () => true }));
@@ -253,6 +253,37 @@ it("opens only groups with matches and restores the collapsed list after search"
     await draw("");
     expect(node.textContent).not.toContain(first.title);
     expect(node.textContent).toContain("Hiring");
+  } finally {
+    act(() => root.unmount());
+    client.dispose();
+  }
+});
+
+it("lists a pinned group under Pinned, before Recent, and finds its tasks there", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  await client.load();
+  const [first, second, third] = taskList(client.getSnapshot()).open.filter((row) => !row.done);
+  const sales = await client.createTaskGroup("Sales", first!.threadId);
+  await client.placeTask(second!.threadId, { pinned: true, after: null });
+  await client.moveTaskGroup(sales, { pinned: true, after: second!.threadId });
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const draw = (query: string) =>
+    act(async () =>
+      root.render(
+        <TasksPane deploymentId="test" hostClient={client} query={query} onOpenTask={() => {}} />,
+      ),
+    );
+  const place = (words: string) => node.textContent!.indexOf(words);
+  try {
+    await draw("");
+    const drawn = ["Pinned", second!.title, "Sales", first!.title, "Recent", third!.title];
+    expect(drawn.filter((words) => place(words) < 0)).toEqual([]);
+    expect([...drawn].sort((a, b) => place(a) - place(b))).toEqual(drawn);
+    await draw(first!.title);
+    expect(node.textContent).toContain("Sales");
+    expect(place("Pinned")).toBeLessThan(place(first!.title));
+    expect(node.textContent).not.toContain("Recent");
   } finally {
     act(() => root.unmount());
     client.dispose();

@@ -17,6 +17,7 @@ import {
   builtinToolsContractMigrationName,
   migrateToLatest,
   pluginInstallationsMigrationName,
+  taskGroupPinsMigrationName,
   usageLimitRecoveryMigrationName,
 } from "./migrations.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -846,6 +847,7 @@ describeStore(
 
       expect((await migrateToLatest(database)).results).toEqual([
         { migrationName: usageLimitRecoveryMigrationName, direction: "Up", status: "Success" },
+        { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
         { migrationName: builtinPluginToolsMigrationName, direction: "Up", status: "Success" },
         { migrationName: pluginInstallationsMigrationName, direction: "Up", status: "Success" },
         { migrationName: builtinToolsContractMigrationName, direction: "Up", status: "Success" },

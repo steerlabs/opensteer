@@ -4267,6 +4267,7 @@ export function advertisedCapabilities(
     "task-arrangement-v1",
     "task-groups-v1",
     "task-group-order-v1",
+    "task-group-pins-v1",
     "usage-limit-recovery-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
