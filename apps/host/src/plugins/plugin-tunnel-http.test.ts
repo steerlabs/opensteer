@@ -1,3 +1,4 @@
+import { cookieHeaders } from "@opensteer/shared/browserCookies";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { connect } from "node:net";
@@ -5,6 +6,7 @@ import { Readable } from "node:stream";
 import { expect, it } from "vitest";
 import { closeHttpServerNow } from "@opensteer/shared/httpServer";
 import {
+  appOriginCookies,
   appOriginResponseHeaders,
   appRequestBodyMaxBytes,
   requestAppHttp,
@@ -321,4 +323,35 @@ it("shows an app its loopback self so host allowlists and CSRF checks both pass"
   } finally {
     await closeHttpServerNow(server);
   }
+});
+
+it("keeps app cookie fields separate through the gateway and the next request", () => {
+  const pairs = [
+    "cart[items]=3",
+    "user:id=7",
+    "prefs=lang=en,theme=dark",
+    'flash="a,b=c"',
+    "a=1, b=2",
+    "connect.sid=s%3Aabc",
+  ];
+  const headers = appOriginResponseHeaders(
+    {
+      "set-cookie": [
+        ...pairs.map((pair) => pair + "; Domain=example.test; Path=/old"),
+        "opensteer-app=shadow",
+        "__Host-opensteer-app=shadow",
+      ],
+    },
+    { origin: "https://app.test", parents: [] },
+  );
+  const fields = headers["set-cookie"] as string[];
+  expect(fields).toEqual(
+    pairs.map((pair) => "__Host-" + pair + "; Path=/; Secure; SameSite=None; Partitioned"),
+  );
+  const gateway =
+    "__Host-opensteer-app=fixture; HttpOnly; Secure; SameSite=None; Partitioned; Path=/";
+  const issued = cookieHeaders([gateway, ...fields], "isolated-app")["set-cookie"];
+  expect(appOriginCookies(issued.map((field) => field.split(";")[0]).join("; "))).toBe(
+    pairs.join("; "),
+  );
 });

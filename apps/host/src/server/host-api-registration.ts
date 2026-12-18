@@ -220,6 +220,7 @@ export function registerHostApi(
   // Static RPC routes take precedence. Newer apps can distinguish a missing
   // method from a missing resource without guessing from a framework 404.
   app.route({
+    config: { browser: "protocol" },
     method: ["GET", "POST"],
     url: "/v1/rpc/:method",
     onRequest: checkRpcRequest,
@@ -248,12 +249,19 @@ function registerHostApiMember<Name extends keyof typeof hostApi>(
   options: HostApiRegistrationOptions,
 ): void {
   const declaration = hostApi[name];
+  // Some read-only RPCs carry a body. Use the same scope for cookie
+  // admission and authentication, independent of their transport verb.
+  const scope =
+    name in hostApiScopes ? hostApiScopes[name as keyof typeof hostApiScopes] : "session";
   const binaryRequest = "binaryRequest" in declaration && declaration.binaryRequest === true;
   const guards = new WeakMap<
     FastifyRequest,
     NonNullable<ReturnType<NonNullable<HostApiRegistrationOptions["guardResponse"]>>>
   >();
   app.route({
+    config: {
+      browser: scope === "session" ? "api" : scope === "public" ? "protocol" : "action",
+    },
     onSend: (request, reply, payload, done) => {
       const guard = guards.get(request);
       if (reply.statusCode < 400 && guard && !guard.current()) {
@@ -290,8 +298,6 @@ function registerHostApiMember<Name extends keyof typeof hostApi>(
     },
     onRequest: checkRpcRequest,
     handler: async (request, reply) => {
-      const scope =
-        name in hostApiScopes ? hostApiScopes[name as keyof typeof hostApiScopes] : "session";
       const authenticated = await authenticateScope(authenticator, scope, request);
       const expected = request.headers[expectedMutationSessionHeader];
       if (

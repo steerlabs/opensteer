@@ -38,8 +38,9 @@ describe("browser.searchSuggestions.get over the Host's HTTP API", () => {
     ]);
   };
   const session = { id: createId("authSession"), user: { id: createId("user") } };
+  const cookie = "__Host-opensteer.session=person";
   const authenticateSession = async (headers: Readonly<Record<string, unknown>>) => {
-    if (headers.cookie !== "journey=person")
+    if (headers.cookie !== cookie)
       throw new OpensteerError({ code: "unauthorized", message: "Sign in" });
     return session;
   };
@@ -62,13 +63,14 @@ describe("browser.searchSuggestions.get over the Host's HTTP API", () => {
   } as unknown as HostServerDependencies["authenticator"];
   let app: Awaited<ReturnType<typeof createHostServer>>;
   let origin = "";
-  const read = (query: string, authenticated = true) =>
+  const read = (query: string, authenticated = true, site = "same-origin") =>
     fetch(
       `${origin}/v1/rpc/browser.searchSuggestions.get?input=${encodeURIComponent(JSON.stringify({ query }))}`,
       {
         headers: {
           [hostApiVersionHeader]: String(hostApiVersion),
-          ...(authenticated ? { cookie: "journey=person" } : {}),
+          "sec-fetch-site": site,
+          ...(authenticated ? { cookie } : {}),
         },
       },
     );
@@ -98,11 +100,13 @@ describe("browser.searchSuggestions.get over the Host's HTTP API", () => {
       capabilities: string[];
     };
     const refused = await read("weath", false);
+    const otherSite = await read("weath", true, "same-site");
     const invalid = await read("x".repeat(201));
     const response = await read("weath");
     const result = (await response.json()) as { ok: boolean; data: string[] };
     expect(descriptor.capabilities).toContain("browser-search-suggestions-v1");
     expect(refused.status).toBe(401);
+    expect(otherSite.status).toBe(401);
     expect(invalid.status).toBe(400);
     expect(result.ok).toBe(true);
     expect(result.data).toHaveLength(8);

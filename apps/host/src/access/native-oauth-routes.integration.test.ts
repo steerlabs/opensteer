@@ -1,3 +1,5 @@
+import { withBrowserCookies } from "@opensteer/shared/browserCookies";
+import { homeCookiePolicy } from "../server/browser-cookies.js";
 import { requirePersonalOwner } from "@opensteer/database";
 import {
   createId,
@@ -330,6 +332,56 @@ integration("Host native OAuth routes", () => {
     }
   });
 
+  it("ends only the session named by a signed cross-site logout, without a browser cookie", async () => {
+    const ended: string[] = [];
+    const { app, identity } = await hostWithNativeOAuth((id) => ended.push(id));
+    try {
+      const credentials = {
+        email: "native-return@example.com",
+        password: "correct horse battery staple",
+      };
+      const signUp = await injectRpcRequest(app, "auth.password.signUp", credentials, { origin });
+      expect(signUp.statusCode).toBe(200);
+      const other = cookieHeader(signUp.headers["set-cookie"]);
+      expect(other).not.toBe("");
+      const desktop = await nativeAuthorization(app, {
+        callback: opensteerDesktopHostOAuthCallback,
+        clientId: opensteerDesktopOAuthClientId,
+        credentials,
+      });
+      const spy = vi.spyOn(identity, "handleNativeOAuthRequest");
+      const response = await app.inject({
+        method: "GET",
+        url: endSessionUrl(opensteerDesktopOAuthClientId, desktop.idToken),
+        headers: {
+          cookie: other,
+          accept: "text/html",
+          "sec-fetch-site": "cross-site",
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+        },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(spy.mock.calls[0]![0].headers.get("cookie")).toBeNull();
+      expect(ended).toEqual([decodeJwt(desktop.idToken).sid]);
+      expect(
+        (
+          await injectRpcRequest(
+            app,
+            "sessions.list",
+            {},
+            { authorization: "Bearer " + desktop.accessToken },
+          )
+        ).statusCode,
+      ).toBe(401);
+      expect(
+        (await injectRpcRequest(app, "sessions.list", {}, { cookie: other, origin })).statusCode,
+      ).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("authenticates native end-session before ending only the named session", async () => {
     const endedSessions: string[] = [];
     const { app } = await hostWithNativeOAuth((sessionId) => endedSessions.push(sessionId));
@@ -568,7 +620,13 @@ async function hostWithNativeOAuth(onSessionEnded?: (sessionId: string) => void)
     signupPolicy: "open",
   });
   await identity.initialize();
-  const app = Fastify();
+  const app = withBrowserCookies(
+    Fastify(),
+    homeCookiePolicy({
+      discovery: { document: { canonicalOrigin: origin } },
+      appRealOrigins: false,
+    }),
+  );
   const authenticator = new HostAuthenticator({ identity, publicUrl: new URL(origin) });
   registerIdentityRoutes(app, authenticator, {
     assertOwner: (id) => requirePersonalOwner(database, id),

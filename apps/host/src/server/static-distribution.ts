@@ -1,3 +1,9 @@
+import {
+  retireSafeModeCookie,
+  secureBrowserRequest,
+  writeCookies,
+  type BrowserSurface,
+} from "@opensteer/shared/browserCookies";
 import { phoneUpdateRelease, type AgentPhoneUpdateRelease } from "../agent-phone/update-release.js";
 import { createHash } from "node:crypto";
 import { lstat, open, readFile, realpath } from "node:fs/promises";
@@ -8,6 +14,7 @@ import {
   uiBuildMaximumBytes,
   uiBuildMaximumFiles,
   uiSafeModeCookie,
+  uiSafeModeCookieName,
   uiPreviewFile,
   type UiBuildFile,
 } from "@opensteer/protocol";
@@ -247,7 +254,7 @@ export function registerStaticDistribution(
   },
 ): void {
   const ui = published?.service;
-  app.get("/*", async (request, reply) => {
+  app.get("/*", { config: { browser: "shell" } }, async (request, reply) => {
     applyStaticSecurityHeaders(reply);
     const rawUrl = request.raw.url ?? request.url;
     const requested = boundedStaticPath(rawUrl);
@@ -262,7 +269,7 @@ export function registerStaticDistribution(
     const hashed = hashedAsset(requested);
     if (hashed && stockFile) return sendStaticFile(request, reply, stockFile);
     const safeMode = published
-      ? staticSafeMode(request, reply, rawUrl, published.secureCookies)
+      ? staticSafeMode(request, reply, published.secureCookies || secureBrowserRequest(request))
       : false;
 
     const web =
@@ -290,6 +297,47 @@ export function registerStaticDistribution(
   });
 }
 
+const safeModeChanges = new WeakMap<FastifyRequest, { value: "1" | "0"; migrate: boolean }>();
+
+/** Inspect just the old display preference before the secure cookie gate removes it.
+ * The old name can only select the standard interface, never authenticate a request. */
+export function shellRecovery(
+  request: FastifyRequest,
+  origin: URL,
+): NonNullable<BrowserSurface["shell"]> {
+  const query = request.url.indexOf("?");
+  const choice =
+    query < 0 ? null : new URLSearchParams(request.url.slice(query + 1)).get("safe-mode");
+  const old =
+    origin.protocol === "https:" &&
+    request.headers.cookie?.split(/; */u).includes(uiSafeModeCookie + "=1");
+  return (reply, document) => {
+    if (!document) {
+      if (choice === "0" || choice === "1") void reply.code(403).send();
+      return;
+    }
+    // An older browser following the button supplies a same-origin Referer
+    // instead of Fetch Metadata. This is only a display preference.
+    const site = request.headers["sec-fetch-site"];
+    const fromHere =
+      site === "same-origin" ||
+      site === "none" ||
+      (!site && request.headers.referer?.startsWith(origin.origin + "/"));
+    if (choice === "0" && !fromHere) {
+      applyStaticSecurityHeaders(reply);
+      void reply
+        .header("cache-control", "no-store")
+        .type("text/html")
+        .send(
+          '<!doctype html><title>Safe mode</title><p>For your protection, a link from another site cannot turn on a custom interface.</p><form action="/" method="get"><button name="safe-mode" value="0">Leave safe mode</button></form>',
+        );
+      return;
+    }
+    if (choice === "0" || choice === "1" || old)
+      safeModeChanges.set(request, { value: choice === "0" ? "0" : "1", migrate: !!old });
+  };
+}
+
 /**
  * Safe mode is a session cookie, not HttpOnly: the standard interface reads it to say that it is
  * shown because of safe mode and how to leave it. It carries no authority.
@@ -297,22 +345,18 @@ export function registerStaticDistribution(
 function staticSafeMode(
   request: FastifyRequest,
   reply: FastifyReply,
-  rawUrl: string,
   secureCookies: boolean,
 ): boolean {
-  const query = rawUrl.indexOf("?");
-  if (query !== -1) {
-    const value = new URLSearchParams(rawUrl.slice(query + 1)).get("safe-mode");
-    if (value === "1" || value === "0") {
-      const secure = secureCookies ? "; Secure" : "";
-      void reply.header(
-        "set-cookie",
-        `${uiSafeModeCookie}=${value}; Path=/; SameSite=Lax${secure}${value === "0" ? "; Max-Age=0" : ""}`,
-      );
-      return value === "1";
-    }
+  const name = uiSafeModeCookieName(secureCookies);
+  const change = safeModeChanges.get(request);
+  if (change) {
+    const { value, migrate } = change;
+    const secure = secureCookies ? "; Secure" : "";
+    const field = `${name}=${value}; Path=/; SameSite=Lax${secure}${value === "0" ? "; Max-Age=0" : ""}`;
+    writeCookies(reply, migrate ? [field, retireSafeModeCookie] : field);
+    return value === "1";
   }
-  return request.headers.cookie?.split(/; */u).includes(`${uiSafeModeCookie}=1`) ?? false;
+  return request.headers.cookie?.split(/; */u).includes(`${name}=1`) ?? false;
 }
 
 function hashedAsset(filePath: string): boolean {

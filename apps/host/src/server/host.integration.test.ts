@@ -551,7 +551,8 @@ describe("Host signing keys", () => {
       await app.inject({
         headers: {
           [hostApiVersionHeader]: String(hostApiVersion),
-          cookie: "opensteer_session=test",
+          cookie: "opensteer_session=discard; __Host-opensteer.session=test",
+          host: "opensteer.example",
           origin: "https://opensteer.example",
         },
         method: "GET",
@@ -559,7 +560,7 @@ describe("Host signing keys", () => {
       });
       expect(authenticateSession).toHaveBeenCalledWith(
         expect.objectContaining({
-          cookie: "opensteer_session=test",
+          cookie: "__Host-opensteer.session=test",
           origin: "https://opensteer.example",
         }),
         { mutation: true },

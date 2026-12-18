@@ -1,11 +1,15 @@
+import { withBrowserCookies } from "@opensteer/shared/browserCookies";
+import { homeCookiePolicy } from "./browser-cookies.js";
+import type { UiBuildService } from "../ui/ui-build-service.js";
 import { createHash } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import Fastify from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   HostStaticDistribution,
+  registerStaticDistribution,
   HostStaticDistributionManifestSchema,
   HostStaticDistributionVersionMismatchError,
 } from "./static-distribution.js";
@@ -159,3 +163,100 @@ async function distributionFixture(options: { readonly embeddedBuildId?: string 
     },
   };
 }
+
+describe("recovery on a secure Home", () => {
+  const origin = "https://home.example.test";
+  const legacy = "opensteer-ui-safe-mode=1";
+  const current = "__Host-" + legacy;
+  const document = {
+    "sec-fetch-mode": "navigate",
+    "sec-fetch-dest": "document",
+    accept: "text/html",
+  };
+  async function home() {
+    const fixture = await distributionFixture();
+    const stock = await HostStaticDistribution.load(fixture.config);
+    const app = withBrowserCookies(
+      Fastify(),
+      homeCookiePolicy({
+        discovery: { document: { canonicalOrigin: origin } },
+        appRealOrigins: false,
+      }),
+    );
+    const web = vi.fn(async () => null);
+    registerStaticDistribution(app, stock, {
+      service: { web } as unknown as UiBuildService,
+      secureCookies: true,
+    });
+    return { app, web };
+  }
+
+  it("moves the old preference before choosing an interface and only once", async () => {
+    const { app, web } = await home();
+    try {
+      const headers = { ...document, "sec-fetch-site": "none", cookie: legacy };
+      const first = await app.inject({ url: "/tasks/1", headers });
+      expect(first.statusCode).toBe(200);
+      expect(first.body).toContain("fixture app");
+      expect(web).not.toHaveBeenCalled();
+      expect(first.headers["cache-control"]).toBe("no-store");
+      expect(first.headers["set-cookie"]).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining(current + "; Path=/; SameSite=Lax; Secure"),
+          expect.stringMatching(/^opensteer-ui-safe-mode=;.*Max-Age=0/u),
+        ]),
+      );
+      const again = await app.inject({ url: "/", headers: { ...headers, cookie: current } });
+      expect(again.headers["set-cookie"]).toBeUndefined();
+      expect(web).not.toHaveBeenCalled();
+      const leave = await app.inject({ url: "/?safe-mode=0", headers });
+      expect(leave.headers["set-cookie"]).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^__Host-opensteer-ui-safe-mode=0;.*Max-Age=0/u),
+          expect.stringMatching(/^opensteer-ui-safe-mode=;.*Max-Age=0/u),
+        ]),
+      );
+      expect(web).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("lets an old browser or a link open the standard interface but never silently restores a custom one", async () => {
+    const { app, web } = await home();
+    try {
+      for (const headers of [
+        { accept: "text/html" },
+        ...["same-site", "cross-site"].map((site) => ({ ...document, "sec-fetch-site": site })),
+      ]) {
+        const enter = await app.inject({ url: "/?safe-mode=1", headers });
+        expect(enter.statusCode).toBe(200);
+        expect(enter.headers["set-cookie"]).toEqual([current + "; Path=/; SameSite=Lax; Secure"]);
+        const leave = await app.inject({
+          url: "/?safe-mode=0",
+          headers: { ...headers, cookie: current },
+        });
+        expect(leave.headers["set-cookie"]).toBeUndefined();
+        expect(leave.headers["cache-control"]).toContain("no-store");
+        expect(leave.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+        expect(leave.body).toContain("Leave safe mode");
+      }
+      for (const dest of ["iframe", "image", "empty"])
+        for (const value of ["0", "1"]) {
+          const reply = await app.inject({
+            url: "/?safe-mode=" + value,
+            headers: {
+              ...document,
+              "sec-fetch-site": "cross-site",
+              "sec-fetch-dest": dest,
+              cookie: legacy,
+            },
+          });
+          expect(reply.headers["set-cookie"]).toBeUndefined();
+        }
+      expect(web).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+});
