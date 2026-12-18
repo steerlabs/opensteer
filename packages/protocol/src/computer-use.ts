@@ -1348,8 +1348,9 @@ export const computerUseHelperResults = {
  * this number and the app and its helper are one release.
  *
  * Protocol 2 is 1 without `data.invoke`: its plugins are reached only through `plugins.mcp`.
+ * Protocol 3 adds `plugins.cancel`, which stops a `plugins.mcp` call before it starts a change.
  */
-export const appleDataHelperProtocolVersion = 2;
+export const appleDataHelperProtocolVersion = 3;
 export const appleDataHelperMaxFrameBytes = 4 * 1_024 * 1_024;
 
 export const AppleDataHelperMethodSchema = z.enum([
@@ -1359,6 +1360,7 @@ export const AppleDataHelperMethodSchema = z.enum([
   "imessage.poll",
   "imessage.send",
   "plugins.mcp",
+  "plugins.cancel",
   "helper.exit",
 ]);
 export type AppleDataHelperMethod = z.infer<typeof AppleDataHelperMethodSchema>;
@@ -1379,6 +1381,21 @@ export type AppleDataPluginsMcpParams = z.infer<typeof AppleDataPluginsMcpParams
 export const AppleDataPluginsMcpResultSchema = z.strictObject({
   message: z.record(z.string(), z.json()).nullable(),
 });
+
+/**
+ * Stops one `plugins.mcp` request of the same connection, named by its frame id: a call that has
+ * not started a change never starts one. Each hop names the request by the id it was written with
+ * on that hop's own connection.
+ */
+export const AppleDataPluginsCancelParamsSchema = z.strictObject({
+  requestId: helperRequestIdSchema,
+});
+
+/**
+ * `stopped`: nothing of that call can still change anything: it was stopped before a change, or
+ * it has ended. False when a change is under way, or when this hop cannot tell.
+ */
+export const AppleDataPluginsCancelResultSchema = z.strictObject({ stopped: z.boolean() });
 
 export const AppleDataHelperRequestSchema = z.discriminatedUnion("method", [
   z.strictObject({
@@ -1420,6 +1437,12 @@ export const AppleDataHelperRequestSchema = z.discriminatedUnion("method", [
   z.strictObject({
     id: helperRequestIdSchema,
     timeoutMs: ComputerUseTimeoutMsSchema.optional(),
+    method: z.literal("plugins.cancel"),
+    params: AppleDataPluginsCancelParamsSchema,
+  }),
+  z.strictObject({
+    id: helperRequestIdSchema,
+    timeoutMs: ComputerUseTimeoutMsSchema.optional(),
     method: z.literal("helper.exit"),
     params: EmptyParamsSchema,
   }),
@@ -1435,6 +1458,7 @@ export const appleDataHelperResults = {
   "imessage.poll": ComputerUseIMessagePollResultSchema,
   "imessage.send": ComputerUseIMessageSendResultSchema,
   "plugins.mcp": AppleDataPluginsMcpResultSchema,
+  "plugins.cancel": AppleDataPluginsCancelResultSchema,
 } satisfies Readonly<Record<AppleDataHelperMethod, z.ZodType>>;
 
 export const AppleDataHelperReplySchema = z.union([

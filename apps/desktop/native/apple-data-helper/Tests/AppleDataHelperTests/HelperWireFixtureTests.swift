@@ -187,6 +187,7 @@ final class HelperWireFixtureTests: XCTestCase {
         message: .object([
           "jsonrpc": .string("2.0"), "id": .number(1), "result": .object([:]),
         ])),
+      "plugins.cancel": PluginsCancelResult(stopped: true),
       "helper.exit": HelperExitResult(exiting: true),
     ]
     return Fixture(
@@ -251,6 +252,12 @@ final class HelperWireFixtureTests: XCTestCase {
           "scratchDirectory": .string("/private/run/exports"),
         ]),
       ]),
+      "plugins.cancel": .object([
+        "id": .number(14),
+        "method": .string("plugins.cancel"),
+        "timeoutMs": .number(5_000),
+        "params": .object(["requestId": .number(13)]),
+      ]),
     ]
   }
 
@@ -276,6 +283,8 @@ final class HelperWireFixtureTests: XCTestCase {
         let params = try request.decodeParams(PluginsMcpParams.self)
         XCTAssertEqual(params.pluginId, "apple-messages")
         XCTAssertEqual(params.scratchDirectory, "/private/run/exports")
+      case "plugins.cancel":
+        XCTAssertEqual(try request.decodeParams(PluginsCancelParams.self).requestId, 13)
       default:
         XCTFail("Unexpected request \(method).")
       }
