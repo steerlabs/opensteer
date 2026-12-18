@@ -63,11 +63,19 @@ export async function pluginAccessView(
     .selectFrom("pluginServerTools as tool")
     .innerJoin("pluginServers as server", (join) =>
       join
-        .onRef("server.pluginId", "=", "tool.pluginId")
+        .onRef("server.installationId", "=", "tool.installationId")
+        .on("server.retired", "=", false)
         .onRef("server.generation", "=", "tool.generation")
         .onRef("server.version", "=", "tool.version"),
     )
-    .select(["tool.pluginId", "tool.version", "tool.name", "tool.title", "tool.annotations"])
+    .select([
+      "tool.installationId",
+      "tool.pluginId",
+      "tool.version",
+      "tool.name",
+      "tool.title",
+      "tool.annotations",
+    ])
     .where(
       "tool.pluginId",
       "in",
@@ -97,16 +105,26 @@ export async function pluginAccessView(
     const rules = saved ?? defaultPluginRules;
     const sandbox = linked.find((row) => row.id === pluginId);
     const accounts = sandbox?.accounts.filter((row) => given(grant, pluginId, row.accountId)) ?? [];
-    const tools = [
+    const available = [
       ...(sandbox?.tools ?? []).map((tool) => ({ ...tool, title: tool.name })),
       ...servers
-        .filter((row) => row.pluginId === pluginId && row.version === plugin.version)
+        .filter(
+          (row) =>
+            row.pluginId === pluginId &&
+            row.version === plugin.version &&
+            (!grant ||
+              grant.scope === "everything" ||
+              coveredPluginServers(grant).some(
+                (part) => (part.installationId ?? part.pluginId) === row.installationId,
+              )),
+        )
         .map((row) => ({
           name: row.name,
           title: row.title,
           readOnly: integrationToolEffect(row.annotations) === "read",
         })),
     ].filter((tool) => given(grant, pluginId, undefined, tool));
+    const tools = [...new Map(available.map((tool) => [tool.name, tool])).values()];
     const needs = sandbox?.missing
       ? { title: "Link an account", detail: null }
       : plugin.sandbox && !sandbox

@@ -1602,6 +1602,7 @@ it("coalesces both list_changed notifications on the MCP session already opened 
     {
       owner: f.home.userId,
       pluginId,
+      installationId: pluginId,
       runnerId: f.home.runnerId,
       port: null,
       version: 1,

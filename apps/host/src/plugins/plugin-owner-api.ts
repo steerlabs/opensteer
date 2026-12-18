@@ -115,7 +115,7 @@ export interface PluginOwnerApiOptions {
   >;
   /** The inventory every plugin list, screen and version list reads. */
   readonly catalogue: Pick<PluginCatalogue, "list" | "row" | "detail" | "versions">;
-  readonly plugins: Pick<PluginStore, "get" | "rename">;
+  readonly plugins: Pick<PluginStore, "get" | "rename" | "inventoryPage">;
   /** The defaults this Home ships that the person does not have, which the catalog lists first. */
   readonly defaultCatalog?: (owner: UserId, search?: string) => Promise<readonly DefaultPlugin[]>;
   /** Who a page is shared with, and its cloud copy. */
@@ -672,9 +672,12 @@ export class PluginOwnerApi {
       case "plugins.access.set": {
         // A server's tools list under its provider name; access is the plugin's.
         const pluginId = command.pluginId.startsWith("app_server_")
-          ? (await this.#options.catalogue.list(userId, {}, undefined, 500)).items.find(
-              (row) => row.provider === command.pluginId,
-            )?.summary.id
+          ? (
+              await this.#options.plugins.inventoryPage(userId, {
+                serverProviderId: command.pluginId.slice("app_server_".length),
+                limit: 1,
+              })
+            ).items[0]?.id
           : command.pluginId;
         if (!pluginId) throw notFound();
         const { narrowed, accessChanged } = await settings.setAccess(

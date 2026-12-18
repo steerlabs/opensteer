@@ -745,10 +745,12 @@ export class PluginAuthority {
       }),
     ]);
     const aliases = inventory.items.flatMap((row) => {
-      const alias = `app_server_${row.transportId ?? row.id}`;
-      return row.server && row.placement && (!input.plugin || named || alias === input.plugin)
-        ? [{ id: row.id, alias, sandbox: row.sandbox }]
-        : [];
+      return row.installations.flatMap(({ installationId }) => {
+        const alias = `app_server_${installationId === row.id ? (row.transportId ?? row.id) : installationId}`;
+        return row.server && (!input.plugin || named || alias === input.plugin)
+          ? [{ id: row.id, alias, sandbox: row.sandbox }]
+          : [];
+      });
     });
     const deployment = async (pluginId: string) =>
       (await plugins.activeSandbox(owner, pluginId))?.deploymentId;

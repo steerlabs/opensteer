@@ -266,7 +266,9 @@ export class PluginCatalogue {
       },
       namespace: item.namespace,
       sandbox: item.sandbox,
-      provider: item.server ? `app_server_${item.transportId ?? item.id}` : null,
+      provider: item.server
+        ? `app_server_${placement && placement.installationId !== item.id ? placement.installationId : (item.transportId ?? item.id)}`
+        : null,
       localUrl: placement?.port ? `http://127.0.0.1:${placement.port}` : null,
     };
   }
@@ -280,7 +282,7 @@ export class PluginCatalogue {
     if (!placement || placement.desiredState === "stopped") return "stopped";
     if (!this.#options.server.online(placement.computerId)) return "offline";
     const observed = this.#options.server.observed(
-      placement.pluginId,
+      placement.installationId,
       Number(placement.generation),
     );
     if (observed) return observed === "starting" ? "stopped" : observed;

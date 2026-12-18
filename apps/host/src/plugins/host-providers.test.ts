@@ -23,12 +23,15 @@ it.each(["start", "launch", "attach"] as const)(
       descriptor: { kind, transportId },
     };
     const placer = {
+      installationId: pluginId,
+      version: generation.version,
       computerId,
       generation: generation.generation,
       desiredState: "running",
       lastError: null,
     };
     const read = {
+      installationId: pluginId,
       pluginId,
       version: generation.version,
       generation: generation.generation,
@@ -49,6 +52,8 @@ it.each(["start", "launch", "attach"] as const)(
       structuredContent: { rows: 2 },
     };
     const call = vi.fn(async () => reply);
+    const otherId = "srv_33333333-3333-4333-8333-333333333333";
+    const other = { ...placer, installationId: otherId, computerId: "other" };
     const inventory = vi.fn(async () => ({
       items: [
         {
@@ -61,6 +66,7 @@ it.each(["start", "launch", "attach"] as const)(
           server: true,
           transportId,
           placement: placer,
+          installations: kind === "start" ? [placer] : [placer, other],
         },
       ],
     }));
@@ -77,8 +83,16 @@ it.each(["start", "launch", "attach"] as const)(
       },
       authority: { caller: () => ({ kind: "run", userId: owner, key: context.caller }) },
       plugins: { inventoryPage: inventory },
-      serverStore: { tools: async () => [read], toolDefinitions: definitions },
-      servers: { generation: async () => generation, availability: async () => {}, mcp: { call } },
+      serverStore: {
+        tools: async () => [read, { ...read, installationId: otherId }],
+        toolDefinitions: definitions,
+      },
+      servers: {
+        generation: async (_owner: string, id: string) =>
+          id === pluginId ? generation : { ...generation, installationId: id, runnerId: "other" },
+        availability: async () => {},
+        mcp: { call },
+      },
     } as unknown as HostProvidersOptions);
     const [provider] = await providers.providers(context);
     expect(provider).toMatchObject({
@@ -108,6 +122,24 @@ it.each(["start", "launch", "attach"] as const)(
     expect(call).toHaveBeenCalledWith(
       expect.objectContaining({ server: generation, name: "read", effect: "read" }),
     );
+    if (kind !== "start") {
+      await providers.providerCall(
+        {
+          ...context,
+          execution: "other",
+          plugin: `app_server_${otherId}`,
+          tool: "read",
+          input: {},
+        },
+        AbortSignal.timeout(5000),
+        async () => ({ action: "decline" }),
+      );
+      expect(call).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          server: expect.objectContaining({ installationId: otherId, runnerId: "other" }),
+        }),
+      );
+    }
   },
 );
 

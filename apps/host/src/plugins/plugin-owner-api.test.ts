@@ -323,6 +323,7 @@ function setup(
         transportId: null,
         pageSource: null,
         placement: null,
+        installations: [],
         pageComputerId: null,
         hosted: null,
         shared: false,

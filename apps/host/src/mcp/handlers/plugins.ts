@@ -686,13 +686,19 @@ export class PluginToolHandlers {
       const [pinned] = receipt.target.serverId
         ? (
             await new PluginStore(o.store.database).inventoryPage(caller.userId, {
-              pluginIds: [receipt.target.serverId],
+              pluginIds:
+                receiptTarget.target.kind === "installed" ? [receiptTarget.target.pluginId] : [],
               limit: 1,
             })
           ).items
         : [];
       const pinnedServerId =
-        pinned?.server && pinned.placement ? (pinned.transportId ?? pinned.id) : undefined;
+        pinned?.server &&
+        pinned.installations.some((i) => i.installationId === receipt.target.serverId)
+          ? receipt.target.serverId === pinned.id
+            ? (pinned.transportId ?? pinned.id)
+            : receipt.target.serverId
+          : undefined;
       const provider = (
         await providers(!!receipt.target.serverId || receiptTarget.target.kind === "device-account")
       ).find((item) =>
@@ -715,15 +721,23 @@ export class PluginToolHandlers {
     const serverId = target.plugin.startsWith("app_server_")
       ? target.plugin.slice("app_server_".length)
       : undefined;
-    const pluginId = serverId
+    const matchedServer = serverId
       ? (
           await new PluginStore(o.store.database).inventoryPage(caller.userId, {
             serverProviderId: serverId,
             limit: 1,
           })
-        ).items[0]?.id
-      : target.plugin;
+        ).items[0]
+      : undefined;
+    const pluginId = serverId ? matchedServer?.id : target.plugin;
     if (!pluginId) throw unavailable();
+    const installationId = matchedServer?.installations.find(
+      (i) =>
+        (i.installationId === pluginId
+          ? (matchedServer.transportId ?? pluginId)
+          : i.installationId) === serverId,
+    )?.installationId;
+    if (serverId && !installationId) throw unavailable();
     const grant = { kind: "plugin", target: pluginGrantTarget(pluginId) } as const;
     if (continuation) {
       let row = continuation;
@@ -766,7 +780,7 @@ export class PluginToolHandlers {
       input: call.input,
       target: {
         grant,
-        ...(serverId ? { serverId: pluginId } : {}),
+        ...(installationId ? { serverId: installationId } : {}),
         name: target.name.slice(0, 255),
         device: null,
       },

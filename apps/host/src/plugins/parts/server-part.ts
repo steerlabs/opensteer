@@ -85,6 +85,7 @@ export type ServerPublishInput = NonNullable<
 export type ServerDescriptor = PluginServerDescriptor;
 
 export interface ServerGeneration {
+  readonly installationId: string;
   readonly owner: UserId;
   readonly pluginId: string;
   readonly runnerId: RunnerId;
@@ -94,9 +95,10 @@ export interface ServerGeneration {
   readonly descriptor: ServerDescriptor;
 }
 
-export interface StagedServer extends ServerGeneration, PluginStagedServer {}
+export type StagedServer = ServerGeneration & PluginStagedServer;
 
 export interface ServerCommandContext {
+  readonly installationId?: string;
   readonly owner: UserId;
   readonly command: Command;
   readonly authority?: CommandAuthority;
@@ -207,7 +209,9 @@ export class ServerPart {
         // Kept for 0.1.808: refuse before fencing or snapshotting Agent home.
         await this.assertServerSupported(runnerId, input.server.kind);
         await this.#fence(runnerId, input.server.kind, input.signal);
-        const before = await store.get(input.owner, input.pluginId);
+        const before =
+          (await store.forComputer(input.owner, input.pluginId, runnerId)) ??
+          (await store.get(input.owner, input.installationId ?? input.pluginId));
         const history =
           before?.descriptor ??
           (await this.#plugins.versions(input.owner, input.pluginId)).find(
@@ -229,7 +233,7 @@ export class ServerPart {
         throw raisedBeforeEffect(asFailure(error));
       }
       return this.#stage(
-        input,
+        { ...input, installationId: prepared.before?.installationId ?? input.pluginId },
         prepared.before,
         prepared.runnerId,
         prepared.descriptor,
@@ -247,7 +251,7 @@ export class ServerPart {
   ): Promise<{ version: number }> {
     return this.#mutations.run(input.pluginId, async () => {
       const { store, sources, files, agentHome } = this.#options;
-      const before = await store.get(input.owner, input.pluginId);
+      const before = await store.get(input.owner, input.installationId ?? input.pluginId);
       const plugin = await this.#plugins.get(input.owner, input.pluginId);
       if (
         !before?.descriptor ||
@@ -322,6 +326,7 @@ export class ServerPart {
             await store.commitPlacement(tx, {
               ownerId: input.owner,
               pluginId: input.pluginId,
+              installationId: staged.installationId,
               version,
               stagedServer: staged,
               admit,
@@ -352,7 +357,7 @@ export class ServerPart {
         await this.#haltStaged(staged);
         throw this.#stageFailure(error);
       } finally {
-        this.#staging.delete(input.pluginId);
+        this.#staging.delete(input.installationId ?? input.pluginId);
       }
       this.#changed(staged);
       return { version };
@@ -361,8 +366,16 @@ export class ServerPart {
 
   async start(input: ServerCommand): Promise<void> {
     await this.#mutations.run(input.pluginId, async () => {
-      const row = await this.#options.store.get(input.owner, input.pluginId);
-      if (!row?.descriptor || row.version === null || row.retired)
+      const row = await this.#options.store.get(
+        input.owner,
+        input.installationId ?? input.pluginId,
+      );
+      if (
+        !row?.descriptor ||
+        row.pluginId !== input.pluginId ||
+        row.version === null ||
+        row.retired
+      )
         throw raisedBeforeEffect(notFound());
       await this.#start(row, input);
     });
@@ -370,9 +383,12 @@ export class ServerPart {
 
   async stop(input: ServerCommand): Promise<void> {
     await this.#mutations.run(input.pluginId, async () => {
-      const before = await this.#options.store.get(input.owner, input.pluginId);
+      const before = await this.#options.store.get(
+        input.owner,
+        input.installationId ?? input.pluginId,
+      );
       const server = currentGeneration(before);
-      if (!server) throw raisedBeforeEffect(notFound());
+      if (!server || server.pluginId !== input.pluginId) throw raisedBeforeEffect(notFound());
       if (before!.staged)
         throw raisedBeforeEffect(refused("conflict", "A server publication is in flight."));
       await this.#stop(input, server);
@@ -381,53 +397,55 @@ export class ServerPart {
 
   async halt(server: ServerGeneration): Promise<void> {
     await this.#mutations.run(server.pluginId, async () => {
-      const current = await this.#options.store.get(server.owner, server.pluginId);
+      const current = await this.#options.store.get(server.owner, server.installationId);
       if (current?.staged?.generation === server.generation) {
         await this.#haltStaged(server);
       } else if (current?.generation !== server.generation || current.retired) {
         // The active generation is no caller's to halt: the publish that staged it committed.
         await this.#haltGeneration(server);
       }
-      this.#staging.delete(server.pluginId);
+      this.#staging.delete(server.installationId);
     });
   }
 
   async remove(input: ServerCommand): Promise<void> {
     await this.#mutations.run(input.pluginId, async () => {
-      const row = await this.#options.store.get(input.owner, input.pluginId);
-      if (!row) return;
-      if (row.staged) await this.#haltStaged(stagedGeneration(row));
-      const server = currentGeneration(row);
-      const pending = await this.#attempts({ pluginId: input.pluginId });
-      if (
-        server &&
-        (server.descriptor.kind === "start" ||
-          (!row.retired && row.desiredState === "running") ||
-          pending.length)
-      ) {
-        await this.#stop(
-          { owner: input.owner, pluginId: input.pluginId, command: input.command },
-          server,
-          "data",
-        );
+      for (const row of (await this.#options.store.list()).filter(
+        (r) => r.ownerId === input.owner && r.pluginId === input.pluginId,
+      )) {
+        if (row.staged) await this.#haltStaged(stagedGeneration(row));
+        const server = currentGeneration(row);
+        const pending = await this.#attempts({ pluginId: row.installationId });
+        if (
+          server &&
+          (server.descriptor.kind === "start" ||
+            (!row.retired && row.desiredState === "running") ||
+            pending.length)
+        ) {
+          await this.#stop(
+            { owner: input.owner, pluginId: input.pluginId, command: input.command },
+            server,
+            "data",
+          );
+        }
+        const removals = new Map<RunnerId, Set<string>>();
+        const remember = (runnerId: RunnerId, dataKey: string) => {
+          const keys = removals.get(runnerId) ?? new Set<string>();
+          keys.add(dataKey);
+          removals.set(runnerId, keys);
+        };
+        if (server?.descriptor.kind === "launch")
+          remember(server.runnerId, server.descriptor.dataKey ?? server.pluginId);
+        // Every version's data, read once the plugin is hidden: a removal runs on a deleting one.
+        for (const version of await this.#plugins.versions(input.owner, input.pluginId, true))
+          if (version.server?.kind === "launch")
+            remember(row.computerId, version.server.dataKey ?? input.pluginId);
+        await withPersonalTransaction(this.#options.store.database, async (tx) => {
+          for (const [runnerId, keys] of removals)
+            for (const key of keys) await this.#options.store.queueDataRemoval(tx, runnerId, key);
+        });
+        this.#actual.delete(row.installationId);
       }
-      const removals = new Map<RunnerId, Set<string>>();
-      const remember = (runnerId: RunnerId, dataKey: string) => {
-        const keys = removals.get(runnerId) ?? new Set<string>();
-        keys.add(dataKey);
-        removals.set(runnerId, keys);
-      };
-      if (server?.descriptor.kind === "launch")
-        remember(server.runnerId, server.descriptor.dataKey ?? server.pluginId);
-      // Every version's data, read once the plugin is hidden: a removal runs on a deleting one.
-      for (const version of await this.#plugins.versions(input.owner, input.pluginId, true))
-        if (version.server?.kind === "launch")
-          remember(row.computerId, version.server.dataKey ?? input.pluginId);
-      await withPersonalTransaction(this.#options.store.database, async (tx) => {
-        for (const [runnerId, keys] of removals)
-          for (const key of keys) await this.#options.store.queueDataRemoval(tx, runnerId, key);
-      });
-      this.#actual.delete(input.pluginId);
     });
   }
 
@@ -446,8 +464,8 @@ export class ServerPart {
     for (const row of await store.list()) {
       if (
         row.staged &&
-        !this.#staging.has(row.pluginId) &&
-        !(await this.#attempts({ pluginId: row.pluginId, generation: row.staged.generation }))
+        !this.#staging.has(row.installationId) &&
+        !(await this.#attempts({ pluginId: row.installationId, generation: row.staged.generation }))
           .length
       ) {
         await this.#clearStage(stagedGeneration(row), false);
@@ -541,7 +559,7 @@ export class ServerPart {
     for (const named of await this.#options.store.list(runnerId)) {
       await this.#mutations.run(named.pluginId, async () => {
         let blocked = false;
-        for (const attempt of staleMcp?.get(named.pluginId) ?? []) {
+        for (const attempt of staleMcp?.get(named.installationId) ?? []) {
           if (this.#unconfirmedMcpStops.get(attempt.id) === mcpFence!.runnerConnectionId) {
             blocked = true;
             continue;
@@ -556,13 +574,13 @@ export class ServerPart {
               : mcpFence?.withoutPluginServers;
             if (mcpFence && unsupported) {
               this.#unconfirmedMcpStops.set(attempt.id, mcpFence.runnerConnectionId);
-              const current = await this.#options.store.get(named.ownerId, named.pluginId);
+              const current = await this.#options.store.get(named.ownerId, named.installationId);
               if (
                 current &&
                 current.computerId === runnerId &&
                 current.lastError !== unsupported &&
                 (await this.#options.store.setLastError(
-                  current.pluginId,
+                  current.installationId,
                   current.generation,
                   unsupported,
                 ))
@@ -576,10 +594,10 @@ export class ServerPart {
           await this.#confirmAttempt(attempt);
         }
         if (blocked) return;
-        const row = await this.#options.store.get(named.ownerId, named.pluginId);
+        const row = await this.#options.store.get(named.ownerId, named.installationId);
         if (!row) return;
-        if (!row.staged) this.#staging.delete(row.pluginId);
-        if (row.staged?.computerId === runnerId && !this.#staging.has(row.pluginId)) {
+        if (!row.staged) this.#staging.delete(row.installationId);
+        if (row.staged?.computerId === runnerId && !this.#staging.has(row.installationId)) {
           try {
             await this.#haltStaged(stagedGeneration(row), false);
           } catch {
@@ -596,7 +614,7 @@ export class ServerPart {
           lastError === pluginServersUpdateReason &&
           row.computerId === runnerId &&
           capable &&
-          (await this.#options.store.setLastError(row.pluginId, row.generation, null))
+          (await this.#options.store.setLastError(row.installationId, row.generation, null))
         ) {
           lastError = null;
           this.#notice(row.ownerId, row.pluginId);
@@ -612,7 +630,7 @@ export class ServerPart {
             : !this.#options.computer.mcpServerFence(runnerId))
         )
           return;
-        const observed = this.#actual.get(row.pluginId);
+        const observed = this.#actual.get(row.installationId);
         const connectionId =
           row.descriptor.kind === "start"
             ? computer?.connection.connectionId
@@ -625,7 +643,8 @@ export class ServerPart {
           return;
         if (
           row.launchPending ||
-          (await this.#attempts({ pluginId: row.pluginId, generation: row.generation })).length
+          (await this.#attempts({ pluginId: row.installationId, generation: row.generation }))
+            .length
         )
           return;
         await this.#start(row).catch(() => undefined);
@@ -709,11 +728,11 @@ export class ServerPart {
       await store.recordContactLost(attempt.id);
     }
     const row = (await store.list(attempt.runnerId)).find(
-      ({ pluginId }) => pluginId === attempt.resourceId,
+      ({ installationId }) => installationId === attempt.resourceId,
     );
     if (ended && row?.staged?.generation === attempt.generation) {
-      await store.finishStage(row.pluginId, attempt.generation, { confirmed: true });
-      this.#staging.delete(row.pluginId);
+      await store.finishStage(row.installationId, attempt.generation, { confirmed: true });
+      this.#staging.delete(row.installationId);
     }
     if (row) this.#notice(row.ownerId, row.pluginId);
     return ended ? "ended" : undefined;
@@ -732,7 +751,7 @@ export class ServerPart {
       } else {
         if (attempt.backend !== "mcp" || transport !== claims.serverId) continue;
         const placement = (await this.#options.store.list(claims.runnerId)).find(
-          (row) => row.pluginId === attempt.resourceId,
+          (row) => row.installationId === attempt.resourceId,
         );
         const staged = placement?.staged;
         const desc =
@@ -780,6 +799,7 @@ export class ServerPart {
       placement = await store.stage({
         ownerId: input.owner,
         pluginId: input.pluginId,
+        installationId: input.installationId ?? input.pluginId,
         computerId: runnerId,
         descriptor,
         version,
@@ -811,7 +831,7 @@ export class ServerPart {
     }
     const server = generation(input.owner, placement, descriptor);
     const previous = currentGeneration(before);
-    this.#staging.add(server.pluginId);
+    this.#staging.add(server.installationId);
     let opening = false;
     let restore = false;
     try {
@@ -826,11 +846,11 @@ export class ServerPart {
         tools: [],
       };
       if (!attempt && previous) {
-        const rows = await store.tools(previous.owner, previous.pluginId);
+        const rows = await store.tools(previous.owner, previous.installationId);
         const definitions =
           (await store.toolDefinitions(
             previous.owner,
-            previous.pluginId,
+            previous.installationId,
             previous.version,
             previous.generation,
           )) ?? {};
@@ -871,7 +891,7 @@ export class ServerPart {
           await this.#clearStage(server, restore);
         }
       } finally {
-        this.#staging.delete(server.pluginId);
+        this.#staging.delete(server.installationId);
       }
       throw this.#stageFailure(error);
     }
@@ -885,11 +905,11 @@ export class ServerPart {
 
   async #clearStage(server: ServerGeneration, restore: boolean) {
     const { store } = this.#options;
-    if (!(await store.finishStage(server.pluginId, server.generation, { confirmed: true })))
+    if (!(await store.finishStage(server.installationId, server.generation, { confirmed: true })))
       throw unknown(stoppedMessage);
-    const previous = await store.get(server.owner, server.pluginId);
+    const previous = await store.get(server.owner, server.installationId);
     if (!restore) {
-      if (previous?.version === null)
+      if (previous?.version === null && server.installationId === server.pluginId)
         await this.#plugins.remove(server.owner, server.pluginId, { draft: true });
       return;
     }
@@ -906,9 +926,9 @@ export class ServerPart {
   async #haltStaged(server: ServerGeneration, restore = true) {
     // Closed to its commit before anything stops: a stage the commit promoted meanwhile is the
     // active generation, and stays as it runs.
-    if (!(await this.#options.store.fenceStage(server.pluginId, server.generation))) return;
+    if (!(await this.#options.store.fenceStage(server.installationId, server.generation))) return;
     const attempts = await this.#attempts({
-      pluginId: server.pluginId,
+      pluginId: server.installationId,
       generation: server.generation,
     });
     if (attempts.length) await this.#haltGeneration(server);
@@ -926,7 +946,11 @@ export class ServerPart {
     } catch (error) {
       if (
         !input &&
-        (await store.setLastError(before.pluginId, before.generation, asFailure(error).message))
+        (await store.setLastError(
+          before.installationId,
+          before.generation,
+          asFailure(error).message,
+        ))
       )
         this.#changed(before);
       throw raisedBeforeEffect(asFailure(error));
@@ -948,6 +972,7 @@ export class ServerPart {
       next = await store.setDesiredState({
         ownerId: before.owner,
         pluginId: before.pluginId,
+        installationId: before.installationId,
         expectedGeneration: before.generation,
         desiredState: "running",
         sourceDigest: serverSnapshotDigest(before.descriptor),
@@ -957,7 +982,7 @@ export class ServerPart {
             return;
           }
           const previous = await new PluginServerStore(tx).startAuthority(
-            before.pluginId,
+            before.installationId,
             before.generation,
           );
           if (!previous?.admittedAccessMode) {
@@ -1032,7 +1057,7 @@ export class ServerPart {
       if (
         starterUnavailable &&
         (await store.setLastError(
-          before.pluginId,
+          before.installationId,
           before.generation,
           "The agent that started this server no longer has access to start it. Start it again.",
         ))
@@ -1047,14 +1072,14 @@ export class ServerPart {
     const server = generation(before.owner, next, before.descriptor);
     let submitted = false;
     try {
-      const pending = await this.#attempts({ pluginId: before.pluginId });
+      const pending = await this.#attempts({ pluginId: before.installationId });
       if (pending.some((entry) => entry.generation <= before.generation))
         await this.#haltGeneration(before);
       await this.secrets.values(server);
       submitted = true;
       const { tools } = await this.#launch(server, attempt, input?.signal);
       if (
-        !(await store.finishStart(server.pluginId, server.generation, {
+        !(await store.finishStart(server.installationId, server.generation, {
           tools,
           attemptId: attempt.id,
         }))
@@ -1074,11 +1099,11 @@ export class ServerPart {
         execution.actor !== "person" &&
         error instanceof DeviceAccessRefusal
       ) {
-        await store.finishStart(server.pluginId, server.generation, {});
+        await store.finishStart(server.installationId, server.generation, {});
         return;
       }
       const failure = asFailure(error);
-      await store.finishStart(server.pluginId, server.generation, { error: failure.message });
+      await store.finishStart(server.installationId, server.generation, { error: failure.message });
       throw confirmedCommandFailure(failure);
     } finally {
       this.#changed(server);
@@ -1091,6 +1116,7 @@ export class ServerPart {
       await store.setDesiredState({
         ownerId: server.owner,
         pluginId: server.pluginId,
+        installationId: server.installationId,
         expectedGeneration: server.generation,
         desiredState: "stopped",
         admit: async (tx) => {
@@ -1110,7 +1136,7 @@ export class ServerPart {
   async #haltGeneration(server: ServerGeneration, cleanup?: ServerCleanup): Promise<void> {
     const { store } = this.#options;
     const attempts = (
-      await this.#attempts({ pluginId: server.pluginId, computerId: server.runnerId })
+      await this.#attempts({ pluginId: server.installationId, computerId: server.runnerId })
     ).filter(({ generation }) => generation <= server.generation);
     try {
       const root = server.descriptor.kind === "start" ? "http" : "mcp";
@@ -1121,7 +1147,7 @@ export class ServerPart {
         const handoff = {
           ...current,
           backend: root,
-          resourceId: server.pluginId,
+          resourceId: server.installationId,
           transportResourceId: transportId,
           generation: server.generation,
         } as const;
@@ -1149,15 +1175,15 @@ export class ServerPart {
         await store.confirmStop({
           ...current,
           backend: root,
-          resourceId: server.pluginId,
+          resourceId: server.installationId,
           transportResourceId: transportId,
           generation: server.generation,
         });
       }
       if (
-        (await this.#attempts({ pluginId: server.pluginId, computerId: server.runnerId })).some(
-          ({ generation }) => generation <= server.generation,
-        )
+        (
+          await this.#attempts({ pluginId: server.installationId, computerId: server.runnerId })
+        ).some(({ generation }) => generation <= server.generation)
       )
         throw unknown(stoppedMessage);
       this.#mark(server, current, "stopped");
@@ -1252,7 +1278,7 @@ export class ServerPart {
           throw unknown("The computer did not confirm the plugin server started.");
         if (!error.portInUse) throw error;
         await this.#validateHandoff(attempt);
-        const port = await store.movePort(server.pluginId, server.generation);
+        const port = await store.movePort(server.installationId, server.generation);
         if (port === null || tried === startPorts) throw error;
         server = { ...server, port };
       }
@@ -1312,7 +1338,10 @@ export class ServerPart {
 
   async #refreshSecrets(input: ServerCommand) {
     await this.#mutations.run(input.pluginId, async () => {
-      const row = await this.#options.store.get(input.owner, input.pluginId);
+      const row = await this.#options.store.get(
+        input.owner,
+        input.installationId ?? input.pluginId,
+      );
       if (row?.descriptor?.kind !== "launch") return;
       if (row.desiredState === "running") await this.#start(row, input);
       else this.#notice(row.ownerId, row.pluginId);
@@ -1527,9 +1556,11 @@ export class ServerPart {
     const attempt = {
       ...fence,
       backend,
-      resourceId: server.pluginId,
+      resourceId: server.installationId,
       generation: server.generation,
-      transportResourceId: server.descriptor.transportId ?? null,
+      transportResourceId:
+        server.descriptor.transportId ??
+        (server.installationId === server.pluginId ? null : server.pluginId),
       id: randomUUID(),
       connectionId: execution?.agentConnection?.agentConnectionId ?? null,
     };
@@ -1554,7 +1585,7 @@ export class ServerPart {
   }
 
   async #authorizeTool(tx: Kysely<DatabaseSchema>, server: ServerGeneration) {
-    const current = await new PluginServerStore(tx).get(server.owner, server.pluginId);
+    const current = await new PluginServerStore(tx).get(server.owner, server.installationId);
     if (
       current?.generation !== server.generation ||
       current.version !== server.version ||
@@ -1602,14 +1633,15 @@ export class ServerPart {
     const { store } = this.#options;
     if (evidence) await this.#confirmAttempt(attempt);
     if (!evidence) await store.fenceAttempt(attempt, "preserve");
-    else if (error) await store.setLastError(server.pluginId, server.generation, error.message);
-    if (this.#actual.get(server.pluginId)?.generation === server.generation)
+    else if (error)
+      await store.setLastError(server.installationId, server.generation, error.message);
+    if (this.#actual.get(server.installationId)?.generation === server.generation)
       this.#mark(server, attempt, evidence && error ? "failed" : "stopped");
     this.#changed(server);
   }
 
   #mark(server: ServerGeneration, fence: PluginServerFence, state: ServerObservation) {
-    this.#actual.set(server.pluginId, {
+    this.#actual.set(server.installationId, {
       runnerId: fence.runnerId,
       connectionId: fence.runnerConnectionId,
       generation: server.generation,
@@ -1638,6 +1670,7 @@ function generation(
     owner,
     descriptor,
     pluginId: row.pluginId,
+    installationId: row.installationId,
     runnerId: row.computerId,
     version: row.version!,
     generation: row.generation,
@@ -1657,6 +1690,7 @@ function stagedGeneration(row: PluginPlacedServer): ServerGeneration {
   return {
     owner: row.ownerId,
     pluginId: row.pluginId,
+    installationId: row.installationId,
     runnerId: staged.computerId,
     generation: staged.generation,
     version: staged.version,
