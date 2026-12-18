@@ -11,14 +11,16 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { Markdown } from "../markdown/markdown.js";
 import { color, space, touchTarget } from "../theme.js";
-import { useMobileState } from "../ui/mobile-client-context.js";
 import { ActionLine } from "../ui/action-line.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
-import { AppText, Notice } from "../ui/primitives.js";
+import { AppText } from "../ui/primitives.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useGutter } from "../ui/screen.js";
 import { useFitSheetHeight } from "../ui/fit-sheet.js";
 import { SheetBar } from "../ui/sheet-bar.js";
+import { useConnectionReady } from "../ui/connection-live.js";
+import { useAttachedHost } from "./deployment-gate.js";
+import { ConnectionSheetGate, DeploymentSheetGate } from "./sheet-gate.js";
 
 export type MessageHistoryScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -32,15 +34,15 @@ export type MessageHistoryScreenProps = StaticScreenProps<{
  */
 export function MessageHistoryScreen(props: MessageHistoryScreenProps): ReactNode {
   const { deploymentId, messageId, threadId } = props.route.params;
-  const { selection } = useMobileState();
-  if (selection.deploymentId !== deploymentId || selection.hostClient === null)
-    return <Missing detail="This Opensteer is no longer open." />;
+  const hostClient = useAttachedHost(deploymentId);
+  if (hostClient === null)
+    return <DeploymentSheetGate deploymentId={deploymentId} title={historySheetTitle} />;
   return (
     <History
-      hostClient={selection.hostClient}
+      hostClient={hostClient}
       messageId={messageId}
       threadId={threadId}
-      viewerUserId={selection.hostClient.getSnapshot().user?.id ?? null}
+      viewerUserId={hostClient.getSnapshot().user?.id ?? null}
     />
   );
 }
@@ -67,6 +69,7 @@ function History(props: {
     },
     [],
   );
+  const ready = useConnectionReady(hostClient.connection);
   const load = useCallback(
     async (before?: number): Promise<void> => {
       setLoading(true);
@@ -93,10 +96,21 @@ function History(props: {
     },
     [hostClient, messageId, threadId],
   );
+  // Versions are never kept on this phone: the first page is read once there is a connection to
+  // read it over, and again when one comes back before it arrived.
+  const unread = revisions === null;
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (ready && unread) void load();
+  }, [load, ready, unread]);
 
+  if (unread && !ready)
+    return (
+      <ConnectionSheetGate
+        connection={hostClient.connection}
+        missing="Earlier versions aren't saved on this phone, so they need a connection to open."
+        title={historySheetTitle}
+      />
+    );
   const rows = revisions === null ? null : messageRevisionRows(revisions, props.viewerUserId);
   const oldest = revisions?.at(-1)?.revision;
   return (
@@ -210,25 +224,12 @@ function RevisionParts(props: { readonly content: MessageRevisionRow["content"] 
   );
 }
 
-function Missing(props: { readonly detail: string }): ReactNode {
-  const navigation = useNavigation();
-  return (
-    <View style={styles.sheet}>
-      <SheetBar onClose={() => navigation.goBack()} title={historySheetTitle} />
-      <View style={styles.missing}>
-        <Notice detail={props.detail} title="This history can't be shown" tone="neutral" />
-      </View>
-    </View>
-  );
-}
-
 /** The sheet's name in its bar; how many versions there are is the line under it. */
 const historySheetTitle = "Edit history";
 
 const styles = StyleSheet.create({
   content: { gap: space[16], paddingTop: space[8] },
   facts: { flexShrink: 1 },
-  missing: { justifyContent: "center", padding: space[24] },
   more: { alignItems: "center", justifyContent: "center", minHeight: touchTarget },
   revisionHead: { alignItems: "center", flexDirection: "row", gap: space[8] },
   row: { gap: space[6] },

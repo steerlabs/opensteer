@@ -172,9 +172,22 @@ vi.mock("react-native-reanimated", async () => {
 });
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ goBack: harness.goBack }) }));
 vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
-vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileState: () => ({ selection: harness.selection }),
-}));
+vi.mock("../screens/deployment-gate.js", async () =>
+  (await import("../../test-support/gate-mocks.js")).deploymentGate(
+    () => harness.selection.hostClient,
+  ),
+);
+vi.mock(
+  "../ui/route-gate.js",
+  async () => (await import("../../test-support/gate-mocks.js")).routeGate,
+);
+vi.mock("../ui/mobile-client-context.js", () => {
+  const snapshot = () => ({ selection: harness.selection });
+  return {
+    useMobileSelector: (select: (value: unknown) => unknown) => select(snapshot()),
+    useMobileState: snapshot,
+  };
+});
 vi.mock("../ui/pane.js", () => ({
   useContentInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));

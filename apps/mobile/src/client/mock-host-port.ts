@@ -51,6 +51,8 @@ export function createMockHostPort(
      * switching away and back. Absent, every attachment starts afresh.
      */
     readonly hosts?: Map<string, MockHostClient>;
+    /** The seeded in-memory snapshot stands in for a saved shell on this phone. */
+    readonly offline?: "offline-saved" | "offline-empty";
     /** One subagent scene of the design, so each of its states can be looked at. */
     readonly subagents?: MockSubagentScene | null;
     /** The plugin side's state, as the web's `?mock-plugins=` picks it. */
@@ -64,6 +66,7 @@ export function createMockHostPort(
   } = {},
 ): MobileHostPortFactory {
   const loginIds = new Map<string, string>();
+  const hosts = options.hosts ?? (options.offline ? new Map<string, MockHostClient>() : undefined);
   const signedIn = (connection: DeploymentConnection): boolean =>
     connection.authority.document.deploymentId !== mockSignedOutDeploymentId;
   const attach: MobileHostPort["attach"] = ({ connection, connectionController, clientScope }) => {
@@ -76,7 +79,6 @@ export function createMockHostPort(
       ...(options.agents ? mockConnectedAgents(options.agents) : {}),
       ...(options.phoneLayout ? { phoneLayout: options.phoneLayout } : {}),
     };
-    const hosts = options.hosts;
     if (hosts === undefined) {
       const created = new MockHostClient(hostOptions);
       return withMockMedia(created, created);
@@ -98,10 +100,16 @@ export function createMockHostPort(
       host = created;
     } else if (connectionController) host.adoptConnection(connectionController, clientScope);
     const kept = host;
+    if (options.offline) kept.goOffline();
+    const empty =
+      options.offline === "offline-empty"
+        ? { ...kept.getSnapshot(), session: "checking" as const, user: null, sessionId: null }
+        : null;
     // A kept Host outlives the attachment: releasing it must not stop it.
     return withMockMedia(
       new Proxy(kept, {
         get(target, property) {
+          if (empty && property === "getSnapshot") return () => empty;
           if (property === "dispose") return () => undefined;
           const value: unknown = Reflect.get(target, property, target);
           return typeof value === "function" ? value.bind(target) : value;
@@ -130,8 +138,9 @@ export function createMockHostPort(
     },
     attach,
     desktopUpdates: ({ deploymentId }) =>
-      options.hosts?.get(deploymentId)?.desktopUpdates ?? new MockDesktopUpdates(),
-    verifyEpoch: async () => ({ status: "compatible", capabilities: [] }),
+      hosts?.get(deploymentId)?.desktopUpdates ?? new MockDesktopUpdates(),
+    verifyEpoch: async () =>
+      options.offline ? "unreachable" : { status: "compatible", capabilities: [] },
   });
 }
 
@@ -172,6 +181,7 @@ export function createMockMobileRuntime(options: {
   });
   // The mock world's own iPhone, which lends a browser there, is this phone.
   const scene = configuration.mockPhone;
+  const offline = scene === "offline-saved" || scene === "offline-empty";
   if (!android && (scene === null || scene === "removed")) {
     fakeIphone.device.enrolledTo({ deploymentId: mockDeploymentId, name: "Alex's iPhone" });
   }
@@ -196,6 +206,7 @@ export function createMockMobileRuntime(options: {
     },
     hostPort: createMockHostPort({
       hosts: mockHosts,
+      ...(offline ? { offline: scene } : {}),
       subagents: configuration.mockSubagents,
       plugins: configuration.mockPlugins,
       agents: configuration.mockAgents,
@@ -203,6 +214,8 @@ export function createMockMobileRuntime(options: {
     }),
     notificationPort: createMockNotificationPort({ permissions: options.permissions }),
     openIntegrationAuthorization: mockIntegrationAuthorizationBrowser(),
-    ...(configuration.mockPhone !== "first-run" ? { seed: mockDeploymentConnections() } : {}),
+    ...(configuration.mockPhone !== "first-run"
+      ? { seed: offline ? mockDeploymentConnections().slice(0, 1) : mockDeploymentConnections() }
+      : {}),
   };
 }

@@ -17,6 +17,8 @@ import { z } from "zod";
  * removed by its Host a moment after opening.
  */
 const mockPhoneScenes = [
+  "offline-saved",
+  "offline-empty",
   "away",
   "needs-update",
   "no-browser",

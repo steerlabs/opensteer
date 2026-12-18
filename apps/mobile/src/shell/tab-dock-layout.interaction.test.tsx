@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MockHostClient } from "@opensteer/client/mock";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DictationController } from "@opensteer/client/dictation";
 import type { NativeLayoutMetrics } from "../../modules/native-layout/index.js";
@@ -239,8 +240,10 @@ const { View } = (await import("../../test-support/yoga-frames.js")).layoutReact
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
+const hosts: MockHostClient[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
+  for (const host of hosts.splice(0)) host.dispose();
   document.body.replaceChildren();
   layoutWindow.fontScale = 1;
   geometry.keyboard = false;
@@ -281,6 +284,9 @@ async function tasks(
   document.body.append(container);
   const root = createRoot(container);
   roots.push(root);
+  const host = new MockHostClient({ latencyMs: 0 });
+  host.goOffline();
+  hosts.push(host);
   const render = () =>
     act(async () =>
       root.render(
@@ -296,12 +302,11 @@ async function tasks(
               <NewTaskPane
                 avoidKeyboard
                 autoFocus={false}
-                hostClient={null}
+                hostClient={host}
                 onStarted={() => false}
                 deploymentId="dep_mock"
                 root={{ scrollRef: { current: null } }}
                 topInset={verticalBar ? phone.insets.top : 0}
-                savedUserId={"usr_mock" as never}
                 voice
               />
             </View>

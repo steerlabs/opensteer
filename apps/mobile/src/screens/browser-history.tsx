@@ -7,7 +7,6 @@ import type { StaticScreenProps } from "@react-navigation/native";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Alert, FlatList, Image, StyleSheet, View } from "react-native";
 import { color, space } from "../theme.js";
-import { useMobileState } from "../ui/mobile-client-context.js";
 import { ActionLine } from "../ui/action-line.js";
 import { notDone, useScreenAction } from "../ui/client-feedback.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
@@ -17,6 +16,7 @@ import { useStackedLayout } from "../ui/stacked-layout.js";
 import { Symbol } from "../ui/symbol.js";
 import { BrowserHistoryMenu } from "./browser-history-menu.js";
 import { AddressText } from "../ui/address-text.js";
+import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 
 export type BrowserHistoryDestination = {
   readonly deploymentId: string;
@@ -27,22 +27,8 @@ export function BrowserHistoryScreen({
   route,
 }: StaticScreenProps<BrowserHistoryDestination>): ReactNode {
   const { deploymentId, profileId } = route.params;
-  const { rows, selection } = useMobileState();
-  const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
-  const hostClient =
-    selection.deploymentId === deploymentId && row?.signIn === null ? selection.hostClient : null;
-  if (!hostClient)
-    return (
-      <Screen>
-        {row === undefined || selection.deploymentId === deploymentId ? (
-          <PlaceholderRows />
-        ) : (
-          <AppText role="secondary" tone="muted">
-            {`Open ${row.name} to view its browsing history.`}
-          </AppText>
-        )}
-      </Screen>
-    );
+  const hostClient = useAttachedHost(deploymentId);
+  if (hostClient === null) return <DeploymentGate deploymentId={deploymentId} />;
   return <OwnedHistory key={deploymentId} hostClient={hostClient} profileId={profileId} />;
 }
 

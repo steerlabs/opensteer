@@ -28,15 +28,9 @@ import {
 import { delay } from "@opensteer/shared/delay";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { NotificationPreviews } from "../notifications/notification-preview.js";
-import { SavedViewCache } from "./saved-view-cache.js";
 import type { HostCapability } from "@opensteer/deployment-authority";
-import { hostApiVersion, hostKeyFingerprint, isSameHost } from "@opensteer/deployment-authority";
-import {
-  createMemorySavedViews,
-  type ClientLifecycle,
-  type SavedViewScope,
-} from "@opensteer/client/host";
-import { SavedViewPresentation } from "./saved-view-presentation.js";
+import { hostKeyFingerprint, isSameHost } from "@opensteer/deployment-authority";
+import type { ClientLifecycle } from "@opensteer/client/host";
 import {
   AccountBrokeredHostSessions,
   HostSessionExchange,
@@ -83,7 +77,6 @@ import {
   isHostRefusal,
   unwrapRpcResult,
   type HostClient,
-  type SavedViewStore,
   type UsageNoticeDismissals,
 } from "@opensteer/client/host";
 import {
@@ -132,8 +125,8 @@ import type {
 } from "../iphone-apps/owner.js";
 
 /**
- * Whether the selected Deployment is attached, and why it is not when it is
- * not. `hostClient` is non-null exactly when `status` is `connected`.
+ * The selected Deployment. A client is available once verified or while it
+ * shows an authenticated saved shell. Check the connection for readiness.
  */
 export interface MobileSelection {
   readonly session?: import("@opensteer/client/connections").ClientSession | null;
@@ -184,7 +177,6 @@ export interface MobileClientState {
   readonly signInHint: AccountSignInProvider | null;
   /** The last write to this device's own storage that did not land. */
   readonly storageFailure: Error | null;
-  readonly savedViewFailure: string | null;
 }
 
 export interface MobileDirectoryState {
@@ -235,7 +227,6 @@ export interface MobileClientOptions {
   ) => void | Promise<void>;
   readonly notificationPreviews?: NotificationPreviews | null;
   readonly lifecycle?: ClientLifecycle;
-  readonly savedViewStore?: SavedViewStore;
   readonly accountOrigin: string | null;
   readonly portalOrigin?: string | null;
   /** The person's Cloud Computers; mock mode passes its own Account, a build its real one. */
@@ -303,7 +294,6 @@ export class MobileClient {
   #directoryIds: readonly DeploymentId[] = [];
 
   readonly #notificationPreviews: NotificationPreviews | null;
-  readonly savedViews: SavedViewPresentation;
   readonly #lifecycle: ClientLifecycle | undefined;
   readonly accountDirectory: AccountDeploymentDirectoryService;
   readonly cloudComputers: CloudComputerAccount;
@@ -321,11 +311,11 @@ export class MobileClient {
   readonly sessionExchange: HostSessionExchange;
   readonly sessions: PersonalSessionStore;
 
-  readonly #savedViewCache: SavedViewCache;
+  // A wipe hides the old attachment immediately. Only a fresh, verified
+  // attachment after the login operation settles (or its failure handler)
+  // may lift the hide. Reconnecting the old route never does.
   readonly #changingLogins = new Set<string>();
-  readonly #savedViewAuthorizedClients = new WeakSet<HostClient>();
-  #attachedSource: DeploymentConnection["source"] | undefined;
-  #attachedViewLoginId: string | undefined;
+  #route: MobileRoute | null = null;
   #cacheIdentityFailureAttempt: number | null = null;
   readonly #authStore: ProtectedAuthStore;
   readonly #fence: HostAttachmentFence;
@@ -369,20 +359,14 @@ export class MobileClient {
   } | null = null;
   #directoryState: MobileDirectoryState = idleDirectoryState();
   #attachedDeploymentId: DeploymentId | null = null;
-  /**
-   * The attachment attempt locally activated during initialize() that has not
-   * yet settled its first `#attachSelectionOnce()` pass. Used so
-   * `#selectLocallyNow()` hands off directly to attachment without discarding
-   * its in-flight saved-view read.
-   */
+  /** Reuse the local startup selection when attachment begins outside the mutation queue. */
   #locallyActivatedAttempt: number | null = null;
   /** Pending first-attempt promise for the active `#connection`, if still settling. */
   #initialAttachment: {
     readonly attempt: number;
     readonly promise: Promise<AttachmentOutcome>;
   } | null = null;
-  /** Settles once the initial selection's local saved view has been checked. */
-  #initialSavedViewReady: Promise<void> = Promise.resolve();
+  #initialShell: PromiseWithResolvers<void> | undefined;
   /** The fence generation the open attachment was made against. */
   #attachmentGeneration = -1;
   #credentialRevision = 0;
@@ -404,6 +388,14 @@ export class MobileClient {
   #initialization: Promise<void> | undefined;
   #publication: Promise<void> | undefined;
   #publishNeeded = false;
+  #catalogGeneration = 1;
+  #loadedCatalogGeneration = 0;
+  #catalogLoaded = false;
+  #accountGeneration = 1;
+  #loadedAccountGeneration = 0;
+  #credentialsGeneration = 1;
+  #loadedCredentialsGeneration = 0;
+  readonly #credentialsHeld = new Map<DeploymentId, boolean | null>();
   #selectionFileLoaded = false;
   #selectionReady = false;
   /** `undefined` is the one-time, first-launch auto-selection opportunity. */
@@ -413,7 +405,6 @@ export class MobileClient {
   get lifecycle(): ClientLifecycle | undefined {
     return this.#lifecycle;
   }
-  #hostOrigin: string | null = null;
   #hostClientDetach: (() => void) | null = null;
   #storageFailure: Error | null = null;
   #signInHint: AccountSignInProvider | null = null;
@@ -430,7 +421,6 @@ export class MobileClient {
     selection: detachedSelection("loading"),
     signInHint: null,
     storageFailure: null,
-    savedViewFailure: null,
   };
 
   readonly #afterMessageSent: MobileClientOptions["afterMessageSent"];
@@ -441,35 +431,7 @@ export class MobileClient {
     this.portalOrigin = options.portalOrigin ?? null;
     this.signInRequired = options.accountOrigin !== null;
     this.#notificationPreviews = options.notificationPreviews ?? null;
-    this.#savedViewCache = new SavedViewCache({
-      store: options.savedViewStore ?? createMemorySavedViews(),
-      files: options.privateFiles,
-      directory: `${options.catalogFilePath.slice(0, options.catalogFilePath.lastIndexOf("/"))}/saved-view-denials`,
-    });
-    this.savedViews = new SavedViewPresentation({
-      cache: this.#savedViewCache,
-      ...(options.now ? { now: options.now } : {}),
-    });
     this.#lifecycle = options.lifecycle;
-    this.#detach.push(
-      this.#savedViewCache.subscribe(() => {
-        const client = this.#hostClient,
-          id = this.#attachedDeploymentId;
-        // Deletion belongs to a Deployment, so a new selection visit must also
-        // regain its cache scope after the shared operation completes.
-        if (
-          client &&
-          id !== null &&
-          !this.#savedViewCache.isPending(id) &&
-          !this.#changingLogins.has(id)
-        )
-          void this.#authorizeSavedView(client).catch(noop);
-        const failure = this.#savedViewCache.getFailure();
-        if (failure === this.#state.savedViewFailure) return;
-        this.#state = { ...this.#state, savedViewFailure: failure };
-        for (const listener of this.#listeners) listener();
-      }),
-    );
     this.#seed = options.seed ?? [];
     this.#iphoneApps = options.iphoneApps ?? null;
     const detachRemoved = this.#iphoneApps?.onRemoved((id) => void this.markRemoved(id));
@@ -531,7 +493,6 @@ export class MobileClient {
           flushing = false;
         });
         void this.drafts.flush().catch(noop);
-        void this.savedViews.flush();
         const host = this.#hostClient;
         if (host && "flushSavedState" in host && typeof host.flushSavedState === "function")
           host.flushSavedState();
@@ -545,23 +506,24 @@ export class MobileClient {
     );
     this.sessions = createPersonalSessionStore(options.records, {
       beforeChange: async (id) => {
-        await this.#notificationPreviews?.clear(id);
-        await this.#invalidateSavedView(id);
+        await Promise.all([this.#clearPrivateState(id), this.#notificationPreviews?.clear(id)]);
       },
       willChange: (id, nextLoginId) => {
+        this.#credentialsGeneration += 1;
         if (
           id !== this.#attachedDeploymentId ||
-          (nextLoginId && nextLoginId === this.#attachedViewLoginId)
+          (nextLoginId && nextLoginId === this.#route?.loginId)
         )
           return;
         this.#credentialRevision++;
         if (this.#hostClient) this.#connection?.invalidateScope();
       },
       changed: (session) => {
+        this.#credentialsGeneration += 1;
         if (
           this.#hostClient !== null &&
           session.deploymentId === this.#attachedDeploymentId &&
-          session.viewLoginId !== this.#attachedViewLoginId
+          session.viewLoginId !== this.#route?.loginId
         ) {
           void this.#replaceCredentialAttachment(session.deploymentId);
         }
@@ -600,9 +562,27 @@ export class MobileClient {
     const accountSessions = new AccountBrokeredHostSessions({
       catalog: this.catalog,
       authorization: (id) => this.sessions.authorization(id, options.now?.() ?? new Date()),
-      fetch: (_id, input, init) => options.fetch(input, init),
+      fetch: async (id, input, init) => {
+        // Account cleanup sends its own PersonalRemote header, outside the selected client.
+        const connection = this.#requireConnection(
+          DeploymentIdSchema.parse(id),
+          await this.catalog.load(),
+        );
+        const resolved = resolveConnection(connection, null, { authorization: null });
+        if (resolved.origin !== new URL(input instanceof Request ? input.url : input).origin)
+          throw new HostTransportError("deployment-changed");
+        const agreement = await this.#host.verifyEpoch(
+          resolved,
+          connection,
+          init?.signal ? { signal: init.signal } : undefined,
+        );
+        if (typeof agreement === "string") throw new CapabilityVerificationError(agreement);
+        init?.signal?.throwIfAborted();
+        return options.fetch(input, init);
+      },
       clearDeploymentSession: async (deploymentId) => {
         await this.sessions.clear(DeploymentIdSchema.parse(deploymentId));
+        this.#credentialsGeneration += 1;
       },
     });
     this.oauth = new NativeOAuthManager({
@@ -613,10 +593,10 @@ export class MobileClient {
       // changes: whether its Home keeps this phone is decided first, while it can still say.
       beforeAccountChange: () => {
         this.#decideAccountLeave();
-        return this.#invalidateAccountSavedViews();
+        return this.#clearAccountPrivateState();
       },
       beforeHostChange: (connection) =>
-        this.#invalidateSavedView(connection.authority.document.deploymentId),
+        this.#clearPrivateState(connection.authority.document.deploymentId),
       accountOrigin: options.accountOrigin,
       accountSessions,
       catalog: this.catalog,
@@ -667,15 +647,21 @@ export class MobileClient {
       // against the old one is released here, before any observer can be handed
       // a request bound to an address that is gone.
       this.#fence.onInvalidated(() => {
+        if (!this.#hostClient) return;
         this.#disposeHostClient();
+        void this.#reconcileAttachment();
       }),
       this.catalog.subscribe(() => {
+        this.#catalogGeneration += 1;
+        this.#credentialsGeneration += 1;
         // Every revision is a chance that the place this phone is talking to
         // moved: a rotated Connect route, a Deployment removed, an Account
         // sign-out taking its rows with it.
         void this.#reconcileAttachment();
       }),
       this.oauth.subscribe((state) => {
+        this.#accountGeneration += 1;
+        this.#credentialsGeneration += 1;
         const identity = this.oauth.accountIdentity();
         const key = identity === null ? null : `${identity.issuer}/${identity.subject}`;
         if (this.#pendingAccount !== null && this.#pendingAccount !== key)
@@ -702,6 +688,7 @@ export class MobileClient {
         }
       }),
       this.oauth.subscribeHostCredentials((state) => {
+        this.#credentialsGeneration += 1;
         void this.#hostCredentialChanged(state);
       }),
       this.directoryRefresh.attach(async () => {
@@ -781,6 +768,11 @@ export class MobileClient {
   }
 
   #publishPending(): void {
+    if (
+      this.#state.pendingComputer === this.#pendingComputer &&
+      this.#state.signInHint === this.#signInHint
+    )
+      return;
     this.#state = {
       ...this.#state,
       pendingComputer: this.#pendingComputer,
@@ -896,12 +888,16 @@ export class MobileClient {
     }));
   }
 
-  /**
-   * Resolves once the initial remembered selection has finished checking local
-   * saved-view storage (never waiting on the network).
-   */
-  waitForInitialSavedView(): Promise<void> {
-    return this.#initialSavedViewReady;
+  /** Give Home one short chance to show local tasks without waiting for a network response. */
+  async waitForInitialShell(): Promise<void> {
+    if (!this.#initialShell) return;
+    const { promise, resolve } = this.#initialShell;
+    const timer = setTimeout(resolve, 150);
+    try {
+      await promise;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async #initialize(): Promise<void> {
@@ -964,7 +960,10 @@ export class MobileClient {
     this.#selectionReady = true;
     await this.#republish();
     const selected = this.#attachedDeploymentId;
-    if (selected !== null) void this.#startSelection(selected, false).catch(noop);
+    if (selected !== null) {
+      const shell = (this.#initialShell = Promise.withResolvers<void>());
+      void this.#startSelection(selected, false).catch(() => shell.resolve());
+    }
     // Startup waits only for local hydration. An Account directory or Host that
     // is offline is represented in the snapshot; it never holds the splash.
     void this.directoryRefresh.request("account-state");
@@ -1080,16 +1079,15 @@ export class MobileClient {
 
   /**
    * The Host removed this phone from a Deployment. Its session there is
-   * already gone with the device, so nothing is revoked: the local session,
-   * saved views and preview keys go, and no automatic sign-in may restore a
-   * session until the person chooses Set up again, which signs in.
+   * already gone with the device. Clear the local session, cached tasks,
+   * transcripts and preview keys. Only Set up again may sign this phone back in.
    */
   markRemoved(deploymentId: DeploymentId | string): Promise<void> {
     const id = DeploymentIdSchema.parse(deploymentId);
     this.#authorizationEpoch += 1;
     this.#signedOut.add(id);
     const previewCleanup = this.#notificationPreviews?.clear(id);
-    const invalidation = this.#invalidateSavedView(id);
+    const invalidation = this.#clearPrivateState(id);
     return this.#operations.run(async () => {
       await previewCleanup;
       await invalidation;
@@ -1119,10 +1117,7 @@ export class MobileClient {
   async foregrounded(): Promise<void> {
     this.#connection?.wake();
     void this.#notificationPreviews?.reconcile().catch(noop);
-    await Promise.all([
-      this.#savedViewCache.retryInvalidation(),
-      this.directoryRefresh.request("app-focus"),
-    ]);
+    await this.directoryRefresh.request("app-focus");
   }
 
   /**
@@ -1137,7 +1132,7 @@ export class MobileClient {
       open: () => {
         const deploymentId = this.#attachedDeploymentId;
         const client = this.#hostClient;
-        const origin = this.#hostOrigin;
+        const origin = this.#route?.selected?.resolved.origin ?? null;
         const epoch = this.#authorizationEpoch;
         const userId = client?.getSnapshot().user?.id;
         return {
@@ -1295,8 +1290,9 @@ export class MobileClient {
                 }
               } else selecting = false;
               assertAttached();
+              if (!this.#route?.evidence || !this.#hostClient)
+                throw new HostTransportError("unreachable");
               client = this.#hostClient;
-              if (client === null) throw new HostTransportError("unreachable");
               this.#integrationReturnControllers.set(controller, { attemptId, client });
             }
             if (client.getSnapshot().user === null) {
@@ -1336,7 +1332,7 @@ export class MobileClient {
                         epoch !== this.#authorizationEpoch ||
                         this.#attachedDeploymentId !== callback.deploymentId ||
                         (client === null
-                          ? this.#hostClient !== null
+                          ? !!this.#route?.evidence
                           : client.getSnapshot().user !== null)
                       )
                         resolve();
@@ -1457,6 +1453,14 @@ export class MobileClient {
   }
 
   #publishAccountSignIn(next: MobileClientState["accountSignIn"]): void {
+    const previous = this.#state.accountSignIn;
+    if (
+      previous === next ||
+      (previous !== null && next !== null && previous.provider === next.provider)
+    ) {
+      this.#accountSignIn = previous;
+      return;
+    }
     this.#accountSignIn = next;
     this.#state = { ...this.#state, accountSignIn: next };
     for (const listener of this.#listeners) listener();
@@ -1541,9 +1545,9 @@ export class MobileClient {
 
   /**
    * Signs this phone out of the account, in the order every sign-out follows (`#endLogin`): this
-   * iPhone stops sharing, its saved views and the live attachment go; then `withdraw`, which still
-   * needs the account credential (notifications); then the account itself. A failure before the
-   * account signs out leaves it signed in, attached as it was.
+   * iPhone stops sharing, hides the client and clears its cache. Then `withdraw` can unregister
+   * notifications while the account credential is still available. A failure before the account
+   * signs out leaves it signed in, attached as it was.
    *
    * The link being opened ends with it, unless `continueOpening`: "Use a different account" signs
    * out to go on opening that link. A link that arrives meanwhile replaces it as any link does;
@@ -1579,6 +1583,8 @@ export class MobileClient {
           await this.#leaveAccountIphoneApps();
           const selected = this.#attachedDeploymentId;
           await this.oauth.signOutAccount();
+          this.#accountGeneration += 1;
+          this.#credentialsGeneration += 1;
           changed();
           const catalog = await this.catalog.load();
           if (
@@ -1630,13 +1636,13 @@ export class MobileClient {
    *    keeps the phone is decided then, with that Home still attached, by the rule the words
    *    that asked were read with (`owner.leaving()`), and the decision goes with the stop.
    * 2. What belongs to the login detaches before anything awaits: its integration attempts,
-   *    notification previews, saved views and keys, and with them the live attachment. `scope`
-   *    is one Opensteer's login, or (null) the account's.
+   *    notification previews, cached tasks and transcripts, and the live attachment.
+   *    `scope` is one Opensteer's login, or (null) the account's.
    * 3. `work` runs in turn; it calls `changed()` once the login has changed, and `detach()` to
    *    detach again whatever started meanwhile.
    *
    * A failure at any step before the login changed, sync or async, gives back what was detached:
-   * the live attachment returns, though saved views erased stay erased.
+   * the selected Deployment reconnects with a fresh client.
    */
   async #endLogin<Stopped>(
     scope: DeploymentId | null,
@@ -1653,11 +1659,17 @@ export class MobileClient {
     const detach = (): Promise<void> => {
       const ids = scope === null ? this.#accountDeploymentIds() : [scope];
       for (const id of ids) detached.add(id);
-      return Promise.all(ids.map((id) => this.#invalidateSavedView(id))).then(() => undefined);
+      return Promise.all(ids.map((id) => this.#clearPrivateState(id))).then(() => undefined);
     };
     const giveBack = async (): Promise<void> => {
       if (changed) return;
       for (const id of detached) this.#changingLogins.delete(id);
+      // The purge fenced out the old stream permanently. Only a new attachment
+      // can checkpoint again, even if the login itself did not change.
+      if (this.#attachedDeploymentId && detached.has(this.#attachedDeploymentId)) {
+        this.#disposeHostClient();
+        this.#connection?.retry();
+      }
       await this.#republish();
     };
     const steps: (Promise<unknown> | undefined)[] = [];
@@ -1687,6 +1699,8 @@ export class MobileClient {
   /** Called after a door adds a Deployment, so the list and selection catch up. */
   async reconcile(): Promise<void> {
     await this.oauth.reconcileCatalog();
+    this.#catalogGeneration += 1;
+    this.#credentialsGeneration += 1;
     const catalog = await this.catalog.load();
     if (
       catalog.selectedDeploymentId !== null &&
@@ -1709,7 +1723,6 @@ export class MobileClient {
     for (const controller of this.#integrationReturnControllers.keys())
       controller.abort(new IntegrationAuthorizationCancelledError());
     this.#integrationReturnControllers.clear();
-    this.savedViews.dispose();
     this.#releaseAttachment();
     for (const detach of this.#detach.splice(0)) detach();
     this.oauth.dispose();
@@ -1752,7 +1765,7 @@ export class MobileClient {
       ) {
         return this.#attachmentAttempt;
       }
-      if (this.#attachmentGeneration === this.#fence.generation) {
+      if (this.#sameRoute()) {
         await this.#republish();
         return null;
       }
@@ -1784,11 +1797,6 @@ export class MobileClient {
     this.#selectionFileLoaded = true;
     this.#releaseAttachment();
     this.#attachedDeploymentId = id;
-    void this.#beginSavedView(
-      id,
-      this.#attachmentAttempt,
-      catalog.deployments.find(({ authority }) => authority.document.deploymentId === id)!,
-    );
     await this.#republish();
     return this.#attachmentAttempt;
   }
@@ -1823,7 +1831,7 @@ export class MobileClient {
     // socket is probed and replaced within idle + deadline (35 s). Background
     // pauses the probe.
     const connection = createConnectionController({
-      backoff: { baseMs: 300, maximumMs: 5_000, offlineBaseMs: 1_500, offlineMaximumMs: 15_000 },
+      backoff: { baseMs: 300, maximumMs: 5_000, offlineBaseMs: 1_500, offlineMaximumMs: 60_000 },
       liveness: { idleMs: realtimeIdleProbeMs, deadlineMs: realtimeIdleProbeDeadlineMs },
       ...(this.#lifecycle ? { lifecycle: this.#lifecycle } : {}),
       presentation: {
@@ -1836,8 +1844,9 @@ export class MobileClient {
       driver: {
         connect: async (attempt) => {
           let outcome: AttachmentOutcome;
-          if (!this.#hostClient || this.#attachmentGeneration !== this.#fence.generation) {
-            this.#disposeHostClient();
+          if (this.#changingLogins.has(id) && this.#route?.current())
+            outcome = { kind: "superseded" };
+          else if (!this.#sameRoute() || !this.#route?.evidence || !this.#route.current()) {
             try {
               outcome = await this.#attachSelectionOnce(id, selectionAttempt, options, attempt);
             } catch (error) {
@@ -1857,14 +1866,14 @@ export class MobileClient {
               retryable: false,
               status: 401,
             });
-          if (outcome.kind !== "attached" || !this.#hostClient)
+          if (outcome.kind !== "attached" || !this.#hostClient || this.#changingLogins.has(id))
             throw new HostTransportError("unreachable");
           try {
             return await this.#hostClient.openConnection(attempt);
           } catch (error) {
             if (
               !attempt.signal.aborted &&
-              this.#attachedSource?.kind === "account" &&
+              this.#route?.connection.source.kind === "account" &&
               (attempt.intent === "explicit" || attempt.attempt >= 2)
             ) {
               void this.directoryRefresh.request("route-recovery").catch(noop);
@@ -1888,8 +1897,10 @@ export class MobileClient {
       const newlyLost = lost && !accessLost;
       accessLost = lost;
       if (newlyLost && this.#isCurrentSelection(id, selectionAttempt)) {
-        this.savedViews.invalidate(id);
-        void this.#host.clearPersonalStreamCache?.(id).catch(noop);
+        // A refusal retires this stream permanently. Keep the controller so
+        // Try again can verify the route and install a new client.
+        this.#disposeHostClient();
+        void this.#clearPrivateState(id);
       }
       void this.#republish();
     });
@@ -1903,6 +1914,14 @@ export class MobileClient {
     return initial.promise;
   }
 
+  #sameRoute(): boolean {
+    // The first usable route after an unroutable launch doesn't bump the fence.
+    return (
+      this.#attachmentGeneration === this.#fence.generation &&
+      (!this.#route || (this.#route.selected?.resolved.key ?? null) === this.#fence.currentKey())
+    );
+  }
+
   /** Resolves and attaches one locally committed choice outside the mutation queue. */
   async #attachSelectionOnce(
     id: DeploymentId,
@@ -1914,17 +1933,22 @@ export class MobileClient {
     const current = () => !signal?.aborted && this.#isCurrentSelection(id, attempt);
     const verifyTimeoutMs = Math.min(20_000, 10_000 + (connectionAttempt?.attempt ?? 0) * 5_000);
     let recoveredRoute = false;
-    let catalog: DeploymentCatalog;
     // An external catalog writer can overtake either fence read. Reassert this
     // explicit selection and resolve again; a route and a credential from two
     // different Deployments must never become one attachment.
     while (current()) {
-      let resolution = await this.#resolve(id);
+      // A failed probe can retry the same destination without reloading the catalog.
+      // Every successful probe and credential read is still followed by a fresh resolution.
+      const retained = this.#route?.selected;
+      let resolution: Resolution =
+        retained && this.#route?.current()
+          ? { kind: "resolved", selected: retained }
+          : await this.#resolve(id);
       if (!current()) return { kind: "superseded" };
       if (resolution.kind === "superseded") {
         const restored = await this.#operations.run(async () => {
           if (!current()) return false;
-          catalog = await this.catalog.load();
+          const catalog = await this.catalog.load();
           if (
             !catalog.deployments.some(({ authority }) => authority.document.deploymentId === id)
           ) {
@@ -1938,14 +1962,94 @@ export class MobileClient {
         continue;
       }
       const generation = this.#fence.generation;
+      const selectedRoute = resolution.kind === "resolved" ? resolution.selected : null;
+      const connection =
+        resolution.kind === "resolved" ? resolution.selected.connection : resolution.connection;
+      const { source } = connection;
+      if (
+        this.#route &&
+        (!this.#route.current() || !sameConnectionSource(source, this.#route.connection.source))
+      )
+        this.#disposeHostClient();
       // Recorded even when nothing is attached. Reconciliation can then tell a
       // settled unavailable or signed-out selection from an invalidated route.
       this.#attachmentGeneration = generation;
       if (this.#locallyActivatedAttempt === attempt) {
         this.#locallyActivatedAttempt = null;
       }
+      const accountOwned = source.kind === "account";
+      const matchesAccount = () => {
+        if (source.kind !== "account") return true;
+        const identity = this.oauth.accountIdentity();
+        return identity?.issuer === source.issuer && identity.subject === source.subject;
+      };
+      const accountLoginId = accountOwned ? this.oauth.accountViewLoginId() : undefined;
+      const sameAccount = () =>
+        !accountOwned || (matchesAccount() && accountLoginId === this.oauth.accountViewLoginId());
+      const install = async (
+        selected: SelectedAttachment | null,
+        evidence: VerifiedHost | null,
+      ) => {
+        const credentialRevision = this.#credentialRevision;
+        const loginId = await this.#viewLoginId(connection);
+        const valid = () =>
+          this.#isCurrentSelection(id, attempt) &&
+          generation === this.#fence.generation &&
+          credentialRevision === this.#credentialRevision &&
+          sameAccount() &&
+          (selected?.resolved.key ?? null) === this.#fence.currentKey();
+        if (!current() || !valid()) return false;
+        if (this.#changingLogins.has(id)) {
+          if (!evidence) return false;
+          // Sign-out can begin even before a route exists. Wait for it in
+          // selection order and reject a newer change that overtook the wait.
+          const epoch = this.#authorizationEpoch;
+          await this.#operations.run(async () => {
+            if (current() && valid() && epoch === this.#authorizationEpoch)
+              this.#changingLogins.delete(id);
+          });
+          if (!current() || !valid() || this.#changingLogins.has(id)) return false;
+        }
+        this.#installHostClient({
+          connection,
+          selected,
+          evidence,
+          current: valid,
+          loginId,
+          accountLoginId,
+        });
+        return true;
+      };
+      // Publication already read held() locally. Never ask for a bearer here:
+      // native OAuth may send a refresh token as part of that read.
+      if (
+        !this.#hostClient &&
+        this.#credentialsHeld.get(id) === true &&
+        sameAccount() &&
+        (!accountOwned || !this.oauth.credentialStorageFailure()) &&
+        !this.#signedOut.has(id) &&
+        !this.#changingLogins.has(id) &&
+        !this.#verification.has(id) &&
+        this.#iphoneApps?.removedDeploymentId?.() !== id
+      ) {
+        if (!(await install(selectedRoute, null))) continue;
+        if (!current()) return { kind: "superseded" };
+        void this.#republish();
+      }
+      // Join the local read before discovery can wait for the network. Its shell
+      // notification schedules publication of the client in the selection.
+      const shell = this.#initialShell;
+      if (shell) {
+        void Promise.resolve(this.#hostClient?.initialSavedState)
+          .then(() => this.#publication)
+          .catch(noop)
+          .finally(() => {
+            shell.resolve();
+            this.#initialShell = undefined;
+          });
+      }
       if (resolution.kind === "unroutable") {
-        if (resolution.accountOwned && !recoveredRoute) {
+        if (accountOwned && !recoveredRoute) {
           recoveredRoute = true;
           if (
             connectionAttempt?.intent === "explicit" &&
@@ -1961,12 +2065,16 @@ export class MobileClient {
         await this.#republish();
         return { kind: "unroutable" };
       }
+      const credentialRevision = this.#credentialRevision;
       const verification = await this.#checkProtocolEpoch(
         resolution.selected,
         generation,
         id,
         attempt,
-        current,
+        () =>
+          current() &&
+          (!this.#route || sameAccount()) &&
+          credentialRevision === this.#credentialRevision,
         { ...(signal ? { signal } : {}), timeoutMs: verifyTimeoutMs },
       );
       if (typeof verification === "string") {
@@ -1983,13 +2091,9 @@ export class MobileClient {
           ? { kind: "unroutable" }
           : { kind: "verification-failed", verification };
       }
-      const { source } = resolution.selected.connection;
-      const accountOwned = source.kind === "account";
-      const matchesAccount = () => {
-        if (source.kind !== "account") return true;
-        const identity = this.oauth.accountIdentity();
-        return identity?.issuer === source.issuer && identity.subject === source.subject;
-      };
+      if (!current()) return { kind: "superseded" };
+      if (generation !== this.#fence.generation || credentialRevision !== this.#credentialRevision)
+        continue;
       if (accountOwned) {
         const storageFailure = this.oauth.credentialStorageFailure();
         if (storageFailure) {
@@ -2002,11 +2106,16 @@ export class MobileClient {
           await this.#republish();
           return { attempt, generation, kind: "needs-credential" };
         }
+        if (!sameAccount()) continue;
       }
-      const accountLoginId = accountOwned ? this.oauth.accountViewLoginId() : undefined;
-      const sameAccount = () =>
-        !accountOwned || (matchesAccount() && accountLoginId === this.oauth.accountViewLoginId());
       let authorization = await this.#authorizationFor(resolution.selected.connection);
+      if (!current()) return { kind: "superseded" };
+      if (
+        !sameAccount() ||
+        generation !== this.#fence.generation ||
+        credentialRevision !== this.#credentialRevision
+      )
+        continue;
       if (
         authorization === null &&
         this.#iphoneApps?.enrolledDeploymentId() === id &&
@@ -2020,17 +2129,14 @@ export class MobileClient {
       if (!current()) return { kind: "superseded" };
       if (
         generation !== this.#fence.generation ||
+        credentialRevision !== this.#credentialRevision ||
         resolution.kind === "superseded" ||
         !sameAccount() ||
         (resolution.kind === "resolved" &&
           !sameConnectionSource(source, resolution.selected.connection.source))
       )
         continue;
-      if (resolution.kind === "unroutable") {
-        this.#attachmentGeneration = this.#fence.generation;
-        await this.#republish();
-        return { kind: "unroutable" };
-      }
+      if (resolution.kind === "unroutable") continue;
       const selected = resolution.selected;
       const shouldEstablishPersonalSession =
         selected.resolved.access === "connect" &&
@@ -2038,6 +2144,10 @@ export class MobileClient {
         !this.#signedOut.has(id) &&
         this.#iphoneApps?.automaticSignInAllowed?.() !== false &&
         (authorization === null || options.establishPersonal === true);
+      if (this.#hostClient && (shouldEstablishPersonalSession || authorization === null)) {
+        this.#disposeHostClient();
+        this.#attachmentGeneration = generation;
+      }
       if (shouldEstablishPersonalSession) {
         try {
           const established = await this.#establishPersonalSession(
@@ -2061,11 +2171,7 @@ export class MobileClient {
           resolution = await this.#resolve(id);
           if (!current()) return { kind: "superseded" };
           if (generation !== this.#fence.generation || resolution.kind === "superseded") continue;
-          if (resolution.kind === "unroutable") {
-            this.#attachmentGeneration = this.#fence.generation;
-            await this.#republish();
-            return { kind: "unroutable" };
-          }
+          if (resolution.kind === "unroutable") continue;
           if (
             !sameAccount() ||
             !sameConnectionSource(source, resolution.selected.connection.source)
@@ -2084,185 +2190,207 @@ export class MobileClient {
         return { attempt, generation, kind: "needs-credential" };
       }
       this.#sessionFailures.delete(id);
-      const attachment = resolution.selected;
-      const credentialRevision = this.#credentialRevision;
-      const sameCredential = () =>
-        current() &&
-        generation === this.#fence.generation &&
-        credentialRevision === this.#credentialRevision &&
-        sameAccount();
-      const loginId = await this.#viewLoginId(attachment.connection);
-      if (!sameCredential()) continue;
-      const assertCurrentAttachment = (): void => {
-        if (
-          !this.#isCurrentSelection(id, attempt) ||
-          generation !== this.#fence.generation ||
-          credentialRevision !== this.#credentialRevision ||
-          !sameAccount()
-        )
-          throw new HostTransportError("deployment-changed");
-      };
-      const attachmentAuthorization = createHostAuthorization(async () => {
-        assertCurrentAttachment();
-        const value = await this.#authorizationFor(attachment.connection, loginId);
-        assertCurrentAttachment();
-        return value;
-      });
-      let evidence: typeof verification | null = verification;
-      let verifying: Promise<readonly HostCapability[]> | null = null;
-      const hostClient = this.#host.attach({
-        ...(this.#connection ? { connectionController: this.#connection } : {}),
-        clientScope: () => {
-          const viewer = this.#hostClient?.getSnapshot().user?.id;
-          if (
-            !viewer ||
-            !loginId ||
-            (attachment.connection.source.kind === "account" && !accountLoginId)
-          )
-            return null;
-          return {
-            authorityKey: JSON.stringify([
-              attachment.connection.authority.document.hostInstanceId,
-              hostKeyFingerprint(attachment.connection.authority.publicKey.spki),
-            ]),
-            deploymentId: id,
-            viewerId: viewer,
-            loginId: clientLoginId(loginId),
-            ...(accountLoginId ? { accountLoginId } : {}),
-          };
-        },
-        assetRoute: {
-          current: () => this.#fence.current(),
-          onAttachmentInvalidated: (listener) => this.#fence.onInvalidated(listener),
-        },
-        authorization: {
-          current: attachmentAuthorization.current,
-          cached: () => {
-            assertCurrentAttachment();
-            return attachmentAuthorization.cached();
-          },
-        },
-        currentApiVersion: () => evidence?.currentApiVersion ?? verification.currentApiVersion,
-        capabilities: async (options) => {
-          assertCurrentAttachment();
-          if (options?.revalidate) evidence = null;
-          if (!evidence && !verifying) {
-            verifying = (async () => {
-              const agreement = await this.#checkProtocolEpoch(attachment, generation, id, attempt);
-              if (typeof agreement === "string") throw new CapabilityVerificationError(agreement);
-              assertCurrentAttachment();
-              evidence = agreement;
-              return agreement.capabilities;
-            })().finally(() => {
-              verifying = null;
-            });
-          }
-          const capabilities = verifying ? await verifying : evidence!.capabilities;
-          assertCurrentAttachment();
-          return capabilities;
-        },
-        connection: attachment.connection,
-        origin: attachment.resolved.origin,
-      });
-      if (generation !== this.#fence.generation || !current()) {
-        hostClient.dispose();
-        continue;
-      }
-      this.#attachedViewLoginId = loginId;
-      this.#attachedSource = source;
-      this.#changingLogins.delete(id);
-      this.#hostClient = hostClient;
-      initializeMessageOutbox(hostClient, {
-        storage: this.#messageStorage,
-        legacy: {
-          load: async (scope) => {
-            const fallback = this.#priorOutboxScopes(hostClient, scope, attachment);
-            const [drafts, ...pending] = await Promise.all([
-              this.drafts.legacyMessages.load(scope),
-              ...fallback.map((prior) => this.#messageStorage.load(prior)),
-            ]);
-            return [...drafts, ...pending.flat()];
-          },
-          remove: async (scope, key) => {
-            const fallback = this.#priorOutboxScopes(hostClient, scope, attachment);
-            await Promise.all([
-              ...fallback.map((prior) => this.#messageStorage.remove(prior, key)),
-              this.drafts.legacyMessages.remove(scope, key),
-            ]);
-          },
-        },
-        onConfirmed: () => this.#afterMessageSent?.(),
-        onDiscarded: (scope, entry) =>
-          this.#forgetMessageFiles?.(
-            {
-              deploymentId: scope.deploymentId,
-              threadId: entry.command.threadId,
-              userId: scope.viewerId,
-            },
-            entry.localAttachmentUris ?? [],
-          ),
-        drafts: {
-          restore: (scope, entry, isCurrent) => this.drafts.restoreMessage(scope, entry, isCurrent),
-        },
-        ...(this.#connection ? { session: { connection: this.#connection } } : {}),
-      });
-      this.#hostOrigin = attachment.resolved.origin;
-      this.#readAttachment(hostClient);
-      let previewAuthenticated = false;
-      const detachHost = hostClient.subscribe(() => {
-        const previous = this.#attachmentState;
-        if (this.#readAttachment(hostClient)) void this.#republish();
-        const authenticated = hostClient.getSnapshot().session === "authenticated";
-        if (
-          authenticated &&
-          (!previewAuthenticated ||
-            (previous !== "connected" && this.#attachmentState === "connected"))
-        )
-          void this.#notificationPreviews?.reconcile().catch(noop);
-        previewAuthenticated = authenticated;
-      });
-      const attachPreviews = () =>
-        this.#notificationPreviews?.attach({
-          deploymentId: id,
-          get capabilities() {
-            return evidence?.capabilities ?? [];
-          },
-          current: () =>
-            this.#hostClient === hostClient &&
-            hostClient.getSnapshot().session === "authenticated" &&
-            generation === this.#fence.generation &&
-            !this.#changingLogins.has(id),
-          dispatch: (command) => hostClient.rpc["commands.dispatch"](command),
-        });
-      attachPreviews();
-      let previewAccountLoginId = this.oauth.accountViewLoginId();
-      const detachAccount = this.oauth.subscribe(() => {
-        const next = this.oauth.accountViewLoginId();
-        if (this.#hostClient !== hostClient || (next === previewAccountLoginId && matchesAccount()))
-          return;
-        previewAccountLoginId = next;
-        if (accountOwned) {
-          this.#credentialRevision++;
-          this.#connection?.invalidateScope();
-          void this.#replaceCredentialAttachment(id);
-        } else if (next !== undefined) attachPreviews();
-      });
-      this.#hostClientDetach = () => {
-        detachHost();
-        detachAccount();
-      };
-      this.savedViews.attach(hostClient);
+      if (!this.#route && !(await install(resolution.selected, verification))) continue;
+      if (
+        !current() ||
+        !this.#hostClient ||
+        !this.#route?.current() ||
+        this.#changingLogins.has(id)
+      )
+        return { kind: "superseded" };
+      this.#route.evidence = verification;
       await this.#republish();
       return { kind: "attached" };
     }
     return { kind: "superseded" };
   }
 
-  #priorOutboxScopes(
-    client: HostClient,
-    scope: ClientScope,
-    attachment: SelectedAttachment,
-  ): ClientScope[] {
+  #installHostClient(route: MobileRoute): void {
+    const { connection, selected, loginId, accountLoginId } = route;
+    const id = connection.authority.document.deploymentId;
+    const attempt = this.#attachmentAttempt;
+    const generation = this.#fence.generation;
+    const accountOwned = connection.source.kind === "account";
+    const current = () => this.#route === route && route.current();
+    const assertCurrentAttachment = (): void => {
+      if (!current()) throw new HostTransportError("deployment-changed");
+      if (!route.evidence) throw new HostTransportError("unreachable");
+    };
+    const attachmentAuthorization = createHostAuthorization(async () => {
+      assertCurrentAttachment();
+      const value = await this.#authorizationFor(connection, loginId);
+      assertCurrentAttachment();
+      if (value === null) throw new HostTransportError("deployment-changed");
+      return value;
+    });
+    let verifying: Promise<readonly HostCapability[]> | null = null;
+    const hostClient: HostClient = this.#host.attach({
+      ...(this.#connection ? { connectionController: this.#connection } : {}),
+      clientScope: () => {
+        const viewer = this.#hostClient?.getSnapshot().user?.id;
+        if (
+          !current() ||
+          this.#changingLogins.has(id) ||
+          !viewer ||
+          !loginId ||
+          (accountOwned && !accountLoginId)
+        )
+          return null;
+        return {
+          authorityKey: JSON.stringify([
+            connection.authority.document.hostInstanceId,
+            hostKeyFingerprint(connection.authority.publicKey.spki),
+          ]),
+          deploymentId: id,
+          viewerId: viewer,
+          loginId: clientLoginId(loginId),
+          ...(accountLoginId ? { accountLoginId } : {}),
+        };
+      },
+      assetRoute: {
+        current: async () => {
+          assertCurrentAttachment();
+          const attachment = await this.#fence.current();
+          assertCurrentAttachment();
+          return attachment;
+        },
+        onAttachmentInvalidated: (listener) => this.#fence.onInvalidated(listener),
+      },
+      authorization: {
+        current: attachmentAuthorization.current,
+        cached: () => (current() && route.evidence ? attachmentAuthorization.cached() : null),
+        socketHeader: () => {
+          assertCurrentAttachment();
+          const header = attachmentAuthorization.cached();
+          if (header === null) throw new HostTransportError("unreachable");
+          return header;
+        },
+      },
+      currentApiVersion: () => route.evidence?.currentApiVersion,
+      capabilities: async (options) => {
+        // A recheck is how lost evidence comes back, so it asks only that the attachment stands.
+        if (!current()) throw new HostTransportError("deployment-changed");
+        if (selected && options?.revalidate && !verifying) {
+          verifying = (async () => {
+            const agreement = await this.#checkProtocolEpoch(
+              selected,
+              generation,
+              id,
+              attempt,
+              current,
+            );
+            if (typeof agreement === "string") {
+              // A background recheck can fail while the old socket still looks ready.
+              if (
+                agreement === "unreachable" &&
+                current() &&
+                hostClient.connection.getSnapshot().phase === "ready"
+              )
+                hostClient.connection.retry();
+              throw new CapabilityVerificationError(agreement);
+            }
+            assertCurrentAttachment();
+            route.evidence = agreement;
+            return agreement.capabilities;
+          })().finally(() => {
+            verifying = null;
+          });
+        }
+        const capabilities = verifying ? await verifying : route.evidence?.capabilities;
+        assertCurrentAttachment();
+        return capabilities!;
+      },
+      connection,
+      savedStart: "immediate",
+      origin: selected?.resolved.origin ?? null,
+    });
+    this.#route = route;
+    this.#hostClient = hostClient;
+    initializeMessageOutbox(hostClient, {
+      storage: this.#messageStorage,
+      legacy: {
+        load: async (scope) => {
+          const fallback = this.#priorOutboxScopes(hostClient, scope, route);
+          const [drafts, ...pending] = await Promise.all([
+            this.drafts.legacyMessages.load(scope),
+            ...fallback.map((prior) => this.#messageStorage.load(prior)),
+          ]);
+          return [...drafts, ...pending.flat()];
+        },
+        remove: async (scope, key) => {
+          const fallback = this.#priorOutboxScopes(hostClient, scope, route);
+          await Promise.all([
+            ...fallback.map((prior) => this.#messageStorage.remove(prior, key)),
+            this.drafts.legacyMessages.remove(scope, key),
+          ]);
+        },
+      },
+      onConfirmed: () => this.#afterMessageSent?.(),
+      onDiscarded: (scope, entry) =>
+        this.#forgetMessageFiles?.(
+          {
+            deploymentId: scope.deploymentId,
+            threadId: entry.command.threadId,
+            userId: scope.viewerId,
+          },
+          entry.localAttachmentUris ?? [],
+        ),
+      drafts: {
+        restore: (scope, entry, isCurrent) => this.drafts.restoreMessage(scope, entry, isCurrent),
+      },
+      ...(this.#connection ? { session: { connection: this.#connection } } : {}),
+    });
+    this.#readAttachment(hostClient);
+    let previewAuthenticated = false;
+    const detachHost = hostClient.subscribe(() => {
+      const previous = this.#attachmentState;
+      const authenticated = hostClient.getSnapshot().session === "authenticated";
+      if (
+        this.#readAttachment(hostClient) ||
+        (!route.evidence && authenticated !== previewAuthenticated)
+      )
+        void this.#republish();
+      if (
+        authenticated &&
+        (!previewAuthenticated ||
+          (previous !== "connected" && this.#attachmentState === "connected"))
+      )
+        void this.#notificationPreviews?.reconcile().catch(noop);
+      previewAuthenticated = authenticated;
+    });
+    const attachPreviews = () =>
+      this.#notificationPreviews?.attach({
+        deploymentId: id,
+        get capabilities() {
+          return route.evidence?.capabilities ?? [];
+        },
+        current: () =>
+          current() &&
+          route.evidence !== null &&
+          hostClient.getSnapshot().session === "authenticated" &&
+          !this.#changingLogins.has(id),
+        dispatch: (command) => hostClient.rpc["commands.dispatch"](command),
+      });
+    attachPreviews();
+    let previewAccountLoginId = this.oauth.accountViewLoginId();
+    const detachAccount = this.oauth.subscribe(() => {
+      const next = this.oauth.accountViewLoginId();
+      if (this.#hostClient !== hostClient || (next === previewAccountLoginId && route.current()))
+        return;
+      previewAccountLoginId = next;
+      if (accountOwned) {
+        this.#credentialRevision++;
+        this.#connection?.invalidateScope();
+        void this.#replaceCredentialAttachment(id);
+      } else if (next !== undefined) attachPreviews();
+    });
+    this.#hostClientDetach = () => {
+      detachHost();
+      detachAccount();
+    };
+  }
+
+  #priorOutboxScopes(client: HostClient, scope: ClientScope, route: MobileRoute): ClientScope[] {
     const snapshot = client.getSnapshot();
     if (
       this.#hostClient !== client ||
@@ -2272,23 +2400,22 @@ export class MobileClient {
       !snapshot.sessionId
     )
       return [];
-    const prior: ClientScope[] = [
-      {
-        authorityKey: new URL(attachment.resolved.origin).origin,
+    const prior: ClientScope[] = [];
+    if (route.selected)
+      prior.push({
+        authorityKey: new URL(route.selected.resolved.origin).origin,
         deploymentId: scope.deploymentId,
         viewerId: scope.viewerId,
         loginId: clientLoginId(snapshot.sessionId),
-      },
-    ];
+      });
     const accountLoginId = this.oauth.accountViewLoginId();
-    if (attachment.connection.source.kind === "manual" && accountLoginId)
+    if (route.connection.source.kind === "manual" && accountLoginId)
       prior.push({ ...scope, accountLoginId });
     return prior;
   }
 
   async #deselectNow(): Promise<void> {
     await this.#selectionFile.write(null);
-    this.savedViews.select(null, null, () => false);
     this.#selectionPreference = null;
     this.#selectionFileLoaded = true;
     this.#releaseAttachment();
@@ -2303,7 +2430,7 @@ export class MobileClient {
   ): Promise<void> {
     const catalog = await this.catalog.load();
     if (!current()) return;
-    const connection = this.#requireConnection(id, catalog);
+    this.#requireConnection(id, catalog);
     if (catalog.selectedDeploymentId !== id) await this.catalog.select(id);
     if (!current()) return;
     if (persist) await this.#selectionFile.write(id);
@@ -2316,7 +2443,6 @@ export class MobileClient {
     this.#releaseAttachment();
     this.#attachedDeploymentId = id;
     this.#locallyActivatedAttempt = this.#attachmentAttempt;
-    this.#initialSavedViewReady = this.#beginSavedView(id, this.#attachmentAttempt, connection);
   }
 
   async #signOutNow(id: DeploymentId, options = { revoke: true, removed: false }): Promise<void> {
@@ -2326,6 +2452,7 @@ export class MobileClient {
       else {
         if (options.revoke) await this.#revokePersonalSession(connection, options.removed);
         await this.sessions.clear(id);
+        this.#credentialsGeneration += 1;
         if (this.#attachedDeploymentId === id) this.#disposeHostClient();
         await this.#host.clearPersonalStreamCache?.(id);
       }
@@ -2354,6 +2481,7 @@ export class MobileClient {
       else {
         if (options.revoke) await this.#revokePersonalSession(connection, options.removed);
         await this.sessions.clear(id);
+        this.#credentialsGeneration += 1;
         if (this.#attachedDeploymentId === id) this.#disposeHostClient();
         await this.#host.clearPersonalStreamCache?.(id);
       }
@@ -2371,7 +2499,6 @@ export class MobileClient {
     }
     await this.catalog.remove(id);
     if (selected) {
-      this.savedViews.select(null, null, () => false);
       this.#releaseAttachment();
     }
     await this.#republish();
@@ -2380,8 +2507,7 @@ export class MobileClient {
   /** Clears a selected row that disappeared without choosing the catalog fallback. */
   async #forgetRemovedSelectionNow(): Promise<void> {
     const id = this.#attachedDeploymentId;
-    if (id !== null) await this.#invalidateSavedView(id);
-    this.savedViews.select(null, null, () => false);
+    if (id !== null) await this.#clearPrivateState(id);
     this.#releaseAttachment();
     this.#selectionPreference = null;
     this.#selectionFileLoaded = true;
@@ -2447,11 +2573,8 @@ export class MobileClient {
       return { kind: "superseded" };
     }
     if (unroutable || selected === null) {
-      const accountOwned = catalog.deployments.some(
-        ({ authority, source }) =>
-          authority.document.deploymentId === deploymentId && source.kind === "account",
-      );
-      return { kind: "unroutable", accountOwned };
+      const connection = this.#requireConnection(deploymentId, catalog);
+      return { kind: "unroutable", connection };
     }
     // Total, and not redundant with the check above: the two reads are separate
     // moments, and only this one is the resolution actually in hand.
@@ -2481,7 +2604,7 @@ export class MobileClient {
       (!this.#attachmentRefused &&
         this.#hostClient !== null &&
         !this.#changingLogins.has(id) &&
-        state.viewLoginId === this.#attachedViewLoginId)
+        state.viewLoginId === this.#route?.loginId)
     ) {
       await this.#republish();
       return;
@@ -2501,32 +2624,25 @@ export class MobileClient {
     }
   }
 
-  /** Hides synchronously; key deletion precedes revocation and credential cleanup. */
-  #invalidateSavedView(id: string): Promise<void> {
-    if (this.#attachedDeploymentId === id) this.savedViews.block();
+  /** Stop showing this login before deleting its cached tasks and transcripts. */
+  async #clearPrivateState(id: DeploymentId): Promise<void> {
     this.#changingLogins.add(id);
-    if (this.#state.selection.deploymentId === id) {
+    if (this.#attachedDeploymentId === id) this.#connection?.setLocalScope(null);
+    if (this.#state.selection.deploymentId === id && this.#state.selection.hostClient !== null) {
       this.#state = { ...this.#state, selection: { ...this.#state.selection, hostClient: null } };
       for (const listener of this.#listeners) listener();
     }
-    // Every path that ends a session or authority comes here: the saved private cuts go too.
-    const parsed = DeploymentIdSchema.safeParse(id);
-    return Promise.all([
-      this.#savedViewCache.invalidate(id),
-      parsed.success
-        ? this.#host.clearPersonalStreamCache?.(parsed.data).catch(() => undefined)
-        : undefined,
-    ]).then(() => undefined);
+    await this.#host.clearPersonalStreamCache?.(id).catch(noop);
   }
 
-  #invalidateAccountSavedViews(): Promise<void> {
-    return Promise.all(
-      this.#accountDeploymentIds().map((id) => this.#invalidateSavedView(id)),
-    ).then(() => undefined);
+  #clearAccountPrivateState(): Promise<void> {
+    return Promise.all(this.#accountDeploymentIds().map((id) => this.#clearPrivateState(id))).then(
+      () => undefined,
+    );
   }
 
   /** The Deployments this phone has through the account, which leave with it. */
-  #accountDeploymentIds(): string[] {
+  #accountDeploymentIds(): DeploymentId[] {
     return this.#state.catalog.deployments
       .filter(({ source }) => source.kind === "account")
       .map(({ authority }) => authority.document.deploymentId);
@@ -2554,14 +2670,15 @@ export class MobileClient {
       controller.abort(new IntegrationAuthorizationCancelledError());
       this.#integrationReturnControllers.delete(controller);
     }
-    this.savedViews.detach();
     this.#hostClientDetach?.();
     this.#hostClientDetach = null;
-    if (this.#hostClient) disposeMessageOutbox(this.#hostClient);
+    if (this.#hostClient) {
+      this.#connection?.setLocalScope(null);
+      disposeMessageOutbox(this.#hostClient);
+    }
     this.#hostClient?.dispose();
     this.#hostClient = null;
-    this.#attachedSource = undefined;
-    this.#hostOrigin = null;
+    this.#route = null;
     this.#attachmentGeneration = -1;
     this.#attachmentRefused = false;
     this.#attachmentState = null;
@@ -2572,10 +2689,11 @@ export class MobileClient {
     this.#attachmentAttempt += 1;
     this.#locallyActivatedAttempt = null;
     this.#initialAttachment = null;
-    this.#initialSavedViewReady = Promise.resolve();
+    this.#initialShell?.resolve();
+    this.#initialShell = undefined;
+    this.#disposeHostClient();
     this.#connection?.dispose();
     this.#connection = null;
-    this.#disposeHostClient();
     this.#attachedDeploymentId = null;
   }
 
@@ -2606,27 +2724,21 @@ export class MobileClient {
    */
   #readAttachment(hostClient: HostClient): boolean {
     const snapshot = hostClient.getSnapshot();
-    if (
-      snapshot.session === "authenticated" &&
-      snapshot.user !== null &&
-      !this.#savedViewAuthorizedClients.has(hostClient)
-    ) {
-      this.#savedViewAuthorizedClients.add(hostClient);
-      void this.#authorizeSavedView(hostClient).catch(noop);
-    }
     if (snapshot.connection === "connected") this.#attachmentConnected = true;
     const state: DeploymentAttachment =
-      snapshot.connection === "connecting"
-        ? this.#attachmentConnected
-          ? snapshot.connectionInterrupted
-            ? "reconnecting"
-            : "connected"
-          : "connecting"
-        : snapshot.connection;
+      !this.#route?.evidence && this.#attachmentState === "offline"
+        ? "offline"
+        : snapshot.connection === "connecting"
+          ? this.#attachmentConnected
+            ? snapshot.connectionInterrupted
+              ? "reconnecting"
+              : "connected"
+            : "connecting"
+          : snapshot.connection;
     const refused = snapshot.session === "authentication-required";
     if (refused && !this.#attachmentRefused && this.#attachedDeploymentId !== null) {
       const id = this.#attachedDeploymentId;
-      void this.#invalidateSavedView(id);
+      void this.#clearPrivateState(id);
       // A session bound to this phone ends with removal and with expiry alike;
       // neither may sign back in on its own. Removal then arrives as 4010.
       if (this.#iphoneApps?.enrolledDeploymentId() === id && !this.#signedOut.has(id)) {
@@ -2644,16 +2756,14 @@ export class MobileClient {
   }
 
   async #viewLoginId(connection: DeploymentConnection): Promise<string | undefined> {
-    const id = connection.authority.document.deploymentId,
-      attempt = this.#attachmentAttempt;
+    const id = connection.authority.document.deploymentId;
+    const attempt = this.#attachmentAttempt;
     if (this.#cacheIdentityFailureAttempt === attempt) return undefined;
     try {
       return await this.#host.credentials.viewLoginId?.(connection);
     } catch (error) {
       if (this.#isCurrentSelection(id, attempt)) {
         this.#cacheIdentityFailureAttempt = attempt;
-        this.savedViews.block();
-        if (this.#hostClient) this.savedViews.attach(this.#hostClient);
         this.#recordLoginIdFailure(error);
       }
       return undefined;
@@ -2662,121 +2772,19 @@ export class MobileClient {
 
   #recordLoginIdFailure(cause: unknown): void {
     this.#storageFailure = new Error(
-      "Saved views and pending messages are unavailable for this sign-in.",
+      "Offline tasks and pending messages are unavailable for this sign-in.",
       {
         cause,
       },
     );
   }
 
-  async #savedScope(connection: DeploymentConnection): Promise<SavedViewScope | null> {
-    const id = connection.authority.document.deploymentId;
-    if (this.#signedOut.has(id) || !(await this.#host.credentials.held(connection))) return null;
-    const loginId = await this.#viewLoginId(connection);
-    if (!loginId) return null;
-    const identity = connection.authority.document;
-    const base = {
-      schema: 3 as const,
-      epoch: hostApiVersion,
-      hostIdentity: {
-        deploymentId: identity.deploymentId,
-        hostInstanceId: identity.hostInstanceId,
-        hostKeyFingerprint: hostKeyFingerprint(connection.authority.publicKey.spki),
-      },
-      loginId,
-    };
-    if (connection.source.kind === "manual") return base;
-    const account = this.oauth.accountIdentity(),
-      accountLoginId = this.oauth.accountViewLoginId();
-    if (
-      !accountLoginId ||
-      !account ||
-      account.issuer !== connection.source.issuer ||
-      account.subject !== connection.source.subject
-    )
-      return null;
-    return {
-      ...base,
-      accountSource: { issuer: account.issuer, subject: account.subject, loginId: accountLoginId },
-    };
-  }
-
-  #beginSavedView(
-    id: DeploymentId,
-    attempt: number,
-    connection: DeploymentConnection,
-  ): Promise<void> {
-    const epoch = this.#authorizationEpoch;
-    let loginId: string | undefined, accountLoginId: string | undefined;
-    const current = () =>
-      this.#isCurrentSelection(id, attempt) &&
-      // An unrelated Deployment/Account cleanup cannot suspend this login.
-      (this.#authorizationEpoch === epoch || !this.#savedViewCache.isBlocked(id)) &&
-      !this.#savedViewCache.isPending(id) &&
-      !this.#changingLogins.has(id) &&
-      (loginId === undefined ||
-        this.#hostClient === null ||
-        this.#attachedViewLoginId === loginId) &&
-      (accountLoginId === undefined || this.oauth.accountViewLoginId() === accountLoginId);
-    this.savedViews.select(id, null, current);
-    return this.#savedScope(connection)
-      .then((scope) => {
-        if (scope === null) return;
-        loginId = scope.loginId;
-        accountLoginId = scope.accountSource?.loginId;
-        if (
-          !current() ||
-          this.#cacheIdentityFailureAttempt === attempt ||
-          this.#savedViewCache.isBlocked(id)
-        )
-          return;
-        return this.savedViews.load(scope);
-      })
-      .catch(noop);
-  }
-
-  async #authorizeSavedView(client: HostClient): Promise<void> {
-    const id = this.#attachedDeploymentId;
-    if (id === null || this.#cacheIdentityFailureAttempt === this.#attachmentAttempt) return;
-    const connection = this.#requireConnection(id);
-    const attempt = this.#attachmentAttempt,
-      epoch = this.#authorizationEpoch;
-    const isCurrent = () =>
-      this.#isCurrentSelection(id, attempt) &&
-      this.#hostClient === client &&
-      this.#cacheIdentityFailureAttempt !== attempt &&
-      (this.#authorizationEpoch === epoch || !this.#savedViewCache.isBlocked(id)) &&
-      !this.#changingLogins.has(id) &&
-      !this.#savedViewCache.isPending(id) &&
-      client.getSnapshot().session === "authenticated";
-    const scope = await this.#savedScope(connection);
-    if (isCurrent() && scope) {
-      this.#savedViewCache.confirm(id);
-      this.savedViews.authorize(
-        scope,
-        () =>
-          isCurrent() &&
-          this.#attachedViewLoginId === scope.loginId &&
-          (scope.accountSource === undefined ||
-            this.oauth.accountViewLoginId() === scope.accountSource.loginId),
-      );
-    }
-  }
-
   /**
    * Checks the open attachment against what the catalog now says, on every
    * revision.
    *
-   * The fence's generation is the whole answer: it is bumped exactly when the
-   * resolver's attachment key changes — a rotated Connect route, a preferred
-   * endpoint that moved, an authority that went away, a different Deployment
-   * selected — so a generation that still matches the one the client was opened
-   * against means it is still talking to the same place. Anything else is
-   * re-selected, including a catalog whose selection has moved away from the
-   * Deployment this phone is attached to: re-selecting writes the app's
-   * selection back and resolves it afresh, which is the only way the two ever
-   * agree again. A Deployment that is no longer listed at all clears the
-   * selection. Nothing here throws: a catalog revision is not a failure.
+   * Compare the resolved key as well as the generation, including transitions
+   * between a local-only client and the first usable route.
    */
   #reconcileAttachment(): Promise<void> {
     return this.#operations.run(async () => {
@@ -2808,16 +2816,15 @@ export class MobileClient {
           return;
         }
         await this.#resolve(deploymentId);
-        const sameRoute = this.#attachmentGeneration === this.#fence.generation;
+        const sameRoute = this.#sameRoute();
         if (
           sameRoute &&
-          (this.#attachedSource === undefined ||
-            sameConnectionSource(this.#attachedSource, connection.source))
+          (!this.#route || sameConnectionSource(this.#route.connection.source, connection.source))
         ) {
           await this.#republish();
           return;
         }
-        const attempt = await this.#selectLocallyNow(deploymentId, sameRoute);
+        const attempt = await this.#selectLocallyNow(deploymentId, this.#connection !== null);
         if (attempt !== null) void this.#attachSelection(deploymentId, attempt).catch(noop);
       } catch {
         // A revision this release cannot resolve leaves the phone detached and
@@ -2862,23 +2869,43 @@ export class MobileClient {
         return true;
       }
       await this.sessions.clear(deploymentId);
+      this.#credentialsGeneration += 1;
       return false;
+    });
+  }
+
+  /** Short-lived commands have no controller to verify their destination for them. */
+  async #verifiedCommandClient(
+    connection: DeploymentConnection,
+    timeoutMs?: number,
+  ): Promise<HostClient | null> {
+    if (!(await this.#host.credentials.held(connection))) return null;
+    const resolved = resolveConnection(connection, null, { authorization: null });
+    const agreement = await this.#host.verifyEpoch(
+      resolved,
+      connection,
+      timeoutMs === undefined ? undefined : { timeoutMs },
+    );
+    if (agreement === "unreachable") throw new HostTransportError("unreachable");
+    if (typeof agreement === "string") throw new CapabilityVerificationError(agreement);
+    const authorization = createHostAuthorization(() => this.#authorizationFor(connection));
+    if ((await authorization.current()) === null) return null;
+    return this.#host.attach({
+      authorization,
+      capabilities: agreement.capabilities,
+      connection,
+      origin: resolved.origin,
     });
   }
 
   async #revokePersonalSession(connection: DeploymentConnection, removed = false): Promise<void> {
     const deploymentId = connection.authority.document.deploymentId;
-    const authorization = await this.#host.credentials.authorization(connection);
-    if (authorization === null) return;
-    const attached = this.#attachedDeploymentId === deploymentId ? this.#hostClient : null;
-    const client =
-      attached ??
-      this.#host.attach({
-        authorization: createHostAuthorization(() => this.#authorizationFor(connection)),
-        capabilities: null,
-        connection,
-        origin: resolveConnection(connection, null, { authorization }).origin,
-      });
+    const attached =
+      this.#attachedDeploymentId === deploymentId && this.#route?.evidence
+        ? this.#hostClient
+        : null;
+    const client = attached ?? (await this.#verifiedCommandClient(connection));
+    if (!client) return;
     try {
       const listed = await client.rpc["sessions.list"]({});
       if (!listed.ok && removed && listed.error.code === "unauthorized") return;
@@ -2925,27 +2952,11 @@ export class MobileClient {
     const connection = this.#state.catalog.deployments.find(
       ({ authority }) => authority.document.deploymentId === id,
     );
-    const authorization =
-      connection === undefined
-        ? null
-        : await this.#host.credentials.authorization(connection).catch(() => null);
-    if (connection === undefined || authorization === null) {
-      return owner.tellHost(stopped, null);
-    }
-    const attached = this.#attachedDeploymentId === id ? this.#hostClient : null;
-    let client: HostClient;
-    try {
-      client =
-        attached ??
-        this.#host.attach({
-          authorization: createHostAuthorization(() => this.#authorizationFor(connection)),
-          capabilities: null,
-          connection,
-          origin: resolveConnection(connection, null, { authorization }).origin,
-        });
-    } catch {
-      return owner.tellHost(stopped, null);
-    }
+    if (!connection) return owner.tellHost(stopped, null);
+    const attached =
+      this.#attachedDeploymentId === id && this.#route?.evidence ? this.#hostClient : null;
+    const client = attached ?? (await this.#verifiedCommandClient(connection).catch(() => null));
+    if (!client) return owner.tellHost(stopped, null);
     try {
       return await owner.tellHost(stopped, (command) => client.dispatch(command));
     } finally {
@@ -2974,25 +2985,9 @@ export class MobileClient {
       ({ authority }) => authority.document.deploymentId === id,
     );
     if (!connection) return null;
-    const authorization = await this.#host.credentials.authorization(connection).catch(() => null);
-    if (authorization === null) return null;
-    let client: HostClient;
+    const client = await this.#verifiedCommandClient(connection, deadlineMs).catch(() => null);
+    if (!client) return null;
     try {
-      client = this.#host.attach({
-        authorization: createHostAuthorization(() => this.#authorizationFor(connection)),
-        capabilities: null,
-        connection,
-        origin: resolveConnection(connection, null, { authorization }).origin,
-      });
-    } catch {
-      return null;
-    }
-    try {
-      const resolved = resolveConnection(connection, null, { authorization });
-      const verified = await this.#host.verifyEpoch(resolved, connection, {
-        timeoutMs: deadlineMs,
-      });
-      if (typeof verified === "string") return null;
       const result = await withTimeout(
         client.rpc["attention.get"](includeDeviceAccessRequests),
         deadlineMs,
@@ -3039,7 +3034,26 @@ export class MobileClient {
       this.#signedOut.has(deploymentId)
     )
       return null;
-    return this.#host.credentials.authorization(connection, expectedLoginId);
+    try {
+      const value = await this.#host.credentials.authorization(connection, expectedLoginId);
+      if (
+        expectedLoginId === undefined &&
+        this.#credentialsHeld.has(deploymentId) &&
+        this.#credentialsHeld.get(deploymentId) !== (value !== null)
+      ) {
+        this.#credentialsGeneration += 1;
+      }
+      return value;
+    } catch (error) {
+      if (
+        error instanceof ClientOperationError &&
+        error.failure.reason === "login-storage-unavailable" &&
+        this.#credentialsHeld.get(deploymentId) !== null
+      ) {
+        this.#credentialsGeneration += 1;
+      }
+      throw error;
+    }
   }
 
   /**
@@ -3070,15 +3084,15 @@ export class MobileClient {
       return "superseded";
     }
     if (agreement === "unreachable") {
+      if (this.#route) this.#route.evidence = null;
       this.#attachmentState = "offline";
       await this.#republish();
       return "unreachable";
     }
     if (typeof agreement === "string") {
-      // Discovery refusal erases saved authority without starting a login change.
-      this.savedViews.block();
-      void this.#savedViewCache.invalidate(deploymentId);
-      void this.#host.clearPersonalStreamCache?.(deploymentId).catch(() => undefined);
+      if (agreement === "identity-mismatch") {
+        void this.#clearPrivateState(deploymentId);
+      }
       this.#verification.set(deploymentId, agreement);
       // Keep the selected Deployment and its repair, but revoke this attachment's
       // transports and authorization, including credential reads already awaiting storage.
@@ -3117,55 +3131,114 @@ export class MobileClient {
   }
 
   async #publishSnapshot(): Promise<void> {
-    const [catalog, account] = await Promise.all([this.catalog.load(), this.oauth.state()]);
-    if (catalog.revision < this.#state.catalog.revision) return;
-    // A Deployment that left the catalog takes this iPhone's sharing with it, decided before
-    // anything below detaches it. There is no credential left to tell its Host with.
-    const enrolled = this.#iphoneApps?.enrolledDeploymentId() ?? null;
-    if (
-      enrolled !== null &&
-      !catalog.deployments.some(({ authority }) => authority.document.deploymentId === enrolled)
-    ) {
-      this.#iphoneApps?.stop();
+    const catalogGen = this.#catalogGeneration;
+    const accountGen = this.#accountGeneration;
+    const loadCatalog = catalogGen !== this.#loadedCatalogGeneration;
+    const loadAccount = accountGen !== this.#loadedAccountGeneration;
+    let loadedCatalog: DeploymentCatalog | undefined;
+    let loadedAccount: DesktopAccountAuthState | undefined;
+    if (loadCatalog && loadAccount) {
+      [loadedCatalog, loadedAccount] = await Promise.all([this.catalog.load(), this.oauth.state()]);
+    } else if (loadCatalog) {
+      loadedCatalog = await this.catalog.load();
+    } else if (loadAccount) {
+      loadedAccount = await this.oauth.state();
     }
-    // Hide a removed/replaced authority before publishing its new catalog context.
-    for (const previous of this.#state.catalog.deployments) {
-      const id = previous.authority.document.deploymentId;
-      const current = catalog.deployments.find(
-        ({ authority }) => authority.document.deploymentId === id,
-      );
-      if (
-        (!current ||
-          !isSameHost(previous.authority, current.authority) ||
-          !sameConnectionSource(previous.source, current.source)) &&
-        !this.#savedViewCache.isBlocked(id)
-      )
-        void this.#invalidateSavedView(id);
-    }
-    const credentials = await Promise.all(
-      catalog.deployments.map(async (connection) => {
-        try {
-          return await this.#host.credentials.held(connection);
-        } catch (error) {
-          if (
-            !(error instanceof ClientOperationError) ||
-            error.failure.reason !== "login-storage-unavailable"
-          )
-            throw error;
-          return null;
-        }
-      }),
-    );
     if (this.#disposed) return;
+
+    let catalog = this.#state.catalog;
+    if (loadedCatalog !== undefined) {
+      if (loadedCatalog.revision < this.#state.catalog.revision) return;
+      this.#loadedCatalogGeneration = catalogGen;
+      const isInitialEmpty =
+        !this.#catalogLoaded &&
+        loadedCatalog.revision === 0 &&
+        loadedCatalog.deployments.length === 0 &&
+        loadedCatalog.selectedDeploymentId === null &&
+        loadedCatalog.updatedAt === null;
+      const catalogChanged =
+        !isInitialEmpty &&
+        (!this.#catalogLoaded || loadedCatalog.revision !== this.#state.catalog.revision);
+      this.#catalogLoaded = true;
+      if (catalogChanged) catalog = loadedCatalog;
+      // A Deployment that left the catalog takes this iPhone's sharing with it, decided before
+      // anything below detaches it. There is no credential left to tell its Host with.
+      const enrolled = this.#iphoneApps?.enrolledDeploymentId() ?? null;
+      if (
+        enrolled !== null &&
+        !catalog.deployments.some(({ authority }) => authority.document.deploymentId === enrolled)
+      ) {
+        this.#iphoneApps?.stop();
+      }
+      // Hide a removed/replaced authority before publishing its new catalog context.
+      if (catalogChanged) {
+        for (const previous of this.#state.catalog.deployments) {
+          const id = previous.authority.document.deploymentId;
+          const current = catalog.deployments.find(
+            ({ authority }) => authority.document.deploymentId === id,
+          );
+          if (
+            (!current ||
+              !isSameHost(previous.authority, current.authority) ||
+              !sameConnectionSource(previous.source, current.source)) &&
+            !this.#changingLogins.has(id)
+          )
+            void this.#clearPrivateState(id);
+        }
+      }
+    }
+
+    let account = this.#state.account;
+    if (loadedAccount !== undefined) {
+      this.#loadedAccountGeneration = accountGen;
+      if (!sameAccountState(this.#state.account, loadedAccount)) {
+        account = loadedAccount;
+      }
+    }
+
+    const credentialsGen = this.#credentialsGeneration;
+    const missingCredential = catalog.deployments.some(
+      ({ authority }) => !this.#credentialsHeld.has(authority.document.deploymentId),
+    );
+    if (credentialsGen !== this.#loadedCredentialsGeneration || missingCredential) {
+      const credentials = await Promise.all(
+        catalog.deployments.map(async (connection) => {
+          try {
+            return await this.#host.credentials.held(connection);
+          } catch (error) {
+            if (
+              !(error instanceof ClientOperationError) ||
+              error.failure.reason !== "login-storage-unavailable"
+            )
+              throw error;
+            return null;
+          }
+        }),
+      );
+      if (this.#disposed) return;
+      this.#credentialsHeld.clear();
+      catalog.deployments.forEach((connection, index) => {
+        this.#credentialsHeld.set(connection.authority.document.deploymentId, credentials[index]!);
+      });
+      this.#loadedCredentialsGeneration = credentialsGen;
+    }
+
     const attachedId = this.#attachedDeploymentId;
-    const rows = catalog.deployments.map((connection, index) => {
+    const previousRows = this.#state.rows;
+    const previousById =
+      previousRows.length > 0
+        ? new Map(previousRows.map((row) => [row.deploymentId, row] as const))
+        : null;
+    let rowsChanged = catalog.deployments.length !== previousRows.length;
+    const nextRows: DeploymentRow[] = catalog.deployments.map((connection, index) => {
       const deploymentId = connection.authority.document.deploymentId;
       const attached = deploymentId === attachedId;
-      return describeDeploymentRow(connection, {
+      const held = this.#credentialsHeld.get(deploymentId);
+      const candidate = describeDeploymentRow(connection, {
         attachment: attached ? this.#attachmentState : null,
-        credentialed: credentials[index] === true && !(this.#attachmentRefused && attached),
+        credentialed: held === true && !(this.#attachmentRefused && attached),
         sessionFailure:
-          credentials[index] === null
+          held === null
             ? "unavailable"
             : attached
               ? (this.#sessionFailures.get(deploymentId) ?? null)
@@ -3173,7 +3246,14 @@ export class MobileClient {
         signedOut: this.#signedOut.has(deploymentId) || (this.#attachmentRefused && attached),
         verification: this.#verification.get(deploymentId) ?? null,
       });
+      const existing = previousById?.get(deploymentId);
+      const row =
+        existing !== undefined && sameDeploymentRow(existing, candidate) ? existing : candidate;
+      if (!rowsChanged && row !== previousRows[index]) rowsChanged = true;
+      return row;
     });
+    const rows: readonly DeploymentRow[] = rowsChanged ? nextRows : previousRows;
+
     const subject = account.account.identity?.subject ?? null;
     const accountChanged = subject !== this.#accountSubject;
     if (accountChanged) {
@@ -3203,6 +3283,55 @@ export class MobileClient {
         });
       }
     }
+    const previous = this.#state;
+    const prevSelection = previous.selection;
+    const session =
+      this.#connection === null
+        ? null
+        : prevSelection.session?.connection === this.#connection
+          ? prevSelection.session
+          : { connection: this.#connection };
+    const selectedRow =
+      attachedId === null ? null : (rows.find((row) => row.deploymentId === attachedId) ?? null);
+    const hostClient =
+      attachedId !== null &&
+      !this.#changingLogins.has(attachedId) &&
+      selectedRow &&
+      !selectedRow.verification &&
+      selectedRow.status !== "needs-sign-in" &&
+      (this.#route?.evidence || this.#hostClient?.getSnapshot().session === "authenticated")
+        ? this.#hostClient
+        : null;
+    const selectionStatus: MobileSelection["status"] = this.#selectionReady ? "ready" : "loading";
+    const selection: MobileSelection =
+      prevSelection.session === session &&
+      prevSelection.connection === connection &&
+      prevSelection.deploymentId === attachedId &&
+      prevSelection.hostClient === hostClient &&
+      prevSelection.row === selectedRow &&
+      prevSelection.status === selectionStatus
+        ? prevSelection
+        : {
+            session,
+            connection,
+            deploymentId: attachedId,
+            hostClient,
+            row: selectedRow,
+            status: selectionStatus,
+          };
+    if (
+      previous.pendingComputer === this.#pendingComputer &&
+      previous.account === account &&
+      previous.accountSignIn === this.#accountSignIn &&
+      previous.catalog === catalog &&
+      previous.directory === this.#directoryState &&
+      previous.rows === rows &&
+      previous.selection === selection &&
+      previous.signInHint === this.#signInHint &&
+      previous.storageFailure === this.#storageFailure
+    ) {
+      return;
+    }
     this.#state = {
       pendingComputer: this.#pendingComputer,
       account,
@@ -3210,18 +3339,9 @@ export class MobileClient {
       catalog,
       directory: this.#directoryState,
       rows,
-      selection: {
-        session: this.#connection ? { connection: this.#connection } : null,
-        connection,
-        deploymentId: attachedId,
-        hostClient:
-          attachedId !== null && this.#changingLogins.has(attachedId) ? null : this.#hostClient,
-        row: rows.find((row) => row.deploymentId === attachedId) ?? null,
-        status: this.#selectionReady ? "ready" : "loading",
-      },
+      selection,
       signInHint: this.#signInHint,
       storageFailure: this.#storageFailure,
-      savedViewFailure: this.#savedViewCache.getFailure(),
     };
     for (const listener of this.#listeners) listener();
   }
@@ -3250,7 +3370,7 @@ export class MobileClient {
     }
 
     const generation = ++this.#directoryGeneration;
-    this.#directoryState = { detail: null, status: "loading", unavailable: [] };
+    this.#directoryState = LOADING_DIRECTORY_STATE;
     await this.#republish();
     try {
       const [result] = await Promise.all([
@@ -3312,9 +3432,9 @@ export class MobileClient {
     const unowned = catalog.deployments.filter(({ source }) => source.kind === "manual");
     for (const { authority } of unowned) {
       const id = authority.document.deploymentId;
+      await this.#clearPrivateState(id);
       await this.#integrationAttempts.clear(id);
       await this.#notificationPreviews?.clear(id);
-      await this.#invalidateSavedView(id);
       await this.#operations
         .run(() => this.#removeNow(id, { revoke: false, removed: false }))
         .catch(noop);
@@ -3342,8 +3462,51 @@ function noop(): void {
   return undefined;
 }
 
+const IDLE_DIRECTORY_STATE: MobileDirectoryState = {
+  detail: null,
+  status: "idle",
+  unavailable: [],
+};
+const LOADING_DIRECTORY_STATE: MobileDirectoryState = {
+  detail: null,
+  status: "loading",
+  unavailable: [],
+};
+
 function idleDirectoryState(): MobileDirectoryState {
-  return { detail: null, status: "idle", unavailable: [] };
+  return IDLE_DIRECTORY_STATE;
+}
+
+function sameAccountState(left: DesktopAccountAuthState, right: DesktopAccountAuthState): boolean {
+  if (left === right) return true;
+  const a = left.account;
+  const b = right.account;
+  if (a.available !== b.available || a.detail !== b.detail || a.status !== b.status) return false;
+  if (a.identity === b.identity) return true;
+  if (a.identity === null || b.identity === null) return false;
+  return (
+    a.identity.issuer === b.identity.issuer &&
+    a.identity.subject === b.identity.subject &&
+    a.identity.email === b.identity.email &&
+    a.identity.signInProvider === b.identity.signInProvider
+  );
+}
+
+function sameDeploymentRow(left: DeploymentRow, right: DeploymentRow): boolean {
+  return (
+    left === right ||
+    (left.deploymentId === right.deploymentId &&
+      left.accountManaged === right.accountManaged &&
+      left.kindLabel === right.kindLabel &&
+      left.name === right.name &&
+      left.origin === right.origin &&
+      left.signIn === right.signIn &&
+      left.signedOut === right.signedOut &&
+      left.sessionFailure === right.sessionFailure &&
+      left.verification === right.verification &&
+      left.status === right.status &&
+      left.remoteAccessOff === right.remoteAccessOff)
+  );
 }
 
 /**
@@ -3354,7 +3517,7 @@ function idleDirectoryState(): MobileDirectoryState {
 type Resolution =
   | { readonly kind: "resolved"; readonly selected: SelectedAttachment }
   | { readonly kind: "superseded" }
-  | { readonly kind: "unroutable"; readonly accountOwned: boolean };
+  | { readonly kind: "unroutable"; readonly connection: DeploymentConnection };
 
 interface AttachmentOptions {
   readonly establishPersonal?: boolean;
@@ -3371,6 +3534,18 @@ type AttachmentOutcome =
   | { readonly kind: "superseded" }
   | { readonly kind: "verification-failed"; readonly verification: HostVerification }
   | { readonly error: unknown; readonly kind: "session-failed" };
+
+type VerifiedHost = Exclude<HostEpochAgreement, string>;
+
+/** One client owns this route and its verification for exactly one local login. */
+interface MobileRoute {
+  readonly connection: DeploymentConnection;
+  readonly selected: SelectedAttachment | null;
+  readonly loginId: string | undefined;
+  readonly accountLoginId: string | undefined;
+  readonly current: () => boolean;
+  evidence: VerifiedHost | null;
+}
 
 type ProtocolVerificationOutcome = HostEpochAgreement | "superseded";
 

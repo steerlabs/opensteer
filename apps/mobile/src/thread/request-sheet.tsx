@@ -94,6 +94,7 @@ import {
 import { useComputerAppApproval } from "../computers/computer-app-approval.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { HomeMenu } from "../screens/profile-home-menu.js";
+import { ConnectionSheetGate, DeploymentSheetGate } from "../screens/sheet-gate.js";
 import { useShowTab } from "../tabs/viewer-open.js";
 import {
   placementSignIn,
@@ -107,6 +108,7 @@ import { UnavailableState } from "../ui/unavailable-state.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { readLine, useScreenRead } from "../ui/client-feedback.js";
+import { useConnectionReady } from "../ui/connection-live.js";
 import { SheetBar } from "../ui/sheet-bar.js";
 import { Symbol } from "../ui/symbol.js";
 import { AnswerPill, AnswerRow } from "./answer-pill.js";
@@ -172,13 +174,7 @@ export function RequestSheetScreen(props: RequestSheetScreenProps): ReactNode {
   const { selection } = useMobileState();
   // The same computer, still attaching: its content arrives in this place.
   if (selection.deploymentId === deploymentId && selection.hostClient === null)
-    return (
-      <Framed onClose={() => navigation.goBack()}>
-        <View style={styles.gone}>
-          <PlaceholderRows count={2} />
-        </View>
-      </Framed>
-    );
+    return <DeploymentSheetGate deploymentId={deploymentId} title={requestSheetTitle} />;
   if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
     return <Gone onClose={() => navigation.goBack()} />;
   }
@@ -254,7 +250,7 @@ function AccessAnswerSheet(props: {
   return read.data && read.data.status !== "pending" ? (
     <SettledRequest {...props} open={null} request={read.data} />
   ) : (
-    <ReferenceReadState onClose={onClose} read={read} />
+    <ReferenceReadState hostClient={hostClient} onClose={onClose} read={read} />
   );
 }
 
@@ -306,11 +302,9 @@ function SubscribedRequestSheet(props: {
     return <AccessAnswerSheet {...props} onClose={() => close.current()} />;
   if (pending === null || snapshot.user === null)
     return reviewing ? (
-      <Framed onClose={() => close.current()}>
-        <View style={styles.gone}>
-          <ActivityIndicator color={color.muted} />
-        </View>
-      </Framed>
+      <RequestAwaited hostClient={props.hostClient} onClose={() => close.current()}>
+        <ActivityIndicator color={color.muted} />
+      </RequestAwaited>
     ) : null;
   return (
     <SheetForRequest
@@ -354,11 +348,9 @@ function WaitingRequestSheet(props: {
     return <AccessAnswerSheet {...props} onClose={() => close.current()} />;
   if (pending === null || snapshot.user === null)
     return reviewing ? (
-      <Framed onClose={() => close.current()}>
-        <View style={styles.gone}>
-          <ActivityIndicator color={color.muted} />
-        </View>
-      </Framed>
+      <RequestAwaited hostClient={props.hostClient} onClose={() => close.current()}>
+        <ActivityIndicator color={color.muted} />
+      </RequestAwaited>
     ) : null;
   return (
     <SheetForRequest
@@ -426,7 +418,9 @@ function ReferencedRequest(props: {
         request={request}
       />
     );
-  return <ReferenceReadState onClose={() => navigation.goBack()} read={read} />;
+  return (
+    <ReferenceReadState hostClient={hostClient} onClose={() => navigation.goBack()} read={read} />
+  );
 }
 
 /**
@@ -483,11 +477,14 @@ function ReferencedAsk(props: {
       />
     );
   }
-  return <ReferenceReadState onClose={() => navigation.goBack()} read={read} />;
+  return (
+    <ReferenceReadState hostClient={hostClient} onClose={() => navigation.goBack()} read={read} />
+  );
 }
 
 /** A linked Request's read while it has given none: failed, still reading, or gone. */
 function ReferenceReadState(props: {
+  readonly hostClient: HostClient;
   readonly onClose: () => void;
   readonly read: ClientReadState<unknown> & { readonly refresh: () => void };
 }): ReactNode {
@@ -502,11 +499,9 @@ function ReferenceReadState(props: {
   }
   if (read.status !== "ready")
     return (
-      <Framed onClose={props.onClose}>
-        <View style={styles.gone}>
-          <PlaceholderRows count={2} />
-        </View>
-      </Framed>
+      <RequestAwaited hostClient={props.hostClient} onClose={props.onClose}>
+        <PlaceholderRows count={2} />
+      </RequestAwaited>
     );
   return (
     <Framed onClose={props.onClose}>
@@ -704,6 +699,23 @@ function Gone(props: { readonly onClose: () => void }): ReactNode {
           tone="neutral"
         />
       </View>
+    </Framed>
+  );
+}
+
+/** A Request still being read; out of its computer's reach, the sheet says what it waits for. */
+function RequestAwaited(props: {
+  readonly children: ReactNode;
+  readonly hostClient: HostClient;
+  readonly onClose: () => void;
+}): ReactNode {
+  if (!useConnectionReady(props.hostClient.connection))
+    return (
+      <ConnectionSheetGate connection={props.hostClient.connection} title={requestSheetTitle} />
+    );
+  return (
+    <Framed onClose={props.onClose}>
+      <View style={styles.gone}>{props.children}</View>
     </Framed>
   );
 }

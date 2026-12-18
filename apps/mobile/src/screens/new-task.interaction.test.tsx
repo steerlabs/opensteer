@@ -8,6 +8,7 @@ import {
   readHomeSuggestions,
   unwrapRpcResult,
 } from "@opensteer/client/host";
+import { createConnectionController } from "@opensteer/client/connections";
 import { DictationController } from "@opensteer/client/dictation";
 import {
   BrowserPageContentPartSchema,
@@ -240,6 +241,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 let root: Root | null = null;
 let client: MockHostClient | null = null;
+let offlineClient: MockHostClient | null = null;
 
 afterEach(() => {
   act(() => root?.unmount());
@@ -247,6 +249,8 @@ afterEach(() => {
   if (client) disposeMessageOutbox(client);
   client?.dispose();
   client = null;
+  offlineClient?.dispose();
+  offlineClient = null;
   harness.actionLines = [];
   harness.onEditorFocus.mockClear();
   harness.autoPage = null;
@@ -281,13 +285,34 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
   document.body.append(container);
   const view = createRoot(container);
   root = view;
+
   const render = (
     homeRoot?: HomeRoot,
-    savedUserId: UserId | null = null,
+    shellUserId: UserId | null = null,
     groupId?: string,
     onClearGroup = vi.fn(),
   ) =>
     act(async () => {
+      if (shellUserId && !offlineClient) {
+        // The shell is local. No socket has accepted a scope or loaded resources yet.
+        offlineClient = new MockHostClient({
+          connectionController: createConnectionController({
+            driver: {
+              connect: async () => {
+                throw new Error("offline");
+              },
+            },
+          }),
+        });
+        offlineClient.goOffline();
+        vi.spyOn(offlineClient, "getSnapshot").mockReturnValue({
+          ...offlineClient.getSnapshot(),
+          user: { ...snapshot.user!, id: shellUserId },
+          environments: [],
+          harnesses: [],
+          loadedResources: [],
+        });
+      }
       view.render(
         <NewTaskPane
           groupId={groupId}
@@ -295,11 +320,10 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
           autoFocus={false}
           avoidKeyboard={false}
           deploymentId={deploymentId}
-          hostClient={savedUserId === null ? host : null}
+          hostClient={shellUserId === null ? host : offlineClient}
           onEditorFocus={harness.onEditorFocus}
           onStarted={() => true}
           root={homeRoot}
-          savedUserId={savedUserId}
         />,
       );
     });
@@ -661,9 +685,9 @@ describe("NewTaskPane Home suggestions", () => {
 
   it("starts a different editor if the connected account does not own the saved draft", async () => {
     const { container, deploymentId, drafts, render } = await loadHome({ setup: "offered" });
-    const savedUserId = UserIdSchema.parse("usr_0192f4a1-0000-4000-8000-000000000002");
-    await drafts.writeDraft(deploymentId, savedUserId, newTaskDraftKey(homeDraftId), "My draft");
-    await render(homeRoot(), savedUserId);
+    const shellUserId = UserIdSchema.parse("usr_0192f4a1-0000-4000-8000-000000000002");
+    await drafts.writeDraft(deploymentId, shellUserId, newTaskDraftKey(homeDraftId), "My draft");
+    await render(homeRoot(), shellUserId);
     const field = container.querySelector("textarea")!;
     await act(async () => field.focus());
     expect(field.value).toBe("My draft");
@@ -821,11 +845,20 @@ describe("NewTaskPane Home suggestions", () => {
     expect(starterLabels(container)).toHaveLength(6);
   });
 
-  it("leaves the offline draft without starters", async () => {
-    const { container, snapshot, render } = await loadHome({ setup: "offered" });
+  it("writes an offline draft under the saved shell user and restores it online", async () => {
+    const { container, snapshot, render, drafts, deploymentId } = await loadHome({
+      setup: "offered",
+    });
     await render(homeRoot(), snapshot.user!.id);
     expect(container.querySelector('[data-testid="starters"]')).toBeNull();
-    expect(plusMenu().some((option) => option.id === "add-reference")).toBe(false);
+    await act(async () => harness.composerProps!.onChangeText("Finish this offline"));
+    await act(async () => drafts.flush());
+    const key = newTaskDraftKey(homeDraftId);
+    expect((await drafts.readSavedDraft(deploymentId, snapshot.user!.id, key))?.text).toBe(
+      "Finish this offline",
+    );
+    await render(homeRoot());
+    expect(harness.composerProps?.text).toBe("Finish this offline");
   });
 
   it("offers the auto-attached page's own starters without dismiss controls", async () => {
@@ -1086,7 +1119,7 @@ it("keeps an online workspace pick when Linux sleeps with the draft closed", asy
     wakeWorkspace: true,
   };
   host.setEnvironmentConnected(id, false);
-  // Before Home answers, the saved view knows the draft but cannot judge its target.
+  // Before Home answers, the saved shell identifies the draft but cannot judge its target.
   await render(undefined, snapshot.user!.id);
   expect(harness.composerProps?.text).toBe("Check the Linux checkout");
   expect(container.textContent).not.toContain("different sign-in");

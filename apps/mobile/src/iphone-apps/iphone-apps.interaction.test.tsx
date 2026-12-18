@@ -145,10 +145,14 @@ vi.mock("../ui/screen.js", () => ({
   useListContentInsets: () => ({}),
   useReadingColumn: () => ({}),
 }));
-vi.mock("../ui/mobile-client-context.js", () => ({
-  useHostValue: (_client: unknown, _read: unknown, fallback: unknown) => fallback,
-  useMobileState: () => ({ rows: [], selection: { deploymentId: null, hostClient: null } }),
-}));
+vi.mock("../ui/mobile-client-context.js", () => {
+  const snapshot = () => ({ rows: [], selection: { deploymentId: null, hostClient: null } });
+  return {
+    useHostValue: (_client: unknown, _read: unknown, fallback: unknown) => fallback,
+    useMobileSelector: (select: (state: unknown) => unknown) => select(snapshot()),
+    useMobileState: snapshot,
+  };
+});
 vi.mock("../ui/sheet.js", () => ({
   Sheet: (props: {
     children?: ReactNode;

@@ -10,13 +10,15 @@ import { useCallback, useRef, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { selectedTabParams, type PlaceChoice } from "../browser/surface-route.js";
 import { TabList } from "../tabs/tab-list.js";
-import { useTaskTabScope } from "../tabs/use-tabs.js";
+import { useTabsHeld, useTaskTabScope } from "../tabs/use-tabs.js";
 import { useHostSelector, useTabsSyncing } from "@opensteer/client/react";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { color, space } from "../theme.js";
-import { useMobileState } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { AppText } from "../ui/primitives.js";
+import { useConnectionReady } from "../ui/connection-live.js";
+import { useAttachedHost } from "./deployment-gate.js";
+import { ConnectionSheetGate, DeploymentSheetGate } from "./sheet-gate.js";
 
 export type BrowserTabsScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -35,12 +37,13 @@ export type BrowserTabsScreenProps = StaticScreenProps<{
  */
 export function BrowserTabsScreen(props: BrowserTabsScreenProps): ReactNode {
   const { deploymentId, tabId, threadId } = props.route.params;
-  const { selection } = useMobileState();
-  if (selection.deploymentId !== deploymentId || selection.hostClient === null) return null;
+  const hostClient = useAttachedHost(deploymentId);
+  if (hostClient === null)
+    return <DeploymentSheetGate deploymentId={deploymentId} title={tabsTitle} />;
   return (
     <BrowserTabs
       deploymentId={deploymentId}
-      hostClient={selection.hostClient}
+      hostClient={hostClient}
       tabId={tabId}
       threadId={threadId ?? null}
     />
@@ -59,6 +62,8 @@ function BrowserTabs(props: {
   const hereId = useHereDeviceId(deploymentId);
   const browsing = useHostSelector(hostClient, selectBrowsing);
   const syncing = useTabsSyncing(hostClient);
+  const held = useTabsHeld(hostClient);
+  const ready = useConnectionReady(hostClient.connection);
   const { matches, task } = useTaskTabScope(hostClient, threadId, tabId);
 
   // Capture the page this sheet was presented over so a delayed async completion can never target
@@ -109,6 +114,9 @@ function BrowserTabs(props: {
     [deploymentId, navigation],
   );
 
+  // As Tabs does: only a list never received waits for the connection.
+  if (syncing && !ready && !held)
+    return <ConnectionSheetGate connection={hostClient.connection} title={tabsTitle} />;
   return (
     <View style={[styles.sheet, { paddingTop: insets.top }]}>
       <TabList
@@ -135,6 +143,8 @@ function BrowserTabs(props: {
     </View>
   );
 }
+
+const tabsTitle = "Tabs";
 
 const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
 

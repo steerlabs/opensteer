@@ -12,7 +12,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
   entries: [] as unknown[],
   goBack: vi.fn(),
-  selection: { deploymentId: "dep", hostClient: {} as object | null },
+  selection: { deploymentId: "dep", hostClient: null as object | null },
+  synchronized: true,
 }));
 
 vi.mock("../theme.js", async () => ({
@@ -30,11 +31,21 @@ vi.mock("react-native", async () => {
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ goBack: state.goBack }) }));
 vi.mock("@opensteer/client/react", () => ({
   TranscriptImageContext: ({ children }: { children?: ReactNode }) => children,
-  useThreadTranscript: () => ({ entries: state.entries }),
+  useThreadTranscript: () => ({ entries: state.entries, synchronized: state.synchronized }),
   useToolOutput: () => ({ error: false, images: [], loading: false, reload: () => {} }),
 }));
+vi.mock("./deployment-gate.js", async () =>
+  (await import("../../test-support/gate-mocks.js")).deploymentGate(
+    () => state.selection.hostClient,
+  ),
+);
+vi.mock(
+  "../ui/route-gate.js",
+  async () => (await import("../../test-support/gate-mocks.js")).routeGate,
+);
 vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileState: () => ({ selection: state.selection }),
+  useMobileSelector: (select: (state: unknown) => unknown) =>
+    select({ rows: [{ deploymentId: "dep" }], selection: state.selection }),
 }));
 vi.mock("../ui/primitives.js", async () => ({
   ...(await import("../../test-support/tab-screen-mocks.js")).primitives,
@@ -59,6 +70,8 @@ vi.mock("../thread/node-watch.js", () => ({
 }));
 
 const { ThreadStepScreen } = await import("./thread-step.js");
+const { heldConnection } = await import("../../test-support/gate-mocks.js");
+const host = { connection: heldConnection() };
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
@@ -66,9 +79,11 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   state.entries = [];
+  state.synchronized = true;
   state.goBack.mockReset();
-  state.selection = { deploymentId: "dep", hostClient: {} };
+  state.selection = { deploymentId: "dep", hostClient: host };
 });
+state.selection = { deploymentId: "dep", hostClient: host };
 
 function render(): HTMLElement {
   const container = document.createElement("div");
@@ -141,10 +156,41 @@ describe("a step's sheet", () => {
     expect(title(render())).toBe("Thought");
   });
 
-  it("says a step it can't show under the same bar, with one Close", () => {
-    state.selection = { deploymentId: "other", hostClient: null };
+  it("waits for a connection for a step this phone does not hold, and shows it once it arrives", () => {
+    state.synchronized = false;
+    state.selection = {
+      deploymentId: "dep",
+      hostClient: { connection: heldConnection("recovering") },
+    };
+    const container = render();
+    expect(container.querySelector('[data-testid="connection-gate"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("no longer");
+    expect(closes(container)).toHaveLength(1);
+    document.body.replaceChildren();
+    state.entries = [
+      {
+        createdAt: "2026-11-14T12:00:00.000Z",
+        id: "step",
+        kind: "reasoning",
+        runId: "run",
+        text: "Comparing the two ferry timetables before booking",
+      },
+    ];
+    const held = render();
+    expect(held.querySelector('[data-testid="connection-gate"]')).toBeNull();
+    expect(held.textContent).toContain("Comparing the two ferry timetables");
+  });
+
+  it("says a step that is gone from a conversation it holds, whether or not it is connected", () => {
     const container = render();
     expect(container.textContent).toContain("This step can't be shown");
+    expect(container.textContent).toContain("no longer loaded");
+  });
+
+  it("says a computer no longer open under the same bar, with one Close", () => {
+    state.selection = { deploymentId: "other", hostClient: null };
+    const container = render();
+    expect(container.textContent).toContain("This Opensteer is no longer open.");
     expect(container.querySelector('[data-testid="sheet-bar"] h1')?.textContent).toBe("Step");
     expect(closes(container)).toHaveLength(1);
     act(() => closes(container)[0]!.click());

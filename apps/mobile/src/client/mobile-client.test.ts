@@ -4,7 +4,6 @@ import type {
   RpcCallOptions,
 } from "@opensteer/protocol";
 import { NotificationPreviews } from "../notifications/notification-preview.js";
-import { savedViewFixture } from "../../test-support/saved-views.js";
 import {
   HostSessionExchangeError,
   type HostSessionExchangeFailure,
@@ -13,6 +12,7 @@ import {
 import {
   HostTransportError,
   clientLoginId,
+  clientScopeKey,
   connectionNotice,
   type DeploymentConnectionInput,
   type PrivateFilesystem,
@@ -23,9 +23,10 @@ import { mockDeploymentConnections } from "./mock-mode.js";
 import {
   HostClientRequestError,
   HttpHostClient,
-  createMemorySavedViews,
   hostMessageOutbox,
   createMessageOutboxStorage,
+  enqueueDraftReply,
+  messageStorageFingerprint,
   type HostClient,
 } from "@opensteer/client/host";
 import { MockDesktopUpdates, MockHostClient, MockPersonalSocket } from "@opensteer/client/mock";
@@ -34,9 +35,14 @@ import {
   IntegrationAuthorizationCancelledError,
   IntegrationOAuthAttemptIdSchema,
 } from "@opensteer/client/integrations";
-import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
+import {
+  MemoryPrivateFilesystem,
+  signTestDiscoveryEnvelope,
+  testHostAuthorityKeys,
+} from "@opensteer/client/test-support";
 import {
   createId,
+  type ThreadId,
   opensteerMobileAccountOAuthCallback,
   opensteerMobileHostOAuthCallback,
   opensteerMobileOAuthClientId,
@@ -45,14 +51,20 @@ import { ControlPlaneAccountIdSchema } from "@opensteer/control-plane-protocol";
 import { DeploymentIdSchema } from "@opensteer/core";
 import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { SessionExchangeResponseSchema } from "@opensteer/protocol";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  asInput,
   testDeploymentConnection,
   testHomeProofAnswer,
 } from "../../test-support/deployment-fixtures.js";
 import { MemorySecureStore } from "../platform/memory-secure-store.js";
 import { createSecureRecordStore } from "../platform/secure-record-store.js";
 import { createDeploymentCredentials } from "./deployment-credentials.js";
+import { getMobileMediaHost } from "../browser/media-host-registry.js";
+import { createHostNetwork } from "../platform/host-network.js";
+import { phoneEnrollmentHost } from "../platform/phone-enrollment-host.js";
+import { newTaskDraftKey, threadDraftRevision } from "./thread-drafts.js";
+import { offlineAttachment as fixture } from "../../test-support/offline-attachment.js";
 import type { HostEpochAgreement, MobileHostPort, MobileHostPortFactory } from "./host-port.js";
 import { MobileClient, type MobileClientOptions } from "./mobile-client.js";
 import { movePhoneHere } from "../phone-setup/move-phone-here.js";
@@ -69,11 +81,6 @@ const oauthIdentity: NativeOAuthIdentity = {
   clientId: opensteerMobileOAuthClientId,
   hostCallback: opensteerMobileHostOAuthCallback,
 };
-
-const savedViewCleanup: (() => void)[] = [];
-afterEach(() => {
-  for (const close of savedViewCleanup.splice(0)) close();
-});
 
 const serverId = "dep_0192f4a1-1111-4000-8000-000000000001";
 const otherId = "dep_0192f4a1-4444-4000-8000-000000000004";
@@ -98,7 +105,7 @@ function testPort(options: {
     authorization: Parameters<MobileHostPort["attach"]>[0]["authorization"],
   ) => void;
 }) {
-  const attached: { deploymentId: string; origin: string }[] = [];
+  const attached: { deploymentId: string; origin: string | null }[] = [];
   const scopes: Parameters<MobileHostPort["attach"]>[0]["clientScope"][] = [];
   const capabilityReaders: Parameters<MobileHostPort["attach"]>[0]["capabilities"][] = [];
   /** Every command any attachment was asked to send. */
@@ -376,7 +383,6 @@ function open(
     readonly iphoneApps?: MobileClientOptions["iphoneApps"];
     readonly openIntegrationAuthorization?: MobileClientOptions["openIntegrationAuthorization"];
     readonly records?: MobileClientOptions["records"];
-    readonly savedViewStore?: MobileClientOptions["savedViewStore"];
     /** A different Opensteer now answers at a saved Home's address. */
     readonly replacedHome?: () => boolean;
   } = {},
@@ -406,7 +412,6 @@ function open(
       return (options.fetch ?? testFetch)(input, init);
     },
     hostPort: port,
-    ...(options.savedViewStore ? { savedViewStore: options.savedViewStore } : {}),
     ...(options.iphoneApps === undefined ? {} : { iphoneApps: options.iphoneApps }),
     oauthIdentity,
     openAuthorization: async (url) => {
@@ -482,19 +487,6 @@ function deferred<T>() {
     reject = rejectPromise;
   });
   return { promise, reject, resolve };
-}
-
-/** The catalog takes a connection without the timestamps it stamps itself. */
-function asInput(
-  connection: ReturnType<typeof testDeploymentConnection>,
-): DeploymentConnectionInput {
-  const {
-    createdAt: _createdAt,
-    lastUsedAt: _lastUsedAt,
-    updatedAt: _updatedAt,
-    ...input
-  } = connection;
-  return input;
 }
 
 const connectComputer = (generation: number): DeploymentConnectionInput =>
@@ -1077,7 +1069,12 @@ describe("MobileClient plugin sign-in returns", () => {
           });
         await vi.advanceTimersByTimeAsync(0);
         expect(failedSelection).toHaveBeenCalledOnce();
-        expect(client.getSnapshot().selection.hostClient).toBeNull();
+        // The in-memory Host starts with an authenticated shell even when discovery fails.
+        if (failure === "discovery" && mode !== "refuse")
+          expect(client.getSnapshot().selection.hostClient?.getSnapshot().session).toBe(
+            "authenticated",
+          );
+        else expect(client.getSnapshot().selection.hostClient).toBeNull();
         expect(returned).not.toHaveBeenCalled();
         if (mode === "refuse") {
           await expect(outcome).resolves.toBeInstanceOf(Error);
@@ -1090,8 +1087,8 @@ describe("MobileClient plugin sign-in returns", () => {
         }
         expect(finished, "Transient selection failure discarded the return proof").toBe(false);
         expect(await records.read("integration-authorization-attempts")).toContain("attemptId");
-        if (mode === "signed-out") await client.signOut(serverId);
         unavailable = false;
+        if (mode === "signed-out") await client.signOut(serverId);
         if (mode === "recover" || mode === "retry") {
           if (mode === "recover") await client.retrySelection();
           else await vi.advanceTimersByTimeAsync(1000);
@@ -1672,16 +1669,7 @@ describe("MobileClient startup selection", () => {
 describe("MobileClient Account directory state", () => {
   it("clears a removed Account selection without switching to another deployment", async () => {
     const port = testPort({ held: false });
-    const invalidated: string[] = [];
-    const { client } = open(port.factory, undefined, {
-      savedViewStore: {
-        load: async () => null,
-        write: async () => undefined,
-        invalidate: async (id) => {
-          invalidated.push(id);
-        },
-      },
-    });
+    const { client } = open(port.factory);
     await client.catalog.upsertAndSelect(
       asInput(
         testDeploymentConnection({
@@ -1706,7 +1694,6 @@ describe("MobileClient Account directory state", () => {
     // Push unregistration still needs the Account credential; keys leave first.
     await client.signOutAccount({
       withdraw: async () => {
-        expect(invalidated).toContain(serverId);
         // The Account's Deployments lose their saved private stream state with it.
         expect(port.streamCleared).toContain(serverId);
         expect(port.streamCleared).not.toContain(otherId);
@@ -1722,8 +1709,8 @@ describe("MobileClient Account directory state", () => {
       hostClient: null,
       status: "ready",
     });
-    expect(new Set(invalidated)).toEqual(new Set([serverId]));
-    expect(invalidated).not.toContain(otherId);
+    expect(new Set(port.streamCleared)).toEqual(new Set([serverId]));
+    expect(port.streamCleared).not.toContain(otherId);
     client.dispose();
   });
 
@@ -1955,7 +1942,8 @@ describe("MobileClient attachment reconciliation", () => {
       await client.initialize();
       const selecting = client.select(serverId);
       await started.promise;
-      expect(port.attached).toHaveLength(0);
+      expect(port.attached).toHaveLength(1);
+      expect(port.credentialRequests).toEqual([]);
       probe.resolve({ status: "compatible", capabilities: ["thread-titles-v1"] });
       await selecting;
       const read = port.capabilityReaders.at(-1);
@@ -2070,12 +2058,14 @@ describe("MobileClient attachment reconciliation", () => {
 
     expect(firstSettled).toBe(true);
     expect(client.getSnapshot().selection.deploymentId).toBe(otherId);
-    expect(port.attached.map(({ deploymentId }) => deploymentId)).toEqual([otherId]);
+    expect(port.attached.map(({ deploymentId }) => deploymentId)).toEqual([serverId, otherId]);
+    expect(port.disposed).toEqual([serverId]);
 
     firstProbe.resolve("unreachable");
     await first;
     expect(client.getSnapshot().selection.deploymentId).toBe(otherId);
-    expect(port.attached.map(({ deploymentId }) => deploymentId)).toEqual([otherId]);
+    expect(port.attached.map(({ deploymentId }) => deploymentId)).toEqual([serverId, otherId]);
+    expect(port.disposed).toEqual([serverId]);
     client.dispose();
   });
 
@@ -2097,7 +2087,8 @@ describe("MobileClient attachment reconciliation", () => {
 
     options.verification = { status: "compatible", capabilities: [] };
     await client.retrySelection();
-    expect(port.attached).toHaveLength(1);
+    expect(port.attached).toHaveLength(2);
+    expect(port.disposed).toEqual([serverId]);
     client.dispose();
   });
 
@@ -2265,58 +2256,80 @@ describe("MobileClient attachment reconciliation", () => {
   });
 });
 
-describe("MobileClient cold saved launch", () => {
-  it("resumes capture when deletion finishes after the same Deployment reattaches", async () => {
-    const encrypted = savedViewFixture(savedViewCleanup),
-      store = encrypted.open();
-    const write = vi.spyOn(store, "write"),
-      started = deferred<void>(),
-      release = deferred<void>();
-    const invalidate = store.invalidate.bind(store);
-    let delayed = false;
-    vi.spyOn(store, "invalidate").mockImplementation(async (id) => {
-      if (delayed) {
-        started.resolve();
-        await release.promise;
+describe("MobileClient private state", () => {
+  it.each([
+    "sign out",
+    "remove",
+    "removed by Host",
+    "clear credential",
+    "Host OAuth sign-out",
+    "replace credential",
+    "access refused",
+    "catalog removal",
+    "source change",
+  ] as const)("hides the selected client before clearing the stream on %s", async (trigger) => {
+    const port = testPort({ held: true });
+    const atClear: { id: string; host: HostClient | null }[] = [];
+    const { client } = open((options) => ({
+      ...port.factory(options),
+      clearPersonalStreamCache: async (id) => {
+        atClear.push({ id, host: client.getSnapshot().selection.hostClient });
+      },
+    }));
+    try {
+      const home = testDeploymentConnection({ home: true, deploymentId: serverId });
+      await client.catalog.upsertAndSelect(
+        trigger === "Host OAuth sign-out" ? asInput(home) : connectComputer(1),
+      );
+      await client.initialize();
+      await client.select(serverId);
+      expect(client.getSnapshot().selection.hostClient).not.toBeNull();
+      const events: (HostClient | null)[] = [];
+      client.subscribe(() => events.push(client.getSnapshot().selection.hostClient));
+      const change = () => {
+        switch (trigger) {
+          case "sign out":
+            return client.signOut(serverId);
+          case "remove":
+            return client.remove(serverId);
+          case "removed by Host":
+            return client.markRemoved(serverId);
+          case "Host OAuth sign-out":
+            return client.oauth.signOutHost(home);
+          case "clear credential":
+            return client.sessions.clear(DeploymentIdSchema.parse(serverId));
+          case "replace credential":
+            return client.sessions.save(personalSession());
+          case "access refused":
+            return port.refusals.at(-1)!();
+          case "catalog removal":
+            return client.catalog.remove(serverId);
+          case "source change":
+            return client.catalog.upsert({
+              ...connectComputer(1),
+              source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+            });
+        }
+      };
+      const changed = change();
+      if (trigger !== "catalog removal" && trigger !== "source change") {
+        expect(client.getSnapshot().selection.hostClient).toBeNull();
+        expect(events[0]).toBeNull();
+        expect(atClear[0]).toEqual({ id: serverId, host: null });
       }
-      await invalidate(id);
-    });
-    const port = testPort({ held: false, realCredentials: true });
-    const { client } = open(port.factory, undefined, { savedViewStore: store });
-    await client.initialize();
-    await client.catalog.upsert(connectComputer(1));
-    await client.sessions.save(personalSession());
-    await client.select(serverId);
-    await vi.waitFor(() => expect(client.savedViews.getSnapshot().tasks.source).toBe("live"));
-    await settle();
-    await client.savedViews.flush();
-    expect(write).toHaveBeenCalled();
-    write.mockClear();
-    delayed = true;
-    const changing = client.sessions.save(personalSession());
-    await started.promise;
-    await client.retrySelection();
-    await settle();
-    expect(client.getSnapshot().selection.row?.status).toBe("connected");
-    await client.savedViews.flush();
-    expect(write).not.toHaveBeenCalled();
-    release.resolve();
-    await changing;
-    await vi.waitFor(async () => {
-      await client.savedViews.flush();
-      expect(write).toHaveBeenCalled();
-    });
-    expect(client.getSnapshot().savedViewFailure).toBeNull();
-    expect(client.savedViews.getSnapshot().tasks.source).not.toBe("saved");
-    client.dispose();
+      await changed;
+      await settle();
+      expect(events).toContain(null);
+      expect(atClear[0]).toEqual({ id: serverId, host: null });
+      expect(atClear.every(({ host }) => host === null)).toBe(true);
+    } finally {
+      client.dispose();
+    }
   });
 
   it.each(["pairing", "connect"] as const)(
-    "erases the old key and replaces the live owner when %s replaces a Personal login",
+    "clears the previous login and replaces the live owner when %s replaces a Personal login",
     async (door) => {
-      const encrypted = savedViewFixture(savedViewCleanup),
-        store = encrypted.open();
-      const write = vi.spyOn(store, "write");
       const port = testPort({
         held: false,
         realCredentials: true,
@@ -2329,7 +2342,7 @@ describe("MobileClient cold saved launch", () => {
           });
         },
       });
-      const { client } = open(port.factory, undefined, { savedViewStore: store });
+      const { client } = open(port.factory);
       const connection = testDeploymentConnection({
         deploymentId: serverId,
         kind: "personal",
@@ -2363,39 +2376,28 @@ describe("MobileClient cold saved launch", () => {
         await settle();
       }
       await replace();
-      await vi.waitFor(() => expect(client.savedViews.getSnapshot().tasks.source).toBe("live"));
-      await settle();
-      await client.savedViews.flush();
-      const before = write.mock.calls.at(-1)![0],
-        first = client.getSnapshot().selection.hostClient;
-      expect(await store.load(before, () => true)).toEqual(before);
+      await vi.waitFor(() => expect(client.getSnapshot().selection.hostClient).not.toBeNull());
+      const first = client.getSnapshot().selection.hostClient!;
+      const login = (await client.sessions.load(DeploymentIdSchema.parse(serverId)))!.viewLoginId;
+      port.streamCleared.length = 0;
       await replace();
-      await vi.waitFor(() => expect(client.getSnapshot().selection.hostClient).not.toBe(first));
-      await settle();
+      await vi.waitFor(() => expect(client.getSnapshot().selection.hostClient).not.toBeNull());
+      const next = client.getSnapshot().selection.hostClient!;
+      expect(next).not.toBe(first);
       expect(port.disposed).toContain(serverId);
-      expect(encrypted.slots()).toEqual([]);
+      expect(port.streamCleared).toContain(serverId);
       expect(
         (await client.sessions.load(DeploymentIdSchema.parse(serverId)))!.viewLoginId,
-      ).not.toBe(before.loginId);
-      expect(await store.load(before, () => true)).toBeNull();
-      expect(client.savedViews.getSnapshot().tasks.source).not.toBe("saved");
-      await client.savedViews.flush();
-      const after = write.mock.calls.at(-1)![0];
-      expect(after.loginId).not.toBe(before.loginId);
-      expect(after.userId).not.toBe(before.userId);
-      expect(await store.load(after, () => true)).toEqual(after);
+      ).not.toBe(login);
+      expect(next.getSnapshot().user?.id).not.toBe(first.getSnapshot().user?.id);
       client.dispose();
     },
   );
-  it("hides and erases Account A's saved view before Account B's consent", async () => {
-    const encrypted = savedViewFixture(savedViewCleanup),
-      store = encrypted.open();
-    const write = vi.spyOn(store, "write");
+  it("hides and clears Account A's tasks before Account B's consent", async () => {
     let subject = accountSubject;
     const account = accountFetch(() => subject);
     const port = testPort({ held: false, realCredentials: true });
     const { client, opened } = open(port.factory, undefined, {
-      savedViewStore: store,
       accountOrigin,
       fetch: (input, init) =>
         String(input).startsWith(accountOrigin) ? account(input, init) : testFetch(input),
@@ -2419,18 +2421,14 @@ describe("MobileClient cold saved launch", () => {
     await client.select(serverId);
     await client.sessions.save(personalSession());
     await client.retrySelection();
-    await vi.waitFor(() => expect(client.savedViews.getSnapshot().tasks.source).toBe("live"));
-    await settle();
-    await client.savedViews.flush();
-    const before = write.mock.calls.at(-1)![0],
-      hostLogin = (await client.sessions.load(DeploymentIdSchema.parse(serverId)))?.viewLoginId;
-    expect(before.accountSource?.subject).toBe(accountSubject);
-    expect(await store.load(before, () => true)).toEqual(before);
+    await vi.waitFor(() => expect(client.getSnapshot().selection.hostClient).not.toBeNull());
+    const hostLogin = (await client.sessions.load(DeploymentIdSchema.parse(serverId)))?.viewLoginId;
+    const accountLogin = client.oauth.accountViewLoginId();
+    port.streamCleared.length = 0;
     const signing = client.oauth.beginAccountSignIn();
-    expect(client.savedViews.getSnapshot().tasks.source).toBe("blocked");
     expect(client.getSnapshot().selection.hostClient).toBeNull();
+    expect(port.streamCleared).toContain(serverId);
     await signing;
-    expect(encrypted.slots()).toEqual([]);
     expect((await client.sessions.load(DeploymentIdSchema.parse(serverId)))?.viewLoginId).toBe(
       hostLogin,
     );
@@ -2442,342 +2440,67 @@ describe("MobileClient cold saved launch", () => {
     await client.oauth.handleCallback(callback.toString());
     await settle();
     expect(client.oauth.accountIdentity()?.subject).toBe(subject);
-    expect(await store.load(before, () => true)).toBeNull();
     await client.catalog.upsert(asInput(accountConnection()));
     await client.select(serverId);
     await client.sessions.save(personalSession());
     await client.retrySelection();
-    await vi.waitFor(() => expect(client.savedViews.getSnapshot().tasks.source).toBe("live"));
-    await settle();
-    await client.savedViews.flush();
-    const after = write.mock.calls.at(-1)![0];
-    expect(after.loginId).not.toBe(before.loginId);
-    expect(after.accountSource?.subject).toBe(subject);
-    expect(after.accountSource?.loginId).not.toBe(before.accountSource?.loginId);
-    expect(await store.load(after, () => true)).toEqual(after);
+    await vi.waitFor(() => expect(client.getSnapshot().selection.hostClient).not.toBeNull());
+    expect(client.oauth.accountViewLoginId()).not.toBe(accountLogin);
+    expect((await client.sessions.load(DeploymentIdSchema.parse(serverId)))?.viewLoginId).not.toBe(
+      hostLogin,
+    );
+    port.streamCleared.length = 0;
+    const signingOut = client.signOutAccount();
+    expect(client.getSnapshot().selection.hostClient).toBeNull();
+    expect(port.streamCleared).toContain(serverId);
+    await signingOut;
     client.dispose();
   });
 
-  it.each(["authentication", "marker-write"] as const)(
-    "keeps refused encrypted content denied across owner restart after %s failure",
-    async (reason) => {
-      const encrypted = savedViewFixture(savedViewCleanup),
-        files = new MemoryPrivateFilesystem();
-      const records = createSecureRecordStore({
-        keyPrefix: "restart",
-        secureStore: new MemorySecureStore(),
-      });
-      const store = encrypted.open(),
-        write = vi.spyOn(store, "write");
-      const port = testPort({ held: false, realCredentials: true });
-      const { client } = open(port.factory, files, { records, savedViewStore: store });
+  it("hides an account computer before clearing a replaced authority", async () => {
+    const port = testPort({ held: true });
+    const cleared = vi.fn();
+    const { client, opened } = open(
+      (options) => ({
+        ...port.factory(options),
+        clearPersonalStreamCache: async (id) => {
+          cleared(id, client.getSnapshot().selection.hostClient);
+        },
+      }),
+      undefined,
+      { accountOrigin, fetch: accountFetch() },
+    );
+    try {
       await client.initialize();
-      await client.catalog.upsert(connectComputer(1));
-      await client.sessions.save(personalSession());
+      await signInTestAccount(client, opened);
+      await settle();
+      const row = testDeploymentConnection({
+        home: true,
+        deploymentId: serverId,
+        source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+      });
+      await client.catalog.upsert(asInput(row));
       await client.select(serverId);
-      await vi.waitFor(() => expect(client.savedViews.getSnapshot().tasks.source).toBe("live"));
-      await settle();
-      await client.savedViews.flush();
-      const saved = write.mock.calls.at(-1)![0];
-      expect(await store.load(saved, () => true)).toEqual(saved);
-      const credential = await records.read(`personal.${serverId}`);
-      let deletionAttempts = 0;
-      encrypted.keys.interrupt = (step) => {
-        // Key-slot deletions; the ownership index beside them is bookkeeping.
-        if (step.startsWith("delete:") && step !== "delete:saved.owners") {
-          deletionAttempts += 1;
-          if (reason !== "marker-write") throw new Error("locked");
-        }
-      };
-      const markerWrite =
-        reason === "marker-write"
-          ? vi.spyOn(files, "writeFileExclusive").mockRejectedValue(new Error("disk full"))
-          : null;
-      port.refusals.at(-1)!();
-      expect(client.savedViews.getSnapshot().tasks.source).toBe("blocked");
-      await vi.waitFor(() =>
-        expect(client.getSnapshot().savedViewFailure).toMatch(/cleanup could not be completed/u),
-      );
-      await client.savedViews.flush();
-      expect(await records.read(`personal.${serverId}`)).toBe(credential);
-      const marker = `/private/saved-view-denials/${serverId}.deny`;
-      if (markerWrite) {
-        expect(deletionAttempts).toBe(1);
-        expect(encrypted.slots()).toEqual([]);
-        expect(files.text(marker)).toBeNull();
-      } else {
-        expect(files.text(marker)).toBe("");
-      }
-      // Restart immediately, before marker repair or any foreground retry.
-      const beforeRestart = deletionAttempts;
-      client.dispose();
-      const offline = testPort({ held: false, realCredentials: true, verification: "unreachable" });
-      const restarted = open(offline.factory, files, {
-        records,
-        savedViewStore: encrypted.open(),
-      }).client;
-      const frames: string[] = [];
-      restarted.savedViews.subscribe(() =>
-        frames.push(restarted.savedViews.getSnapshot().tasks.source),
-      );
-      await restarted.initialize();
-      await settle();
-      expect(restarted.savedViews.getSnapshot().tasks.source).not.toBe("saved");
-      expect(frames).not.toContain("saved");
-      if (markerWrite) {
-        expect(deletionAttempts).toBe(beforeRestart);
-        expect(encrypted.slots()).toEqual([]);
-      } else {
-        expect(deletionAttempts).toBeGreaterThan(beforeRestart);
-        expect(encrypted.slots()).toHaveLength(1);
-      }
-      markerWrite?.mockRestore();
-      encrypted.keys.interrupt = () => {};
-      await restarted.foregrounded();
-      expect(encrypted.slots()).toEqual([]);
-      expect(restarted.getSnapshot().savedViewFailure).toBeNull();
-      expect(await records.read(`personal.${serverId}`)).toBe(credential);
-      expect(await encrypted.open().load(saved, () => true)).toBeNull();
-      restarted.dispose();
-    },
-  );
-
-  it("shows the remembered saved surfaces while normal attachment bootstrap is deferred", async () => {
-    const store = createMemorySavedViews(),
-      records = createSecureRecordStore({
-        keyPrefix: "test",
-        secureStore: new MemorySecureStore(),
-      }),
-      files = new MemoryPrivateFilesystem();
-    const firstPort = testPort({ held: true, realCredentials: true });
-    const { client: first } = open(firstPort.factory, files, {
-      records,
-      savedViewStore: store,
-    });
-    await first.catalog.upsertAndSelect(
-      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
-    );
-    await first.initialize();
-    await first.sessions.save(personalSession());
-    await first.retrySelection();
-    await settle();
-    await first.savedViews.flush();
-    const load = vi.spyOn(store, "load");
-    first.dispose();
-    const bootstrap = deferred<void>();
-    let ready = false;
-    const port = testPort({
-      held: true,
-      realCredentials: true,
-      configureClient: (host) => {
-        const read = host.getSnapshot.bind(host),
-          load = host.load.bind(host);
-        vi.spyOn(host, "getSnapshot").mockImplementation(() =>
-          ready
-            ? read()
-            : {
-                ...read(),
-                user: null,
-                session: "checking",
-                savedViewReadiness: {
-                  tasksReady: false,
-                },
-              },
-        );
-        host.load = async () => {
-          await bootstrap.promise;
-          ready = true;
-          await load();
-        };
-      },
-    });
-    const { client } = open(port.factory, files, { records, savedViewStore: store });
-    await client.initialize();
-    await vi.waitFor(() => expect(client.savedViews.getSnapshot().tasks.source).toBe("saved"));
-    expect(client.getSnapshot().selection).toMatchObject({
-      deploymentId: serverId,
-      status: "ready",
-    });
-    expect(client.savedViews.getSnapshot().tasks).toMatchObject({ source: "saved" });
-    expect(client.getSnapshot().selection.hostClient?.getSnapshot()).toMatchObject({
-      connection: "connecting",
-      session: "checking",
-    });
-    expect(load).toHaveBeenCalled();
-    expect(port.attached).toHaveLength(1);
-    const capabilities = port.capabilityReaders[0];
-    if (typeof capabilities !== "function") throw new Error("Expected capability reader");
-    expect(await capabilities()).toEqual([]);
-    expect(port.verified).toHaveLength(1);
-    bootstrap.resolve();
-    await vi.waitFor(() => expect(client.savedViews.getSnapshot().tasks.source).toBe("live"));
-    await client.savedViews.flush();
-    expect(await capabilities()).toEqual([]);
-    expect(port.verified).toHaveLength(1);
-    client.dispose();
-  });
-
-  it("keeps the initial saved-view read alive across cold attachment and exposes it via waitForInitialSavedView", async () => {
-    const encrypted = savedViewFixture(savedViewCleanup);
-    const store = encrypted.open();
-    const records = createSecureRecordStore({
-        keyPrefix: "test",
-        secureStore: new MemorySecureStore(),
-      }),
-      files = new MemoryPrivateFilesystem();
-    const firstPort = testPort({ held: true, realCredentials: true });
-    const { client: first } = open(firstPort.factory, files, {
-      records,
-      savedViewStore: store,
-    });
-    await first.catalog.upsertAndSelect(
-      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
-    );
-    await first.initialize();
-    await first.sessions.save(personalSession());
-    await first.retrySelection();
-    await settle();
-    await first.savedViews.flush();
-    first.dispose();
-
-    const diskGate = deferred<void>();
-    const rawLoad = store.load.bind(store);
-    const loadSpy = vi.fn<typeof store.load>(async (scope, isCurrent) => {
-      await diskGate.promise;
-      return rawLoad(scope, isCurrent);
-    });
-    const bootstrap = deferred<void>();
-    const port = testPort({
-      held: true,
-      realCredentials: true,
-      configureClient: (host) => {
-        const read = host.getSnapshot.bind(host);
-        vi.spyOn(host, "getSnapshot").mockImplementation(() => ({
-          ...read(),
-          user: null,
-          session: "checking",
-          savedViewReadiness: { tasksReady: false },
-        }));
-        host.load = () => bootstrap.promise;
-      },
-    });
-    const { client } = open(port.factory, files, {
-      records,
-      savedViewStore: {
-        ...store,
-        load: loadSpy,
-      },
-    });
-    await client.initialize();
-    // Let background attachment begin (which calls #disposeHostClient -> savedViews.detach())
-    // before the local disk read finishes.
-    await vi.waitFor(() => expect(port.attached).toHaveLength(1));
-    diskGate.resolve();
-    await client.waitForInitialSavedView();
-    expect(client.savedViews.getSnapshot().tasks.source).toBe("saved");
-    expect(loadSpy).toHaveBeenCalledTimes(1);
-    client.dispose();
-  });
-
-  it("never revives saved tasks when sign-out, deselect, invalidation or live data beats a gated disk read", async () => {
-    async function seedSaved() {
-      const encrypted = savedViewFixture(savedViewCleanup);
-      const store = encrypted.open();
-      const records = createSecureRecordStore({
-        keyPrefix: "test",
-        secureStore: new MemorySecureStore(),
+      expect(client.getSnapshot().selection.hostClient).not.toBeNull();
+      cleared.mockClear();
+      await client.catalog.upsert({
+        ...asInput(row),
+        authority: signTestDiscoveryEnvelope(row.authority.document, testHostAuthorityKeys()),
       });
-      const files = new MemoryPrivateFilesystem();
-      const firstPort = testPort({ held: true, realCredentials: true });
-      const { client: first } = open(firstPort.factory, files, { records, savedViewStore: store });
-      await first.catalog.upsertAndSelect(
-        asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
-      );
-      await first.initialize();
-      await first.sessions.save(personalSession());
-      await first.retrySelection();
-      await settle();
-      await first.savedViews.flush();
-      first.dispose();
-      return { files, records, store };
-    }
-
-    for (const action of ["sign-out", "deselect", "invalidate", "live"] as const) {
-      const { files, records, store } = await seedSaved();
-      const diskGate = deferred<void>();
-      const diskStarted = deferred<void>();
-      const rawLoad = store.load.bind(store);
-      const bootstrap = deferred<void>();
-      let liveReady = action === "live";
-      const port = testPort({
-        held: true,
-        realCredentials: true,
-        configureClient: (host) => {
-          const read = host.getSnapshot.bind(host);
-          const load = host.load.bind(host);
-          vi.spyOn(host, "getSnapshot").mockImplementation(() =>
-            liveReady
-              ? read()
-              : {
-                  ...read(),
-                  user: null,
-                  session: "checking",
-                  savedViewReadiness: { tasksReady: false },
-                },
-          );
-          host.load = async () => {
-            if (!liveReady) await bootstrap.promise;
-            await load();
-          };
-        },
-      });
-      const { client } = open(port.factory, files, {
-        records,
-        savedViewStore: {
-          ...store,
-          load: async (scope, isCurrent) => {
-            diskStarted.resolve();
-            await diskGate.promise;
-            return rawLoad(scope, isCurrent);
-          },
-        },
-      });
-      await client.initialize();
-      await diskStarted.promise;
-
-      if (action === "sign-out") {
-        await client.signOut(serverId);
-      } else if (action === "deselect") {
-        await client.deselect();
-      } else if (action === "invalidate") {
-        client.savedViews.invalidate(serverId);
-      } else {
-        await vi.waitFor(() => expect(client.savedViews.getSnapshot().tasks.source).toBe("live"));
-      }
-
-      diskGate.resolve();
-      await settle();
-      if (action === "sign-out" || action === "invalidate") {
-        expect(client.savedViews.getSnapshot().tasks.source).toBe("blocked");
-      } else if (action === "deselect") {
-        expect(client.savedViews.getSnapshot().tasks.source).toBe("pending");
-      } else {
-        expect(client.savedViews.getSnapshot().tasks.source).toBe("live");
-      }
+      await vi.waitFor(() => expect(cleared).toHaveBeenCalledWith(serverId, null));
+    } finally {
       client.dispose();
     }
   });
 
-  it("coalesces an explicit select(sameId) during initial locally-activated startup into one attach and one disk read", async () => {
-    const encrypted = savedViewFixture(savedViewCleanup);
-    const store = encrypted.open();
+  it("coalesces an explicit select(sameId) during initial locally-activated startup into one attach", async () => {
     const records = createSecureRecordStore({
       keyPrefix: "test",
       secureStore: new MemorySecureStore(),
     });
     const files = new MemoryPrivateFilesystem();
     const firstPort = testPort({ held: true, realCredentials: true });
-    const { client: first } = open(firstPort.factory, files, { records, savedViewStore: store });
+    const { client: first } = open(firstPort.factory, files, { records });
     await first.catalog.upsertAndSelect(
       asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
     );
@@ -2785,31 +2508,26 @@ describe("MobileClient cold saved launch", () => {
     await first.sessions.save(personalSession());
     await first.retrySelection();
     await settle();
-    await first.savedViews.flush();
     first.dispose();
 
-    const loadSpy = vi.spyOn(store, "load");
     const port = testPort({ held: true, realCredentials: true });
-    const { client } = open(port.factory, files, { records, savedViewStore: store });
+    const { client } = open(port.factory, files, { records });
     await client.initialize();
     await client.select(serverId);
     await settle();
-    await client.waitForInitialSavedView();
+    await client.waitForInitialShell();
     expect(port.attached).toHaveLength(1);
-    expect(loadSpy).toHaveBeenCalledTimes(1);
     client.dispose();
   });
 
   it("awaits an in-flight initial attachment when select(sameId) arrives during verifyEpoch", async () => {
-    const encrypted = savedViewFixture(savedViewCleanup);
-    const store = encrypted.open();
     const records = createSecureRecordStore({
       keyPrefix: "test",
       secureStore: new MemorySecureStore(),
     });
     const files = new MemoryPrivateFilesystem();
     const firstPort = testPort({ held: true, realCredentials: true });
-    const { client: first } = open(firstPort.factory, files, { records, savedViewStore: store });
+    const { client: first } = open(firstPort.factory, files, { records });
     await first.catalog.upsertAndSelect(
       asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
     );
@@ -2817,12 +2535,10 @@ describe("MobileClient cold saved launch", () => {
     await first.sessions.save(personalSession());
     await first.retrySelection();
     await settle();
-    await first.savedViews.flush();
     first.dispose();
 
     const verifyStarted = deferred<void>();
     const verifyGate = deferred<void>();
-    const loadSpy = vi.spyOn(store, "load");
     const base = testPort({ held: true, realCredentials: true });
     const gatedPort: MobileHostPortFactory = (input) => {
       const port = base.factory(input);
@@ -2835,7 +2551,7 @@ describe("MobileClient cold saved launch", () => {
         },
       };
     };
-    const { client } = open(gatedPort, files, { records, savedViewStore: store });
+    const { client } = open(gatedPort, files, { records });
     await client.initialize();
     await verifyStarted.promise;
 
@@ -2845,89 +2561,49 @@ describe("MobileClient cold saved launch", () => {
     });
     await settle();
     expect(selectedSettled).toBe(false);
-    expect(base.attached).toHaveLength(0);
+    expect(base.attached).toHaveLength(1);
 
     verifyGate.resolve();
     await selecting;
     expect(selectedSettled).toBe(true);
     expect(base.attached).toHaveLength(1);
     expect(client.getSnapshot().selection.hostClient).not.toBeNull();
-    expect(loadSpy).toHaveBeenCalledTimes(1);
     client.dispose();
   });
 
-  it("hides and invalidates private saved tasks when a retried handshake reports HTTP 403", async () => {
-    const encrypted = savedViewFixture(savedViewCleanup);
-    const store = encrypted.open();
-    const write = vi.spyOn(store, "write");
-    const files = new MemoryPrivateFilesystem();
-    const records = createSecureRecordStore({
-      keyPrefix: "test",
-      secureStore: new MemorySecureStore(),
-    });
-    const base = testPort({ held: true, realCredentials: true });
-    const { client: first } = open(base.factory, files, { records, savedViewStore: store });
-    try {
-      await first.catalog.upsertAndSelect(
-        asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
-      );
-      await first.initialize();
-      await first.sessions.save(personalSession());
-      await first.retrySelection();
-      await vi.waitFor(() => expect(first.savedViews.getSnapshot().tasks.source).toBe("live"));
-      await first.savedViews.flush();
-    } finally {
-      first.dispose();
-    }
-    const saved = {
-      ...write.mock.calls.at(-1)![0],
-      tasks: [
-        {
-          id: createId("thread"),
-          title: "Private saved task",
-          glyph: { icon: null, color: null },
-          group: "open" as const,
-        },
-      ],
-    };
-    await store.write(saved, () => true);
-    expect(await encrypted.open().load(saved, () => true)).toEqual(saved);
-    base.streamCleared.length = 0;
-
+  it("hides the client and clears tasks when a retried handshake reports HTTP 403", async () => {
+    const base = testPort({ held: true });
     let status = 503;
     const diagnose = vi.fn(async () => new Response(null, { status }));
-    const { client } = open(
-      (input) => ({
-        ...base.factory(input),
-        attach: ({ connectionController, origin }) =>
-          new HttpHostClient({
-            baseUrl: origin,
-            ...(connectionController ? { connectionController } : {}),
-            fetch: diagnose,
-            webSocketFactory: () => {
-              const socket = new MockPersonalSocket(() => undefined);
-              queueMicrotask(() => socket.emit("error", {}));
-              return socket;
-            },
-          }),
-      }),
-      files,
-      { records, savedViewStore: store },
-    );
+    const { client } = open((input) => ({
+      ...base.factory(input),
+      attach: ({ connectionController, origin }) =>
+        new HttpHostClient({
+          baseUrl: origin ?? "https://offline.invalid",
+          ...(connectionController ? { connectionController } : {}),
+          fetch: diagnose,
+          webSocketFactory: () => {
+            const socket = new MockPersonalSocket(() => undefined);
+            queueMicrotask(() => socket.emit("error", {}));
+            return socket;
+          },
+        }),
+    }));
     try {
+      await client.catalog.upsertAndSelect(connectComputer(1));
       await client.initialize();
       await vi.waitFor(() =>
-        expect(client.savedViews.getSnapshot().tasks).toMatchObject({
-          source: "saved",
-          content: [{ title: "Private saved task" }],
-        }),
+        expect(client.getSnapshot().selection.session?.connection.getSnapshot().phase).toBe(
+          "recovering",
+        ),
       );
+      expect(client.getSnapshot().selection.hostClient).not.toBeNull();
       const connection = client.getSnapshot().selection.session!.connection;
       expect(connection.getSnapshot().phase).toBe("recovering");
-      const taskSourceOnRefusal = vi.fn();
+      const clientOnRefusal = vi.fn();
       const unsubscribe = connection.subscribe(() => {
         if (connection.getSnapshot().issue?.code === "access-lost")
-          taskSourceOnRefusal(client.savedViews.getSnapshot().tasks.source);
+          clientOnRefusal(client.getSnapshot().selection.hostClient);
       });
       status = 403;
       diagnose.mockClear();
@@ -2939,13 +2615,10 @@ describe("MobileClient cold saved launch", () => {
         }),
       );
       unsubscribe();
-      expect(taskSourceOnRefusal.mock.calls).toEqual([["blocked"]]);
+      expect(clientOnRefusal.mock.calls).toEqual([[null]]);
       expect(diagnose).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ pathname: "/v1/rpc/personal.shell.get" }),
         expect.anything(),
-      );
-      await vi.waitFor(async () =>
-        expect(await encrypted.open().load(saved, () => true)).toBeNull(),
       );
       expect(base.streamCleared).toContain(serverId);
     } finally {
@@ -2953,56 +2626,9 @@ describe("MobileClient cold saved launch", () => {
     }
   });
 
-  it("does not revive old presentation or capture when local scope initialization crosses personal sign-out", async () => {
-    const base = testPort({ held: true }),
-      gate = deferred<void>(),
-      loginId = globalThis.crypto.randomUUID(),
-      writes = vi.fn();
-    let calls = 0;
-    const port: MobileHostPortFactory = (input) => {
-      const value = base.factory(input);
-      return {
-        ...value,
-        credentials: {
-          ...value.credentials,
-          viewLoginId: async () => {
-            calls += 1;
-            if (calls !== 2) await gate.promise;
-            return loginId;
-          },
-        },
-      };
-    };
-    const { client } = open(port, undefined, {
-      savedViewStore: {
-        load: async () => null,
-        write: async (view) => {
-          writes(view);
-        },
-        invalidate: async () => undefined,
-      },
-    });
-    await client.catalog.upsertAndSelect(
-      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
-    );
-    await client.initialize();
-    await vi.waitFor(() => expect(client.getSnapshot().selection.row?.status).toBe("connected"));
-    const changing = client.signOut(serverId);
-    gate.resolve();
-    await changing;
-    await settle();
-    expect(client.savedViews.getSnapshot().tasks.source).toBe("blocked");
-    await client.savedViews.flush();
-    expect(writes).not.toHaveBeenCalled();
-    client.dispose();
-  });
-
-  it("uses the same controller with synthetic login IDs and memory-only storage in mock mode", async () => {
-    const memory = createMemorySavedViews(),
-      write = vi.spyOn(memory, "write"),
-      secure = new MemorySecureStore();
+  it("uses memory-only credentials in mock mode", async () => {
+    const secure = new MemorySecureStore();
     const { client } = open(createMockHostPort(), undefined, {
-      savedViewStore: memory,
       records: createSecureRecordStore({ keyPrefix: "mock-auth", secureStore: secure }),
     });
     const connection = mockDeploymentConnections()[0]!;
@@ -3010,30 +2636,18 @@ describe("MobileClient cold saved launch", () => {
     await client.catalog.upsertAndSelect(connection);
     await client.initialize();
     await client.select(connection.authority.document.deploymentId);
-    await vi.waitFor(() => expect(client.savedViews.getSnapshot().tasks.source).toBe("live"));
-    await client.savedViews.flush();
-    expect(write).toHaveBeenCalled();
-    expect(write.mock.calls.at(-1)?.[0]).toMatchObject({
-      loginId: expect.any(String),
-      tasks: expect.any(Array),
-    });
+    expect(client.getSnapshot().selection.hostClient).not.toBeNull();
     expect(secure.keys).toEqual([]);
-    write.mockClear();
     await client.signOutAccount();
-    await client.savedViews.flush();
-    expect(write).toHaveBeenCalled();
-    expect(write.mock.calls.at(-1)?.[1]()).toBe(true);
+    expect(client.getSnapshot().selection.hostClient).not.toBeNull();
     client.dispose();
   });
 });
 
 describe("MobileClient sign-in", () => {
-  it("attaches a Personal session when optional saved-view identity storage fails", async () => {
-    const base = testPort({ held: false, realCredentials: true }),
-      store = createMemorySavedViews();
-    const load = vi.spyOn(store, "load"),
-      write = vi.spyOn(store, "write");
-    const { client } = open(base.factory, undefined, { savedViewStore: store });
+  it("attaches a Personal session when optional local identity storage fails", async () => {
+    const base = testPort({ held: false, realCredentials: true });
+    const { client } = open(base.factory);
     await client.initialize();
     await client.catalog.upsert(connectComputer(1));
     await client.sessions.save(personalSession());
@@ -3045,10 +2659,7 @@ describe("MobileClient sign-in", () => {
     expect(metadataRead).toHaveBeenCalled();
     expect(base.attached).toHaveLength(1);
     expect(client.getSnapshot().selection.row?.status).toBe("connected");
-    await client.savedViews.flush();
-    expect(client.savedViews.getSnapshot().tasks.source).not.toBe("saved");
-    expect(load).not.toHaveBeenCalled();
-    expect(write).not.toHaveBeenCalled();
+    expect(base.scopes.at(-1)?.()).toBeNull();
     client.dispose();
   });
 
@@ -3429,12 +3040,12 @@ describe("MobileClient version verification", () => {
       status: "update-required",
       verification: "host-too-old",
     });
-    expect(port.attached).toEqual([]);
+    expect(port.attached).toHaveLength(1);
     expect(port.credentialRequests).toEqual([]);
     client.dispose();
   });
 
-  it("does not attach when verification finishes after the client is disposed", async () => {
+  it("does not authorize when verification finishes after the client is disposed", async () => {
     const port = testPort({ held: true });
     const verdict = Promise.withResolvers<HostEpochAgreement>();
     const started = Promise.withResolvers<void>();
@@ -3449,12 +3060,13 @@ describe("MobileClient version verification", () => {
     await client.initialize();
     const selection = client.select(serverId);
     await started.promise;
-    expect(port.attached).toEqual([]);
+    expect(port.attached).toHaveLength(1);
     expect(port.credentialRequests).toEqual([]);
     client.dispose();
+    expect(port.disposed).toEqual([serverId]);
     verdict.resolve({ status: "compatible", capabilities: [] });
     await selection;
-    expect(port.attached).toEqual([]);
+    expect(port.attached).toHaveLength(1);
     expect(port.credentialRequests).toEqual([]);
   });
 
@@ -3468,15 +3080,18 @@ describe("MobileClient version verification", () => {
     await client.catalog.upsertAndSelect(connectComputer(1));
     await client.initialize();
     await client.select(serverId);
-    expect(port.attached).toEqual([]);
+    expect(port.attached).toHaveLength(1);
     expect(client.getSnapshot().selection.row?.status).toBe("offline");
     options.verification = { status: "compatible", capabilities: [] };
     await client.foregrounded();
     await vi.waitFor(
       () =>
-        expect(port.attached, "The first attachment did not recover on foreground").toHaveLength(1),
+        expect(client.getSnapshot().selection.session?.connection.getSnapshot().phase).toBe(
+          "ready",
+        ),
       { timeout: 1000 },
     );
+    expect(port.attached).toHaveLength(1);
     client.dispose();
   });
 });
@@ -3709,7 +3324,7 @@ describe("MobileClient per-deployment sign out", () => {
     expect(await client.sessions.load(DeploymentIdSchema.parse(serverId))).not.toBeNull();
     const row = client.getSnapshot().rows.find((candidate) => candidate.deploymentId === serverId);
     expect(row?.status).toBe("connected");
-    // The login and its live attachment remain; only the saved view stays erased.
+    // The login and its live attachment remain; cached tasks stay erased.
     expect(client.getSnapshot().selection.hostClient).not.toBeNull();
     client.dispose();
   });
@@ -4363,7 +3978,7 @@ describe("MobileClient and this iPhone's apps", () => {
       },
     );
 
-    it("gives the live attachment back when notifications can't be withdrawn", async () => {
+    it("reattaches when notifications can't be withdrawn", async () => {
       const world = await attachedWithPhone();
       try {
         const withdrawing = deferred<void>();
@@ -4372,7 +3987,10 @@ describe("MobileClient and this iPhone's apps", () => {
         expect(world.client.getSnapshot().selection.hostClient).toBeNull();
         withdrawing.reject(new Error("offline"));
         await expect(going).rejects.toThrow("offline");
-        expect(world.client.getSnapshot().selection.hostClient).toBe(world.attachment);
+        await vi.waitFor(() =>
+          expect(world.client.getSnapshot().selection.hostClient).not.toBeNull(),
+        );
+        expect(world.client.getSnapshot().selection.hostClient).not.toBe(world.attachment);
         expect(world.client.getSnapshot().selection.deploymentId).toBe(serverId);
       } finally {
         world.done();
@@ -4394,7 +4012,10 @@ describe("MobileClient and this iPhone's apps", () => {
         await expect(world.client.signOutAccount()).rejects.toThrow("Storage didn't answer.");
         await settle();
         expect(unhandled).not.toHaveBeenCalled();
-        expect(world.client.getSnapshot().selection.hostClient).toBe(world.attachment);
+        await vi.waitFor(() =>
+          expect(world.client.getSnapshot().selection.hostClient).not.toBeNull(),
+        );
+        expect(world.client.getSnapshot().selection.hostClient).not.toBe(world.attachment);
       } finally {
         process.off("unhandledRejection", unhandled);
         world.done();
@@ -5814,7 +5435,7 @@ describe("durable mobile connection admission", () => {
   });
 
   it.each(["Personal", "Account"] as const)(
-    "opens a stored Host session even when it cannot persist the %s saved-view login ID",
+    "opens a stored Host session even when it cannot persist the %s local login ID",
     async (kind) => {
       vi.useFakeTimers();
       const secure = new MemorySecureStore();
@@ -5857,7 +5478,6 @@ describe("durable mobile connection admission", () => {
           message: expect.stringMatching(/pending messages/u),
           cause: failure,
         });
-        expect(client.savedViews.getSnapshot().tasks.source).toBe("live");
         expect(write).toHaveBeenCalledTimes(1);
       } finally {
         client.dispose();
@@ -5904,7 +5524,7 @@ describe("durable mobile connection admission", () => {
       const scope = host.connection.getSnapshot().scope!;
       expect(scope).not.toBeNull();
       const fallback = {
-        authorityKey: new URL(base.attached[0]!.origin).origin,
+        authorityKey: new URL(base.attached[0]!.origin!).origin,
         deploymentId: scope.deploymentId,
         viewerId: scope.viewerId,
         loginId: clientLoginId(hostSessionId),
@@ -6090,7 +5710,8 @@ describe("durable mobile connection admission", () => {
       await client.initialize();
       await signInTestAccount(client, opened);
       await vi.waitFor(() => expect(client.getSnapshot().selection.deploymentId).toBe(serverId));
-      expect(client.getSnapshot().selection.hostClient).toBeNull();
+      expect(client.getSnapshot().selection.hostClient).not.toBeNull();
+      expect(port.attached.at(-1)?.origin).toBeNull();
       // Mac wakes up; tapping explicit retry refreshes the directory inline and attaches.
       awake = true;
       client.getSnapshot().selection.session!.connection.retry();
@@ -6369,4 +5990,1066 @@ it("does not re-apply stale mainComputerAsleep after wake and a network drop unt
     vi.useRealTimers();
     client.dispose();
   }
+});
+
+describe("change-driven publishing and offline retry churn", () => {
+  it("does not notify listeners or reload oauth/credentials on an unchanged offline retry cycle", async () => {
+    vi.useFakeTimers();
+    let heldCalls = 0;
+    let verifyCalls = 0;
+    const base = testPort({ held: true, verification: "unreachable" });
+    const { client } = open(
+      (options) => {
+        const port = base.factory(options);
+        return {
+          ...port,
+          credentials: {
+            ...port.credentials,
+            held: async (connection) => {
+              heldCalls += 1;
+              return port.credentials.held(connection);
+            },
+          },
+          verifyEpoch: async (resolved, connection, verifyOptions) => {
+            verifyCalls += 1;
+            return port.verifyEpoch(resolved, connection, verifyOptions);
+          },
+        };
+      },
+      undefined,
+      {
+        lifecycle: {
+          getSnapshot: () => ({ network: "offline", visibility: "foreground" }),
+          onNetworkChange: () => () => {},
+          onForeground: () => () => {},
+          onBackground: () => () => {},
+        },
+      },
+    );
+    try {
+      await client.initialize();
+      await client.catalog.upsert(connectComputer(1));
+      await client.catalog.upsert(
+        asInput(
+          testDeploymentConnection({
+            deploymentId: otherId,
+            kind: "personal",
+            name: "MacBook",
+            route: { generation: 1, kind: "connect" },
+          }),
+        ),
+      );
+      await client.openDeployment(serverId);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.getSnapshot().selection.row?.status).toBe("offline");
+      const connection = client.getSnapshot().selection.session!.connection;
+
+      // Measure one complete offline retry cycle after already offline.
+      const beforeSnapshot = client.getSnapshot();
+      const beforeRows = beforeSnapshot.rows;
+      const beforeSelection = beforeSnapshot.selection;
+      const beforeCatalog = beforeSnapshot.catalog;
+      const beforeAccount = beforeSnapshot.account;
+      let notifications = 0;
+      let connectionEvents = 0;
+      const detachClient = client.subscribe(() => {
+        notifications += 1;
+      });
+      const detachConnection = connection.subscribe(() => {
+        connectionEvents += 1;
+      });
+      const oauthStateSpy = vi.spyOn(client.oauth, "state");
+      const catalogLoad = vi.spyOn(client.catalog, "load");
+      heldCalls = 0;
+      const verifiesBefore = verifyCalls;
+
+      // Advance until one retry cycle completes.
+      await vi.advanceTimersByTimeAsync(1_600);
+      expect(verifyCalls).toBe(verifiesBefore + 1);
+      expect(catalogLoad).not.toHaveBeenCalled();
+      expect(connectionEvents).toBeGreaterThan(0);
+
+      detachClient();
+      detachConnection();
+      expect(client.getSnapshot()).toBe(beforeSnapshot);
+      expect(client.getSnapshot().rows).toBe(beforeRows);
+      expect(client.getSnapshot().selection).toBe(beforeSelection);
+      expect(client.getSnapshot().catalog).toBe(beforeCatalog);
+      expect(client.getSnapshot().account).toBe(beforeAccount);
+      expect(notifications).toBe(0);
+      expect(oauthStateSpy).not.toHaveBeenCalled();
+      expect(heldCalls).toBe(0);
+    } finally {
+      client.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not reload catalog, account, or credentials on connection controller events", async () => {
+    let heldCalls = 0;
+    const networkListeners = new Set<
+      (state: "online" | "offline" | "unknown", path: "changed" | "reachable" | "same") => void
+    >();
+    const base = testPort({ held: true });
+    const { client } = open(
+      (options) => {
+        const port = base.factory(options);
+        return {
+          ...port,
+          credentials: {
+            ...port.credentials,
+            held: async (connection) => {
+              heldCalls += 1;
+              return port.credentials.held(connection);
+            },
+          },
+        };
+      },
+      undefined,
+      {
+        lifecycle: {
+          getSnapshot: () => ({ network: "online", visibility: "foreground" }),
+          onNetworkChange: (listener) => {
+            networkListeners.add(listener);
+            return () => networkListeners.delete(listener);
+          },
+          onForeground: () => () => {},
+          onBackground: () => () => {},
+        },
+      },
+    );
+    try {
+      await client.initialize();
+      await client.catalog.upsert(connectComputer(1));
+      await client.openDeployment(serverId);
+      await vi.waitFor(() =>
+        expect(client.getSnapshot().selection.session?.connection.getSnapshot().phase).toBe(
+          "ready",
+        ),
+      );
+
+      const before = client.getSnapshot();
+      let notifications = 0;
+      const detach = client.subscribe(() => {
+        notifications += 1;
+      });
+      const catalogLoadSpy = vi.spyOn(client.catalog, "load");
+      const oauthStateSpy = vi.spyOn(client.oauth, "state");
+      heldCalls = 0;
+
+      // Trigger a path-change event on the live connection controller.
+      for (const listener of networkListeners) listener("online", "changed");
+      await settle();
+
+      detach();
+      expect(catalogLoadSpy).not.toHaveBeenCalled();
+      expect(oauthStateSpy).not.toHaveBeenCalled();
+      expect(heldCalls).toBe(0);
+      expect(notifications).toBe(0);
+      expect(client.getSnapshot()).toBe(before);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("keeps object identity for unchanged rows, selection, catalog, and account across publishes", async () => {
+    const portOptions: { held: boolean; verification: HostEpochAgreement } = {
+      held: true,
+      verification: "unreachable",
+    };
+    const base = testPort(portOptions);
+    const { client } = open(base.factory);
+    try {
+      await client.initialize();
+      await client.catalog.upsert(connectComputer(1));
+      await client.catalog.upsert(
+        asInput(
+          testDeploymentConnection({
+            deploymentId: otherId,
+            kind: "personal",
+            name: "MacBook",
+            route: { generation: 1, kind: "connect" },
+          }),
+        ),
+      );
+      await client.openDeployment(serverId);
+      await vi.waitFor(() => expect(client.getSnapshot().selection.row?.status).toBe("offline"));
+
+      const before = client.getSnapshot();
+      const beforeOtherRow = before.rows.find((row) => row.deploymentId === otherId)!;
+
+      // Identical cancelOpenComputer() does not allocate or notify.
+      let notifications = 0;
+      const detach = client.subscribe(() => {
+        notifications += 1;
+      });
+      client.cancelOpenComputer();
+      expect(notifications).toBe(0);
+      expect(client.getSnapshot()).toBe(before);
+
+      // Pending computer changes only pendingComputer; rows, selection, catalog, and account stay identical.
+      client.openComputer(otherId);
+      const withPending = client.getSnapshot();
+      expect(withPending).not.toBe(before);
+      expect(withPending.rows).toBe(before.rows);
+      expect(withPending.selection).toBe(before.selection);
+      expect(withPending.catalog).toBe(before.catalog);
+      expect(withPending.account).toBe(before.account);
+      client.cancelOpenComputer();
+
+      // Bringing the selected deployment online changes only its row; the other row, catalog, and account keep identity.
+      const beforeReconnect = client.getSnapshot();
+      portOptions.verification = { capabilities: [], status: "compatible" };
+      await client.retrySelection();
+      await vi.waitFor(() => expect(client.getSnapshot().selection.row?.status).toBe("connected"));
+
+      const after = client.getSnapshot();
+      const afterOtherRow = after.rows.find((row) => row.deploymentId === otherId)!;
+      expect(afterOtherRow).toBe(beforeOtherRow);
+      expect(after.catalog).toBe(beforeReconnect.catalog);
+      expect(after.account).toBe(beforeReconnect.account);
+      detach();
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("caps offline retry backoff at 60 s and resets immediately on retry, foreground, and network return", async () => {
+    vi.useFakeTimers();
+    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(1);
+    let network: "online" | "offline" | "unknown" = "offline";
+    let visibility: "foreground" | "background" = "foreground";
+    const networkListeners = new Set<
+      (state: "online" | "offline" | "unknown", path: "changed" | "reachable" | "same") => void
+    >();
+    const foregroundListeners = new Set<() => void>();
+    const backgroundListeners = new Set<() => void>();
+    let verifyCalls = 0;
+    const portOptions: { held: boolean; verification: HostEpochAgreement } = {
+      held: true,
+      verification: "unreachable",
+    };
+    const base = testPort(portOptions);
+    const { client } = open(
+      (options) => {
+        const port = base.factory(options);
+        return {
+          ...port,
+          verifyEpoch: async (resolved, connection, verifyOptions) => {
+            verifyCalls += 1;
+            return port.verifyEpoch(resolved, connection, verifyOptions);
+          },
+        };
+      },
+      undefined,
+      {
+        lifecycle: {
+          getSnapshot: () => ({ network, visibility }),
+          onNetworkChange: (listener) => {
+            networkListeners.add(listener);
+            return () => networkListeners.delete(listener);
+          },
+          onForeground: (listener) => {
+            foregroundListeners.add(listener);
+            return () => foregroundListeners.delete(listener);
+          },
+          onBackground: (listener) => {
+            backgroundListeners.add(listener);
+            return () => backgroundListeners.delete(listener);
+          },
+        },
+      },
+    );
+    try {
+      await client.initialize();
+      await client.catalog.upsert(connectComputer(1));
+      await client.openDeployment(serverId);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(verifyCalls).toBe(1);
+
+      // Exponential backoff with random() = 1: 1.5s, 3s, 6s, 12s, 24s, 48s, 60s (capped).
+      const expectedDelays = [1_500, 3_000, 6_000, 12_000, 24_000, 48_000, 60_000, 60_000];
+      for (const expectedDelay of expectedDelays) {
+        const before = verifyCalls;
+        await vi.advanceTimersByTimeAsync(expectedDelay - 1);
+        expect(verifyCalls).toBe(before);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(verifyCalls).toBe(before + 1);
+      }
+
+      // Explicit retry attempts immediately and resets backoff back to 1.5 s.
+      const connection = client.getSnapshot().selection.session!.connection;
+      const beforeExplicit = verifyCalls;
+      connection.retry();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(verifyCalls).toBe(beforeExplicit + 1);
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(verifyCalls).toBe(beforeExplicit + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(verifyCalls).toBe(beforeExplicit + 2);
+
+      // Background then foreground attempts immediately and resets backoff back to 1.5 s.
+      visibility = "background";
+      for (const listener of backgroundListeners) listener();
+      await vi.advanceTimersByTimeAsync(5_000);
+      const beforeForeground = verifyCalls;
+      visibility = "foreground";
+      for (const listener of foregroundListeners) listener();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(verifyCalls).toBe(beforeForeground + 1);
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(verifyCalls).toBe(beforeForeground + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(verifyCalls).toBe(beforeForeground + 2);
+
+      // OS network returning online attempts immediately and resets backoff.
+      const beforeOnline = verifyCalls;
+      network = "online";
+      for (const listener of networkListeners) listener("online", "reachable");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(verifyCalls).toBe(beforeOnline + 1);
+
+      // Stale OS "offline" flag does not block attempting or admitting a live connection.
+      network = "offline";
+      for (const listener of networkListeners) listener("offline", "same");
+      portOptions.verification = { capabilities: [], status: "compatible" };
+      connection.retry();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(connection.getSnapshot().phase).toBe("ready");
+      expect(connection.getSnapshot().network).toBe("online");
+    } finally {
+      randomSpy.mockRestore();
+      client.dispose();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("mobile offline attachment", () => {
+  const message = (threadId: ThreadId, id: string) => ({
+    type: "thread.sendMessage" as const,
+    threadId,
+    content: [{ type: "text" as const, text: id }],
+    delivery: "queue" as const,
+    idempotencyKey: id,
+  });
+
+  it("sends a pre-upgrade reply, first message and queue after a new Host session", async () => {
+    const { client, selection, verifyEpoch, threadId, deploymentId, files } = await fixture(
+      true,
+      true,
+      undefined,
+      "session",
+    );
+    await client.waitForInitialShell();
+    const old = selection().hostClient!;
+    const { authorityKey, viewerId, loginId } = old.connection.getSnapshot().scope!;
+    const saved = { authorityKey, deploymentId, viewerId, loginId };
+    const key = JSON.stringify([authorityKey, deploymentId, viewerId, loginId, null]);
+    const { drafts } = client;
+    await drafts.writeDraft(deploymentId, viewerId, threadId, "reply");
+    const revision = threadDraftRevision(drafts.readDraft(deploymentId, viewerId, threadId))!;
+    await drafts.bindReply(saved, threadId, revision);
+    const draftKey = newTaskDraftKey("home");
+    await drafts.claimTaskStart(deploymentId, viewerId, draftKey, {
+      threadId: draftKey,
+      ownerScope: key,
+      text: "first",
+      idempotencyKey: "first",
+    });
+    const folder = "/private/message-outbox";
+    await files.ensureDirectory(folder);
+    // Write the shipped record format independently of the current scope builder.
+    await files.writeFileAtomic(
+      `${folder}/message-outbox-v1-${messageStorageFingerprint(key)}.json`,
+      JSON.stringify({
+        version: 1,
+        scope: key,
+        entries: [
+          {
+            command: message(threadId, "queued"),
+            localId: "queued",
+            createdAt: new Date().toISOString(),
+            order: 1,
+            attempted: false,
+            phase: "waiting",
+          },
+        ],
+      }),
+    );
+    const previousSession = old.getSnapshot().sessionId;
+    await client.retrySelection();
+    await vi.waitFor(() => expect(selection().hostClient).not.toBeNull());
+    const host = selection().hostClient!;
+    const outbox = hostMessageOutbox(host)!;
+    const dispatch = vi.spyOn(host, "dispatch");
+    await vi.waitFor(() =>
+      expect(outbox.getSnapshot().messages).toMatchObject([{ localId: "queued" }]),
+    );
+    await outbox.enqueue(message(threadId, "offline"));
+    expect(dispatch).not.toHaveBeenCalled();
+    verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    host.connection.retry();
+    await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"));
+    expect(host.getSnapshot().sessionId).not.toBe(previousSession);
+    const scope = host.connection.getSnapshot().scope!;
+    const reply = await enqueueDraftReply(outbox, scope, message(threadId, "reply"), {
+      revision,
+      assertCurrent: () => expect(clientScopeKey(host.connection.getSnapshot().scope)).toBe(key),
+      bindDraft: () => drafts.bindReply(scope, threadId, revision),
+    });
+    const held = await drafts.bindTaskStartLogin(
+      deploymentId,
+      viewerId,
+      draftKey,
+      "first",
+      clientScopeKey(scope)!,
+    );
+    expect(held?.ownerScope).toBe(key);
+    await outbox.enqueue(message(threadId, held!.idempotencyKey), {
+      expectedLogin: scope,
+      handoff: true,
+    });
+    await vi.waitFor(() => expect(outbox.getSnapshot().messages).toEqual([]));
+    expect(
+      dispatch.mock.calls.map(
+        ([command]) => command.type === "thread.sendMessage" && command.idempotencyKey,
+      ),
+    ).toEqual(["queued", "offline", reply, "first"]);
+  });
+
+  it.each(["connection", "sidebar", "open"] as const)(
+    "rebuilds after access lost on %s retry",
+    async (retry) => {
+      const { client, selection, verifyEpoch, openWebSocket, threadId, deploymentId } =
+        await fixture();
+      verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+      const connection = selection().session!.connection;
+      connection.retry();
+      await vi.waitFor(() => expect(connection.getSnapshot().phase).toBe("ready"));
+      const old = selection().hostClient!;
+      openWebSocket.mock.results.at(-1)!.value.emit("close", { code: 4403 });
+      await vi.waitFor(() => expect(connection.getSnapshot().issue?.code).toBe("access-lost"));
+      expect(selection().hostClient).toBeNull();
+      expect(connection.getSnapshot().scope).toBeNull();
+      if (retry === "connection") connection.retry();
+      else if (retry === "sidebar") await client.retrySelection();
+      else await client.openDeployment(deploymentId);
+      await vi.waitFor(() =>
+        expect(selection().session!.connection.getSnapshot().phase).toBe("ready"),
+      );
+      const fresh = selection().hostClient!;
+      expect(fresh).not.toBeNull();
+      expect(fresh).not.toBe(old);
+      expect(fresh.connection.getSnapshot().scope).not.toBeNull();
+      const dispatch = vi.spyOn(fresh, "dispatch");
+      const outbox = hostMessageOutbox(fresh)!;
+      await outbox.enqueue(message(threadId, "restored"));
+      await vi.waitFor(() => expect(outbox.getSnapshot().messages).toEqual([]));
+      expect(dispatch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps an offline client hidden during a slow sign-out even on reconnect", async () => {
+    const { client, selection, verifyEpoch, fetch, openWebSocket, threadId, deploymentId } =
+      await fixture();
+    await client.waitForInitialShell();
+    const old = selection().hostClient!;
+    const connection = old.connection;
+    await hostMessageOutbox(old)!.enqueue(message(threadId, "waiting"));
+    verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    const pending = deferred<Response>();
+    fetch.mockImplementationOnce(() => pending.promise);
+    const signingOut = client.signOut(deploymentId);
+    expect(connection.getSnapshot().scope).toBeNull();
+    try {
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+      connection.retry();
+      await vi.waitFor(() => expect(connection.getSnapshot().trying).toBe(false));
+      expect(connection.getSnapshot().phase).not.toBe("ready");
+      expect(connection.getSnapshot().scope).toBeNull();
+      expect(selection().hostClient).toBeNull();
+      expect(openWebSocket).not.toHaveBeenCalled();
+    } finally {
+      pending.resolve(Response.json({ ok: true, data: { sessions: [] } }));
+      await signingOut;
+    }
+  });
+
+  it("withholds native tab previews, cached assets and avatars until verification", async () => {
+    const { client, selection, verifyEpoch } = await fixture();
+    await client.waitForInitialShell();
+    const host = selection().hostClient!;
+    expect(host.getSnapshot().user!.image).toBeNull();
+    const preview = () => host.tabPreviewSource!("tab", { ref: "image", width: 100, height: 100 });
+    expect(preview()).toBeNull();
+    const id = host.getSnapshot().deploymentId!;
+    host.assetUrls!.seed(id, null, "/photo.png", "preview", {
+      status: "ok",
+      url: "/media/token/photo.png",
+      width: 10,
+      height: 10,
+      revision: "1",
+      mediaType: "image/png",
+      expiresAt: new Date(Date.now() + 3600000).toISOString(),
+    });
+    const image = () => host.assetUrls!.image(id, null, "/photo.png", "preview");
+    await expect(image()).rejects.toMatchObject({ code: "unreachable" });
+    verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    host.connection.retry();
+    await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"));
+    expect(host.getSnapshot().user!.image).toBe("https://route.example.com/avatar");
+    expect(preview()?.headers).toEqual({ Authorization: "Bearer local-login" });
+    await expect(image()).resolves.toMatchObject({
+      source: expect.stringContaining("/media/token/photo.png"),
+    });
+  });
+
+  it("resumes checkpointing after a refused sign-out", async () => {
+    const { client, selection, verifyEpoch, deploymentId, cache } = await fixture();
+    verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    selection().session!.connection.retry();
+    await vi.waitFor(() =>
+      expect(selection().session?.connection.getSnapshot().phase).toBe("ready"),
+    );
+    const old = selection().hostClient!;
+    vi.spyOn(old, "dispatch").mockRejectedValueOnce(new Error("revocation refused"));
+    await expect(client.signOut(deploymentId)).rejects.toThrow("revocation refused");
+    await vi.waitFor(() =>
+      expect(selection().session?.connection.getSnapshot().phase).toBe("ready"),
+    );
+    const fresh = selection().hostClient as HttpHostClient;
+    fresh.flushSavedState();
+    await vi.waitFor(async () => expect(await cache.latestShell(deploymentId)).not.toBeNull());
+    expect(fresh).not.toBe(old);
+  });
+
+  it("rebuilds a verified route on retry after a credential write fails", async () => {
+    const { client, selection, verifyEpoch, deploymentId, records, attached } = await fixture();
+    verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    selection().session!.connection.retry();
+    await vi.waitFor(() =>
+      expect(selection().session?.connection.getSnapshot().phase).toBe("ready"),
+    );
+    const old = selection().hostClient!;
+    vi.spyOn(records, "write").mockRejectedValueOnce(new Error("disk full"));
+    await expect(client.sessions.save({ ...personalSession(), deploymentId })).rejects.toThrow();
+    old.connection.retry();
+    await vi.waitFor(() => expect(attached).toHaveLength(2));
+    await vi.waitFor(() =>
+      expect(selection().session?.connection.getSnapshot().phase).toBe("ready"),
+    );
+    expect(selection().hostClient).not.toBe(old);
+  });
+
+  it("reloads the previous outbox offline and delivers only after matching admission", async () => {
+    const { client, selection, verifyEpoch, threadId, fetch } = await fixture();
+    await client.waitForInitialShell();
+    const old = selection().hostClient!;
+    const savedScope = old.connection.getSnapshot().scope!;
+    expect(savedScope).toMatchObject({
+      viewerId: old.getSnapshot().user!.id,
+      loginId: "saved-login",
+    });
+    await hostMessageOutbox(old)!.enqueue({
+      type: "thread.sendMessage",
+      threadId,
+      content: [{ type: "text", text: "Saved offline" }],
+      delivery: "queue",
+      idempotencyKey: "saved-offline",
+    });
+    await client.retrySelection();
+    await vi.waitFor(() =>
+      expect(selection().hostClient?.connection.getSnapshot().scope).toEqual(savedScope),
+    );
+    const next = selection().hostClient!;
+    expect(next).not.toBe(old);
+    const outbox = hostMessageOutbox(next)!;
+    await vi.waitFor(() =>
+      expect(outbox.getSnapshot().messages).toMatchObject([
+        { localId: "saved-offline", attempted: false },
+      ]),
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    const dispatch = vi.spyOn(next, "dispatch");
+    verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    next.connection.retry();
+    await vi.waitFor(() =>
+      expect(dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ idempotencyKey: "saved-offline" }),
+        expect.objectContaining({ expectedLogin: savedScope }),
+      ),
+    );
+    expect(next.connection.getSnapshot().phase).toBe("ready");
+    expect(next.connection.getSnapshot().scope).toEqual(savedScope);
+    await vi.waitFor(() => expect(outbox.getSnapshot().messages).toEqual([]));
+  });
+
+  it("withdraws the provisional scope as soon as sign-out starts", async () => {
+    const { client, selection, deploymentId } = await fixture();
+    await client.waitForInitialShell();
+    const host = selection().hostClient!;
+    expect(host.connection.getSnapshot().scope).not.toBeNull();
+    const signingOut = client.signOut(deploymentId);
+    expect(host.connection.getSnapshot().scope).toBeNull();
+    expect(selection().hostClient).toBeNull();
+    await expect(signingOut).rejects.toMatchObject({ code: "unreachable" });
+  });
+
+  it.each(["viewer", "login", "account login"] as const)(
+    "keeps provisional messages private with a different %s",
+    async (difference) => {
+      const { client, selection, verifyEpoch, threadId, files, viewLoginId, fetch } = await fixture(
+        true,
+        true,
+        undefined,
+        difference === "viewer" ? "viewer" : undefined,
+        difference === "account login"
+          ? { issuer: accountOrigin, subject: accountSubject }
+          : undefined,
+      );
+      await client.waitForInitialShell();
+      const host = selection().hostClient!;
+      const scope = host.connection.getSnapshot().scope;
+      expect(scope).not.toBeNull();
+      const outbox = hostMessageOutbox(host)!;
+      const dispatch = vi.spyOn(host, "dispatch");
+      await outbox.enqueue({
+        type: "thread.sendMessage",
+        threadId,
+        content: [{ type: "text", text: "private" }],
+        delivery: "queue",
+        idempotencyKey: "private",
+      });
+      expect(outbox.getSnapshot().messages).toHaveLength(1);
+      expect(dispatch).not.toHaveBeenCalled();
+      verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+      if (difference === "viewer") host.connection.retry();
+      else {
+        if (difference === "login") viewLoginId.mockResolvedValue("new-login");
+        else vi.spyOn(client.oauth, "accountViewLoginId").mockReturnValue("new-account-login");
+        await client.retrySelection();
+      }
+      const next = selection().hostClient!;
+      const nextOutbox = hostMessageOutbox(next)!;
+      await vi.waitFor(() => expect(next.connection.getSnapshot().phase).toBe("ready"));
+      await vi.waitFor(() => expect(nextOutbox.getSnapshot().loading).toBe(false));
+      expect(next.connection.getSnapshot().scope).not.toBeNull();
+      expect(next.connection.getSnapshot().scope).not.toEqual(scope);
+      expect(nextOutbox.getSnapshot().messages).toEqual([]);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(fetch.mock.calls.some(([url]) => String(url).includes("commands.dispatch"))).toBe(
+        false,
+      );
+      const storage = createMessageOutboxStorage({
+        read: async (key) => {
+          const bytes = await files.readFile(`/private/message-outbox/${key}.json`, 1024 * 1024);
+          return bytes && new TextDecoder().decode(bytes);
+        },
+        write: async () => {},
+        remove: async () => {},
+      });
+      expect(await storage.load(scope!)).toMatchObject([{ localId: "private", attempted: false }]);
+    },
+  );
+
+  it("releases the splash without any shell or network wait when no credential applies", async () => {
+    const port = testPort({ held: false });
+    const probe = deferred<HostEpochAgreement>();
+    const { client } = open((options) => ({
+      ...port.factory(options),
+      verifyEpoch: () => probe.promise,
+    }));
+    try {
+      await client.catalog.upsertAndSelect(connectComputer(1));
+      await client.initialize();
+      vi.useFakeTimers();
+      await client.waitForInitialShell();
+      expect(port.attached).toHaveLength(0);
+    } finally {
+      probe.resolve("unreachable");
+      client.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])(
+    "waits for the first shell read before showing Home (saved=%s)",
+    async (saved) => {
+      const read = deferred<void>();
+      const { client, selection, reads } = await fixture(saved, true, read.promise);
+      vi.useFakeTimers();
+      try {
+        const ready = vi.fn();
+        const splash = client.waitForInitialShell().then(ready);
+        await vi.advanceTimersByTimeAsync(10);
+        expect(ready).not.toHaveBeenCalled();
+        expect(selection().hostClient).toBeNull();
+        read.resolve();
+        await splash;
+        expect(reads).toHaveBeenCalledOnce();
+        expect(Boolean(selection().hostClient?.getSnapshot().user)).toBe(saved);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("releases the splash at 150 ms without cancelling a late shell", async () => {
+    const read = deferred<void>();
+    const { client, selection } = await fixture(true, true, read.promise);
+    vi.useFakeTimers();
+    try {
+      const ready = vi.fn();
+      void client.waitForInitialShell().then(ready);
+      await vi.advanceTimersByTimeAsync(149);
+      expect(ready).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ready).toHaveBeenCalledOnce();
+      expect(selection().hostClient).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+    read.resolve();
+    await vi.waitFor(() => expect(selection().hostClient).not.toBeNull());
+  });
+
+  it.each(["sign out", "deselect"])("does not publish a late shell after %s", async (trigger) => {
+    const read = deferred<void>();
+    const { client, selection, deploymentId } = await fixture(true, true, read.promise);
+    const shown: HostClient[] = [];
+    client.subscribe(() => {
+      const host = selection().hostClient;
+      if (host) shown.push(host);
+    });
+    if (trigger === "sign out") await client.markRemoved(deploymentId);
+    else await client.deselect();
+    read.resolve();
+    await settle();
+    expect(shown).toEqual([]);
+    expect(selection().hostClient).toBeNull();
+  });
+
+  it("restores saved tasks and a transcript before any credential leaves, then opens the same client on retry", async () => {
+    const {
+      selection,
+      attached,
+      authorization,
+      fetch,
+      openWebSocket,
+      verifyEpoch,
+      threadId,
+      deploymentId,
+    } = await fixture();
+    await vi.waitFor(() =>
+      expect(selection().hostClient?.getSnapshot().tasks?.entries.length).toBeGreaterThan(0),
+    );
+    const host = selection().hostClient!;
+    expect(host).toBeInstanceOf(HttpHostClient);
+    expect(host.getSnapshot().session).toBe("authenticated");
+    expect(host.connection.getSnapshot().phase).not.toBe("ready");
+    host.activateThread(threadId);
+    const transcript = host.getThreadTranscript(threadId)!;
+    await vi.waitFor(() => expect(transcript.getSnapshot().entries.length).toBeGreaterThan(0));
+    expect(transcript.getSnapshot().synchronized).toBe(false);
+    const binding = getMobileMediaHost(host)!;
+    const network = createHostNetwork({ ...binding, fetch, openWebSocket });
+    const unreachable = { code: "unreachable", retryable: true };
+    await expect(network.fetch(binding.origin)).rejects.toMatchObject(unreachable);
+    expect(() => network.webSocketFactory(binding.origin.replace("https:", "wss:"))).toThrowError(
+      expect.objectContaining(unreachable),
+    );
+    await expect(phoneEnrollmentHost(host, deploymentId)).rejects.toMatchObject(unreachable);
+    await expect(host.rpc["sessions.list"]({})).resolves.toMatchObject({
+      ok: false,
+      error: { reason: "transport-unreachable", retryable: true },
+    });
+    expect(authorization).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(openWebSocket).not.toHaveBeenCalled();
+    verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    host.connection.retry();
+    await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"));
+    expect(verifyEpoch.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(openWebSocket).toHaveBeenCalledWith(expect.any(String), {
+      Authorization: "Bearer local-login",
+    });
+    expect(selection().hostClient).toBe(host);
+    expect(attached).toHaveLength(1);
+  });
+
+  it.each(["host-too-old", "client-too-old", "identity-mismatch"] as const)(
+    "retains the saved shell on disk only for an update after %s",
+    async (verdict) => {
+      const { selection, verifyEpoch, cache, deploymentId, authorization } = await fixture();
+      await vi.waitFor(() => expect(selection().hostClient).not.toBeNull());
+      const old = selection().hostClient!;
+      const atClear: (HostClient | null)[] = [];
+      const remove = cache.removeDeployment.bind(cache);
+      vi.spyOn(cache, "removeDeployment").mockImplementation(async (id) => {
+        atClear.push(selection().hostClient);
+        return remove(id);
+      });
+      verifyEpoch.mockResolvedValue(verdict);
+      selection().session!.connection.retry();
+      await vi.waitFor(() => expect(selection().row?.verification).toBe(verdict));
+      expect(selection().hostClient).toBeNull();
+      expect(authorization).not.toHaveBeenCalled();
+      expect(old.connection.getSnapshot().scope).toBeNull();
+      const shell = await cache.latestShell(deploymentId);
+      expect(shell === null).toBe(verdict === "identity-mismatch");
+      expect(atClear).toEqual(verdict === "identity-mismatch" ? [null] : []);
+    },
+  );
+
+  it("keeps a first connection without a saved shell behind the gate until verified", async () => {
+    const { selection, attached, verifyEpoch, authorization } = await fixture(false);
+    expect(attached).toHaveLength(1);
+    expect(selection().hostClient).toBeNull();
+    expect(authorization).not.toHaveBeenCalled();
+    verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    selection().session!.connection.retry();
+    await vi.waitFor(() => expect(selection().hostClient).toBe(attached[0]));
+  });
+
+  it("replaces a local-only client on the first route and restores it when the route disappears", async () => {
+    const {
+      client,
+      selection,
+      computer,
+      fetch,
+      openWebSocket,
+      verifyEpoch,
+      authorization,
+      deploymentId,
+    } = await fixture(true, false);
+    await vi.waitFor(() => expect(selection().hostClient).not.toBeNull());
+    const offline = selection().hostClient!;
+    expect(getMobileMediaHost(offline)).toBeNull();
+    await expect(phoneEnrollmentHost(offline, deploymentId)).rejects.toThrow("Open the Opensteer");
+    await expect(offline.rpc["sessions.list"]({})).resolves.toMatchObject({
+      ok: false,
+      error: { reason: "transport-unreachable", retryable: true },
+    });
+    expect(verifyEpoch).not.toHaveBeenCalled();
+    expect(authorization).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(openWebSocket).not.toHaveBeenCalled();
+    const first = offline.getSnapshot().tasks!.entries[0]!.thread.id;
+    verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    await client.catalog.upsert(computer(true));
+    await vi.waitFor(() =>
+      expect(selection().session?.connection.getSnapshot().phase).toBe("ready"),
+    );
+    const online = selection().hostClient!;
+    expect(online).not.toBe(offline);
+    expect(getMobileMediaHost(online)).not.toBeNull();
+    await client.catalog.upsert(computer(false));
+    await vi.waitFor(() => {
+      const restored = selection().hostClient;
+      expect(restored).not.toBe(online);
+      expect(restored?.getSnapshot().tasks?.entries[0]?.thread.id).toBe(first);
+      expect(getMobileMediaHost(restored!)).toBeNull();
+      expect(restored?.connection.getSnapshot().phase).not.toBe("ready");
+    });
+  });
+});
+
+describe("mobile verification boundary", () => {
+  it.each(["host-too-old", "client-too-old", "identity-mismatch"] as const)(
+    "disposes on %s and only erases a mismatched identity, including re-verification",
+    async (refusal) => {
+      for (const revalidate of [false, true]) {
+        const options: { held: boolean; verification: HostEpochAgreement } = {
+          held: true,
+          verification: revalidate ? { status: "compatible", capabilities: [] } : refusal,
+        };
+        const port = testPort(options);
+        const { client } = open(port.factory);
+        try {
+          await client.catalog.upsertAndSelect(connectComputer(1));
+          await client.initialize();
+          await client.select(serverId);
+          if (revalidate) {
+            options.verification = refusal;
+            const read = port.capabilityReaders[0];
+            if (typeof read !== "function") throw new Error("Expected a capability reader");
+            await expect(read({ revalidate: true })).rejects.toMatchObject({ reason: refusal });
+          }
+          expect(port.disposed).toEqual([serverId]);
+          expect(port.streamCleared).toEqual(refusal === "identity-mismatch" ? [serverId] : []);
+          expect(client.getSnapshot().selection.hostClient).toBeNull();
+          expect(client.getSnapshot().selection.row?.verification).toBe(refusal);
+        } finally {
+          client.dispose();
+        }
+      }
+    },
+  );
+
+  it("hides cached authorization and blocks credential refresh on an unreachable recheck", async () => {
+    let gate: Parameters<MobileHostPort["attach"]>[0]["authorization"] | undefined;
+    const options = {
+      held: true,
+      verification: { status: "compatible", capabilities: [] } as HostEpochAgreement,
+      configureClient: (
+        _host: MockHostClient,
+        authorization: Parameters<MobileHostPort["attach"]>[0]["authorization"],
+      ) => {
+        gate = authorization;
+      },
+    };
+    const port = testPort(options);
+    const { client } = open(port.factory);
+    try {
+      await client.catalog.upsertAndSelect(connectComputer(1));
+      await client.initialize();
+      await client.select(serverId);
+      const read = port.capabilityReaders[0];
+      if (typeof read !== "function") throw new Error("Expected a capability reader");
+      expect(await gate!.current()).toBe("Bearer test");
+      expect(gate!.cached()).toBe("Bearer test");
+      const count = port.credentialRequests.length;
+      options.verification = "unreachable";
+      await expect(read({ revalidate: true })).rejects.toMatchObject({ reason: "unreachable" });
+      await expect(gate!.current()).rejects.toMatchObject({ code: "unreachable", retryable: true });
+      expect(gate!.cached()).toBeNull();
+      const fetch = vi.fn();
+      const openWebSocket = vi.fn();
+      const origin = "https://route.example.com";
+      const network = createHostNetwork({ origin, authorization: gate!, fetch, openWebSocket });
+      await expect(network.fetch(origin)).rejects.toMatchObject({ code: "unreachable" });
+      expect(() => network.webSocketFactory("wss://route.example.com")).toThrowError(
+        expect.objectContaining({ code: "unreachable" }),
+      );
+      expect(fetch).not.toHaveBeenCalled();
+      expect(openWebSocket).not.toHaveBeenCalled();
+      expect(port.credentialRequests).toHaveLength(count);
+      expect(port.disposed).toEqual([]);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("verifies before asking for authorization or constructing a client without a held credential", async () => {
+    const port = testPort({ held: false });
+    const probe = deferred<HostEpochAgreement>();
+    const verifyEpoch = vi.fn(() => probe.promise);
+    const { client } = open((input) => ({ ...port.factory(input), verifyEpoch }));
+    try {
+      await client.catalog.upsertAndSelect(
+        asInput(testDeploymentConnection({ home: true, deploymentId: serverId })),
+      );
+      await client.initialize();
+      const selecting = client.select(serverId);
+      await vi.waitFor(() => expect(verifyEpoch).toHaveBeenCalledOnce());
+      expect(port.attached).toEqual([]);
+      expect(port.credentialRequests).toEqual([]);
+      probe.resolve({ status: "compatible", capabilities: [] });
+      await selecting;
+      expect(port.credentialRequests).toEqual([serverId]);
+      expect(port.attached).toEqual([]);
+      expect(client.getSnapshot().selection.row?.status).toBe("needs-sign-in");
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("withholds the separate Account sign-out header from an unverified route", async () => {
+    const port = testPort({
+      held: false,
+      realCredentials: true,
+      verification: "identity-mismatch",
+    });
+    const fetch = vi.fn(testFetch);
+    const { client } = open(port.factory, undefined, { accountOrigin, fetch });
+    try {
+      await client.initialize();
+      await client.catalog.upsert({
+        ...connectComputer(1),
+        source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+      });
+      await client.sessions.save(personalSession());
+      await client.signOutAccount();
+      expect(port.verified).toEqual(["https://route.example.com"]);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it.each(["revoke", "phone leave", "attention"] as const)(
+    "verifies before an unattached %s can acquire a credential",
+    async (path) => {
+      const port = testPort({ held: true, verification: "identity-mismatch" });
+      const tellHost = vi.fn<IphoneAppsOwner["tellHost"]>().mockResolvedValue("unconfirmed");
+      const { client } = open(
+        port.factory,
+        undefined,
+        path === "phone leave"
+          ? {
+              iphoneApps: {
+                enrolledDeploymentId: () => serverId,
+                stop: () => ({
+                  deploymentId: serverId,
+                  deploymentName: null,
+                  enrollmentId: null,
+                  left: true,
+                  machineId: null,
+                  name: "Phone",
+                  sessionBound: true,
+                }),
+                tellHost,
+                sessionBound: () => true,
+                onRemoved: () => () => {},
+              },
+            }
+          : {},
+      );
+      try {
+        await client.catalog.upsert(connectComputer(1));
+        await client.catalog.upsert(asInput(testDeploymentConnection({ deploymentId: otherId })));
+        await client.initialize();
+        if (path === "attention") expect(await client.readAttention(serverId)).toBeNull();
+        else if (path === "revoke")
+          await expect(client.signOut(serverId)).rejects.toMatchObject({
+            reason: "identity-mismatch",
+          });
+        else {
+          await client.signOut(serverId);
+          expect(tellHost).toHaveBeenCalledWith(expect.anything(), null);
+        }
+        expect(port.verified).toEqual(["https://route.example.com"]);
+        expect(port.credentialRequests).toEqual([]);
+        expect(port.attached).toEqual([]);
+      } finally {
+        client.dispose();
+      }
+    },
+  );
+
+  it.each(["offline-saved", "offline-empty"] as const)(
+    "launches the %s mock through the real driver",
+    async (offline) => {
+      const hosts = new Map<string, MockHostClient>();
+      const { client } = open(createMockHostPort({ hosts, offline }));
+      try {
+        const computer = mockDeploymentConnections()[0]!;
+        const id = computer.authority.document.deploymentId;
+        await client.catalog.upsert(computer);
+        await client.initialize();
+        await client.select(id);
+        const { hostClient, row, session } = client.getSnapshot().selection;
+        expect(hosts.get(id)?.getSnapshot().connection).toBe("offline");
+        expect(row?.status).toBe("offline");
+        expect(session?.connection.getSnapshot().phase).not.toBe("ready");
+        if (offline === "offline-saved")
+          expect(hostClient?.getSnapshot().tasks?.entries.length).toBeGreaterThan(0);
+        else expect(hostClient).toBeNull();
+      } finally {
+        client.dispose();
+        for (const host of hosts.values()) host.dispose();
+      }
+    },
+  );
 });

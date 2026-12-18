@@ -5,7 +5,8 @@ import { useCallback, type ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { color, space, touchTarget } from "../theme.js";
 import { useFitSheetHeight } from "../ui/fit-sheet.js";
-import { useMobileState } from "../ui/mobile-client-context.js";
+import { useAttachedHost } from "../screens/deployment-gate.js";
+import { DeploymentSheetGate } from "../screens/sheet-gate.js";
 import { useContentInsets } from "../ui/pane.js";
 import { AppText } from "../ui/primitives.js";
 import { SheetBar } from "../ui/sheet-bar.js";
@@ -27,10 +28,13 @@ export type PlaceAgentsScreenProps = StaticScreenProps<{
  */
 export function PlaceAgentsScreen(props: PlaceAgentsScreenProps): ReactNode {
   const { deploymentId, tabId } = props.route.params;
-  const { selection } = useMobileState();
-  if (selection.deploymentId !== deploymentId || selection.hostClient === null) return null;
-  return <PlaceAgentsSheet hostClient={selection.hostClient} tabId={tabId} />;
+  const hostClient = useAttachedHost(deploymentId);
+  if (hostClient === null)
+    return <DeploymentSheetGate deploymentId={deploymentId} title={agentsTitle} />;
+  return <PlaceAgentsSheet hostClient={hostClient} tabId={tabId} />;
 }
+
+const agentsTitle = "In this tab";
 
 function PlaceAgentsSheet(props: { readonly hostClient: HostClient; readonly tabId: TabId }) {
   const { hostClient, tabId } = props;
@@ -60,7 +64,7 @@ function PlaceAgentsSheet(props: { readonly hostClient: HostClient; readonly tab
       // As tall as who is here, so a long list stops short of the screen's top and scrolls.
       style={[styles.sheet, { maxHeight: tallest }]}
     >
-      <SheetBar onClose={close} title="In this tab" />
+      <SheetBar onClose={close} title={agentsTitle} />
       <View style={styles.rows}>
         {ranked.agents.map((agent) => (
           <PlaceAgentRow

@@ -108,6 +108,13 @@ vi.mock("../ui/action-review.js", () => ({ ActionReviewSheet: () => null }));
 vi.mock("../ui/action-line.js", () => ({
   ActionLine: ({ line }: { readonly line: { readonly text: string } }) => <p>{line.text}</p>,
 }));
+vi.mock("../screens/deployment-gate.js", async () =>
+  (await import("../../test-support/gate-mocks.js")).deploymentGate(() => harness.hostClient),
+);
+vi.mock(
+  "../ui/route-gate.js",
+  async () => (await import("../../test-support/gate-mocks.js")).routeGate,
+);
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileState: () => ({ selection: { deploymentId, hostClient: harness.hostClient } }),
 }));

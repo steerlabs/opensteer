@@ -7,7 +7,7 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { memo, useCallback, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, type ReactNode } from "react";
 import { tabRoute } from "../browser/surface-route.js";
 import type { RootParamList } from "../navigation.js";
 import { useHereDeviceId } from "../computers/here-device.js";
@@ -16,7 +16,7 @@ import { useLastShownTab } from "../tabs/last-tab.js";
 import { tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
 import type { SetTabHeader } from "../tabs/tab-heading.js";
 import { EmptyTabs, TabList, type TabOpenVia } from "../tabs/tab-list.js";
-import { useTaskTabScope } from "../tabs/use-tabs.js";
+import { useTabsHeld, useTaskTabScope } from "../tabs/use-tabs.js";
 import { Gated } from "../ui/connection-gate.js";
 import { useConnectionReady } from "../ui/connection-live.js";
 import { useScreenAction } from "../ui/client-feedback.js";
@@ -108,14 +108,6 @@ function AttachedTabs(props: TabsProps & { readonly hostClient: HostClient }): R
       {reader === null ? null : <TabsForReader {...props} key={reader} />}
     </Gated>
   );
-}
-
-/** Whether this phone holds any tab rows, re-rendering only when that changes. */
-function useTabsHeld(hostClient: HostClient): boolean {
-  const tabs = hostClient.getSnapshot().tabs;
-  const subscribe = useCallback((listener: () => void) => tabs.subscribe(listener), [tabs]);
-  const read = useCallback(() => tabs.rows.size > 0, [tabs]);
-  return useSyncExternalStore(subscribe, read, read);
 }
 
 function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): ReactNode {

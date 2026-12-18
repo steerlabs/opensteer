@@ -59,10 +59,14 @@ vi.mock("@react-navigation/native", () => ({
   }),
 }));
 vi.mock("../navigation-ref.js", () => ({ resetToDeployments: () => undefined }));
-vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileClient: () => ({}),
-  useMobileState: () => ({ rows: [], selection: { deploymentId: null, hostClient: null } }),
-}));
+vi.mock("../ui/mobile-client-context.js", () => {
+  const snapshot = () => ({ rows: [], selection: { deploymentId: null, hostClient: null } });
+  return {
+    useMobileClient: () => ({}),
+    useMobileSelector: (select: (state: unknown) => unknown) => select(snapshot()),
+    useMobileState: snapshot,
+  };
+});
 vi.mock("../ui/shell-gate.js", () => ({ useShellGate: () => undefined }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/connection-gate.js", () => ({ ConnectionGate: () => null }));

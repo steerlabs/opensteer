@@ -6,6 +6,7 @@ import {
 import {
   DesktopUpdatesService,
   HostVersionMismatchError,
+  HostTransportError,
   verifyAccessEndpoint,
   type DeploymentCatalogStore,
   type DeploymentConnection,
@@ -14,6 +15,7 @@ import {
 } from "@opensteer/client/connections";
 import {
   HttpHostClient,
+  type HttpHostClientOptions,
   type ClientLifecycle,
   type HostClient,
   type HostCapabilityReader,
@@ -77,7 +79,9 @@ export interface MobileHostPort {
     readonly capabilities: readonly HostCapability[] | null | HostCapabilityReader;
     readonly currentApiVersion?: () => number | undefined;
     readonly connection: DeploymentConnection;
-    readonly origin: string;
+    /** Null keeps this client entirely local until the catalog supplies a route. */
+    readonly origin: string | null;
+    readonly savedStart?: HttpHostClientOptions["savedStart"];
   }): HostClient;
   /** Below attachment: it must reach a Host on the other side of a protocol epoch. */
   desktopUpdates(input: {
@@ -157,18 +161,29 @@ export function createNetworkHostPort(options: {
       currentApiVersion,
       connection,
       origin,
+      savedStart,
       assetRoute,
       connectionController,
       clientScope,
     }): HostClient {
-      const network = createHostNetwork({
-        authorization,
-        fetch: options.fetch,
-        // The resolver's origin, not the client's base URL: the transport
-        // decides for itself where this Deployment's credential may go.
-        origin,
-        openWebSocket: options.openWebSocket,
-      });
+      const network =
+        origin === null
+          ? {
+              fetch: async () => {
+                throw new HostTransportError("unreachable");
+              },
+              webSocketFactory: () => {
+                throw new HostTransportError("unreachable");
+              },
+            }
+          : createHostNetwork({
+              authorization,
+              fetch: options.fetch,
+              // The resolver's origin, not the client's base URL: the transport
+              // decides for itself where this Deployment's credential may go.
+              origin,
+              openWebSocket: options.openWebSocket,
+            });
       const cacheDeploymentId = connection.authority.document.deploymentId;
       const cache = options.streamCache?.(cacheDeploymentId);
       const client = new HttpHostClient({
@@ -177,7 +192,8 @@ export function createNetworkHostPort(options: {
         ...(connectionController ? { connectionController } : {}),
         ...(clientScope ? { clientScope } : {}),
         ...(options.presence ? { presence: options.presence(cacheDeploymentId) } : {}),
-        baseUrl: origin,
+        baseUrl: origin ?? "https://offline.invalid",
+        ...(savedStart ? { savedStart } : {}),
         ...(onMoved ? { onMoved } : {}),
         authorizationHeader: () => authorization.cached(),
         refreshAuthorizationHeader: () => authorization.current(),
@@ -201,6 +217,7 @@ export function createNetworkHostPort(options: {
         },
         webSocketFactory: network.webSocketFactory,
       });
+      if (origin === null) return client;
       // These native bridges take a single version, just like client.attach.
       const apiVersion = () => apiVersionForHost(currentApiVersion?.());
       registerPhoneEnrollmentHost(client, {

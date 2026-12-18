@@ -1,7 +1,13 @@
+import { credentialStorageError, type NativeOAuthManager } from "@opensteer/client/auth";
+import { createPersonalStreamCache, personalCacheFormat } from "@opensteer/client/host";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { expect, test, vi } from "vitest";
+import { testDeploymentConnection } from "../../test-support/deployment-fixtures.js";
+import { MemorySecureStore } from "../platform/memory-secure-store.js";
+import { createSecureRecordStore } from "../platform/secure-record-store.js";
+import { createPersonalSessionStore } from "./personal-session-store.js";
 import {
-  dropEarlierCheckpointFormats,
+  dropObsoleteCheckpoints,
   fileCheckpointStorage,
   personalSessionLabel,
   type CurrentCheckpointSession,
@@ -150,15 +156,23 @@ test("files nothing lists, journals and records under an older fence are deleted
   expect(await onDisk(fs)).toEqual(["fences.json"]);
 });
 
-test("earlier formats' saved state is removed on start, whatever its files", async () => {
-  const fs = new MemoryPrivateFilesystem();
-  fs.put("/private/personal-stream-v64/checkpoints.json", "[]");
-  fs.put("/private/personal-stream-v65/index.json", "{}");
-  fs.put("/private/personal-stream-v65/0123456789abcdef.json", "thread:a\nold");
-  fs.put("/private/personal-stream-v65/0123456789abcdef.json.new", "thread:a\nhalf");
-  await dropEarlierCheckpointFormats(fs, "/private", 66);
-  expect(await fs.listFiles("/private/personal-stream-v64")).toEqual([]);
-  expect(await fs.listFiles("/private/personal-stream-v65")).toEqual([]);
+test("drops legacy Documents checkpoints including v73 and only superseded private formats", async () => {
+  const documents = new MemoryPrivateFilesystem();
+  const checkpoints = new MemoryPrivateFilesystem();
+  const store = "/private/opensteer";
+  documents.put(`${store}/personal-stream-v64/checkpoints.json`, "[]");
+  documents.put(`${store}/personal-stream-v73/0123456789abcdef.json`, "old");
+  documents.put(`${store}/personal-stream-v73/0123456789abcdef.json.new`, "half");
+  documents.put(`${store}/personal-stream-v73/fences.json`, "{}");
+  documents.put(`${store}/drafts-v3.json`, "draft");
+  checkpoints.put(`${store}/personal-stream-v73/current.json`, "saved");
+  await dropObsoleteCheckpoints(documents, "opensteer", 73, checkpoints);
+  expect(await documents.listFiles(`${store}/personal-stream-v64`)).toEqual([]);
+  expect(await documents.listFiles(`${store}/personal-stream-v73`)).toEqual([]);
+  expect(documents.text(`${store}/drafts-v3.json`)).toBe("draft");
+  expect(checkpoints.text(`${store}/personal-stream-v73/current.json`)).toBe("saved");
+  await dropObsoleteCheckpoints(documents, "opensteer", 74, checkpoints);
+  expect(await checkpoints.listFiles(`${store}/personal-stream-v73`)).toEqual([]);
 });
 
 test("a Keychain error during the sweep preserves every file and is asked again on use", async () => {
@@ -302,12 +316,124 @@ test("retrying removeMatching after a transient unlink error deletes the checkpo
   expect(await afterRestart.read(key("thread:thr_retry"))).toBeNull();
 });
 
-test("checkpoint session lookup distinguishes a protected read error from a missing record", async () => {
-  const id = "dep_0192f4a1-1111-4000-8000-000000000001";
-  const load = vi.fn().mockRejectedValueOnce(new Error("locked")).mockResolvedValueOnce(null);
-  const label = personalSessionLabel({ load }, () => new Date("2026-09-14T00:00:00Z"));
-  expect(await label(id)).toEqual({ kind: "unknown" });
-  expect(await label(id)).toEqual({ kind: "none" });
+function loginFixture(home: boolean) {
+  const connection = testDeploymentConnection({ home });
+  const id = connection.authority.document.deploymentId;
+  const catalog = { load: vi.fn(async () => ({ deployments: [connection] })) };
+  const oauth = {
+    authorizationHeader: vi.fn<NativeOAuthManager["authorizationHeader"]>(),
+    hostCredentialState: vi.fn<NativeOAuthManager["hostCredentialState"]>().mockReturnValue({
+      connection,
+      key: "home",
+      detail: null,
+      status: "signed-in",
+    }),
+    hostViewLoginId: vi.fn<NativeOAuthManager["hostViewLoginId"]>().mockReturnValue("login-1"),
+    credentialStorageFailure: vi
+      .fn<NativeOAuthManager["credentialStorageFailure"]>()
+      .mockReturnValue(null),
+  };
+  const secureStore = new MemorySecureStore();
+  const sessions = createPersonalSessionStore(
+    createSecureRecordStore({ keyPrefix: "test", secureStore }),
+  );
+  const now = vi.fn(() => new Date("2026-09-16T00:00:00Z"));
+  const label = personalSessionLabel({ catalog, oauth, sessions }, now);
+  return { label: () => label(id), catalog, connection, id, oauth, secureStore, sessions, now };
+}
+
+test("a paired session survives the initial idle deadline but ends at absolute expiry or replacement", async () => {
+  const { label, id, sessions, now, oauth, secureStore } = loginFixture(false);
+  vi.spyOn(secureStore, "getItemAsync").mockRejectedValueOnce(new Error("locked"));
+  const write = vi.spyOn(secureStore, "setItemAsync");
+  expect(await label()).toEqual({ kind: "unknown" });
+  expect(write).not.toHaveBeenCalled();
+  expect(await label()).toEqual(session(null));
+  const login = {
+    deploymentId: id,
+    expiresAt: "2026-09-15T00:00:00.000Z",
+    absoluteExpiresAt: "2026-09-21T00:00:00.000Z",
+    token: `${"A".repeat(43)}.${"B".repeat(43)}=`,
+  };
+  await sessions.save(login);
+  const first = await label();
+  expect(first.kind).toBe("held");
+  expect(await label()).toEqual(first);
+  await sessions.save(login);
+  expect(await label()).not.toEqual(first);
+  now.mockReturnValue(new Date(login.absoluteExpiresAt));
+  expect(await label()).toEqual(session(null));
+  expect(oauth.hostCredentialState).not.toHaveBeenCalled();
+});
+
+test("a Home uses its local OAuth login without refreshing or consulting the pairing store", async () => {
+  const { label, oauth, connection, catalog, secureStore } = loginFixture(true);
+  const read = vi.spyOn(secureStore, "getItemAsync");
+  expect(await label()).toEqual(session("oauth|login-1"));
+  expect(await label()).toEqual(session("oauth|login-1"));
+  oauth.hostViewLoginId.mockReturnValue("login-2");
+  expect(await label()).toEqual(session("oauth|login-2"));
+  oauth.hostCredentialState.mockReturnValue({
+    connection,
+    key: "home",
+    detail: null,
+    status: "error",
+  });
+  oauth.credentialStorageFailure.mockReturnValueOnce(credentialStorageError(new Error("locked")));
+  expect(await label()).toEqual({ kind: "unknown" });
+  oauth.hostCredentialState.mockReturnValue({
+    connection,
+    key: "home",
+    detail: null,
+    status: "authorizing",
+  });
+  expect(await label()).toEqual({ kind: "unknown" });
+  oauth.hostCredentialState.mockReturnValue({
+    connection,
+    key: "home",
+    detail: null,
+    status: "signed-out",
+  });
+  expect(await label()).toEqual(session(null));
+  catalog.load.mockRejectedValueOnce(new Error("protected data unavailable"));
+  expect(await label()).toEqual({ kind: "unknown" });
+  expect(oauth.authorizationHeader).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+});
+
+test("cold start scans bounded headers once and reads only the selected shell in full", async () => {
+  const fs = new MemoryPrivateFilesystem();
+  const writer = fileCheckpointStorage(fs, directory, signedIn("login"));
+  for (let i = 0; i <= 64; i++) {
+    const scope = i === 0 ? "shell" : `thread:${i}`;
+    const raw = JSON.stringify([
+      personalCacheFormat,
+      deploymentId,
+      "viewer",
+      "e",
+      scope,
+      i === 0 ? null : String(i),
+    ]);
+    const body = JSON.stringify({ kind: i === 0 ? "shell" : "detail", scope: viewer, fence: 0 });
+    await writer.write(raw, body, guard);
+  }
+  const readHeader = vi.fn(async (path: string, max: number) => {
+    const bytes = new TextEncoder().encode(fs.text(path)!);
+    return { prefix: bytes.subarray(0, max), size: bytes.length };
+  });
+  const list = vi.spyOn(fs, "listFiles");
+  const read = vi.spyOn(fs, "readFile");
+  const lookup = vi.fn(signedIn("login"));
+  const storage = fileCheckpointStorage(fs, directory, lookup, { readHeader });
+  const cache = createPersonalStreamCache(storage);
+  expect(await cache.latestShell(deploymentId)).toMatchObject({ kind: "shell" });
+  expect(await storage.list()).toHaveLength(65);
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(readHeader).toHaveBeenCalledTimes(65);
+  expect(readHeader.mock.calls.every(([, max]) => max === 4096)).toBe(true);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(read.mock.calls[0]?.[0]).toBe(`${directory}/fences.json`);
 });
 
 test("rechecks the fence and lease after the credential or body read crosses a clear", async () => {

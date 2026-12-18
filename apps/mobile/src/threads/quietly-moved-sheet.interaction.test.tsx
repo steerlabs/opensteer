@@ -56,10 +56,22 @@ vi.mock("@opensteer/client/host", async (load) => ({
   quietSeenScope: () => null,
   seenThroughOf: () => null,
 }));
-vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileClient: () => ({ quietSeen: { getSnapshot: () => null, see: () => undefined } }),
-  useMobileState: () => ({ selection: { deploymentId: "dep_1", hostClient: {} } }),
-}));
+const attached = vi.hoisted(() => ({}));
+vi.mock("../screens/deployment-gate.js", async () =>
+  (await import("../../test-support/gate-mocks.js")).deploymentGate(() => attached),
+);
+vi.mock(
+  "../ui/route-gate.js",
+  async () => (await import("../../test-support/gate-mocks.js")).routeGate,
+);
+vi.mock("../ui/mobile-client-context.js", () => {
+  const snapshot = () => ({ selection: { deploymentId: "dep_1", hostClient: {} } });
+  return {
+    useMobileClient: () => ({ quietSeen: { getSnapshot: () => null, see: () => undefined } }),
+    useMobileSelector: (select: (value: unknown) => unknown) => select(snapshot()),
+    useMobileState: snapshot,
+  };
+});
 vi.mock("../ui/pane.js", () => ({
   useContentInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));

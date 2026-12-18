@@ -4,7 +4,11 @@ import {
   type ClientConnection,
   type ClientConnectionState,
 } from "@opensteer/client/connections";
-import type { ClientIssue } from "@opensteer/client/feedback";
+import {
+  presentConnectionGate,
+  presentConnectionStarting,
+  type ClientIssue,
+} from "@opensteer/client/feedback";
 import { canRespondToRequests, type HostClient } from "@opensteer/client/host";
 import { useCallback, useSyncExternalStore } from "react";
 
@@ -92,6 +96,24 @@ export function useShowsLive(connection: ClientConnection | null): boolean {
   return useSyncExternalStore(connection?.subscribe ?? noSubscribe, read, read);
 }
 const noSubscribe = () => () => undefined;
+
+/**
+ * The one line a surface with nothing to show says about its connection, where a whole gate
+ * would not fit: a starting connection before there is one, then what the gate would say.
+ */
+export function useConnectionLine(
+  connection: ClientConnection | null,
+  name: string | null | undefined,
+): string {
+  const read = useCallback(
+    () =>
+      connection === null
+        ? presentConnectionStarting(name)
+        : presentConnectionGate(connection.getSnapshot()).title,
+    [connection, name],
+  );
+  return useSyncExternalStore(connection?.subscribe ?? noSubscribe, read, read);
+}
 
 function showsLiveWhile(state: ClientConnectionState): boolean {
   return state.phase === "ready" || showsClientLive(state);

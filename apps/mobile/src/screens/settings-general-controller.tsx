@@ -5,7 +5,8 @@ import { useCallback, useRef, useState, type ReactNode } from "react";
 import { Linking } from "react-native";
 import type { NotificationPreferences } from "../notifications/push-registration.js";
 import { notDone, settingsFooter, useScreenAction, failureWords } from "../ui/client-feedback.js";
-import { useMobileState } from "../ui/mobile-client-context.js";
+import type { MobileClientState } from "../client/mobile-client.js";
+import { useMobileSelector } from "../ui/mobile-client-context.js";
 import { useMobileNotifications, usePushRegistration } from "../ui/notifications-context.js";
 import { GeneralSettingsForm } from "./settings-general-form.js";
 import type { QuietTasksSetting } from "./settings-form.types.js";
@@ -18,22 +19,27 @@ import { SettingsPageLayout } from "./settings-page-layout.js";
 import { useDeploymentUpdate } from "./use-deployment-update.js";
 import { useSettingsHost } from "./use-settings-host.js";
 import { useInterfaceSetting } from "./settings-interface.js";
+
+const selectHost = (state: MobileClientState) => state.selection.hostClient;
+const selectRow = (state: MobileClientState) => state.selection.row;
+const selectStorageFailure = (state: MobileClientState) => state.storageFailure;
+
 export function GeneralSettingsController(): ReactNode {
   const page = "general";
   const notifications = useMobileNotifications();
   const registrationState = usePushRegistration();
-  const { rows, selection, storageFailure, savedViewFailure } = useMobileState();
+  const hostClient = useMobileSelector(selectHost);
+  const selectedRow = useMobileSelector(selectRow);
+  const storageFailure = useMobileSelector(selectStorageFailure);
   const [notificationError, setNotificationError] = useState<string | null>(null);
   const [notificationWorking, setNotificationWorking] = useState(false);
   const notificationInFlight = useRef(false);
-  const snapshot = useSettingsHost(selection.hostClient);
-  const selectedRow = rows.find((row) => row.deploymentId === selection.deploymentId) ?? null;
+  const snapshot = useSettingsHost(hostClient);
   const desktopUpdate = useDeploymentUpdate(
     selectedRow?.deploymentId ?? null,
     selectedRow?.name ?? "",
   );
   const [quietDays, setQuietDays] = useState<QuietTaskDays | null>(null);
-  const hostClient = selection.hostClient;
   const quietChange = useScreenAction(hostClient, "quiet-task-days", {
     label: "change this setting",
     done: "changed",
@@ -112,7 +118,7 @@ export function GeneralSettingsController(): ReactNode {
           onPreferenceChange={onPreferenceChange}
           quietTasks={quietTasks}
           interface={interfaceSetting}
-          storageError={storageFailure?.message ?? savedViewFailure}
+          storageError={storageFailure?.message ?? null}
           version={
             Application.nativeApplicationVersion ?? Constants.expoConfig?.version ?? "unknown"
           }

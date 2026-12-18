@@ -158,8 +158,16 @@ export interface CheckpointStorage {
 }
 
 export const personalCheckpointMaxBytes = 1024 * 1024;
-const maxEntries = 16;
-const maxTotalBytes = 8 * 1024 * 1024;
+/**
+ * How many task details, and how many bytes of them, stay saved across every Deployment. A
+ * Deployment's newest shell is kept apart from this budget. A browser profile keeps few; a phone
+ * that shows them with no connection asks for more.
+ */
+export interface PersonalDetailBudget {
+  readonly entries: number;
+  readonly bytes: number;
+}
+const defaultDetailBudget: PersonalDetailBudget = { entries: 16, bytes: 8 * 1024 * 1024 };
 
 type Key = {
   readonly key: string;
@@ -236,8 +244,12 @@ function parse(serialized: string | null): Stored | null {
 /** Saved scope checkpoints, one storage key per scope. Callers validate what `load` returns. */
 export function createPersonalStreamCache(
   storage: CheckpointStorage,
-  options: { readonly whenQuiet?: CheckpointQuietGate } = {},
+  options: {
+    readonly whenQuiet?: CheckpointQuietGate;
+    readonly detailBudget?: PersonalDetailBudget;
+  } = {},
 ): PersonalStreamCache {
+  const budget = options.detailBudget ?? defaultDetailBudget;
   let tail = Promise.resolve();
   let invalidations = noCheckpointFences;
   const revoking = new Map<string, Partial<Viewer>>();
@@ -335,12 +347,25 @@ export function createPersonalStreamCache(
     const { fence: _fence, ...checkpoint } = held;
     return checkpoint as PersonalStreamCheckpoint;
   };
-  const evict = async () => {
-    const held = (await keys(true)).sort((a, b) => b.savedAt - a.savedAt);
-    let total = 0;
-    const doomed = held.filter((entry, index) => {
-      total += entry.bytes;
-      return index >= maxEntries || total > maxTotalBytes;
+  const evict = async (writtenKey: string) => {
+    // A filesystem clock may give successive writes the same millisecond.
+    const held = (await keys(true)).sort(
+      (a, b) =>
+        b.savedAt - a.savedAt || Number(b.key === writtenKey) - Number(a.key === writtenKey),
+    );
+    // Keep one task list per Deployment, independent of the shared detail budget.
+    const shells = new Set<string>();
+    let details = 0;
+    let bytes = 0;
+    const doomed = held.filter((entry) => {
+      if (entry.scopeKey === "shell") {
+        if (shells.has(entry.deploymentId)) return true;
+        shells.add(entry.deploymentId);
+        return false;
+      }
+      details++;
+      bytes += entry.bytes;
+      return details > budget.entries || bytes > budget.bytes;
     });
     if (doomed.length) await storage.remove(doomed.map(({ key }) => key));
   };
@@ -416,7 +441,7 @@ export function createPersonalStreamCache(
           { deploymentId: scope.deploymentId, viewerId: scope.viewerId, fence, session, isCurrent },
           payload.bytes,
         );
-        if (written) await evict();
+        if (written) await evict(key);
       });
     },
     remove: (scope) =>

@@ -22,7 +22,7 @@ export interface DocumentDirectory {
 }
 
 export interface DocumentFilesystem {
-  /** The application's own document directory, as a `file://` URI. */
+  /** The application's private storage root, as a `file://` URI. */
   readonly root: string;
   directory(uri: string): DocumentDirectory;
   file(uri: string): DocumentFile;
@@ -37,6 +37,24 @@ export interface DocumentFilesystem {
    * the single atomic rename this adapter's journal depends on.
    */
   replace(sourceUri: string, targetUri: string): void;
+}
+
+/**
+ * Android's persistent filesDir is outside the SecureStore plugin's shared-preferences-only
+ * backup and transfer rules. On iOS the native bridge marks an Application Support subtree.
+ * If it cannot set that attribute, leave checkpointing unavailable for this launch.
+ */
+export function checkpointRoot(
+  platform: "android" | "ios",
+  documents: string,
+  prepareIosRoot: () => string,
+): string | null {
+  if (platform === "android") return `${documents.replace(/\/$/u, "")}/checkpoints`;
+  try {
+    return prepareIosRoot().replace(/\/$/u, "");
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -70,7 +88,7 @@ export function isMissingDocument(error: unknown): boolean {
 }
 
 /**
- * `PrivateFilesystem` over the application's document directory.
+ * `PrivateFilesystem` over one private directory.
  *
  * The phone's guarantee is the sandbox: nothing outside this application can
  * read the directory, and nothing inside this adapter opens a path outside it —

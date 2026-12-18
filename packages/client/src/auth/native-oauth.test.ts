@@ -405,7 +405,7 @@ describe("NativeOAuthManager", () => {
     fixture.manager.dispose();
   });
 
-  it("rotates saved-view login IDs on code exchange and preserves them on refresh", async () => {
+  it("rotates local login IDs on code exchange and preserves them on refresh", async () => {
     const fixture = await managerFixture({ tokenLifetimeSeconds: 61 });
     await fixture.manager.initialize();
     const login = async () => {

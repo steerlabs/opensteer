@@ -6,7 +6,7 @@ import {
 } from "@opensteer/protocol/personal-sync";
 import type { TranscriptItem, TranscriptOrderCursor } from "@opensteer/protocol/transcript";
 import { MockPersonalSocket } from "../mock/mock-personal-host.js";
-import { HttpHostClient } from "./host-session-client.js";
+import { HttpHostClient, type HttpHostClientOptions } from "./host-session-client.js";
 import {
   createPersonalStreamCache,
   personalCacheFormat,
@@ -363,6 +363,7 @@ function warmClient(
     socket: MockPersonalSocket,
     attach: Extract<ScopedClientMessage, { type: "client.attach" }>,
   ) => void,
+  options: Pick<HttpHostClientOptions, "savedStart" | "cacheDeploymentId" | "prepareSocket"> = {},
 ) {
   const reads: string[] = [];
   const order: string[] = [];
@@ -388,6 +389,7 @@ function warmClient(
     fetch,
     webSocketFactory: connect,
     capabilities: [],
+    ...options,
   });
   return { client, connect, fetch, order, reads, socket: () => socket };
 }
@@ -1031,4 +1033,463 @@ test("a stalled saved read never holds a task's subscription on a healthy socket
   late.resolve(null);
   await late.promise;
   expect(sent).toHaveLength(1);
+});
+
+const immediate = { savedStart: "immediate", cacheDeploymentId: deploymentId } as const;
+
+test("a login-bound start shows the shell and observed details without opening a socket or reading the Host", async () => {
+  const { cache } = await savedCache();
+  const shell = (await cache.latestShell())!;
+  const latestShell = vi.spyOn(cache, "latestShell").mockResolvedValue({
+    ...shell,
+    state: {
+      ...shell.state,
+      counts: { ...counts, pendingRequestCount: 1, needsYouCount: 1 },
+      activeNextBefore: "active",
+      nextBefore: "next",
+    },
+  });
+  const gate = Promise.withResolvers<void>();
+  const warm = warmClient(
+    {
+      ...cache,
+      load: async (scope) => {
+        await gate.promise;
+        return cache.load(scope);
+      },
+    },
+    () => {},
+    immediate,
+  );
+  const { client } = warm;
+  const missing = createId("thread");
+  const release = client.observeThread(missing);
+  try {
+    expect(latestShell).toHaveBeenCalledExactlyOnceWith(deploymentId);
+    await vi.waitFor(() => expect(client.getSnapshot().tasks?.entries).toHaveLength(1));
+    expect(client.getSnapshot()).toMatchObject({
+      user: session.user,
+      session: "authenticated",
+      sessionId: session.sessionId,
+      can: session.can,
+      pendingRequestCount: 1,
+      needsYouCount: 1,
+    });
+    expect(client.getSnapshot().connection).not.toBe("connected");
+    expect(client.connection.getSnapshot().scope).toBeNull();
+    expect(client.deploymentPosition()).toBeNull();
+    client.activateThread(threadId);
+    const transcript = client.getThreadTranscript(threadId)!;
+    const empty = client.getThreadTranscript(missing)!;
+    expect(empty.getSnapshot().savedStateRead).toBe(false);
+    const changes = vi.fn();
+    const stop = transcript.subscribe(changes);
+    gate.resolve();
+    await vi.waitFor(() => expect(transcript.getSnapshot().entries).toHaveLength(1));
+    expect(changes).toHaveBeenCalledTimes(1);
+    stop();
+    expect(transcript.getSnapshot()).toMatchObject({
+      synchronized: false,
+      cuts: 1,
+      savedStateRead: true,
+    });
+    expect(empty.getSnapshot()).toMatchObject({
+      synchronized: false,
+      entries: [],
+      cuts: 0,
+      savedStateRead: true,
+    });
+    expect(warm.order).toEqual([]);
+  } finally {
+    release();
+    client.dispose();
+  }
+});
+
+test("a rejected socket preparation cannot prevent an immediate saved start", async () => {
+  const { cache } = await savedCache();
+  const prepareSocket = vi.fn(async () => {
+    throw new Error("Offline");
+  });
+  const warm = warmClient(cache, () => {}, { ...immediate, prepareSocket });
+  try {
+    void warm.client.load();
+    await vi.waitFor(() => expect(warm.client.getSnapshot().tasks?.entries).toHaveLength(1));
+    expect(prepareSocket).toHaveBeenCalled();
+    expect(warm.connect).not.toHaveBeenCalled();
+    expect(warm.client.getSnapshot().connection).not.toBe("connected");
+    expect(warm.client.connection.getSnapshot().scope).toBeNull();
+  } finally {
+    warm.client.dispose();
+  }
+});
+
+test("an immediate start joins the construction read and resumes both cuts without repainting", async () => {
+  const { cache } = await savedCache();
+  const latestShell = vi.spyOn(cache, "latestShell");
+  const load = vi.spyOn(cache, "load");
+  const attached = Promise.withResolvers<Extract<ScopedClientMessage, { type: "client.attach" }>>();
+  const warm = warmClient(cache, (_, message) => attached.resolve(message), immediate);
+  const { client } = warm;
+  try {
+    client.activateThread(threadId);
+    const transcript = client.getThreadTranscript(threadId)!;
+    const ready = client.load();
+    const attach = await attached.promise;
+    expect(latestShell).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(attach).toMatchObject({
+      expectedSessionId: session.sessionId,
+      cursor: { afterSequence: "1" },
+      selected: { cursor: { afterSequence: "1" } },
+    });
+    expect(client.getSnapshot().connection).not.toBe("connected");
+    expect(client.connection.getSnapshot().scope).toBeNull();
+    expect(warm.reads).toEqual([]);
+    const entries = transcript.getSnapshot().entries;
+    expect(entries).toHaveLength(1);
+    const lists: string[][] = [];
+    const stop = client.subscribe(() =>
+      lists.push(client.getSnapshot().tasks?.entries.map(({ thread }) => thread.id) ?? []),
+    );
+    const shown: number[] = [];
+    const stopTranscript = transcript.subscribe(() =>
+      shown.push(transcript.getSnapshot().entries.length),
+    );
+    const address = {
+      subscriptionId: "shell" as const,
+      scope: shellScope,
+      generation: attach.generation,
+    };
+    warm.socket().deliver({
+      ...address,
+      type: "host.changes",
+      fromSequence: "1",
+      throughSequence: "2",
+      changes: [],
+    });
+    warm.socket().deliver({ ...address, type: "host.synchronized", throughSequence: "2" });
+    const { subscriptionId, scope, generation } = attach.selected!;
+    warm.socket().deliver({
+      subscriptionId,
+      scope,
+      generation,
+      type: "host.synchronized",
+      throughSequence: "1",
+    });
+    await ready;
+    stop();
+    stopTranscript();
+    expect(client.getSnapshot().connection).toBe("connected");
+    expect(client.connection.getSnapshot().scope?.viewerId).toBe(viewerId);
+    expect(lists.length).toBeGreaterThan(0);
+    for (const ids of lists) expect(ids).toEqual([threadId]);
+    expect(shown).toEqual([1]);
+    expect(transcript.getSnapshot().entries).toBe(entries);
+    expect(transcript.getSnapshot()).toMatchObject({ synchronized: true, cuts: 1 });
+  } finally {
+    client.dispose();
+  }
+});
+
+test.each(["viewer", "session", "deployment", "epoch"])(
+  "a different %s replaces the immediate cut, forgets the prior viewer and purges storage",
+  async (difference) => {
+    const { cache, storage } = await savedCache();
+    const user = difference === "viewer" ? { ...session.user, id: createId("user") } : session.user;
+    const nextSession = {
+      ...session,
+      user,
+      sessionId: difference === "session" ? createId("authSession") : session.sessionId,
+      can: { ...session.can, createTasks: false },
+    };
+    const otherTask = { ...task, id: createId("thread"), revision: "0" };
+    const warm = warmClient(
+      cache,
+      (socket, message) => {
+        const address = {
+          scope: shellScope,
+          subscriptionId: "shell" as const,
+          generation: message.generation,
+          throughSequence: "0",
+        };
+        socket.deliver({
+          ...address,
+          type: "host.snapshot",
+          snapshot: {
+            ...shellLists,
+            deploymentId: difference === "deployment" ? createId("deployment") : deploymentId,
+            epoch: difference === "epoch" ? crypto.randomUUID() : epoch,
+            viewerId: user.id,
+            session: nextSession,
+            tasks: [otherTask],
+            recentTaskIds: [otherTask.id],
+            visits: [],
+            attention: [],
+            counts,
+          },
+        });
+        socket.deliver({ ...address, type: "host.synchronized" });
+      },
+      immediate,
+    );
+    const { client } = warm;
+    try {
+      client.activateThread(threadId);
+      const transcript = client.getThreadTranscript(threadId)!;
+      await vi.waitFor(() => expect(transcript.getSnapshot().entries).toHaveLength(1));
+      expect(client.getSnapshot().threads.map(({ id }) => id)).toContain(threadId);
+      await client.load();
+      expect(client.getSnapshot()).toMatchObject({
+        connection: "connected",
+        sessionId: nextSession.sessionId,
+        user,
+        can: nextSession.can,
+      });
+      expect(client.getSnapshot().threads.map(({ id }) => id)).not.toContain(threadId);
+      expect(client.getSnapshot().tasks?.entries.map(({ thread }) => thread.id)).toEqual([
+        otherTask.id,
+      ]);
+      expect(transcript.getSnapshot().entries).toEqual([]);
+      await vi.waitFor(() => expect(storage.values.size).toBe(0));
+    } finally {
+      client.dispose();
+    }
+  },
+);
+
+test.each(["disconnect", "session refusal", "task revocation"])(
+  "a shell arriving during an unconfirmed attach is restored only on a transient failure (%s)",
+  async (outcome) => {
+    const { cache } = await savedCache();
+    const late = Promise.withResolvers<Awaited<ReturnType<typeof cache.latestShell>>>();
+    const attached =
+      Promise.withResolvers<Extract<ScopedClientMessage, { type: "client.attach" }>>();
+    const warm = warmClient(
+      { ...cache, latestShell: () => late.promise },
+      (_, message) => attached.resolve(message),
+      immediate,
+    );
+    const shown: string[] = [];
+    warm.client.subscribe(() => {
+      const user = warm.client.getSnapshot().user;
+      if (user) shown.push(user.id);
+    });
+    try {
+      warm.client.activateThread(threadId);
+      void warm.client.load();
+      const attach = await attached.promise;
+      expect(attach.cursor).toBeUndefined();
+      late.resolve(await cache.latestShell());
+      await warm.client.initialSavedState;
+      expect(shown).toEqual([]);
+      if (outcome === "disconnect") {
+        warm.socket().emit("close", { code: 1006, reason: "" });
+        await vi.waitFor(() =>
+          expect(warm.client.getThreadTranscript(threadId)?.getSnapshot().entries).toHaveLength(1),
+        );
+        expect(warm.client.getSnapshot().user?.id).toBe(viewerId);
+      } else {
+        warm.socket().emit(
+          "close",
+          outcome === "session refusal"
+            ? { code: 4401, reason: "Session ended" }
+            : {
+                code: 4003,
+                reason: personalAuthorityChangedReason([attach.selected!.subscriptionId]),
+              },
+        );
+        await vi.waitFor(async () => expect(await cache.latestShell()).toBeNull());
+        expect(shown).toEqual([]);
+      }
+    } finally {
+      warm.client.dispose();
+    }
+  },
+);
+
+test("a stalled immediate shell never holds attach or replaces the Host's confirmed identity", async () => {
+  const { cache } = await savedCache();
+  const saved = await cache.latestShell();
+  const late = Promise.withResolvers<typeof saved>();
+  const latestShell = vi.fn(() => late.promise);
+  const next = createId("authSession");
+  const warm = warmClient(
+    { ...cache, latestShell },
+    (socket, message) => {
+      const address = {
+        scope: shellScope,
+        subscriptionId: "shell" as const,
+        generation: message.generation,
+        throughSequence: "2",
+      };
+      socket.deliver({
+        ...address,
+        type: "host.snapshot",
+        snapshot: {
+          ...shellLists,
+          deploymentId,
+          epoch,
+          viewerId,
+          session: { ...session, sessionId: next },
+          tasks: [],
+          visits: [],
+          attention: [],
+          counts,
+        },
+      });
+      socket.deliver({ ...address, type: "host.synchronized" });
+    },
+    immediate,
+  );
+  try {
+    await warm.client.load();
+    expect(latestShell).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(warm.socket().sent[0]!)).not.toHaveProperty("cursor");
+    late.resolve(saved);
+    await late.promise;
+    expect(warm.client.getSnapshot().sessionId).toBe(next);
+    expect(warm.client.getSnapshot().tasks?.entries).toEqual([]);
+  } finally {
+    warm.client.dispose();
+  }
+});
+
+test.each(["shell", "detail"])(
+  "a 401 fences the immediate %s read and clears any saved rows",
+  async (pending) => {
+    const { cache, storage } = await savedCache();
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const warm = warmClient(
+      {
+        ...cache,
+        latestShell: async () => {
+          const held = await cache.latestShell();
+          if (pending === "shell") {
+            entered.resolve();
+            await gate.promise;
+          }
+          return held;
+        },
+        load: async (key) => {
+          const held = await cache.load(key);
+          entered.resolve();
+          await gate.promise;
+          return held;
+        },
+      },
+      () => {},
+      immediate,
+    );
+    try {
+      warm.client.activateThread(threadId);
+      await entered.promise;
+      warm.fetch.mockImplementation(async () =>
+        Response.json(
+          { ok: false, error: { code: "unauthorized", message: "Signed out", retryable: false } },
+          { status: 401 },
+        ),
+      );
+      await warm.client.rpc["machines.list"]({}).catch(() => undefined);
+      gate.resolve();
+      await vi.waitFor(() => expect(storage.values.size).toBe(0));
+      expect(warm.client.getSnapshot()).toMatchObject({
+        session: "authentication-required",
+        user: null,
+      });
+      expect(warm.client.getSnapshot().tasks).toBeNull();
+      expect(warm.client.getThreadTranscript(threadId)?.getSnapshot().entries).toEqual([]);
+    } finally {
+      warm.client.dispose();
+    }
+  },
+);
+
+test("a named close before confirmation revokes an immediately shown task and its saved cuts", async () => {
+  const { cache, storage } = await savedCache();
+  const attached = Promise.withResolvers<Extract<ScopedClientMessage, { type: "client.attach" }>>();
+  const warm = warmClient(cache, (_, message) => attached.resolve(message), immediate);
+  try {
+    warm.client.activateThread(threadId);
+    void warm.client.load();
+    const attach = await attached.promise;
+    const transcript = warm.client.getThreadTranscript(threadId)!;
+    expect(transcript.getSnapshot().entries).toHaveLength(1);
+    warm.socket().emit("close", {
+      code: 4003,
+      reason: personalAuthorityChangedReason([attach.selected!.subscriptionId]),
+    });
+    expect(transcript.getSnapshot().entries).toEqual([]);
+    expect(warm.client.getSnapshot().tasks?.entries).toEqual([]);
+    expect(warm.client.getSnapshot().threads).toEqual([]);
+    await vi.waitFor(() => expect(storage.values.size).toBe(0));
+  } finally {
+    warm.client.dispose();
+  }
+});
+
+test("signing out before opening a socket forgets the immediate shell and detail", async () => {
+  const { cache, storage } = await savedCache();
+  const warm = warmClient(cache, () => {}, immediate);
+  try {
+    const stop = warm.client.observeThread(threadId);
+    const transcript = warm.client.getThreadTranscript(threadId)!;
+    await vi.waitFor(() => expect(transcript.getSnapshot().entries).toHaveLength(1));
+    warm.fetch.mockImplementation(async () => Response.json({ ok: true, data: {} }));
+    await warm.client.rpc["auth.signOut"]({});
+    expect(warm.client.getSnapshot()).toMatchObject({
+      session: "authentication-required",
+      user: null,
+      tasks: null,
+      threads: [],
+    });
+    expect(transcript.getSnapshot().entries).toEqual([]);
+    await vi.waitFor(() => expect(storage.values.size).toBe(0));
+    stop();
+  } finally {
+    warm.client.dispose();
+  }
+});
+
+test("a synchronous storage failure is an empty immediate start and permits attach", async () => {
+  const cache = createPersonalStreamCache(memoryCheckpointStorage());
+  const latestShell = vi.fn(() => {
+    throw new Error("Storage unavailable");
+  });
+  const attached = Promise.withResolvers<Extract<ScopedClientMessage, { type: "client.attach" }>>();
+  const warm = warmClient(
+    { ...cache, latestShell },
+    (_, message) => attached.resolve(message),
+    immediate,
+  );
+  try {
+    warm.client.activateThread(threadId);
+    const transcript = warm.client.getThreadTranscript(threadId)!;
+    await vi.waitFor(() => expect(transcript.getSnapshot().savedStateRead).toBe(true));
+    expect(transcript.getSnapshot()).toMatchObject({ entries: [], synchronized: false, cuts: 0 });
+    void warm.client.load();
+    expect((await attached.promise).cursor).toBeUndefined();
+    expect(latestShell).toHaveBeenCalledTimes(1);
+  } finally {
+    warm.client.dispose();
+  }
+});
+
+test("a local shell landing during a request cannot mask the Host's 401", async () => {
+  const { cache, storage } = await savedCache();
+  const warm = warmClient(cache, () => {}, immediate);
+  const response = Promise.withResolvers<Response>();
+  warm.fetch.mockReturnValueOnce(response.promise);
+  try {
+    const request = warm.client.rpc["machines.list"]({});
+    expect(warm.fetch).toHaveBeenCalled();
+    await vi.waitFor(() => expect(warm.client.getSnapshot().user?.id).toBe(viewerId));
+    response.resolve(new Response(null, { status: 401 }));
+    await request.catch(() => undefined);
+    expect(warm.client.getSnapshot().session).toBe("authentication-required");
+    await vi.waitFor(() => expect(storage.values.size).toBe(0));
+  } finally {
+    warm.client.dispose();
+  }
 });

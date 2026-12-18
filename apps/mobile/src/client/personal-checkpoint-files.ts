@@ -1,4 +1,9 @@
-import type { ListingPrivateFilesystem } from "@opensteer/client/connections";
+import type { NativeOAuthManager } from "@opensteer/client/auth";
+import {
+  usesHostNativeOAuth,
+  type DeploymentConnection,
+  type ListingPrivateFilesystem,
+} from "@opensteer/client/connections";
 import {
   checkpointFence,
   checkpointKeyViewer,
@@ -8,8 +13,8 @@ import {
   type CheckpointFences,
   type CheckpointStorage,
 } from "@opensteer/client/host";
-import { DeploymentIdSchema } from "@opensteer/core";
 import { z } from "zod";
+import { createDeploymentCredentials } from "./deployment-credentials.js";
 import type { PersonalSessionStore } from "./personal-session-store.js";
 
 type Entry = { readonly savedAt: number; readonly bytes: number };
@@ -42,18 +47,43 @@ export type CurrentCheckpointSession = (deploymentId: string) => Promise<Checkpo
 const noSession = { kind: "none" } as const;
 const unknownSession = { kind: "unknown" } as const;
 
-/** The opaque sign-in label, derived from one protected read and its absolute expiry. */
+/** Only local credential state matters. A refreshable OAuth access token can expire offline. */
 export function personalSessionLabel(
-  sessions: Pick<PersonalSessionStore, "load">,
+  client: {
+    readonly catalog: {
+      load(): Promise<{ readonly deployments: readonly DeploymentConnection[] }>;
+    };
+    readonly oauth: Pick<
+      NativeOAuthManager,
+      "authorizationHeader" | "hostCredentialState" | "hostViewLoginId" | "credentialStorageFailure"
+    >;
+    readonly sessions: PersonalSessionStore;
+  },
   now: () => Date,
 ): CurrentCheckpointSession {
+  const credentials = createDeploymentCredentials({
+    now,
+    oauth: client.oauth,
+    sessions: client.sessions,
+  });
   return async (deploymentId) => {
-    const id = DeploymentIdSchema.safeParse(deploymentId);
-    if (!id.success) return noSession;
     try {
-      const session = await sessions.load(id.data);
-      if (!session || Date.parse(session.absoluteExpiresAt) <= now().getTime()) return noSession;
-      return { kind: "held", label: `${session.viewLoginId ?? ""}|${session.absoluteExpiresAt}` };
+      const connection = (await client.catalog.load()).deployments.find(
+        ({ authority }) => authority.document.deploymentId === deploymentId,
+      );
+      if (!connection) return noSession;
+      // The OAuth manager reports a failed protected read as a status, not a rejection.
+      const native = usesHostNativeOAuth(connection);
+      if (native && client.oauth.credentialStorageFailure()) return unknownSession;
+      if (!(await credentials.held(connection))) {
+        // A pending OAuth flow obscures the previous login until it finishes or is cancelled.
+        if (native && client.oauth.hostCredentialState(connection).status === "authorizing")
+          return unknownSession;
+        return noSession;
+      }
+      const login = await credentials.viewLoginId?.(connection);
+      if (!login) return unknownSession;
+      return { kind: "held", label: `${native ? "oauth" : "personal"}|${login}` };
     } catch {
       return unknownSession;
     }
@@ -373,19 +403,22 @@ function parseHeader(prefix: Uint8Array, size: number) {
   }
 }
 
-/**
- * Removes the saved state of every earlier format under `root` (`personal-stream-v<format>`); none
- * is migrated. Every file in those directories goes, journals included.
- */
-export async function dropEarlierCheckpointFormats(
-  privateFiles: ListingPrivateFilesystem,
-  root: string,
+/** Drop every legacy Documents checkpoint (including this format) and older private formats. */
+export async function dropObsoleteCheckpoints(
+  documents: ListingPrivateFilesystem,
+  storeName: string,
   format: number,
+  checkpoints: ListingPrivateFilesystem | null,
 ): Promise<void> {
-  for (let earlier = 64; earlier < format; earlier++) {
-    const directory = `${root}/personal-stream-v${earlier}`;
-    for (const name of await privateFiles.listFiles(directory).catch(() => []))
-      await privateFiles.removeFile(`${directory}/${name}`).catch(() => false);
+  const drop = async (files: ListingPrivateFilesystem, version: number) => {
+    const directory = `${files.root.replace(/\/$/u, "")}/${storeName}/personal-stream-v${version}`;
+    for (const name of await files.listFiles(directory).catch(() => []))
+      await files.removeFile(`${directory}/${name}`).catch(() => false);
+  };
+  // Format 73 was the last in Documents and the first under the excluded root.
+  for (let version = 64; version <= 73; version++) await drop(documents, version);
+  if (checkpoints) {
+    for (let version = 73; version < format; version++) await drop(checkpoints, version);
   }
 }
 
