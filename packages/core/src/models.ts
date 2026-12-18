@@ -139,6 +139,10 @@ const UserSchema = z.object({
 });
 export type User = z.infer<typeof UserSchema>;
 
+export function builtinPluginUpdate(platform: string | null) {
+  return platform === "ios" ? "Update Opensteer on this iPhone" : "Update Opensteer on this Mac";
+}
+
 // The wire contract stays limited to the capabilities every Runner actually advertises.
 export const RunnerCapabilitySchema = z.enum([
   "background-text-v1",

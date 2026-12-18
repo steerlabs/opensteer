@@ -1,4 +1,3 @@
-import { computerOperationTools } from "@opensteer/integration-core/computer-app-tools";
 import { narrowComputerRule, editComputerGrant } from "./access-rule-store.js";
 import {
   lockConnectionDeviceAccess,
@@ -138,6 +137,27 @@ type IntegrationToolListingRow = Pick<
   | "status"
   | "title"
 >;
+
+// Inventory and authority resolve the same connection-scoped tools. The connection
+// is the installation of a built-in plugin. Its MCP list, including the tools a
+// rule currently hides, lives there alone. The shared listing needs stable tool
+// identities and a revision string, neither of which authorizes a device call.
+const listedIntegrationTools = sql<IntegrationToolListingRow>`(
+  select annotations, connection_id, description, id, name, schema_digest, server_id, status, title
+  from integration_tools
+  union all
+  select jsonb_build_object('readOnlyHint', op->>'effect' = 'read'), c.id, op->>'description',
+    'itl_' || overlay(overlay(left(encode(identity_hash, 'hex'), 32) placing '8' from 13)
+      placing '8' from 17)::uuid::text,
+    op->>'name', translate(encode(identity_hash, 'base64'), '+/=', '-_'),
+    c.integration_server_id, 'active', op->>'title'
+  from integration_connections c
+  cross join lateral jsonb_array_elements(c.builtin_operations) op
+  cross join lateral (select sha256(convert_to(c.id || ':' || (op->>'name'), 'UTF8')) as identity_hash) identity
+  where c.connection_kind = 'computer' and c.status = 'connected'
+    and (c.computer_access = 'read-write' or op->>'effect' = 'read')
+    and (c.computer_tools is null or op->>'name' = any(c.computer_tools))
+)`.as("integrationTools");
 
 export interface IntegrationToolSchemas {
   readonly definitions: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
@@ -1311,7 +1331,7 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
     ownerUserId?: UserId,
   ): Promise<readonly IntegrationTool[]> {
     const rows = await this.database
-      .selectFrom("integrationTools")
+      .selectFrom(listedIntegrationTools)
       .innerJoin("integrationServers", "integrationServers.id", "integrationTools.serverId")
       .select(integrationToolListingColumns)
       .where("integrationServers.installationId", "=", installationId)
@@ -1698,7 +1718,7 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
     const activeGrants = grants.filter(({ status }) => status === "active");
     if (activeGrants.length === 0) return [];
     const rows = await this.database
-      .selectFrom("integrationTools")
+      .selectFrom(listedIntegrationTools)
       .innerJoin("integrationServers", "integrationServers.id", "integrationTools.serverId")
       .innerJoin(
         "integrationInstallations",
@@ -1972,7 +1992,7 @@ async function reconcileComputerConnectionToolsInTransaction(
   }
   const connections = await transaction
     .selectFrom("integrationConnections")
-    .select(["computerAccess", "computerTools", "status", "id", "builtinOperations"])
+    .select(["computerAccess", "computerTools", "status", "id"])
     .where("connectionKind", "=", "computer")
     .where("integrationDefinitionId", "=", input.definitionId)
     .where("integrationServerId", "=", server.id)
@@ -2007,16 +2027,12 @@ async function reconcileComputerConnectionToolsInTransaction(
         definitions: {},
         tools:
           connection.status === "connected"
-            ? (connection.builtinOperations
-                ? computerOperationTools(
-                    connection.builtinOperations,
-                    connection.computerAccess,
-                    connection.id,
-                  )
-                : input.tools(connection.id, connection.computerAccess)
-              ).filter(
-                (tool) => !connection.computerTools || connection.computerTools.includes(tool.name),
-              )
+            ? input
+                .tools(connection.id, connection.computerAccess)
+                .filter(
+                  (tool) =>
+                    !connection.computerTools || connection.computerTools.includes(tool.name),
+                )
             : [],
       },
       now,

@@ -59,7 +59,8 @@ export interface SetComputerConnectionInput {
   readonly definitionId: string;
   readonly requestId: string;
   readonly deviceId: DeviceId;
-  readonly tools: (connectionId: IntegrationConnectionId) => readonly IntegrationToolMaterial[];
+  readonly tools:
+    ((connectionId: IntegrationConnectionId) => readonly IntegrationToolMaterial[]) | null;
   /**
    * Called under the app's approval row lock when the change lets agents do more
    * (`deviceApprovalWidened`, or another app identity on the same approval): the person's door
@@ -335,6 +336,17 @@ export async function consumeComputerAppApprovalInTransaction(
       message: "This approval changed or is no longer waiting.",
     });
   }
+  // A reviewed request may outlive the set of tools the device offered.
+  if (
+    input.access === "read-write" &&
+    current?.builtinOperations &&
+    !current.builtinOperations.some(({ effect }) => effect === "write")
+  )
+    throw new OpensteerError({
+      code: "bad_request",
+      reason: "computer-app-definition-changed",
+      message: "The app or its available access changed. Review it and request access again.",
+    });
   const pendingRequest = candidate;
   const row = await compileComputerConnection(transaction, {
     access: input.access,

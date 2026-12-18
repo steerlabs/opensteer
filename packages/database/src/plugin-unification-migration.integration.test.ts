@@ -50,6 +50,7 @@ import {
   taskGroupOrderMigrationName,
   builtinPluginToolsMigrationName,
   pluginInstallationsMigrationName,
+  builtinToolsContractMigrationName,
   taskGroupsMigrationName,
 } from "./migrations.js";
 import { PluginStore } from "./plugin-store.js";
@@ -1545,6 +1546,7 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
     { migrationName: taskGroupOrderMigrationName, direction: "Up", status: "Success" },
     { migrationName: builtinPluginToolsMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginInstallationsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: builtinToolsContractMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await database.selectFrom("personalTabs").select(["kind", "pluginId"]).execute()).toEqual([
     { kind: "plugin", pluginId: id },
@@ -2044,6 +2046,7 @@ it("turns a plugin the person set to Read-only into All, and holds Off or All af
     { migrationName: taskGroupOrderMigrationName, direction: "Up", status: "Success" },
     { migrationName: builtinPluginToolsMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginInstallationsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: builtinToolsContractMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database

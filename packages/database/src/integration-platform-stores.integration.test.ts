@@ -1,3 +1,4 @@
+import { applyBuiltinToolsContract } from "./builtin-tools-contract-migration.js";
 import { upsertSelfDeviceInTransaction } from "./device-inventory-store.js";
 import { DeviceIdSchema } from "@opensteer/core";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -382,10 +383,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
           },
         ],
       });
-      const tools =
-        (access: "read" | "read-write") => (connectionId: Parameters<typeof computerAppTools>[2]) =>
-          computerAppTools(computerDefinition, access, connectionId);
-      return { installationId, ownerUserId, runnerId, serverId, tools };
+      return { installationId, ownerUserId, runnerId, serverId };
     }
     async function insertComputerRunner(
       runnerId: ReturnType<typeof createId<"runner">>,
@@ -699,7 +697,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       requiresApp: false,
       requestId: "approval",
       runnerId: setup.runnerId,
-      tools: setup.tools("read-write"),
+      tools: null,
     };
     await expect(platform.setComputerConnection(input)).rejects.toMatchObject({
       code: "forbidden",
@@ -720,7 +718,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
     });
     const { request: pending } = await platform.requestComputerAppSetup(input);
     const stale = pending.id;
-    await platform.setComputerConnection({ ...input, access: "read", tools: setup.tools("read") });
+    await platform.setComputerConnection({ ...input, access: "read", tools: null });
     await expect(
       platform.setComputerConnection({ ...input, setupRequestId: stale }),
     ).rejects.toMatchObject({ code: "forbidden" });
@@ -764,7 +762,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requiresApp: false,
       runnerId: setup.runnerId,
-      tools: setup.tools("read-write"),
+      tools: null,
     };
     const { request: first } = await platform.requestComputerAppSetup(input);
     const connected = await platform.setComputerConnection({
@@ -851,7 +849,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "computer-create",
       runnerId: setup.runnerId,
-      tools: setup.tools("read"),
+      tools: null,
     });
     expect(created.created).toBe(true);
     expect(created.connection).toMatchObject({
@@ -867,11 +865,18 @@ integration.sequential("PostgreSQL computer app connections", () => {
         .where("id", "=", created.connection.id)
         .executeTakeFirstOrThrow(),
     ).toEqual({ runnerId: setup.runnerId, deviceId: setup.runnerId });
-    const readTool = await database
-      .selectFrom("integrationTools")
-      .select(["id", "name"])
-      .where("connectionId", "=", created.connection.id)
-      .executeTakeFirstOrThrow();
+    const listed = async () =>
+      (await platform.listCallableTools({ kind: "person", ownerUserId: setup.ownerUserId }))
+        .filter((t) => t.grant.connectionId === created.connection.id)
+        .map(({ tool: { id, name } }) => ({ id, name }));
+    expect(await listed()).toEqual([]);
+    await database
+      .updateTable("integrationConnections")
+      .set({ builtinOperations: jsonValue([...computerDefinition.config.operations]) })
+      .where("id", "=", created.connection.id)
+      .execute();
+    const [readTool] = await listed();
+    expect(readTool?.name).toBe("query_messages");
 
     const repeated = await setApprovedComputerConnection({
       access: "read",
@@ -880,7 +885,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "computer-repeat",
       runnerId: setup.runnerId,
-      tools: setup.tools("read"),
+      tools: null,
     });
     expect(repeated).toMatchObject({ created: false, connection: { id: created.connection.id } });
 
@@ -891,19 +896,9 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "computer-widen",
       runnerId: setup.runnerId,
-      tools: setup.tools("read-write"),
+      tools: null,
     });
-    expect(
-      await database
-        .selectFrom("integrationTools")
-        .select(["id", "name"])
-        .where("connectionId", "=", created.connection.id)
-        .orderBy("name", "asc")
-        .execute(),
-    ).toEqual([
-      { id: readTool.id, name: "query_messages" },
-      expect.objectContaining({ name: "send_message" }),
-    ]);
+    expect(await listed()).toEqual([readTool, expect.objectContaining({ name: "send_message" })]);
 
     await setApprovedComputerConnection({
       access: "read",
@@ -912,64 +907,68 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "computer-narrow",
       runnerId: setup.runnerId,
-      tools: setup.tools("read"),
+      tools: null,
     });
-    await expect(
-      database
+    expect(await listed()).toEqual([readTool]);
+    expect(
+      await database
         .selectFrom("integrationTools")
-        .select(["id", "name"])
+        .select("id")
         .where("connectionId", "=", created.connection.id)
         .execute(),
-    ).resolves.toEqual([{ id: readTool.id, name: "query_messages" }]);
+    ).toEqual([]);
+  });
 
-    const generation = await database
-      .selectFrom("integrationServers")
-      .select("toolGeneration")
-      .where("id", "=", setup.serverId)
-      .executeTakeFirstOrThrow();
-    await platform.install({
+  it("removes only data plugin tool rows, preserving screen control, channels and grants", async ({
+    storeFixture,
+  }) => {
+    const { fixture, database, definition, setApprovedComputerConnection } = storeFixture;
+    const setup = await fixture("builtin-contract");
+    const { connection } = await setApprovedComputerConnection({
+      access: "read",
       actorUserId: setup.ownerUserId,
-      computerConnectionTools: (connectionId, access) =>
-        computerAppTools(computerDefinition, access, connectionId),
-      installation: {
-        description: definition.description,
-        id: setup.installationId,
-        manifest: { definition: integrationDefinitionSummary(definition) },
-        name: definition.id,
-        provenance: { definitionId: definition.id, maintainedBy: "opensteer" },
-        sourceKind: "built-in",
-        status: "active",
-        title: definition.name,
-        trust: "built-in",
-        version: "fixture-rematerialized",
-      },
-      requestId: "install-lifecycle-rematerialized",
-      servers: [
-        {
-          connectionRequirement: { definitionId: definition.id, kind: "computer" },
-          id: setup.serverId,
-          name: "default",
-          status: "active",
-          statusDetail: null,
-          catalog: { definitions: {}, tools: [] },
-          transport: { definitionId: definition.id, type: "computer" },
-        },
-      ],
+      createIfMissing: true,
+      definitionId: definition.id,
+      requestId: "legacy",
+      runnerId: setup.runnerId,
+      tools: null,
     });
-    await expect(
+    const screen = createIntegrationId("connection");
+    const channel = createIntegrationId("connection");
+    await sql`insert into integration_connections
+      (id,owner_user_id,connection_kind,provider,connection_method,status,display_name,
+       capabilities,integration_definition_id,runner_id,device_id,integration_server_id)
+      values (${screen},${setup.ownerUserId},'computer','apple','computer','connected','Screen',
+         '[]','macos-app',${setup.runnerId},${setup.runnerId},${setup.serverId}),
+        (${channel},${setup.ownerUserId},'channel','imessage','channel','connected','Messages',
+         '[]','apple-messages',null,null,${setup.serverId})`.execute(database);
+    for (const id of [connection.id, screen, channel]) {
+      await sql`insert into integration_tools
+        (id,server_id,connection_id,name,title,description,input_schema,annotations,schema_digest,status)
+        values (${createIntegrationId("tool")},${setup.serverId},${id},'read','Read','Read','{}','{}','old','active')`.execute(
+        database,
+      );
+      await sql`insert into integration_tool_definitions(server_id,connection_id,definitions)
+        values (${setup.serverId},${id},'{}')`.execute(database);
+    }
+    const grants = () =>
       database
-        .selectFrom("integrationServers")
-        .select("toolGeneration")
-        .where("id", "=", setup.serverId)
-        .executeTakeFirstOrThrow(),
-    ).resolves.toEqual({ toolGeneration: generation.toolGeneration + 1 });
-    await expect(
-      database
-        .selectFrom("integrationTools")
-        .select(["id", "name"])
-        .where("connectionId", "=", created.connection.id)
-        .execute(),
-    ).resolves.toEqual([{ id: readTool.id, name: "query_messages" }]);
+        .selectFrom("integrationGrants")
+        .selectAll()
+        .where("connectionId", "=", connection.id)
+        .execute();
+    const before = await grants();
+    expect(before).toHaveLength(1);
+    await applyBuiltinToolsContract(database);
+    expect(await grants()).toEqual(before);
+    for (const table of ["integrationTools", "integrationToolDefinitions"] as const) {
+      const rows = await database
+        .selectFrom(table)
+        .select("connectionId")
+        .where("serverId", "=", setup.serverId)
+        .execute();
+      expect(rows.map((r) => r.connectionId).sort()).toEqual([screen, channel].sort());
+    }
   });
 
   it("returns the locked computer name when an offline app has no connection to update", async ({
@@ -986,7 +985,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         definitionId: definition.id,
         requestId: "computer-offline-create",
         runnerId: setup.runnerId,
-        tools: setup.tools("read"),
+        tools: null,
       }),
     ).rejects.toMatchObject({
       name: "ComputerAppNotOfferedError",
@@ -1015,7 +1014,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         definitionId: definition.id,
         requestId: "computer-foreign",
         runnerId: setup.runnerId,
-        tools: setup.tools("read"),
+        tools: null,
       }),
     ).rejects.toMatchObject({
       code: "forbidden",
@@ -1032,7 +1031,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
           definitionId: definition.id,
           requestId: `computer-concurrent-${suffix}`,
           runnerId: setup.runnerId,
-          tools: setup.tools("read"),
+          tools: null,
         }),
       ),
     );
@@ -1064,7 +1063,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "computer-recreate",
       runnerId: setup.runnerId,
-      tools: setup.tools("read"),
+      tools: null,
     });
     expect(recreated.created).toBe(false);
     expect(recreated.connection.id).toBe(firstId);
@@ -1083,7 +1082,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         definitionId: definition.id,
         requestId: "grant-parent-connect",
         runnerId: setup.runnerId,
-        tools: setup.tools("read"),
+        tools: null,
       });
       const held = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
@@ -1189,7 +1188,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "computer-connect",
       runnerId: setup.runnerId,
-      tools: setup.tools("read"),
+      tools: null,
     });
     await store.renameRunner(setup.runnerId, setup.ownerUserId, "Renamed Mac");
     await expect(
@@ -1256,7 +1255,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "computer-connect",
       runnerId: setup.runnerId,
-      tools: setup.tools("read-write"),
+      tools: null,
     });
     const widens = vi.fn(async () => undefined);
     const write = (access: "read" | "read-write", confirm = widens) =>
@@ -1302,7 +1301,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         definitionId: "not-installed",
         requestId: "computer-missing-definition",
         runnerId: setup.runnerId,
-        tools: setup.tools("read"),
+        tools: null,
       }),
     ).rejects.toMatchObject({ code: "not_found", message: "not-installed is not installed" });
 
@@ -1316,7 +1315,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         definitionId: definition.id,
         requestId: "computer-unowned-runner",
         runnerId: deploymentRunnerId,
-        tools: setup.tools("read"),
+        tools: null,
       }),
     ).rejects.toMatchObject({
       code: "forbidden",
@@ -1338,7 +1337,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         definitionId: definition.id,
         requestId: "computer-revoked-runner",
         runnerId: revokedRunnerId,
-        tools: setup.tools("read"),
+        tools: null,
       }),
     ).rejects.toMatchObject({ code: "not_found" });
 
@@ -1355,7 +1354,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         definitionId: definition.id,
         requestId: "computer-disabled-definition",
         runnerId: setup.runnerId,
-        tools: setup.tools("read"),
+        tools: null,
       }),
     ).rejects.toMatchObject({ code: "not_found", message: "Messages is not installed" });
   });
@@ -1387,7 +1386,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "computer-request-create",
       runnerId: setup.runnerId,
-      tools: setup.tools("read"),
+      tools: null,
     });
     await expect(platform.requests.get(read.request.id)).resolves.toMatchObject({
       status: "fulfilled",
@@ -1401,7 +1400,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "computer-request-still-read",
       runnerId: setup.runnerId,
-      tools: setup.tools("read"),
+      tools: null,
     });
     await expect(platform.requests.get(write.request.id)).resolves.toMatchObject({
       status: "pending",
@@ -1414,7 +1413,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "computer-request-widen",
       runnerId: setup.runnerId,
-      tools: setup.tools("read-write"),
+      tools: null,
     });
     await expect(platform.requests.get(anotherRead.request.id)).resolves.toMatchObject({
       status: "fulfilled",
@@ -1457,7 +1456,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         definitionId: definition.id,
         requestId: `pin-${runnerId}-${access}`,
         runnerId,
-        tools: setup.tools(access),
+        tools: null,
       });
     const own = await connect(setup.runnerId, "read");
     const opened = await platform.integrationRequests.createIntegrationAccessRequest({
@@ -1522,7 +1521,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "presence-connect",
       runnerId: setup.runnerId,
-      tools: setup.tools("read-write"),
+      tools: null,
     });
     const open = async (callId: string, access: "read" | "read-write") =>
       (
@@ -1598,7 +1597,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         definitionId: definition.id,
         requestId,
         runnerId,
-        tools: setup.tools("read"),
+        tools: null,
       });
     const first = await connect(setup.runnerId, "connect-first-request-target");
     const secondRunnerId = createId("runner");
@@ -1663,7 +1662,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         definitionId: definition.id,
         requestId: "fulfillment-order-connect",
         runnerId: setup.runnerId,
-        tools: setup.tools("read"),
+        tools: null,
       });
       const grant = await platform.createGrant({
         access: "read",
@@ -1748,7 +1747,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "grant-tool-order-connect",
       runnerId: setup.runnerId,
-      tools: setup.tools("read"),
+      tools: null,
     });
     const grant = await platform.createGrant({
       access: "read",
@@ -1817,7 +1816,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "rename-environment-prefix",
       runnerId: setup.runnerId,
-      tools: setup.tools("read-write"),
+      tools: null,
     });
     const environmentId = await store.createEnvironment({
       kind: "local",
@@ -1995,7 +1994,6 @@ integration.sequential("PostgreSQL computer app connections", () => {
             version: "generation-order",
           },
           requestId: "installation-generation-order",
-          computerConnectionTools: (connectionId, access) => setup.tools(access)(connectionId),
           servers: [
             {
               connectionRequirement: { definitionId: definition.id, kind: "computer" },
@@ -2049,7 +2047,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "installation-revocation-order",
       runnerId: setup.runnerId,
-      tools: setup.tools("read-write"),
+      tools: null,
     });
     const barrier = pauseAfterLock(
       database,
@@ -2074,7 +2072,6 @@ integration.sequential("PostgreSQL computer app connections", () => {
           version: "replacement",
         },
         requestId: "installation-revocation-replace",
-        computerConnectionTools: (connectionId, access) => setup.tools(access)(connectionId),
         servers: [
           {
             connectionRequirement: { definitionId: definition.id, kind: "computer" },
@@ -2137,7 +2134,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "computer-channel-isolation",
       runnerId: setup.runnerId,
-      tools: setup.tools("read"),
+      tools: null,
     });
     const channels = new ChannelStore(database);
     await expect(
@@ -2853,7 +2850,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       definitionId: definition.id,
       requestId: "two-apps-messages",
       runnerId: setup.runnerId,
-      tools: setup.tools("read"),
+      tools: null,
     });
     expect(messages.connection.computer).toEqual({
       access: "read",
@@ -2927,7 +2924,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
           app: notes,
           requestId: "app-presence-wrong-definition",
           runnerId: setup.runnerId,
-          tools: setup.tools("read"),
+          tools: setup.gui.tools("read"),
         }),
         definitionDigest: integrationDefinitionDigest(definition),
         definitionId: definition.id,
@@ -4333,7 +4330,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         definitionId: definition.id,
         requestId: "messages-on",
         runnerId: setup.runnerId,
-        tools: setup.tools("read-write"),
+        tools: null,
       });
       expect(messages.sessionReset).toBeNull();
       const messagesLowered = await setApprovedComputerConnection({
@@ -4343,7 +4340,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         definitionId: definition.id,
         requestId: "messages-lower",
         runnerId: setup.runnerId,
-        tools: setup.tools("read"),
+        tools: null,
       });
       expect(messagesLowered.sessionReset).toBeNull();
     });

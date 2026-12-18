@@ -30,15 +30,7 @@ export function computerAppTools(
   blockedAt: string | null = null,
 ): readonly IntegrationToolMaterial[] {
   if (blockedAt !== null) return [];
-  return computerOperationTools(definition.config.operations, access, connectionId);
-}
-
-export function computerOperationTools(
-  operations: readonly ComputerAppOperation[],
-  access: IntegrationAccess,
-  connectionId: IntegrationConnectionId,
-): readonly IntegrationToolMaterial[] {
-  return operations
+  return definition.config.operations
     .filter((operation) => accessCoversEffect(access, operation.effect))
     .map((operation) => ({
       annotations: { readOnlyHint: operation.effect === "read" },

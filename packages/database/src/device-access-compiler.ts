@@ -17,10 +17,7 @@ import {
   type AccessDecision,
   type RuledDevice,
 } from "@opensteer/core";
-import {
-  computerAppTools,
-  computerOperationTools,
-} from "@opensteer/integration-core/computer-app-tools";
+import { computerAppTools } from "@opensteer/integration-core/computer-app-tools";
 import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
 import {
   canonicalDesktopAppIdentity,
@@ -188,8 +185,14 @@ export function prepareDeviceDefinition(input: {
   const summary = integrationDefinitionSummary(definition);
   const digest = integrationDefinitionDigest(definition);
   return {
-    computerConnectionTools: (connectionId: IntegrationConnectionId, access: IntegrationAccess) =>
-      computerAppTools(definition, access, connectionId),
+    ...(definition.config.kind
+      ? {
+          computerConnectionTools: (
+            connectionId: IntegrationConnectionId,
+            access: IntegrationAccess,
+          ) => computerAppTools(definition, access, connectionId),
+        }
+      : {}),
     installation: {
       description: definition.description,
       id: input.current?.id ?? createIntegrationId("installation"),
@@ -264,7 +267,7 @@ export async function compileComputerConnection(
     readonly ownerUserId: UserId;
     readonly preservePolicyRevision?: boolean;
     readonly rule?: AccessDecision | null;
-    readonly tools: SetComputerConnectionInput["tools"] | null;
+    readonly tools: SetComputerConnectionInput["tools"];
     readonly names?: string[] | null;
     readonly runner: LockedComputer;
     readonly target: ComputerConnectionTarget;
@@ -357,13 +360,15 @@ export async function compileComputerConnection(
     .where("id", "=", installed.serverId)
     .executeTakeFirstOrThrow();
   // First use under Automatic preserves any tool limit already attached to the app.
-  if (!allowed || input.tools) {
+  if (
+    (definition.id === "macos-app" || isPhoneDisplayDefinitionId(definition.id)) &&
+    (!allowed || input.tools)
+  ) {
     const tools =
       allowed && input.tools
-        ? (row.builtinOperations
-            ? computerOperationTools(row.builtinOperations, input.access, row.id)
-            : input.tools(row.id)
-          ).filter((t) => !row.computerTools || row.computerTools.includes(t.name))
+        ? input
+            .tools(row.id)
+            .filter((t) => !row.computerTools || row.computerTools.includes(t.name))
         : [];
     await upsertConnectionTools(
       transaction,
@@ -381,7 +386,7 @@ export async function compileComputerConnection(
 export async function saveBuiltinOperations(
   tx: Tx,
   runnerId: import("@opensteer/core").RunnerId,
-  operations: ReadonlyMap<string, ComputerRow["builtinOperations"]>,
+  operations: ReadonlyMap<string, NonNullable<ComputerRow["builtinOperations"]>>,
   current: () => boolean,
 ) {
   const deviceId = await getSelfDeviceId(tx, runnerId);
@@ -405,7 +410,7 @@ export async function saveBuiltinOperations(
     await tx
       .updateTable("integrationConnections")
       .set({
-        builtinOperations: list === null ? null : jsonValue(list),
+        builtinOperations: jsonValue(list),
         updatedAt: now,
       })
       .where("id", "=", row.id)
@@ -415,23 +420,6 @@ export async function saveBuiltinOperations(
       .set({ toolGeneration: sql`tool_generation + 1`, updatedAt: now })
       .where("id", "=", row.integrationServerId)
       .execute();
-    // Kept for 0.1.998: restore the catalog on downgrade until the last invoke peer retires.
-    const tools =
-      row.status === "connected"
-        ? computerOperationTools(
-            list ?? definition.config.operations,
-            row.computerAccess,
-            row.id,
-          ).filter((tool) => !row.computerTools || row.computerTools.includes(tool.name))
-        : [];
-    await upsertConnectionTools(
-      tx,
-      row.integrationServerId,
-      row.id,
-      { definitions: {}, tools },
-      now,
-      "delete",
-    );
   }
 }
 
@@ -562,7 +550,7 @@ export async function compileDeviceAccess(
     const current = target.current;
     const now = new Date();
     const row = await compileComputerConnection(tx, {
-      tools: (id) => computerAppTools(definition, access, id),
+      tools: definition.config.kind ? (id) => computerAppTools(definition, access, id) : null,
       target,
       app,
       access,

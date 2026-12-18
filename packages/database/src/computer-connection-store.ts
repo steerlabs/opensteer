@@ -1,3 +1,4 @@
+import { builtinPluginUpdate } from "@opensteer/core";
 import {
   compileDeviceAccess,
   deviceRules,
@@ -900,6 +901,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
     readonly connection: IntegrationConnectionSummary;
     readonly recordedAppName?: string | null;
     readonly tools?: readonly string[] | null;
+    readonly builtinUpdate?: string;
     readonly builtinOperations?:
       readonly import("@opensteer/integration-core").ComputerAppOperation[] | null;
     readonly deviceId: DeviceId;
@@ -926,6 +928,8 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
       .select(computerConnectionDeviceId.as("deviceId"))
       .select([
         "devices.name as runnerName",
+        "devices.platform",
+        "runners.capabilities as runnerCapabilities",
         "devices.createdAt as deviceAddedAt",
         "runners.deviceProfile",
         "runners.updateRequired",
@@ -966,7 +970,12 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
     return {
       access: row.computerAccess,
       tools: row.computerTools,
-      ...(row.builtinOperations ? { builtinOperations: row.builtinOperations } : {}),
+      ...(row.integrationDefinitionId === "macos-app" ||
+      isPhoneDisplayDefinitionId(row.integrationDefinitionId)
+        ? {}
+        : row.runnerCapabilities && !row.runnerCapabilities.includes("builtin-plugins-v1")
+          ? { builtinUpdate: builtinPluginUpdate(row.platform) }
+          : { builtinOperations: row.builtinOperations }),
       connection: integrationConnectionFromRow(row),
       ...(input.includeRecordedAppName ? { recordedAppName: row.recordedAppName ?? null } : {}),
       deviceId: row.deviceId,

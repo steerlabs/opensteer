@@ -158,6 +158,11 @@ import {
   pluginInstallationsMigrationName,
 } from "./plugin-installations-migration.js";
 export { pluginInstallationsMigrationName };
+import {
+  applyBuiltinToolsContract,
+  builtinToolsContractMigrationName,
+} from "./builtin-tools-contract-migration.js";
+export { builtinToolsContractMigrationName };
 import { applyTaskGroupOrder, taskGroupOrderMigrationName } from "./task-group-order-migration.js";
 import { applyTaskGroups, taskGroupsMigrationName } from "./task-groups-migration.js";
 export { taskGroupOrderMigrationName } from "./task-group-order-migration.js";
@@ -1738,6 +1743,7 @@ export function migrationProvider(options?: {
               [taskGroupOrderMigrationName]: { up: applyTaskGroupOrder },
               [builtinPluginToolsMigrationName]: { up: applyBuiltinPluginTools },
               [pluginInstallationsMigrationName]: { up: applyPluginInstallations },
+              [builtinToolsContractMigrationName]: { up: applyBuiltinToolsContract },
             }
           : {}),
       };
