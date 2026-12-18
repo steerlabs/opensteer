@@ -32,6 +32,9 @@ public final class HelperService: IPCServerDelegate {
   private var server: IPCServer?
   private var ticker: Timer?
   private var connections: [Int: IPCConnection] = [:]
+  /// The `plugins.mcp` calls under way on each connection, by request id: what `plugins.cancel`
+  /// and a closed connection stop.
+  private(set) var pluginCalls: [Int: [Int: PluginCallFence]] = [:]
   private var callsInFlight = 0
   private var idleSince: Date?
   /// The desktop is quitting, or another instance took the socket: the process
@@ -136,8 +139,12 @@ public final class HelperService: IPCServerDelegate {
     exitRequested = false
   }
 
+  /// Nobody is left to hear how a call on it ends, so none of them starts a change any more.
   public func connectionClosed(_ connection: IPCConnection) {
     connections[connection.id] = nil
+    for fence in pluginCalls.removeValue(forKey: connection.id)?.values ?? [:].values {
+      _ = fence.cancel()
+    }
   }
 
   public func connection(_ connection: IPCConnection, received frame: Data) {
@@ -146,9 +153,19 @@ public final class HelperService: IPCServerDelegate {
       connection.close()
       return
     }
+    // Held from the frame's arrival, so a `plugins.cancel` read after it always finds it.
+    let fence = request.method == "plugins.mcp" ? PluginCallFence() : nil
+    if let fence { pluginCalls[connection.id, default: [:]][request.id] = fence }
     callsInFlight += 1
+    var writeStart: (@Sendable () throws -> Void)?
+    if let fence { writeStart = { try fence.startWrite() } }
+    let budget = request.budget(receivedAt: receivedAt, writeStart: writeStart)
     Task {
-      let response = await answer(request, connection: connection, receivedAt: receivedAt)
+      let response = await answer(request, connection: connection, budget: budget)
+      if let fence, pluginCalls[connection.id]?[request.id] === fence {
+        pluginCalls[connection.id]?[request.id] = nil
+        if pluginCalls[connection.id]?.isEmpty == true { pluginCalls[connection.id] = nil }
+      }
       if let payload = encode(response) {
         connection.send(payload)
       } else {
@@ -170,11 +187,10 @@ public final class HelperService: IPCServerDelegate {
   }
 
   private func answer(
-    _ request: HelperRequest, connection: IPCConnection, receivedAt: Date
+    _ request: HelperRequest, connection: IPCConnection, budget: WorkBudget
   ) async -> HelperResponse {
     do {
-      return try await perform(
-        request, connection: connection, budget: request.budget(receivedAt: receivedAt))
+      return try await perform(request, connection: connection, budget: budget)
     } catch let error as HelperError {
       return .failure(id: request.id, error: error)
     } catch {
@@ -211,6 +227,11 @@ public final class HelperService: IPCServerDelegate {
           message: await responder.respond(
             pluginId: params.pluginId, message: params.message,
             scratchDirectory: params.scratchDirectory.map { URL(fileURLWithPath: $0) })))
+    case "plugins.cancel":
+      let params = try request.decodeParams(PluginsCancelParams.self)
+      // A call no longer held here has ended, and its answer is on its way.
+      let stopped = pluginCalls[connection.id]?[params.requestId]?.cancel() ?? true
+      return .success(id: request.id, result: PluginsCancelResult(stopped: stopped))
     case "imessage.account":
       return .success(id: request.id, result: try await imessage.account())
     case "imessage.poll":

@@ -23,8 +23,11 @@ struct HelperRequest: Decodable {
     return request
   }
 
-  func budget(receivedAt: Date) -> WorkBudget {
-    WorkBudget(requestEnd: timeoutMs.map { receivedAt.addingTimeInterval(Double($0) / 1_000) })
+  /// `writeStart` runs as a change begins and may refuse it, as a cancelled call's fence does.
+  func budget(receivedAt: Date, writeStart: (@Sendable () throws -> Void)? = nil) -> WorkBudget {
+    WorkBudget(
+      requestEnd: timeoutMs.map { receivedAt.addingTimeInterval(Double($0) / 1_000) },
+      writeStart: writeStart)
   }
 
   /// The parameters as the method's own type.
@@ -93,6 +96,42 @@ struct PluginsMcpParams: Decodable, Sendable {
 struct PluginsMcpResult: Encodable {
   /// Null for a notification, which has no answer.
   @Nullable var message: JSONValue?
+}
+
+/// `plugins.cancel`: the `plugins.mcp` request of the same connection to stop.
+struct PluginsCancelParams: Decodable, Sendable {
+  let requestId: Int
+}
+
+/// Whether nothing of that call can still change anything: stopped before a change, or ended.
+struct PluginsCancelResult: Encodable {
+  let stopped: Bool
+}
+
+/// One `plugins.mcp` call's write fence. Once it is cancelled the call can no longer start a
+/// change, and cancelling says whether one had already started.
+final class PluginCallFence: @unchecked Sendable {
+  static let cancelledSentence = "The call was stopped before anything was changed."
+
+  private let lock = NSLock()
+  private var cancelled = false
+  private var writing = false
+
+  /// `WorkBudget.startWrite`, as a change of this call begins.
+  func startWrite() throws {
+    try lock.withLock {
+      if cancelled { throw HelperError(.failed, Self.cancelledSentence) }
+      writing = true
+    }
+  }
+
+  /// True when no change of this call had started, and so none ever will.
+  func cancel() -> Bool {
+    lock.withLock {
+      cancelled = true
+      return !writing
+    }
+  }
 }
 
 /// `helper.exit`: whether the process goes, now that this desktop is quitting.

@@ -1021,6 +1021,49 @@ describe("ComputerUseBridgeServer", () => {
     expect(harness.permissionRequired).not.toHaveBeenCalled();
   });
 
+  it("stops a plugin call only for the connection that sent it, and while it runs", async () => {
+    const harness = await bridgeHarness();
+    const socket = await harness.connect(harness.token);
+    const ping = { message: { id: 7, jsonrpc: "2.0", method: "ping" }, pluginId: "apple-contacts" };
+    const release = harness.hold("plugins.mcp");
+    const running = socket.call(3, "plugins.mcp", ping);
+    await vi.waitFor(() => expect(harness.pluginCalls).toHaveLength(1));
+    // An id the connection never sent, or one that has ended, is nothing this desktop can vouch for.
+    expect(await socket.call(4, "plugins.cancel", { requestId: 99 })).toEqual({
+      id: 4,
+      kind: "response",
+      result: { stopped: false },
+    });
+    expect(await socket.call(5, "plugins.cancel", { requestId: 3 })).toMatchObject({
+      result: { stopped: true },
+    });
+    harness.pluginStopAnswer.stopped = false;
+    expect(await socket.call(6, "plugins.cancel", { requestId: 3 })).toMatchObject({
+      result: { stopped: false },
+    });
+    expect(harness.pluginCalls[0]!.stops).toBe(2);
+    release();
+    await running;
+    expect(await socket.call(7, "plugins.cancel", { requestId: 3 })).toMatchObject({
+      result: { stopped: false },
+    });
+    expect(harness.pluginCalls[0]!.stops).toBe(2);
+    // The ids are the Runner's: none reaches the helper as one of its own.
+    expect(harness.appleDataCalls.map(([method]) => method)).toEqual(["plugins.mcp"]);
+  });
+
+  it("stops a connection's plugin calls when it goes", async () => {
+    const harness = await bridgeHarness();
+    const socket = await harness.connect(harness.token);
+    const ping = { message: { id: 7, jsonrpc: "2.0", method: "ping" }, pluginId: "apple-contacts" };
+    harness.hold("plugins.mcp");
+    void socket.call(3, "plugins.mcp", ping);
+    await vi.waitFor(() => expect(harness.pluginCalls).toHaveLength(1));
+    expect(harness.pluginCalls[0]!.signal?.aborted).toBe(false);
+    socket.close();
+    await vi.waitFor(() => expect(harness.pluginCalls[0]!.signal?.aborted).toBe(true));
+  });
+
   it("lets no Runner ask macOS for a grant, or send a malformed plugin message", async () => {
     const harness = await bridgeHarness();
     const socket = await harness.connect(harness.token);
@@ -2118,6 +2161,10 @@ async function bridgeHarness(
   const calls: [string, unknown][] = [];
   /** What went to Opensteer Apple Data instead, with the deadline it was given. */
   const appleDataCalls: [string, unknown, number][] = [];
+  /** Each `plugins.mcp` call, and how often it was asked to stop. */
+  const pluginCalls: { params: unknown; signal: AbortSignal | undefined; stops: number }[] = [];
+  /** What the helper says when a plugin call is stopped. */
+  const pluginStopAnswer = { stopped: true };
   const requestOptions = new Map<string, ComputerUseHelperRequestOptions | undefined>();
   const handlers = new Map<string, (params: unknown) => unknown>();
   const failures = new Map<string, unknown>();
@@ -2197,6 +2244,17 @@ async function bridgeHarness(
       const failure = failures.get(method);
       if (failure) throw failure;
       return handlers.get(method)?.(params) ?? {};
+    },
+    pluginCall: (params, requested) => {
+      const call = { params, signal: requested.signal, stops: 0 };
+      pluginCalls.push(call);
+      return {
+        answer: appleData.request("plugins.mcp", params, requested),
+        stop: async () => {
+          call.stops += 1;
+          return pluginStopAnswer.stopped;
+        },
+      };
     },
   };
   const ownership = new ComputerUseSessionOwnership();
@@ -2307,6 +2365,8 @@ async function bridgeHarness(
   return {
     agentSessions: () => ownership.agentSessions(),
     appleDataCalls,
+    pluginCalls,
+    pluginStopAnswer,
     calls,
     closedSockets: () => closedSockets,
     connect: async (

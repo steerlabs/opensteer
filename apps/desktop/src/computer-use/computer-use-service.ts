@@ -798,6 +798,9 @@ export class ComputerUseService {
         ...(appleData.servesPlugins
           ? { servesPlugins: async () => (await appleData.servesPlugins?.()) === true }
           : {}),
+        ...(appleData.pluginCall
+          ? { pluginCall: (params, options) => appleData.pluginCall!(params, options) }
+          : {}),
       };
     const refuse = async (
       method: AppleDataBridgeMethod,

@@ -94,6 +94,7 @@ const appleOnly = new Set<ComputerUseHelperMethod | AppleDataBridgeMethod>([
   "imessage.poll",
   "imessage.send",
   "plugins.mcp",
+  "plugins.cancel",
   "point.pick",
   "view.open",
   "view.renew",

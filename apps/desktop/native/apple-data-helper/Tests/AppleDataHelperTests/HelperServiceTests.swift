@@ -56,6 +56,35 @@ private struct EchoProvider: DataProvider {
   }
 }
 
+/// A change held twice: before its write fence, and after it while the change is under way.
+private struct WritingProvider: DataProvider {
+  final class Count: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func add() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
+  }
+
+  let queued: Gate
+  let writing: Gate
+  let started = Count()
+  let refused = Count()
+  func invoke(
+    operation: String, arguments: [String: JSONValue], budget: WorkBudget
+  ) async throws -> JSONValue {
+    await queued.hold()
+    do {
+      try budget.startWrite()
+    } catch {
+      refused.add()
+      throw error
+    }
+    started.add()
+    await writing.hold()
+    return .string("written")
+  }
+}
+
 private final class ByteCount: @unchecked Sendable {
   private let lock = NSLock()
   private var bytes = 0
@@ -163,15 +192,16 @@ final class HelperServiceTests: XCTestCase {
   }
 
   private func start(
-    providers: [String: any DataProvider] = [:], grants: FakeGrants = FakeGrants([:])
+    providers: [String: any DataProvider] = [:], grants: FakeGrants = FakeGrants([:]),
+    tool: String = "look"
   ) throws -> HelperService {
     let service = HelperService(
       plane: DataPlane(
         tools: providers.mapValues { _ in
           [
             PluginTool(
-              name: "look", title: "Look", description: "Look at it.",
-              inputSchema: .object(["type": .string("object")]), readOnly: true)
+              name: tool, title: "Look", description: "Look at it.",
+              inputSchema: .object(["type": .string("object")]), readOnly: tool == "look")
           ]
         },
         grants: providers.mapValues { _ in DataAppGrants(read: [.contacts], write: [.contacts]) },
@@ -251,6 +281,159 @@ final class HelperServiceTests: XCTestCase {
     let finished = try await client.next()
     XCTAssertEqual(finished?["id"] as? Int, 1)
     XCTAssertEqual(looked(finished) as? String, "slow")
+  }
+
+  private func call(
+    _ app: String, _ tool: String, _ arguments: [String: Any] = [:]
+  ) -> [String: Any] {
+    [
+      "pluginId": app,
+      "message": [
+        "jsonrpc": "2.0", "id": tool, "method": "tools/call",
+        "params": ["name": tool, "arguments": arguments] as [String: Any],
+      ] as [String: Any],
+    ]
+  }
+
+  private func stopped(_ reply: [String: Any]?) -> Bool? {
+    (reply?["result"] as? [String: Any])?["stopped"] as? Bool
+  }
+
+  /// The tool error a call answered with.
+  private func toolError(_ reply: [String: Any]?) -> [String: String]? {
+    let message = (reply?["result"] as? [String: Any])?["message"] as? [String: Any]
+    let content = (message?["result"] as? [String: Any])?["structuredContent"] as? [String: Any]
+    return content?["error"] as? [String: String]
+  }
+
+  /// A call stopped before its change never makes it, and the stop says so at once.
+  func testACancelledCallNeverStartsItsChange() async throws {
+    let provider = WritingProvider(queued: Gate(), writing: Gate())
+    await provider.writing.open()
+    _ = try start(providers: ["app": provider], grants: FakeGrants([.contacts: .granted]))
+    let client = try connect()
+    try client.send(1, "plugins.mcp", look("app"))
+    await provider.queued.waitUntilHeld()
+    try client.send(2, "plugins.cancel", ["requestId": 1])
+    let cancelled = try await client.next()
+    XCTAssertEqual(cancelled?["id"] as? Int, 2)
+    XCTAssertEqual(stopped(cancelled), true)
+    await provider.queued.open()
+    let answered = try await client.next()
+    XCTAssertEqual(answered?["id"] as? Int, 1)
+    XCTAssertEqual(
+      toolError(answered), ["code": "failed", "message": PluginCallFence.cancelledSentence])
+    XCTAssertEqual(provider.started.value, 0)
+  }
+
+  /// A change already under way cannot be stopped, and the stop says that instead.
+  func testACancelAfterTheChangeStartedIsNotAStop() async throws {
+    let provider = WritingProvider(queued: Gate(), writing: Gate())
+    await provider.queued.open()
+    _ = try start(providers: ["app": provider], grants: FakeGrants([.contacts: .granted]))
+    let client = try connect()
+    try client.send(1, "plugins.mcp", look("app"))
+    await provider.writing.waitUntilHeld()
+    try client.send(2, "plugins.cancel", ["requestId": 1])
+    let underway = try await client.next()
+    XCTAssertEqual(stopped(underway), false)
+    await provider.writing.open()
+    let answered = try await client.next()
+    XCTAssertEqual(looked(answered) as? String, "written")
+    XCTAssertEqual(provider.started.value, 1)
+    // Ended, so nothing of it can change anything any more.
+    try client.send(3, "plugins.cancel", ["requestId": 1])
+    let ended = try await client.next()
+    XCTAssertEqual(stopped(ended), true)
+  }
+
+  /// Only the connection that sent a call can stop it.
+  func testACancelReachesOnlyItsOwnConnection() async throws {
+    let provider = WritingProvider(queued: Gate(), writing: Gate())
+    await provider.writing.open()
+    _ = try start(providers: ["app": provider], grants: FakeGrants([.contacts: .granted]))
+    let client = try connect()
+    let other = try connect()
+    try client.send(1, "plugins.mcp", look("app"))
+    await provider.queued.waitUntilHeld()
+    try other.send(1, "plugins.cancel", ["requestId": 1])
+    let elsewhere = try await other.next()
+    XCTAssertEqual(stopped(elsewhere), true)
+    await provider.queued.open()
+    let answered = try await client.next()
+    XCTAssertEqual(looked(answered) as? String, "written")
+    XCTAssertEqual(provider.started.value, 1)
+  }
+
+  /// The desktop that sent a call went: nobody hears how it ends, so it starts no change.
+  func testAClosedConnectionStopsItsCallsBeforeTheirChange() async throws {
+    let provider = WritingProvider(queued: Gate(), writing: Gate())
+    await provider.writing.open()
+    let service = try start(
+      providers: ["app": provider], grants: FakeGrants([.contacts: .granted]))
+    let client = try connect()
+    try client.send(1, "plugins.mcp", look("app"))
+    await provider.queued.waitUntilHeld()
+    XCTAssertEqual(service.pluginCalls.values.map(\.count), [1])
+    client.close()
+    var deadline = ContinuousClock.now + .seconds(5)
+    while !service.pluginCalls.isEmpty, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    await provider.queued.open()
+    deadline = ContinuousClock.now + .seconds(5)
+    while provider.refused.value == 0, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    XCTAssertEqual(provider.refused.value, 1)
+    XCTAssertEqual(provider.started.value, 0)
+  }
+
+  /// The reviewer's case: a send queued behind another Messages send is stopped while it waits,
+  /// and never reaches Messages once the one before it ends.
+  func testAQueuedMessagesSendThatIsCancelledNeverRuns() async throws {
+    let first = Gate()
+    final class Runs: @unchecked Sendable {
+      private let lock = NSLock()
+      private var texts: [String] = []
+      func add(_ text: String) { lock.withLock { texts.append(text) } }
+      var all: [String] { lock.withLock { texts } }
+    }
+    let runs = Runs()
+    let messages = MessagesProvider(
+      databasePath: "/does/not/matter", clock: DataClock(timeZone: TimeZone(identifier: "UTC")!),
+      automation: { .granted },
+      runOsascript: { request, _ in
+        runs.add(request.arguments[1])
+        if request.arguments[1] == "one" { await first.hold() }
+        return OsascriptOutcome(exitCode: 0)
+      })
+    _ = try start(
+      providers: ["apple-messages": messages], grants: FakeGrants([.contacts: .granted]),
+      tool: "send_message")
+    let client = try connect()
+    let to = ["conversationId": "iMessage;-;+15551234567"]
+    let send = { (text: String) in
+      self.call("apple-messages", "send_message", ["text": text, "to": to])
+    }
+    try client.send(1, "plugins.mcp", send("one"))
+    await first.waitUntilHeld()
+    try client.send(2, "plugins.mcp", send("two"))
+    try client.send(3, "plugins.cancel", ["requestId": 2])
+    let cancelled = try await client.next()
+    XCTAssertEqual(cancelled?["id"] as? Int, 3)
+    XCTAssertEqual(stopped(cancelled), true)
+    await first.open()
+    var answers: [Int: [String: Any]] = [:]
+    for _ in 0..<2 {
+      let next = try await client.next()
+      let reply = try XCTUnwrap(next)
+      answers[try XCTUnwrap(reply["id"] as? Int)] = reply
+    }
+    XCTAssertNil(toolError(answers[1]))
+    XCTAssertEqual(
+      toolError(answers[2]), ["code": "failed", "message": PluginCallFence.cancelledSentence])
+    XCTAssertEqual(runs.all, ["one"])
   }
 
   /// `data.invoke` went with the Homes that used it: a plugin is reached only through MCP.

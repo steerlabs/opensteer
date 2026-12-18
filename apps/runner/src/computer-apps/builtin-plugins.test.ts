@@ -9,7 +9,7 @@ import { createHostTransport } from "@opensteer/runner-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RunFiles } from "../attachments/run-files.js";
 import type { BuiltinPlugins } from "./builtin-plugins.js";
-import { ComputerUseBridgeError } from "./computer-use-bridge-client.js";
+import { ComputerUseBridgeError, computerUseRunnerGraceMs } from "./computer-use-bridge-client.js";
 import { LocalMcpServers, type LocalMcpFrame } from "./local-mcp-servers.js";
 import { prepareIntegrationsModule } from "./prepare.js";
 
@@ -161,10 +161,11 @@ describe("a plugin that comes with the Mac", () => {
     let signal: AbortSignal | undefined;
     const f = setup(async (_params, options) => {
       ({ signal } = options);
-      return await new Promise(() => undefined);
+      return await stoppable(options.signal, "stopped");
     });
     await f.open();
     f.send(call(1, "list_events"));
+    await vi.waitFor(() => expect(signal).toBeDefined());
     await f.servers.close({ sessionId });
     expect(signal?.aborted).toBe(true);
   });
@@ -307,6 +308,121 @@ describe("a plugin that comes with the Mac", () => {
     await f.servers.removePluginData("apple-calendar");
     f.send(call(1, "list_events"));
     expect(await f.reply(1)).toEqual(result(1, {}));
+  });
+});
+
+/**
+ * A call the Mac holds until it is stopped, answering a stop as the bridge does: `stopped` when
+ * nothing of it can change anything any more, `under way` when a change had started.
+ */
+async function stoppable(signal: AbortSignal, onStop: "stopped" | "under way"): Promise<never> {
+  return await new Promise<never>((_resolve, reject) => {
+    signal.addEventListener(
+      "abort",
+      () =>
+        reject(
+          onStop === "stopped"
+            ? new ComputerUseBridgeError("failed", "The request was cancelled.")
+            : new ComputerUseBridgeError("outcome-unknown", "The change may already be made."),
+        ),
+      { once: true },
+    );
+  });
+}
+
+/**
+ * Closing a session confirms nothing of it is still running: after a confirmed close, nothing
+ * from that session starts a change on the Mac. The Mac's own fence is the helper's; here, what
+ * the Runner concludes from what each call's stop answered.
+ */
+describe("closing a built-in plugin's session", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A Mac whose calls are each held until stopped, as `behaviour` says for that call's name. */
+  function heldMac(behaviour: Readonly<Record<string, "stopped" | "under way" | "lost">>) {
+    const reached = new Set<number>();
+    const f = setup(async ({ message }, { signal }) => {
+      reached.add(message.id as number);
+      const name = (message.params as { name: string }).name;
+      const how = behaviour[name]!;
+      if (how === "lost")
+        throw new ComputerUseBridgeError("outcome-unknown", "The Mac stopped answering.");
+      return await stoppable(signal, how);
+    });
+    return { ...f, reached: async (id: number) => await vi.waitFor(() => reached.has(id)) };
+  }
+
+  it("is confirmed with no call outstanding", async () => {
+    const f = setup(async ({ message }) => result(message.id, {}));
+    await f.open();
+    f.send(call(1, "list_events"));
+    await f.reply(1);
+    await expect(f.servers.close({ sessionId })).resolves.toBeUndefined();
+  });
+
+  it("is confirmed while a read is outstanding: the Mac stops it", async () => {
+    const f = heldMac({ list_events: "stopped" });
+    await f.open();
+    f.send(call(1, "list_events"));
+    await f.reached(1);
+    await expect(f.servers.close({ sessionId })).resolves.toBeUndefined();
+    // A withdrawn call is not answered.
+    expect(f.sent).toEqual([{ sessionId, type: "runner.integrations.mcp.opened" }]);
+  });
+
+  it("is confirmed while a write waits its turn: the Mac stops it before it starts", async () => {
+    const f = heldMac({ send_message: "stopped" });
+    await f.open("apple-messages");
+    f.send(call(1, "send_message", { text: "hi" }));
+    await f.reached(1);
+    await expect(f.servers.close({ sessionId })).resolves.toBeUndefined();
+  });
+
+  it("is not confirmed while a write is under way", async () => {
+    const f = heldMac({ list_events: "stopped", send_message: "under way" });
+    await f.open("apple-messages");
+    f.send(call(1, "list_events"));
+    f.send(call(2, "send_message", { text: "hi" }));
+    await f.reached(1);
+    await f.reached(2);
+    await expect(f.servers.close({ sessionId })).rejects.toThrow(
+      "The MCP session did not confirm it closed.",
+    );
+  });
+
+  it("is not confirmed after the bridge lost a call, until that call's deadline", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const f = heldMac({ send_message: "lost" });
+    await f.open("apple-messages");
+    f.send(call(1, "send_message", { text: "hi" }));
+    await f.reply(1);
+    await expect(f.servers.close({ sessionId })).rejects.toThrow();
+    // Past the deadline every hop holds the call to, and their grace, the Mac starts nothing.
+    const g = heldMac({ send_message: "lost" });
+    await g.open("apple-messages");
+    g.send(call(1, "send_message", { text: "hi" }));
+    await g.reply(1);
+    vi.setSystemTime(Date.now() + computerAppMaxTimeoutMs + computerUseRunnerGraceMs);
+    await expect(g.servers.close({ sessionId })).resolves.toBeUndefined();
+  });
+
+  it("says the same when the stream to the Home drops instead", async () => {
+    const confirmed = heldMac({ send_message: "stopped" });
+    await confirmed.open("apple-messages");
+    confirmed.send(call(1, "send_message", { text: "hi" }));
+    await confirmed.reached(1);
+    confirmed.servers.detach();
+    // The next stream asks after the session the dropped one held.
+    await expect(confirmed.servers.close({ sessionId })).resolves.toBeUndefined();
+
+    const unconfirmed = heldMac({ send_message: "under way" });
+    await unconfirmed.open("apple-messages");
+    unconfirmed.send(call(1, "send_message", { text: "hi" }));
+    await unconfirmed.reached(1);
+    unconfirmed.servers.detach();
+    await expect(unconfirmed.servers.close({ sessionId })).rejects.toThrow();
   });
 });
 

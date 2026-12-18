@@ -183,6 +183,93 @@ describe.skipIf(process.platform !== "darwin")("Opensteer Apple Data", () => {
     await expect(f.ping()).resolves.toEqual({ message: null });
   });
 
+  describe("a plugin call stopped", () => {
+    const send = {
+      message: {
+        id: 1,
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: { arguments: { text: "hi" }, name: "send_message" },
+      },
+      pluginId: "apple-messages",
+    };
+    /** A helper that holds every call, and answers a stop as `stopped` says. */
+    const holding = async (stopped: boolean | "quits") => {
+      const f = await setup();
+      f.helper.state.answer = (method) =>
+        method !== "plugins.cancel"
+          ? "never answers"
+          : stopped === "quits"
+            ? "quits"
+            : { result: { stopped } };
+      return f;
+    };
+    /** A call whose answer the test may leave unread: tearing down loses it. */
+    const start = (f: Awaited<ReturnType<typeof setup>>, signal?: AbortSignal) => {
+      const call = f.appleData.pluginCall(send, { ...f.deadline(), ...(signal ? { signal } : {}) });
+      call.answer.catch(() => undefined);
+      return call;
+    };
+    const written = async (f: Awaited<ReturnType<typeof setup>>) =>
+      await vi.waitFor(() => {
+        const frame = f.helper.frames.find(({ method }) => method === "plugins.mcp");
+        if (!frame) throw new Error("not written");
+        return frame.id;
+      });
+
+    it("asks the helper to stop it, by the id it was written with", async () => {
+      const f = await holding(true);
+      const call = start(f);
+      const id = await written(f);
+      expect(await call.stop()).toBe(true);
+      expect(f.helper.params("plugins.cancel")).toEqual([{ requestId: id }]);
+    });
+
+    it("says so when the helper's change was under way", async () => {
+      const f = await holding(false);
+      const call = start(f);
+      await written(f);
+      expect(await call.stop()).toBe(false);
+    });
+
+    it("cannot vouch for it once the helper is gone", async () => {
+      const f = await holding("quits");
+      const call = start(f);
+      await written(f);
+      expect(await call.stop()).toBe(false);
+      await expect(call.answer).rejects.toMatchObject({ code: "outcome-unknown" });
+      expect(await call.stop()).toBe(false);
+    });
+
+    it("never writes one stopped before it was sent", async () => {
+      const f = await setup({ running: false });
+      const call = start(f);
+      expect(await call.stop()).toBe(true);
+      await expect(call.answer).rejects.toMatchObject({ code: "failed" });
+      expect(f.helper.methods()).toEqual([]);
+    });
+
+    it("asks nothing of one the helper already answered", async () => {
+      const f = await setup();
+      f.helper.state.answer = () => ({ result: { message: null } });
+      const call = start(f);
+      await call.answer;
+      expect(await call.stop()).toBe(true);
+      expect(f.helper.methods()).toEqual(["plugins.mcp"]);
+    });
+
+    it("stops it when its signal aborts", async () => {
+      const f = await holding(true);
+      const abort = new AbortController();
+      start(f, abort.signal);
+      const id = await written(f);
+      abort.abort();
+      await vi.waitFor(() =>
+        expect(f.helper.params("plugins.cancel")).toEqual([{ requestId: id }]),
+      );
+    });
+  });
+
   it("sends nothing for a request whose time has passed", async () => {
     const f = await setup({ installed: false, running: false });
     await expect(

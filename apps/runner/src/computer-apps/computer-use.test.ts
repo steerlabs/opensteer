@@ -1946,6 +1946,106 @@ describe("computer use over the desktop bridge", () => {
     expect(paramsOf(bridge, "plugins.mcp")).toEqual(params);
   });
 
+  describe("withdrawing a built-in plugin's call", () => {
+    const sendCall = (id: number) => ({
+      message: {
+        id,
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: { arguments: { text: "hi" }, name: "send_message" },
+      },
+      pluginId: "apple-messages" as const,
+    });
+    const calls = (bridge: FakeBridge, method: string) =>
+      bridge.requests.filter((request) => request.method === method);
+
+    it("asks the desktop to stop it, and settles with what the desktop says", async () => {
+      const bridge = await startFakeBridge();
+      teardown.push(() => bridge.close());
+      const computerUse = new ComputerUseHandler({
+        bridge: { token: bridgeToken, url: bridge.url },
+      });
+      teardown.push(() => computerUse.close());
+      bridge.answer("plugins.mcp", () => "hold");
+      const stops = [true, false];
+      bridge.answer("plugins.cancel", () => ({ result: { stopped: stops.shift() } }));
+      const withdraw = async (id: number) => {
+        const abort = new AbortController();
+        const call = computerUse.pluginsMcp(sendCall(id), {
+          deadline: Date.now() + 5_000,
+          signal: abort.signal,
+        });
+        await vi.waitFor(() => expect(calls(bridge, "plugins.mcp")).toHaveLength(id));
+        abort.abort();
+        return await call.catch((error: unknown) => error);
+      };
+      // Stopped before its change: nothing of it happened.
+      expect(await withdraw(1)).toMatchObject({ code: "failed" });
+      // Its change was under way: it may have happened.
+      expect(await withdraw(2)).toMatchObject({ code: "outcome-unknown" });
+      // Each stop names the call by the id it was written with on this connection.
+      expect(calls(bridge, "plugins.cancel").map(({ params }) => params)).toEqual(
+        calls(bridge, "plugins.mcp").map(({ id }) => ({ requestId: id })),
+      );
+    });
+
+    it("withdraws one not yet written without asking the desktop anything", async () => {
+      const bridge = await startFakeBridge();
+      teardown.push(() => bridge.close());
+      const computerUse = new ComputerUseHandler({
+        bridge: { token: bridgeToken, url: bridge.url },
+      });
+      teardown.push(() => computerUse.close());
+      bridge.holdConnections();
+      const abort = new AbortController();
+      const call = computerUse.pluginsMcp(sendCall(1), {
+        deadline: Date.now() + 5_000,
+        signal: abort.signal,
+      });
+      await vi.waitFor(() => expect(bridge.heldConnections()).toBe(1));
+      abort.abort();
+      await expect(call).rejects.toMatchObject({ code: "failed" });
+      bridge.answer("plugins.mcp", () => ({ result: { message: null } }));
+      bridge.admitConnections();
+      await computerUse.pluginsMcp(
+        { message: { id: 2, jsonrpc: "2.0", method: "ping" }, pluginId: "apple-messages" },
+        { deadline: Date.now() + 5_000, signal: new AbortController().signal },
+      );
+      expect(bridge.requests.map(({ method }) => method)).toEqual(["plugins.mcp"]);
+    });
+
+    it("cannot be stopped once the desktop is gone, so it may have happened", async () => {
+      const bridge = await startFakeBridge();
+      teardown.push(() => bridge.close());
+      const computerUse = new ComputerUseHandler({
+        bridge: { token: bridgeToken, url: bridge.url },
+      });
+      teardown.push(() => computerUse.close());
+      bridge.answer("plugins.mcp", () => "hold");
+      bridge.answer("plugins.cancel", () => "hold");
+      const abort = new AbortController();
+      const call = computerUse
+        .pluginsMcp(sendCall(1), { deadline: Date.now() + 5_000, signal: abort.signal })
+        .catch((error: unknown) => error);
+      await vi.waitFor(() => expect(calls(bridge, "plugins.mcp")).toHaveLength(1));
+      abort.abort();
+      await vi.waitFor(() => expect(calls(bridge, "plugins.cancel")).toHaveLength(1));
+      bridge.dropSockets();
+      expect(await call).toMatchObject({ code: "outcome-unknown" });
+
+      // Lost before it was withdrawn, there is nobody left to ask.
+      const lost = computerUse
+        .pluginsMcp(sendCall(2), {
+          deadline: Date.now() + 5_000,
+          signal: new AbortController().signal,
+        })
+        .catch((error: unknown) => error);
+      await vi.waitFor(() => expect(calls(bridge, "plugins.mcp")).toHaveLength(2));
+      bridge.dropSockets();
+      expect(await lost).toMatchObject({ code: "outcome-unknown" });
+    });
+  });
+
   it("offers the Mac's own plugins only while its desktop says it can serve them", async () => {
     const bridge = await startFakeBridge();
     teardown.push(() => bridge.close());

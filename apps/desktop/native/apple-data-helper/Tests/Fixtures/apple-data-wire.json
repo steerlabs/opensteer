@@ -350,6 +350,14 @@
       },
       "timeoutMs" : 30000
     },
+    "plugins.cancel" : {
+      "id" : 14,
+      "method" : "plugins.cancel",
+      "params" : {
+        "requestId" : 13
+      },
+      "timeoutMs" : 5000
+    },
     "plugins.mcp" : {
       "id" : 13,
       "method" : "plugins.mcp",
@@ -427,6 +435,9 @@
     "imessage.send" : {
       "key" : "cdl_01J9Z6Q0Y2E8C9T8Q5V6X7W8Z0",
       "sentAt" : "2026-09-22T10:00:05Z"
+    },
+    "plugins.cancel" : {
+      "stopped" : true
     },
     "plugins.mcp" : {
       "message" : {
