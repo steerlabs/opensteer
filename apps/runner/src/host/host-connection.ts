@@ -1265,6 +1265,7 @@ export class ReconnectingHostConnection {
           ? [agentHomeFilesCapability, agentHomeTransferCapability]
           : []),
         ...(this.#supportsPowerState() ? [runnerPowerStateCapability] : []),
+        ...(this.#integrationsModule?.builtinPlugins ? ["builtin-plugins-v1" as const] : []),
         runnerPlannedStopCapability,
         ...(this.#agentsStoppedSince === undefined ? [] : [runnerAgentStopCapability]),
         ...(agents

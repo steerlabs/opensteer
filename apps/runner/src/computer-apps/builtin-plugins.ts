@@ -1,0 +1,248 @@
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
+import { parseComputerAppConfig } from "@opensteer/integration-core/computer-app";
+import {
+  ComputerUseDataAppIdSchema,
+  computerAppFrameFits,
+  computerUseMaxTimeoutMs,
+  type AppleDataPluginsMcpParams,
+  type ComputerAppFiles,
+} from "@opensteer/protocol";
+import { z } from "zod";
+import type { RunFiles } from "../attachments/run-files.js";
+import { ComputerUseBridgeError } from "./computer-use-bridge-client.js";
+import type { ComputerUseHandler } from "./computer-use-handler.js";
+import { ComputerAppError } from "./provider.js";
+
+type JsonObject = AppleDataPluginsMcpParams["message"];
+
+/** The plugins that come with this computer, as `builtin` MCP sessions reach them. */
+export interface BuiltinPlugins {
+  has(pluginId: string): boolean;
+  /** One JSON-RPC message in, at most one out; null for a notification. */
+  request(
+    params: AppleDataPluginsMcpParams,
+    options: { readonly deadline: number; readonly signal: AbortSignal },
+  ): Promise<JsonObject | null>;
+}
+
+/** A Mac's, which Opensteer Apple Data serves over the desktop's bridge. */
+export function macBuiltinPlugins(
+  computerUse: Pick<ComputerUseHandler, "pluginsMcp">,
+): BuiltinPlugins {
+  return {
+    has: (pluginId) => ComputerUseDataAppIdSchema.safeParse(pluginId).success,
+    request: async (params, options) => await computerUse.pluginsMcp(params, options),
+  };
+}
+
+export interface BuiltinSessionOptions {
+  readonly files: RunFiles | undefined;
+  /** A tool was refused for a macOS grant, so the app's readiness is worth reading again. */
+  readonly permissionRequired: () => void;
+}
+
+const idSchema = z.union([z.string(), z.number()]);
+const MessageSchema = z.record(z.string(), z.json());
+const CancelledSchema = z.object({
+  method: z.literal("notifications/cancelled"),
+  params: z.object({ requestId: idSchema }),
+});
+const ToolCallSchema = z.object({
+  id: idSchema,
+  method: z.literal("tools/call"),
+  params: z.looseObject({
+    arguments: z.record(z.string(), z.json()).optional(),
+    name: z.string(),
+  }),
+});
+const ToolRefusalSchema = z.object({
+  result: z.object({
+    isError: z.literal(true),
+    structuredContent: z.object({ error: z.object({ code: z.string() }) }),
+  }),
+});
+const ToolValueSchema = z.object({ result: z.object({ structuredContent: z.json() }) });
+
+/**
+ * The MCP session of one built-in plugin: no process, only messages carried to
+ * the app that serves it. A message that cannot be carried is answered here,
+ * in the words of the tool that was called, so the session goes on.
+ */
+export class BuiltinPluginTransport implements Transport {
+  onclose?: () => void;
+  onerror?: (error: Error) => void;
+  onmessage?: (message: JSONRPCMessage) => void;
+  readonly #pluginId: string;
+  readonly #plugins: BuiltinPlugins;
+  readonly #options: BuiltinSessionOptions;
+  readonly #inFlight = new Map<string | number, AbortController>();
+  readonly #closed = new AbortController();
+
+  constructor(pluginId: string, plugins: BuiltinPlugins, options: BuiltinSessionOptions) {
+    this.#pluginId = pluginId;
+    this.#plugins = plugins;
+    this.#options = options;
+  }
+
+  async start(): Promise<void> {}
+
+  async close(): Promise<void> {
+    this.#closed.abort();
+  }
+
+  async send(message: JSONRPCMessage): Promise<void> {
+    await this.deliver(message);
+  }
+
+  /** Settles once the message is answered; `files` are how a tool's files reach its task. */
+  async deliver(input: unknown, files?: ComputerAppFiles): Promise<void> {
+    const message = MessageSchema.parse(input);
+    const cancelled = CancelledSchema.safeParse(message);
+    if (cancelled.success) {
+      this.#inFlight.get(cancelled.data.params.requestId)?.abort();
+      return;
+    }
+    const id = idSchema.safeParse(message.id);
+    const abort = new AbortController();
+    if (id.success) this.#inFlight.set(id.data, abort);
+    const signal = AbortSignal.any([abort.signal, this.#closed.signal]);
+    try {
+      const reply = await this.#answer(message, files, signal);
+      // Nobody reads the answer to a request its caller withdrew.
+      if (!reply || signal.aborted) return;
+      const refusal = ToolRefusalSchema.safeParse(reply);
+      if (refusal.data?.result.structuredContent.error.code === "permission-required")
+        this.#options.permissionRequired();
+      this.onmessage?.(reply as JSONRPCMessage);
+    } finally {
+      if (id.success && this.#inFlight.get(id.data) === abort) this.#inFlight.delete(id.data);
+    }
+  }
+
+  async #answer(
+    message: JsonObject,
+    files: ComputerAppFiles | undefined,
+    signal: AbortSignal,
+  ): Promise<JsonObject | null> {
+    const carry = async (
+      message: JsonObject,
+      signal: AbortSignal,
+      scratchDirectory?: string,
+    ): Promise<JsonObject | null> =>
+      await this.#plugins.request(
+        {
+          message,
+          pluginId: this.#pluginId,
+          ...(scratchDirectory === undefined ? {} : { scratchDirectory }),
+        },
+        { deadline: Date.now() + computerUseMaxTimeoutMs, signal },
+      );
+    const call = ToolCallSchema.safeParse(message);
+    try {
+      const moves = call.success ? this.#moves(call.data, files) : undefined;
+      const reply =
+        call.success && moves
+          ? await this.#callWithFiles(message, call.data, moves, files, signal, carry)
+          : await carry(message, signal);
+      if (reply && !computerAppFrameFits({ message: reply, fence: "x".repeat(1_024) }))
+        throw new ComputerUseBridgeError("failed", "That answer is too large. Ask for less.");
+      return reply;
+    } catch (error) {
+      const id = idSchema.safeParse(message.id);
+      if (!id.success) return null;
+      const refusal =
+        error instanceof ComputerUseBridgeError || error instanceof ComputerAppError
+          ? { code: error.code, message: error.message }
+          : { code: "failed", message: "The request could not be completed." };
+      return call.success
+        ? toolReply(id.data, { error: refusal }, refusal.message, true)
+        : { jsonrpc: "2.0", id: id.data, error: { code: -32_603, message: refusal.message } };
+    }
+  }
+
+  /** Which way this call's files go, or undefined when it moves none. */
+  #moves(
+    call: z.infer<typeof ToolCallSchema>,
+    files: ComputerAppFiles | undefined,
+  ): "export" | "send" | undefined {
+    const definition = getDeviceDefinition(this.#pluginId);
+    const operation =
+      definition &&
+      parseComputerAppConfig(definition).operations.find(({ name }) => name === call.params.name);
+    if (operation?.files !== "send") return operation?.files;
+    const named = call.params.arguments?.files;
+    return files || (Array.isArray(named) && named.length > 0) ? "send" : undefined;
+  }
+
+  /** The same file handling an invoke has, around one `tools/call`. */
+  async #callWithFiles(
+    message: JsonObject,
+    call: z.infer<typeof ToolCallSchema>,
+    moves: "export" | "send",
+    files: ComputerAppFiles | undefined,
+    signal: AbortSignal,
+    carry: (
+      message: JsonObject,
+      signal: AbortSignal,
+      scratchDirectory: string,
+    ) => Promise<JsonObject | null>,
+  ): Promise<JsonObject | null> {
+    if (!this.#options.files)
+      throw new ComputerAppError("unsupported", "File movement needs an updated Runner.");
+    let refused: JsonObject | null | undefined;
+    try {
+      const value = await this.#options.files.invoke(
+        { arguments: call.params.arguments ?? {}, ...(files ? { files } : {}) },
+        moves,
+        {},
+        signal,
+        async (args, signal, { scratchDirectory }) => {
+          const reply = await carry(
+            { ...message, params: { ...call.params, arguments: args } },
+            signal,
+            scratchDirectory,
+          ).catch((error: unknown) => {
+            // Kept in the code the Mac gave it, which says whether it happened.
+            if (error instanceof ComputerUseBridgeError)
+              refused = toolReply(
+                call.id,
+                { error: { code: error.code, message: error.message } },
+                error.message,
+                true,
+              );
+            throw error;
+          });
+          const answered = ToolValueSchema.safeParse(reply);
+          if (!answered.success || ToolRefusalSchema.safeParse(reply).success) {
+            refused = reply;
+            throw new ComputerAppError("failed", "The tool refused the call.");
+          }
+          return answered.data.result.structuredContent;
+        },
+      );
+      return toolReply(call.id, value, JSON.stringify(value), false);
+    } catch (error) {
+      if (refused !== undefined) return refused;
+      throw error;
+    }
+  }
+}
+
+function toolReply(
+  id: string | number,
+  structuredContent: JsonObject[string],
+  text: string,
+  isError: boolean,
+): JsonObject {
+  return {
+    jsonrpc: "2.0",
+    id,
+    result: {
+      ...(isError ? { isError } : {}),
+      content: [{ type: "text", text }],
+      structuredContent,
+    },
+  };
+}

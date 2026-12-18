@@ -334,7 +334,10 @@ export class ComputerAppModuleHandler {
           event,
         }).catch(() => undefined);
     });
-    this.#localMcp?.attach((frame) => this.#send(stream, frame), this.#hostTransport);
+    this.#localMcp?.attach((frame) => this.#send(stream, frame), this.#hostTransport, {
+      files: this.#files,
+      permissionRequired: () => this.#queueInspection(stream),
+    });
     this.#inspection = Promise.resolve();
     this.#lastStatus = undefined;
     this.#queueInspection(stream);

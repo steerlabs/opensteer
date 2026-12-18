@@ -1930,6 +1930,22 @@ describe("computer use over the desktop bridge", () => {
     await standalone?.close?.();
   });
 
+  it("carries a built-in plugin's messages over the desktop's bridge", async () => {
+    const bridge = await startFakeBridge();
+    teardown.push(() => bridge.close());
+    const computerUse = new ComputerUseHandler({ bridge: { token: bridgeToken, url: bridge.url } });
+    teardown.push(() => computerUse.close());
+    const reply = { id: 1, jsonrpc: "2.0", result: {} };
+    bridge.answer("plugins.mcp", () => ({ result: { message: reply } }));
+    const params = {
+      message: { id: 1, jsonrpc: "2.0", method: "ping" },
+      pluginId: "apple-reminders" as const,
+    };
+    const options = { deadline: Date.now() + 5_000, signal: new AbortController().signal };
+    expect(await computerUse.pluginsMcp(params, options)).toEqual(reply);
+    expect(paramsOf(bridge, "plugins.mcp")).toEqual(params);
+  });
+
   it("publishes rapid session changes on the negotiated stream without inspecting providers again", async () => {
     const f = await setup({ withProvider: true, macSessionVersion: 1 });
     await eventually(() => expect(statuses(f.events)).toHaveLength(1));

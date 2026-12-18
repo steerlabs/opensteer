@@ -64,7 +64,7 @@ describe("an app the helper serves", () => {
       const provider = createHelperAppProvider("apple-contacts", port({ contacts }));
       expect(await provider.inspect()).toEqual([
         {
-          detail: "Reading Contacts needs macOS access to Contacts for Opensteer Computer Use.",
+          detail: "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data.",
           operation: "search_contacts",
           remedy: "contacts",
           state: "permission-required",
@@ -82,7 +82,7 @@ describe("an app the helper serves", () => {
       { detail: "Ready to read", operation: "query_messages", remedy: null, state: "ready" },
       { detail: "Ready to read", operation: "export_attachment", remedy: null, state: "ready" },
       {
-        detail: "Sending in Messages needs macOS Automation permission for Opensteer Computer Use.",
+        detail: "Sending in Messages needs macOS Automation permission for Opensteer Apple Data.",
         operation: "send_message",
         remedy: "automation",
         state: "permission-required",
@@ -93,7 +93,7 @@ describe("an app the helper serves", () => {
       port({ "full-disk-access": "denied" }),
     );
     expect((await unread.inspect())[0]).toEqual({
-      detail: "Reading Messages needs macOS Full Disk Access for Opensteer Computer Use.",
+      detail: "Reading Messages needs macOS Full Disk Access for Opensteer Apple Data.",
       operation: "query_messages",
       remedy: "full-disk-access",
       state: "permission-required",
@@ -106,7 +106,7 @@ describe("an app the helper serves", () => {
       const provider = createHelperAppProvider("apple-messages", helper);
       expect((await provider.inspect()).slice(0, 2)).toEqual(
         ["query_messages", "export_attachment"].map((operation) => ({
-          detail: "Reading Contacts needs macOS access to Contacts for Opensteer Computer Use.",
+          detail: "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data.",
           operation,
           remedy: "contacts",
           state: "permission-required",
@@ -120,7 +120,7 @@ describe("an app the helper serves", () => {
       ).rejects.toEqual(
         new ComputerAppError(
           "permission-required",
-          "Reading Contacts needs macOS access to Contacts for Opensteer Computer Use.",
+          "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data.",
         ),
       );
     }
@@ -139,7 +139,7 @@ describe("an app the helper serves", () => {
     vi.mocked(helper.dataInvoke).mockRejectedValue(
       new ComputerUseBridgeError(
         "permission-required",
-        "Reading Contacts needs macOS access to Contacts for Opensteer Computer Use.",
+        "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data.",
       ),
     );
     await expect(
@@ -152,7 +152,7 @@ describe("an app the helper serves", () => {
     ).rejects.toEqual(
       new ComputerAppError(
         "permission-required",
-        "Reading Contacts needs macOS access to Contacts for Opensteer Computer Use.",
+        "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data.",
       ),
     );
   });
@@ -215,7 +215,7 @@ describe("an app the helper serves", () => {
         new ComputerUseBridgeError("permission-required", "anything the helper said"),
         new ComputerAppError(
           "permission-required",
-          "Reading Contacts needs macOS access to Contacts for Opensteer Computer Use.",
+          "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data.",
         ),
       ],
       [

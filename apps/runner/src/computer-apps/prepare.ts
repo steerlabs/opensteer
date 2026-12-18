@@ -10,6 +10,7 @@ import {
 } from "@opensteer/protocol";
 import type { HostTransport } from "@opensteer/runner-client";
 import { IphoneScreenDriver } from "./iphone-screen-driver.js";
+import { macBuiltinPlugins, type BuiltinPlugins } from "./builtin-plugins.js";
 import { ComputerUseHandler } from "./computer-use-handler.js";
 import { LocalMcpServers } from "./local-mcp-servers.js";
 import type { ComputerAppProvider } from "./provider.js";
@@ -42,6 +43,8 @@ export interface PreparedIntegrationsModule {
   readonly onDescriptorChanged?: (listener: () => void) => () => void;
   /** The MCP servers this computer runs, on every platform the module is prepared on. */
   readonly localMcp: LocalMcpServers;
+  /** Present when this computer serves plugins of its own, which the hello then says. */
+  readonly builtinPlugins?: BuiltinPlugins;
   readonly providers: readonly ComputerAppProvider[];
   /** Releases what preparation opened. Called when the Runner stops. */
   readonly close?: () => Promise<void> | void;
@@ -107,6 +110,8 @@ export async function prepareIntegrationsModule(options: {
       // Older desktops do not offer iPhone control on this bridge.
     }
   }
+  // Only a Mac's desktop runs Opensteer Apple Data.
+  const builtinPlugins = computerUse && !portable ? macBuiltinPlugins(computerUse) : undefined;
   const providers = computerAppProviders(
     platform,
     computerUse
@@ -184,7 +189,9 @@ export async function prepareIntegrationsModule(options: {
     ...(phoneScreens ? { phoneScreens } : {}),
     ...(computerUse ? { computerUse } : {}),
     ...(computerUse && portable ? { windowVideo: () => computerUse.streamsWindowVideo() } : {}),
+    ...(builtinPlugins ? { builtinPlugins } : {}),
     localMcp: new LocalMcpServers({
+      ...(builtinPlugins ? { builtin: builtinPlugins } : {}),
       ...(options.hostTransport ? { hostTransport: options.hostTransport } : {}),
       stateDirectory: path.join(options.dataDirectory, "private", "harness-state"),
     }),

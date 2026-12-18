@@ -29,7 +29,9 @@ import {
   ComputerUseDispatchObserveParamsSchema,
   ComputerUseInstalledAppsParamsSchema,
   ComputerUseResolveAppParamsSchema,
+  appleDataHelperResults,
   computerUseHelperResults,
+  type AppleDataPluginsMcpParams,
   computerUseRequestMayHaveEffect,
   type ComputerUseBridgeEvent,
   type ComputerUseBridgeMethod as AllComputerUseBridgeMethods,
@@ -83,6 +85,7 @@ const imessageSendTimeoutMs = 45_000;
 
 const bridgeResults = {
   ...computerUseHelperResults,
+  ...appleDataHelperResults,
   // The bridge's own answer: a desktop with a v12 driver names it to a Runner that opted in.
   "permissions.get": ComputerUseBridgePermissionsResultSchema,
   ...computerUseBridgePasswordsResults,
@@ -529,6 +532,14 @@ export class ComputerUseHandler {
     options: RequestOptions,
   ): Promise<ComputerAppValue> {
     return (await this.#request("data.invoke", params, options)).value;
+  }
+
+  /** One JSON-RPC message of a plugin that comes with this Mac, and its answer. */
+  async pluginsMcp(
+    params: AppleDataPluginsMcpParams,
+    options: RequestOptions,
+  ): Promise<AppleDataPluginsMcpParams["message"] | null> {
+    return (await this.#request("plugins.mcp", params, options)).message;
   }
 
   /** The Apple account this Mac's Messages uses for iMessage, and its newest row. */

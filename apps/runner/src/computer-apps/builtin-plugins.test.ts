@@ -1,0 +1,370 @@
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createIntegrationId } from "@opensteer/integration-core";
+import { type ComputerAppFiles } from "@opensteer/protocol";
+import { createHostTransport } from "@opensteer/runner-client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { RunFiles } from "../attachments/run-files.js";
+import type { BuiltinPlugins } from "./builtin-plugins.js";
+import { ComputerUseBridgeError } from "./computer-use-bridge-client.js";
+import { LocalMcpServers, type LocalMcpFrame } from "./local-mcp-servers.js";
+import { prepareIntegrationsModule } from "./prepare.js";
+
+const sessionId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const run = { run: { bindingGeneration: 1, runId: "run" } } as unknown as ComputerAppFiles;
+
+const roots: string[] = [];
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
+});
+async function temporary() {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "builtin-plugins-")));
+  roots.push(root);
+  return root;
+}
+
+type Request = BuiltinPlugins["request"];
+
+/** One Mac's built-in plugins, answered by `request`, and the frames its sessions sent back. */
+function setup(
+  request: Request,
+  options: { readonly files?: RunFiles; readonly stateDirectory?: string } = {},
+) {
+  const sent: LocalMcpFrame[] = [];
+  const permissionRequired = vi.fn();
+  const asked = vi.fn(request);
+  const servers = new LocalMcpServers({
+    builtin: { has: (pluginId) => pluginId.startsWith("apple-"), request: asked },
+    ...(options.stateDirectory ? { stateDirectory: options.stateDirectory } : {}),
+  });
+  servers.attach(
+    async (frame) => {
+      sent.push(frame);
+    },
+    undefined,
+    { files: options.files, permissionRequired },
+  );
+  return {
+    asked,
+    open: (pluginId = "apple-calendar", id = sessionId) => servers.open(openFrame(pluginId, id)),
+    permissionRequired,
+    send: (message: unknown, files?: ComputerAppFiles) =>
+      servers.message({
+        message,
+        sessionId,
+        ...(files ? { files } : {}),
+      } as unknown as Parameters<LocalMcpServers["message"]>[0]),
+    sent,
+    servers,
+    reply: async (id: number) =>
+      await vi.waitFor(() => {
+        const frame = sent.find(
+          (frame) =>
+            frame.type === "runner.integrations.mcp.message" &&
+            (frame.message as { id?: unknown }).id === id,
+        );
+        if (frame?.type !== "runner.integrations.mcp.message") throw new Error(`No answer ${id}`);
+        return frame.message as Record<string, unknown>;
+      }),
+  };
+}
+
+function openFrame(pluginId: string, id = sessionId): Parameters<LocalMcpServers["open"]>[0] {
+  return {
+    launch: { pluginId, type: "builtin" },
+    serverId: createIntegrationId("server"),
+    sessionId: id,
+  } as unknown as Parameters<LocalMcpServers["open"]>[0];
+}
+
+const call = (id: number, name: string, args: object = {}) => ({
+  id,
+  jsonrpc: "2.0",
+  method: "tools/call",
+  params: { arguments: args, name },
+});
+const result = (
+  id: unknown,
+  structuredContent: Record<string, string | number | boolean | string[]>,
+) => ({
+  id: id as number,
+  jsonrpc: "2.0",
+  result: { content: [], structuredContent },
+});
+
+describe("a plugin that comes with the Mac", () => {
+  it("opens, carries each message to the Mac and its answer back, and closes", async () => {
+    const f = setup(async ({ message }) =>
+      message.id === undefined ? null : { id: message.id, jsonrpc: "2.0", result: { tools: [] } },
+    );
+    await f.open();
+    expect(f.sent).toEqual([{ sessionId, type: "runner.integrations.mcp.opened" }]);
+
+    f.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    f.send({ id: 1, jsonrpc: "2.0", method: "tools/list" });
+    expect(await f.reply(1)).toEqual({ id: 1, jsonrpc: "2.0", result: { tools: [] } });
+    expect(f.asked.mock.calls.map(([params]) => params)).toEqual([
+      {
+        message: { jsonrpc: "2.0", method: "notifications/initialized" },
+        pluginId: "apple-calendar",
+      },
+      { message: { id: 1, jsonrpc: "2.0", method: "tools/list" }, pluginId: "apple-calendar" },
+    ]);
+    // A notification has no answer, so only the request was answered.
+    expect(f.sent).toHaveLength(2);
+
+    await f.servers.close({ sessionId });
+    f.send({ id: 2, jsonrpc: "2.0", method: "ping" });
+    expect(f.asked).toHaveBeenCalledTimes(2);
+    // The Host may open the same session again once it is closed.
+    await f.open();
+    expect(f.sent.at(-1)).toEqual({ sessionId, type: "runner.integrations.mcp.opened" });
+  });
+
+  it("closes a key it does not know as unapproved", async () => {
+    const f = setup(async () => null);
+    await f.open("windows-mail");
+    expect(f.sent).toMatchObject([
+      { error: { code: "unapproved" }, sessionId, type: "runner.integrations.mcp.closed" },
+    ]);
+    expect(f.asked).not.toHaveBeenCalled();
+  });
+
+  it("answers requests side by side, and stops one its caller withdrew", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let withdrawn: AbortSignal | undefined;
+    const f = setup(async ({ message }, { signal }) => {
+      if (message.id === 1) {
+        withdrawn = signal;
+        await held;
+      }
+      return result(message.id, {});
+    });
+    await f.open();
+    f.send(call(1, "list_events"));
+    f.send(call(2, "list_calendars"));
+    await f.reply(2);
+    f.send({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } });
+    expect(withdrawn?.aborted).toBe(true);
+    release();
+    f.send(call(3, "list_calendars"));
+    await f.reply(3);
+    expect(f.sent).toHaveLength(3);
+  });
+
+  it("stops what is under way when the session ends", async () => {
+    let signal: AbortSignal | undefined;
+    const f = setup(async (_params, options) => {
+      ({ signal } = options);
+      return await new Promise(() => undefined);
+    });
+    await f.open();
+    f.send(call(1, "list_events"));
+    await f.servers.close({ sessionId });
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it("says why the Mac could not answer, and the session goes on", async () => {
+    let failing = true;
+    const f = setup(async ({ message }) => {
+      if (failing) throw new ComputerUseBridgeError("failed", "Opensteer Apple Data stopped.");
+      return result(message.id, { events: [] });
+    });
+    await f.open();
+    f.send(call(1, "list_events"));
+    expect(await f.reply(1)).toEqual({
+      id: 1,
+      jsonrpc: "2.0",
+      result: {
+        content: [{ text: "Opensteer Apple Data stopped.", type: "text" }],
+        isError: true,
+        structuredContent: { error: { code: "failed", message: "Opensteer Apple Data stopped." } },
+      },
+    });
+    f.send({ id: 2, jsonrpc: "2.0", method: "tools/list" });
+    expect(await f.reply(2)).toEqual({
+      error: { code: -32_603, message: "Opensteer Apple Data stopped." },
+      id: 2,
+      jsonrpc: "2.0",
+    });
+    failing = false;
+    f.send(call(3, "list_events"));
+    expect(await f.reply(3)).toEqual(result(3, { events: [] }));
+  });
+
+  it("answers for a result too large to carry", async () => {
+    const f = setup(async ({ message }) =>
+      result(message.id, { text: "x".repeat(9 * 1_024 * 1_024) }),
+    );
+    await f.open();
+    f.send(call(1, "list_events"));
+    expect(await f.reply(1)).toMatchObject({
+      result: { isError: true, structuredContent: { error: { code: "failed" } } },
+    });
+  });
+
+  it("reads the app's readiness again after a refusal for a macOS grant", async () => {
+    const refused = {
+      id: 1,
+      jsonrpc: "2.0",
+      result: {
+        content: [],
+        isError: true,
+        structuredContent: {
+          error: { code: "permission-required", message: "Needs Calendars.", remedy: "calendars" },
+        },
+      },
+    };
+    const f = setup(async () => refused);
+    await f.open();
+    f.send(call(1, "list_events"));
+    expect(await f.reply(1)).toEqual(refused);
+    expect(f.permissionRequired).toHaveBeenCalledOnce();
+  });
+
+  it("keeps its session, and makes no data folder, when a plugin's data is removed", async () => {
+    const stateDirectory = await temporary();
+    const f = setup(async ({ message }) => result(message.id, {}), { stateDirectory });
+    await f.open();
+    await f.servers.removePluginData("apple-calendar");
+    f.send(call(1, "list_events"));
+    expect(await f.reply(1)).toEqual(result(1, {}));
+  });
+});
+
+describe("a built-in tool that moves files", () => {
+  async function files() {
+    const root = await temporary();
+    const workspace = path.join(root, "workspace");
+    const attachments = path.join(root, "attachments");
+    await mkdir(workspace);
+    return {
+      attachments,
+      files: new RunFiles({
+        dataDirectory: path.join(root, "private"),
+        helperBinary: fileURLToPath(
+          new URL("../../native-fs-helper/opensteer-native-fs", import.meta.url),
+        ),
+        hostTransport: createHostTransport({
+          hostOrigin: new URL("http://localhost"),
+          mode: "development",
+        }),
+        port: {
+          withRunFiles: async (_execution, signal, work) =>
+            await work({ directory: attachments, roots: [workspace], signal }),
+        },
+      }),
+      workspace,
+    };
+  }
+
+  it("gives an exported attachment to the task that asked for it", async () => {
+    const { attachments, files: runFiles } = await files();
+    const f = setup(
+      async ({ message, scratchDirectory }) => {
+        await writeFile(path.join(scratchDirectory!, "export"), "photo");
+        return result(message.id, {
+          file: "export",
+          mediaType: "image/jpeg",
+          name: "photo.jpg",
+          sizeBytes: 5,
+        });
+      },
+      { files: runFiles },
+    );
+    await f.open("apple-messages");
+    f.send(call(1, "export_attachment", { attachmentId: "a" }), run);
+    const { structuredContent } = (await f.reply(1)).result as {
+      structuredContent: { path: string };
+    };
+    expect(structuredContent.path).toContain(path.join(attachments, "exports"));
+    expect(await readFile(structuredContent.path, "utf8")).toBe("photo");
+
+    // Without a task there is nowhere to put the file, and the Mac is not asked.
+    f.send(call(2, "export_attachment", { attachmentId: "a" }));
+    expect(await f.reply(2)).toMatchObject({ result: { isError: true } });
+    expect(f.asked).toHaveBeenCalledOnce();
+  });
+
+  it("stages a message's files, and says when a send may have happened", async () => {
+    const { files: runFiles, workspace } = await files();
+    await writeFile(path.join(workspace, "chart.png"), "png");
+    let lost = false;
+    const f = setup(
+      async ({ message, scratchDirectory }) => {
+        const { arguments: args } = message.params as { arguments: { files: string[] } };
+        expect(args.files).toEqual(["chart.png"]);
+        expect(await readFile(path.join(scratchDirectory!, "chart.png"), "utf8")).toBe("png");
+        if (lost)
+          throw new ComputerUseBridgeError("outcome-unknown", "The send may have happened.");
+        return result(message.id, { accepted: true });
+      },
+      { files: runFiles },
+    );
+    await f.open("apple-messages");
+    f.send(call(1, "send_message", { files: ["chart.png"] }), run);
+    expect(await f.reply(1)).toMatchObject({ result: { structuredContent: { accepted: true } } });
+    lost = true;
+    f.send(call(2, "send_message", { files: ["chart.png"] }), run);
+    expect(await f.reply(2)).toMatchObject({
+      result: { isError: true, structuredContent: { error: { code: "outcome-unknown" } } },
+    });
+  });
+
+  it("passes on the tool's own refusal", async () => {
+    const { files: runFiles } = await files();
+    const refused = {
+      id: 1,
+      jsonrpc: "2.0",
+      result: {
+        content: [],
+        isError: true,
+        structuredContent: { error: { code: "not-found", message: "No such attachment." } },
+      },
+    };
+    const f = setup(async () => refused, { files: runFiles });
+    await f.open("apple-messages");
+    f.send(call(1, "export_attachment", { attachmentId: "a" }), run);
+    expect(await f.reply(1)).toEqual(refused);
+  });
+});
+
+describe("which computers have built-in plugins", () => {
+  it.each([
+    { bridge: true, has: true, platform: "darwin" },
+    { bridge: false, has: false, platform: "darwin" },
+    { bridge: true, has: false, platform: "win32" },
+    { bridge: true, has: false, platform: "linux" },
+  ] as const)("$platform with a desktop bridge $bridge: $has", async (device) => {
+    const prepared = await prepareIntegrationsModule({
+      ...(device.bridge
+        ? { computerUseBridge: { token: "b".repeat(43), url: new URL("http://127.0.0.1:1") } }
+        : {}),
+      dataDirectory: await temporary(),
+      platform: device.platform,
+    });
+    try {
+      expect(prepared!.builtinPlugins !== undefined).toBe(device.has);
+      const sent: LocalMcpFrame[] = [];
+      prepared!.localMcp.attach(async (frame) => {
+        sent.push(frame);
+      });
+      await prepared!.localMcp.open(openFrame("apple-contacts"));
+      await prepared!.localMcp.open(
+        openFrame("not-a-plugin", "eeeeeeee-eeee-4eee-8eee-000000000002"),
+      );
+      expect(sent.map((frame) => ("error" in frame ? frame.error?.code : "opened"))).toEqual([
+        device.has ? "opened" : "unapproved",
+        "unapproved",
+      ]);
+    } finally {
+      prepared!.localMcp.detach();
+      await prepared!.close?.();
+    }
+  });
+});

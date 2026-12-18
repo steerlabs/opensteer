@@ -15,7 +15,7 @@ import {
   type ComputerAppProviderErrorCode,
 } from "./provider.js";
 
-/** What an app the helper serves needs of this Mac's computer-use bridge. */
+/** What an app the helper serves needs of this Mac's desktop bridge. */
 export type HelperDataPort = Pick<ComputerUseHandler, "dataGrants" | "dataInvoke">;
 
 /**
@@ -25,11 +25,11 @@ export type HelperDataPort = Pick<ComputerUseHandler, "dataGrants" | "dataInvoke
  * those lists and only the helper is the answer; it matches the helper's own.
  */
 const grantSentences: Readonly<Record<ComputerUseDataGrant, string>> = {
-  automation: "Sending in Messages needs macOS Automation permission for Opensteer Computer Use.",
-  calendars: "Calendar needs macOS full access to calendars for Opensteer Computer Use.",
-  contacts: "Reading Contacts needs macOS access to Contacts for Opensteer Computer Use.",
-  "full-disk-access": "Reading Messages needs macOS Full Disk Access for Opensteer Computer Use.",
-  reminders: "Reminders needs macOS full access to reminders for Opensteer Computer Use.",
+  automation: "Sending in Messages needs macOS Automation permission for Opensteer Apple Data.",
+  calendars: "Calendar needs macOS full access to calendars for Opensteer Apple Data.",
+  contacts: "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data.",
+  "full-disk-access": "Reading Messages needs macOS Full Disk Access for Opensteer Apple Data.",
+  reminders: "Reminders needs macOS full access to reminders for Opensteer Apple Data.",
 };
 
 /**
