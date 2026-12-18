@@ -137,11 +137,17 @@ async function stoppedTask(
 ) {
   const task = await limitedTask(fixture, options.name);
   const { run } = await task.send("Build it");
+  const startedAt = new Date(Date.now() - hour);
+  await task.database
+    .updateTable("runs")
+    .set({ createdAt: startedAt })
+    .where("id", "=", run.id)
+    .execute();
   const held = [];
   for (const text of options.held ?? []) held.push((await task.queue(text)).message.id);
   const resetAt = iso(resetMs);
   await task.fail(run.id, {
-    endedAt: Date.now() - hour,
+    endedAt: startedAt.getTime(),
     failure: { usageLimitResetAt: resetAt, providerCode: CHATGPT_USAGE_LIMIT_CODE },
   });
   const set = (autoResume: boolean, idempotencyKey: string, overrides: { resetAt?: string } = {}) =>
@@ -197,7 +203,9 @@ describeStore("a Run that fails on a usage limit", (it) => {
     expect((await task.runs()).map(({ status }) => status)).toEqual(["failed"]);
   });
 
-  it("belongs to the account it ran on", async ({ storeFixture }) => {
+  it("continues on another account, and keeps a same-account model switch stopped", async ({
+    storeFixture,
+  }) => {
     const task = await stoppedTask(storeFixture, Date.now() + hour);
     await task.set(true, "arm");
     const other = await task.store.createHarnessInstance({
@@ -213,55 +221,110 @@ describeStore("a Run that fails on a usage limit", (it) => {
       expectedRevisions: new Map([[other.id, other.runtimeRevision]]),
     });
     const move = async (
+      target: Awaited<ReturnType<typeof stoppedTask>>,
       harnessInstanceId: Thread["harnessInstanceId"],
       key: string,
       modelSelection = testModelSelection,
     ) => {
-      const session = await task.database
+      const session = await target.database
         .selectFrom("providerSessions")
         .select("id")
-        .where("threadId", "=", task.thread.id)
+        .where("threadId", "=", target.thread.id)
         .where("active", "=", true)
         .executeTakeFirst();
-      return (
-        await task.store.updateThreadExecutionSelection({
-          threadId: task.thread.id,
-          requestedBy: task.userId,
-          harnessInstanceId,
-          continuationIdentity: testContinuationIdentity,
-          continuation: { expectedProviderSessionId: session?.id ?? null },
-          modelSelection,
-          idempotencyKey: key,
-        })
-      ).thread;
+      return target.store.updateThreadExecutionSelection({
+        threadId: target.thread.id,
+        requestedBy: target.userId,
+        harnessInstanceId,
+        continuationIdentity: testContinuationIdentity,
+        continuation: { expectedProviderSessionId: session?.id ?? null },
+        modelSelection,
+        idempotencyKey: key,
+      });
     };
 
-    expect(await move(other.id, "switch")).toMatchObject({
+    // Another model on the limited account gives up an active schedule, keeps calling it off,
+    // and stays stopped on the limit.
+    const model = (modelId: string) =>
+      ModelSelectionSchema.parse({ ...testModelSelection, modelId });
+    expect(
+      (await move(task, task.harnessInstance.id, "model-1", model("other"))).thread,
+    ).toMatchObject({
+      status: "failed",
+      usageLimitResetAt: task.resetAt,
+      limitRecovery: null,
+    });
+    await task.set(false, "call-off");
+    expect(
+      (await move(task, task.harnessInstance.id, "model-2", model("third"))).thread,
+    ).toMatchObject({
+      status: "failed",
+      limitRecovery: { autoResume: false },
+    });
+
+    // Switching to another account clears the limit and immediately continues the task once.
+    const switched = await move(task, other.id, "switch");
+    expect(switched.wasDuplicate).toBe(false);
+    expect(switched.thread).toMatchObject({
       harnessInstanceId: other.id,
+      status: "running",
       usageLimitResetAt: null,
       failureProviderCode: null,
       limitRecovery: null,
     });
     expect((await listLimitRecoveryCandidates(task.database)).candidates).toEqual([]);
+    expect((await task.runs()).map(({ status }) => status)).toEqual(["failed", "queued"]);
+    expect(await task.continuations()).toMatchObject([
+      { kind: "continuation", author: { kind: "platform", cause: usageLimitContinuationCause } },
+    ]);
     await expect(task.set(true, "arm-old-account")).rejects.toMatchObject({ code: "conflict" });
+    // Replaying the same switch command returns the current task without starting a second Run.
+    expect(await move(task, other.id, "switch")).toMatchObject({
+      wasDuplicate: true,
+      thread: { harnessInstanceId: other.id, status: "running" },
+    });
+    expect(await task.runs()).toHaveLength(2);
 
-    // Back on the limited account its limit still stands; the schedule was given up with the move.
-    expect(await move(task.harnessInstance.id, "switch-back")).toMatchObject({
-      usageLimitResetAt: task.resetAt,
+    // Switching accounts when held messages are waiting unpauses and runs them on the new account.
+    const withHeld = await stoppedTask(storeFixture, Date.now() + hour, {
+      name: "switch-held",
+      held: ["Ship the follow-up"],
+    });
+    expect((await withHeld.read()).inputQueuePaused).toBe(true);
+    expect((await move(withHeld, other.id, "switch-held")).thread).toMatchObject({
+      harnessInstanceId: other.id,
+      status: "running",
+      inputQueuePaused: false,
+      usageLimitResetAt: null,
       limitRecovery: null,
     });
+    expect(await withHeld.runs()).toMatchObject([
+      { status: "failed" },
+      { status: "queued", seedInputId: withHeld.held[0] },
+    ]);
+    expect(await withHeld.continuations()).toEqual([]);
 
-    // Another model on that account gives up the schedule, but not the choice to have none.
-    const model = (modelId: string) =>
-      ModelSelectionSchema.parse({ ...testModelSelection, modelId });
-    await task.set(true, "arm-again");
-    expect(await move(task.harnessInstance.id, "model-1", model("other"))).toMatchObject({
-      usageLimitResetAt: task.resetAt,
+    // A Done task does not auto-resume on an account switch; moving back restores its limit fact.
+    const finished = await stoppedTask(storeFixture, Date.now() + hour, { name: "switch-done" });
+    await finished.set(true, "arm-done");
+    await finished.store.setThreadDone({
+      done: true,
+      threadId: finished.thread.id,
+      requestedBy: finished.userId,
+      idempotencyKey: "mark-done",
+    });
+    expect((await move(finished, other.id, "switch-while-done")).thread).toMatchObject({
+      harnessInstanceId: other.id,
+      status: "failed",
+      usageLimitResetAt: null,
       limitRecovery: null,
     });
-    await task.set(false, "call-off");
-    expect(await move(task.harnessInstance.id, "model-2", model("third"))).toMatchObject({
-      limitRecovery: { autoResume: false },
+    expect(
+      (await move(finished, finished.harnessInstance.id, "switch-back-done")).thread,
+    ).toMatchObject({
+      status: "failed",
+      usageLimitResetAt: finished.resetAt,
+      limitRecovery: null,
     });
   });
 });
@@ -396,7 +459,7 @@ describeStore("the schedule after a usage limit", (it) => {
         threadId: task.thread.id,
         requestedBy: task.userId,
         latestRunId: task.run.id,
-        latestRunCompletedAt: expect.any(Date),
+        latestRunDispatchedAt: expect.any(Date),
         usageLimitResetAt: new Date(task.resetAt),
         limitRecovery: null,
         parentThreadId: null,
@@ -408,6 +471,12 @@ describeStore("the schedule after a usage limit", (it) => {
         runId: task.run.id,
         resetAt,
       });
+    // Standing preference defaults to off: auto-arming refuses until turned on.
+    expect(await arm()).toBe(false);
+    await storeFixture.store.notificationState.setUsageLimitRecoveryPolicy({
+      userId: task.userId,
+      policy: { autoResume: true },
+    });
     expect(await arm(iso(Date.now() + 5 * hour))).toBe(false);
     expect(await arm()).toBe(true);
     expect(await arm()).toBe(false);
@@ -474,6 +543,180 @@ describeStore("the schedule after a usage limit", (it) => {
     expect((await task.runs()).map(({ status }) => status)).toEqual(["failed", "queued"]);
     expect(await task.read()).toMatchObject({ status: "running", limitRecovery: null });
     expect(await task.continuations()).toHaveLength(1);
+  });
+
+  it("refuses an auto-armed resume once the standing preference is turned off, keeping manual ones", async ({
+    storeFixture,
+  }) => {
+    const autoTask = await stoppedTask(storeFixture, Date.now() + hour, { name: "auto-off" });
+    const manualTask = await stoppedTask(storeFixture, Date.now() + hour, { name: "manual-stays" });
+    await storeFixture.store.notificationState.setUsageLimitRecoveryPolicy({
+      userId: autoTask.userId,
+      policy: { autoResume: true },
+    });
+    expect(
+      await autoArmUsageLimitRecovery(autoTask.database, {
+        threadId: autoTask.thread.id,
+        runId: autoTask.run.id,
+        resetAt: autoTask.resetAt,
+      }),
+    ).toBe(true);
+    await manualTask.set(true, "manual-arm");
+
+    const autoResetAt = await passReset(autoTask);
+    const manualResetAt = await passReset(manualTask);
+    // Turning automatic recovery off after listing candidates must stop the overdue auto resume.
+    await storeFixture.store.notificationState.setUsageLimitRecoveryPolicy({
+      userId: autoTask.userId,
+      policy: { autoResume: false },
+    });
+    expect(
+      await admitUsageLimitResume(autoTask.database, {
+        threadId: autoTask.thread.id,
+        requestedBy: autoTask.userId,
+        runId: autoTask.run.id,
+        resetAt: autoResetAt,
+      }),
+    ).toBe(false);
+    expect(await autoTask.read()).toMatchObject({ status: "failed", limitRecovery: null });
+    expect(await autoTask.continuations()).toEqual([]);
+
+    // The person's own schedule still goes on regardless of the standing setting.
+    expect(
+      await admitUsageLimitResume(manualTask.database, {
+        threadId: manualTask.thread.id,
+        requestedBy: manualTask.userId,
+        runId: manualTask.run.id,
+        resetAt: manualResetAt,
+      }),
+    ).toBe(true);
+    expect(await manualTask.read()).toMatchObject({ status: "running", limitRecovery: null });
+  });
+
+  it("recovers a late-delivered failure whose reset passed between dispatch and receipt", async ({
+    storeFixture,
+  }) => {
+    const task = await limitedTask(storeFixture, "late-failure");
+    const { run } = await task.send("Build it");
+    const dispatchedAt = new Date(Date.now() - 2 * hour);
+    const resetAt = iso(Date.now() - hour);
+    const receivedAt = Date.now() - 5 * 60_000;
+    await task.database
+      .updateTable("runs")
+      .set({ createdAt: dispatchedAt })
+      .where("id", "=", run.id)
+      .execute();
+    await task.fail(run.id, {
+      endedAt: receivedAt,
+      failure: { usageLimitResetAt: resetAt, providerCode: CHATGPT_USAGE_LIMIT_CODE },
+    });
+    const { candidates } = await listLimitRecoveryCandidates(task.database);
+    expect(candidates).toMatchObject([
+      {
+        threadId: task.thread.id,
+        latestRunId: run.id,
+        latestRunDispatchedAt: dispatchedAt,
+        usageLimitResetAt: new Date(resetAt),
+      },
+    ]);
+    // Manual Resume now succeeds even though completedAt > resetAt.
+    const resumed = await task.store.setThreadLimitRecovery({
+      threadId: task.thread.id,
+      requestedBy: task.userId,
+      runId: run.id,
+      resetAt,
+      autoResume: true,
+      idempotencyKey: "resume-late-failure",
+    });
+    expect(resumed).toMatchObject({
+      resumedImmediately: true,
+      thread: { status: "running", limitRecovery: null },
+    });
+  });
+
+  it("clears the schedule on Done and wakes recovery when a limited task is reopened", async ({
+    storeFixture,
+  }) => {
+    const task = await stoppedTask(storeFixture, Date.now() + hour, { name: "done-reopen" });
+    await task.set(true, "arm-before-done");
+    storeFixture.reactions.length = 0;
+    await task.store.setThreadDone({
+      done: true,
+      threadId: task.thread.id,
+      requestedBy: task.userId,
+      idempotencyKey: "done-limited",
+    });
+    expect(await task.read()).toMatchObject({ limitRecovery: null });
+    expect((await listLimitRecoveryCandidates(task.database)).candidates).toEqual([]);
+    expect(storeFixture.reactions.some((r) => r.type === "usageLimitRecoveryChanged")).toBe(true);
+
+    storeFixture.reactions.length = 0;
+    await task.store.setThreadDone({
+      done: false,
+      threadId: task.thread.id,
+      requestedBy: task.userId,
+      idempotencyKey: "reopen-limited",
+    });
+    expect(storeFixture.reactions.some((r) => r.type === "usageLimitRecoveryChanged")).toBe(true);
+    expect((await listLimitRecoveryCandidates(task.database)).candidates).toMatchObject([
+      { threadId: task.thread.id, limitRecovery: null },
+    ]);
+  });
+
+  it("signals exhausted catalog usage on harnessCatalogRecorded only when a window is spent", async ({
+    storeFixture,
+  }) => {
+    const task = await limitedTask(storeFixture, "catalog-reaction");
+    storeFixture.reactions.length = 0;
+    const ready = testReadyHarnessCatalog(task.harnessInstance.id);
+    await task.store.recordHarnessCatalogs({
+      environmentId: task.environmentId,
+      catalogs: [ready],
+      expectedRevisions: new Map([[task.harnessInstance.id, task.harnessInstance.runtimeRevision]]),
+    });
+    expect(storeFixture.reactions).toContainEqual(
+      expect.objectContaining({
+        type: "harnessCatalogRecorded",
+        environmentId: task.environmentId,
+        harnessInstanceId: task.harnessInstance.id,
+      }),
+    );
+    expect(
+      storeFixture.reactions.find(
+        (r) => r.type === "harnessCatalogRecorded" && "exhaustedUsage" in r,
+      ),
+    ).toBeUndefined();
+
+    storeFixture.reactions.length = 0;
+    const usage: HarnessObservedUsage = {
+      limitReached: true,
+      observedAt: iso(Date.now()),
+      windows: [{ label: "5h", resetsAt: iso(Date.now() + hour), usedPercent: 100 }],
+    };
+    const exhaustedCatalog = {
+      ...ready,
+      connections: [
+        {
+          connectionSlot: "primary" as const,
+          label: "Primary",
+          status: "connected" as const,
+          usage,
+        },
+      ],
+    };
+    await task.store.recordHarnessCatalogs({
+      environmentId: task.environmentId,
+      catalogs: [exhaustedCatalog],
+      expectedRevisions: new Map([[task.harnessInstance.id, task.harnessInstance.runtimeRevision]]),
+    });
+    expect(storeFixture.reactions).toContainEqual(
+      expect.objectContaining({
+        type: "harnessCatalogRecorded",
+        environmentId: task.environmentId,
+        harnessInstanceId: task.harnessInstance.id,
+        exhaustedUsage: usage,
+      }),
+    );
   });
 
   it("lets held messages go, and a paused queue with none", async ({ storeFixture }) => {

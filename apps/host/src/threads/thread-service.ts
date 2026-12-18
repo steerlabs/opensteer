@@ -90,8 +90,6 @@ export class ThreadService {
     readonly placeContext: Pick<PlaceContextService, "assertIncludable">;
     readonly browser: Pick<BrowserService, "announceUsage">;
     readonly onIntegrationContinuation?: () => void;
-    /** A task's usage-limit schedule, or the limit it waits on, changed. */
-    readonly onUsageLimitRecoveryChanged?: () => void;
   };
   constructor(options: ThreadService["options"]) {
     this.options = options;
@@ -405,8 +403,6 @@ export class ThreadService {
       );
       if (requests.length > 0) this.options.onIntegrationContinuation?.();
     }
-    if (thread.usageLimitResetAt || updated.thread.usageLimitResetAt)
-      this.options.onUsageLimitRecoveryChanged?.();
     return {
       ...updated,
       type: command.type,
@@ -535,7 +531,6 @@ export class ThreadService {
             authority: doorAuthority(actor, door),
           }),
     });
-    if (!result.resumedImmediately) this.options.onUsageLimitRecoveryChanged?.();
     return {
       thread: result.thread,
       asOfSequence: result.asOfSequence,

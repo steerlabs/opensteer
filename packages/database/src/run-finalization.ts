@@ -935,6 +935,7 @@ async function finalizeRunOutcome(
           pinned: false,
           inputQueuePaused: false,
           inputQueuePausedBy: null,
+          limitRecovery: null,
         })
         .where("id", "=", run.threadId)
         .where("doneAt", "is", null)

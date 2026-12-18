@@ -284,6 +284,23 @@ describe("usageLimitRecoveryModel", () => {
     expect(limited({ resetAt: ended })?.canSchedule).toBe(false);
   });
 
+  it("offers Resume now when a delayed failure arrives after its reported reset", () => {
+    const started = new Date(2026, 11, 18, 10, 0).toISOString();
+    const reset = new Date(2026, 11, 18, 11, 0).toISOString();
+    const received = new Date(2026, 11, 18, 11, 55).toISOString();
+    const model = limited({
+      resetAt: reset,
+      run: failedRun({}, { createdAt: started, endedAt: received }),
+      thread: { latestRunCompletedAt: received },
+    });
+    expect(model).toMatchObject({
+      canSchedule: true,
+      resetPassed: true,
+      resumeActionLabel: "Resume now",
+      holdsMessages: false,
+    });
+  });
+
   it("is scheduled only by its own Run and reset", () => {
     const other = RunIdSchema.parse("run_00000000-0000-4000-8000-000000000002");
     for (const limitRecovery of [

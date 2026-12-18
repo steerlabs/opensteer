@@ -1,19 +1,20 @@
 import { clientSendKeyWireReserve } from "@opensteer/protocol/transcript";
 import type { DatabaseSchema } from "./schema.js";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
-import type {
-  DeploymentId,
-  DeviceId,
-  EnvironmentId,
-  HarnessInstanceId,
-  ExecutionNodeId,
-  MessageId,
-  RequestId,
-  RunAttemptId,
-  RunId,
-  RunnerId,
-  ThreadId,
-  UserId,
+import {
+  harnessUsageLimitFailureCode,
+  type DeploymentId,
+  type DeviceId,
+  type EnvironmentId,
+  type HarnessInstanceId,
+  type ExecutionNodeId,
+  type MessageId,
+  type RequestId,
+  type RunAttemptId,
+  type RunId,
+  type RunnerId,
+  type ThreadId,
+  type UserId,
 } from "@opensteer/core";
 import {
   PersonalChangeSchema,
@@ -128,15 +129,19 @@ export type ExecutionRunChange = {
 export type PersonalCommitReaction =
   | {
       readonly type: "harnessCatalogRecorded";
+      readonly environmentId: EnvironmentId;
       readonly harnessInstanceId: HarnessInstanceId;
       readonly status: import("@opensteer/protocol").HarnessInstanceCatalog["status"];
       readonly inspectedAt: number;
+      /** Set only when the connected account's reading reports an exhausted window with a reset. */
+      readonly exhaustedUsage?: import("@opensteer/protocol").HarnessObservedUsage;
     }
   | { readonly type: "executionDeadlinesChanged" }
   | { readonly type: "executionCommandsChanged" }
   | { readonly type: "continuationsChanged" }
   | { readonly type: "automationFailuresChanged" }
   | { readonly type: "deadlinesChanged" }
+  | { readonly type: "usageLimitRecoveryChanged" }
   | { readonly type: "grantsRevoked"; readonly grants: readonly RevokedRunGrant[] }
   | { readonly type: "runnerRevoked"; readonly runnerId: RunnerId }
   /** A plugin's own connection was replaced or ended: its owner's connections changed. */
@@ -828,7 +833,7 @@ async function writePersonalMutation<Result>(
   active.set(tx, mutation);
   const result = await action(tx, mutation);
   for (const id of [...mutation.touchedThreads].sort())
-    if (await recountPendingRequests(tx, id)) {
+    if (await recountPendingRequests(tx, mutation, id)) {
       mutation.subtreeWorkChanged(id);
       await publishThreadSummary(tx, id);
       await refreshAssignmentWorkerSummaries(tx, id);
@@ -942,15 +947,35 @@ const threadPendingRequestsCount = sql<number>`(
       where originating_thread_id = threads.id and status = 'pending')
   )::integer`;
 
-async function recountPendingRequests(tx: PersonalMutationTransaction, threadId: ThreadId) {
+async function recountPendingRequests(
+  tx: PersonalMutationTransaction,
+  mutation: PersonalMutation,
+  threadId: ThreadId,
+) {
   const pending = threadPendingRequestsCount;
   const changed = await tx
     .updateTable("threads")
     .set({ pendingRequestCount: pending })
     .where("id", "=", threadId)
     .where("pendingRequestCount", "<>", pending)
-    .returning("id")
+    .returning([
+      "id",
+      "pendingRequestCount",
+      "doneAt",
+      "status",
+      "failureCode",
+      "usageLimitResetAt",
+    ])
     .executeTakeFirst();
+  if (
+    changed &&
+    changed.pendingRequestCount === 0 &&
+    changed.doneAt === null &&
+    changed.status === "failed" &&
+    changed.failureCode === harnessUsageLimitFailureCode &&
+    changed.usageLimitResetAt !== null
+  )
+    mutation.react({ type: "usageLimitRecoveryChanged" });
   return changed !== undefined;
 }
 

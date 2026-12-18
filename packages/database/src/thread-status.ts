@@ -233,15 +233,15 @@ export async function publishRunQueue(tx: Tx, threadId: ThreadId, runId?: RunId)
  * limit the person already scheduled around; their schedule then moves to the newer Run.
  */
 function limitRecoveryFor(
-  run: { readonly id: RunId; readonly completedAt: Date | null; readonly resetAt: Date | null },
+  run: { readonly id: RunId; readonly createdAt: Date | null; readonly resetAt: Date | null },
   recovery: ThreadLimitRecovery | null,
 ): ThreadLimitRecovery | null {
   if (!recovery || recovery.runId === run.id) return recovery;
-  const endedAt = run.completedAt?.getTime() ?? Number.POSITIVE_INFINITY;
+  const startedAt = run.createdAt?.getTime() ?? Number.POSITIVE_INFINITY;
   return recovery.autoResume &&
-    Date.parse(recovery.resetAt) > endedAt &&
+    Date.parse(recovery.resetAt) > startedAt &&
     run.resetAt !== null &&
-    run.resetAt.getTime() > endedAt
+    run.resetAt.getTime() > startedAt
     ? { ...recovery, runId: run.id, resetAt: run.resetAt.toISOString() }
     : null;
 }
@@ -284,7 +284,7 @@ export async function projectThreadState(
               "runs.maintenance as lastMaintenance",
               "runs.failure as lastFailure",
               "runs.harnessInstanceId as lastHarnessInstanceId",
-              "runs.completedAt as lastCompletedAt",
+              "runs.createdAt as lastCreatedAt",
             ])
             .where("runs.threadId", "=", threadId)
             .orderBy("runs.runOrdinal", "desc")
@@ -310,7 +310,7 @@ export async function projectThreadState(
         "last.lastMaintenance",
         "last.lastFailure",
         "last.lastHarnessInstanceId",
-        "last.lastCompletedAt",
+        "last.lastCreatedAt",
         unreadTaskSql.as("unread"),
       ])
       .where("threads.id", "=", threadId)
@@ -327,7 +327,7 @@ export async function projectThreadState(
           maintenance: row.lastMaintenance,
           failure: row.lastFailure,
           harnessInstanceId: row.lastHarnessInstanceId,
-          completedAt: row.lastCompletedAt,
+          createdAt: row.lastCreatedAt,
         }
       : undefined;
     const failed = last?.status === "failed" && last.maintenance === null;
@@ -355,7 +355,7 @@ export async function projectThreadState(
     // A newer Run keeps the schedule until it ends, for the same limit may stop it too.
     const limitRecovery = limited
       ? limitRecoveryFor(
-          { id: last.id!, completedAt: last.completedAt, resetAt: usageLimitResetAt },
+          { id: last.id!, createdAt: last.createdAt, resetAt: usageLimitResetAt },
           thread.limitRecovery,
         )
       : active

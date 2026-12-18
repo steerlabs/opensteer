@@ -29,7 +29,7 @@ function task(
     threadId: createId("thread"),
     requestedBy: createId("user"),
     latestRunId,
-    latestRunCompletedAt: new Date(Math.min(now, now + resetIn) - minute),
+    latestRunDispatchedAt: new Date(Math.min(now, now + resetIn) - minute),
     usageLimitResetAt,
     limitRecovery,
     parentThreadId: null,
@@ -118,19 +118,26 @@ it("schedules tasks under the standing choice, and leaves the rest alone", async
   const called = task(minute, false);
   const child = task(minute, undefined, { parentThreadId: createId("thread") });
   const old = task(-MAX_USAGE_LIMIT_OVERDUE_ARM_MS - 1);
-  // A window that had ended when the Run failed would retry without end.
-  const ended = task(-minute, true, { latestRunCompletedAt: new Date(now - minute) });
-  const { admit, autoArm, service } = home([waiting, called, child, old, ended], {
+  // A window that had ended when the Home dispatched the Run would retry without end.
+  const ended = task(-minute, true, { latestRunDispatchedAt: new Date(now - minute) });
+  // A failure delivered late, after its reset passed, still recovers when dispatched before it.
+  const lateFailure = task(-minute, undefined, {
+    latestRunDispatchedAt: new Date(now - 5 * minute),
+  });
+  const { admit, autoArm, service } = home([waiting, called, child, old, ended, lateFailure], {
     autoResume: true,
   });
   await service.start();
-  expect(autoArm).toHaveBeenCalledExactlyOnceWith({
-    threadId: waiting.threadId,
-    runId: waiting.latestRunId,
-    resetAt: waiting.usageLimitResetAt.toISOString(),
-  });
+  expect(autoArm.mock.calls.map(([input]) => input.threadId)).toEqual([
+    lateFailure.threadId,
+    waiting.threadId,
+  ]);
+  expect(admit.mock.calls.map(([input]) => input.threadId)).toEqual([lateFailure.threadId]);
   await vi.advanceTimersByTimeAsync(minute);
-  expect(admit.mock.calls.map(([input]) => input.threadId)).toEqual([waiting.threadId]);
+  expect(admit.mock.calls.map(([input]) => input.threadId)).toEqual([
+    lateFailure.threadId,
+    waiting.threadId,
+  ]);
   await service.close();
 
   const off = home([task(minute)]);

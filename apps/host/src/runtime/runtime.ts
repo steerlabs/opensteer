@@ -2561,7 +2561,8 @@ export async function createHostRuntime(
       if (runs !== undefined) browser.shadowRunsChanged(runs);
       switch (reaction.type) {
         case "harnessCatalogRecorded": {
-          const { harnessInstanceId, status, inspectedAt } = reaction;
+          const { environmentId, exhaustedUsage, harnessInstanceId, status, inspectedAt } =
+            reaction;
           // Every accepted capture, including a manual refresh, has already
           // reconciled its evidence with any provider refusal in the store. The account's own
           // warning settles first, so an agent told its sign-in is done reads the account clear.
@@ -2570,10 +2571,19 @@ export async function createHostRuntime(
               await settleAccountRequests(harnessInstanceId, {
                 inspectedAt: new Date(inspectedAt),
               }).catch(reportMutationFailure);
+            if (exhaustedUsage)
+              await backfillUsageLimitResetAt(store.database, {
+                environmentId,
+                harnessInstanceId,
+                usage: exhaustedUsage,
+              }).catch((error: unknown) => reportUsageLimitInspectionError(environmentId, error));
             await commandRequestsForTools?.actions.observeAccounts(harnessInstanceId);
           })().catch(reportMutationFailure);
           break;
         }
+        case "usageLimitRecoveryChanged":
+          void usageLimitRecoveryService?.reconcile();
+          break;
         case "deadlinesChanged":
           deadlines?.wake();
           break;
@@ -2670,24 +2680,9 @@ export async function createHostRuntime(
               harnessInstanceId: reaction.harnessInstanceId,
               runners: runnerRegistry,
               signal: AbortSignal.timeout(30_000),
-            })
-              .then(async () => {
-                const catalog = await store.getHarnessCatalog(
-                  reaction.environmentId,
-                  reaction.harnessInstanceId,
-                );
-                const usage = catalog?.connections.find((c) => c.status === "connected")?.usage;
-                if (!usage) return;
-                const updated = await backfillUsageLimitResetAt(store.database, {
-                  environmentId: reaction.environmentId,
-                  harnessInstanceId: reaction.harnessInstanceId,
-                  usage,
-                });
-                if (updated.length > 0) await usageLimitRecoveryService?.reconcile();
-              })
-              .catch((error: unknown) =>
-                reportUsageLimitInspectionError(reaction.environmentId, error),
-              );
+            }).catch((error: unknown) =>
+              reportUsageLimitInspectionError(reaction.environmentId, error),
+            );
           }
           break;
         case "runFinished":
@@ -4671,7 +4666,6 @@ export async function createHostRuntime(
       placeContext,
       browser,
       onIntegrationContinuation: notifyIntegrationContinuations,
-      onUsageLimitRecoveryChanged: () => void usageLimitRecoveryService?.reconcile(),
     });
     // An interface update is an ordinary task of the person's: on the Home's computer, in Agent
     // home, with the mode and model their new tasks get. Its first message is the Home's own.
@@ -5415,7 +5409,6 @@ export async function createHostRuntime(
       {
         superseded: () => leaseKeeper?.superseded === true,
         sealedHome,
-        onUsageLimitRecoveryChanged: () => void usageLimitRecoveryService?.reconcile(),
         exportArchive: (output) =>
           exportDeployment(config, output, {
             quiesced: false,

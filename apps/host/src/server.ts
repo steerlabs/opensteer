@@ -463,8 +463,6 @@ export interface HostServerDependencies {
   ) => Promise<import("./main-computer/transfer-archive.js").ServedTransferArchive | null>;
   /** The one rule for changes while this Home is sealed for a move (`sealed-edge.ts`). */
   readonly sealedHome?: import("./main-computer/sealed-home.js").SealedHome;
-  /** A task's usage-limit schedule, or the limit it waits on, changed. */
-  readonly onUsageLimitRecoveryChanged?: () => void;
   /**
    * Moving Opensteer to another computer: the person's alone. Absent on a Home without an
    * Opensteer account's main computer (development, `deploy/home`).

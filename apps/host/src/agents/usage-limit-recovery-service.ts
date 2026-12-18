@@ -100,8 +100,8 @@ export class UsageLimitRecoveryService {
     let failed = false;
     for (const task of candidates) {
       const { threadId, usageLimitResetAt: reset, latestRunId: runId } = task;
-      // A window that had already ended when the Run failed would retry without end.
-      if (reset <= task.latestRunCompletedAt) continue;
+      // A window that had already ended when the Home dispatched the Run would retry without end.
+      if (reset <= task.latestRunDispatchedAt) continue;
       const resetAt = reset.toISOString();
       try {
         const autoArmed =

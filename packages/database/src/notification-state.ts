@@ -101,7 +101,10 @@ export class NotificationStateStore {
           .where("ownerId", "=", input.userId)
           .where("usageLimitRecovery", "is distinct from", policy)
           .executeTakeFirstOrThrow();
-        if (updated.numUpdatedRows) mutation.bumpResource("settings");
+        if (updated.numUpdatedRows) {
+          mutation.bumpResource("settings");
+          mutation.react({ type: "usageLimitRecoveryChanged" });
+        }
         return policy;
       }),
     );

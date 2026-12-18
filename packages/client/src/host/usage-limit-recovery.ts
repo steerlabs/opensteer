@@ -65,8 +65,12 @@ function limitedRun(
   return null;
 }
 
-const endedMs = (run: RunEntry, thread: ThreadSummary) =>
-  Date.parse(run.endedAt ?? thread.latestRunCompletedAt ?? thread.updatedAt);
+const startedMs = (run: RunEntry, thread: ThreadSummary) => {
+  const created = Date.parse(run.createdAt);
+  return Number.isFinite(created)
+    ? created
+    : Date.parse(run.endedAt ?? thread.latestRunCompletedAt ?? thread.updatedAt);
+};
 
 /** When the limit a task waits on resets, in epoch milliseconds, or null when nothing says. */
 export function usageLimitResetMs(
@@ -79,7 +83,7 @@ export function usageLimitResetMs(
     thread.usageLimitResetAt ??
     run.error.usageLimitResetAt ??
     // A Run that failed before the Host kept resets says it only in words.
-    parseUsageLimitResetAt(run.error.message, endedMs(run, thread));
+    parseUsageLimitResetAt(run.error.message, startedMs(run, thread));
   const resetMs = resetAt ? Date.parse(resetAt) : Number.NaN;
   return Number.isFinite(resetMs) ? resetMs : null;
 }
@@ -114,8 +118,8 @@ export function usageLimitRecoveryModel(input: {
     thread.doneAt === null &&
     input.hasPendingRequest !== true &&
     resetMs !== null &&
-    // A window that had ended when the Run failed says nothing about the next one.
-    !(resetMs <= endedMs(run, thread));
+    // A window that had ended when the Run started says nothing about the next one.
+    !(resetMs <= startedMs(run, thread));
   const recovery = thread.limitRecovery;
   const scheduled =
     canSchedule &&
