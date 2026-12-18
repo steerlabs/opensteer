@@ -69,6 +69,7 @@ vi.mock("react-native-reanimated", async () => {
     useDerivedValue: (run: () => unknown) => ({ value: run() }),
   };
 });
+vi.mock("react-native-worklets", () => ({ scheduleOnUI: (sync: () => void) => sync() }));
 vi.mock("react-native-keyboard-controller", async () => {
   const { ScrollView } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
   return {
@@ -80,7 +81,12 @@ vi.mock("react-native-keyboard-controller", async () => {
       },
     },
     useKeyboardState: () => 300 * geometry.keyboardProgress,
-    KeyboardController: { state: () => ({ height: 300 * geometry.keyboardProgress }) },
+    useKeyboardContext: () => ({
+      reanimated: {
+        height: { value: -300 * geometry.keyboardProgress },
+        progress: { value: geometry.keyboardProgress },
+      },
+    }),
     useKeyboardHandler: (handler: KeyboardHandler) => {
       const progress = geometry.keyboardProgress;
       const frame = { duration: 250, height: 300 * progress, progress, target: 1 };

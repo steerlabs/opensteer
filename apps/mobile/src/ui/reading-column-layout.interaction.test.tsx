@@ -27,6 +27,7 @@ const geometry = vi.hoisted(() => ({
   insets: { bottom: 0, left: 0, right: 0, top: 0 },
   keyboard: {} as KeyboardHandler,
   keyboardHeight: 0,
+  beforeSync: undefined as (() => void) | undefined,
 }));
 
 vi.mock(
@@ -46,11 +47,30 @@ vi.mock("react-native-reanimated", async () => {
     useSharedValue: (value: unknown) => useRef({ value }).current,
   };
 });
+vi.mock("react-native-worklets", () => ({
+  scheduleOnUI: (sync: () => void) => {
+    geometry.beforeSync?.();
+    sync();
+  },
+}));
 vi.mock("react-native-keyboard-controller", async () => {
   const { ScrollView } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
   return {
     KeyboardChatScrollView: ScrollView,
-    KeyboardController: { state: () => ({ height: geometry.keyboardHeight }) },
+    useKeyboardContext: () => ({
+      reanimated: useRef({
+        height: {
+          get value() {
+            return -geometry.keyboardHeight;
+          },
+        },
+        progress: {
+          get value() {
+            return geometry.keyboardHeight / 300;
+          },
+        },
+      }).current,
+    }),
     useKeyboardHandler: (handler: KeyboardHandler) => {
       geometry.keyboard = handler;
     },
@@ -82,6 +102,7 @@ afterEach(() => {
   geometry.focused = true;
   geometry.keyboard = {};
   geometry.keyboardHeight = 0;
+  geometry.beforeSync = undefined;
 });
 
 function mountDock(focused = true) {
@@ -152,6 +173,24 @@ it("mounts above an already open keyboard", () => {
   expect(mountDock().offset()).toBe(-274);
 });
 
+it("uses the live keyboard position if Search closes while its result is mounting", () => {
+  geometry.keyboardHeight = 300;
+  geometry.beforeSync = () => {
+    geometry.keyboardHeight = 0;
+  };
+  expect(mountDock().offset()).toBe(0);
+});
+
+it("mounts mid-animation without jumping to the destination", () => {
+  geometry.keyboardHeight = 150;
+  const { offset, send } = mountDock();
+  expect(offset()).toBe(-137);
+  send("onMove", 0.75);
+  expect(offset()).toBe(-205.5);
+  send("onEnd", 1);
+  expect(offset()).toBe(-274);
+});
+
 it("settles above the keyboard when navigation gains focus after the opening started", () => {
   const { offset, render, send } = mountDock(false);
   send("onStart", 1);
@@ -176,6 +215,9 @@ it("restores a native editor even when the keyboard finishes opening before navi
     render(true);
     expect(offset()).toBe(-274);
     render(false);
+    // The dock stays put behind the incoming screen until the keyboard is gone.
+    expect(offset()).toBe(-274);
+    send("onEnd", 0);
     expect(offset()).toBe(0);
   } finally {
     nativeFieldBlurred(editor);

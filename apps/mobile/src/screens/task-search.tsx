@@ -30,6 +30,7 @@ export function TaskSearchScreen(props: TaskSearchScreenProps): ReactNode {
 
   const newTask = useCallback(
     (groupId: string) => {
+      Keyboard.dismiss();
       enterTopLevel(navigation, { name: "Home", params: { deploymentId, groupId } });
     },
     [deploymentId, navigation],

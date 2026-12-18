@@ -22,7 +22,7 @@ import {
 } from "react-native";
 import {
   KeyboardChatScrollView,
-  KeyboardController,
+  useKeyboardContext,
   type KeyboardChatScrollViewProps,
   useKeyboardHandler,
   type NativeEvent,
@@ -32,6 +32,7 @@ import Animated, {
   useSharedValue,
   type SharedValue,
 } from "react-native-reanimated";
+import { scheduleOnUI } from "react-native-worklets";
 import { bottomBarHeight, useBottomBar } from "../shell/bottom-bar.js";
 import { useTabDockReserve } from "../shell/tab-dock-room.js";
 import { color, space } from "../theme.js";
@@ -212,19 +213,7 @@ function useDockLayout(follow: boolean, settle: number, tabDock: boolean): DockL
   const progress = useSharedValue(0);
   const raised = useSharedValue(false);
   const active = useSharedValue(focused);
-  const hasBlurred = useRef(false);
-  useLayoutEffect(() => {
-    // A native editor can regain focus before navigation does, even before we mount.
-    // On return, ignore the last reported height of a different screen's closing input.
-    if (!focused) hasBlurred.current = true;
-    const restore = focused && (!hasBlurred.current || focusedNativeField() !== null);
-    const current = restore ? KeyboardController.state().height : 0;
-    active.value = focused;
-    height.value = -current;
-    progress.value = current > 0 ? 1 : 0;
-    raised.value = current > 0;
-  }, [active, focused, height, progress, raised]);
-
+  const { height: keyboardHeight, progress: keyboardProgress } = useKeyboardContext().reanimated;
   const frame = (event: NativeEvent) => {
     "worklet";
     height.value = -event.height;
@@ -232,26 +221,43 @@ function useDockLayout(follow: boolean, settle: number, tabDock: boolean): DockL
   };
   const move = (event: NativeEvent) => {
     "worklet";
-    if (raised.value || height.value !== 0) frame(event);
+    if (active.value && (raised.value || height.value !== 0)) frame(event);
   };
   useKeyboardHandler(
     {
       onStart(event) {
         "worklet";
-        raised.value = active.value && event.height > 0;
+        if (active.value) raised.value = event.height > 0;
       },
       onInteractive: move,
       onMove: move,
       onEnd(event) {
         "worklet";
         // Focus may have arrived after onStart. Always settle the active screen.
-        if (!active.value) return;
+        if (!active.value && event.height > 0) return;
         frame(event);
         raised.value = event.height > 0;
       },
     },
     [],
   );
+  const hasBlurred = useRef(false);
+  useLayoutEffect(() => {
+    // Subscribe first, then sample on the UI thread. A hide can finish while JS is
+    // mounting a result and still reporting the Search keyboard's full height.
+    if (!focused) hasBlurred.current = true;
+    const restore = !hasBlurred.current || focusedNativeField() !== null;
+    scheduleOnUI(() => {
+      "worklet";
+      active.value = focused;
+      // Keep the outgoing dock still during the fade. On return only restore a
+      // native editor, never the Search field that is leaving over this screen.
+      if (!focused) return;
+      height.value = restore ? keyboardHeight.value : 0;
+      progress.value = restore ? keyboardProgress.value : 0;
+      raised.value = height.value !== 0;
+    });
+  }, [active, focused, height, keyboardHeight, keyboardProgress, progress, raised]);
   return useMemo(
     () => ({ follow, settle, tabDock, height, progress, raised }),
     [follow, settle, tabDock, height, progress, raised],

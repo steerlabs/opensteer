@@ -180,10 +180,11 @@ vi.mock("./settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("../voice/pill-mic.js", () => ({ PillMic: () => null }));
 vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
 vi.mock("react-native-webview", () => ({ WebView: () => null }));
+vi.mock("react-native-worklets", () => ({ scheduleOnUI: (sync: () => void) => sync() }));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardChatScrollView: () => null,
   useKeyboardState: () => 0,
-  KeyboardController: { state: () => ({ height: 0 }) },
+  useKeyboardContext: () => ({ reanimated: { height: { value: 0 }, progress: { value: 0 } } }),
   useKeyboardHandler: () => undefined,
 }));
 vi.mock("../dictation/context.js", () => ({ useDictation: () => dictation }));

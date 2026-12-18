@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const harness = vi.hoisted(() => ({
   window: { fontScale: 1, height: 844, width: 390 },
   navigate: vi.fn(),
+  enter: vi.fn(),
   dispatch: vi.fn(),
   goBack: vi.fn(),
   dismiss: vi.fn(),
@@ -65,11 +66,17 @@ vi.mock("@react-navigation/native", () => ({
   }),
 }));
 
+vi.mock("../top-level.js", () => ({ enterTopLevel: harness.enter }));
 vi.mock("../threads/tasks-pane.js", () => ({
-  TasksPane: (props: { onOpenTask: (threadId: string) => void; query: string }) => {
+  TasksPane: (props: {
+    onNewTask: (id: string) => void;
+    onOpenTask: (threadId: string) => void;
+    query: string;
+  }) => {
     harness.queries.push(props.query);
     return (
       <section data-query={props.query}>
+        <button aria-label="New task" onClick={() => props.onNewTask("group-a")} />
         <button onClick={() => props.onOpenTask("thread-b")}>Result B</button>
       </section>
     );
@@ -109,6 +116,7 @@ afterEach(() => {
   document.body.replaceChildren();
   harness.window = { fontScale: 1, height: 844, width: 390 };
   harness.navigate.mockReset();
+  harness.enter.mockReset();
   harness.dispatch.mockReset();
   harness.goBack.mockReset();
   harness.dismiss.mockReset();
@@ -196,6 +204,16 @@ describe("search as the window changes shape", () => {
 });
 
 describe("leaving search", () => {
+  it("dismisses Search before starting a new task in a group", () => {
+    mount();
+    press("New task");
+    expect(harness.dismiss).toHaveBeenCalledBefore(harness.enter);
+    expect(harness.enter).toHaveBeenCalledWith(expect.anything(), {
+      name: "Home",
+      params: { deploymentId: "dep-a", groupId: "group-a" },
+    });
+  });
+
   it("clears the query in place without closing the screen or replacing the field", () => {
     const { container } = mount();
     const field = searchField();
