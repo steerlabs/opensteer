@@ -1,8 +1,6 @@
 import { once } from "node:events";
-import { unlink } from "node:fs/promises";
 import type { Socket } from "node:net";
 import { desktopDictationTeamId } from "./release-identity.js";
-import { delay } from "@opensteer/shared/delay";
 import {
   LengthPrefixedJsonReader,
   encodeLengthPrefixedJson,
@@ -17,16 +15,7 @@ import {
 import { DictationAvailabilitySchema, type DictationEvent } from "@opensteer/protocol/dictation";
 import { ensureDictationBrokerInstalled, dictationBrokerIdentity } from "./install.js";
 import { dictationBrokerLockPath, dictationBrokerSocketPath } from "./paths.js";
-import {
-  defaultSignedHelperRun,
-  isSignedHelperSocketAbsent,
-  openSignedHelperSocket,
-  runSignedHelperPeerVerifier,
-  signedHelperExecutablePath,
-  withSignedHelperLifecycleLock,
-  verifySignedHelperSignature,
-  signedHelperSignaturePolicy,
-} from "../signed-helpers/signed-helper.js";
+import { connectSignedHelper } from "../signed-helpers/connect.js";
 
 export interface DictationHelperClient {
   call(method: DictationHelperMethod, session?: string): Promise<unknown>;
@@ -87,61 +76,20 @@ export class NativeDictationHelperClient implements DictationHelperClient {
     });
     if (installed.protocolVersion !== dictationHelperProtocolVersion)
       throw new Error("Incompatible dictation helper");
-    const identity = dictationBrokerIdentity(development);
-    return withSignedHelperLifecycleLock(
-      { identity, deadline, lockPath: dictationBrokerLockPath(development) },
-      async () => {
-        await verifySignedHelperSignature(
-          defaultSignedHelperRun,
-          installed.path,
-          identity,
-          signedHelperSignaturePolicy(desktopDictationTeamId(development)),
-        );
-        let launched = false;
-        if (installed.launchFreshInstance) {
-          await unlink(dictationBrokerSocketPath(development)).catch(() => undefined);
-          await defaultSignedHelperRun("/usr/bin/open", ["-n", "-g", "-a", installed.path]);
-          launched = true;
-        }
-        while (Date.now() < deadline.at) {
-          if (this.#closed) throw new Error("Dictation is closed");
-          const socket = await openSignedHelperSocket(
-            dictationBrokerSocketPath(development),
-            () => undefined,
-          ).catch((error: unknown) => {
-            if (!isSignedHelperSocketAbsent(error)) throw error;
-            return null;
-          });
-          if (socket) {
-            try {
-              await runSignedHelperPeerVerifier(
-                identity,
-                signedHelperExecutablePath(identity, bundledAppPath),
-                socket,
-                Math.max(1, deadline.at - Date.now()),
-              );
-              if (this.#closed) throw new Error("Dictation is closed");
-              this.#attach(socket);
-              socket.resume();
-              return socket;
-            } catch (error) {
-              socket.destroy();
-              if (launched || this.#closed) throw error;
-              await unlink(dictationBrokerSocketPath(development)).catch(() => undefined);
-              await defaultSignedHelperRun("/usr/bin/open", ["-n", "-g", "-a", installed.path]);
-              launched = true;
-              continue;
-            }
-          }
-          if (!launched) {
-            await defaultSignedHelperRun("/usr/bin/open", ["-g", "-a", installed.path]);
-            launched = true;
-          }
-          await delay(100);
-        }
-        throw new Error("Dictation helper did not start");
-      },
-    );
+    const socket = await connectSignedHelper({
+      bundledAppPath,
+      cancelled: () => this.#closed,
+      deadline,
+      identity: dictationBrokerIdentity(development),
+      installed,
+      lockPath: dictationBrokerLockPath(development),
+      socketPath: dictationBrokerSocketPath(development),
+      teamId: desktopDictationTeamId(development),
+    });
+    if (!socket) throw new Error("Dictation helper did not start");
+    this.#attach(socket);
+    socket.resume();
+    return socket;
   }
   #attach(socket: Socket): void {
     this.#socket = socket;
