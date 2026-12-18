@@ -340,7 +340,7 @@ function shownAttention(snapshot: HostSnapshot): ComputerAttention {
   const value = {
     homeName,
     needsYou,
-    unread: list.pinned.some((row) => row.unread) || list.open.some((row) => row.unread),
+    unread: list.open.some((row) => row.unread),
   };
   shownHeld = { source: snapshot, value };
   return value;

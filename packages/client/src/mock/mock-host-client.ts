@@ -127,6 +127,7 @@ import {
   taskOrderKeyAt,
   taskOrderKeysBetween,
   compareOrderKeys,
+  compareTaskPlace,
   normalizeTaskGroupName,
   taskGroupNameKey,
   TaskGroupIdSchema,
@@ -406,6 +407,7 @@ import type {
   SendMessageInput,
   TaskEntry,
   TaskListState,
+  TaskGroupPlacement,
   TaskPlacement,
   ThreadSummary,
   ToolEntry,
@@ -3471,7 +3473,10 @@ async function executeMockCommand(
     case "task.group.move":
       return rpcSuccess({
         type: command.type,
-        ...client.moveTaskGroup(command.groupId, command.after),
+        ...client.moveTaskGroup(command.groupId, {
+          pinned: command.pinned ?? false,
+          after: command.after,
+        }),
       });
     case "task.group.delete":
       return rpcSuccess({ type: command.type, ...client.deleteTaskGroup(command.groupId) });
@@ -6165,13 +6170,14 @@ export class MockHostClient implements HostClient {
     });
   }
 
-  async moveTaskGroup(groupId: string, after: string | null): Promise<void> {
-    const token = this.#state.showTaskPlacement(groupId, { pinned: false, groupId: null, after });
+  async moveTaskGroup(groupId: string, place: TaskGroupPlacement): Promise<void> {
+    const token = this.#state.showTaskPlacement(groupId, place);
     try {
       await this.dispatch({
         type: "task.group.move",
         groupId: TaskGroupIdSchema.parse(groupId),
-        after: after === null ? null : listRowId(after),
+        pinned: place.pinned,
+        after: place.after === null ? null : listRowId(place.after),
         idempotencyKey: crypto.randomUUID(),
       });
     } finally {
@@ -14303,18 +14309,17 @@ class MockHostState {
       id: row.threadId,
       orderKey: taskPlaceOf(threads.get(row.threadId) ?? { ...row, id: row.threadId }).orderKey,
     });
-    const groups = this.snapshot.taskGroups ?? [];
-    const section = (
-      place.pinned
-        ? list.pinned.map(task)
-        : [
-            ...list.open
-              .filter((row) => !row.done && (place.groupId ?? row.groupId) === row.groupId)
-              .filter((row) => place.groupId !== null || row.groupId === null)
-              .map(task),
-            ...(place.groupId ? [] : groups),
-          ]
-    ).sort(compareOrderKeys);
+    const { pinned, groupId } = place;
+    const tasks = list.open.filter(
+      (row) =>
+        !row.done &&
+        row.pinned === pinned &&
+        (pinned || groupId === undefined || row.groupId === groupId),
+    );
+    const groups = (this.snapshot.taskGroups ?? []).filter(
+      (group) => (group.pinned ?? false) === pinned && (pinned || !groupId),
+    );
+    const section = [...tasks.map(task), ...groups].sort(compareOrderKeys);
     const rows = section.filter(({ id }) => id !== without);
     // A group being deleted is the place its tasks go.
     const at =
@@ -14329,12 +14334,13 @@ class MockHostState {
       place.after === null ? null : section.find(({ id }) => id === place.after)!.orderKey;
     const lower = rows[at]?.orderKey ?? null;
     const now = this.now().getTime();
+    const top = upper ?? taskOrderKeyFirst(lower, now);
     const keys =
       upper === null
-        ? [taskOrderKeyFirst(lower, now)]
+        ? [top, ...taskOrderKeysBetween(top, lower, count - 1)]
         : upper === lower
           ? []
-          : taskOrderKeysBetween(upper, lower, count);
+          : taskOrderKeysBetween(top, lower, count);
     if (keys.length > 0 && keys.every((key) => key.length <= taskOrderKeyMaxLength))
       return { keys, others: new Map() };
     const fresh = taskOrderKeysRespaced(rows.length + count, now);
@@ -14346,7 +14352,7 @@ class MockHostState {
     };
   }
 
-  /** One change to the person's list: new keys, the tasks it moves, and the groups after it. */
+  /** One change to the person's list: new keys, the rows it moves, and the groups after it. */
   #arrangeList(
     keys: ReadonlyMap<string, string>,
     moved: ReadonlyMap<string, { readonly pinned: boolean; readonly groupId?: string | null }>,
@@ -14355,8 +14361,12 @@ class MockHostState {
     this.sequence = Math.max(this.sequence, this.snapshot.revision) + 1;
     const updatedAt = this.now().toISOString();
     const taskGroups = groups
-      .map((group) => ({ ...group, orderKey: keys.get(group.id) ?? group.orderKey }))
-      .sort(compareOrderKeys);
+      .map((group) => ({
+        ...group,
+        pinned: moved.get(group.id)?.pinned ?? group.pinned ?? false,
+        orderKey: keys.get(group.id) ?? group.orderKey,
+      }))
+      .sort(compareTaskPlace);
     this.update({
       ...this.snapshot,
       taskGroups,
@@ -14437,14 +14447,15 @@ class MockHostState {
       return { group: named, ...this.#arrangeList(new Map(), new Map()) };
     }
     const id = createId("taskGroup");
-    const from = task && !task.pinned ? task : null;
-    // The task leaves the list for the group, so the group takes the very place it had.
+    const from = task?.groupId && !task.pinned ? this.requireTaskGroup(task.groupId) : null;
+    const pinned = (from ?? task)?.pinned ?? false;
+    // A task that stood in no group leaves its place to the group, so the group takes that one.
     const { keys, others } =
-      from && (from.groupId ?? null) === null
-        ? { keys: [taskPlaceOf(from).orderKey], others: new Map<string, string>() }
-        : this.#keysBelow({ pinned: false, groupId: null, after: from?.groupId ?? null }, id);
+      task && !from
+        ? { keys: [taskPlaceOf(task).orderKey], others: new Map<string, string>() }
+        : this.#keysBelow({ pinned, groupId: null, after: from?.id ?? null }, id);
     const orderKey = keys[0]!;
-    const group = { id, name, orderKey };
+    const group = { id, name, pinned, orderKey };
     return {
       group,
       ...this.#arrangeList(
@@ -14469,19 +14480,23 @@ class MockHostState {
     );
   }
 
-  moveTaskGroup(groupId: string, after: string | null): MockTaskGroups {
+  moveTaskGroup(groupId: string, place: TaskGroupPlacement): MockTaskGroups {
     this.requireTaskGroup(groupId);
-    const { keys, others } = this.#keysBelow({ pinned: false, groupId: null, after }, groupId);
-    return this.#arrangeList(new Map([...others, [groupId, keys[0]!]]), new Map());
+    const { keys, others } = this.#keysBelow({ ...place, groupId: null }, groupId);
+    return this.#arrangeList(
+      new Map([...others, [groupId, keys[0]!]]),
+      new Map([[groupId, { pinned: place.pinned }]]),
+    );
   }
 
-  /** Deletes a group and leaves its open tasks in the list where it stood. */
+  /** Deletes a group, its open tasks left where it stood, or atop the rest when it was pinned. */
   deleteTaskGroup(groupId: string): MockTaskGroups {
+    const pinned = this.snapshot.taskGroups?.find(({ id }) => id === groupId)?.pinned === true;
     const groups = (this.snapshot.taskGroups ?? []).filter((group) => group.id !== groupId);
     const list = arrangedTasks({ ...this.snapshot, taskPlacements: undefined });
     const left = taskSection(list, { pinned: false, groupId }).filter((row) => !row.done);
     if (left.length === 0) return this.#arrangeList(new Map(), new Map(), groups);
-    const place = { pinned: false, groupId: null, after: groupId };
+    const place = { pinned: false, groupId: null, after: pinned ? null : groupId };
     const { keys, others } = this.#keysBelow(place, groupId, left.length);
     return this.#arrangeList(
       new Map([...others, ...left.map((row, index) => [row.threadId, keys[index]!] as const)]),
@@ -17921,6 +17936,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     taskMarksAvailable: true,
     taskArrangementAvailable: true,
     taskGroupsAvailable: true,
+    taskGroupPinsAvailable: true,
     harnessUpdateAvailable: true,
 
     tabReopenAvailable: true,

@@ -603,7 +603,7 @@ it("hears the task after the one marked Done once the Host agrees, and nothing o
   await client.load();
   const list = taskList(client.getSnapshot());
   const doneAt = (threadId: string) => heldThread(client.getSnapshot(), threadId)?.doneAt;
-  const row = [...list.pinned, ...list.open].find(
+  const row = list.open.find(
     (item) => item.canBeDone && !taskUnderWay(heldThread(client.getSnapshot(), item.threadId)!),
   )!;
   const advance = vi.fn();

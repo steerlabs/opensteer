@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { describe, expect, it } from "vitest";
-import { taskList, type HostSnapshot } from "@opensteer/client/host";
+import { listItemRows, taskList, type HostSnapshot } from "@opensteer/client/host";
 import { click, client, element, mount, until } from "./workspace.interaction.test-support.js";
 
 /** The task list's rows as drawn: tasks by id, the Pinned heading and the line under Pinned. */
@@ -19,8 +19,8 @@ const drawn = () =>
 const row = (id: string) => element<HTMLElement>(`.side-task[data-thread-id="${id}"]`);
 /** The open tasks the list draws unpinned, in its order. */
 const openIds = () => {
-  const list = taskList(client.getSnapshot());
-  return list.open.filter((entry) => !entry.done).map((entry) => entry.threadId);
+  const { items } = taskList(client.getSnapshot());
+  return listItemRows(items).flatMap((entry) => (entry.done ? [] : [entry.threadId]));
 };
 async function menu(id: string, action: string) {
   await act(async () =>

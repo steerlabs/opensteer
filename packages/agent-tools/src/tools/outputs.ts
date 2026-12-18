@@ -148,7 +148,7 @@ export const DefaultsOutputSchema = z.object({
 export const DefaultsReadOutputSchema = DefaultsOutputSchema.extend({
   quietTaskDays: QuietTaskDaysSchema,
   /** In the order they stand in the person's list, top first. */
-  taskGroups: z.array(TaskGroupViewSchema.omit({ orderKey: true })),
+  taskGroups: z.array(TaskGroupViewSchema.omit({ orderKey: true, pinned: true })),
   idleCompactionPolicy: IdleCompactionPolicyViewSchema,
   /** Null until the person sets one in Settings → Account. */
   ownerName: PersonNameSchema.nullable(),

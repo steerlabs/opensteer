@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockHostClient, mockAgentWorkAgents, mockConnectedAgents } from "@opensteer/client/mock";
 import { createId } from "@opensteer/core";
-import { taskGroupDeletion, taskList } from "@opensteer/client/host";
+import { listItemRows, taskGroupDeletion, taskList } from "@opensteer/client/host";
 
 /*
  * What the sidebar holds besides its tasks. What can go wrong:
@@ -897,10 +897,11 @@ describe("the drawer's head and recent tasks", () => {
     const ids = [...container.querySelectorAll<HTMLElement>("[data-task]")].map(
       (row) => row.dataset["thread"],
     );
-    expect(ids).toEqual([...list.pinned, ...list.open].map(({ threadId }) => threadId));
+    expect(ids).toEqual(list.open.map(({ threadId }) => threadId));
     const text = container.textContent ?? "";
-    expect(text.indexOf("Pinned")).toBeLessThan(text.indexOf(list.pinned[0]!.title));
-    expect(text.indexOf(list.pinned[0]!.title)).toBeLessThan(text.indexOf("Recent"));
+    const [pinned] = listItemRows(list.pinned);
+    expect(text.indexOf("Pinned")).toBeLessThan(text.indexOf(pinned!.title));
+    expect(text.indexOf(pinned!.title)).toBeLessThan(text.indexOf("Recent"));
     // Without a pinned task there is no Pinned heading at all.
     const plain = await panel();
     expect(plain.container.textContent).not.toContain("Pinned");
@@ -910,8 +911,8 @@ describe("the drawer's head and recent tasks", () => {
     const { actions: chosen, container } = await panel({ pinned: true });
     const host = harness.host as MockHostClient;
     const list = taskList(host.getSnapshot());
-    const pinnedRow = list.pinned[0]!;
-    const openRow = list.open.find((row) => !row.done)!;
+    const pinnedRow = listItemRows(list.pinned)[0]!;
+    const openRow = listItemRows(list.items).find((row) => !row.done)!;
     const menuOf = (threadId: string) =>
       container.querySelector<HTMLElement>(`[data-thread="${threadId}"]`)!.dataset["menu"];
     expect(menuOf(pinnedRow.threadId)).toBe("Unpin,Move to group,Arrange Tasks…");
@@ -1183,7 +1184,7 @@ describe("task groups", () => {
     await choose(container, /^More actions for Hiring$/, "delete");
     expect(harness.alert).toHaveBeenCalledWith(
       "Delete “Hiring”?",
-      taskGroupDeletion,
+      taskGroupDeletion({ pinned: false }),
       expect.any(Array),
     );
     expect(host.getSnapshot().taskGroups).toHaveLength(2);
@@ -1198,6 +1199,57 @@ describe("task groups", () => {
         .open.filter((row) => !row.groupId)
         .map((row) => row.threadId),
     ).toEqual(expect.arrayContaining(tasks.map((row) => row.threadId)));
+  });
+
+  it("pins a whole group among pinned tasks, and takes it and its tasks back to the top of Recent", async () => {
+    const host = await start();
+    const [first, second, third] = taskList(host.getSnapshot()).open.filter((row) => !row.done);
+    const id = await host.createTaskGroup("Sales", first!.threadId);
+    await host.placeTask(second!.threadId, { pinned: false, groupId: id, after: first!.threadId });
+    await host.placeTask(third!.threadId, { pinned: true, after: null });
+    const { container } = await panel({ host });
+    const place = (title: string) => container.textContent!.indexOf(title);
+    const pinnedIds = () => taskList(host.getSnapshot()).pinned.map((item) => item.id);
+    expect(place("Recent")).toBeLessThan(place("Sales"));
+
+    await choose(container, /^More actions for Sales$/, "pin");
+    await act(async () => vi.waitFor(() => expect(pinnedIds()).toEqual([id, third!.threadId])));
+    const drawn = ["Pinned", "Sales", first!.title, second!.title, third!.title, "Recent"];
+    expect(drawn.filter((words) => place(words) < 0)).toEqual([]);
+    expect([...drawn].sort((a, b) => place(a) - place(b))).toEqual(drawn);
+    expect(container.querySelector('[data-choice="pin"]')).toBeNull();
+    // Its tasks are in it, not pinned: each is offered its own Pin.
+    const menu = container.querySelector<HTMLElement>(`[data-thread="${first!.threadId}"]`)!;
+    expect(menu.dataset["menu"]).toMatch(/^Pin,/);
+    expect(menu.dataset["branch"]).toBe("middle");
+
+    // It steps past the pinned task, and folds, where it stands.
+    await choose(container, /^More actions for Sales$/, "down");
+    await act(async () => vi.waitFor(() => expect(pinnedIds()).toEqual([third!.threadId, id])));
+    await press(container, /^Sales, 2 tasks/);
+    expect(place(first!.title)).toBe(-1);
+    expect(place("Sales")).toBeLessThan(place("Recent"));
+    await press(container, /^Sales, 2 tasks/);
+
+    // A task taken out of it into no group goes atop Recent: its person pinned the group.
+    await press(container, new RegExp(`^${second!.title}: Move to group$`));
+    await press(container, /^No group$/);
+    await act(async () =>
+      vi.waitFor(() => expect(taskList(host.getSnapshot()).items[0]!.id).toBe(second!.threadId)),
+    );
+    await choose(container, /^More actions for Sales$/, "delete");
+    expect(harness.alert).toHaveBeenLastCalledWith(
+      "Delete “Sales”?",
+      taskGroupDeletion({ pinned: true }),
+      expect.any(Array),
+    );
+
+    await choose(container, /^More actions for Sales$/, "unpin");
+    await act(async () => vi.waitFor(() => expect(pinnedIds()).toEqual([third!.threadId])));
+    expect(taskList(host.getSnapshot()).items[0]).toMatchObject({
+      id,
+      group: { pinned: false, rows: [{ threadId: first!.threadId }] },
+    });
   });
 
   it("keeps every other task visible once when a collapsed group's tasks return to the root", async () => {
@@ -1356,6 +1408,19 @@ describe("task groups", () => {
         row.getAttribute("data-branch"),
       ),
     ).toEqual(["middle", "last"]);
+  });
+
+  it("offers a group no Pin on a Home that pins none", async () => {
+    const host = await start();
+    await host.createTaskGroup("Sales");
+    vi.spyOn(host, "getSnapshot").mockReturnValue({
+      ...host.getSnapshot(),
+      taskGroupPinsAvailable: false,
+    });
+    const { container } = await panel({ host });
+    await press(container, /^More actions for Sales$/);
+    expect(container.querySelector('[data-choice="rename"]')).not.toBeNull();
+    expect(container.querySelector('[data-choice="pin"]')).toBeNull();
   });
 
   it("shows no group controls on an older Home", async () => {

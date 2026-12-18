@@ -41,9 +41,7 @@ function firstAsk() {
   const snapshot = client.getSnapshot();
   const asks = taskAttention(snapshot);
   const list = taskList(snapshot);
-  const row = [...list.pinned, ...list.open].find((entry) =>
-    asks.some(({ threadId }) => threadId === entry.threadId),
-  );
+  const row = list.open.find((entry) => asks.some(({ threadId }) => threadId === entry.threadId));
   const ask = asks.find(({ threadId }) => threadId === row?.threadId);
   if (!ask) throw new Error("The mock lists no task asking something");
   return ask;

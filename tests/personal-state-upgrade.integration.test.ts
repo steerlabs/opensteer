@@ -23,6 +23,7 @@ import {
   unifiedPhonesMigrationName,
   browserSessionAccountGrantMigrationName,
   taskGroupOrderMigrationName,
+  taskGroupPinsMigrationName,
   taskGroupsMigrationName,
   usageLimitRecoveryMigrationName,
   messagePhaseMigrationName,
@@ -395,6 +396,7 @@ test("carries a person's work from a database the released Home last migrated th
       taskGroupOrderMigrationName,
       usageLimitRecoveryMigrationName,
       messagePhaseMigrationName,
+      taskGroupPinsMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

@@ -208,7 +208,7 @@ describe("the task switcher", () => {
     expect(rows.find((row) => row.getAttribute("aria-current") === "true")).toBeTruthy();
     const other = rows.find((row) => row.getAttribute("aria-current") !== "true")!;
     const listed = taskList(client.getSnapshot());
-    const target = [...listed.pinned, ...listed.open].find((row) => row.title === other.title)!;
+    const target = listed.open.find((row) => row.title === other.title)!;
     await click(other);
     await until("The conversation never changed", () =>
       expect(history.at(-1)!.path).toBe(`/tasks/${target.threadId}`),
