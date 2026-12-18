@@ -143,6 +143,7 @@ export function describeTranscriptMessage(input: {
   readonly seedInRun: boolean;
   readonly assigned: boolean;
   readonly direct: boolean;
+  readonly phase?: import("@opensteer/core").MessagePhase | null;
 }) {
   const content = "text" in input.content ? input.content : transcriptMessageContent(input.content);
   const published =
@@ -200,6 +201,7 @@ export function describeTranscriptMessage(input: {
       author: input.author.kind,
       ...(messageKind ? { messageKind, messageAuthor: input.author } : {}),
       ...(input.direct ? { direct: true as const } : {}),
+      ...(input.phase ? { phase: input.phase } : {}),
       ...(input.edit ? { edit: input.edit } : {}),
       ...(delivery ? { delivery } : {}),
       edited: input.edited,

@@ -67,7 +67,11 @@ import {
   type AntigravityAuthMethod,
   type AntigravityHarnessConfig,
 } from "./config.js";
-import { prepareAntigravityLaunch, prepareAntigravityTitleLaunch } from "./environment.js";
+import {
+  assertAntigravityHookBoundary,
+  prepareAntigravityLaunch,
+  prepareAntigravityTitleLaunch,
+} from "./environment.js";
 import {
   forwardAntigravityCallback,
   parseAntigravityAuthorizationUrl,
@@ -789,6 +793,7 @@ export class AntigravityHarnessDriver implements HarnessDriver {
     signal: AbortSignal,
   ): Promise<AntigravityRuntimeIdentity> {
     const profile = join(candidate.scratchDirectory, "profile");
+    await assertAntigravityHookBoundary(candidate.scratchDirectory, profile);
     const launch = await prepareAntigravityLaunch({
       authMethod: "oauth-personal",
       baseEnvironment,
@@ -847,6 +852,7 @@ export class AntigravityHarnessDriver implements HarnessDriver {
     let sessionId: string | undefined;
     let owned: OwnedProtocol | undefined;
     try {
+      await assertAntigravityHookBoundary(scratch, context.providerState.providerHomeDirectory);
       const launch = await prepareAntigravityLaunch({
         ...(apiKey ? { apiKey } : {}),
         authMethod: source.authMethod,
@@ -1377,11 +1383,17 @@ class AntigravityAdapter implements HarnessAdapter {
         toolHoldsCompletion: antigravityToolHoldsCompletion,
         toolIdentity: antigravityToolIdentity,
         transformStdout: (stdout) => transformAntigravityStdout(stdout),
-        watchPromptOutcome: ({ context, providerSessionReference }) =>
-          watchAntigravityPromptOutcome(
+        watchPromptOutcome: async ({ context, providerSessionReference }) => {
+          await assertAntigravityHookBoundary(
+            context.workspacePath,
+            context.providerState.providerHomeDirectory,
+            context,
+          );
+          return watchAntigravityPromptOutcome(
             context.providerState.providerHomeDirectory,
             providerSessionReference,
-          ),
+          );
+        },
       },
       launch: ({ context }) => this.#launch(context),
       policy: antigravitySessionPolicy(runtime.protocolVersion),
@@ -1415,6 +1427,11 @@ class AntigravityAdapter implements HarnessAdapter {
   }
 
   async #launch(context: HarnessSessionContext): Promise<HarnessProcessLaunch> {
+    await assertAntigravityHookBoundary(
+      context.workspacePath,
+      context.providerState.providerHomeDirectory,
+      context,
+    );
     const apiKey = await apiKeyFile(context.providerState).read();
     const launch = await prepareAntigravityLaunch({
       ...(apiKey ? { apiKey } : {}),
@@ -1448,6 +1465,7 @@ class AntigravityAdapter implements HarnessAdapter {
         await mkdir(workspace, { mode: 0o700 });
         const apiKey = await apiKeyFile(context.providerState).read();
         const runtime = this.#currentRuntime();
+        await assertAntigravityHookBoundary(workspace, join(scratch, "home"));
         const base = await prepareAntigravityTitleLaunch({
           ...(apiKey ? { apiKey } : {}),
           authMethod: this.#authMethod,

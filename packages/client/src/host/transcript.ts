@@ -261,6 +261,7 @@ export function hydrateTranscriptMessage(
     ...(card.itemRevision ? { itemRevision: card.itemRevision } : {}),
     ...(card.position ? { position: card.position } : {}),
     ...(card.direct || full.direct ? { direct: true as const } : {}),
+    ...(card.phase ? { phase: card.phase } : {}),
     ...(card.delivery ? { delivery: card.delivery } : {}),
     ...(card.edit ? { edit: card.edit } : {}),
   };

@@ -3027,14 +3027,27 @@ describe("traceWindow", () => {
 
   it("keeps the named reply last and outside the step limit even when later steps arrive", () => {
     const items = notes(42);
-    const replyId = "note-1";
-    const recent = traceWindow(items, { showAll: false, keep: null, replyId });
+    const replyIds = ["note-1"];
+    const recent = traceWindow(items, { showAll: false, keep: null, replyIds });
     expect(recent.items.at(-1)).toBe(items[1]);
     expect(recent.items.slice(0, -1)).toEqual(items.slice(-traceWindowItems));
     expect(recent.hidden).toBe(11);
-    const all = traceWindow(items, { showAll: true, keep: null, replyId });
+    const all = traceWindow(items, { showAll: true, keep: null, replyIds });
     expect(all.items).toEqual([items[0], ...items.slice(2), items[1]]);
     expect(all.hidden).toBe(0);
+  });
+
+  it("preserves an earlier kept answer without pulling the hidden window back to mount the whole turn", () => {
+    const items = notes(80);
+    const recent = traceWindow(items, {
+      showAll: false,
+      keep: null,
+      replyIds: ["note-2", "note-79"],
+    });
+    expect(recent.items[0]).toBe(items[2]);
+    expect(recent.items.at(-1)).toBe(items[79]);
+    expect(recent.items).toHaveLength(traceWindowItems + 2);
+    expect(recent.hidden).toBe(80 - traceWindowItems - 2);
   });
 
   it.each(["note-35", "note-5", "unknown"])("keeps %s mounted", (keep) => {
@@ -3449,4 +3462,77 @@ it("draws nothing for a restarted Run once it runs: its resume note or steer say
     // Only a reply of its own gives the turn a row; its attempt number never does.
     expect(turns).toHaveLength(status === "completed" ? 1 : 0);
   }
+});
+
+describe("multi-answer retention on settled turns", () => {
+  const longAnswer =
+    "Across recent threads, builders split writing and reviewing across different model families to break self-preference bias, run isolated git worktrees per agent, and cap automated review loops to avoid drift.";
+
+  it("retains an explicit final_answer on completed, interrupted, failed, and steered stretches", () => {
+    for (const status of ["completed", "interrupted", "failed"] as const) {
+      const first = message({ id: "m1", body: longAnswer, phase: "final_answer" });
+      const work = tool();
+      const tail = message({ id: "m2", body: "Stopped after checking hooks." });
+      const runEntry = run({
+        status,
+        replyMessageId: status === "completed" ? tail.id : null,
+      });
+      const [group] = groupTranscriptEntries([runEntry, first, work, tail]);
+      expect(group?.kind).toBe("turn");
+      if (group?.kind !== "turn") continue;
+      expect(group.turn.answers?.map((m) => m.id)).toEqual(["m1"]);
+      expect(turnWords(group.turn).map((entry) => entry.id)).toEqual(["m1", "m2"]);
+      expect(conversationTurn(group.turn).answers.map((m) => m.id)).toEqual(["m1"]);
+      expect(conversationTurn(group.turn).steps.map((entry) => entry.id)).not.toContain("m1");
+    }
+
+    // Earlier steered stretch has run === null: still retains explicit final_answer when settled.
+    const first = message({ id: "s1", body: longAnswer, phase: "final_answer" });
+    const mid = message({ id: "s2", body: "Paused before user steer." });
+    const steer = input({ id: "u2", body: "Wait, also check mobile." });
+    const finalReply = message({ id: "s3", body: "Checked mobile too." });
+    const doneRun = run({ status: "completed", replyMessageId: finalReply.id });
+    const groups = groupTranscriptEntries([doneRun, first, mid, steer, finalReply]);
+    const earlierStretch = groups.find((group) => group.kind === "turn" && group.turn.run === null);
+    expect(earlierStretch?.kind).toBe("turn");
+    if (earlierStretch?.kind === "turn") {
+      expect(earlierStretch.turn.answers?.map((m) => m.id)).toEqual(["s1"]);
+      expect(turnWords(earlierStretch.turn).map((entry) => entry.id)).toEqual(["s1", "s2"]);
+    }
+  });
+
+  it("limits thin-sign-off heuristic to completed runs and ignores previewTruncated", () => {
+    const longFirst = message({ id: "m1", body: longAnswer });
+    const tabClose = tool({ tool: { name: "tab_close", namespace: "opensteer" } });
+    const thinTail = message({ id: "m2", body: "Closed the tab." });
+
+    const [completed] = groupTranscriptEntries([
+      run({ status: "completed", replyMessageId: thinTail.id }),
+      longFirst,
+      tabClose,
+      thinTail,
+    ]);
+    expect(completed?.kind === "turn" && completed.turn.answers?.map((m) => m.id)).toEqual(["m1"]);
+
+    const [interrupted] = groupTranscriptEntries([
+      run({ status: "interrupted", replyMessageId: null }),
+      longFirst,
+      tabClose,
+      thinTail,
+    ]);
+    expect(interrupted?.kind === "turn" && (interrupted.turn.answers ?? [])).toEqual([]);
+
+    // previewTruncated alone never promotes a tiny reply like "See this page."
+    const tinyTruncated = message({
+      id: "t1",
+      body: "See this page.",
+      previewTruncated: true,
+    });
+    const [truncatedTurn] = groupTranscriptEntries([
+      run({ status: "completed", replyMessageId: thinTail.id }),
+      tinyTruncated,
+      thinTail,
+    ]);
+    expect(truncatedTurn?.kind === "turn" && (truncatedTurn.turn.answers ?? [])).toEqual([]);
+  });
 });

@@ -858,6 +858,7 @@ export interface ThreadTable {
 export interface MessageTable {
   published: Generated<boolean>;
   addressedToUserId: Generated<UserId | null>;
+  phase: Generated<import("@opensteer/core").MessagePhase | null>;
   quote: Generated<import("@opensteer/core").MessageQuote | null>;
   author: JsonColumn<MessageAuthor>;
   id: MessageId;

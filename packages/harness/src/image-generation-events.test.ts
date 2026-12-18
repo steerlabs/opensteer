@@ -135,6 +135,46 @@ it("never embeds a failed generation", async () => {
   ]);
 });
 
+it("merges an assistant.message.phase promotion into a held reply instead of overtaking it", async () => {
+  const heldId = createId("message");
+  const heldReply: HarnessEvent = {
+    type: "assistant.message",
+    data: { messageId: heldId, content: [{ type: "text", text: "Done" }] },
+  };
+  const promote: HarnessEvent = {
+    type: "assistant.message.phase",
+    data: { messageId: heldId, phase: "final_answer" },
+  };
+  const otherPromote: HarnessEvent = {
+    type: "assistant.message.phase",
+    data: { messageId: createId("message"), phase: "final_answer" },
+  };
+  const events = await collect([
+    started("a"),
+    heldReply,
+    promote,
+    otherPromote,
+    completed("a"),
+    terminal,
+  ]);
+  expect(events.map((event) => event.type)).toEqual([
+    "tool.started",
+    "assistant.message.phase",
+    "tool.completed",
+    "assistant.message",
+    "run.completed",
+  ]);
+  expect(events[1]).toEqual(otherPromote);
+  expect(events[3]).toMatchObject({
+    type: "assistant.message",
+    data: {
+      messageId: heldId,
+      phase: "final_answer",
+      content: [{ text: "Done\n\n![](</tmp/a.png>)" }],
+    },
+  });
+});
+
 it("moves engine-saved images into the Runner store and keeps unreadable ones as reported", async () => {
   const root = await mkdtemp(join(tmpdir(), "stored-images-"));
   try {

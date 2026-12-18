@@ -2623,3 +2623,59 @@ describe("a subagent's steps", () => {
     expect(container.querySelector(".trace-code--command")?.textContent).toBe("pnpm test");
   });
 });
+
+describe("multi-answer folding in web transcript", () => {
+  const fullAnswer: MessageEntry = {
+    ...note,
+    body: "Across recent threads, builders split writing and reviewing across different model families to break self-preference bias, run isolated git worktrees per agent, and cap automated review loops.",
+    createdAt: "2026-08-16T10:00:02.000Z",
+    id: "msg-answer-1",
+    phase: "final_answer",
+  };
+  const trailingNote: MessageEntry = {
+    ...note,
+    body: "Double checked the links above.",
+    createdAt: "2026-08-16T10:00:05.000Z",
+    id: "msg-answer-2",
+  };
+
+  it("keeps earlier explicit final answers visible when folded in both task and conversation views", () => {
+    const entries: TranscriptEntry[] = [
+      { ...run, replyMessageId: trailingNote.id },
+      tool(),
+      fullAnswer,
+      tool(),
+      trailingNote,
+    ];
+    const taskView = mount(entries);
+    expect(taskView.textContent).toContain("Across recent threads");
+    expect(taskView.textContent).toContain("Double checked the links above.");
+    expect(taskView.textContent).not.toContain("Ran a command");
+
+    const conversation = document.createElement("div");
+    document.body.append(conversation);
+    const root = createRoot(conversation);
+    roots.push(root);
+    act(() =>
+      root.render(
+        <MemoryRouter initialEntries={["/tasks/thread-1"]}>
+          <AgentTranscript conversation entries={entries} />
+        </MemoryRouter>,
+      ),
+    );
+    expect(conversation.querySelector('[data-message-id="msg-answer-1"]')).not.toBeNull();
+    expect(conversation.querySelector('[data-message-id="msg-answer-2"]')).not.toBeNull();
+  });
+
+  it("retains an earlier explicit final answer on an interrupted run", () => {
+    const entries: TranscriptEntry[] = [
+      { ...run, status: "interrupted", replyMessageId: null },
+      fullAnswer,
+      tool(),
+      trailingNote,
+    ];
+    const taskView = mount(entries);
+    expect(taskView.textContent).toContain("Across recent threads");
+    expect(taskView.textContent).toContain("Double checked the links above.");
+  });
+});

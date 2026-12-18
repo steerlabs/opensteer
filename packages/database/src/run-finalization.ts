@@ -26,7 +26,6 @@ import { refreshInputQueue } from "./waiting-inputs.js";
 import { senderUnlinkedFailure } from "./bridge-admission.js";
 import {
   OpensteerError,
-  MessageContentSchema,
   createId,
   harnessSessionBrokenFailureCode,
   harnessUsageLimitFailureCode,
@@ -48,7 +47,7 @@ import {
 } from "./steer-delivery.js";
 import { jsonValue, type ChannelLinks } from "./store-primitives.js";
 import { enqueueChannelConversationStatus, enqueueChannelReply } from "./channel-deliveries.js";
-import { runReply } from "./run-reply.js";
+import { runAnswers, runReply, undeliveredRunAnswers } from "./run-reply.js";
 import type { CommandRow, DatabaseSchema, RunRow } from "./schema.js";
 import { settleAssignmentAfterRun, threadOrAssignmentHasPendingWork } from "./assignment-store.js";
 import { endLiveExecutionNodes } from "./execution-nodes.js";
@@ -638,17 +637,14 @@ async function finalizeRunOutcome(
   // notice when it did not.
   const replyTarget = run.replyTarget ? ReplyTargetSchema.parse(run.replyTarget) : null;
   if (replyTarget?.kind === "channel" && input.status === "completed") {
-    const reply = replyId
-      ? await transaction
-          .selectFrom("messages")
-          .select(["id", "content"])
-          .where("id", "=", replyId)
-          .executeTakeFirst()
-      : null;
-    // A reply its channel already heard when a turn ended in the background.
-    if (reply && reply.id !== run.turnReplyMessageId) {
+    const answers = replyId
+      ? await runAnswers(transaction, run, { terminalMessageId: replyId })
+      : [];
+    // Skip any answers the channel already heard when an earlier turn ended in the background.
+    const pending = await undeliveredRunAnswers(transaction, answers, run.turnReplyMessageId);
+    for (const reply of pending) {
       await enqueueChannelReply(transaction, {
-        content: MessageContentSchema.parse(reply.content),
+        content: reply.content,
         conversationId: replyTarget.conversationId,
         links: input.links,
         messageId: reply.id,

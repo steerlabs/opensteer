@@ -38,7 +38,7 @@ import { isDeepStrictEqual } from "node:util";
 import { cancelPending } from "./request-store.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
-import { runReply } from "./run-reply.js";
+import { runAnswers, runReply } from "./run-reply.js";
 import {
   outstandingDelegation,
   reachableDelegation,
@@ -479,14 +479,74 @@ function boundedResult(text: string): string {
   return `${utf8Prefix(text, budget)}${truncatedReplyNote}`;
 }
 
-/** The text of the last message the Run wrote: its reply when it completed. */
+/**
+ * Joins multiple retained answers while reserving budget for the final answer so a long earlier
+ * draft can never push the closing answer past `assignmentResultMaxBytes`.
+ */
+function boundedAnswers(parts: readonly string[]): string {
+  if (parts.length <= 1) return boundedResult(parts[0] ?? "");
+  const joined = parts.join("\n\n");
+  if (Buffer.byteLength(joined, "utf8") <= assignmentResultMaxBytes) return joined;
+  const tail = parts.at(-1)!;
+  const head = parts.slice(0, -1).join("\n\n");
+  const headBytes = Buffer.byteLength(head, "utf8");
+  const tailBytes = Buffer.byteLength(tail, "utf8");
+  const noteBytes = Buffer.byteLength(truncatedReplyNote, "utf8");
+  const plainSeparator = "\n\n";
+  const plainSeparatorBytes = Buffer.byteLength(plainSeparator, "utf8");
+  const truncatedSeparator = `\n\n${truncatedReplyNote.trimStart()}\n\n`;
+  const truncatedSeparatorBytes = Buffer.byteLength(truncatedSeparator, "utf8");
+  const halfBudget = Math.floor(assignmentResultMaxBytes / 2);
+
+  // If the earlier answers fit alongside at least half the budget, keep them intact and only
+  // truncate the final answer to fill the remaining space.
+  if (headBytes + plainSeparatorBytes + halfBudget <= assignmentResultMaxBytes) {
+    const tailBudget = assignmentResultMaxBytes - headBytes - plainSeparatorBytes;
+    const keptTail =
+      tailBytes <= tailBudget
+        ? tail
+        : `${utf8Prefix(tail, tailBudget - noteBytes)}${truncatedReplyNote}`;
+    return `${head}${plainSeparator}${keptTail}`;
+  }
+
+  // Otherwise reserve space for the final answer (up to half budget) and truncate earlier answers.
+  const keptTail =
+    tailBytes <= halfBudget
+      ? tail
+      : `${utf8Prefix(tail, halfBudget - noteBytes)}${truncatedReplyNote}`;
+  const headBudget =
+    assignmentResultMaxBytes - truncatedSeparatorBytes - Buffer.byteLength(keptTail, "utf8");
+  if (headBudget <= 0) return boundedResult(tail);
+  return `${utf8Prefix(head, headBudget)}${truncatedSeparator}${keptTail}`;
+}
+
+/**
+ * The text a Run returns to its assigner. Completed Runs join every retained answer in their
+ * final stretch so Stop-hook or housekeeping sign-offs never hide the real deliverable; failed
+ * Runs keep only the last reply before the error.
+ */
 async function finalReplyOfRun(
   transaction: Transaction<DatabaseSchema>,
   run: {
     readonly id: RunId;
     readonly threadId: ThreadId;
   },
+  outcome: "completed" | "failed",
 ): Promise<string | null> {
+  if (outcome === "completed") {
+    const answers = await runAnswers(transaction, run);
+    if (answers.length === 0) return null;
+    const parts = answers
+      .map((message) =>
+        message.content
+          .flatMap((part) => (part.type === "text" ? [part.text] : []))
+          .join("\n")
+          .trim(),
+      )
+      .filter((text) => text.length > 0);
+    // Null means no substantive reply; an empty string preserves a non-text reply.
+    return parts.length === 0 ? "" : boundedAnswers(parts);
+  }
   const message = await runReply(transaction, run);
   if (!message) return null;
   const text = message.content
@@ -535,7 +595,7 @@ export async function settleAssignmentAfterRun(
   ) {
     return touchAssignment(transaction, input.assignmentId);
   }
-  const reply = await finalReplyOfRun(transaction, input.run);
+  const reply = await finalReplyOfRun(transaction, input.run, outcome);
   const resultText =
     outcome === "completed"
       ? boundedResult(reply === null ? "" : reply || "The task ended without a written reply.")
