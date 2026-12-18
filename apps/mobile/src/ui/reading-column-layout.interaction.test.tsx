@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
-import { act, type ReactNode } from "react";
+import { act, StrictMode, useRef, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { KeyboardHandler } from "react-native-keyboard-controller";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { nativeFieldBlurred, nativeFieldFocused } from "./native-field-focus.js";
 import { layout, layoutWindow, type Rect } from "../../test-support/yoga-frames.js";
 
 /*
@@ -20,14 +22,19 @@ import { layout, layoutWindow, type Rect } from "../../test-support/yoga-frames.
  */
 
 const geometry = vi.hoisted(() => ({
+  focused: true,
   frame: { height: 0, width: 0 },
   insets: { bottom: 0, left: 0, right: 0, top: 0 },
+  keyboard: {} as KeyboardHandler,
+  keyboardHeight: 0,
+  beforeSync: undefined as (() => void) | undefined,
 }));
 
 vi.mock(
   "react-native",
   async () => (await import("../../test-support/yoga-frames.js")).layoutReactNative,
 );
+vi.mock("@react-navigation/native", () => ({ useIsFocused: () => geometry.focused }));
 vi.mock("react-native-reanimated", async () => {
   const base = (await import("../../test-support/yoga-frames.js")).layoutReanimated;
   const chain: object = new Proxy({}, { get: () => () => chain });
@@ -37,13 +44,36 @@ vi.mock("react-native-reanimated", async () => {
     LinearTransition: chain,
     useAnimatedStyle: () => ({}),
     useDerivedValue: (run: () => unknown) => ({ value: run() }),
+    useSharedValue: (value: unknown) => useRef({ value }).current,
   };
 });
+vi.mock("react-native-worklets", () => ({
+  scheduleOnUI: (sync: () => void) => {
+    geometry.beforeSync?.();
+    sync();
+  },
+}));
 vi.mock("react-native-keyboard-controller", async () => {
   const { ScrollView } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
   return {
     KeyboardChatScrollView: ScrollView,
-    useReanimatedKeyboardAnimation: () => ({ height: { value: 0 }, progress: { value: 0 } }),
+    useKeyboardContext: () => ({
+      reanimated: useRef({
+        height: {
+          get value() {
+            return -geometry.keyboardHeight;
+          },
+        },
+        progress: {
+          get value() {
+            return geometry.keyboardHeight / 300;
+          },
+        },
+      }).current,
+    }),
+    useKeyboardHandler: (handler: KeyboardHandler) => {
+      geometry.keyboard = handler;
+    },
   };
 });
 vi.mock("react-native-safe-area-context", () => ({
@@ -56,7 +86,8 @@ vi.mock("./native-layout.js", () => ({
   useDuoBottomBarInset: () => null,
 }));
 
-const { ComposerDockLayout } = await import("../thread/composer-dock.js");
+const { ComposerDockLayout, useDockKeyboard, dockOffset } =
+  await import("../thread/composer-dock.js");
 const { useCenteredContentInsets } = await import("./screen.js");
 const { ScrollView, Text, View } = (await import("../../test-support/yoga-frames.js"))
   .layoutReactNative;
@@ -68,6 +99,129 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   layoutWindow.fontScale = 1;
+  geometry.focused = true;
+  geometry.keyboard = {};
+  geometry.keyboardHeight = 0;
+  geometry.beforeSync = undefined;
+});
+
+function mountDock(focused = true) {
+  const root = createRoot(document.createElement("div"));
+  roots.push(root);
+  let offset!: () => number;
+  function Stage() {
+    const { follow, height, progress, settle } = useDockKeyboard();
+    offset = () => dockOffset(follow, height.value, progress.value, settle);
+    return null;
+  }
+  function render(focused: boolean) {
+    geometry.focused = focused;
+    act(() =>
+      root.render(
+        <StrictMode>
+          <ComposerDockLayout avoidKeyboard dock={null}>
+            {() => <Stage />}
+          </ComposerDockLayout>
+        </StrictMode>,
+      ),
+    );
+  }
+  function send(event: keyof KeyboardHandler, progress: number) {
+    geometry.keyboard[event]?.({ duration: 250, height: 300 * progress, progress, target: 1 });
+  }
+  // With 34pt below the dock at rest and 8pt above the keyboard, a 300pt keyboard
+  // moves it 274pt. A start event announces that destination without moving it.
+  geometry.insets = { bottom: 34, left: 0, right: 0, top: 59 };
+  render(focused);
+  return { render, send, offset: () => offset() };
+}
+
+it("follows keyboard frames through a cancelled drag", () => {
+  const { offset, send } = mountDock();
+  send("onStart", 1);
+  expect(offset()).toBe(0);
+  send("onMove", 0.5);
+  expect(offset()).toBe(-137);
+  send("onEnd", 1);
+  expect(offset()).toBe(-274);
+  send("onInteractive", 0.5);
+  expect(offset()).toBe(-137);
+  send("onEnd", 1);
+  send("onStart", 0);
+  expect(offset()).toBe(-274);
+  send("onMove", 0.5);
+  expect(offset()).toBe(-137);
+  send("onEnd", 0);
+  expect(offset()).toBe(0);
+});
+
+it("ignores Search closing over the dock even while the keyboard still reports its full height", () => {
+  const { offset, render, send } = mountDock();
+  render(false);
+  geometry.keyboardHeight = 300;
+  send("onStart", 1);
+  send("onEnd", 1);
+  expect(offset()).toBe(0);
+  render(true);
+  send("onStart", 0);
+  send("onMove", 0.5);
+  expect(offset()).toBe(0);
+});
+
+it("mounts above an already open keyboard", () => {
+  geometry.keyboardHeight = 300;
+  expect(mountDock().offset()).toBe(-274);
+});
+
+it("uses the live keyboard position if Search closes while its result is mounting", () => {
+  geometry.keyboardHeight = 300;
+  geometry.beforeSync = () => {
+    geometry.keyboardHeight = 0;
+  };
+  expect(mountDock().offset()).toBe(0);
+});
+
+it("mounts mid-animation without jumping to the destination", () => {
+  geometry.keyboardHeight = 150;
+  const { offset, send } = mountDock();
+  expect(offset()).toBe(-137);
+  send("onMove", 0.75);
+  expect(offset()).toBe(-205.5);
+  send("onEnd", 1);
+  expect(offset()).toBe(-274);
+});
+
+it("settles above the keyboard when navigation gains focus after the opening started", () => {
+  const { offset, render, send } = mountDock(false);
+  send("onStart", 1);
+  send("onMove", 0.5);
+  expect(offset()).toBe(0);
+  const settle = geometry.keyboard.onEnd!;
+  render(true);
+  // The original UI worklet can still receive the last event.
+  settle({ duration: 250, height: 300, progress: 1, target: 1 });
+  expect(offset()).toBe(-274);
+});
+
+it("restores a native editor even when the keyboard finishes opening before navigation focuses", () => {
+  const { offset, render, send } = mountDock(false);
+  const editor = { owns: () => true, release: vi.fn() };
+  nativeFieldFocused(editor);
+  try {
+    geometry.keyboardHeight = 300;
+    send("onStart", 1);
+    send("onEnd", 1);
+    expect(offset()).toBe(0);
+    render(true);
+    expect(offset()).toBe(-274);
+    render(false);
+    // The dock stays put behind the incoming screen until the keyboard is gone.
+    expect(offset()).toBe(-274);
+    send("onEnd", 0);
+    expect(offset()).toBe(0);
+  } finally {
+    nativeFieldBlurred(editor);
+  }
 });
 
 const right = (rect: Rect): number => rect.x + rect.width;

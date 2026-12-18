@@ -1,9 +1,12 @@
+import { useIsFocused } from "@react-navigation/native";
 import {
   createContext,
   use,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentType,
   type ReactNode,
@@ -19,15 +22,23 @@ import {
 } from "react-native";
 import {
   KeyboardChatScrollView,
+  useKeyboardContext,
   type KeyboardChatScrollViewProps,
-  useReanimatedKeyboardAnimation,
+  useKeyboardHandler,
+  type NativeEvent,
 } from "react-native-keyboard-controller";
-import Animated, { type SharedValue } from "react-native-reanimated";
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  type SharedValue,
+} from "react-native-reanimated";
+import { scheduleOnUI } from "react-native-worklets";
 import { bottomBarHeight, useBottomBar } from "../shell/bottom-bar.js";
 import { useTabDockReserve } from "../shell/tab-dock-room.js";
 import { color, space } from "../theme.js";
 import { FieldTapAway } from "../ui/field-tap-away.js";
-import { dockOffset, useKeyboardLift } from "../ui/keyboard-lift.js";
+import { dockOffset } from "../ui/keyboard-lift.js";
+import { focusedNativeField } from "../ui/native-field-focus.js";
 
 export { dockOffset };
 
@@ -41,16 +52,19 @@ const firstGuess = 56;
 
 interface DockLayout {
   readonly tabDock: boolean;
+  readonly height: SharedValue<number>;
+  readonly progress: SharedValue<number>;
+  readonly raised: SharedValue<boolean>;
   /** False where a parent already keeps the pane clear of the keyboard. */
   readonly follow: boolean;
   /** The bottom inset the dock gives up while the keyboard covers it. */
   readonly settle: number;
 }
 
-const DockLayoutContext = createContext<DockLayout>({ follow: false, settle: 0, tabDock: false });
+const DockLayoutContext = createContext<DockLayout | null>(null);
 
 export function useComposerTabDock(): boolean {
-  return use(DockLayoutContext).tabDock;
+  return use(DockLayoutContext)?.tabDock ?? false;
 }
 
 export interface ComposerMenu {
@@ -136,14 +150,7 @@ export function ComposerDockLayout(props: {
   }, []);
   const { bottom } = bar;
   const clearance = height + bottom;
-  const layout = useMemo(
-    () => ({
-      follow: props.avoidKeyboard,
-      settle: bottom - space[8],
-      tabDock: props.tabDock === true,
-    }),
-    [bottom, props.avoidKeyboard, props.tabDock],
-  );
+  const layout = useDockLayout(props.avoidKeyboard, bottom - space[8], props.tabDock === true);
   return (
     <DockLayoutContext value={layout}>
       <View style={styles.fill}>
@@ -195,33 +202,88 @@ export function ComposerDockLayout(props: {
 }
 
 /**
+ * The controller's start event gives the destination on iOS. Only the movement events give
+ * the frames between here and there. One subscription keeps the dock and the stage together,
+ * including interactive drags. A keyboard opened by a screen above this one belongs to it,
+ * even if navigation gives this screen focus again before the keyboard has finished closing.
+ */
+function useDockLayout(follow: boolean, settle: number, tabDock: boolean): DockLayout {
+  const focused = useIsFocused();
+  const height = useSharedValue(0);
+  const progress = useSharedValue(0);
+  const raised = useSharedValue(false);
+  const active = useSharedValue(focused);
+  const { height: keyboardHeight, progress: keyboardProgress } = useKeyboardContext().reanimated;
+  const frame = (event: NativeEvent) => {
+    "worklet";
+    height.value = -event.height;
+    progress.value = event.progress;
+  };
+  const move = (event: NativeEvent) => {
+    "worklet";
+    if (active.value && (raised.value || height.value !== 0)) frame(event);
+  };
+  useKeyboardHandler(
+    {
+      onStart(event) {
+        "worklet";
+        if (active.value) raised.value = event.height > 0;
+      },
+      onInteractive: move,
+      onMove: move,
+      onEnd(event) {
+        "worklet";
+        // Focus may have arrived after onStart. Always settle the active screen.
+        if (!active.value && event.height > 0) return;
+        frame(event);
+        raised.value = event.height > 0;
+      },
+    },
+    [],
+  );
+  const hasBlurred = useRef(false);
+  useLayoutEffect(() => {
+    // Subscribe first, then sample on the UI thread. A hide can finish while JS is
+    // mounting a result and still reporting the Search keyboard's full height.
+    if (!focused) hasBlurred.current = true;
+    const restore = !hasBlurred.current || focusedNativeField() !== null;
+    scheduleOnUI(() => {
+      "worklet";
+      active.value = focused;
+      // Keep the outgoing dock still during the fade. On return only restore a
+      // native editor, never the Search field that is leaving over this screen.
+      if (!focused) return;
+      height.value = restore ? keyboardHeight.value : 0;
+      progress.value = restore ? keyboardProgress.value : 0;
+      raised.value = height.value !== 0;
+    });
+  }, [active, focused, height, keyboardHeight, keyboardProgress, progress, raised]);
+  return useMemo(
+    () => ({ follow, settle, tabDock, height, progress, raised }),
+    [follow, settle, tabDock, height, progress, raised],
+  );
+}
+
+export function useDockKeyboard(): DockLayout {
+  const layout = use(DockLayoutContext);
+  if (!layout) throw new Error("A docked view needs a ComposerDockLayout");
+  return layout;
+}
+
+/**
  * A layer over the whole pane that moves with the dock as the keyboard comes
  * and goes, for what floats just above the dock, such as a jump-to-latest pill.
  */
 export function OverDock(props: { readonly children: ReactNode }): ReactNode {
-  const { follow, settle } = use(DockLayoutContext);
-  const lift = useKeyboardLift({ follow, settle });
+  const { follow, height, progress, settle } = useDockKeyboard();
+  const lift = useAnimatedStyle(() => ({
+    transform: [{ translateY: dockOffset(follow, height.value, progress.value, settle) }],
+  }));
   return (
-    <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, lift.style]}>
+    <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, lift]}>
       {props.children}
     </Animated.View>
   );
-}
-
-/**
- * What moves the dock as the keyboard comes and goes, in the keyboard's own frames on the UI
- * thread, for what has to keep clear of the dock without laying out again: pass the values to
- * `dockOffset` inside an animated style.
- */
-export function useDockKeyboard(): {
-  readonly follow: boolean;
-  readonly height: SharedValue<number>;
-  readonly progress: SharedValue<number>;
-  readonly settle: number;
-} {
-  const { follow, settle } = use(DockLayoutContext);
-  const { height, progress } = useReanimatedKeyboardAnimation();
-  return { follow, height, progress, settle };
 }
 
 /**
@@ -242,8 +304,8 @@ export function DockScrollView(
     readonly keyboardLiftBehavior?: KeyboardChatScrollViewProps["keyboardLiftBehavior"] | undefined;
   },
 ): ReactNode {
-  const { follow, settle } = use(DockLayoutContext);
-  if (!follow) {
+  const layout = use(DockLayoutContext);
+  if (!layout?.follow) {
     const {
       inverted: _inverted,
       keyboardLiftBehavior: _lift,
@@ -257,7 +319,7 @@ export function DockScrollView(
     <KeyboardDockScrollView
       {...rest}
       {...(keyboardLiftBehavior === undefined ? {} : { keyboardLiftBehavior })}
-      offset={settle}
+      offset={layout.settle}
     />
   );
 }

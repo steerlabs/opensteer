@@ -37,6 +37,7 @@ import { color } from "./theme.js";
 import type { FileViewerParams } from "./thread/file-viewer.js";
 import { SheetWindowTop } from "./ui/fit-sheet.js";
 import { PublishHeaderClearance } from "./ui/header-clearance.js";
+import { duration } from "./ui/motion.js";
 import { Pane } from "./ui/pane.js";
 import { SheetAnchor } from "./ui/sheet.js";
 import { WorkspaceRoute } from "./voice/workspace-items.js";
@@ -439,17 +440,19 @@ const RootStack = createNativeStackNavigator({
       ),
       options: { title: "Subagent" },
     },
-    // A task before it exists: the first message makes it, then the task's
-    // own screen replaces this one.
-    // Every task on the Deployment, narrowed by the search field in its bar,
-    // from Search in the bar of Tasks or the sidebar's.
+    // The field and its results fade together, with no second header behind the field.
     TaskSearch: {
       screen: lazyScreen(
         () =>
           (require("./screens/task-search.js") as typeof import("./screens/task-search.js"))
             .TaskSearchScreen,
       ),
-      options: { title: "Search" },
+      options: {
+        animation: "fade",
+        animationDuration: duration.enter,
+        headerShown: false,
+        title: "Search",
+      },
     },
     // Exactly one tab of any kind, by its tabId, from Tabs or a conversation;
     // from anywhere else it lands over Tabs. The native Back (and swipe, and

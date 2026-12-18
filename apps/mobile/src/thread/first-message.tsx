@@ -50,6 +50,7 @@ import {
   type RefObject,
 } from "react";
 import {
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -59,7 +60,7 @@ import {
   type ScrollViewInstance,
   type ViewStyle,
 } from "react-native";
-import { useKeyboardState } from "react-native-keyboard-controller";
+import { KeyboardEvents, useKeyboardState } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import type {
   TaskStartRecord,
@@ -73,7 +74,7 @@ import {
   type FirstMessageAttachmentDraftScope,
 } from "../platform/attachment-draft-files.js";
 import { color, material, radius, space, touchTarget } from "../theme.js";
-import { exit } from "../ui/motion.js";
+import { exit, move } from "../ui/motion.js";
 import { useHomeStage } from "../home/home-stage.js";
 import { ComposerAction } from "../ui/composer-action.js";
 import { AppText, DisplayTitle, type HeroSize } from "../ui/primitives.js";
@@ -814,9 +815,16 @@ export function FirstMessageComposer(props: {
   // Use the pane above the keyboard, independent of the dock's own height. Moving the
   // context into the dock must never change the decision. A paired page already resizes its pane.
   const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
-  const viewport = paneHeight - topInset - (props.avoidKeyboard ? keyboardHeight : 0);
+  const viewport = paneHeight - topInset;
   const invitation = props.started || props.list ? undefined : props.invitation;
-  const dockContext = invitation?.context != null && paneHeight > 0 && viewport < shortDraftHeight;
+  const short =
+    invitation?.context != null &&
+    paneHeight > 0 &&
+    viewport - (props.avoidKeyboard ? keyboardHeight : 0) < shortDraftHeight;
+  // Restore the question on blur so it can follow the keyboard down. The reported height
+  // stays at its full value until the last frame, even for a keyboard belonging to Search.
+  const hiding = useAndroidKeyboardHiding();
+  const dockContext = short && ((fieldFocused && !hiding) || viewport < shortDraftHeight);
 
   // The microphone stands in the capsule at rest and beside Send while writing, wherever this
   // phone can dictate.
@@ -1110,6 +1118,7 @@ export function FirstMessageComposer(props: {
               })}
               invitation={dockContext ? undefined : invitation}
               pinned={props.pinned}
+              revealWithKeyboard={short}
               starters={stacked ? starterList : null}
             >
               {props.children}
@@ -1119,6 +1128,22 @@ export function FirstMessageComposer(props: {
       )}
     </ComposerDockLayout>
   );
+}
+
+// Android Back keeps the editor focused until the keyboard is gone. Bring the
+// question back for the closing frames without forcing a blur during a gesture.
+function useAndroidKeyboardHiding(): boolean {
+  const [hiding, setHiding] = useState(false);
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const hide = KeyboardEvents.addListener("keyboardWillHide", () => setHiding(true));
+    const show = KeyboardEvents.addListener("keyboardWillShow", () => setHiding(false));
+    return () => {
+      hide.remove();
+      show.remove();
+    };
+  }, []);
+  return hiding;
 }
 
 function noop(): void {}
@@ -1159,6 +1184,7 @@ function FirstMessageStage(props: {
   readonly hero: HeroSize;
   readonly invitation: FirstMessageInvitation | undefined;
   readonly pinned: ReactNode;
+  readonly revealWithKeyboard: boolean;
   /** Ways to begin drawn as rows that scroll with the stage, under the invitation. */
   readonly starters: ReactNode;
 }): ReactNode {
@@ -1178,6 +1204,11 @@ function FirstMessageStage(props: {
     [leastAbove, room],
   );
   const { follow, height, progress, settle } = useDockKeyboard();
+  const { revealWithKeyboard } = props;
+  const reveal = useAnimatedStyle<ViewStyle>(() => ({
+    opacity: revealWithKeyboard ? 1 - progress.value : 1,
+    pointerEvents: revealWithKeyboard && progress.value > 0 ? "none" : "auto",
+  }));
   const rise = useAnimatedStyle(() => ({
     transform: [
       {
@@ -1197,15 +1228,35 @@ function FirstMessageStage(props: {
         style={[styles.above, { flexGrow: grow, minHeight: leastAbove }]}
         testID="stage-above"
       />
-      <Animated.View exiting={exit} style={[styles.group, rise]} testID="stage-invitation">
-        {invitation ? (
-          <View style={[styles.invitation, centered && styles.invitationCentered]}>
-            <DisplayTitle size={hero} style={centered ? styles.centeredText : undefined}>
-              {invitation.title}
-            </DisplayTitle>
-            {invitation.context}
-          </View>
-        ) : null}
+      {/* The transform follows the keyboard. Layout absorbs the separate change in the
+          measured height of the field, its suggestions and any notices. */}
+      <Animated.View
+        exiting={exit}
+        layout={move}
+        style={[styles.group, rise]}
+        testID="stage-invitation"
+      >
+        {/* Keep the animated view attached while the question is away. Remounting it
+            on blur can paint a fully opaque frame before the first keyboard update. */}
+        <Animated.View
+          accessibilityElementsHidden={revealWithKeyboard}
+          importantForAccessibility={revealWithKeyboard ? "no-hide-descendants" : "auto"}
+          style={[
+            styles.invitation,
+            centered && styles.invitationCentered,
+            !invitation && styles.hidden,
+            reveal,
+          ]}
+        >
+          {invitation ? (
+            <>
+              <DisplayTitle size={hero} style={centered ? styles.centeredText : undefined}>
+                {invitation.title}
+              </DisplayTitle>
+              {invitation.context}
+            </>
+          ) : null}
+        </Animated.View>
         {props.children}
       </Animated.View>
       <View style={styles.below} testID="stage-below" />
@@ -1229,9 +1280,11 @@ function FirstMessageStarters(props: {
   const suggestions = useHomeSuggestions(props.page ? null : props.hostClient);
   // The keyboard can lift the dock before JS receives focus. Remove the buttons
   // from layout and hit testing in the same UI frame that starts the lift.
-  const { follow, progress } = useDockKeyboard();
+  const { follow, raised, progress } = useDockKeyboard();
   const atRest = useAnimatedStyle<ViewStyle>(() => ({
-    display: follow && progress.value > 0 ? "none" : "flex",
+    display: follow && raised.value ? "none" : "flex",
+    opacity: follow ? 1 - progress.value : 1,
+    pointerEvents: follow && progress.value > 0 ? "none" : "auto",
   }));
   if (!props.visible) return null;
   const starters = props.page ? pageStarters : suggestions.starters;
@@ -1421,6 +1474,7 @@ const styles = StyleSheet.create({
   content: { flexGrow: 1, gap: space[16] },
   dockRowPick: { flex: 1 },
   group: { gap: space[16] },
+  hidden: { display: "none" },
   invitation: { alignItems: "flex-start", gap: space[10] },
   invitationCentered: { alignItems: "center" },
   reason: { paddingHorizontal: space[12] },

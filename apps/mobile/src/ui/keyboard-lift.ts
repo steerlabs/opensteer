@@ -13,7 +13,7 @@ export function dockOffset(
 }
 
 /**
- * UI-thread keyboard lift shared by bottom-docked bars (Home's composer dock and Tabs' omnibox).
+ * UI-thread keyboard lift for the Tabs omnibox.
  * Returns the animated `translateY` style along with the underlying keyboard shared values for
  * worklets that size overlays above the bar in the same frames.
  */

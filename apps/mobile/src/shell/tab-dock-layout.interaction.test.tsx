@@ -71,12 +71,14 @@ vi.mock("react-native-reanimated", async () => {
     withSpring: (value: unknown) => value,
   };
 });
+vi.mock("react-native-worklets", () => ({ scheduleOnUI: (sync: () => void) => sync() }));
 vi.mock("react-native-keyboard-controller", async () => {
   const { ScrollView } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
   return {
     KeyboardChatScrollView: ScrollView,
     useKeyboardState: () => 0,
-    useReanimatedKeyboardAnimation: () => ({ height: { value: 0 }, progress: { value: 0 } }),
+    useKeyboardContext: () => ({ reanimated: { height: { value: 0 }, progress: { value: 0 } } }),
+    useKeyboardHandler: () => undefined,
   };
 });
 vi.mock("react-native-safe-area-context", () => ({

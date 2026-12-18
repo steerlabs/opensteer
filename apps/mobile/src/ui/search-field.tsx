@@ -1,5 +1,12 @@
 import type { ReactNode } from "react";
-import { Pressable, StyleSheet, TextInput, View } from "react-native";
+import {
+  Pressable,
+  StyleSheet,
+  TextInput,
+  View,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import {
   color,
   controlFontScaleLimit,
@@ -12,26 +19,29 @@ import {
 import { Symbol } from "./symbol.js";
 
 /**
- * A sheet's search field: a field with the magnifying glass at its start and a clear
+ * A search field with the magnifying glass at its start and a clear
  * control at its end once something is typed. It reads as a field at rest — never as a line of
  * grey text that might be a heading — and it narrows as it is typed into, with no Search key
  * to press.
  */
 export function SearchField(props: {
   readonly accessibilityHint?: string;
+  readonly autoFocus?: boolean;
   readonly label: string;
   readonly onChange: (query: string) => void;
   readonly placeholder: string;
+  readonly style?: StyleProp<ViewStyle>;
   readonly value: string;
 }): ReactNode {
   return (
-    <View style={styles.well}>
+    <View style={[styles.well, props.style]}>
       <Symbol name="magnifyingglass" size={15} tint={color.muted} weight="medium" />
       <TextInput
         accessibilityHint={props.accessibilityHint}
         accessibilityLabel={props.label}
         autoCapitalize="none"
         autoCorrect={false}
+        autoFocus={props.autoFocus ?? false}
         cursorColor={color.ember}
         keyboardAppearance="dark"
         maxFontSizeMultiplier={controlFontScaleLimit}

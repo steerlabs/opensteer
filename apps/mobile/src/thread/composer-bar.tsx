@@ -101,11 +101,9 @@ export function ComposerBar(props: {
           ) : null}
           {props.field}
         </Animated.View>
-        <Animated.View
-          {...motion}
-          pointerEvents="box-none"
-          style={[styles.toolbar, !open && styles.toolbarRest]}
-        >
+        {/* The toolbar stays on the bottom edge. Animating its local origin independently
+            lets the shrinking glass clip the buttons before they reach that edge. */}
+        <View pointerEvents="box-none" style={[styles.toolbar, !open && styles.toolbarRest]}>
           <View onLayout={(event) => setLeadingWidth(event.nativeEvent.layout.width)}>
             {props.leading}
           </View>
@@ -127,7 +125,7 @@ export function ComposerBar(props: {
           >
             {props.action}
           </View>
-        </Animated.View>
+        </View>
       </GlassSurface>
     </Animated.View>
   );

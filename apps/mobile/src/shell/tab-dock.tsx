@@ -1,15 +1,7 @@
 import type { HostClient } from "@opensteer/client/host";
 import type { TabId } from "@opensteer/core";
 import * as Haptics from "expo-haptics";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { I18nManager, Pressable, StyleSheet, View } from "react-native";
 import Animated, {
   Easing,
@@ -89,7 +81,7 @@ export function TabDockLayer(props: {
   const visible = resting && !props.covered && !keyboard;
   const presence = useSharedValue(visible ? 1 : 0);
   const reserved = useSharedValue(kept ? 1 : 0);
-  useEffect(() => {
+  useLayoutEffect(() => {
     // One motion each way, the field's edge travelling as the dock fades and sinks.
     presence.value = withTiming(visible ? 1 : 0, { duration: duration.enter, easing: dockEasing });
     reserved.value = withTiming(kept ? 1 : 0, { duration: duration.enter, easing: dockEasing });

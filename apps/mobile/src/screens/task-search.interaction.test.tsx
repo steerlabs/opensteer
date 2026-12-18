@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * - narrowing the window navigates by itself, pushing a task the reader
  *   never chose to open again or dropping the one they had;
  * - opening a result and coming back loses what was typed or the results;
- * - putting the field away (Cancel, Android's close) leaves the reader on a
+ * - closing Search leaves the reader on a
  *   list of every task with no way back but the sidebar, or takes Search from
  *   under a task opened over it.
  */
@@ -21,41 +21,62 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const harness = vi.hoisted(() => ({
   window: { fontScale: 1, height: 844, width: 390 },
   navigate: vi.fn(),
+  enter: vi.fn(),
   dispatch: vi.fn(),
   goBack: vi.fn(),
-  setOptions: vi.fn(),
+  dismiss: vi.fn(),
   focused: true,
   canGoBack: true,
   queries: [] as string[],
 }));
 
 vi.mock("react-native", () => ({
+  Keyboard: { dismiss: harness.dismiss },
   Platform: { OS: "ios" },
+  Pressable: (props: { accessibilityLabel: string; onPress: () => void }) => (
+    <button aria-label={props.accessibilityLabel} onClick={props.onPress} />
+  ),
+  TextInput: (props: {
+    accessibilityLabel: string;
+    autoFocus: boolean;
+    onChangeText: (text: string) => void;
+    value: string;
+  }) => (
+    <input
+      aria-label={props.accessibilityLabel}
+      autoFocus={props.autoFocus}
+      onChange={(event) => props.onChangeText(event.currentTarget.value)}
+      value={props.value}
+    />
+  ),
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   useWindowDimensions: () => harness.window,
 }));
-vi.mock("@react-navigation/elements", () => ({ useHeaderHeight: () => 100 }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: {
     push: (name: string, params: object) => ({ payload: { name, params }, type: "PUSH" }),
   },
   useNavigation: () => ({
-    addListener: () => () => undefined,
     canGoBack: () => harness.canGoBack,
     dispatch: harness.dispatch,
     goBack: harness.goBack,
     isFocused: () => harness.focused,
     navigate: harness.navigate,
-    setOptions: harness.setOptions,
   }),
 }));
 
+vi.mock("../top-level.js", () => ({ enterTopLevel: harness.enter }));
 vi.mock("../threads/tasks-pane.js", () => ({
-  TasksPane: (props: { onOpenTask: (threadId: string) => void; query: string }) => {
+  TasksPane: (props: {
+    onNewTask: (id: string) => void;
+    onOpenTask: (threadId: string) => void;
+    query: string;
+  }) => {
     harness.queries.push(props.query);
     return (
       <section data-query={props.query}>
+        <button aria-label="New task" onClick={() => props.onNewTask("group-a")} />
         <button onClick={() => props.onOpenTask("thread-b")}>Result B</button>
       </section>
     );
@@ -64,15 +85,14 @@ vi.mock("../threads/tasks-pane.js", () => ({
 vi.mock("../thread/thread-pane.js", () => ({
   ThreadPane: () => <article>Task beside the list</article>,
 }));
-vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileClient: () => ({ signIn: vi.fn() }),
+vi.mock("../ui/pane.js", () => ({
+  TopBandRow: (props: { children: ReactNode }) => <header>{props.children}</header>,
 }));
-vi.mock("../ui/primitives.js", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
-}));
+vi.mock("../ui/glass.js", () => ({ GlassSurface: () => null }));
+vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/screen.js", () => ({
   Screen: ({ children }: { children?: ReactNode }) => <main>{children}</main>,
-  useCenteredContentInsets: () => ({ paddingLeft: 16, paddingRight: 16 }),
+  useReadingColumn: () => ({}),
   useLayout: () => ({
     gutter: 16,
     kind: harness.window.width >= 720 && harness.window.height >= 600 ? "split" : "compact",
@@ -96,9 +116,10 @@ afterEach(() => {
   document.body.replaceChildren();
   harness.window = { fontScale: 1, height: 844, width: 390 };
   harness.navigate.mockReset();
+  harness.enter.mockReset();
   harness.dispatch.mockReset();
   harness.goBack.mockReset();
-  harness.setOptions.mockReset();
+  harness.dismiss.mockReset();
   harness.focused = true;
   harness.canGoBack = true;
   harness.queries = [];
@@ -115,24 +136,21 @@ function mount() {
   return { container, render };
 }
 
-interface SearchField {
-  readonly disableBackButtonOverride?: boolean;
-  readonly onCancelButtonPress: () => void;
-  readonly onChangeText: (event: object) => void;
-  readonly onClose: () => void;
-}
-
-function searchField(): SearchField {
-  const options = harness.setOptions.mock.calls
-    .map(([value]) => value as { headerSearchBarOptions?: SearchField })
-    .findLast((value) => value.headerSearchBarOptions !== undefined);
-  if (!options?.headerSearchBarOptions) throw new Error("No search field in the bar.");
-  return options.headerSearchBarOptions;
+function searchField() {
+  return document.querySelector<HTMLInputElement>('input[aria-label="Search tasks"]')!;
 }
 
 function typeQuery(words: string) {
-  const { onChangeText } = searchField();
-  act(() => onChangeText({ nativeEvent: { text: words } }));
+  const input = searchField();
+  act(() => {
+    // Simulate a user edit without React's programmatic value setter.
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, words);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function press(label: string) {
+  act(() => document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
 }
 
 function open(container: HTMLElement) {
@@ -178,6 +196,7 @@ describe("search as the window changes shape", () => {
     const { container, render } = mount();
     typeQuery("contract");
     open(container);
+    expect(harness.dismiss).toHaveBeenCalledOnce();
     render();
     expect(container.querySelector("section")?.dataset["query"]).toBe("contract");
     expect(harness.queries.at(-1)).toBe("contract");
@@ -185,58 +204,58 @@ describe("search as the window changes shape", () => {
 });
 
 describe("leaving search", () => {
-  // As the stack does: once Search is going, it is no longer the screen in front.
-  function leaveAsTheStackDoes() {
+  it("dismisses Search before starting a new task in a group", () => {
+    mount();
+    press("New task");
+    expect(harness.dismiss).toHaveBeenCalledBefore(harness.enter);
+    expect(harness.enter).toHaveBeenCalledWith(expect.anything(), {
+      name: "Home",
+      params: { deploymentId: "dep-a", groupId: "group-a" },
+    });
+  });
+
+  it("clears the query in place without closing the screen or replacing the field", () => {
+    const { container } = mount();
+    const field = searchField();
+    expect(document.activeElement).toBe(field);
+    typeQuery("contract");
+    press("Clear search");
+    expect(searchField()).toBe(field);
+    expect(field.value).toBe("");
+    expect(container.querySelector("section")?.dataset["query"]).toBe("");
+    expect(harness.goBack).not.toHaveBeenCalled();
+    expect(harness.dismiss).not.toHaveBeenCalled();
+  });
+
+  it("dismisses the keyboard and pops once without flashing the unfiltered list", () => {
     harness.goBack.mockImplementation(() => {
       harness.focused = false;
     });
-  }
-
-  it("returns to the screen it was opened over on iOS's Cancel, the X beside the field", () => {
-    leaveAsTheStackDoes();
     mount();
     typeQuery("contract");
-    act(() => searchField().onCancelButtonPress());
+    press("Close search");
+    press("Close search");
     expect(harness.goBack).toHaveBeenCalledOnce();
+    expect(harness.dismiss).toHaveBeenCalledOnce();
+    expect(harness.queries.at(-1)).toBe("contract");
     expect(harness.dispatch).not.toHaveBeenCalled();
   });
 
-  it("returns to the screen it was opened over when Android's field closes", () => {
-    leaveAsTheStackDoes();
-    mount();
-    act(() => searchField().onClose());
-    expect(harness.goBack).toHaveBeenCalledOnce();
-    expect(harness.dispatch).not.toHaveBeenCalled();
-  });
-
-  it("goes back once however many ways the field reports it closed", () => {
-    leaveAsTheStackDoes();
-    mount();
-    act(() => searchField().onCancelButtonPress());
-    act(() => searchField().onClose());
-    expect(harness.goBack).toHaveBeenCalledOnce();
+  it("ignores a late close after opening a result, including its keyboard", () => {
+    const { container } = mount();
+    typeQuery("contract");
+    open(container);
+    harness.focused = false;
+    harness.dismiss.mockClear();
+    press("Close search");
+    expect(harness.dismiss).not.toHaveBeenCalled();
+    expect(harness.goBack).not.toHaveBeenCalled();
   });
 
   it("stays put when nothing stands behind it to return to", () => {
     harness.canGoBack = false;
     mount();
-    act(() => searchField().onCancelButtonPress());
-    act(() => searchField().onClose());
-    expect(harness.goBack).not.toHaveBeenCalled();
-  });
-
-  it("leaves on Android's Back at once rather than clearing the words first", () => {
-    mount();
-    expect(searchField().disableBackButtonOverride).toBe(true);
-  });
-
-  it("stays under a task found in it when the field closes behind that task", () => {
-    const { container } = mount();
-    typeQuery("contract");
-    open(container);
-    harness.focused = false;
-    act(() => searchField().onClose());
-    act(() => searchField().onCancelButtonPress());
+    press("Close search");
     expect(harness.goBack).not.toHaveBeenCalled();
   });
 });
