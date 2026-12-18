@@ -39,8 +39,14 @@ Access follows the saved account when you rename or reconnect it. Check the
 provider identity when reconnecting.
 
 These settings apply to accounts a plugin uses on your behalf. A plugin can
-also have its own account or run a server on one of your computers. A server
-runs only where **Run tasks here** is on.
+also have its own account or run a server on your computers. A server runs
+only where **Run tasks here** is on. A plugin can run on several computers,
+each with its own settings, secrets and data. A server that provides a page
+runs on one computer at a time.
+
+When you publish an update, offline computers catch up when they reconnect.
+Removing an installation deletes the plugin's data on that computer. Other
+computers keep their copies.
 
 ## Updating an existing Home
 

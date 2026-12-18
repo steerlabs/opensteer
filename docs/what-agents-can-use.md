@@ -40,6 +40,14 @@ plugin author's label for a tool, not something Opensteer can guarantee about an
 outside service. Schedules and webhooks can't ask you, so they run only on what
 you have allowed.
 
+If you install a plugin on two computers, both follow the plugin's setting
+until you change one. You can let an agent read from one computer and make
+changes on the other. If the chosen computer is offline, the call waits for
+you to try again on that computer.
+
+Giving a connected agent a computer covers only the copies installed there.
+Giving it the plugin covers every copy, within the limits you set for each.
+
 ## Connected agents
 
 A connected agent gets **Everything I've allowed**, or **Selected access**, which
