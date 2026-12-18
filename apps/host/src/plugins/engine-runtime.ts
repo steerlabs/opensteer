@@ -1,21 +1,20 @@
+import type { AuthoritySubject, ScheduledPluginInvocation } from "@opensteer/database";
 import {
-  PluginStore,
-  configurePluginSchedule,
-  recordWorkflowRun,
   scheduledExecutionId,
   workflowStarterRefusedMessage,
-  findPersonalSettings,
-  type AuthoritySubject,
-  type ScheduledPluginInvocation,
-} from "@opensteer/database";
-import { engineHomeTransaction, HomeCommits } from "./engine-home-transaction.js";
+} from "@opensteer/database/plugin-execution";
+import {
+  engineHomeTransaction,
+  HomeCommits,
+  HomeStoreDiagnostic,
+} from "./engine-home-transaction.js";
 import type { PersonalCommit } from "@opensteer/database/personal-mutation";
 import {
   pluginDetailPreview,
   pluginScheduleApprovalsPageMax,
   type PluginResourceCategory,
-} from "@opensteer/protocol";
-import { pluginAskMessage } from "./plugin-permission.js";
+} from "@opensteer/protocol/plugins";
+import { pluginAskMessage } from "./plugin-decision.js";
 import { CurrentPluginRequest } from "./engine-authority.js";
 import {
   engineHomeCall,
@@ -23,7 +22,7 @@ import {
   homeInvocation,
   type EngineHomeOptions,
 } from "./engine-home-calls.js";
-import { directOutcomeUnknown, projectDirectPluginTools } from "./local-tool-results.js";
+import { directOutcomeUnknown, projectDirectPluginTools } from "./engine-tool-results.js";
 import {
   agentDefinitions,
   sharedWebhook,
@@ -299,6 +298,7 @@ export async function startEngine(
         Effect.provideService(ToolApprovalTtlMs, config.limits.interactionTtlMs),
         Effect.provideService(CurrentActor, config.owner),
         Effect.provideService(HomeCommits, homeCommitted),
+        Effect.provideService(HomeStoreDiagnostic, phase),
       ),
       signal === undefined ? undefined : { signal },
     );
@@ -609,10 +609,10 @@ export async function startEngine(
             if (!workflow) return;
             const scheduled = yield* CurrentScheduledExecution;
             const executionId = request?.execution ?? scheduled;
-            yield* engineHomeTransaction(sql, async (database) => {
-              const settings = await findPersonalSettings(database);
+            yield* engineHomeTransaction(sql, async (database, stores) => {
+              const settings = await stores.findPersonalSettings(database);
               if (!settings) throw new StorageError();
-              await recordWorkflowRun(database, settings.ownerId, {
+              await stores.recordWorkflowRun(database, settings.ownerId, {
                 pluginId: plugin,
                 runId: workflow.run,
                 ...(workflow.inherited ? {} : { startKey: workflow.key }),
@@ -773,10 +773,10 @@ export async function startEngine(
               Effect.gen(function* () {
                 const enabler = yield* CurrentScheduleEnabler;
                 if (!enabler) return yield* new StorageError();
-                return yield* engineHomeTransaction(sql, async (database) => {
-                  const settings = await findPersonalSettings(database);
+                return yield* engineHomeTransaction(sql, async (database, stores) => {
+                  const settings = await stores.findPersonalSettings(database);
                   if (!settings) throw new StorageError();
-                  await configurePluginSchedule(
+                  await stores.configurePluginSchedule(
                     database,
                     settings.ownerId,
                     enabler,
@@ -867,7 +867,7 @@ export async function startEngine(
                     .pipe(
                       Effect.flatMap(({ files }) =>
                         sql.withTransaction(
-                          engineHomeTransaction(sql, (database) =>
+                          engineHomeTransaction(sql, (database, { PluginStore }) =>
                             new PluginStore(database).settlePageDeclaration(
                               id,
                               deployment,
@@ -1188,7 +1188,7 @@ export async function startEngine(
         if (pending.length === 0) return;
         const source = yield* engine.apps.source({ app, version, owner });
         yield* composed.sql.withTransaction(
-          engineHomeTransaction(composed.sql, (database) =>
+          engineHomeTransaction(composed.sql, (database, { PluginStore }) =>
             new PluginStore(database).settlePageDeclaration(
               app,
               version,

@@ -2,7 +2,7 @@ import { Cache, Duration, Effect, Exit, Semaphore, Stream } from "effect";
 import { HttpClient } from "effect/http";
 import sharp from "sharp";
 import { parseDestination, type HostEgress } from "@opensteer/plugin-engine-utils/url-policy";
-import { pluginIconImageMaxBytes, pluginIconMaxBytes } from "@opensteer/protocol";
+import { pluginIconImageMaxBytes, pluginIconMaxBytes } from "@opensteer/protocol/plugins";
 import { iconImageType } from "@opensteer/shared/imageType";
 import { inlineIconBytes, type PluginIconOrigin, type PluginIconSource } from "./plugin-icons.js";
 

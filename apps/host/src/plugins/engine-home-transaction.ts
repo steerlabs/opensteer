@@ -1,6 +1,6 @@
 import type { Result } from "@effect/sql-pg/PgConnection";
 import type { DatabaseSchema } from "@opensteer/database";
-import { collectPersonalCommits, type PersonalCommit } from "@opensteer/database/personal-mutation";
+import type { PersonalCommit } from "@opensteer/database/personal-mutation";
 import { Context, Effect, Option } from "effect";
 import type { SqlClient } from "effect/sql";
 import {
@@ -13,6 +13,30 @@ import {
   type DatabaseConnection,
   type Driver,
 } from "kysely";
+
+type HomeStores = typeof import("@opensteer/database/plugin-engine-stores");
+type Diagnostic = (phase: string, detail: string) => void;
+
+// Page repairs deliberately ignore transaction failures. Report a broken installation
+// here, before any caller can handle or discard the failure.
+export function loadHomeStores(report: Diagnostic) {
+  return Effect.tryPromise({
+    try: () => import("@opensteer/database/plugin-engine-stores"),
+    catch: (error) => {
+      report("home-store-load", "The plugin engine could not load the Home stores.");
+      return error;
+    },
+  });
+}
+
+export const HomeStoreDiagnostic = Context.Reference<Diagnostic>(
+  "opensteer/plugin-engine/HomeStoreDiagnostic",
+  {
+    defaultValue: () => (_phase, detail) => {
+      throw new Error(detail);
+    },
+  },
+);
 
 /**
  * Where the Home's commit notices from an engine transaction go once it commits: to the Host,
@@ -34,12 +58,13 @@ export const HomeCommits = Context.Reference<(commits: readonly PersonalCommit[]
  */
 export function engineHomeTransaction<A>(
   sql: SqlClient.SqlClient,
-  use: (database: Kysely<DatabaseSchema>) => Promise<A>,
+  use: (database: Kysely<DatabaseSchema>, stores: HomeStores) => Promise<A>,
 ) {
   return Effect.gen(function* () {
     const active = yield* Effect.serviceOption(sql.transactionService);
     if (Option.isNone(active))
       return yield* Effect.die(new Error("Plugin activation needs a transaction"));
+    const stores = yield* loadHomeStores(yield* HomeStoreDiagnostic);
     const [engine] = active.value;
     yield* engine.execute("set local search_path = plugin_engine, public", [], undefined);
     const connection: DatabaseConnection = {
@@ -83,8 +108,11 @@ export function engineHomeTransaction<A>(
       },
       plugins: [new CamelCasePlugin({ maintainNestedObjectKeys: true })],
     });
-    const commits = collectPersonalCommits(database);
-    const result = yield* Effect.tryPromise({ try: () => use(database), catch: (error) => error });
+    const commits = stores.collectPersonalCommits(database);
+    const result = yield* Effect.tryPromise({
+      try: () => use(database, stores),
+      catch: (error) => error,
+    });
     const committed = commits.take();
     if (committed.length) {
       const deliver = yield* HomeCommits;
