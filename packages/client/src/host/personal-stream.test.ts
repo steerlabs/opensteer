@@ -26,7 +26,7 @@ import {
 import { ScopedThreadReader, TranscriptBodies } from "./scoped-thread-reader.js";
 import { nodeTranscriptCard } from "./transcript-item-view.js";
 import { detailThread } from "../test-support/scoped-transcript-fixture.js";
-import { mainDoneTasks } from "./client.js";
+import { mainDoneTasks, type HostClient } from "./client.js";
 import {
   doneTaskList,
   heldThread,
@@ -4010,7 +4010,7 @@ describe("task lists from the shell and its pages", () => {
       await client.refresh({ resources: ["settings"] });
       expect(client.getSnapshot().taskGroups).toEqual([]);
       expect(reads).toEqual([]);
-      taskGroups = [{ id: createId("taskGroup"), name: "Sales" }];
+      taskGroups = [{ id: createId("taskGroup"), name: "Sales", orderKey: "8" }];
       await client.refresh({ resources: ["settings"] });
       await vi.waitFor(() =>
         expect(client.getSnapshot().tasks?.entries, "the list was never read whole").toHaveLength(
@@ -6417,7 +6417,7 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
   const sent: string[] = [];
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["task-arrangement-v1", "task-groups-v1"],
+    capabilities: ["task-arrangement-v1", "task-groups-v1", "task-group-order-v1"],
     fetch: async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const command =
@@ -6437,7 +6437,7 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
     },
     webSocketFactory: host.connect,
   });
-  const names = () => client.getSnapshot().taskGroups?.map(({ name }) => name);
+  const names = () => taskList(client.getSnapshot()).groups.map(({ name }) => name);
   const inGroup = (groupId: string) =>
     taskList(client.getSnapshot())
       .groups.find(({ id }) => id === groupId)
@@ -6445,9 +6445,9 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
   try {
     await client.load();
     expect(client.getSnapshot().taskGroupsAvailable).toBe(true);
-    await vi.waitFor(() => expect(names()).toEqual([]));
-    const sales = await client.createTaskGroup("  Sales  ");
+    await vi.waitFor(() => expect(client.getSnapshot().taskGroups).toEqual([]));
     const hiring = await client.createTaskGroup("Hiring");
+    const sales = await client.createTaskGroup("  Sales  ");
     expect(names()).toEqual(["Sales", "Hiring"]);
     // A name already in use is that group, not a second one.
     expect(await client.createTaskGroup("sales")).toBe(sales);
@@ -6487,6 +6487,159 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
     await client.deleteTaskGroup(sales);
     expect(names()).toEqual(["Hiring"]);
     expect(taskList(client.getSnapshot()).open.map(({ threadId }) => threadId)).toContain(task);
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
+test("a group is made, moved and deleted in place, with nothing ever drawn out of place", async () => {
+  const mock = new MockHostClient({ latencyMs: 5 });
+  const host = new MockPersonalHost(mock);
+  let refuse = false;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: ["task-arrangement-v1", "task-groups-v1", "task-group-order-v1"],
+    fetch: async (input, init) =>
+      refuse && typeof init?.body === "string" && init.body.includes('"task.group.')
+        ? Response.json(
+            { ok: false, error: { code: "conflict", message: "No.", retryable: false } },
+            { status: 409 },
+          )
+        : host.fetch(input, init),
+    webSocketFactory: host.connect,
+  });
+  /** The list as it is drawn, here or as the Home holds it: `a, [b, c], d`. */
+  const drawn = (from: Pick<HostClient, "getSnapshot"> = client) =>
+    taskList(from.getSnapshot()).items.map((item) =>
+      item.kind === "task" ? item.id : item.group.rows.map(({ threadId }) => threadId),
+    );
+  const pinned = () => taskList(client.getSnapshot()).pinned.map(({ threadId }) => threadId);
+  /** Every different list drawn from when `act` starts until the Home has answered and published. */
+  const through = async (act: () => Promise<unknown>) => {
+    const seen = [drawn()];
+    const stop = client.subscribe(() => {
+      const now = drawn();
+      if (JSON.stringify(now) !== JSON.stringify(seen.at(-1))) seen.push(now);
+    });
+    try {
+      await act();
+      await vi.waitFor(() => expect(client.getSnapshot().taskPlacements).toBeUndefined());
+      // Until what the Home published has all arrived: the list is then the Home's.
+      await vi.waitFor(() => expect(drawn()).toEqual(drawn(mock)));
+    } finally {
+      stop();
+    }
+    return seen;
+  };
+  try {
+    await client.load();
+    await vi.waitFor(() => expect(client.getSnapshot().taskGroups).toEqual([]));
+    const start = drawn() as string[];
+    const [a, b, c, ...rest] = start as [string, string, string, ...string[]];
+    let sales = "";
+    // From a task: it is in the group the moment the group is there, where it already was.
+    expect(
+      await through(async () => {
+        sales = await client.createTaskGroup("Sales", b);
+      }),
+    ).toEqual([start, [a, [b], c, ...rest]]);
+    // Moved at once, with the task it holds, and not moved again by the Home's answer.
+    expect(await through(() => client.moveTaskGroup(sales, null))).toEqual([
+      [a, [b], c, ...rest],
+      [[b], a, c, ...rest],
+    ]);
+    expect(await through(() => client.moveTaskGroup(sales, c))).toEqual([
+      [[b], a, c, ...rest],
+      [a, c, [b], ...rest],
+    ]);
+    // A task goes directly below a group.
+    expect(
+      await through(() => client.placeTask(a, { pinned: false, groupId: null, after: sales })),
+    ).toEqual([
+      [a, c, [b], ...rest],
+      [c, [b], a, ...rest],
+    ]);
+    await client.placeTask(a, { pinned: false, groupId: sales, after: b });
+    await vi.waitFor(() => expect(client.getSnapshot().taskPlacements).toBeUndefined());
+    expect(drawn()).toEqual([c, [b, a], ...rest]);
+    // Two quick moves of either kind reach the Home in the order they were made.
+    expect(
+      await through(() =>
+        Promise.all([
+          client.moveTaskGroup(sales, null),
+          client.placeTask(c, { pinned: false, groupId: sales, after: a }),
+          client.moveTaskGroup(sales, rest[0]!),
+        ]),
+      ),
+    ).toEqual([
+      [c, [b, a], ...rest],
+      [[b, a], c, ...rest],
+      [[b, a, c], ...rest],
+      [rest[0], [b, a, c], ...rest.slice(1)],
+    ]);
+    // Deleted, its tasks stand where it stood, and a refused deletion changes nothing for long.
+    const held = [rest[0], [b, a, c], ...rest.slice(1)];
+    const left = [rest[0], b, a, c, ...rest.slice(1)];
+    refuse = true;
+    expect(await through(() => client.deleteTaskGroup(sales).catch(() => undefined))).toEqual([
+      held,
+      left,
+      held,
+    ]);
+    refuse = false;
+    expect(await through(() => client.deleteTaskGroup(sales))).toEqual([held, left]);
+
+    // From a Pinned task: atop the list, out of Pinned. Its row may say so before the groups do,
+    // and stands where the group is about to.
+    await client.placeTask(a, { pinned: true, after: null });
+    await vi.waitFor(() => expect(client.getSnapshot().taskPlacements).toBeUndefined());
+    expect(pinned()[0]).toBe(a);
+    const before = drawn();
+    const [first, ...later] = await through(() => client.createTaskGroup("Ops", a));
+    expect(first).toEqual(before);
+    expect(later.at(-1)).toEqual([[a], ...before]);
+    for (const list of later) expect(list.flat()).toEqual([a, ...before]);
+    expect(pinned()).not.toContain(a);
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
+test("a Home that kept groups last reads as one without them", async () => {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  const host = new MockPersonalHost(mock);
+  const places: string[] = [];
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: ["task-arrangement-v1", "task-groups-v1"],
+    fetch: async (input, init) => {
+      if (typeof init?.body === "string" && init.body.includes('"thread.place"'))
+        places.push(init.body);
+      const response = await host.fetch(input, init);
+      const body = await response.text();
+      // Its groups carry no place.
+      return new Response(body.replaceAll(/,"orderKey":"[0-9a-f]+"(?=\}\])/gu, ""), response);
+    },
+    webSocketFactory: host.connect,
+  });
+  try {
+    const [task] = taskList(mock.getSnapshot()).open;
+    await mock.createTaskGroup("Sales", task!.threadId);
+    await client.load();
+    expect(client.getSnapshot().taskGroupsAvailable).toBe(false);
+    const list = taskList(client.getSnapshot());
+    expect(list.groups).toEqual([]);
+    expect(list.open[0]).toMatchObject({ threadId: task!.threadId, groupId: null });
+    // A move keeps the group the task has there, which this list does not show.
+    await client.placeTask(list.open.at(-1)!.threadId, {
+      pinned: false,
+      groupId: null,
+      after: null,
+    });
+    expect(places).toHaveLength(1);
+    expect(places[0]).not.toContain("groupId");
   } finally {
     client.dispose();
     host.dispose();

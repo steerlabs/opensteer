@@ -1,5 +1,5 @@
 import type { HostSnapshot } from "./client.js";
-import { taskList, taskSection } from "./task-list.js";
+import { taskList } from "./task-list.js";
 import {
   CanonicalOriginSchema,
   DeploymentIdSchema,
@@ -102,8 +102,11 @@ export function projectSavedTasks(snapshot: HostSnapshot): SavedTask[] {
   // The first rows as the list draws them, each under the heading it stood under.
   return [
     { group: "pinned" as const, rows: list.pinned },
-    { group: "open" as const, rows: taskSection(list, { pinned: false, groupId: null }) },
-    ...list.groups.map(({ name, rows }) => ({ group: "open" as const, groupName: name, rows })),
+    ...list.items.map((item) =>
+      item.kind === "task"
+        ? { group: "open" as const, rows: [item.row] }
+        : { group: "open" as const, groupName: item.group.name, rows: item.group.rows },
+    ),
     { group: "done" as const, rows: list.done },
   ]
     .flatMap(({ rows, ...heading }) => rows.map((row) => ({ row, heading })))

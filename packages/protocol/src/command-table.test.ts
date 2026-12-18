@@ -857,6 +857,10 @@ describe("the command table", () => {
     expect(status.face?.({ ...chat, status: "paused" } as never)).toBe(0);
     expect(status.face?.({ ...chat, status: "revoked" } as never)).toBe(0);
     expect(status.face?.({ ...chat, status: "connected" } as never)).toBe(1);
+    const group = commandTable["task.group.create"];
+    const create = { type: "task.group.create", idempotencyKey: "k", name: "Sales" } as const;
+    expect(group.face?.({ ...create } as never)).toBe(0);
+    expect(group.face?.({ ...create, threadId: "thr_x" } as never)).toBe(1);
     // Only the stored policy says whether a switch goes up.
     expect(commandTable["machine.access.update"].face?.({} as never)).toBeUndefined();
     expect(commandTable["connection.update"].face?.({} as never)).toBeUndefined();

@@ -44,7 +44,6 @@ import type {
   ThreadAccessMode,
   ThreadDoneReason,
   QuietTaskDays,
-  TaskGroupView,
   PersonName,
   ThreadInputPolicy,
   ThreadInputQueue,
@@ -90,6 +89,7 @@ import type {
   TriggerRevision,
   TriggerWatchActivation,
 } from "@opensteer/triggers/models";
+import type { TaskGroup } from "./task-groups.js";
 import type { BrowserEditingStore } from "./browser-editing.js";
 import type { BrowserHistoryClient } from "./browser-history.js";
 import type { BrowserPasskeys } from "./browser-passkeys.js";
@@ -329,8 +329,8 @@ export interface TaskEntry {
 }
 
 /**
- * Where a person puts a task in their list: Pinned, a group or neither, and the open task
- * directly above it there, or null for that section's top.
+ * Where a person puts a task in their list: Pinned, a group or neither, and what stands directly
+ * above it there, an open task or, outside every group, a group; null for that section's top.
  */
 export interface TaskPlacement {
   readonly pinned: boolean;
@@ -1018,8 +1018,8 @@ export interface HostSnapshot {
   doneTasks: Record<string, TaskListState>;
   /** Days untouched before the reader's tasks move to Done; null until the Host says. */
   quietTaskDays: QuietTaskDays | null;
-  /** The person's groups of tasks, in their order; null until the Host says, or without any. */
-  taskGroups: readonly TaskGroupView[] | null;
+  /** The person's groups of tasks; null until the Host says, or from one without them. */
+  taskGroups: readonly TaskGroup[] | null;
   identityConfig: IdentityConfig | null;
   machines: MachineSummary[];
   /** Active "new device connected" notices, ordered newest first. */
@@ -1061,12 +1061,17 @@ export interface HostSnapshot {
    */
   taskArrangementAvailable?: boolean;
   /**
-   * Where the person has just put tasks, in the order they did, until the Home answers each
-   * (`placeTask`): the task list shows each directly below its `after`, or atop its section, at
-   * once, whatever keys the Home then gives it. A refused placement leaves, and its task goes back.
+   * Where the person has just put tasks and groups, by ID and in the order they did, until the
+   * Home answers each (`placeTask`, `moveTaskGroup`): the task list shows each directly below its
+   * `after`, or atop its section, at once, whatever keys the Home then gives it. A refused
+   * placement leaves, and what it moved goes back.
    */
   taskPlacements?: ReadonlyMap<string, TaskPlacement> | undefined;
-  /** The Home serves `task-groups-v1`: a person sorts their open tasks into named groups. */
+  /**
+   * The Home serves `task-group-order-v1`: a person sorts their open tasks into named groups,
+   * which stand in their list among the tasks. A Home that kept groups last (`task-groups-v1`
+   * alone) reads as one without them until it updates, its tasks in one list.
+   */
   taskGroupsAvailable?: boolean;
   /** The Host accepts installed-engine update commands. */
   harnessUpdateAvailable?: boolean;
@@ -1428,12 +1433,18 @@ export interface HostClient extends TabsClient {
    * is null. Only while `tasksArrangeable`.
    */
   placeTask(threadId: string, place: TaskPlacement): Promise<void>;
-  /** Adds a group below the person's others, or finds theirs of this name. Returns its ID. */
-  createTaskGroup(name: string): Promise<string>;
+  /**
+   * Adds a group at the top of the person's list, or, made from one of its open tasks, where that
+   * task stands, holding it. Finds theirs when one already has this name. Returns its ID.
+   */
+  createTaskGroup(name: string, threadId?: string): Promise<string>;
   renameTaskGroup(groupId: string, name: string): Promise<void>;
-  /** Puts a group directly below `after`, or first when `after` is null. */
+  /**
+   * Puts a group and its tasks directly below `after`, a task in no group or another group, or at
+   * the top of the list when `after` is null.
+   */
   moveTaskGroup(groupId: string, after: string | null): Promise<void>;
-  /** Deletes a group. Its tasks stay in the list, in no group. */
+  /** Deletes a group. Its open tasks stay in the list where it stood, in no group. */
   deleteTaskGroup(groupId: string): Promise<void>;
   /**
    * Stops a connected agent: its work ends, its pending asks close, and every call it makes is

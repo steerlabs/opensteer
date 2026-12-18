@@ -380,10 +380,10 @@
     {
       "type": "task.group.create",
       "family": "tasks",
-      "governs": "the person's task groups ← `name`",
+      "governs": "the person's task groups ← `name`, and their task list ← `threadId`",
       "faces": [
         {
-          "when": null,
+          "when": "no `threadId`",
           "class": "preference",
           "answers": {
             "a": "now",
@@ -391,9 +391,19 @@
             "c": "now",
             "d": "not_found"
           }
+        },
+        {
+          "when": "`threadId`",
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
         }
       ],
-      "note": "a name the person already uses returns that group",
+      "note": "a name the person already uses returns that group; made from a task, it takes that task's place, as `thread.place` arranges the list",
       "effect": {
         "where": "database",
         "why": "administration-service.ts:376 → task-groups.ts:111: one personal mutation",
@@ -426,7 +436,7 @@
     {
       "type": "task.group.move",
       "family": "tasks",
-      "governs": "the order of the person's task groups ← `groupId`,`after`",
+      "governs": "the person's task list ← `groupId`,`after`",
       "faces": [
         {
           "when": null,
@@ -462,7 +472,7 @@
           }
         }
       ],
-      "note": "its tasks stay and leave the group; nothing is lost but the name",
+      "note": "its tasks stay, in the list where it stood; nothing is lost but the name",
       "effect": {
         "where": "database",
         "why": "administration-service.ts:405 → task-groups.ts:203: one personal mutation",
@@ -4456,6 +4466,7 @@
     "thread.input.edit content.[].sizeBytes": "same class; omitted: as the content says (schema only)",
     "thread.input.edit leaseId": "same class; omitted: the edit without a lease, refused to agents today (thread-service.ts:339-347)",
     "thread.done.set done": "face: true narrow, false widen-self",
+    "task.group.create threadId": "selects the class: present, person-view, as it arranges the person's list; omitted, the group goes on top (task-groups.ts createTaskGroup)",
     "thread.place pinned": "person-view: not an agent's",
     "thread.place groupId": "person-view: not an agent's; omitted: the task keeps its group",
     "settings.idleCompaction.set policy.mode": "same class",

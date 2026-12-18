@@ -4184,6 +4184,7 @@ export function advertisedCapabilities(
     "quiet-tasks-v1",
     "task-arrangement-v1",
     "task-groups-v1",
+    "task-group-order-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
     "iphone-apps-v1",

@@ -35,7 +35,7 @@ import {
 } from "react-native";
 import { useSafeAreaFrame } from "react-native-safe-area-context";
 import { useListScrolling } from "../lib/use-list-scrolling.js";
-import { color, radius, space, touchTarget } from "../theme.js";
+import { color, groupIndent, radius, space, touchTarget } from "../theme.js";
 import { refreshNow, useShowsLive } from "../ui/connection-live.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, SectionLabel } from "../ui/primitives.js";
@@ -43,7 +43,13 @@ import { useListContentInsets } from "../ui/screen.js";
 import { useTaskOrigins } from "./use-task-origins.js";
 import { Symbol } from "../ui/symbol.js";
 import { setTaskDone, TaskRowView, taskTextInset, type TaskShelf } from "./task-row.js";
-import { taskSections, TaskGroupHeader, useTaskGroups, type GroupSection } from "./task-groups.js";
+import {
+  InGroup,
+  taskSections,
+  TaskGroupHeader,
+  useTaskGroups,
+  type GroupSection,
+} from "./task-groups.js";
 import { sameMobileTaskList, useTaskPlaceMenus } from "./task-place.js";
 
 /**
@@ -70,6 +76,10 @@ type TasksRow =
       readonly row: TaskRow;
       readonly shelf: TaskShelf;
       readonly time: string | null;
+      /** One of a group's, indented under its heading. */
+      readonly grouped?: boolean;
+      /** The first of the list's own after a group, standing as far off as the group does. */
+      readonly afterGroup?: boolean;
     };
 
 export function TasksPane(props: {
@@ -175,24 +185,23 @@ export function TasksPane(props: {
     : null;
   const shown = (row: TaskRow): boolean => matches === null || matches.has(row.threadId);
   const rows: TasksRow[] = [];
+  const task = (row: TaskRow, shelf: TaskShelf, time = taskTime) =>
+    ({ key: row.threadId, kind: "task", row, shelf, time: time(row, now) }) as const;
   const append = (
-    heading: string | GroupSection,
+    heading: string,
     tasks: readonly TaskRow[],
     shelf: TaskShelf,
     time = taskTime,
   ) => {
-    if (typeof heading === "string") {
-      if (tasks.length === 0) return;
-      rows.push({ key: `section:${heading}`, kind: "section", title: heading });
-    } else rows.push(heading);
-    for (const row of tasks)
-      rows.push({ key: row.threadId, kind: "task", row, shelf, time: time(row, now) });
+    if (tasks.length === 0) return;
+    rows.push({ key: `section:${heading}`, kind: "section", title: heading });
+    for (const row of tasks) rows.push(task(row, shelf, time));
   };
   if (doneOnly) {
     for (const day of doneDays(doneRows.filter(shown), now))
       append(day.title, day.rows, "done", doneTime);
   } else {
-    const { pinned, recent, groups } = taskSections(
+    const { pinned, rest } = taskSections(
       list,
       available,
       collapsed,
@@ -200,8 +209,16 @@ export function TasksPane(props: {
       searching ? shown : undefined,
     );
     append("Pinned", pinned, "open");
-    append("Recent", recent, "open");
-    for (const group of groups) append(group, group.rows, "open");
+    // Below Pinned, tasks and groups in the person's order.
+    if (rest.length > 0) rows.push({ key: "section:Recent", kind: "section", title: "Recent" });
+    rest.forEach((entry, index) => {
+      const afterGroup = rest[index - 1]?.kind === "group";
+      if (entry.kind === "task") rows.push({ ...task(entry.row, "open"), afterGroup });
+      else {
+        rows.push(entry);
+        for (const row of entry.rows) rows.push({ ...task(row, "open"), grouped: true });
+      }
+    });
     append("Done", list.done.filter(shown), "done");
   }
   if (rows.length === 0) {
@@ -297,8 +314,8 @@ export function TasksPane(props: {
               <SectionLabel>{item.title}</SectionLabel>
             </View>
           );
-        case "task":
-          return (
+        case "task": {
+          const row = (
             <TaskRowView
               hostClient={hostClient}
               live={live}
@@ -308,12 +325,20 @@ export function TasksPane(props: {
               origin={origins.get(item.row.originConnectionId ?? "")}
               onSetDone={moveTask}
               row={item.row}
-              rowWidth={rowWidth}
+              rowWidth={rowWidth - (item.grouped ? groupIndent : 0)}
               selected={false}
               shelf={item.shelf}
               time={item.time}
             />
           );
+          return item.grouped ? (
+            <InGroup>{row}</InGroup>
+          ) : item.afterGroup ? (
+            <View style={styles.afterGroup}>{row}</View>
+          ) : (
+            row
+          );
+        }
       }
     },
     [hostClient, live, select, toggle, menuFor, moveTask, onOpenTask, origins, rowWidth, warmTask],
@@ -393,6 +418,7 @@ function keyOfRow(row: TasksRow): string {
 }
 
 const styles = StyleSheet.create({
+  afterGroup: { marginTop: space[12] },
   centred: { textAlign: "center" },
   content: { paddingTop: space[4] },
   earlier: { paddingLeft: taskTextInset },

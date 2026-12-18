@@ -443,10 +443,12 @@ export const commandTable: CommandTable = {
     governs: task,
     effect: "database",
   },
+  // Made from a task, it arranges the person's list as `thread.place` does.
   "task.group.create": {
     family: "tasks",
     scope: "home",
-    faces: one("preference"),
+    faces: two({ class: "preference" }, personView),
+    face: (c) => (c.threadId === undefined ? 0 : 1),
     governsKinds: ["home"],
     governs: home("task-groups"),
     effect: "database",
@@ -459,7 +461,7 @@ export const commandTable: CommandTable = {
     governs: home("task-groups"),
     effect: "database",
   },
-  // The order of a person's own groups is theirs, as the order of their tasks is.
+  // Where a person's groups stand in their list is theirs, as where their tasks stand is.
   "task.group.move": {
     family: "tasks",
     scope: "home",

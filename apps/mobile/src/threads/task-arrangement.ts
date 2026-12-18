@@ -1,9 +1,4 @@
-import {
-  taskSection,
-  type TaskList,
-  type TaskPlacement,
-  type TaskRow,
-} from "@opensteer/client/host";
+import type { TaskList, TaskListItem, TaskPlacement, TaskRow } from "@opensteer/client/host";
 
 /**
  * The arrange sheet's model: its lines in the person's order, where a drop
@@ -15,7 +10,10 @@ import {
  * is a slide and never a reflow.
  */
 
-/** One line of the sheet: a section's heading, or a task in that section. */
+/**
+ * One line of the sheet: a heading (Pinned's, Recent's, or a group's), a task, or the end of a
+ * group, which stands nowhere and takes no room: a task dropped below it goes just after the group.
+ */
 export type ArrangeLine =
   | {
       readonly kind: "heading";
@@ -30,67 +28,98 @@ export type ArrangeLine =
       readonly pinned: boolean;
       readonly groupId: string | null;
       readonly row: TaskRow;
+      /** Its place in its section, from 0: in Recent, among the tasks and groups there. */
       readonly index: number;
       readonly size: number;
       readonly title: string;
-    };
+    }
+  | { readonly kind: "end"; readonly key: string; readonly groupId: string };
 
-/** The sections a person arranges: Pinned, then the rest of their open tasks. */
-export type ArrangeList = Pick<TaskList, "pinned" | "open" | "groups">;
+/** The sections a person arranges: Pinned, then the rest, tasks and groups among each other. */
+export type ArrangeList = Pick<TaskList, "pinned" | "items" | "open" | "groups">;
 
 const pinnedHeading = "arrange:pinned";
 const recentHeading = "arrange:recent";
 
-/** What a person can arrange of a list: its open tasks, Pinned first; Done ones are not theirs to move. */
-export function arrangeable(list: ArrangeList): ArrangeList {
+/**
+ * What a person can arrange of a list: its open tasks, Pinned first, and its groups; Done tasks
+ * are not theirs to move. Without groups, every task is in none.
+ */
+export function arrangeable(list: ArrangeList, grouped = true): ArrangeList {
+  const open = (rows: readonly TaskRow[]) => rows.filter((row) => !row.done);
+  const items: readonly TaskListItem[] = grouped
+    ? list.items.flatMap((item): TaskListItem[] =>
+        item.kind === "group"
+          ? [{ ...item, group: { ...item.group, rows: open(item.group.rows) } }]
+          : item.row.done
+            ? []
+            : [item],
+      )
+    : open(list.open).map((row) => ({ kind: "task", id: row.threadId, row }));
   return {
-    groups: list.groups.map((group) => ({ ...group, rows: group.rows.filter((row) => !row.done) })),
-    pinned: list.pinned.filter((row) => !row.done),
-    open: list.open.filter((row) => !row.done),
+    pinned: open(list.pinned),
+    items,
+    open: items.flatMap((item) => (item.kind === "task" ? [item.row] : item.group.rows)),
+    groups: items.flatMap((item) => (item.kind === "group" ? [item.group] : [])),
   };
 }
 
 /** Every heading is a drop target, even when there is nothing under it. */
 export function arrangeLines(list: ArrangeList): readonly ArrangeLine[] {
   const lines: ArrangeLine[] = [];
-  function section(
-    key: string,
+  const task = (
+    row: TaskRow,
+    index: number,
+    size: number,
     title: string,
-    rows: readonly TaskRow[],
     groupId: string | null,
     pinned = false,
-  ) {
-    lines.push({ kind: "heading", key, title, groupId, pinned });
-    rows.forEach((row, index) =>
-      lines.push({
-        kind: "task",
-        key: row.threadId,
-        row,
-        index,
-        size: rows.length,
-        title,
-        pinned,
-        groupId,
-      }),
-    );
-  }
-  section(pinnedHeading, "Pinned", list.pinned, null, true);
-  section(recentHeading, "Recent", taskSection(list, { pinned: false, groupId: null }), null);
-  for (const group of list.groups)
-    section(`arrange:group:${group.id}`, group.name, group.rows, group.id);
+  ) => lines.push({ kind: "task", key: row.threadId, row, index, size, title, pinned, groupId });
+  lines.push({ kind: "heading", key: pinnedHeading, title: "Pinned", groupId: null, pinned: true });
+  list.pinned.forEach((row, index) => task(row, index, list.pinned.length, "Pinned", null, true));
+  lines.push({
+    kind: "heading",
+    key: recentHeading,
+    title: "Recent",
+    groupId: null,
+    pinned: false,
+  });
+  list.items.forEach((item, index) => {
+    if (item.kind === "task") {
+      task(item.row, index, list.items.length, "Recent", null);
+      return;
+    }
+    const { id, name, rows } = item.group;
+    lines.push({
+      kind: "heading",
+      key: `arrange:group:${id}`,
+      title: name,
+      groupId: id,
+      pinned: false,
+    });
+    rows.forEach((row, at) => task(row, at, rows.length, name, id));
+    lines.push({ kind: "end", key: `arrange:end:${id}`, groupId: id });
+  });
   return lines;
 }
 
 /**
- * Where a task dropped directly below `above` goes: atop a heading's section, or below a task.
- * Pinned says nothing of the task's group, which is where it goes back to.
+ * Where a task dropped directly below `above` goes: atop a heading's section, below a task, or
+ * just after the group a group's end closes. Pinned says nothing of the task's group, which is
+ * where it goes back to.
  */
 export function placementBelow(above: ArrangeLine): TaskPlacement {
+  if (above.kind === "end") return { pinned: false, groupId: null, after: above.groupId };
   return {
     pinned: above.pinned,
     ...(above.pinned ? {} : { groupId: above.groupId }),
     after: above.kind === "task" ? above.key : null,
   };
+}
+
+/** Whether a task dropped directly below `line` lands in a group, and so stands indented. */
+export function landsInGroup(line: ArrangeLine): boolean {
+  return line.kind !== "end" && !line.pinned && line.groupId !== null;
 }
 
 /**
@@ -115,23 +144,47 @@ export function placementWords(
   threadId: string,
   placement: TaskPlacement,
 ): string {
-  const groupId =
-    placement.groupId === undefined
+  const groupId = placement.pinned
+    ? null
+    : placement.groupId === undefined
       ? ([...list.pinned, ...list.open].find((row) => row.threadId === threadId)?.groupId ?? null)
       : placement.groupId;
   const group = list.groups.find((item) => item.id === groupId);
-  const rows = taskSection(list, { pinned: placement.pinned, groupId }).filter(
-    (row) => row.threadId !== threadId,
-  );
-  const at =
-    placement.after === null ? 0 : rows.findIndex((row) => row.threadId === placement.after) + 1;
-  return `In ${placement.pinned ? "Pinned" : (group?.name ?? "Recent")}, ${at + 1} of ${rows.length + 1}`;
+  // In Recent a group holds one place, as a task does.
+  const ids = (
+    placement.pinned
+      ? list.pinned.map((row) => row.threadId)
+      : group
+        ? group.rows.map((row) => row.threadId)
+        : list.items.map((item) => item.id)
+  ).filter((id) => id !== threadId);
+  const at = placement.after === null ? 0 : ids.indexOf(placement.after) + 1;
+  return `In ${placement.pinned ? "Pinned" : (group?.name ?? "Recent")}, ${at + 1} of ${ids.length + 1}`;
 }
 
 /** The lines' keys and heights, as the UI thread holds them. */
 export interface ArrangeLayout {
   readonly keys: readonly string[];
   readonly heights: readonly number[];
+  /** Whether a task dropped below each line lands in a group. */
+  readonly grouped: readonly boolean[];
+  /** Whether each line is the end of a group. */
+  readonly ends: readonly boolean[];
+}
+
+/** The layout of a sheet's lines, each kind its own height and a group's end none. */
+export function arrangeLayout(
+  lines: readonly ArrangeLine[],
+  heights: { readonly task: number; readonly heading: number },
+): ArrangeLayout {
+  return {
+    keys: lines.map((line) => line.key),
+    heights: lines.map((line) =>
+      line.kind === "task" ? heights.task : line.kind === "heading" ? heights.heading : 0,
+    ),
+    grouped: lines.map(landsInGroup),
+    ends: lines.map((line) => line.kind === "end"),
+  };
 }
 
 /** A drag's lines without the one it holds: where each would stand, and how tall it is. */
@@ -139,10 +192,12 @@ export interface ArrangeRest {
   readonly keys: readonly string[];
   readonly tops: readonly number[];
   readonly heights: readonly number[];
+  readonly grouped: readonly boolean[];
+  readonly ends: readonly boolean[];
 }
 
 /** Where each line stands, from the list's top. */
-export function topsOf(layout: ArrangeLayout): Record<string, number> {
+export function topsOf(layout: Pick<ArrangeLayout, "keys" | "heights">): Record<string, number> {
   "worklet";
   const tops: Record<string, number> = {};
   let top = 0;
@@ -154,7 +209,7 @@ export function topsOf(layout: ArrangeLayout): Record<string, number> {
 }
 
 /** How tall the lines stand together. */
-export function heightOf(layout: ArrangeLayout): number {
+export function heightOf(layout: Pick<ArrangeLayout, "heights">): number {
   "worklet";
   let height = 0;
   for (const line of layout.heights) height += line;
@@ -167,21 +222,36 @@ export function restOf(layout: ArrangeLayout, from: number): ArrangeRest {
   const keys: string[] = [];
   const tops: number[] = [];
   const heights: number[] = [];
+  const grouped: boolean[] = [];
+  const ends: boolean[] = [];
   let top = 0;
   for (let index = 0; index < layout.keys.length; index++) {
     if (index === from) continue;
     keys.push(layout.keys[index]!);
     tops.push(top);
     heights.push(layout.heights[index]!);
+    grouped.push(layout.grouped[index]!);
+    ends.push(layout.ends[index]!);
     top += layout.heights[index]!;
   }
-  return { keys, tops, heights };
+  return { keys, tops, heights, grouped, ends };
 }
 
 /** Where the held line's top stands when it would drop below `rest.keys[gap]`. */
 export function gapTop(rest: ArrangeRest, gap: number): number {
   "worklet";
   return rest.tops[gap]! + rest.heights[gap]!;
+}
+
+/**
+ * Where the held line's middle is aimed in a gap. At a group's foot two gaps stand in one place,
+ * last in the group and just after it, so the upper half of that place is the first and the
+ * lower half the second.
+ */
+function gapAim(rest: ArrangeRest, gap: number, height: number): number {
+  "worklet";
+  const foot = rest.ends[gap] ? height / 4 : rest.ends[gap + 1] ? -height / 4 : 0;
+  return gapTop(rest, gap) + height / 2 + foot;
 }
 
 /**
@@ -197,9 +267,9 @@ export function nearestGap(
 ): number {
   "worklet";
   let best = current;
-  let distance = Math.abs(gapTop(rest, current) + height / 2 - middle) - height / 6;
+  let distance = Math.abs(gapAim(rest, current, height) - middle) - height / 6;
   for (let gap = 0; gap < rest.keys.length; gap++) {
-    const away = Math.abs(gapTop(rest, gap) + height / 2 - middle);
+    const away = Math.abs(gapAim(rest, gap, height) - middle);
     if (away < distance) {
       best = gap;
       distance = away;

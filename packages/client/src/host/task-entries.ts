@@ -9,13 +9,14 @@ type Placed = Pick<ThreadSummary, "id" | "askedAt" | "pinned" | "orderKey">;
  */
 export function compareTaskOrder(left: Placed, right: Placed): number {
   return compareTaskPlace(
-    { id: left.id, pinned: left.pinned ?? false, orderKey: left.orderKey ?? keyOf(left) },
-    { id: right.id, pinned: right.pinned ?? false, orderKey: right.orderKey ?? keyOf(right) },
+    { id: left.id, pinned: left.pinned ?? false, orderKey: taskOrderKeyOf(left) },
+    { id: right.id, pinned: right.pinned ?? false, orderKey: taskOrderKeyOf(right) },
   );
 }
 
-function keyOf(task: Placed): string {
-  return taskOrderKeyAt(Date.parse(task.askedAt));
+/** Where a task stands in its section; newest asked first from a Home that arranges no lists. */
+export function taskOrderKeyOf(task: Pick<Placed, "askedAt" | "orderKey">): string {
+  return task.orderKey ?? taskOrderKeyAt(Date.parse(task.askedAt));
 }
 
 /** History and active pages can overlap; the freshest entry owns each task's row. */

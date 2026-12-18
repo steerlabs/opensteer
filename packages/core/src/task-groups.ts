@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { TaskGroupIdSchema } from "./ids.js";
+import { TaskOrderKeySchema } from "./task-order.js";
 
 /**
- * A person's task groups: named sections of their own task list ("Sales", "Hiring"). A group is
- * the person's to name and order; each top-level task is in at most one, and a task keeps its
- * group while Pinned or Done, so unpinning or reopening it puts it back. Nothing files a task on
- * its own: the person does, or an agent they ask. A group is not a folder on disk; a task's
- * working folder (`Thread.folder`) is unrelated.
+ * A person's task groups: named sections of their own task list ("Sales", "Hiring"). A group
+ * stands in that list as a task does, wherever its person puts it, with its tasks inside it. Each
+ * top-level task is in at most one, and a task keeps its group while Pinned or Done, so unpinning
+ * or reopening it puts it back. Nothing files a task on its own: the person does, or an agent they
+ * ask. A group is not a folder on disk; a task's working folder (`Thread.folder`) is unrelated.
  */
 
 /** The longest name a group may have, in UTF-16 units. */
@@ -41,6 +42,8 @@ export function taskGroupNameKey(name: string): string {
 export const TaskGroupViewSchema = z.object({
   id: TaskGroupIdSchema,
   name: z.string().min(1).max(taskGroupNameMaxLength),
+  /** Where it stands among the tasks in no group. Absent only from a Home that kept groups last. */
+  orderKey: TaskOrderKeySchema.optional(),
 });
 export type TaskGroupView = z.infer<typeof TaskGroupViewSchema>;
 

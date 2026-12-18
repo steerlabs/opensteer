@@ -26,6 +26,7 @@ import {
 import { listQuietTasks, threadIsQuiet } from "./quiet-tasks.js";
 import { threadPathLinks } from "./store-primitives.js";
 import { setThreadDone } from "./task-done.js";
+import { sectionTasks } from "./task-list-order.js";
 import { placeThread } from "./task-placement.js";
 import { cloneTestDatabase } from "./test-database.test-support.js";
 import { createThread } from "./thread-store.js";
@@ -528,20 +529,20 @@ it("reads the open list and a placement's neighbours from the open list's index,
     // The index hands rows over in list order: nothing sorts them afterwards.
     expect(read).not.toContain('"Node Type": "Sort"');
   }
-  // The rows on either side of a place, in one section, as a placement reads them.
-  const neighbours = f.database
-    .selectFrom("threads")
-    .select(["id", "orderKey"])
-    .where("createdBy", "=", f.userId)
-    .where(sql<boolean>`purpose = 'task' and parent_thread_id is null`)
-    .where(sql<boolean>`removed_at is null and done_at is null and status <> 'archived'`)
-    .where("pinned", "=", false)
-    .where("id", "<>", f.id("seed"))
-    .where(sql<boolean>`(order_key, id) > (${"000008008"}, ${f.id("seed")})`)
-    .orderBy("orderKey")
-    .orderBy("id")
-    .limit(1);
-  const read = await plan(neighbours.compile());
-  expect(read).toContain("threads_current_open");
-  expect(read).not.toContain('"Node Type": "Sort"');
+  // The task below a place, as a placement reads it: in Pinned, among those in no group, and in
+  // the one flat section an app from before groups shows.
+  for (const section of [
+    { pinned: true },
+    { pinned: false, groupId: null },
+    { pinned: false },
+  ] as const) {
+    const below = sectionTasks(
+      tx,
+      { ownerId: f.userId, ...section },
+      { without: f.id("seed"), below: { id: f.id("seed"), orderKey: "000008008" }, limit: 1 },
+    );
+    const read = await plan(below.compile());
+    expect(read).toContain("threads_current_open");
+    expect(read).not.toContain('"Node Type": "Sort"');
+  }
 });

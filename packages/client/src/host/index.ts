@@ -51,12 +51,11 @@ export * from "./surfaces.js";
 export * from "./task-family.js";
 export * from "./task-list.js";
 export {
-  movedTaskGroup,
   taskGroupDeletion,
   taskGroupEmpty,
   taskGroupState,
-  taskGroupStep,
   taskGroupWords,
+  type TaskGroup,
   type TaskGroupState,
 } from "./task-groups.js";
 export { taskWorkView, type TaskWorkView } from "./task-work-view.js";

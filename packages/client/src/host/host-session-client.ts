@@ -179,7 +179,7 @@ import type { ExecutionChoice, ExecutionSelection } from "./execution-preference
 import { createHttpHostApiClient, hostRpcGetRequest } from "./host-api-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
 import { RunPlaceStore, type RunPlace } from "./run-place.js";
-import { heldThread } from "./task-list.js";
+import { heldThread, taskList } from "./task-list.js";
 import {
   browserViewerGraceMs,
   type ClientLifecycle,
@@ -190,7 +190,7 @@ import {
 import { PlaceActivityStore } from "./place-activity.js";
 import { placeByKey } from "./places.js";
 import { compareTaskOrder, mergeTaskEntries } from "./task-entries.js";
-import { movedTaskGroup, TaskGroupChanges, type TaskGroupChange } from "./task-groups.js";
+import { listRowId, TaskGroupChanges, type TaskGroupChange } from "./task-groups.js";
 import { FencedReads, type FencedRead } from "./fenced-reads.js";
 import { threadStopTarget } from "./thread-activity.js";
 import { isThreadUnread } from "./thread-unread.js";
@@ -215,6 +215,8 @@ const scopedRealtimeTypes = new Set([
 ]);
 
 type Fetch = typeof globalThis.fetch;
+/** Where tasks and groups were just put, by ID, in the order they were. */
+type ShownPlacements = readonly (readonly [id: string, placement: TaskPlacement])[];
 type Timer = ReturnType<typeof globalThis.setTimeout>;
 const handshakeDiagnosticCooldownMs = 0;
 const handshakeDiagnosticDeadlineMs = 5_000;
@@ -911,9 +913,10 @@ export class HttpHostClient {
   readonly #threadRenames = new Map<string, { readonly title: string; readonly token: symbol }>();
   readonly #threadIcons = new Map<string, { readonly icon: IconName; readonly token: symbol }>();
   /**
-   * Where the person just put tasks, in the order they did (`placeTask`). Each is shown until the
-   * shell carries the Home's answer to it (`answeredAt`), since a respace moves its neighbours'
-   * keys too; a refused one goes at once.
+   * Where the person just put tasks and groups, by ID and in the order they did. A task's is shown
+   * until the shell carries the Home's answer to it (`answeredAt`), since a respace moves its
+   * neighbours' keys too; a group's until the answer, which carries the groups; a refused one goes
+   * at once.
    */
   readonly #taskPlacements = new Map<
     string,
@@ -926,10 +929,11 @@ export class HttpHostClient {
   /** `#taskPlacements` as the snapshot shows them; a new map whenever they change. */
   #taskPlacementView: ReadonlyMap<string, TaskPlacement> | undefined;
   /**
-   * `thread.place` goes out one at a time, in the order the person moved: each is placed beside
-   * the list the one before it made, so a later move must not reach the Home first.
+   * Changes to where tasks and groups stand go out one at a time, in the order the person made
+   * them: each is made beside the list the one before it left, so a later one must not reach the
+   * Home first.
    */
-  #placing: Promise<unknown> = Promise.resolve();
+  #arranging: Promise<unknown> = Promise.resolve();
   readonly #taskGroups = new TaskGroupChanges();
 
   #activeThreadId: string | null = null;
@@ -1463,7 +1467,7 @@ export class HttpHostClient {
     if (
       (command.type === "thread.create" || command.type === "thread.place") &&
       command.groupId !== undefined &&
-      !this.#capabilities?.includes("task-groups-v1")
+      !this.#flags.snapshot.taskGroupsAvailable
     ) {
       const { groupId: _groupId, ...rest } = command;
       return rest;
@@ -1530,6 +1534,7 @@ export class HttpHostClient {
       this.browserHistory.drop(command.profileId);
     if (
       "threadId" in command &&
+      command.threadId !== undefined &&
       (command.type.startsWith("thread.input") || command.type === "thread.sendMessage")
     )
       this.#reloadInputQueue(command.threadId);
@@ -5215,20 +5220,16 @@ export class HttpHostClient {
   async placeTask(threadId: string, placement: TaskPlacement): Promise<void> {
     if (!this.#snapshot.taskArrangementAvailable)
       throw new Error("This Home does not support arranging tasks.");
-    const generation = this.#viewerGeneration;
-    const token = Symbol(threadId);
     // Shown where the person put it at once, and kept there until the Home's keys arrive.
-    this.#taskPlacements.delete(threadId);
-    this.#taskPlacements.set(threadId, { placement, token, answeredAt: null });
-    this.#viewTaskPlacements();
+    const answer = this.#showPlacements([[threadId, placement]]);
     this.#update(this.#snapshot);
-    const sent = this.#placing.then(() => {
-      this.#requireViewer(generation);
-      return this.dispatch({
+    let answeredAt: string | null = null;
+    try {
+      const result = await this.#inTurn({
         type: "thread.place",
         threadId: ThreadIdSchema.parse(threadId),
         pinned: placement.pinned,
-        after: placement.after === null ? null : ThreadIdSchema.parse(placement.after),
+        after: placement.after === null ? null : listRowId(placement.after),
         ...(placement.groupId === undefined
           ? {}
           : {
@@ -5237,25 +5238,22 @@ export class HttpHostClient {
             }),
         idempotencyKey: mutationIdempotencyKey(`place:${threadId}`),
       });
-    });
-    this.#placing = sent.catch(() => undefined);
-    let answeredAt: bigint | null = null;
-    try {
-      const result = await sent;
       if (result.type !== "thread.place") throw new Error("Place command mismatch.");
-      answeredAt = BigInt(result.asOfSequence);
+      answeredAt = result.asOfSequence;
     } finally {
-      const pending = this.#taskPlacements.get(threadId);
-      if (generation === this.#viewerGeneration && pending?.token === token) {
-        if (answeredAt === null) this.#taskPlacements.delete(threadId);
-        else this.#taskPlacements.set(threadId, { ...pending, answeredAt });
-        this.#settleTaskPlacements(this.#stream.shell.getSnapshot().through);
-        if (!this.#taskPlacements.has(threadId)) {
-          this.#viewTaskPlacements();
-          this.#update(this.#snapshot);
-        }
-      }
+      if (answer(answeredAt)) this.#update(this.#snapshot);
     }
+  }
+
+  /** Sends a change to the person's list once every one before it has been answered. */
+  #inTurn(command: ClientCommandInput): Promise<HostApiCommandOutput> {
+    const generation = this.#viewerGeneration;
+    const sent = this.#arranging.then(() => {
+      this.#requireViewer(generation);
+      return this.dispatch(command);
+    });
+    this.#arranging = sent.catch(() => undefined);
+    return sent;
   }
 
   /** Refuses a change that waited its turn past the sign-in it was made in. */
@@ -5268,11 +5266,16 @@ export class HttpHostClient {
       });
   }
 
-  async createTaskGroup(name: string): Promise<string> {
+  async createTaskGroup(name: string, threadId?: string): Promise<string> {
     const result = await this.#changeTaskGroups(
-      { type: "task.group.create", name, idempotencyKey: mutationIdempotencyKey("task-group") },
+      {
+        type: "task.group.create",
+        name,
+        ...(threadId === undefined ? {} : { threadId: ThreadIdSchema.parse(threadId) }),
+        idempotencyKey: mutationIdempotencyKey("task-group"),
+      },
       // It has no ID until the Home makes it.
-      (groups) => groups,
+      {},
     );
     if (result.type !== "task.group.create") throw new Error("Group command mismatch.");
     return result.group.id;
@@ -5287,7 +5290,10 @@ export class HttpHostClient {
         name,
         idempotencyKey: mutationIdempotencyKey(`task-group:${groupId}`),
       },
-      (groups) => groups.map((group) => (group.id === groupId ? { ...group, name } : group)),
+      {
+        change: (groups) =>
+          groups.map((group) => (group.id === groupId ? { ...group, name } : group)),
+      },
     );
   }
 
@@ -5296,45 +5302,111 @@ export class HttpHostClient {
       {
         type: "task.group.move",
         groupId: TaskGroupIdSchema.parse(groupId),
-        after: after === null ? null : TaskGroupIdSchema.parse(after),
+        after: after === null ? null : listRowId(after),
         idempotencyKey: mutationIdempotencyKey(`task-group:${groupId}`),
       },
-      (groups) => movedTaskGroup(groups, groupId, after),
+      { placed: [[groupId, { pinned: false, groupId: null, after }]] },
     );
   }
 
   async deleteTaskGroup(groupId: string): Promise<void> {
+    // Its tasks stay where it stood, in their order, as the Home leaves them.
+    const { items } = taskList(this.#snapshot);
+    const at = items.findIndex(({ id }) => id === groupId);
+    const deleted = items[at];
+    let after = items[at - 1]?.id ?? null;
+    const left = deleted?.kind === "group" ? deleted.group.rows.filter((row) => !row.done) : [];
     await this.#changeTaskGroups(
       {
         type: "task.group.delete",
         groupId: TaskGroupIdSchema.parse(groupId),
         idempotencyKey: mutationIdempotencyKey(`task-group:${groupId}`),
       },
-      (groups) => groups.filter((group) => group.id !== groupId),
+      {
+        change: (groups) => groups.filter((group) => group.id !== groupId),
+        placed: left.map(({ threadId }) => {
+          const placement = { pinned: false, groupId: null, after };
+          after = threadId;
+          return [threadId, placement];
+        }),
+      },
     );
   }
 
-  /** One change to the person's groups: shown at once, then made on the Home in turn. */
+  /**
+   * One change to the person's groups: shown at once, then made on the Home in turn. `placed` is
+   * where it puts a group or tasks.
+   */
   async #changeTaskGroups(
     command: Extract<HostApiCommandInput, { type: `task.group.${string}` }>,
-    change: TaskGroupChange,
+    {
+      change = (groups) => groups,
+      placed = [],
+    }: { readonly change?: TaskGroupChange; readonly placed?: ShownPlacements },
   ): Promise<HostApiCommandOutput> {
     if (!this.#snapshot.taskGroupsAvailable)
       throw new Error("This Home does not support groups of tasks.");
     const generation = this.#viewerGeneration;
+    const answer = this.#showPlacements(placed);
     const show = () => {
       if (generation !== this.#viewerGeneration || this.#disposed) return;
       this.#update({ ...this.#snapshot, taskGroups: this.#taskGroups.view() });
       this.#requestTaskReads();
     };
-    const result = this.#taskGroups.make(change, async () => {
-      this.#requireViewer(generation);
-      const result = await this.dispatch(command);
-      if (!("taskGroups" in result)) throw new Error("Group command mismatch.");
+    let answeredAt: string | null = null;
+    try {
+      const made = this.#taskGroups.make(change, async () => {
+        const result = await this.#inTurn(command);
+        if (!("taskGroups" in result)) throw new Error("Group command mismatch.");
+        return result;
+      });
+      show();
+      const result = await made;
+      // A task's new key comes with the shell; a group's came with this answer.
+      if (command.type !== "task.group.move") answeredAt = result.asOfSequence;
+      // A group and the task it was made from show together.
+      if (
+        result.type === "task.group.create" &&
+        command.type === "task.group.create" &&
+        command.threadId !== undefined &&
+        generation === this.#viewerGeneration
+      )
+        this.#showPlacements([
+          [command.threadId, { pinned: false, groupId: result.group.id, after: null }],
+        ])(answeredAt);
       return result;
-    });
-    show();
-    return result.finally(show);
+    } finally {
+      answer(answeredAt);
+      show();
+    }
+  }
+
+  /**
+   * Shows where the person just put tasks and groups, over the Home's order. Its answer says until
+   * when: through the sequence that carries their new keys, or no longer, for null. True when that
+   * changed what is shown.
+   */
+  #showPlacements(placements: ShownPlacements): (answeredAt: string | null) => boolean {
+    const token = Symbol("placement");
+    for (const [id, placement] of placements) {
+      // The last one made is applied last.
+      this.#taskPlacements.delete(id);
+      this.#taskPlacements.set(id, { placement, token, answeredAt: null });
+    }
+    if (placements.length > 0) this.#viewTaskPlacements();
+    return (answeredAt) => {
+      const before = this.#taskPlacementView;
+      for (const [id] of placements) {
+        const pending = this.#taskPlacements.get(id);
+        // Placed again since, or another viewer's.
+        if (pending?.token !== token) continue;
+        if (answeredAt === null) this.#taskPlacements.delete(id);
+        else this.#taskPlacements.set(id, { ...pending, answeredAt: BigInt(answeredAt) });
+        this.#viewTaskPlacements();
+      }
+      this.#settleTaskPlacements(this.#stream.shell.getSnapshot().through);
+      return this.#taskPlacementView !== before;
+    };
   }
 
   /** Drops each placement whose answer the shell now carries, through `through`. */
@@ -6410,7 +6482,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
 
       quietTasksAvailable: available.has("quiet-tasks-v1"),
       taskArrangementAvailable: available.has("task-arrangement-v1"),
-      taskGroupsAvailable: available.has("task-groups-v1"),
+      taskGroupsAvailable: available.has("task-group-order-v1"),
       harnessUpdateAvailable: available.has("harness-update-v1"),
       agentImagesAvailable: available.has("agent-images-v1"),
       tabReopenAvailable: available.has("tab-reopen-v1"),

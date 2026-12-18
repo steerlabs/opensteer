@@ -8,6 +8,7 @@ import {
   type Sequence,
   type TaskGroupId,
   type TaskGroupView,
+  type ThreadId,
   type UserId,
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
@@ -18,6 +19,14 @@ import {
 import { commitPersonalMutation, type PersonalMutationTransaction } from "./personal-mutation.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import type { DatabaseSchema } from "./schema.js";
+import {
+  listedTask,
+  lockListedTasks,
+  placeInList,
+  requireOpenTask,
+  ungrouped,
+  writeTaskList,
+} from "./task-list-order.js";
 
 /**
  * A person's groups in their order. Every change to them is one personal mutation, which the
@@ -29,9 +38,9 @@ export function readTaskGroups(
 ): Promise<TaskGroupView[]> {
   return database
     .selectFrom("taskGroups")
-    .select(["id", "name"])
+    .select(["id", "name", "orderKey"])
     .where("ownerId", "=", ownerId)
-    .orderBy("position")
+    .orderBy("orderKey")
     .orderBy("id")
     .execute();
 }
@@ -41,10 +50,10 @@ export async function requireTaskGroup(
   database: Kysely<DatabaseSchema>,
   ownerId: UserId,
   groupId: TaskGroupId,
-): Promise<TaskGroupView> {
+) {
   const group = await database
     .selectFrom("taskGroups")
-    .select(["id", "name"])
+    .select(["id", "name", "orderKey"])
     .where("id", "=", groupId)
     .where("ownerId", "=", ownerId)
     .executeTakeFirst();
@@ -101,44 +110,70 @@ function changeTaskGroups<Result>(
 function groupNamed(tx: PersonalMutationTransaction, ownerId: UserId, name: string) {
   return tx
     .selectFrom("taskGroups")
-    .select(["id", "name"])
+    .select(["id", "name", "orderKey"])
     .where("ownerId", "=", ownerId)
     .where(sql<boolean>`lower(name) = lower(${name})`)
     .executeTakeFirst();
 }
 
-/** Adds a group below the person's others, or returns theirs that already has the name. */
+/**
+ * Adds a group at the top of the person's list, or finds theirs that already has the name. Made
+ * from a task, it stands where that task stood and holds it: below the group the task was in, or
+ * at the top when the task was Pinned.
+ */
 export async function createTaskGroup(
   database: Kysely<DatabaseSchema>,
-  input: TaskGroupChange & { readonly name: string },
+  input: TaskGroupChange & { readonly name: string; readonly threadId?: ThreadId | undefined },
 ) {
+  const { ownerId, threadId } = input;
   const name = normalizeTaskGroupName(TaskGroupNameSchema.parse(input.name));
   return changeTaskGroups(database, input, async (tx) => {
-    const named = await groupNamed(tx, input.ownerId, name);
-    if (named) return { group: named };
-    const { count, last } = await tx
+    const task = threadId === undefined ? null : await listedTask(tx, ownerId, threadId);
+    if (task) requireOpenTask(task);
+    const named = await groupNamed(tx, ownerId, name);
+    if (named) {
+      if (task && (task.pinned || task.groupId !== named.id)) {
+        const { orderKey, others } = await placeInList(
+          tx,
+          { ownerId, pinned: false, groupId: named.id },
+          { id: task.id, orderKey: task.pinned ? null : task.orderKey },
+          null,
+        );
+        const moved = { pinned: false, groupId: named.id };
+        await writeTaskList(tx, [{ id: task.id, orderKey, moved }, ...others]);
+      }
+      return { group: named };
+    }
+    const { count } = await tx
       .selectFrom("taskGroups")
-      .select(({ fn }) => [
-        fn.countAll<string>().as("count"),
-        fn.max<number | null>("position").as("last"),
-      ])
-      .where("ownerId", "=", input.ownerId)
+      .select(({ fn }) => fn.countAll<string>().as("count"))
+      .where("ownerId", "=", ownerId)
       .executeTakeFirstOrThrow();
     if (Number(count) >= taskGroupLimit)
       throw new OpensteerError({
         code: "conflict",
         message: `You have ${taskGroupLimit} groups, the most there can be. Delete one first.`,
       });
+    const id = createId("taskGroup");
+    // The task leaves the list for the group, so the group takes the very place it had.
+    const { orderKey, others } =
+      task && !task.pinned && task.groupId === null
+        ? { orderKey: task.orderKey, others: [] }
+        : await placeInList(
+            tx,
+            { ownerId, pinned: false, groupId: null },
+            { id, orderKey: null },
+            task && !task.pinned ? task.groupId : null,
+          );
     const group = await tx
       .insertInto("taskGroups")
-      .values({
-        id: createId("taskGroup"),
-        ownerId: input.ownerId,
-        name,
-        position: (last ?? -1) + 1,
-      })
-      .returning(["id", "name"])
+      .values({ id, ownerId, name, orderKey })
+      .returning(["id", "name", "orderKey"])
       .executeTakeFirstOrThrow();
+    // The task takes the group's key too: an app that hears of the task before the group draws
+    // it where the group is about to stand.
+    const moved = { pinned: false, groupId: id };
+    await writeTaskList(tx, [...(task ? [{ id: task.id, orderKey, moved }] : []), ...others]);
     return { group };
   });
 }
@@ -165,40 +200,37 @@ export async function renameTaskGroup(
   });
 }
 
-/** Puts a group directly below `after` in the person's order, or first when `after` is null. */
+/**
+ * Puts a group in the person's list directly below `after`, a task in no group or another group,
+ * or at the top when `after` is null. Its tasks go with it.
+ */
 export async function moveTaskGroup(
   database: Kysely<DatabaseSchema>,
-  input: TaskGroupChange & { readonly groupId: TaskGroupId; readonly after: TaskGroupId | null },
+  input: TaskGroupChange & {
+    readonly groupId: TaskGroupId;
+    readonly after: ThreadId | TaskGroupId | null;
+  },
 ) {
+  if (input.after === input.groupId)
+    throw new OpensteerError({ code: "bad_request", message: "A group cannot go below itself." });
   return changeTaskGroups(database, input, async (tx) => {
-    await requireTaskGroup(tx, input.ownerId, input.groupId);
-    const groups = await tx
-      .selectFrom("taskGroups")
-      .select(["id", "position"])
-      .where("ownerId", "=", input.ownerId)
-      .orderBy("position")
-      .orderBy("id")
-      .execute();
-    const order = groups.map(({ id }) => id).filter((id) => id !== input.groupId);
-    const above = input.after === null ? -1 : order.indexOf(input.after);
-    if (input.after !== null && above < 0) throw taskGroupNotFound();
-    order.splice(above + 1, 0, input.groupId);
-    const positions = new Map(order.map((id, position) => [id, position]));
-    for (const { id, position } of groups.toSorted((left, right) => (left.id < right.id ? -1 : 1)))
-      if (positions.get(id) !== position)
-        await tx
-          .updateTable("taskGroups")
-          .set({ position: positions.get(id)!, updatedAt: new Date() })
-          .where("id", "=", id)
-          .execute();
+    const group = await requireTaskGroup(tx, input.ownerId, input.groupId);
+    const { orderKey, others } = await placeInList(
+      tx,
+      { ownerId: input.ownerId, pinned: false, groupId: null },
+      group,
+      input.after,
+    );
+    if (orderKey !== group.orderKey)
+      await writeTaskList(tx, [{ id: group.id, orderKey }, ...others]);
     return {};
   });
 }
 
 /**
- * Deletes a group; its tasks stay where they stand in the person's list, in no group. Every
- * client reads a task's group through the person's groups, so the settings that no longer list it
- * are all this publishes, however many tasks it held. A group already gone is deleted.
+ * Deletes a group and leaves its open tasks in the person's list where it stood. Every client
+ * reads a task's group through the person's groups, so a Pinned or Done task it held, which does
+ * not move, is not published. A group already gone is deleted.
  */
 export async function deleteTaskGroup(
   database: Kysely<DatabaseSchema>,
@@ -207,19 +239,19 @@ export async function deleteTaskGroup(
   return changeTaskGroups(database, input, async (tx) => {
     const group = await tx
       .selectFrom("taskGroups")
-      .select("id")
+      .select(["id", "orderKey"])
       .where("id", "=", input.groupId)
       .where("ownerId", "=", input.ownerId)
       .executeTakeFirst();
     if (!group) return {};
-    // Its tasks lock in id order, as every multi-task write locks them.
-    await tx
+    const left = await ungrouped(tx, input.ownerId, group);
+    const held = await tx
       .selectFrom("threads")
       .select("id")
       .where("groupId", "=", group.id)
-      .orderBy("id")
-      .forNoKeyUpdate()
       .execute();
+    await lockListedTasks(tx, [...held, ...left]);
+    await writeTaskList(tx, left);
     await tx
       .updateTable("threads")
       .set({ groupId: null })

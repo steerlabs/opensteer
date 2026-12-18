@@ -6,6 +6,7 @@ import {
   taskOrderKeyBetween,
   taskOrderKeyFirst,
   taskOrderKeyMaxLength,
+  taskOrderKeysBetween,
   taskOrderKeysRespaced,
   taskPlaceOf,
 } from "./task-order.js";
@@ -54,6 +55,25 @@ describe("taskOrderKeyBetween", () => {
     expect(() => taskOrderKeyBetween("b8", "a8")).toThrow(/out of order/u);
     expect(() => taskOrderKeyBetween("a0", null)).toThrow(/Not a task order key/u);
     expect(() => taskOrderKeyBetween(null, "A8")).toThrow(/Not a task order key/u);
+  });
+
+  it("spreads several keys evenly, in order, strictly between two", () => {
+    const [above, below] = [taskOrderKeyAt(2_000), taskOrderKeyAt(1_000)];
+    for (const [low, high] of [
+      [above, below],
+      [above, null],
+      [null, below],
+    ] as const) {
+      const keys = taskOrderKeysBetween(low, high, 200);
+      expect(keys).toHaveLength(200);
+      const order = [...(low === null ? [] : [low]), ...keys, ...(high === null ? [] : [high])];
+      expect(order).toEqual(order.toSorted());
+      expect(new Set(order).size).toBe(order.length);
+      // Halving the gap each time costs a digit or so per halving, not one per key.
+      for (const key of keys) expect(key.length).toBeLessThanOrEqual(24);
+    }
+    expect(taskOrderKeysBetween(above, below, 1)).toEqual([taskOrderKeyBetween(above, below)]);
+    expect(taskOrderKeysBetween(above, below, 0)).toEqual([]);
   });
 
   it("keeps every key in order through thousands of random placements", () => {

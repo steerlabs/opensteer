@@ -49,16 +49,25 @@ function sameTaskList(left: TaskList, right: TaskList): boolean {
       left.hasMore === right.hasMore &&
       sameRows(left.pinned, right.pinned) &&
       sameRows(left.open, right.open) &&
-      sameGroups(left.groups, right.groups) &&
+      sameItems(left.items, right.items) &&
       sameRows(left.done, right.done))
   );
 }
 
-/** Groups alike by name and place; their tasks are compared with the open list, which holds them. */
-function sameGroups(left: TaskList["groups"], right: TaskList["groups"]): boolean {
+/**
+ * The list below Pinned alike in order, tasks and groups, each group by name; the tasks are
+ * compared with the open list, which holds them.
+ */
+function sameItems(left: TaskList["items"], right: TaskList["items"]): boolean {
   return (
     left.length === right.length &&
-    left.every(({ id, name }, index) => id === right[index]!.id && name === right[index]!.name)
+    left.every((item, index) => {
+      const other = right[index]!;
+      return (
+        item.id === other.id &&
+        (item.kind === "task" || (other.kind === "group" && item.group.name === other.group.name))
+      );
+    })
   );
 }
 

@@ -855,15 +855,17 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   }),
   /**
    * A person puts one of their open tasks in their list: into Pinned or out of it, directly below
-   * `after` in that section, or at its top when `after` is null. Nothing else ever moves a task;
-   * a Done task leaves the list. Sent only to a Home advertising `task-arrangement-v1`.
+   * `after` in that section, or at its top when `after` is null. Nothing else ever moves a task,
+   * except deleting its group, which leaves it where the group stood; a Done task leaves the list.
+   * Sent only to a Home advertising `task-arrangement-v1`.
    */
   z.strictObject({
     type: z.literal("thread.place"),
     idempotencyKey: idempotencyKeySchema,
     threadId: ThreadIdSchema,
     pinned: z.boolean(),
-    after: ThreadIdSchema.nullable(),
+    /** A group, for a task going in none, only to a Home advertising `task-group-order-v1`. */
+    after: z.union([ThreadIdSchema, TaskGroupIdSchema, z.null()]),
     /**
      * The group it goes in, or null for none; absent keeps its group. With a group, `after` is a
      * task of that group outside Pinned. Sent only to a Home advertising `task-groups-v1`.
@@ -881,13 +883,18 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     groupId: TaskGroupIdSchema.nullable(),
   }),
   /**
-   * A new group at the foot of its person's groups; a name they already have (case and spacing
+   * A new group at the top of its person's list; a name they already have (case and spacing
    * aside) answers with that group. Sent only to a Home advertising `task-groups-v1`.
    */
   z.strictObject({
     type: z.literal("task.group.create"),
     idempotencyKey: idempotencyKeySchema,
     name: TaskGroupNameSchema,
+    /**
+     * The open task the person makes it from: the group stands where that task stood, holding it.
+     * Sent only to a Home advertising `task-group-order-v1`.
+     */
+    threadId: ThreadIdSchema.optional(),
   }),
   /** Renames a group; another of its person's groups may not already have the name. */
   z.strictObject({
@@ -896,14 +903,17 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     groupId: TaskGroupIdSchema,
     name: TaskGroupNameSchema,
   }),
-  /** Puts a group directly below `after` among its person's groups, or first when null. */
+  /**
+   * Puts a group, with its tasks, directly below `after` in its person's list, or at the top when
+   * null. A Home with only `task-groups-v1` takes no task for `after`.
+   */
   z.strictObject({
     type: z.literal("task.group.move"),
     idempotencyKey: idempotencyKeySchema,
     groupId: TaskGroupIdSchema,
-    after: TaskGroupIdSchema.nullable(),
+    after: z.union([ThreadIdSchema, TaskGroupIdSchema, z.null()]),
   }),
-  /** Deletes a group. Its tasks stay, in no group. */
+  /** Deletes a group. Its open tasks stay in the list where it stood, in no group. */
   z.strictObject({
     type: z.literal("task.group.delete"),
     idempotencyKey: idempotencyKeySchema,
