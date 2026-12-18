@@ -21,9 +21,8 @@ public final class HelperAppDelegate: NSObject, NSApplicationDelegate {
         at: HelperIdentity.instanceLock, wait: Self.lockWait)
       let imessage = IMessageChannel.standard()
       // Taken over now rather than at the first send, so the record survives
-      // the earlier folder being removed. A send checks again and refuses if
-      // it still cannot be read.
-      Task { try? await imessage.adoptEarlierRecords() }
+      // the earlier folder being removed. A send does it itself if this cannot.
+      Task { try? await imessage.takeOver() }
       let service = HelperService(
         plane: .standard(), imessage: imessage, version: HelperIdentity.version,
         terminate: { NSApplication.shared.terminate(nil) })

@@ -1,4 +1,5 @@
 import Foundation
+import MacOSSigning
 import OpensteerAppleData
 
 /// A place in `chat.db`: a message row and the guid it held when it was read,
@@ -100,9 +101,38 @@ public struct IMessageReceipt: Codable, Sendable, Equatable {
 
 /// A missing confirmation is an attempt whose effect cannot be established.
 /// Existing receipt files decode as confirmed attempts without a migration.
-private struct IMessageSendRecord: Codable {
+private struct IMessageSendRecord: Codable, Equatable {
   let key: String
   let sentAt: String?
+}
+
+/// Opensteer Computer Use, which served this channel before it held only the
+/// screen. Every Opensteer on this Mac shares one installed copy of it, and an
+/// Opensteer that has not been updated still sends through an old one.
+struct EarlierIMessageHelper: Sendable {
+  /// The first protocol of the Mac helper without `imessage.*`.
+  static let screenOnlyProtocol = 13
+  /// `signedHelperProtocolVersionKey` in apps/desktop.
+  static let protocolKey = "OpensteerProtocolVersion"
+
+  /// Its folder: the app, the lock and the sends it recorded.
+  let folder: URL
+
+  var records: URL { folder.appendingPathComponent("imessage-sends.json") }
+  /// Held by whoever installs, replaces or launches it.
+  var lifecycleLock: URL { folder.appendingPathComponent("lifecycle.lock") }
+
+  /// Whether the installed copy can no longer send. Replacing it ends the old
+  /// process first, and no older Opensteer replaces a newer one. None installed
+  /// is not retired: an older Opensteer would install its own.
+  var retired: Bool {
+    let plist = folder.appendingPathComponent("Opensteer Computer Use.app/Contents/Info.plist")
+    guard let data = try? Data(contentsOf: plist),
+      let info = try? PropertyListSerialization.propertyList(from: data, format: nil),
+      let version = (info as? [String: Any])?[Self.protocolKey] as? Int
+    else { return false }
+    return version >= Self.screenOnlyProtocol
+  }
 }
 
 /// The iMessage channel's transport on this Mac: new texts to the bot read
@@ -123,6 +153,8 @@ public actor IMessageChannel {
   /// How long a row may wait for its text before it is taken to have none.
   static let textWaitSeconds: TimeInterval = 60
   static let maxTextBytes = 16 * 1_024
+  /// How long a send waits for whoever is replacing the earlier helper.
+  static let takeOverSeconds: TimeInterval = 10
 
   static let accountScript = [
     "tell application \"Messages\"",
@@ -152,9 +184,10 @@ public actor IMessageChannel {
   private let accountSource: @Sendable () async throws -> IMessageAccount?
   private let outbox: MessagesOutbox
   private let recordsURL: URL
-  /// Where Opensteer Computer Use recorded the sends it made while it served
-  /// this channel; nil where there was none.
-  private let earlierRecordsURL: URL?
+  /// Who served this channel before; nil where nobody did.
+  private let earlier: EarlierIMessageHelper?
+  /// Whether this process has taken the earlier helper's records over.
+  private var tookOver = false
   private let now: @Sendable () -> Date
   private var claims: [String: (owner: String, expiresAt: Date)] = [:]
   private var checkedAccount: (account: IMessageAccount?, at: Date)?
@@ -169,7 +202,7 @@ public actor IMessageChannel {
   init(
     databasePath: String, clock: DataClock,
     account: @escaping @Sendable () async throws -> IMessageAccount?,
-    outbox: MessagesOutbox, sendRecords: URL, earlierSendRecords: URL? = nil,
+    outbox: MessagesOutbox, sendRecords: URL, earlier: EarlierIMessageHelper? = nil,
     now: @escaping @Sendable () -> Date = { Date() }
   ) {
     path = databasePath
@@ -177,7 +210,7 @@ public actor IMessageChannel {
     accountSource = account
     self.outbox = outbox
     recordsURL = sendRecords
-    earlierRecordsURL = earlierSendRecords
+    self.earlier = earlier
     self.now = now
   }
 
@@ -201,7 +234,7 @@ public actor IMessageChannel {
       },
       outbox: .shared,
       sendRecords: HelperIdentity.sendRecords,
-      earlierSendRecords: HelperIdentity.earlierSendRecords)
+      earlier: EarlierIMessageHelper(folder: HelperIdentity.computerUseRoot))
   }
 
   /// Asks Messages which account it uses for iMessage, without sending anything.
@@ -242,6 +275,7 @@ public actor IMessageChannel {
     guard (1...500).contains(limit) else {
       throw HelperError(.failed, "limit must be between 1 and 500.")
     }
+    try requireOnlySender()
     let state = try await accountState(accountId)
     guard claim(accountId, for: owner) else {
       return IMessagePoll(account: state, claim: .busy, cursor: .valid, rows: [])
@@ -353,6 +387,7 @@ public actor IMessageChannel {
     owner: String, accountId: String, key: String, to handle: String, text: String,
     budget: WorkBudget
   ) async throws -> IMessageReceipt {
+    try await takeOver(within: min(Self.takeOverSeconds, budget.remaining()))
     guard claim(accountId, for: owner) else {
       throw HelperError(
         .busy, "Another Opensteer on this Mac is using this Apple account's iMessage.")
@@ -360,9 +395,6 @@ public actor IMessageChannel {
     // Decided before any suspension, so two asks for one delivery at once —
     // a Runner restarted while its first ask still ran — send it once.
     if let running = sending[key] { return try await running.value }
-    // Read again for every send: another Opensteer on this Mac that still runs
-    // the earlier helper may have recorded one since this process started.
-    try adoptEarlierRecords()
     if let record = try recorded()[key] {
       guard let sentAt = record.sentAt else { throw Self.unconfirmedSend() }
       return IMessageReceipt(key: record.key, sentAt: sentAt)
@@ -455,14 +487,46 @@ public actor IMessageChannel {
     )
   }
 
-  /// Takes over every delivery the earlier helper recorded and this one has not,
-  /// so none is ever sent twice. Where both know one, this helper's own record
-  /// is the later word. The earlier file is left as it is.
-  func adoptEarlierRecords() throws {
-    guard let earlierRecordsURL else { return }
+  /// While the earlier helper can still send, this one neither reads nor
+  /// sends: two senders would each answer the same text. The desktop app
+  /// replaces it when it reads this refusal.
+  private func requireOnlySender() throws {
+    guard let earlier, !earlier.retired else { return }
+    tookOver = false
+    throw HelperError(
+      .incompatibleVersion,
+      "An earlier Opensteer Computer Use still handles iMessage on this Mac. Update every Opensteer on this Mac."
+    )
+  }
+
+  /// Takes the earlier helper's records over, once, after it can no longer add
+  /// to them: under the lock it is installed and launched under, so none is put
+  /// back meanwhile. Its file is left as it is, so taking over again after a
+  /// crash changes nothing.
+  func takeOver(within wait: TimeInterval = takeOverSeconds) async throws {
+    try requireOnlySender()
+    guard let earlier, !tookOver else { return }
+    let deadline = ProcessInfo.processInfo.systemUptime + wait
+    var lock: Int32?
+    while lock == nil {
+      lock = try? HelperInstanceLock.acquire(at: earlier.lifecycleLock, wait: 0)
+      if lock != nil { break }
+      guard ProcessInfo.processInfo.systemUptime < deadline else {
+        throw HelperError(.failed, "Opensteer is updating on this Mac. No reply was sent.")
+      }
+      try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    defer { if let lock { Darwin.close(lock) } }
+    try requireOnlySender()
+    guard !tookOver else { return }
     let own = try recorded()
-    let all = try Self.load(earlierRecordsURL).merging(own) { _, own in own }
-    if all.count > own.count { try save(all) }
+    // A delivery either helper saw confirmed is confirmed: the other only knows
+    // that it was asked for.
+    let all = try Self.load(earlier.records).merging(own) { theirs, own in
+      own.sentAt == nil ? theirs : own
+    }
+    if all != own { try save(all) }
+    tookOver = true
   }
 
   private func recorded() throws -> [String: IMessageSendRecord] {
