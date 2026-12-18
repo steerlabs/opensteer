@@ -6,9 +6,13 @@ import { tokenDigest } from "../packages/core/src/crypto.js";
 
 import {
   RunnerChallengeSchema,
+  RunnerDescriptorSchema,
   RunnerAuxiliaryChallengeSchema,
   RunnerBootIdSchema,
   RunnerWireProofSchema,
+  RunnerIntegrationsMcpClosedSchema,
+  RunnerIntegrationsMcpMessageSchema,
+  RunnerIntegrationsMcpOpenedSchema,
   RunnerIntegrationsStatusSchema,
   RunnerOperationalMessageSchema,
   RunnerAuxiliaryAuthenticateSchema,
@@ -61,7 +65,7 @@ const auxiliaryChallenge = RunnerAuxiliaryChallengeSchema.parse({
 });
 const descriptor = {
   bootId: "rbt_33333333-3333-4333-8333-333333333333",
-  capabilities: [],
+  capabilities: ["builtin-plugins-v1"],
   device: { form: "phone", platform: "ios" },
   modules: { integrations: { platform: "ios", protocolVersion: 2 } },
   name: "iPhone — Calendar ✓",
@@ -132,6 +136,7 @@ describe.runIf(process.env.OPENSTEER_IPHONE_APPS_NATIVE_TESTS === "1")(
         }).toString(),
       ) as {
         actual: typeof expected;
+        descriptor: Record<string, unknown>;
         devices: { bind: string; leave: string };
         matches: Record<keyof typeof expected, boolean>;
         rejectsTampering: Record<
@@ -211,6 +216,24 @@ describe.runIf(process.env.OPENSTEER_IPHONE_APPS_NATIVE_TESTS === "1")(
         "iphone-location",
         "iphone-photos",
       ]);
+      const parsedDescriptor = RunnerDescriptorSchema.parse(output.descriptor);
+      expect(parsedDescriptor.capabilities).toEqual(["builtin-plugins-v1"]);
+      expect(parsedDescriptor.modules.integrations).toEqual({
+        platform: "ios",
+        protocolVersion: 2,
+      });
+      expect(RunnerIntegrationsMcpOpenedSchema.parse(output.frames.mcpOpened).type).toBe(
+        "runner.integrations.mcp.opened",
+      );
+      expect(RunnerIntegrationsMcpMessageSchema.parse(output.frames.mcpMessage).type).toBe(
+        "runner.integrations.mcp.message",
+      );
+      const mcpClosed = RunnerIntegrationsMcpClosedSchema.parse(output.frames.mcpClosed);
+      expect(mcpClosed.confirmed).toBe(true);
+      expect(mcpClosed.error).toBeNull();
+      const mcpClosedError = RunnerIntegrationsMcpClosedSchema.parse(output.frames.mcpClosedError);
+      expect(mcpClosedError.confirmed).toBe(true);
+      expect(mcpClosedError.error?.code).toBe("unapproved");
     });
   },
 );

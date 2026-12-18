@@ -148,6 +148,7 @@ export interface ComputerMcpSession {
 }
 
 interface McpSessionEntry {
+  readonly builtin?: boolean;
   exitUnconfirmed?: true;
   readonly serverId: IntegrationServerId;
   readonly onclose: (error: ComputerMcpSessionError | null) => void;
@@ -438,6 +439,7 @@ export interface ComputerAppHubOptions {
    * away reaches it.
    */
   readonly onPluginDataRemoved?: (runnerId: RunnerId, pluginId: string) => Promise<void>;
+  readonly onBuiltinPluginsChanged?: (runnerId: RunnerId) => void;
   readonly onRunnerAttached?: (runnerId: RunnerId) => void;
   /** The person's answer to one approval, from the Mac it waits on. */
 
@@ -1617,12 +1619,20 @@ export class ComputerAppHub {
       })
       .catch(() => undefined);
     this.#options.onRunnerAttached?.(runnerId);
+    this.#options.onBuiltinPluginsChanged?.(runnerId);
   }
 
   renew(peer: ComputerAppControlPeer, stream: RunnerAuxiliaryStream): void {
     const entry = this.#byPeer.get(peer.id);
     if (!entry || entry.peer !== peer) return;
+    const previous = entry.stream.identity;
     entry.stream = stream;
+    if (
+      previous.runtimeVersion !== stream.identity.runtimeVersion ||
+      previous.capabilities?.includes("builtin-plugins-v1") !==
+        stream.identity.capabilities?.includes("builtin-plugins-v1")
+    )
+      this.#options.onBuiltinPluginsChanged?.(stream.identity.runnerId);
   }
 
   detach(peer: ComputerAppControlPeer, reason: RunnerStreamLossReason): void {
@@ -1938,6 +1948,16 @@ export class ComputerAppHub {
     };
   }
 
+  builtinPeer(runnerId: RunnerId) {
+    const stream = this.#byRunner.get(runnerId)?.stream;
+    if (!stream) return;
+    return {
+      capable: stream.identity.capabilities?.includes("builtin-plugins-v1") === true,
+      connection: stream.fence.auxiliaryStreamId,
+      build: stream.identity.runtimeVersion,
+    };
+  }
+
   async openMcpSession(input: {
     /** The installed launch, which its package is fetched for. */
     readonly launch: LocalMcpLaunch;
@@ -1958,8 +1978,8 @@ export class ComputerAppHub {
     if (input.owner && entry.stream.fence.auxiliaryStreamId !== input.owner.runnerConnectionId)
       throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
     const platform = entry.stream.identity.modules?.integrations?.platform;
-    // A phone runs no plugin server: it would only answer the open with a close.
-    if (platform === "ios" || platform === "android")
+    const builtin = input.launch.type === "builtin";
+    if (!builtin && (platform === "ios" || platform === "android"))
       throw new ComputerMcpSessionError("failed", pluginServersPhoneReason);
     const incompatibility = runnerIntegrationsCompatibilityReason(
       entry.stream.identity.modules.integrations,
@@ -1968,17 +1988,22 @@ export class ComputerAppHub {
     // Kept for 0.1.808: a Runner without `plugin-servers-v1` never confirms a session's close (its
     // `close` emits nothing), so a session opened there could only ever end unknown. Nothing is
     // opened there, a server migrated from it included, until it updates.
-    if (!entry.stream.identity.capabilities.includes(pluginServersCapability))
+    const capability = builtin ? "builtin-plugins-v1" : pluginServersCapability;
+    if (!entry.stream.identity.capabilities.includes(capability))
       throw new ComputerMcpSessionError("failed", pluginServersUpdateReason);
     if (input.signal.aborted) throw abandonedMcpSession();
     if (input.beforeHandoff) {
       await input.beforeHandoff();
       if (input.signal.aborted) throw abandonedMcpSession();
-      if (this.#byRunner.get(input.runnerId) !== entry)
+      if (
+        this.#byRunner.get(input.runnerId) !== entry ||
+        !entry.stream.identity.capabilities.includes(capability)
+      )
         throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
     }
     const sessionId = input.owner?.id ?? randomUUID();
     const session: McpSessionEntry = {
+      builtin,
       serverId: input.serverId,
       onclose: input.onclose,
       onmessage: input.onmessage,
@@ -1998,8 +2023,16 @@ export class ComputerAppHub {
     try {
       const submission = await this.#submit(entry, {
         ...fence,
-        packageSource: this.#options.packageSource?.(input.serverId, input.runnerId, input.launch),
-        launch: localMcpLaunchWithSecrets(input.launch, input.secrets),
+        ...(builtin
+          ? { launch: input.launch }
+          : {
+              packageSource: this.#options.packageSource?.(
+                input.serverId,
+                input.runnerId,
+                input.launch,
+              ),
+              launch: localMcpLaunchWithSecrets(input.launch, input.secrets),
+            }),
         serverId: input.serverId,
         sessionId,
         type: "host.integrations.mcp.open",
@@ -2045,7 +2078,11 @@ export class ComputerAppHub {
     return {
       close: () => this.#closeMcpSession(entry, sessionId, session),
       send: async (message) => {
-        if (session.closing || !entry.mcpSessions.has(sessionId)) {
+        if (
+          session.closing ||
+          !entry.mcpSessions.has(sessionId) ||
+          (builtin && !this.builtinPeer(input.runnerId)?.capable)
+        ) {
           throw new ComputerMcpSessionError("offline", "That MCP session has ended.");
         }
         const sent = await this.#submit(entry, {
@@ -2121,7 +2158,11 @@ export class ComputerAppHub {
     // Kept for 0.1.808: a Runner without `plugin-servers-v1` never confirms a session's close, so
     // sending `host.integrations.mcp.close` would wait for a frame that never comes. Settle at
     // once as unconfirmed without sending anything.
-    if (!entry.stream.identity.capabilities.includes(pluginServersCapability)) {
+    if (
+      !entry.stream.identity.capabilities.includes(
+        session.builtin ? "builtin-plugins-v1" : pluginServersCapability,
+      )
+    ) {
       session.exitUnconfirmed = true;
       const error = new ComputerMcpSessionError(
         "outcome-unknown",
@@ -3295,15 +3336,19 @@ export class ComputerAppHub {
   /** Run tasks was turned off: a plugin's server is a program there, and ends with the tasks. */
   endServerSessions(runnerId: RunnerId): void {
     const entry = this.#byRunner.get(runnerId);
-    if (entry) this.#endServerSessions(entry, "Tasks and plugin servers were turned off there.");
+    if (entry)
+      this.#endServerSessions(entry, "Tasks and plugin servers were turned off there.", true);
   }
-  #endServerSessions(entry: AttachedIntegrations, message: string): void {
+  #endServerSessions(entry: AttachedIntegrations, message: string, packagedOnly = false): void {
     for (const [sessionId, session] of entry.mcpSessions) {
+      if (packagedOnly && session.builtin) continue;
       entry.mcpSessions.delete(sessionId);
       const error = new ComputerMcpSessionError("offline", message);
       session.closing?.reject(error);
       if (session.opening) session.opening.reject(error);
       else session.onclose(error);
+      if (session.builtin && !entry.stream.identity.capabilities.includes("builtin-plugins-v1"))
+        continue;
       void this.#sendControl(entry, {
         ...entry.stream.fence,
         module: "integrations",
@@ -3376,7 +3421,13 @@ export class ComputerAppHub {
       const declared = new Set(definition.config.operations.map(({ name }) => name));
       const reported = new Set<string>();
       for (const operation of app.operations) {
-        if (!declared.has(operation.operation) || reported.has(operation.operation)) return [];
+        if (reported.has(operation.operation)) return [];
+        if (
+          !declared.has(operation.operation) &&
+          (definition.config.kind ||
+            !entry.stream.identity.capabilities?.includes("builtin-plugins-v1"))
+        )
+          return [];
         reported.add(operation.operation);
       }
       return [app];
@@ -3597,7 +3648,10 @@ function offline(message: string): ComputerAppInvokeOutcome {
  * retry on the agent's behalf. A read changed nothing on that computer, so it
  * is an ordinary failure the caller may try again.
  */
-function lossOutcome(effect: IntegrationToolEffect, message: string): ComputerAppInvokeOutcome {
+export function lossOutcome(
+  effect: IntegrationToolEffect,
+  message: string,
+): ComputerAppInvokeOutcome {
   return effect === "write"
     ? { code: "outcome-unknown", kind: "error", message, retryable: false }
     : { code: "lost", kind: "error", message, retryable: true };
@@ -3608,7 +3662,9 @@ function submissionLoss(effect: IntegrationToolEffect, message: string): Compute
   return effect === "write" ? lossOutcome(effect, message) : offline(message);
 }
 
-function outcomeForResult(result: RunnerIntegrationsResult["result"]): ComputerAppInvokeOutcome {
+export function outcomeForResult(
+  result: RunnerIntegrationsResult["result"],
+): ComputerAppInvokeOutcome {
   if (result.kind === "ok") return { kind: "ok", value: result.value };
   return {
     code: result.code,

@@ -60,7 +60,7 @@ import type { PluginElicit } from "./plugin-service.js";
 
 /**
  * Device data apps and local MCP servers as providers in the plugin tool namespace. Every listing
- * and call is read live from the device stack for the caller behind the engine's caller string;
+ * and call is read live from the device stack for the current caller;
  * nothing is cached, and a call goes only to the computer its provider names. A provider's tools
  * are always listed, from Opensteer's definitions or the list its last approved launch saved:
  * what keeps an agent from them now is one blocked marker, and an unreachable device is said by
@@ -707,7 +707,11 @@ export class HostProviders {
                     (state?.code === "ACCESS_GRANT_REQUIRED"
                       ? "This device needs an access grant."
                       : `${entry.installation.title} is unavailable on ${connection.runnerName}.`)),
-                tools: deviceTools(definition, metadataOnly, connection.tools),
+                tools: deviceTools(
+                  connection.builtinOperations ?? definition.config.operations,
+                  metadataOnly,
+                  connection.tools,
+                ),
               }),
             );
           }
@@ -832,7 +836,11 @@ export class HostProviders {
                     message: name + " is off for agents.",
                     next: "Continue without it.",
                   },
-            tools: deviceTools(definition, false, row.computerTools),
+            tools: deviceTools(
+              row.builtinOperations ?? definition.config.operations,
+              false,
+              row.computerTools,
+            ),
           }),
         );
       }
@@ -914,11 +922,11 @@ function providerTarget(id: string) {
 }
 
 function deviceTools(
-  definition: ReturnType<typeof devicePlugins>[number],
+  operations: readonly import("@opensteer/integration-core").ComputerAppOperation[],
   metadataOnly: boolean,
   names?: readonly string[] | null,
 ) {
-  return definition.config.operations
+  return operations
     .filter((operation) => !names || names.includes(operation.name))
     .map((operation) => ({
       name: operation.name,

@@ -49,7 +49,7 @@ import {
   type SandboxFiles,
 } from "../../plugins/engine-protocol.js";
 import { keysetPage } from "../../plugins/keyset-page.js";
-import { localNamespace, localToolPath } from "../../plugins/provider-names.js";
+import { isLocalProviderId, localNamespace, localToolPath } from "../../plugins/provider-names.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { delay } from "@opensteer/shared/delay";
 import { directResult, requireDirectWork } from "./direct.js";
@@ -439,8 +439,7 @@ export class PluginToolHandlers {
       }),
     };
   }
-  /** Resolve all paths before submitting even the first call in a batch. Only the
-   * engine knows a path's tool name and effect. A grant is checked again at dispatch. */
+  /** Resolve the whole batch before asking for access. Check the grant again at dispatch. */
   async #call(call: ToolCall<"plugin_call">) {
     const o = this.options;
     const access = o.access?.();
@@ -453,7 +452,7 @@ export class PluginToolHandlers {
         o.authority.admit(call.caller),
         call.signal,
       );
-      // The engine can still resolve a path the caller guessed. Do not turn that
+      // The catalog can still resolve a path the caller guessed. Do not turn that
       // private installation id into access facts. The ordinary unknown-path
       // check below answers it exactly like a path that never existed.
       const grant = callerLineage(call.caller)?.grant;
@@ -532,9 +531,9 @@ export class PluginToolHandlers {
     let tool: "plugin_call" | "plugin_execute" | "plugin_resume";
     let input: { calls: PluginInput<"call">["calls"] } | { code: string } | { executionId: string };
     let calls: string;
-    const providers = async () => {
+    const providers = async (localOnly = false) => {
       const [installed, local] = await Promise.all([
-        o.service.list({}, context, signal),
+        localOnly ? [] : o.service.list({}, context, signal),
         o.localProviders?.providers(context) ?? [],
       ]);
       return [
@@ -581,7 +580,7 @@ export class PluginToolHandlers {
         ({ path }) => path,
       );
       assertPluginPaths(paths);
-      // The engine alone reads which tool each path names, with its own parser and escaping; a
+      // The shared catalog resolves each path with its own parser and escaping; a
       // tool that is there but blocked comes with its reason.
       const resolved = ready ?? (await o.service.resolveTools({ paths }, context, signal));
       // A blocked tool this call's own grant holds (its level, the person's plugin setting, read
@@ -694,7 +693,9 @@ export class PluginToolHandlers {
         : [];
       const pinnedServerId =
         pinned?.server && pinned.placement ? (pinned.transportId ?? pinned.id) : undefined;
-      const provider = (await providers()).find((item) =>
+      const provider = (
+        await providers(!!receipt.target.serverId || receiptTarget.target.kind === "device-account")
+      ).find((item) =>
         receipt.target.serverId
           ? item.id === `app_server_${pinnedServerId}`
           : canonicalJson(pluginGrantTarget(item.id)) === originTarget,
@@ -779,7 +780,7 @@ export class PluginToolHandlers {
         if (operation.requestId) {
           forgetLent(caller);
           if (
-            !(await providers()).some(
+            !(await providers(isLocalProviderId(target.plugin))).some(
               (item) => item.id === target.plugin && item.version === target.version,
             )
           )

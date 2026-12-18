@@ -129,6 +129,57 @@ integration("device data apps as plugin tools", () => {
     expect(requests).toHaveLength(1);
     return requests[0]!;
   }
+  it.each(["cancelPlugin", "stopRun"] as const)(
+    "drains an in-flight Home call on %s",
+    async (stop) => {
+      const { host, gateway, calendar } = await start();
+      const plugin = `app_device_${calendar.connection.id}`;
+      const path = `tools["${localNamespace("calendar-studio-mac", plugin)}"].list_events`;
+      const entered = Promise.withResolvers<AbortSignal>();
+      const transport = vi.spyOn(host.runtime.devices, "callTool").mockImplementationOnce(
+        async (_tool, _args, _caller, signal) =>
+          new Promise((_, reject) => {
+            signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+            entered.resolve(signal!);
+          }),
+      );
+      try {
+        const work = pluginCall(gateway, path, { start: "2026-10-01", end: "2026-10-02" });
+        const signal = await Promise.race([
+          entered.promise,
+          work.then((result) => {
+            throw new Error(JSON.stringify(result.raw));
+          }),
+        ]);
+        const database = host.store.database;
+        const row = await database
+          .selectFrom("pluginExecutions")
+          .select(["id", "runId", "engineProcess", "engineUnsent"])
+          .where("state", "=", "running")
+          .executeTakeFirstOrThrow();
+        expect(row).toMatchObject({ engineProcess: null, engineUnsent: null });
+        if (stop === "cancelPlugin")
+          await host.runtime.pluginRequests.cancelPlugin(host.ownerId, plugin);
+        else await host.runtime.pluginRequests.stopRun(row.runId!);
+        await work;
+        expect(signal.aborted).toBe(true);
+        await waitForCondition(async () => {
+          const record = await database
+            .selectFrom("pluginExecutions")
+            .select(["state", "terminalEvidenceAt"])
+            .where("id", "=", row.id)
+            .executeTakeFirstOrThrow();
+          return (
+            record.state === (stop === "stopRun" ? "cancelled" : "interrupted") &&
+            record.terminalEvidenceAt !== null
+          );
+        });
+      } finally {
+        transport.mockRestore();
+      }
+    },
+  );
+
   it("refuses device plugin access revoked while waiting for Device admission", async () => {
     const { host, helper, gateway, calendar } = await start();
     const path = await pluginPath(gateway, "list_events", "list_events");
@@ -228,6 +279,20 @@ integration("device data apps as plugin tools", () => {
         expect(requests).toHaveLength(1);
         expect(helper.invocations).toHaveLength(before);
         const requestId = requests[0]!.id;
+        // Restarting only the sandbox must leave Home's parked call and approval intact.
+        await host.runtime.pluginRequests.recover();
+        expect(
+          await host.store.database
+            .selectFrom("pluginExecutions")
+            .select(["state", "engineProcess", "engineUnsent", "contactLostAt"])
+            .where("requestId", "=", requestId)
+            .executeTakeFirstOrThrow(),
+        ).toEqual({
+          state: "waiting",
+          engineProcess: null,
+          engineUnsent: null,
+          contactLostAt: null,
+        });
         await testRpcData(
           host.origin,
           "commands.dispatch",
@@ -413,6 +478,25 @@ integration("device data apps as plugin tools", () => {
       definitionId: "apple-calendar",
       effect: "read",
       operation: "list_events",
+    });
+
+    const batch = await gateway.call("plugin_call", {
+      calls: [
+        { path: listEvents, input: { start: "2026-10-01", end: "2026-10-02" } },
+        { path: "tools.fixture.read", input: { amount: 2 } },
+      ],
+    });
+    expect(batch).toMatchObject({
+      status: "completed",
+      result: {
+        execution: {
+          ok: true,
+          value: [
+            { path: listEvents, ok: true, value: page },
+            { path: "tools.fixture.read", ok: true, value: 3 },
+          ],
+        },
+      },
     });
 
     // One program mixes the device tool with a cloud plugin's tool.

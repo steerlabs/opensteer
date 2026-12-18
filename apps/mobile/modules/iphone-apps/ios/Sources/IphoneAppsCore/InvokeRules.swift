@@ -24,6 +24,9 @@ public enum InvokeRules {
     guard apps.contains(definitionId) else { return [:] }
     return DataContracts.operations[definitionId] ?? IphoneContracts.operations[definitionId] ?? [:]
   }
+  /// Kept for 0.1.998: contract digests are checked only on the invoke path; MCP serves generated
+  /// tool lists directly. Removal order: Homes stop sending invoke to iPhones with
+  /// `builtin-plugins-v1` first; remove contract digests once no supported Home is 0.1.998 or older.
   public static func contract(_ definitionId: String, _ operation: String) -> String? {
     guard apps.contains(definitionId) else { return nil }
     return operations(definitionId)[operation]?.contract
@@ -32,11 +35,20 @@ public enum InvokeRules {
     guard apps.contains(definitionId) else { return nil }
     return operations(definitionId)[operation]?.effect
   }
-  public static func validate(definitionId: String, operation: String, contract: String,
-    effect: DataEffect, access: DataAccess, permission: IphonePermission) -> InvokeRefusal? {
+  public static func tools(for pluginId: String) -> [PluginTool]? {
+    guard apps.contains(pluginId) else { return nil }
+    return PluginTools.tools(for: pluginId) ?? IphonePluginTools.tools[pluginId]
+  }
+  /// Validates one operation call against the phone's rules.
+  /// Kept for 0.1.998: `contract` and `access` are invoke-only (MCP passes `nil` for both because
+  /// the device reports its own tools and the Home enforces write authorization). Removal order:
+  /// drop `contract` and `access` once no supported Home sends `host.integrations.invoke`.
+  public static func validate(definitionId: String, operation: String, contract: String? = nil,
+    effect: DataEffect, access: DataAccess? = nil, permission: IphonePermission) -> InvokeRefusal? {
     guard apps.contains(definitionId), let implemented = operations(definitionId)[operation],
-      implemented.contract == contract, implemented.effect == effect else { return .unsupported }
-    if effect == .write && access != .readWrite { return .readOnly }
+      implemented.effect == effect else { return .unsupported }
+    if let contract, implemented.contract != contract { return .unsupported }
+    if let access, effect == .write && access != .readWrite { return .readOnly }
     if !permissionStatus(permission, app: definitionId).ready { return .permissionRequired }
     return nil
   }

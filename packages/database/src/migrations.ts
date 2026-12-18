@@ -148,6 +148,11 @@ export const heldRequestStopCauseMigrationName = "0216_held_request_stop_cause";
 export const browserSessionAccountGrantMigrationName = "0218_browser_session_account_grant";
 import { applyUnifiedPhones, unifiedPhonesMigrationName } from "./unified-phones-migration.js";
 export { unifiedPhonesMigrationName } from "./unified-phones-migration.js";
+import {
+  applyBuiltinPluginTools,
+  builtinPluginToolsMigrationName,
+} from "./builtin-plugin-tools-migration.js";
+export { builtinPluginToolsMigrationName };
 import { applyTaskGroupOrder, taskGroupOrderMigrationName } from "./task-group-order-migration.js";
 import { applyTaskGroups, taskGroupsMigrationName } from "./task-groups-migration.js";
 export { taskGroupOrderMigrationName } from "./task-group-order-migration.js";
@@ -1726,6 +1731,7 @@ export function migrationProvider(options?: {
               },
               [taskGroupsMigrationName]: { up: applyTaskGroups },
               [taskGroupOrderMigrationName]: { up: applyTaskGroupOrder },
+              [builtinPluginToolsMigrationName]: { up: applyBuiltinPluginTools },
             }
           : {}),
       };

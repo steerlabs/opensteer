@@ -17,7 +17,10 @@ import {
   type AccessDecision,
   type RuledDevice,
 } from "@opensteer/core";
-import { computerAppTools } from "@opensteer/integration-core/computer-app-tools";
+import {
+  computerAppTools,
+  computerOperationTools,
+} from "@opensteer/integration-core/computer-app-tools";
 import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
 import {
   canonicalDesktopAppIdentity,
@@ -55,7 +58,7 @@ import {
   finishComputerConnectionChangeInTransaction,
   storedComputerApp,
 } from "./computer-connection-writes.js";
-import { getDeviceSelfRunnerId } from "./device-inventory-store.js";
+import { getDeviceSelfRunnerId, getSelfDeviceId } from "./device-inventory-store.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import { jsonValue } from "./store-primitives.js";
@@ -357,9 +360,10 @@ export async function compileComputerConnection(
   if (!allowed || input.tools) {
     const tools =
       allowed && input.tools
-        ? input
-            .tools(row.id)
-            .filter((t) => !row.computerTools || row.computerTools.includes(t.name))
+        ? (row.builtinOperations
+            ? computerOperationTools(row.builtinOperations, input.access, row.id)
+            : input.tools(row.id)
+          ).filter((t) => !row.computerTools || row.computerTools.includes(t.name))
         : [];
     await upsertConnectionTools(
       transaction,
@@ -371,6 +375,64 @@ export async function compileComputerConnection(
     );
   }
   return row;
+}
+
+/** Discovery changes the tools, never the person's choice or the grants that name it. */
+export async function saveBuiltinOperations(
+  tx: Tx,
+  runnerId: import("@opensteer/core").RunnerId,
+  operations: ReadonlyMap<string, ComputerRow["builtinOperations"]>,
+  current: () => boolean,
+) {
+  const deviceId = await getSelfDeviceId(tx, runnerId);
+  if (!deviceId) return;
+  await lockDeviceAccess(tx, [deviceId]);
+  if (!current() || (await getDeviceSelfRunnerId(tx, deviceId)) !== runnerId) return;
+  const rows = await computerRows(tx, deviceId);
+  const now = new Date();
+  for (const row of rows) {
+    const id = row.integrationDefinitionId;
+    const definition = computerDefinitions.find((d) => d.id === id && !d.config.kind);
+    const list = id ? operations.get(id) : undefined;
+    if (
+      !definition ||
+      list === undefined ||
+      !row.integrationServerId ||
+      !row.computerAccess ||
+      isDeepStrictEqual(list, row.builtinOperations)
+    )
+      continue;
+    await tx
+      .updateTable("integrationConnections")
+      .set({
+        builtinOperations: list === null ? null : jsonValue(list),
+        updatedAt: now,
+      })
+      .where("id", "=", row.id)
+      .execute();
+    await tx
+      .updateTable("integrationServers")
+      .set({ toolGeneration: sql`tool_generation + 1`, updatedAt: now })
+      .where("id", "=", row.integrationServerId)
+      .execute();
+    // Kept for 0.1.998: restore the catalog on downgrade until the last invoke peer retires.
+    const tools =
+      row.status === "connected"
+        ? computerOperationTools(
+            list ?? definition.config.operations,
+            row.computerAccess,
+            row.id,
+          ).filter((tool) => !row.computerTools || row.computerTools.includes(tool.name))
+        : [];
+    await upsertConnectionTools(
+      tx,
+      row.integrationServerId,
+      row.id,
+      { definitions: {}, tools },
+      now,
+      "delete",
+    );
+  }
 }
 
 export interface ThingEdit {

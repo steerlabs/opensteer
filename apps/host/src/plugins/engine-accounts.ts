@@ -5,9 +5,6 @@ import { pluginAskMessage } from "./plugin-permission.js";
 import { createHash } from "node:crypto";
 import {
   OpensteerError,
-  allTools,
-  decideAccess,
-  toolScopeOf,
   type PluginAccountAccess,
   presenceRequiredReason,
   UserIdSchema,
@@ -55,40 +52,7 @@ import {
 import { pluginNamespace } from "./provider-names.js";
 import { engineHomeTransaction } from "./engine-home-transaction.js";
 
-/** Apply the current account ceiling before a plugin can evaluate its tools or see a label.
- * Resolve many() with every readable link for queries and only writable links for mutations.
- * App links belong to the plugin and are separately checked against the reviewed requirement. */
-export function scopedAccountLinks<T extends { id: string }>(
-  links: Readonly<Record<string, { cardinality: "one" | "many"; accounts: readonly T[] }>>,
-  access: PluginAccountAccess | undefined,
-  write = false,
-  tool?: string,
-) {
-  if (!access) return links;
-  const allowed = new Set(
-    access
-      .filter((row) => {
-        if (!tool) return (!write || row.access === "read-write") && row.tools?.length !== 0;
-        return (
-          decideAccess({
-            given: toolScopeOf(row.access),
-            rule: {
-              decision: "allow",
-              tools: row.tools ? { kind: "selected", names: row.tools } : allTools,
-            },
-            tool: { name: tool, readOnly: !write },
-          }).answer === "allow"
-        );
-      })
-      .map((row) => row.accountId),
-  );
-  return Object.fromEntries(
-    Object.entries(links).map(([name, slot]) => {
-      const accounts = slot.cardinality === "one" ? slot.accounts.slice(-1) : slot.accounts;
-      return [name, { ...slot, accounts: accounts.filter((row) => allowed.has(row.id)) }];
-    }),
-  );
-}
+import { scopedAccountLinks } from "./plugin-permission.js";
 
 const table = ["opensteer_account_links"];
 type CreationKind =

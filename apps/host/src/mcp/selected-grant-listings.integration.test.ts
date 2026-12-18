@@ -1211,10 +1211,12 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       const context = authority.admit(caller);
       const backend = compositeBackend(
         {
-          apps: { list: () => Effect.succeed([app("shown"), app("hidden")]) },
-        } as never as PluginEngine,
-        {} as ReturnType<typeof engineAccounts>,
-        OwnerId.make(f.userId),
+          engine: {
+            apps: { list: () => Effect.succeed([app("shown"), app("hidden")]) },
+          } as never as PluginEngine,
+          accounts: {} as ReturnType<typeof engineAccounts>,
+          owner: OwnerId.make(f.userId),
+        },
         context,
         {
           authorize: (input) => Effect.promise(() => authority.authorize({ ...context, ...input })),

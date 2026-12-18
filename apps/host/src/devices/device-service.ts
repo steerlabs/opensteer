@@ -140,6 +140,7 @@ import type { DeviceDriverIdentity } from "@opensteer/core";
 import { deviceAccessBlocked } from "./target-blocked.js";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { sanitizeToolResult, type ServerToolResult } from "../plugins/parts/server-mcp.js";
+import type { BuiltinMcp } from "../plugins/parts/builtin-mcp.js";
 import type { ServerPart } from "../plugins/parts/server-part.js";
 import type { TabServicePort } from "../tabs/ports.js";
 import { ComputerAppApprovalService } from "./computer-app-approval-service.js";
@@ -348,6 +349,7 @@ export type DeviceTabUsed = (
 ) => void;
 
 export class DeviceService {
+  readonly #builtins: BuiltinMcp | undefined;
   readonly #listConnections: (
     ownerUserId: UserId,
   ) => Promise<readonly IntegrationConnectionSummary[]>;
@@ -397,6 +399,7 @@ export class DeviceService {
     readonly listConnections: (
       ownerUserId: UserId,
     ) => Promise<readonly (IntegrationConnectionSummary | LegacyIntegrationConnectionSummary)[]>;
+    readonly builtins?: BuiltinMcp;
     readonly computerApps: Pick<
       ComputerAppHub,
       | "appStatus"
@@ -469,6 +472,7 @@ export class DeviceService {
       );
     this.#deviceApps = options.deviceComputerApps ?? deviceComputerApps(options.computerApps);
     this.#computerApps = options.computerApps;
+    this.#builtins = options.builtins;
     this.#definitions = options.definitions;
     this.#servers = options.servers;
     this.#onSettingsChanged = options.onSettingsChanged ?? (async () => undefined);
@@ -874,42 +878,44 @@ export class DeviceService {
     return self ? this.#isRunnerConnected(self) : this.#deviceApps.attached(deviceId, definitionId);
   }
 
-  /** The same catalog pin and fresh admission fence for every computer row. */
+  /** Every device tool is checked again at handoff. */
   async #computerAuthority(callable: CallableIntegrationTool, caller: ComputerCaller) {
     const transport = callable.server.transport;
     if (transport.type !== "computer")
       throw new Error("Computer-backed integration server is invalid");
     const connectionId = callable.grant.connectionId;
     if (!connectionId) throw new IntegrationAuthorizationRequiredError(callable);
-    const found = this.#definitions.find(({ id }) => id === transport.definitionId);
-    const definition =
-      found &&
-      isComputerAppDefinition(found) &&
-      callable.installation.provenance.definitionId === found.id &&
-      callable.installation.provenance.definitionDigest === integrationDefinitionDigest(found)
-        ? found
-        : undefined;
-    const operation = definition?.config.operations.find(({ name }) => name === callable.tool.name);
-    if (
-      !definition ||
-      !operation ||
-      callable.tool.schemaDigest !==
-        integrationSchemaDigest({
-          inputSchema: operation.inputSchema,
-          outputSchema: operation.outputSchema,
-        })
-    )
-      throw new OpensteerError({
-        code: "conflict",
-        message: `${callable.installation.title} is being updated; search again`,
-        retryable: true,
-      });
     const ownerUserId = UserIdSchema.parse(callable.grant.ownerUserId);
     const placement = await this.#store.getDeviceComputerConnectionForCall({
       connectionId,
       ownerUserId,
     });
     if (!placement) throw new IntegrationAuthorizationRequiredError(callable);
+    const found = this.#definitions.find(({ id }) => id === transport.definitionId);
+    const definition = found && isComputerAppDefinition(found) ? found : undefined;
+    const listed = placement.builtinOperations;
+    const operation = (listed ?? definition?.config.operations)?.find(
+      ({ name }) => name === callable.tool.name,
+    );
+    // Kept for 0.1.998: drop the data-plugin catalog pin with invoke, keeping it for screens.
+    if (
+      !definition ||
+      !operation ||
+      (!listed &&
+        (callable.installation.provenance.definitionId !== definition.id ||
+          callable.installation.provenance.definitionDigest !==
+            integrationDefinitionDigest(definition) ||
+          callable.tool.schemaDigest !==
+            integrationSchemaDigest({
+              inputSchema: operation.inputSchema,
+              outputSchema: operation.outputSchema,
+            })))
+    )
+      throw new OpensteerError({
+        code: "conflict",
+        message: `${callable.installation.title} is being updated; search again`,
+        retryable: true,
+      });
     const admit = <Result>(
       send: (
         connection: NonNullable<typeof placement>,
@@ -925,13 +931,16 @@ export class DeviceService {
           (candidate) =>
             candidate.grant.id === callable.grant.id &&
             candidate.tool.id === callable.tool.id &&
-            candidate.tool.schemaDigest === callable.tool.schemaDigest &&
-            candidate.installation.provenance.definitionDigest ===
-              callable.installation.provenance.definitionDigest,
+            (listed
+              ? candidate.tool.annotations?.readOnlyHint === (operation.effect === "read")
+              : candidate.tool.schemaDigest === callable.tool.schemaDigest &&
+                candidate.installation.provenance.definitionDigest ===
+                  callable.installation.provenance.definitionDigest),
         );
         if (
           !connection ||
           !current ||
+          Boolean(listed) !== Boolean(connection.builtinOperations) ||
           connection.connection.status !== "connected" ||
           connection.runnerRevoked ||
           connection.deviceId !== placement.deviceId ||
@@ -998,12 +1007,15 @@ export class DeviceService {
         code: "bad_request",
         message: `Invalid ${operation.title} arguments at ${issue.path}: ${issue.message}`,
       });
+    const runnerId = await this.#store.requireDeviceSelfRunnerId(placement.deviceId);
+    const files = definition.config.operations.find((op) => op.name === operation.name)?.files;
+    const routed = files ? { ...operation, files } : operation;
     const route = this.#runFileRoute(
-      operation,
+      routed,
       args,
       caller,
       {
-        runnerId: await this.#store.requireDeviceSelfRunnerId(placement.deviceId),
+        runnerId,
         runnerName: placement.runnerName,
       },
       signal,
@@ -1011,9 +1023,33 @@ export class DeviceService {
     if (typeof route === "string")
       return { content: [{ type: "text", text: route }], isError: true };
     try {
+      if (placement.builtinOperations) {
+        if (!this.#builtins) throw refused("conflict", "Device plugins are unavailable.");
+        const outcome = this.#builtins.call({
+          deviceId: placement.deviceId,
+          runnerId,
+          pluginId: definition.id,
+          operation,
+          args,
+          signal,
+          files: route?.files,
+          handoff: (send) =>
+            admit(async (connection) => {
+              if ((await this.#store.requireDeviceSelfRunnerId(connection.deviceId)) !== runnerId)
+                throw new IntegrationAuthorizationRequiredError(callable);
+              await caller.authorize?.();
+              await send();
+            }),
+        });
+        return await this.#finishComputerTool({ outcome }, route, callable, routed, placement);
+      }
+      // Kept for 0.1.998: remove this invoke branch before removing catalog materialization.
       return await this.#finishComputerTool(
         await admit(async (connection, access) => {
           signal?.throwIfAborted();
+          const live = await this.#store.requireDeviceSelfRunnerId(connection.deviceId);
+          if (live !== runnerId || this.#builtins?.capable(live))
+            throw refused("conflict", "This device is listing its tools. Search again.");
           return this.#computerApps.send({
             ...(caller.authorize ? { authorize: caller.authorize } : {}),
             access,
@@ -1023,7 +1059,7 @@ export class DeviceService {
             effect: operation.effect,
             ...(route ? { files: route.files } : {}),
             operation: operation.name,
-            runnerId: await this.#store.requireDeviceSelfRunnerId(connection.deviceId),
+            runnerId: live,
             ...(signal ? { signal } : {}),
           });
         }),
