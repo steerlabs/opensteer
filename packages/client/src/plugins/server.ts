@@ -5,7 +5,13 @@ import type {
   PluginServerView,
   RemovedDeviceSummary,
 } from "@opensteer/protocol";
-import { appServerControls, appStatus, type AppStatus } from "../host/app-presentation.js";
+import {
+  appServerControls,
+  appServerStatus,
+  type AppStatus,
+  type PluginServerInstallationDesiredState,
+  type PluginServerInstallationState,
+} from "../host/app-presentation.js";
 import { HostClientRequestError } from "../host/client.js";
 import { homeFailureText } from "../host/failure-text.js";
 
@@ -24,15 +30,15 @@ export interface PluginServerTarget {
 
 export interface PluginServerRow {
   readonly key: string;
-  /** Target device ID to pass on server commands; null on an older Home without `plugin-installations-v1`. */
-  readonly deviceId: DeviceId | null;
+  /** Target device ID to pass on server commands. */
+  readonly deviceId: DeviceId;
   /** Live machine record when present in `machines` (for linking to the device page). */
   readonly computer: { readonly id: string; readonly name: string } | null;
   /** Display name of the computer (live or removed), or null when unassigned/unknown. */
   readonly computerName: string | null;
-  readonly state: PluginServerSummaryView["state"];
+  readonly state: PluginServerInstallationState;
   readonly status: AppStatus;
-  readonly desiredState: PluginServerView["desiredState"];
+  readonly desiredState: PluginServerInstallationDesiredState;
   readonly lastError: string | null;
   readonly controls: { readonly start: boolean; readonly stop: boolean };
   readonly canRemove: boolean;
@@ -40,8 +46,6 @@ export interface PluginServerRow {
 
 export interface PluginServerPlacement {
   readonly mode: "add" | "move";
-  /** `install` on a Home with `plugin-installations-v1` (except moving a non-`start` single-computer server, which uses `place`); `place` on an older Home. */
-  readonly command: "install" | "place";
   readonly label: string;
   readonly buttonLabel: string;
   readonly targets: readonly PluginServerTarget[];
@@ -49,11 +53,10 @@ export interface PluginServerPlacement {
 
 export interface PluginServerScreenView {
   readonly allowsMultiple: boolean;
-  readonly installationsApi: boolean;
   readonly rows: readonly PluginServerRow[];
   readonly placement: PluginServerPlacement | null;
   readonly secretsMode: "none" | "single" | "per-row";
-  /** Device ID for the standalone Secrets row when `secretsMode === "single"`; null on an older Home. */
+  /** Device ID for the standalone Secrets row when `secretsMode === "single"`; null otherwise. */
   readonly singleSecretsDeviceId: DeviceId | null;
   /** True when any installation is failed (so the Fix row is offered). */
   readonly hasFailure: boolean;
@@ -62,11 +65,9 @@ export interface PluginServerScreenView {
 }
 
 export interface PluginServerViewInput {
-  readonly server: PluginServerView;
+  readonly server: Pick<PluginServerView, "multiple" | "installations" | "secretCount">;
   readonly machines: readonly PluginServerMachine[];
   readonly removedDevices?: readonly Pick<RemovedDeviceSummary, "id" | "name">[] | undefined;
-  /** Whether the Home advertises `plugin-installations-v1`. */
-  readonly installationsAvailable: boolean;
   /** Plugin's active version; null while unbuilt. */
   readonly version: number | null;
 }
@@ -90,69 +91,15 @@ function computerDisplayName(
   return removed ? `${removed.name} (removed)` : null;
 }
 
-function statusOf(state: PluginServerSummaryView["state"]): AppStatus {
-  return appStatus({ server: { computerId: null, state } }, null)!;
-}
-
 /**
  * Shared view-model for a plugin's server section on web and mobile: one row per computer,
- * eligible computers to add or move to, per-computer vs single secrets, and the older-Home
- * fallback when `plugin-installations-v1` is absent.
+ * eligible computers to add or move to, and per-computer vs single secrets.
  */
 export function pluginServerView(input: PluginServerViewInput): PluginServerScreenView {
   const { server, machines, removedDevices, version } = input;
-  const installationsApi = input.installationsAvailable && server.installations !== undefined;
-
-  if (!installationsApi) {
-    const computer = findMachine(machines, server.computerId);
-    const computerName = computerDisplayName(server.computerId, computer, removedDevices);
-    const row: PluginServerRow = {
-      key: server.computerId ?? "single",
-      deviceId: null,
-      computer: computer ? { id: computer.id, name: computer.name } : null,
-      computerName,
-      state: server.state,
-      status: statusOf(server.state),
-      desiredState: server.desiredState,
-      lastError: server.lastError,
-      controls: appServerControls({ server }),
-      canRemove: false,
-    };
-    const targets: PluginServerTarget[] = [];
-    for (const machine of machines) {
-      if (
-        machine.id === computer?.id ||
-        machine.status !== "online" ||
-        !machine.allowedModules.includes("shell")
-      )
-        continue;
-      const parsed = DeviceIdSchema.safeParse(machine.id);
-      if (parsed.success) targets.push({ id: parsed.data, name: machine.name });
-    }
-    return {
-      allowsMultiple: false,
-      installationsApi: false,
-      rows: [row],
-      placement:
-        targets.length > 0 && version !== null
-          ? {
-              mode: "move",
-              command: "place",
-              label: "Run on another computer",
-              buttonLabel: "Move",
-              targets,
-            }
-          : null,
-      secretsMode: server.secretCount > 0 ? "single" : "none",
-      singleSecretsDeviceId: null,
-      hasFailure: server.state === "failed",
-      singleError: server.lastError,
-    };
-  }
-
-  const allowsMultiple = server.multiple ?? server.kind !== "start";
+  const allowsMultiple = server.multiple === true;
   const installedIds = new Set<string>();
-  const rows: PluginServerRow[] = server.installations!.map((installation) => {
+  const rows: PluginServerRow[] = (server.installations ?? []).map((installation) => {
     const computer = findMachine(machines, installation.deviceId);
     installedIds.add(installation.deviceId);
     if (computer) {
@@ -165,7 +112,7 @@ export function pluginServerView(input: PluginServerViewInput): PluginServerScre
       computer: computer ? { id: computer.id, name: computer.name } : null,
       computerName: computerDisplayName(installation.deviceId, computer, removedDevices),
       state: installation.state,
-      status: statusOf(installation.state),
+      status: appServerStatus(installation.state),
       desiredState: installation.desiredState,
       lastError: installation.lastError,
       controls: appServerControls({
@@ -193,14 +140,12 @@ export function pluginServerView(input: PluginServerViewInput): PluginServerScre
       ? allowsMultiple
         ? {
             mode: "add",
-            command: "install",
             label: rows.length === 0 ? "Run on a computer" : "Add to another computer",
             buttonLabel: "Add",
             targets,
           }
         : {
             mode: "move",
-            command: rows.length === 0 || server.kind === "start" ? "install" : "place",
             label: rows.length === 0 ? "Run on a computer" : "Run on another computer",
             buttonLabel: rows.length === 0 ? "Add" : "Move",
             targets,
@@ -216,7 +161,6 @@ export function pluginServerView(input: PluginServerViewInput): PluginServerScre
 
   return {
     allowsMultiple,
-    installationsApi: true,
     rows,
     placement,
     secretsMode,
@@ -251,20 +195,14 @@ export function pluginServerRefusalText(error: unknown): string | null {
  * on several.
  */
 export function pluginServerComputersLabel(
-  server: PluginServerSummaryView | null,
+  server: Pick<PluginServerSummaryView, "installations"> | null,
   machines: readonly Pick<PluginServerMachine, "id" | "name" | "selfRunnerId">[],
   removedDevices: readonly Pick<RemovedDeviceSummary, "id" | "name">[] = [],
 ): string | null {
-  if (!server) return null;
-  let singleId: string | null;
-  if (server.installations !== undefined) {
-    if (server.installations.length === 0) return null;
-    if (server.installations.length > 1) return `${server.installations.length} computers`;
-    singleId = server.installations[0]!.deviceId;
-  } else {
-    singleId = server.computerId;
-  }
-  if (!singleId) return null;
+  const installations = server?.installations;
+  if (!installations || installations.length === 0) return null;
+  if (installations.length > 1) return `${installations.length} computers`;
+  const singleId = installations[0]!.deviceId;
   const machine = findMachine(machines, singleId);
   const name = computerDisplayName(singleId, machine, removedDevices);
   if (name && name.endsWith(" (removed)")) return name;
@@ -272,7 +210,9 @@ export function pluginServerComputersLabel(
 }
 
 /** Short list subtitle part for a plugin's server when devices aren't already named in the row. */
-export function pluginServerCountLabel(server: PluginServerSummaryView | null): string | null {
+export function pluginServerCountLabel(
+  server: Pick<PluginServerSummaryView, "installations"> | null,
+): string | null {
   if (!server?.installations || server.installations.length <= 1) return null;
   return `${server.installations.length} computers`;
 }

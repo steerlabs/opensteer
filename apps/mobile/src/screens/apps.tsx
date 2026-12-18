@@ -217,12 +217,8 @@ const AppCard = memo(function AppCard(props: {
     (snapshot: HostSnapshot) => {
       const label = pluginServerComputersLabel(server, snapshot.machines, snapshot.removedDevices);
       if (label !== null) return label;
-      const single =
-        server?.installations !== undefined
-          ? server.installations.length === 1
-            ? server.installations[0]!.deviceId
-            : null
-          : (server?.computerId ?? null);
+      const installations = server?.installations;
+      const single = installations?.length === 1 ? installations[0]!.deviceId : null;
       return single !== null && snapshot.machines.length > 1 ? "Removed computer" : null;
     },
     [server],

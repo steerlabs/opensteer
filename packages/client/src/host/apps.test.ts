@@ -42,7 +42,7 @@ describe("PluginsList", () => {
   const computerId = createId("runner");
   const plugin = (
     name: string,
-    state: PluginServerSummaryView["state"] = "running",
+    state: NonNullable<PluginServerSummaryView["installations"]>[number]["state"] = "running",
   ): PluginSummaryView => ({
     id: "app_22222222-2222-4222-8222-222222222222",
     name,
@@ -56,7 +56,20 @@ describe("PluginsList", () => {
     version: 2,
     hasPage: true,
     taskId: null,
-    server: { computerId, state },
+    server: {
+      computerId,
+      state,
+      multiple: false,
+      installations: [
+        {
+          deviceId: computerId,
+          state,
+          desiredState: state === "stopped" ? "stopped" : "running",
+          lastError: null,
+          version: 2,
+        },
+      ],
+    },
     updatedAt: "2026-11-15T12:00:00.000Z",
   });
   const reply = (
@@ -258,6 +271,6 @@ describe("PluginsList", () => {
       action: "open",
       message: "The plugin's server is stopped.",
     });
-    expect(list.state.plugins?.[0]?.server?.state).toBe("stopped");
+    expect(list.state.plugins?.[0]?.server?.installations?.[0]?.state).toBe("stopped");
   });
 });

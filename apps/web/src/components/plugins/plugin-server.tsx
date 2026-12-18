@@ -44,7 +44,7 @@ export function PluginServer({
   const { hostClient, snapshot } = useShell();
   const startTask = useStartTaskFor(hostClient);
   const [editing, setEditing] = useState<{
-    readonly deviceId: DeviceId | null;
+    readonly deviceId: DeviceId;
     readonly computerName: string | null;
   } | null>(null);
   const [pending, setPending] = useState(false);
@@ -54,7 +54,6 @@ export function PluginServer({
     server,
     machines: snapshot.machines,
     removedDevices: snapshot.removedDevices,
-    installationsAvailable: hostClient.pluginInstallationsAvailable?.() === true,
     version: plugin.version,
   });
   const placementId = useId();
@@ -72,14 +71,14 @@ export function PluginServer({
   };
   const changeState = (
     type: "plugins.server.start" | "plugins.server.stop",
-    deviceId: DeviceId | null,
+    deviceId: DeviceId,
   ) =>
     run(type === "plugins.server.start" ? "start the server" : "stop the server", () =>
       hostClient.dispatch({
         type,
-        idempotencyKey: mutationIdempotencyKey(`${type}:${plugin.id}:${deviceId ?? "single"}`),
+        idempotencyKey: mutationIdempotencyKey(`${type}:${plugin.id}:${deviceId}`),
         pluginId: plugin.id,
-        ...(deviceId ? { deviceId } : {}),
+        deviceId,
       }),
     );
   const removeFrom = (deviceId: DeviceId) =>
@@ -149,12 +148,12 @@ export function PluginServer({
                         Edit secrets
                       </button>
                     ) : null}
-                    {row.canRemove && row.deviceId ? (
+                    {row.canRemove ? (
                       <button
                         aria-label={multiple ? `Remove from ${name}` : undefined}
                         className="btn btn--small btn--ghost"
                         disabled={pending}
-                        onClick={() => removeFrom(row.deviceId!)}
+                        onClick={() => removeFrom(row.deviceId)}
                         type="button"
                       >
                         Remove
@@ -194,40 +193,21 @@ export function PluginServer({
                     const placement = view.placement;
                     if (!placement) return;
                     const deviceId = DeviceIdSchema.parse(target);
-                    if (placement.command === "place") {
-                      const version = plugin.version;
-                      if (version === null) return;
-                      run(
-                        "move the server",
-                        () =>
-                          hostClient.dispatch({
-                            type: "plugins.server.place",
-                            idempotencyKey: mutationIdempotencyKey(
-                              `plugin-server-place:${plugin.id}`,
-                            ),
-                            pluginId: plugin.id,
-                            targetDeviceId: deviceId,
-                            version,
-                          }),
-                        () => setTarget(""),
-                      );
-                    } else {
-                      run(
-                        placement.mode === "move"
-                          ? "move the server"
-                          : "add the server to this computer",
-                        () =>
-                          hostClient.dispatch({
-                            type: "plugins.server.install",
-                            idempotencyKey: mutationIdempotencyKey(
-                              `plugin-server-install:${plugin.id}:${deviceId}`,
-                            ),
-                            pluginId: plugin.id,
-                            deviceId,
-                          }),
-                        () => setTarget(""),
-                      );
-                    }
+                    run(
+                      placement.mode === "move"
+                        ? "move the server"
+                        : "add the server to this computer",
+                      () =>
+                        hostClient.dispatch({
+                          type: "plugins.server.install",
+                          idempotencyKey: mutationIdempotencyKey(
+                            `plugin-server-install:${plugin.id}:${deviceId}`,
+                          ),
+                          pluginId: plugin.id,
+                          deviceId,
+                        }),
+                      () => setTarget(""),
+                    );
                   }}
                   type="button"
                 >
@@ -253,7 +233,7 @@ export function PluginServer({
             }
           />
         ) : null}
-        {view.secretsMode === "single" ? (
+        {view.secretsMode === "single" && view.singleSecretsDeviceId ? (
           <SettingsRow
             title="Secrets"
             detail={`${server.secretCount} declared`}
@@ -261,7 +241,7 @@ export function PluginServer({
               <button
                 className="btn btn--small"
                 onClick={() =>
-                  setEditing({ deviceId: view.singleSecretsDeviceId, computerName: null })
+                  setEditing({ deviceId: view.singleSecretsDeviceId!, computerName: null })
                 }
                 type="button"
               >
@@ -296,7 +276,7 @@ function EditSecrets({
   onSaved,
 }: {
   readonly computerName: string | null;
-  readonly deviceId: DeviceId | null;
+  readonly deviceId: DeviceId;
   readonly pluginId: string;
   readonly onClose: () => void;
   readonly onSaved: () => void;
@@ -306,9 +286,9 @@ function EditSecrets({
     () =>
       hostClient.rpc["plugins.server.secrets.list"]({
         pluginId,
-        ...(deviceId ? { deviceId } : {}),
+        deviceId,
       }).then(unwrapRpcResult),
-    `plugin-server-secrets:${pluginId}:${deviceId ?? "single"}`,
+    `plugin-server-secrets:${pluginId}:${deviceId}`,
     false,
     { pluginId },
   );
@@ -358,10 +338,10 @@ function EditSecrets({
               hostClient.dispatch({
                 type: "plugins.server.secrets.set",
                 idempotencyKey: mutationIdempotencyKey(
-                  `plugin-server-secrets:${pluginId}:${deviceId ?? "single"}`,
+                  `plugin-server-secrets:${pluginId}:${deviceId}`,
                 ),
                 pluginId,
-                ...(deviceId ? { deviceId } : {}),
+                deviceId,
                 secrets: { ...entered.secrets },
               }),
             ),

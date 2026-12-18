@@ -781,30 +781,3 @@ it("omits Add and Remove for a launch server with multiple: false on mobile", as
   expect(has(undefined, "Add to another computer")).toBe(false);
   expect(has(undefined, "Remove from Mac mini")).toBe(false);
 });
-
-it("keeps older-Home single-computer server behavior without deviceId on mobile", async () => {
-  client = new MockHostClient({ latencyMs: 0, pluginInstallationsAvailable: false });
-  await client.load();
-  await client.rpc["plugins.accounts.list"]({});
-  state.host = client;
-  const dispatch = vi.spyOn(client, "dispatch");
-  const secretsList = vi.fn(client.rpc["plugins.server.secrets.list"]);
-  Object.defineProperty(client.rpc, "plugins.server.secrets.list", {
-    configurable: true,
-    value: secretsList,
-  });
-  await render(detail("plg_notes_search"));
-  await until(() => has(undefined, "Stop"), "legacy server section loaded");
-  expect(has(undefined, "Add to another computer")).toBe(false);
-  expect(has(undefined, "Remove from Mac mini")).toBe(false);
-  await press(undefined, "Stop");
-  const stopCall = dispatch.mock.calls.at(-1)?.[0];
-  expect(stopCall).toMatchObject({ type: "plugins.server.stop", pluginId: "plg_notes_search" });
-  expect(stopCall).not.toHaveProperty("deviceId");
-
-  await press(undefined, "Change secrets");
-  const secretSheet = "Notes search’s secrets";
-  await until(() => has(secretSheet, "Notes API token · not set"), "legacy secrets sheet loaded");
-  expect(secretsList).toHaveBeenCalledWith({ pluginId: "plg_notes_search" });
-  expect(secretsList.mock.calls.at(-1)?.[0]).not.toHaveProperty("deviceId");
-});

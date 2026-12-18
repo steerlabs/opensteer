@@ -488,7 +488,9 @@ export class MockTabCatalog {
     let state: { state: "open" | "asleep" } | ReturnType<typeof unavailable> = { state: "asleep" };
     if (native.kind === "plugin") {
       const plugin = this.#plugins?.().find((value) => value.id === native.pluginId);
-      const serverState = plugin?.server?.state;
+      const serverState = plugin?.server
+        ? (plugin.server.installations?.[0]?.state ?? "stopped")
+        : undefined;
       state =
         plugin?.access === "off"
           ? unavailable("plugin-off", "Set this plugin to Allow to open its page.")

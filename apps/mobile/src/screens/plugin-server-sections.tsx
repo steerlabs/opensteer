@@ -3,6 +3,7 @@ import {
   unwrapRpcResult,
   type HostClient,
   type HostSnapshot,
+  type PluginServerInstallationState,
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
 import { fixDeviceDraftText } from "@opensteer/client/settings";
@@ -28,7 +29,7 @@ import { usePluginAction } from "./plugins.js";
 import { usePluginRead } from "./use-plugin-read.js";
 
 const stateWords: Record<
-  PluginServerView["state"],
+  PluginServerInstallationState,
   { readonly label: string; readonly tone: NativeSettingsTone }
 > = {
   running: { label: "Running", tone: "good" },
@@ -56,11 +57,8 @@ function runWithHomeRefusal(
   });
 }
 
-function rowDetail(row: PluginServerRow, fallbackComputerId: string | null) {
-  if (row.computerName) return `On ${row.computerName}`;
-  return row.deviceId !== null || fallbackComputerId !== null
-    ? "On a removed computer"
-    : "No computer chosen";
+function rowDetail(row: PluginServerRow) {
+  return row.computerName ? `On ${row.computerName}` : "On a removed computer";
 }
 
 /**
@@ -81,7 +79,7 @@ export function usePluginServerSections(input: {
   const tasks = useOpenTask(input.deploymentId, host);
   const run = usePluginAction(host, `server:${pluginId}`, "change its server", "changed");
   const [editingSecrets, setEditingSecrets] = useState<{
-    readonly deviceId: DeviceId | null;
+    readonly deviceId: DeviceId;
     readonly computerName: string | null;
   } | null>(null);
   const [addingComputer, setAddingComputer] = useState(false);
@@ -94,27 +92,25 @@ export function usePluginServerSections(input: {
     server,
     machines,
     removedDevices,
-    installationsAvailable: host.pluginInstallationsAvailable?.() === true,
     version: input.version === undefined ? 1 : input.version,
   });
 
   const dispatchState = (
     type: "plugins.server.start" | "plugins.server.stop",
-    deviceId: DeviceId | null,
+    deviceId: DeviceId,
   ) => {
     setSaved(false);
-    runWithHomeRefusal(run, `${type}:${deviceId ?? "single"}`, () =>
+    runWithHomeRefusal(run, `${type}:${deviceId}`, () =>
       host.dispatch({
         type,
         pluginId,
-        ...(deviceId ? { deviceId } : {}),
-        idempotencyKey: mutationIdempotencyKey(`${type}:${pluginId}:${deviceId ?? "single"}`),
+        deviceId,
+        idempotencyKey: mutationIdempotencyKey(`${type}:${pluginId}:${deviceId}`),
       }),
     );
   };
 
   const confirmRemove = (row: PluginServerRow) => {
-    if (!row.deviceId) return;
     const deviceId = row.deviceId;
     const targetName = row.computerName ?? "this computer";
     confirmDestructive({
@@ -139,16 +135,16 @@ export function usePluginServerSections(input: {
 
   const installationRows = (row: PluginServerRow, multiple: boolean): NativeSettingsRow[] => {
     const state = stateWords[row.state];
-    const startKey = `plugins.server.start:${row.deviceId ?? "single"}`;
-    const stopKey = `plugins.server.stop:${row.deviceId ?? "single"}`;
-    const removeKey = `remove:${row.deviceId ?? "single"}`;
+    const startKey = `plugins.server.start:${row.deviceId}`;
+    const stopKey = `plugins.server.stop:${row.deviceId}`;
+    const removeKey = `remove:${row.deviceId}`;
     return [
       {
         key: `state:${row.key}`,
         kind: "status",
         tone: state.tone,
         label: state.label,
-        detail: rowDetail(row, server.computerId),
+        detail: rowDetail(row),
       },
       ...(row.lastError && row.state === "failed"
         ? [{ key: `error:${row.key}`, kind: "text" as const, label: row.lastError }]
@@ -191,7 +187,7 @@ export function usePluginServerSections(input: {
             },
           ]
         : []),
-      ...(row.canRemove && row.deviceId
+      ...(row.canRemove
         ? [
             {
               key: `remove:${row.key}`,
@@ -216,7 +212,7 @@ export function usePluginServerSections(input: {
   // Mobile only offers adding for multi-installation servers; moving single-computer servers stays out of scope.
   const canAdd = view.placement?.mode === "add" ? view.placement : null;
   const trailingRows: NativeSettingsRow[] = [
-    ...(view.secretsMode === "single"
+    ...(view.secretsMode === "single" && view.singleSecretsDeviceId
       ? [
           {
             key: "secrets",
@@ -227,7 +223,7 @@ export function usePluginServerSections(input: {
             disabled: run.pending !== null,
             onPress: () => {
               setSaved(false);
-              setEditingSecrets({ deviceId: view.singleSecretsDeviceId, computerName: null });
+              setEditingSecrets({ deviceId: view.singleSecretsDeviceId!, computerName: null });
             },
           },
         ]
@@ -368,7 +364,7 @@ function AddComputerSheet(props: {
 
 function ServerSecrets(props: {
   computerName: string | null;
-  deviceId: DeviceId | null;
+  deviceId: DeviceId;
   host: HostClient;
   name: string;
   onClose: () => void;
@@ -381,15 +377,15 @@ function ServerSecrets(props: {
     () =>
       host.rpc["plugins.server.secrets.list"]({
         pluginId,
-        ...(deviceId ? { deviceId } : {}),
+        deviceId,
       }).then(unwrapRpcResult),
-    `server-secrets:${pluginId}:${deviceId ?? "single"}`,
+    `server-secrets:${pluginId}:${deviceId}`,
     "its secrets",
     { pluginId },
   );
   const save = usePluginAction(
     host,
-    `server-secrets:${pluginId}:${deviceId ?? "single"}`,
+    `server-secrets:${pluginId}:${deviceId}`,
     "save these values",
     "saved",
   );
@@ -435,10 +431,10 @@ function ServerSecrets(props: {
                       await host.dispatch({
                         type: "plugins.server.secrets.set",
                         pluginId,
-                        ...(deviceId ? { deviceId } : {}),
+                        deviceId,
                         secrets: entered.secrets,
                         idempotencyKey: mutationIdempotencyKey(
-                          `plugins.server.secrets.set:${pluginId}:${deviceId ?? "single"}`,
+                          `plugins.server.secrets.set:${pluginId}:${deviceId}`,
                         ),
                       });
                       setValues({});

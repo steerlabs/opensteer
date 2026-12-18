@@ -37,16 +37,10 @@ afterEach(() => {
 async function mountServer(
   options: {
     pluginId?: string;
-    pluginInstallationsAvailable?: boolean;
     mutate?: (detail: InstalledPluginView) => InstalledPluginView;
   } = {},
 ) {
-  const host = new MockHostClient({
-    latencyMs: 0,
-    ...(options.pluginInstallationsAvailable !== undefined
-      ? { pluginInstallationsAvailable: options.pluginInstallationsAvailable }
-      : {}),
-  });
+  const host = new MockHostClient({ latencyMs: 0 });
   client = host;
   await host.load();
   const pluginId = options.pluginId ?? "plg_notes_search";
@@ -293,10 +287,9 @@ it("keeps Move wording and omits Remove for a launch server with multiple: false
   await ui.click("Move");
   expect(ui.dispatch).toHaveBeenCalledWith(
     expect.objectContaining({
-      type: "plugins.server.place",
+      type: "plugins.server.install",
       pluginId: "plg_notes_search",
-      targetDeviceId: macBook,
-      version: 1,
+      deviceId: macBook,
     }),
   );
 });
@@ -367,56 +360,6 @@ it("requests the selected computer's secrets list and shows its own stored state
   ).toBe("Saved. Leave blank to keep it.");
 });
 
-it("falls back to single-computer plugins.server.place without deviceId on an older Home", async () => {
-  const ui = await mountServer({ pluginInstallationsAvailable: false });
-  const secretsList = vi.fn(ui.host.rpc["plugins.server.secrets.list"]);
-  Object.defineProperty(ui.host.rpc, "plugins.server.secrets.list", {
-    configurable: true,
-    value: secretsList,
-  });
-  expect(ui.section().textContent).toContain("Run on another computer");
-  expect(ui.button("Move")).toBeDefined();
-  expect(ui.button("Remove")).toBeUndefined();
-
-  await ui.click("Stop server");
-  const stopCall = ui.dispatch.mock.calls.at(-1)?.[0];
-  expect(stopCall).toMatchObject({
-    type: "plugins.server.stop",
-    pluginId: "plg_notes_search",
-  });
-  expect(stopCall).not.toHaveProperty("deviceId");
-
-  await ui.selectComputer(macBook);
-  await ui.click("Move");
-  expect(ui.dispatch).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      type: "plugins.server.place",
-      pluginId: "plg_notes_search",
-      targetDeviceId: macBook,
-      version: 1,
-    }),
-  );
-
-  await ui.click("Edit secrets");
-  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
-  await vi.waitFor(() => expect(dialog.querySelector('input[type="password"]')).not.toBeNull());
-  expect(secretsList).toHaveBeenCalledWith({ pluginId: "plg_notes_search" });
-  expect(secretsList.mock.calls.at(-1)?.[0]).not.toHaveProperty("deviceId");
-  await ui.typeInput(
-    dialog.querySelector<HTMLInputElement>('input[type="password"]')!,
-    "legacy-key",
-  );
-  await ui.click("Save", dialog);
-  const secretsCall = ui.dispatch.mock.calls.at(-1)?.[0];
-  expect(secretsCall).toMatchObject({
-    type: "plugins.server.secrets.set",
-    pluginId: "plg_notes_search",
-    secrets: { NOTES_TOKEN: "legacy-key" },
-  });
-  expect(secretsCall).not.toHaveProperty("deviceId");
-});
-
 it("shows Home refusals with the Home's own reason", async () => {
   const ui = await mountServer();
   const reason = "This plugin runs on linux. Choose a compatible computer.";
@@ -470,9 +413,6 @@ it("shows No computer chosen and lets the person add one when zero installations
       ...detail,
       server: {
         ...(detail.server as PluginServerView),
-        computerId: null,
-        state: "stopped",
-        desiredState: "stopped",
         installations: [],
       },
     }),

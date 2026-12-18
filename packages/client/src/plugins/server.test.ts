@@ -1,4 +1,4 @@
-import { DeviceIdSchema, RunnerIdSchema } from "@opensteer/core";
+import { DeviceIdSchema } from "@opensteer/core";
 import type { PluginServerView } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import { HostClientRequestError, unwrapRpcResult } from "../host/index.js";
@@ -10,6 +10,7 @@ import {
   pluginServerRefusalText,
   pluginServerView,
   type PluginServerMachine,
+  type PluginServerViewInput,
 } from "./server.js";
 
 const studioId = DeviceIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111");
@@ -26,17 +27,14 @@ const machines: readonly PluginServerMachine[] = [
   { id: phoneId, name: "Alex's iPhone", status: "online", allowedModules: ["integrations"] },
 ];
 
-function launchServer(
+type ServerInput = PluginServerViewInput["server"];
+
+function serverView(
   installations: NonNullable<PluginServerView["installations"]>,
-  overrides: Partial<PluginServerView> = {},
-): PluginServerView {
-  const first = installations[0];
+  overrides: Partial<ServerInput> = {},
+): ServerInput {
   return {
-    kind: "launch",
-    computerId: first ? RunnerIdSchema.parse(first.deviceId) : null,
-    state: first?.state ?? "stopped",
-    desiredState: first?.desiredState ?? "stopped",
-    lastError: first?.lastError ?? null,
+    multiple: true,
     secretCount: 2,
     installations,
     ...overrides,
@@ -46,7 +44,7 @@ function launchServer(
 describe("pluginServerView", () => {
   it("models a single launch installation with add, remove, and one secrets row", () => {
     const view = pluginServerView({
-      server: launchServer([
+      server: serverView([
         {
           deviceId: studioId,
           state: "running",
@@ -56,11 +54,9 @@ describe("pluginServerView", () => {
         },
       ]),
       machines,
-      installationsAvailable: true,
       version: 1,
     });
     expect(view.allowsMultiple).toBe(true);
-    expect(view.installationsApi).toBe(true);
     expect(view.rows).toHaveLength(1);
     expect(view.rows[0]).toMatchObject({
       deviceId: studioId,
@@ -73,7 +69,6 @@ describe("pluginServerView", () => {
     expect(view.singleSecretsDeviceId).toBe(studioId);
     expect(view.placement).toEqual({
       mode: "add",
-      command: "install",
       label: "Add to another computer",
       buttonLabel: "Add",
       targets: [
@@ -85,7 +80,7 @@ describe("pluginServerView", () => {
 
   it("models two launch installations with per-row state, errors, controls, and secrets", () => {
     const view = pluginServerView({
-      server: launchServer([
+      server: serverView([
         {
           deviceId: studioId,
           state: "running",
@@ -102,7 +97,6 @@ describe("pluginServerView", () => {
         },
       ]),
       machines,
-      installationsAvailable: true,
       version: 2,
     });
     expect(view.rows).toHaveLength(2);
@@ -128,9 +122,9 @@ describe("pluginServerView", () => {
     expect(view.placement?.targets).toEqual([{ id: linuxId, name: "Linux Box" }]);
   });
 
-  it("keeps Move without Remove for a start server", () => {
+  it("keeps Move without Remove when multiple is false", () => {
     const view = pluginServerView({
-      server: launchServer(
+      server: serverView(
         [
           {
             deviceId: studioId,
@@ -140,49 +134,15 @@ describe("pluginServerView", () => {
             version: 1,
           },
         ],
-        { kind: "start", multiple: false, secretCount: 0 },
+        { multiple: false, secretCount: 0 },
       ),
       machines,
-      installationsAvailable: true,
       version: 1,
     });
     expect(view.allowsMultiple).toBe(false);
     expect(view.rows[0]?.canRemove).toBe(false);
     expect(view.placement).toEqual({
       mode: "move",
-      command: "install",
-      label: "Run on another computer",
-      buttonLabel: "Move",
-      targets: [
-        { id: laptopId, name: "MacBook Pro" },
-        { id: linuxId, name: "Linux Box" },
-      ],
-    });
-  });
-
-  it("keeps Move without Remove and uses place for a launch server with multiple: false", () => {
-    const view = pluginServerView({
-      server: launchServer(
-        [
-          {
-            deviceId: studioId,
-            state: "running",
-            desiredState: "running",
-            lastError: null,
-            version: 1,
-          },
-        ],
-        { kind: "launch", multiple: false },
-      ),
-      machines,
-      installationsAvailable: true,
-      version: 1,
-    });
-    expect(view.allowsMultiple).toBe(false);
-    expect(view.rows[0]?.canRemove).toBe(false);
-    expect(view.placement).toEqual({
-      mode: "move",
-      command: "place",
       label: "Run on another computer",
       buttonLabel: "Move",
       targets: [
@@ -192,67 +152,28 @@ describe("pluginServerView", () => {
     });
 
     const empty = pluginServerView({
-      server: launchServer([], { kind: "launch", multiple: false }),
+      server: serverView([], { multiple: false }),
       machines,
-      installationsAvailable: true,
       version: 1,
     });
     expect(empty.allowsMultiple).toBe(false);
     expect(empty.placement).toMatchObject({
       mode: "move",
-      command: "install",
       label: "Run on a computer",
       buttonLabel: "Add",
     });
   });
 
-  it("falls back to legacy single-computer place behavior on an older Home", () => {
-    const view = pluginServerView({
-      server: launchServer([
-        {
-          deviceId: studioId,
-          state: "stopped",
-          desiredState: "stopped",
-          lastError: "Exited",
-          version: 1,
-        },
-      ]),
-      machines,
-      installationsAvailable: false,
-      version: 1,
-    });
-    expect(view.installationsApi).toBe(false);
-    expect(view.allowsMultiple).toBe(false);
-    expect(view.rows).toHaveLength(1);
-    expect(view.rows[0]).toMatchObject({
-      deviceId: null,
-      computerName: "Studio Mac",
-      canRemove: false,
-      controls: { start: true, stop: false },
-    });
-    expect(view.placement).toMatchObject({
-      mode: "move",
-      command: "place",
-      label: "Run on another computer",
-      buttonLabel: "Move",
-    });
-    expect(view.secretsMode).toBe("single");
-    expect(view.singleSecretsDeviceId).toBeNull();
-    expect(view.singleError).toBe("Exited");
-  });
-
   it("handles zero installations cleanly", () => {
     const view = pluginServerView({
-      server: launchServer([]),
+      server: serverView([]),
       machines,
-      installationsAvailable: true,
       version: 1,
     });
     expect(view.rows).toEqual([]);
     expect(view.secretsMode).toBe("none");
     expect(view.placement).toMatchObject({
       mode: "add",
-      command: "install",
       label: "Run on a computer",
       buttonLabel: "Add",
     });
@@ -298,7 +219,7 @@ describe("pluginServerRefusalText and summary labels", () => {
   });
 
   it("summarizes single vs multiple computers for plugin lists and tiles", () => {
-    const one = launchServer([
+    const one = serverView([
       {
         deviceId: studioId,
         state: "running",
@@ -307,7 +228,7 @@ describe("pluginServerRefusalText and summary labels", () => {
         version: 1,
       },
     ]);
-    const two = launchServer([
+    const two = serverView([
       {
         deviceId: studioId,
         state: "running",
@@ -419,7 +340,7 @@ describe("MockHostClient multi-installation plugin commands", () => {
     }
   });
 
-  it("refuses installing a sandbox plugin on a second computer and reports multiple: false", async () => {
+  it("moves a single-computer sandbox plugin on plugins.server.install and reports multiple: false", async () => {
     const mock = new MockPlugins({ changed: () => {}, accountLinked: () => {} });
     const base = mock.find("plg_notes_search")!;
     mock.plugins.push({
@@ -431,49 +352,14 @@ describe("MockHostClient multi-installation plugin commands", () => {
     });
     const detail = mock.detail(mock.find("plg_sandbox_server")!);
     expect(detail.server?.multiple).toBe(false);
-    await expect(
-      mock.command({
-        type: "plugins.server.install",
-        pluginId: "plg_sandbox_server",
-        deviceId: laptopId,
-        idempotencyKey: "sandbox-second-computer",
-      }),
-    ).rejects.toMatchObject({
-      code: "conflict",
-      message: "This plugin has a sandbox. Its server runs on one computer at a time.",
-    });
     await mock.command({
-      type: "plugins.server.place",
+      type: "plugins.server.install",
       pluginId: "plg_sandbox_server",
-      targetDeviceId: laptopId,
-      version: 1,
+      deviceId: laptopId,
       idempotencyKey: "sandbox-move",
     });
     expect(
       mock.detail(mock.find("plg_sandbox_server")!).server?.installations?.map((r) => r.deviceId),
     ).toEqual([laptopId]);
-  });
-
-  it("omits installations and multiple and refuses install/uninstall when simulating an older Home", async () => {
-    const client = new MockHostClient({ latencyMs: 0, pluginInstallationsAvailable: false });
-    try {
-      await client.load();
-      expect(client.pluginInstallationsAvailable()).toBe(false);
-      const detail = unwrapRpcResult(
-        await client.rpc["plugins.get"]({ pluginId: "plg_notes_search" }),
-      );
-      expect(detail.server?.installations).toBeUndefined();
-      expect(detail.server?.multiple).toBeUndefined();
-      await expect(
-        client.dispatch({
-          type: "plugins.server.install",
-          pluginId: "plg_notes_search",
-          deviceId: laptopId,
-          idempotencyKey: "old-home-install",
-        }),
-      ).rejects.toMatchObject({ reason: "unsupported" });
-    } finally {
-      client.dispose();
-    }
   });
 });
