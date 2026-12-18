@@ -14,7 +14,12 @@ export const retireSafeModeCookie =
 
 /** Validate a whole field before forwarding it, including fields from an auth library or proxy.
  * Never include the field (or even a cookie name) in an exception. */
-function checkCookie(field: string, https: boolean, isolatedApp = false): void {
+function checkCookie(
+  field: string,
+  https: boolean,
+  source?: CookieTransition | "isolated-app",
+  writing = false,
+): void {
   if (field === retireSafeModeCookie) return;
   const [pair = "", ...attributes] = field.split(";");
   const equals = pair.indexOf("=");
@@ -40,14 +45,21 @@ function checkCookie(field: string, https: boolean, isolatedApp = false): void {
   // browsers accept (including PHP arrays) and commas inside the app's value.
   // A joined field from an ordinary writer must still fail closed.
   const app =
-    isolatedApp && field.startsWith(pair + "; Path=/; Secure; SameSite=None; Partitioned");
+    source === "isolated-app" &&
+    field.startsWith(pair + "; Path=/; Secure; SameSite=None; Partitioned");
+  const removal = field.startsWith(name + "=;") && /;\s*Max-Age=0(?:;|$)/iu.test(field);
+  const legacy =
+    name.startsWith("__Secure-") &&
+    path !== undefined &&
+    source !== "isolated-app" &&
+    source?.legacyPath(name, writing || removal) === path;
   if (
     equals < 1 ||
     (app ? /\s/u.test(name) : !token.test(name)) ||
     /[\r\n\0]/u.test(field) ||
     (!app && /,\s*[^;,\s=]+=/u.test(field)) ||
     ((https || secure || name.startsWith("__Host-")) &&
-      (!secure || path !== "/" || !name.startsWith("__Host-")))
+      (!secure || (!legacy && (path !== "/" || !name.startsWith("__Host-")))))
   )
     throw new Error("Invalid host cookie");
 }
@@ -58,7 +70,7 @@ export function cookieHeaders<T extends CookieFields>(
   source?: "isolated-app",
 ): { "set-cookie": T } {
   for (const value of [fields].flat())
-    checkCookie(value, true, source === "isolated-app" && Array.isArray(fields));
+    checkCookie(value, true, Array.isArray(fields) ? source : undefined);
   return { "set-cookie": fields };
 }
 
@@ -77,7 +89,7 @@ export function writeCookies(target: CookieTarget, fields: CookieFields): void {
       : value,
   );
   if (!values.length) return;
-  for (const value of values) checkCookie(value, false);
+  for (const value of values) checkCookie(value, false, transitions.get(target), true);
   if ("append" in target) {
     for (const value of values) target.append("set-cookie", value);
   } else if ("header" in target) {
@@ -94,14 +106,29 @@ export function secureBrowserRequest(request: FastifyRequest): boolean {
   return secureRequests.has(request);
 }
 
+/** Only a named Account cookie may use its old Secure path during rollout.
+ * The origin gate runs first. The writer checks the final fields again after translation. */
+export interface CookieTransition {
+  current(name: string): string | undefined;
+  legacyPath(name: string, internalOrRemoval: boolean): string | undefined;
+  read(request: FastifyRequest, cookies: ReadonlyMap<string, string>): Promise<string[]>;
+  write(request: FastifyRequest, raw: string[]): { fields: string[]; noStore: boolean };
+}
+const transitions = new WeakMap<object, CookieTransition>();
+
 /** Declared where a route is registered. Only a document or one of the
  * bound browser protocols can use cookies on an arrival from another site. */
 export type BrowserRoute =
+  | "page"
   | "action"
   | "api"
   | "protocol"
+  | "handoff"
   | "shell"
   | "authorization"
+  | "portal-return"
+  | "provider-return"
+  | "broker-return"
   | "identity-return"
   | "integration-return"
   | "mcp-return";
@@ -111,6 +138,8 @@ export type BrowserRoute =
 export const apiRead = () => ({ config: { browser: "api" as const } });
 export const browserAction = () => ({ config: { browser: "action" as const } });
 export const protocolRoute = () => ({ config: { browser: "protocol" as const } });
+export const renderPage = () => ({ config: { browser: "page" as const } });
+export const authorizeEntry = () => ({ config: { browser: "authorization" as const } });
 
 declare module "fastify" {
   interface FastifyContextConfig {
@@ -127,6 +156,9 @@ export interface BrowserSurface {
   readonly flow?: (name: string) => boolean;
   /** A shell can resolve its display preference before choosing the interface. */
   readonly shell?: (reply: FastifyReply, document: boolean) => void;
+  /** The Portal can replace its old binding only after proving the new identity. */
+  readonly replacement?: { name: string; keep(value: string): void };
+  readonly transition?: CookieTransition;
 }
 
 // Browsers that send Fetch Metadata here include Site. Without Site, Mode and
@@ -160,16 +192,19 @@ export function ownBrowserRequest(
   );
 }
 
-function cookiePairs(header: string) {
+function cookiePairs(header: string, transition?: CookieTransition) {
   const pairs = new Map<string, string>();
   for (const part of header.split(";")) {
     const index = part.indexOf("=");
     if (index < 0) {
+      const bare = part.trim();
+      if (transition?.current(bare)) pairs.set(bare, "");
       continue;
     }
     const name = part.slice(0, index).trim();
     if (!token.test(name)) continue;
-    // Ignore ambiguous names without losing unrelated host cookies.
+    // Keep an ambiguous name present but unusable. It cannot trigger legacy fallback,
+    // and a duplicate unrelated name never suppresses a valid host cookie.
     pairs.set(name, pairs.has(name) ? "" : part.slice(index + 1).trim());
   }
   return pairs;
@@ -194,7 +229,7 @@ export function withBrowserCookies(
       return;
     }
     if (surface.origin.protocol === "https:") secureRequests.add(request);
-
+    if (surface.transition) transitions.set(reply, surface.transition);
     const header = request.headers.cookie;
     delete request.headers.cookie;
     const route = request.routeOptions.config?.browser;
@@ -216,20 +251,30 @@ export function withBrowserCookies(
       if (reply.sent) return reply;
     }
     if (!header) return;
-    const arrival = document && (route === "authorization" || route === "shell");
-    const cookies = cookiePairs(header);
+    const arrival =
+      document &&
+      (route === "page" || route === "handoff" || route === "authorization" || route === "shell");
+    const cookies = cookiePairs(header, surface.transition);
     // A callback proves its own flow, even when the last hop is same-origin.
+    // An Apple form repost is same-origin POST. A provider GET may be a legacy
+    // navigation without Fetch Metadata. A cross-origin fetch or frame is neither.
     const callback = route?.endsWith("-return");
     const returning = own || document || (read && !metadata);
+    if (surface.replacement && returning) {
+      const value = cookies.get(surface.replacement.name);
+      if (value) surface.replacement.keep(value);
+    }
     const allowed = (name: string) =>
       callback ? returning && surface.flow?.(name) === true : own || arrival;
     const https = surface.origin.protocol === "https:";
+    const transition = transitions.get(reply);
     for (const name of cookies.keys()) {
-      if ((https && !name.startsWith("__Host-")) || !allowed(name)) cookies.delete(name);
+      const current = transition?.current(name) ?? name;
+      if ((https && !current.startsWith("__Host-")) || !allowed(current)) cookies.delete(name);
     }
-    const kept = Array.from(cookies, ([name, value]) => value && name + "=" + value).filter(
-      Boolean,
-    );
+    const kept = transition
+      ? await transition.read(request, cookies)
+      : Array.from(cookies, ([name, value]) => value && name + "=" + value).filter(Boolean);
     if (kept.length) request.headers.cookie = kept.join("; ");
   });
   // The gateway takes ownership in onRequest. An app authority must never fall through
@@ -238,13 +283,25 @@ export function withBrowserCookies(
     if (isolated.has(request)) return reply.code(404).send();
   });
   app.addHook("onSend", async (request, reply, payload) => {
+    const route = request.routeOptions.config?.browser;
+    // A Home shell serves versioned files. The static distribution
+    // owns their revalidation and denies framing.
+    if (!isolated.has(request) && (route === "page" || route === "handoff")) {
+      void reply.header("cache-control", "no-store").header("x-frame-options", "DENY");
+    }
     const raw = reply.getHeader("set-cookie");
-    if (raw === undefined) return payload;
-    const fields = [raw].flat().map(String);
+    const transition = transitions.get(reply);
+    transitions.delete(reply);
+    if (raw === undefined && !transition) return payload;
+    const incoming = raw === undefined ? [] : [raw].flat().map(String);
     // Remove first. An invalid field cannot survive on the error response.
     void reply.removeHeader("set-cookie");
     const https = isolated.has(request) || secureBrowserRequest(request);
-    for (const field of fields) checkCookie(field, https);
+    if (transition) for (const field of incoming) checkCookie(field, https, transition, true);
+    const result = transition?.write(request, incoming);
+    const fields = result?.fields ?? incoming;
+    if (result?.noStore) void reply.header("cache-control", "private, no-store");
+    for (const field of fields) checkCookie(field, https, transition);
     if (fields.length) void reply.header("set-cookie", fields);
     return payload;
   });

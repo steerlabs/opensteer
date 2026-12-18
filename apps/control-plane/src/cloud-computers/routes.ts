@@ -1,3 +1,4 @@
+import { apiRead, browserAction, protocolRoute } from "@opensteer/shared/browserCookies";
 import {
   accountCloudComputerBillingPortalPath,
   LinuxWorkspaceChangeRequestSchema,
@@ -141,7 +142,7 @@ export function registerCloudComputerRoutes(
 
   // Public and read-only: the same answer for everyone, read without cookies or credentials,
   // so a cache may keep it. A page may read it only from the Opensteer website.
-  app.get(cloudComputerOfferPath, async (request, reply) => {
+  app.get(cloudComputerOfferPath, apiRead(), async (request, reply) => {
     void reply.header("cache-control", "public, max-age=300");
     void reply.header("vary", "Origin");
     const website = options.websiteOrigin?.origin;
@@ -150,7 +151,7 @@ export function registerCloudComputerRoutes(
     return CloudComputerOfferResponseSchema.parse({ plan: store.offer });
   });
 
-  app.post(cloudComputerLeasePath, async (request, reply) => {
+  app.post(cloudComputerLeasePath, browserAction(), async (request, reply) => {
     privateResponse(reply);
     await options.verifyProvisioner(request.headers.authorization);
     const { holder, poolNetwork, poolAdminPort, sharedReady } = CloudComputerLeaseSchema.parse(
@@ -171,7 +172,7 @@ export function registerCloudComputerRoutes(
   // A provisioner gives its lease back when it stops cleanly (P2), so the next one need not wait
   // for it to run out. Fenced by the holder: anyone else's release, or an expired one, changes
   // nothing and is no error.
-  app.delete(cloudComputerLeasePath, async (request, reply) => {
+  app.delete(cloudComputerLeasePath, browserAction(), async (request, reply) => {
     privateResponse(reply);
     await options.verifyProvisioner(request.headers.authorization);
     const holder = CloudComputerLeaseSchema.shape.holder.safeParse(
@@ -179,7 +180,7 @@ export function registerCloudComputerRoutes(
     );
     return { released: holder.success && (await store.giveBackLease(holder.data)) };
   });
-  app.post(`${provisionerPath}/check`, async (request, reply) => {
+  app.post(`${provisionerPath}/check`, protocolRoute(), async (request, reply) => {
     privateResponse(reply);
     await requireLease(request);
     const { id } = params.parse(request.params);
@@ -188,14 +189,14 @@ export function registerCloudComputerRoutes(
     });
   });
 
-  app.get(cloudComputersDesiredPath, async (request, reply) => {
+  app.get(cloudComputersDesiredPath, apiRead(), async (request, reply) => {
     privateResponse(reply);
     await requireLease(request);
     const { after, limit, provider } = CloudComputerDesiredPageSchema.parse(request.query);
     return CloudComputerDesiredResponseSchema.parse(await store.desired(after, limit, provider));
   });
 
-  app.post(`${provisionerPath}/status`, async (request, reply) => {
+  app.post(`${provisionerPath}/status`, protocolRoute(), async (request, reply) => {
     privateResponse(reply);
     await requireLease(request);
     const { id } = params.parse(request.params);
@@ -218,36 +219,40 @@ export function registerCloudComputerRoutes(
 
   const bootLimit = new BootRateLimit();
   for (const action of ["boot", "boot-complete"] as const)
-    app.post(`${provisionerPath}/${action}`, { bodyLimit: 4096 }, async (request, reply) => {
-      privateResponse(reply);
-      const { id } = params.parse(request.params);
-      if (!bootLimit.allow(id, request)) {
-        return reply
-          .code(429)
-          .header("retry-after", "60")
-          .send({
-            error: { code: "rate_limited", message: "Too many Cloud Computer boot requests" },
-          });
-      }
-      if (action === "boot-complete") {
-        const body = CloudComputerBootCompleteRequestSchema.parse(request.body);
-        await store.bootComplete(id, body);
-        return CloudComputerBootCompleteResponseSchema.parse({ completed: true });
-      }
-      const body = CloudComputerBootRequestSchema.safeParse(request.body);
-      if (!body.success)
-        throw new ControlPlaneError("bad_request", "Invalid Cloud Computer boot request");
-      const acceptsSnapshots = request.headers["opensteer-home-storage"] === "disk-snapshots";
-      const answer = await store.boot(id, body.data, acceptsSnapshots);
-      return (
-        acceptsSnapshots && "storage" in answer
-          ? CloudComputerSnapshotBootSchema
-          : CloudComputerBootResponseSchema
-      ).parse(answer);
-    });
+    app.post(
+      `${provisionerPath}/${action}`,
+      { config: { browser: "protocol" }, bodyLimit: 4096 },
+      async (request, reply) => {
+        privateResponse(reply);
+        const { id } = params.parse(request.params);
+        if (!bootLimit.allow(id, request)) {
+          return reply
+            .code(429)
+            .header("retry-after", "60")
+            .send({
+              error: { code: "rate_limited", message: "Too many Cloud Computer boot requests" },
+            });
+        }
+        if (action === "boot-complete") {
+          const body = CloudComputerBootCompleteRequestSchema.parse(request.body);
+          await store.bootComplete(id, body);
+          return CloudComputerBootCompleteResponseSchema.parse({ completed: true });
+        }
+        const body = CloudComputerBootRequestSchema.safeParse(request.body);
+        if (!body.success)
+          throw new ControlPlaneError("bad_request", "Invalid Cloud Computer boot request");
+        const acceptsSnapshots = request.headers["opensteer-home-storage"] === "disk-snapshots";
+        const answer = await store.boot(id, body.data, acceptsSnapshots);
+        return (
+          acceptsSnapshots && "storage" in answer
+            ? CloudComputerSnapshotBootSchema
+            : CloudComputerBootResponseSchema
+        ).parse(answer);
+      },
+    );
 
   const egressLimit = new BootRateLimit();
-  app.get(`${provisionerPath}/egress`, async (request, reply) => {
+  app.get(`${provisionerPath}/egress`, protocolRoute(), async (request, reply) => {
     privateResponse(reply);
     const { id } = params.parse(request.params);
     if (!egressLimit.allow(id, request))
@@ -264,7 +269,7 @@ export function registerCloudComputerRoutes(
 
   // A booted Home asks at each maintenance pass, so it follows a pool network that moves (S2).
   const poolNetworkLimit = new BootRateLimit();
-  app.get(`${provisionerPath}/pool-network`, async (request, reply) => {
+  app.get(`${provisionerPath}/pool-network`, protocolRoute(), async (request, reply) => {
     privateResponse(reply);
     const { id } = params.parse(request.params);
     if (!poolNetworkLimit.allow(id, request))
@@ -272,7 +277,10 @@ export function registerCloudComputerRoutes(
         .code(429)
         .header("retry-after", "60")
         .send({
-          error: { code: "rate_limited", message: "Too many Cloud Computer pool network requests" },
+          error: {
+            code: "rate_limited",
+            message: "Too many Cloud Computer pool network requests",
+          },
         });
     return CloudComputerPoolNetworkResponseSchema.parse(
       await store.poolNetworkForHome(id, request.headers.authorization),
@@ -281,7 +289,7 @@ export function registerCloudComputerRoutes(
 
   // A booted Home asks at each update check, so it follows a feed this account moves later.
   const feedLimit = new BootRateLimit();
-  app.get(`${provisionerPath}/release-feed`, async (request, reply) => {
+  app.get(`${provisionerPath}/release-feed`, protocolRoute(), async (request, reply) => {
     privateResponse(reply);
     const { id } = params.parse(request.params);
     if (!feedLimit.allow(id, request))
@@ -289,7 +297,10 @@ export function registerCloudComputerRoutes(
         .code(429)
         .header("retry-after", "60")
         .send({
-          error: { code: "rate_limited", message: "Too many Cloud Computer release feed requests" },
+          error: {
+            code: "rate_limited",
+            message: "Too many Cloud Computer release feed requests",
+          },
         });
     return CloudComputerReleaseFeedResponseSchema.parse(
       await store.releaseFeedForHome(id, request.headers.authorization),
@@ -298,76 +309,84 @@ export function registerCloudComputerRoutes(
 
   // A Cloud Computer waiting to adopt this account's Opensteer asks whether a move is ready for it.
   const transferClaimLimit = new BootRateLimit();
-  app.post(`${provisionerPath}/transfer/claim`, { bodyLimit: 1024 }, async (request, reply) => {
-    privateResponse(reply);
-    const { id } = params.parse(request.params);
-    if (!transferClaimLimit.allow(id, request))
-      return reply
-        .code(429)
-        .header("retry-after", "60")
-        .send({
-          error: { code: "rate_limited", message: "Too many Cloud Computer transfer requests" },
-        });
-    const adopting = await store.adoptingHome(id, request.headers.authorization);
-    if (!adopting.deploymentId)
-      return CloudComputerTransferClaimResponseSchema.parse({ claim: null });
-    if (!options.transfers)
-      throw new ControlPlaneError(
-        "unavailable",
-        "Moving Opensteer is not available on this Account",
+  app.post(
+    `${provisionerPath}/transfer/claim`,
+    { config: { browser: "protocol" }, bodyLimit: 1024 },
+    async (request, reply) => {
+      privateResponse(reply);
+      const { id } = params.parse(request.params);
+      if (!transferClaimLimit.allow(id, request))
+        return reply
+          .code(429)
+          .header("retry-after", "60")
+          .send({
+            error: { code: "rate_limited", message: "Too many Cloud Computer transfer requests" },
+          });
+      const adopting = await store.adoptingHome(id, request.headers.authorization);
+      if (!adopting.deploymentId)
+        return CloudComputerTransferClaimResponseSchema.parse({ claim: null });
+      if (!options.transfers)
+        throw new ControlPlaneError(
+          "unavailable",
+          "Moving Opensteer is not available on this Account",
+        );
+      const body =
+        request.body === undefined || request.body === null || request.body === ""
+          ? {}
+          : request.body;
+      const parsed = CloudComputerTransferClaimRequestSchema.parse(body);
+      const claim = await options.transfers.claimForCloudComputer(
+        id,
+        adopting.accountId,
+        adopting.deploymentId,
+        adopting.claimantKey,
+        parsed.archive,
       );
-    const body =
-      request.body === undefined || request.body === null || request.body === ""
-        ? {}
-        : request.body;
-    const parsed = CloudComputerTransferClaimRequestSchema.parse(body);
-    const claim = await options.transfers.claimForCloudComputer(
-      id,
-      adopting.accountId,
-      adopting.deploymentId,
-      adopting.claimantKey,
-      parsed.archive,
-    );
-    return CloudComputerTransferClaimResponseSchema.parse({ claim });
-  });
+      return CloudComputerTransferClaimResponseSchema.parse({ claim });
+    },
+  );
 
   // An adopted Cloud Computer still waiting on its local Host reconciles the transfer state here.
   const transferStatusLimit = new BootRateLimit();
-  app.post(`${provisionerPath}/transfer/status`, { bodyLimit: 1024 }, async (request, reply) => {
-    privateResponse(reply);
-    const { id } = params.parse(request.params);
-    if (!transferStatusLimit.allow(id, request))
-      return reply
-        .code(429)
-        .header("retry-after", "60")
-        .send({
-          error: { code: "rate_limited", message: "Too many Cloud Computer transfer requests" },
-        });
-    const home = await store.transferStatusHome(id, request.headers.authorization);
-    if (!home.deploymentId) throw new ControlPlaneError("not_found", "Transfer not found");
-    if (!options.transfers)
-      throw new ControlPlaneError(
-        "unavailable",
-        "Moving Opensteer is not available on this Account",
+  app.post(
+    `${provisionerPath}/transfer/status`,
+    { config: { browser: "protocol" }, bodyLimit: 1024 },
+    async (request, reply) => {
+      privateResponse(reply);
+      const { id } = params.parse(request.params);
+      if (!transferStatusLimit.allow(id, request))
+        return reply
+          .code(429)
+          .header("retry-after", "60")
+          .send({
+            error: { code: "rate_limited", message: "Too many Cloud Computer transfer requests" },
+          });
+      const home = await store.transferStatusHome(id, request.headers.authorization);
+      if (!home.deploymentId) throw new ControlPlaneError("not_found", "Transfer not found");
+      if (!options.transfers)
+        throw new ControlPlaneError(
+          "unavailable",
+          "Moving Opensteer is not available on this Account",
+        );
+      const body = CloudComputerTransferStatusRequestSchema.parse(request.body);
+      return CloudComputerTransferStatusResponseSchema.parse(
+        await options.transfers.cloudComputerTransferStatus({
+          computerId: id,
+          accountId: home.accountId,
+          deploymentId: home.deploymentId,
+          claimantKey: home.claimantKey,
+          request: body,
+        }),
       );
-    const body = CloudComputerTransferStatusRequestSchema.parse(request.body);
-    return CloudComputerTransferStatusResponseSchema.parse(
-      await options.transfers.cloudComputerTransferStatus({
-        computerId: id,
-        accountId: home.accountId,
-        deploymentId: home.deploymentId,
-        claimantKey: home.claimantKey,
-        request: body,
-      }),
-    );
-  });
+    },
+  );
 
   // After an explicit terminal transfer status and local cleanup, the Cloud Computer reports that
   // it stopped waiting and is not holding Opensteer so the person sees an actionable status.
   const transferNotHoldingLimit = new BootRateLimit();
   app.post(
     `${provisionerPath}/transfer/not-holding`,
-    { bodyLimit: 1024 },
+    { config: { browser: "protocol" }, bodyLimit: 1024 },
     async (request, reply) => {
       privateResponse(reply);
       const { id } = params.parse(request.params);
@@ -388,46 +407,50 @@ export function registerCloudComputerRoutes(
   // A Cloud Computer's health report, with the credentials of its backup report: the latest one
   // is kept, and a problem that needs someone is logged for the operator's digest.
   const healthLimit = new BootRateLimit();
-  app.post(`${provisionerPath}/health`, { bodyLimit: 16_384 }, async (request, reply) => {
-    privateResponse(reply);
-    const { id } = params.parse(request.params);
-    if (!healthLimit.allow(id, request))
-      return reply
-        .code(429)
-        .header("retry-after", "60")
-        .send({
-          error: { code: "rate_limited", message: "Too many Cloud Computer health reports" },
+  app.post(
+    `${provisionerPath}/health`,
+    { config: { browser: "protocol" }, bodyLimit: 16_384 },
+    async (request, reply) => {
+      privateResponse(reply);
+      const { id } = params.parse(request.params);
+      if (!healthLimit.allow(id, request))
+        return reply
+          .code(429)
+          .header("retry-after", "60")
+          .send({
+            error: { code: "rate_limited", message: "Too many Cloud Computer health reports" },
+          });
+      const report = HomeHealthReportSchema.safeParse(request.body);
+      if (!report.success || report.data.home !== "cloud-computer")
+        throw new ControlPlaneError("bad_request", "Invalid Cloud Computer health report");
+      const codes = await store.reportHealthForHome(
+        id,
+        request.headers.authorization,
+        report.data,
+        request.headers[managedWorkspaceHeader] === "1",
+      );
+      const unhealthy = Object.values(report.data.services ?? {}).some(
+        (health) => health === "unhealthy" || health === "stopped",
+      );
+      if (codes.length || unhealthy)
+        logAccountEvent(request.log, "account.cloud_computer.unhealthy", {
+          computerId: id,
+          codes,
+          version: report.data.version,
         });
-    const report = HomeHealthReportSchema.safeParse(request.body);
-    if (!report.success || report.data.home !== "cloud-computer")
-      throw new ControlPlaneError("bad_request", "Invalid Cloud Computer health report");
-    const codes = await store.reportHealthForHome(
-      id,
-      request.headers.authorization,
-      report.data,
-      request.headers[managedWorkspaceHeader] === "1",
-    );
-    const unhealthy = Object.values(report.data.services ?? {}).some(
-      (health) => health === "unhealthy" || health === "stopped",
-    );
-    if (codes.length || unhealthy)
-      logAccountEvent(request.log, "account.cloud_computer.unhealthy", {
-        computerId: id,
-        codes,
-        version: report.data.version,
-      });
-    return reply.code(204).send();
-  });
+      return reply.code(204).send();
+    },
+  );
 
   // --- Browser pool provisioner routes (hosts + slots) ---
-  app.get(browserPoolHostsDesiredPath, async (request, reply) => {
+  app.get(browserPoolHostsDesiredPath, apiRead(), async (request, reply) => {
     privateResponse(reply);
     await requireLease(request);
     const { after, limit } = BrowserPoolHostDesiredPageSchema.parse(request.query);
     return BrowserPoolHostDesiredResponseSchema.parse(await store.desiredPoolHosts(after, limit));
   });
 
-  app.post(`${poolHostPath}/check`, async (request, reply) => {
+  app.post(`${poolHostPath}/check`, browserAction(), async (request, reply) => {
     privateResponse(reply);
     await requireLease(request);
     const { id } = poolHostParams.parse(request.params);
@@ -436,7 +459,7 @@ export function registerCloudComputerRoutes(
     });
   });
 
-  app.post(`${poolHostPath}/status`, async (request, reply) => {
+  app.post(`${poolHostPath}/status`, browserAction(), async (request, reply) => {
     privateResponse(reply);
     await requireLease(request);
     const { id } = poolHostParams.parse(request.params);
@@ -448,7 +471,7 @@ export function registerCloudComputerRoutes(
   });
 
   // T8: Provisioner replaces an unenrolled host that missed its readiness window (at most twice).
-  app.post(`${poolHostPath}/replace-unready`, async (request, reply) => {
+  app.post(`${poolHostPath}/replace-unready`, browserAction(), async (request, reply) => {
     privateResponse(reply);
     await requireLease(request);
     const { id } = poolHostParams.parse(request.params);
@@ -462,28 +485,32 @@ export function registerCloudComputerRoutes(
 
   const poolHostBootLimit = new BootRateLimit();
   for (const action of ["boot", "boot-complete"] as const) {
-    app.post(`${poolHostPath}/${action}`, { bodyLimit: 4096 }, async (request, reply) => {
-      privateResponse(reply);
-      const { id } = poolHostParams.parse(request.params);
-      if (!poolHostBootLimit.allow(id, request)) {
-        return reply
-          .code(429)
-          .header("retry-after", "60")
-          .send({
-            error: { code: "rate_limited", message: "Too many pool host boot requests" },
-          });
-      }
-      if (action === "boot-complete") {
-        const body = BrowserPoolHostBootCompleteRequestSchema.parse(request.body);
-        await store.bootCompletePoolHost(id, body);
-        return BrowserPoolHostBootCompleteResponseSchema.parse({ completed: true });
-      }
-      const body = BrowserPoolHostBootRequestSchema.safeParse(request.body);
-      if (!body.success) {
-        throw new ControlPlaneError("bad_request", "Invalid pool host boot request");
-      }
-      return BrowserPoolHostBootResponseSchema.parse(await store.bootPoolHost(id, body.data));
-    });
+    app.post(
+      `${poolHostPath}/${action}`,
+      { config: { browser: "action" }, bodyLimit: 4096 },
+      async (request, reply) => {
+        privateResponse(reply);
+        const { id } = poolHostParams.parse(request.params);
+        if (!poolHostBootLimit.allow(id, request)) {
+          return reply
+            .code(429)
+            .header("retry-after", "60")
+            .send({
+              error: { code: "rate_limited", message: "Too many pool host boot requests" },
+            });
+        }
+        if (action === "boot-complete") {
+          const body = BrowserPoolHostBootCompleteRequestSchema.parse(request.body);
+          await store.bootCompletePoolHost(id, body);
+          return BrowserPoolHostBootCompleteResponseSchema.parse({ completed: true });
+        }
+        const body = BrowserPoolHostBootRequestSchema.safeParse(request.body);
+        if (!body.success) {
+          throw new ControlPlaneError("bad_request", "Invalid pool host boot request");
+        }
+        return BrowserPoolHostBootResponseSchema.parse(await store.bootPoolHost(id, body.data));
+      },
+    );
   }
 
   // S4 + T9 + X5: Two-stage pool host slot-egress rate limiting.
@@ -495,39 +522,43 @@ export function registerCloudComputerRoutes(
     browserPoolHostSlotEgressPreAuthIpLimitPerMinute,
   );
   const poolHostEgressSlotLimit = new MinuteCounters(browserPoolHostSlotEgressRateLimitPerMinute);
-  app.post(`${poolHostPath}/slot-egress`, { bodyLimit: 4096 }, async (request, reply) => {
-    privateResponse(reply);
-    const rawHostId = String((request.params as { id?: unknown })?.id ?? "");
-    const rateLimited = () =>
-      reply
-        .code(429)
-        .header("retry-after", "60")
-        .send({
-          error: { code: "rate_limited", message: "Too many pool host egress requests" },
-        });
-    if (!poolHostEgressPreAuthHostLimit.allow(rawHostId, request)) {
-      return rateLimited();
-    }
-    try {
-      return CloudComputerEgressResponseSchema.parse(
-        await store.egressForPoolHost(rawHostId, request.body, (verifiedHostId, verifiedSlotId) =>
-          poolHostEgressSlotLimit.allow(`${verifiedHostId}:${verifiedSlotId}`),
-        ),
-      );
-    } catch (error) {
-      if (error instanceof PoolSlotEgressRateLimitedError) return rateLimited();
-      throw error;
-    }
-  });
+  app.post(
+    `${poolHostPath}/slot-egress`,
+    { config: { browser: "action" }, bodyLimit: 4096 },
+    async (request, reply) => {
+      privateResponse(reply);
+      const rawHostId = String((request.params as { id?: unknown })?.id ?? "");
+      const rateLimited = () =>
+        reply
+          .code(429)
+          .header("retry-after", "60")
+          .send({
+            error: { code: "rate_limited", message: "Too many pool host egress requests" },
+          });
+      if (!poolHostEgressPreAuthHostLimit.allow(rawHostId, request)) {
+        return rateLimited();
+      }
+      try {
+        return CloudComputerEgressResponseSchema.parse(
+          await store.egressForPoolHost(rawHostId, request.body, (verifiedHostId, verifiedSlotId) =>
+            poolHostEgressSlotLimit.allow(`${verifiedHostId}:${verifiedSlotId}`),
+          ),
+        );
+      } catch (error) {
+        if (error instanceof PoolSlotEgressRateLimitedError) return rateLimited();
+        throw error;
+      }
+    },
+  );
 
-  app.get(browserPoolSlotsDesiredPath, async (request, reply) => {
+  app.get(browserPoolSlotsDesiredPath, apiRead(), async (request, reply) => {
     privateResponse(reply);
     await requireLease(request);
     const { after, limit } = BrowserPoolSlotDesiredPageSchema.parse(request.query);
     return BrowserPoolSlotDesiredResponseSchema.parse(await store.desiredPoolSlots(after, limit));
   });
 
-  app.post(`${poolSlotPath}/check`, async (request, reply) => {
+  app.post(`${poolSlotPath}/check`, browserAction(), async (request, reply) => {
     privateResponse(reply);
     await requireLease(request);
     const { slotId } = poolSlotParams.parse(request.params);
@@ -536,7 +567,7 @@ export function registerCloudComputerRoutes(
     });
   });
 
-  app.post(`${poolSlotPath}/bump-term`, async (request, reply) => {
+  app.post(`${poolSlotPath}/bump-term`, browserAction(), async (request, reply) => {
     privateResponse(reply);
     await requireLease(request);
     const { slotId } = poolSlotParams.parse(request.params);
@@ -548,7 +579,7 @@ export function registerCloudComputerRoutes(
     );
   });
 
-  app.post(`${poolSlotPath}/status`, async (request, reply) => {
+  app.post(`${poolSlotPath}/status`, browserAction(), async (request, reply) => {
     privateResponse(reply);
     await requireLease(request);
     const { slotId } = poolSlotParams.parse(request.params);
@@ -568,16 +599,20 @@ export function registerCloudComputerRoutes(
     return options.authenticateHostCredential(typeof header === "string" ? header : header?.[0]);
   };
 
-  app.put(managedBrowserPoolRegistrationPath, { bodyLimit: 8192 }, async (request, reply) => {
-    privateResponse(reply);
-    const authority = await requireHomeHost(request);
-    const body = ManagedBrowserPoolRegistrationRequestSchema.parse(request.body);
-    return ManagedBrowserPoolTargetResponseSchema.parse(
-      await store.registerHomeBrowserPoolKeys(authority.deploymentId, body),
-    );
-  });
+  app.put(
+    managedBrowserPoolRegistrationPath,
+    { config: { browser: "action" }, bodyLimit: 8192 },
+    async (request, reply) => {
+      privateResponse(reply);
+      const authority = await requireHomeHost(request);
+      const body = ManagedBrowserPoolRegistrationRequestSchema.parse(request.body);
+      return ManagedBrowserPoolTargetResponseSchema.parse(
+        await store.registerHomeBrowserPoolKeys(authority.deploymentId, body),
+      );
+    },
+  );
 
-  app.get(managedBrowserPoolTargetPath, async (request, reply) => {
+  app.get(managedBrowserPoolTargetPath, apiRead(), async (request, reply) => {
     privateResponse(reply);
     const authority = await requireHomeHost(request);
     return ManagedBrowserPoolTargetResponseSchema.parse(
@@ -585,7 +620,7 @@ export function registerCloudComputerRoutes(
     );
   });
 
-  app.get(accountCloudComputersPath, async (request, reply) => {
+  app.get(accountCloudComputersPath, apiRead(), async (request, reply) => {
     privateResponse(reply);
     const { accountId } = await read(request);
     return CloudComputerListResponseSchema.parse({
@@ -601,7 +636,7 @@ export function registerCloudComputerRoutes(
       const checks = new BootRateLimit(120);
       app.post(
         `${provisionerPath}/workspace/ssh-wake`,
-        { bodyLimit: 1536 },
+        { config: { browser: "protocol" }, bodyLimit: 1536 },
         async (request, reply) => {
           privateResponse(reply);
           const { id } = params.parse(request.params);
@@ -620,26 +655,30 @@ export function registerCloudComputerRoutes(
     }
     if (store.workspaces.wake) {
       const wakeLimit = new BootRateLimit();
-      app.post(`${provisionerPath}/workspace/wake`, { bodyLimit: 2048 }, async (request, reply) => {
-        privateResponse(reply);
-        const { id } = params.parse(request.params);
-        if (!wakeLimit.allow(id, request))
-          return reply
-            .code(429)
-            .header("retry-after", "60")
-            .send({ error: { code: "rate_limited", message: "Too many workspace requests" } });
-        const input = WorkspaceWakeSchema.safeParse(request.body);
-        if (!input.success)
-          throw new ControlPlaneError("bad_request", "Invalid workspace wake request.");
-        await store.wakeWorkspace(id, request.headers.authorization, input.data);
-        return reply.code(204).send();
-      });
+      app.post(
+        `${provisionerPath}/workspace/wake`,
+        { config: { browser: "protocol" }, bodyLimit: 2048 },
+        async (request, reply) => {
+          privateResponse(reply);
+          const { id } = params.parse(request.params);
+          if (!wakeLimit.allow(id, request))
+            return reply
+              .code(429)
+              .header("retry-after", "60")
+              .send({ error: { code: "rate_limited", message: "Too many workspace requests" } });
+          const input = WorkspaceWakeSchema.safeParse(request.body);
+          if (!input.success)
+            throw new ControlPlaneError("bad_request", "Invalid workspace wake request.");
+          await store.wakeWorkspace(id, request.headers.authorization, input.data);
+          return reply.code(204).send();
+        },
+      );
     }
     if (store.workspaces.verifyPermit) {
       const checkLimit = new BootRateLimit();
       app.post(
         `${provisionerPath}/workspace/check`,
-        { bodyLimit: 2048 },
+        { config: { browser: "protocol" }, bodyLimit: 2048 },
         async (request, reply) => {
           privateResponse(reply);
           const { id } = params.parse(request.params);
@@ -657,24 +696,30 @@ export function registerCloudComputerRoutes(
         },
       );
     }
-    app.post(`${ownerPath}/workspace`, { bodyLimit: 2048 }, async (request, reply) => {
-      privateResponse(reply);
-      const { accountId } = await write(request);
-      const { id } = params.parse(request.params);
-      const input = LinuxWorkspaceChangeRequestSchema.safeParse(request.body);
-      if (!input.success)
-        throw new ControlPlaneError("bad_request", "Invalid Linux workspace request.");
-      return CloudComputerViewSchema.parse(await store.changeWorkspace(id, accountId, input.data));
-    });
+    app.post(
+      `${ownerPath}/workspace`,
+      { config: { browser: "action" }, bodyLimit: 2048 },
+      async (request, reply) => {
+        privateResponse(reply);
+        const { accountId } = await write(request);
+        const { id } = params.parse(request.params);
+        const input = LinuxWorkspaceChangeRequestSchema.safeParse(request.body);
+        if (!input.success)
+          throw new ControlPlaneError("bad_request", "Invalid Linux workspace request.");
+        return CloudComputerViewSchema.parse(
+          await store.changeWorkspace(id, accountId, input.data),
+        );
+      },
+    );
   }
-  app.get(ownerPath, async (request, reply) => {
+  app.get(ownerPath, apiRead(), async (request, reply) => {
     privateResponse(reply);
     const { accountId } = await read(request);
     return CloudComputerViewSchema.parse(
       await store.show(params.parse(request.params).id, accountId),
     );
   });
-  app.post(accountCloudComputerCheckoutPath, async (request, reply) => {
+  app.post(accountCloudComputerCheckoutPath, browserAction(), async (request, reply) => {
     privateResponse(reply);
     const accountId = await browser(request);
     const { requestId, personalLinux, timeZone } = CloudComputerCheckoutRequestSchema.parse(
@@ -684,14 +729,14 @@ export function registerCloudComputerRoutes(
       await store.checkout(accountId, requestId, personalLinux, timeZone),
     );
   });
-  app.post(accountCloudComputerBillingPortalPath, async (request, reply) => {
+  app.post(accountCloudComputerBillingPortalPath, browserAction(), async (request, reply) => {
     privateResponse(reply);
     return CloudComputerBillingUrlResponseSchema.parse(
       await store.billingPortal(await browser(request)),
     );
   });
   for (const action of ["suspend", "resume"] as const) {
-    app.post(`${ownerPath}/${action}`, async (request, reply) => {
+    app.post(`${ownerPath}/${action}`, browserAction(), async (request, reply) => {
       privateResponse(reply);
       const { accountId } = await write(request);
       return CloudComputerViewSchema.parse(
@@ -699,7 +744,7 @@ export function registerCloudComputerRoutes(
       );
     });
   }
-  app.delete(ownerPath, async (request, reply) => {
+  app.delete(ownerPath, browserAction(), async (request, reply) => {
     privateResponse(reply);
     const { accountId } = await write(request);
     const { id } = params.parse(request.params);
@@ -717,7 +762,7 @@ export function registerCloudComputerRoutes(
     scope.addContentTypeParser("application/json", { parseAs: "buffer" }, (_request, body, next) =>
       next(null, body),
     );
-    scope.post(cloudComputerStripeWebhookPath, async (request, reply) => {
+    scope.post(cloudComputerStripeWebhookPath, protocolRoute(), async (request, reply) => {
       privateResponse(reply);
       const signature = request.headers["stripe-signature"];
       const body = request.body;

@@ -1252,8 +1252,17 @@ integration("control-plane PostgreSQL boundary", () => {
       authorization.searchParams.set("response_type", "code");
       authorization.searchParams.set("scope", opensteerAccountDeleteOAuthScopes.join(" "));
       authorization.searchParams.set("state", "native-state-with-entropy");
-      const authorizationResponse = await server.inject({
+      // A cookie by itself does not identify a request as originating from Account.
+      const unknownCaller = await server.inject({
         headers: { accept: "application/json", cookie },
+        method: "GET",
+        url: authorization.pathname + authorization.search,
+      });
+      expect(new URL(unknownCaller.json<{ url: string }>().url, publicOrigin).pathname).toBe(
+        "/sign-in",
+      );
+      const authorizationResponse = await server.inject({
+        headers: { accept: "application/json", cookie, "sec-fetch-site": "same-origin" },
         method: "GET",
         url: authorization.pathname + authorization.search,
       });
@@ -1268,7 +1277,7 @@ integration("control-plane PostgreSQL boundary", () => {
       expect(consentPage.origin).toBe(publicOrigin.origin);
       expect(consentPage.pathname).toBe("/consent");
       const renderedConsent = await server.inject({
-        headers: { cookie },
+        headers: { cookie, "sec-fetch-site": "same-origin" },
         method: "GET",
         url: consentPage.pathname + consentPage.search,
       });
@@ -1335,7 +1344,7 @@ integration("control-plane PostgreSQL boundary", () => {
       });
 
       const repeatedAuthorization = await server.inject({
-        headers: { accept: "application/json", cookie },
+        headers: { accept: "application/json", cookie, "sec-fetch-site": "same-origin" },
         method: "GET",
         url: authorization.pathname + authorization.search,
       });
@@ -1409,7 +1418,7 @@ integration("control-plane PostgreSQL boundary", () => {
       authorization.searchParams.set("scope", "openid profile email");
       authorization.searchParams.set("state", "host-state-with-entropy");
       const authorizationResponse = await server.inject({
-        headers: { accept: "application/json", cookie },
+        headers: { accept: "application/json", cookie, "sec-fetch-site": "same-origin" },
         method: "GET",
         url: authorization.pathname + authorization.search,
       });
@@ -1717,7 +1726,7 @@ async function authorizeNativeClient(
   authorization.searchParams.set("scope", opensteerAccountDeleteOAuthScopes.join(" "));
   authorization.searchParams.set("state", crypto.randomUUID());
   const begin = await server.inject({
-    headers: { accept: "application/json", cookie },
+    headers: { accept: "application/json", cookie, "sec-fetch-site": "same-origin" },
     method: "GET",
     url: authorization.pathname + authorization.search,
   });

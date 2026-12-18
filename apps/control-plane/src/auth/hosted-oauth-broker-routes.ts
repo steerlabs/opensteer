@@ -1,3 +1,4 @@
+import { protocolRoute, authorizeEntry, writeCookies } from "@opensteer/shared/browserCookies";
 import {
   CreatePluginOAuthAttemptRequestSchema,
   CreatePluginOAuthCallbackRelayRequestSchema,
@@ -61,20 +62,20 @@ export function registerHostedOAuthBrokerRoutes(
     readonly store: ControlPlaneStore;
   },
 ): void {
-  app.get("/v1/oauth-broker/metadata", async (request, reply) => {
+  app.get("/v1/oauth-broker/metadata", protocolRoute(), async (request, reply) => {
     const { version } = parsePluginRequest(MetadataQuerySchema, request.query);
     return reply
       .header("cache-control", "public, max-age=300")
       .send(dependencies.broker.metadata(version));
   });
 
-  app.get("/v1/oauth-broker/mcp/client-metadata.json", async (_request, reply) =>
+  app.get("/v1/oauth-broker/mcp/client-metadata.json", protocolRoute(), async (_request, reply) =>
     reply
       .header("cache-control", "public, max-age=300")
       .send(dependencies.broker.mcpClientMetadata()),
   );
 
-  app.post("/v1/host/oauth-broker/attempts", async (request, reply) => {
+  app.post("/v1/host/oauth-broker/attempts", protocolRoute(), async (request, reply) => {
     const authority = await dependencies.store.authenticateHostCredential(
       firstHeader(request.headers.authorization),
     );
@@ -85,7 +86,7 @@ export function registerHostedOAuthBrokerRoutes(
     return reply.header("cache-control", "no-store").send(result);
   });
 
-  app.post("/v1/host/oauth-broker/callback-relays", async (request, reply) => {
+  app.post("/v1/host/oauth-broker/callback-relays", protocolRoute(), async (request, reply) => {
     const authority = await dependencies.store.authenticateHostCredential(
       firstHeader(request.headers.authorization),
     );
@@ -98,6 +99,7 @@ export function registerHostedOAuthBrokerRoutes(
 
   app.get<{ Params: { attemptId: string } }>(
     "/v1/oauth-broker/launch/:attemptId",
+    authorizeEntry(),
     async (request, reply) => {
       const params = AttemptParamsSchema.safeParse(request.params);
       if (!params.success) {
@@ -214,21 +216,22 @@ export function registerHostedOAuthBrokerRoutes(
         }
         return reply.code(400).send(launchFailurePage(reply, dependencies.fonts, "invalid"));
       }
+      writeCookies(
+        reply,
+        `${hostedOAuthBindingCookieName(attemptId)}=${ticket}; Path=/v1/oauth-broker; Max-Age=600; HttpOnly; Secure; SameSite=Lax`,
+      );
       return reply
         .header("cache-control", "no-store")
         .header("pragma", "no-cache")
         .header("referrer-policy", "no-referrer")
         .code(303)
-        .header(
-          "set-cookie",
-          `${hostedOAuthBindingCookieName(attemptId)}=${ticket}; Path=/v1/oauth-broker; Max-Age=600; HttpOnly; Secure; SameSite=Lax`,
-        )
         .redirect(authorizationUrl);
     },
   );
 
   app.get<{ Params: { provider: string } }>(
     "/v1/oauth-broker/callback/:provider",
+    { config: { browser: "broker-return" } },
     async (request, reply) => {
       const params = CallbackParamsSchema.safeParse(request.params);
       if (!params.success) {
@@ -338,6 +341,7 @@ export function registerHostedOAuthBrokerRoutes(
 
   app.get<{ Params: { attemptId: string } }>(
     "/v1/host/oauth-broker/attempts/:attemptId",
+    protocolRoute(),
     async (request, reply) => {
       const authority = await dependencies.store.authenticateHostCredential(
         firstHeader(request.headers.authorization),
@@ -351,6 +355,7 @@ export function registerHostedOAuthBrokerRoutes(
 
   app.get<{ Params: { attemptId: string } }>(
     "/v1/host/oauth-broker/attempts/:attemptId/result",
+    protocolRoute(),
     async (request, reply) => {
       const authority = await dependencies.store.authenticateHostCredential(
         firstHeader(request.headers.authorization),
@@ -364,6 +369,7 @@ export function registerHostedOAuthBrokerRoutes(
 
   app.post<{ Params: { attemptId: string } }>(
     "/v1/host/oauth-broker/attempts/:attemptId/return",
+    protocolRoute(),
     async (request, reply) => {
       const params = AttemptParamsSchema.safeParse(request.params);
       if (!params.success) {
@@ -403,6 +409,7 @@ export function registerHostedOAuthBrokerRoutes(
 
   app.post<{ Params: { attemptId: string } }>(
     "/v1/host/oauth-broker/attempts/:attemptId/ack",
+    protocolRoute(),
     async (request, reply) => {
       const authority = await dependencies.store.authenticateHostCredential(
         firstHeader(request.headers.authorization),
@@ -422,7 +429,7 @@ export function registerHostedOAuthBrokerRoutes(
     },
   );
 
-  app.post("/v1/host/oauth-broker/refreshes", async (request, reply) => {
+  app.post("/v1/host/oauth-broker/refreshes", protocolRoute(), async (request, reply) => {
     const authority = await dependencies.store.authenticateHostCredential(
       firstHeader(request.headers.authorization),
     );
@@ -436,7 +443,7 @@ export function registerHostedOAuthBrokerRoutes(
       );
   });
 
-  app.post("/v1/host/oauth-broker/revocations", async (request, reply) => {
+  app.post("/v1/host/oauth-broker/revocations", protocolRoute(), async (request, reply) => {
     const authority = await dependencies.store.authenticateHostCredential(
       firstHeader(request.headers.authorization),
     );
@@ -452,6 +459,7 @@ export function registerHostedOAuthBrokerRoutes(
 
   app.get<{ Params: { transactionId: string } }>(
     "/v1/host/oauth-broker/refreshes/:transactionId/result",
+    protocolRoute(),
     async (request, reply) => {
       const authority = await dependencies.store.authenticateHostCredential(
         firstHeader(request.headers.authorization),
@@ -465,6 +473,7 @@ export function registerHostedOAuthBrokerRoutes(
 
   app.post<{ Params: { transactionId: string } }>(
     "/v1/host/oauth-broker/refreshes/:transactionId/ack",
+    protocolRoute(),
     async (request, reply) => {
       const authority = await dependencies.store.authenticateHostCredential(
         firstHeader(request.headers.authorization),

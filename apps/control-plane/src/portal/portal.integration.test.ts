@@ -190,6 +190,22 @@ integration("Opensteer web portal", () => {
     );
   });
 
+  it("reserves browser viewer origins from the computer-link opener", async () => {
+    for (const [origin, status] of [
+      ["https://browser.opensteer.com", 400],
+      ["https://viewer.host.browser.opensteer.com.", 400],
+      ["https://home.example.test", 302],
+    ] as const) {
+      const query = new URLSearchParams({ origin, nonce: "f87719bd-7ed9-42fc-a261-fb6e768b07bc" });
+      const response = await server.inject({
+        headers: portalHeaders(),
+        method: "GET",
+        url: `/personal-host-link?${query}`,
+      });
+      expect(response.statusCode).toBe(status);
+    }
+  });
+
   it("sends the Account root to the portal and keeps its auth moments off the apex", async () => {
     const accountRoot = await server.inject({
       headers: { host: accountHost },
@@ -236,6 +252,18 @@ integration("Opensteer web portal", () => {
     expect(portal.body).toContain("portal-owner@example.test");
     expect(portal.body).toContain(`action="${portalSignOutPath}"`);
 
+    // A top-level visit on an older WebView has neither Origin nor Fetch Metadata.
+    const legacy = await server.inject({
+      headers: {
+        host: testDomain,
+        accept: "text/html,application/xhtml+xml",
+        cookie: sessionCookiePair(flow.callback),
+      },
+      url: "/",
+    });
+    expect(legacy.statusCode).toBe(200);
+    expect(legacy.body).toContain("portal-owner@example.test");
+
     // The portal keeps no OAuth token from the exchange it just completed.
     const tokens = await database
       .selectFrom("oauthRefreshToken")
@@ -271,7 +299,12 @@ integration("Opensteer web portal", () => {
     // A new Account session for the same person: the earlier one ends, and the tab it opened
     // stays open under the one that replaced it.
     const second = sessionCookiePair(same.callback);
-    const again = await runSignInFlow(await signedSessionCookie(accountId), undefined, second);
+    const again = await runSignInFlow(
+      await signedSessionCookie(accountId),
+      portalSignInPath + "?return=%2Faccount",
+      second,
+    );
+    expect(location(again.callback)).toBe("/account");
     expect(again.callback.statusCode, again.callback.body).toBe(303);
     const [secondAccountSession] = await accountSessions(accountId);
     expect(await accountSessions(accountId)).toEqual([secondAccountSession]);
@@ -745,7 +778,12 @@ integration("Opensteer web portal", () => {
       state: crypto.randomUUID(),
     }).toString();
     const asked = await server.inject({
-      headers: { accept: "application/json", cookie: browser, host: accountHost },
+      headers: {
+        accept: "application/json",
+        cookie: browser,
+        host: accountHost,
+        "sec-fetch-site": "same-origin",
+      },
       method: "GET",
       url: authorization.pathname + authorization.search,
     });
@@ -754,6 +792,7 @@ integration("Opensteer web portal", () => {
       headers: {
         cookie: browser,
         host: accountHost,
+        "sec-fetch-site": "same-origin",
         "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
       },
       method: "GET",
@@ -867,7 +906,11 @@ integration("Opensteer web portal", () => {
       expect(authorizeUrl.searchParams.get("prompt")).toBe("login");
       expect(authorizeUrl.searchParams.get("max_age")).toBe("0");
       const forced = await server.inject({
-        headers: { host: accountHost, cookie: await signedSessionCookie(accountId) },
+        headers: {
+          host: accountHost,
+          "sec-fetch-site": "same-origin",
+          cookie: await signedSessionCookie(accountId),
+        },
         method: "GET",
         url: `${authorizeUrl.pathname}${authorizeUrl.search}`,
       });
@@ -876,7 +919,11 @@ integration("Opensteer web portal", () => {
       authorizeUrl.searchParams.delete("prompt");
       authorizeUrl.searchParams.delete("max_age");
       const authorized = await server.inject({
-        headers: { host: accountHost, cookie: await signedSessionCookie(signedInAs) },
+        headers: {
+          host: accountHost,
+          "sec-fetch-site": "same-origin",
+          cookie: await signedSessionCookie(signedInAs),
+        },
         method: "GET",
         url: `${authorizeUrl.pathname}${authorizeUrl.search}`,
       });
@@ -1003,9 +1050,16 @@ integration("Opensteer web portal", () => {
     );
     expect(authorizeUrl.searchParams.get("code_challenge_method")).toBe("S256");
 
+    const navigation = {
+      "sec-fetch-site": "same-site",
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+      accept: "text/html",
+    };
     const authorize = await server.inject({
       headers: {
         host: accountHost,
+        ...navigation,
         ...(accountCookie === undefined ? {} : { cookie: accountCookie }),
       },
       method: "GET",
@@ -1014,9 +1068,11 @@ integration("Opensteer web portal", () => {
     const callbackUrl = new URL(location(authorize));
     expect(callbackUrl.origin).toBe(`https://${testDomain}`);
     const callback = await server.inject({
-      headers: portalHeaders({
+      headers: {
+        host: testDomain,
+        ...navigation,
         cookie: portalCookie ? `${portalCookie}; ${flowCookie}` : flowCookie,
-      }),
+      },
       method: "GET",
       url: `${callbackUrl.pathname}${callbackUrl.search}`,
     });
@@ -1265,6 +1321,7 @@ function portalHeaders(
 ): Record<string, string> {
   return {
     host: testDomain,
+    "sec-fetch-site": "same-origin",
     ...(extra.cookie === undefined ? {} : { cookie: extra.cookie }),
     ...(extra.origin === undefined ? {} : { origin: extra.origin }),
   };

@@ -1,3 +1,6 @@
+import Fastify from "fastify";
+import { withBrowserCookies } from "@opensteer/shared/browserCookies";
+import { accountCookiePolicy } from "../server/browser-cookies.js";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify } from "jose";
 import {
@@ -642,10 +645,42 @@ integration("Better Auth 1.7 Account migration", () => {
     const signature = createHmac("sha256", secret).update(sessionToken).digest("base64");
     const cookie = `__Secure-__Host-opensteer.account=${encodeURIComponent(`${sessionToken}.${signature}`)}`;
     const authenticator = new ControlPlaneAuthenticator(auth, database, issuer);
-    await expect(authenticator.authenticate(new Headers({ cookie }))).resolves.toMatchObject({
-      accountId: userId,
-      kind: "session",
+    // A browser arriving on the Account host in the move stage carries the 1.6
+    // name. Its next request uses the new name with the same signed value.
+    const server = withBrowserCookies(
+      Fastify(),
+      accountCookiePolicy({
+        accountCookieStage: "move",
+        auth,
+        publicOrigin: issuer,
+        portalOrigin: new URL("https://portal.example.test"),
+      }),
+    );
+    server.get("/", { config: { browser: "api" } }, async (request) => {
+      const { accountId, kind } = await authenticator.authenticate(
+        new Headers({ cookie: request.headers.cookie! }),
+      );
+      return { accountId, kind };
     });
+    try {
+      const upgraded = await server.inject({
+        url: "/",
+        headers: { host: issuer.host, cookie, "sec-fetch-site": "same-origin" },
+      });
+      expect(upgraded.json()).toMatchObject({ accountId: userId, kind: "session" });
+      const current = cookie.replace("__Secure-", "");
+      expect([upgraded.headers["set-cookie"]].flat()).toContainEqual(
+        expect.stringMatching(/^__Host-opensteer\.account=/u),
+      );
+      const returned = await server.inject({
+        url: "/",
+        headers: { host: issuer.host, cookie: current, "sec-fetch-site": "same-origin" },
+      });
+      expect(returned.json()).toMatchObject({ accountId: userId, kind: "session" });
+      expect(returned.headers["set-cookie"]).toBeUndefined();
+    } finally {
+      await server.close();
+    }
     const response = await auth.handler(
       new Request(new URL("/api/auth/oauth2/token", issuer), {
         method: "POST",

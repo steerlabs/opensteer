@@ -381,6 +381,12 @@ integration("How a browser sign-in ends", () => {
           accept: "text/html,application/xhtml+xml",
           cookie: [...jar].map(([name, value]) => `${name}=${value}`).join("; "),
           host: url.host,
+          "sec-fetch-dest": "document",
+          "sec-fetch-site": url.pathname.startsWith("/api/auth/callback/")
+            ? "cross-site"
+            : url.pathname === "/api/auth/oauth2/authorize" && request.method === "GET"
+              ? "none"
+              : "same-origin",
           "sec-fetch-mode": "navigate",
           "user-agent": this.#agent,
           ...request.headers,

@@ -1,3 +1,4 @@
+import { apiRead } from "@opensteer/shared/browserCookies";
 import {
   AgentDirectoryResponseSchema,
   agentDirectoryPath,
@@ -30,7 +31,7 @@ export function registerAgentDirectoryRoutes(
   if (!sign) {
     throw new Error("registerAgentDirectoryRoutes requires auth or sign");
   }
-  app.get(agentDirectoryPath, async (_request, reply) => {
+  app.get(agentDirectoryPath, apiRead(), async (_request, reply) => {
     const document = await options.agentDirectory.document();
     const assertion = await signAgentDirectoryDocument({
       document,

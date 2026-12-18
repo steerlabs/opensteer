@@ -1,3 +1,4 @@
+import { browserAction, renderPage } from "@opensteer/shared/browserCookies";
 import { randomUUID } from "node:crypto";
 import {
   CloudComputerIdSchema,
@@ -87,7 +88,7 @@ export function registerCloudComputerPortal(
 ): void {
   const { cloudComputers, fonts, guard, portalOrigin, readSession } = options;
 
-  app.get(cloudComputerPortalPath, async (request, reply) => {
+  app.get(cloudComputerPortalPath, renderPage(), async (request, reply) => {
     guard(request);
     void reply.header("cache-control", "no-store");
     if (!cloudComputers) return unavailable(reply);
@@ -104,7 +105,7 @@ export function registerCloudComputerPortal(
     });
   });
 
-  app.get(cloudComputerCheckoutPortalPath, async (request, reply) => {
+  app.get(cloudComputerCheckoutPortalPath, renderPage(), async (request, reply) => {
     guard(request);
     void reply.header("cache-control", "no-store");
     if (!cloudComputers) return unavailable(reply);
@@ -117,7 +118,7 @@ export function registerCloudComputerPortal(
     return renderCheckout(reply, session, cloudComputers, current, null);
   });
 
-  app.post(cloudComputerCheckoutPortalPath, async (request, reply) => {
+  app.post(cloudComputerCheckoutPortalPath, browserAction(), async (request, reply) => {
     guard(request);
     void reply.header("cache-control", "no-store");
     requireExactOrigin(request, portalOrigin.origin);
@@ -168,58 +169,68 @@ export function registerCloudComputerPortal(
     }
   });
 
-  app.get(cloudComputerBillingPortalPath, async (request, reply) => {
-    guard(request);
-    void reply.header("cache-control", "no-store");
-    if (!cloudComputers) return unavailable(reply);
-    const session = await readSession(request, reply);
-    if (!session) return signIn(reply, cloudComputerBillingPortalPath);
-    try {
-      const { url } = await cloudComputers.billingPortal(accountOf(session));
-      return reply.redirect(url, 303);
-    } catch (error) {
-      if (!(error instanceof ControlPlaneError) || error.code !== "not_found") throw error;
-      return renderLanding(reply, cloudComputers, session, {
-        refusal: null,
-        notice: cloudWords("cloud.web.noBilling"),
-      });
-    }
-  });
-
-  if (cloudComputers?.workspaces) {
-    app.post(cloudComputerWorkspacePortalPath, { bodyLimit: 2048 }, async (request, reply) => {
+  // The installed app and website open the signed-in owner's billing page.
+  // Neither the customer nor the destination comes from the visiting link.
+  app.get(
+    cloudComputerBillingPortalPath,
+    { config: { browser: "handoff" } },
+    async (request, reply) => {
       guard(request);
       void reply.header("cache-control", "no-store");
-      requireExactOrigin(request, portalOrigin.origin);
+      if (!cloudComputers) return unavailable(reply);
       const session = await readSession(request, reply);
-      if (!session) return signIn(reply, cloudComputerPortalPath);
-      const { id, revision, action } = WorkspacePowerFormSchema.parse(parseForm(request.body));
+      if (!session) return signIn(reply, cloudComputerBillingPortalPath);
       try {
-        // Both manual stop and keeping a sleeping machine stopped use the
-        // revision the owner saw. Never retry against a newer workspace.
-        await cloudComputers.changeWorkspace(id, accountOf(session), {
-          revision,
-          change: { kind: action },
-        });
+        const { url } = await cloudComputers.billingPortal(accountOf(session));
+        return reply.redirect(url, 303);
       } catch (error) {
-        if (!(error instanceof ControlPlaneError)) throw error;
-        return renderLanding(reply.code(error.status), cloudComputers, session, {
-          refusal: {
-            sentence:
-              error.code === "conflict"
-                ? "Linux changed or isn’t ready for that request."
-                : "We couldn’t confirm the change to Linux.",
-            next: "Check the latest status before trying again.",
-          },
-          notice: null,
+        if (!(error instanceof ControlPlaneError) || error.code !== "not_found") throw error;
+        return renderLanding(reply, cloudComputers, session, {
+          refusal: null,
+          notice: cloudWords("cloud.web.noBilling"),
         });
       }
-      return reply.redirect(cloudComputerWorkspaceAnchor, 303);
-    });
+    },
+  );
+
+  if (cloudComputers?.workspaces) {
+    app.post(
+      cloudComputerWorkspacePortalPath,
+      { config: { browser: "action" }, bodyLimit: 2048 },
+      async (request, reply) => {
+        guard(request);
+        void reply.header("cache-control", "no-store");
+        requireExactOrigin(request, portalOrigin.origin);
+        const session = await readSession(request, reply);
+        if (!session) return signIn(reply, cloudComputerPortalPath);
+        const { id, revision, action } = WorkspacePowerFormSchema.parse(parseForm(request.body));
+        try {
+          // Both manual stop and keeping a sleeping machine stopped use the
+          // revision the owner saw. Never retry against a newer workspace.
+          await cloudComputers.changeWorkspace(id, accountOf(session), {
+            revision,
+            change: { kind: action },
+          });
+        } catch (error) {
+          if (!(error instanceof ControlPlaneError)) throw error;
+          return renderLanding(reply.code(error.status), cloudComputers, session, {
+            refusal: {
+              sentence:
+                error.code === "conflict"
+                  ? "Linux changed or isn’t ready for that request."
+                  : "We couldn’t confirm the change to Linux.",
+              next: "Check the latest status before trying again.",
+            },
+            notice: null,
+          });
+        }
+        return reply.redirect(cloudComputerWorkspaceAnchor, 303);
+      },
+    );
   }
 
   for (const action of ["suspend", "resume", "delete"] as const) {
-    app.post(cloudComputerActionPortalPath(action), async (request, reply) => {
+    app.post(cloudComputerActionPortalPath(action), browserAction(), async (request, reply) => {
       guard(request);
       void reply.header("cache-control", "no-store");
       requireExactOrigin(request, portalOrigin.origin);
