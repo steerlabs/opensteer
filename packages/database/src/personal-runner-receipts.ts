@@ -512,8 +512,7 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
   // The joined rows come from the statement's snapshot, taken before it waited on
   // `runs FOR NO KEY UPDATE`; only the run row is re-read after the wait. Before refusing,
   // re-read them once after the lock.
-  const bound =
-isBoundHealthy(joinedBound) ? joinedBound : await queryBoundAfterLock(run);
+  const bound = isBoundHealthy(joinedBound) ? joinedBound : await queryBoundAfterLock(run);
   const session = extractSession(bound);
   if (
     !bound ||
