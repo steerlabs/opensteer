@@ -112,7 +112,7 @@ export const harnessCatalog = [
       path: "codex/bin/codex",
       shape: "tree",
       treeRoot: "codex",
-      expectedVersion: "codex-cli 0.178.0",
+      expectedVersion: "codex-cli 0.179.0",
       npmPackage: "@openai/codex",
     },
     installed: {

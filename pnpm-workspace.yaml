@@ -20,7 +20,7 @@ catalog:
   "@fastify/websocket": 11.3.0
   "@google-cloud/storage": 9.0.0
   google-auth-library: 11.3.4
-  "@openai/codex": 0.178.0
+  "@openai/codex": 0.179.0
   "@types/node": 26.2.0
   "@types/pg": 8.21.0
   "@types/ws": 8.18.1
