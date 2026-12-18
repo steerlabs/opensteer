@@ -74,6 +74,7 @@ export const plainTaskTextInset = 24;
 
 /** A plain row's least height: one line at reading size with calm air above and below. */
 export const plainRowHeight = 52;
+export const plainRowSize = { minHeight: plainRowHeight, paddingVertical: space[8] } as const;
 
 /** What an asking row says when neither its caller nor the task names the question. */
 export const askFallback = "Waiting for your answer";
@@ -574,13 +575,12 @@ const styles = StyleSheet.create({
   asking: { backgroundColor: color.amber, borderRadius: radius.full, height: 8, width: 8 },
   // On the list's ground, with air around one line at reading size and no rim, chosen or not.
   plain: {
+    ...plainRowSize,
     borderRadius: radius.md,
     cursor: "pointer",
     gap: space[2],
     justifyContent: "center",
-    minHeight: plainRowHeight,
     paddingEnd: space[12],
-    paddingVertical: space[8],
   },
   plainDot: { borderRadius: radius.full, height: 8, width: 8 },
   plainLine: { alignItems: "center", flexDirection: "row", gap: space[8] },

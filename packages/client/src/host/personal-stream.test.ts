@@ -3793,6 +3793,7 @@ function taskPageResponse(
   rows: readonly {
     id: string;
     askedAt: string;
+    groupId?: string;
     doneAt?: string | null;
     title?: string;
     status?: "idle" | "running";
@@ -3818,6 +3819,7 @@ function taskPageResponse(
           }).thread,
           doneReason: row.doneReason ?? null,
           askedAt: row.askedAt,
+          groupId: row.groupId ?? null,
           environmentId,
         },
         lastReply: null,
@@ -3969,6 +3971,7 @@ describe("task lists from the shell and its pages", () => {
       lists: { recentTaskIds: settled.map(({ id }) => id), nextBefore: "page-0" },
     });
     const seed = new MockHostClient({ latencyMs: 0 }).getSnapshot();
+    const sales = { id: createId("taskGroup"), name: "Sales", orderKey: "8" };
     let taskGroups: readonly object[] = [];
     let revision = 0;
     const reads: string[] = [];
@@ -3976,6 +3979,7 @@ describe("task lists from the shell and its pages", () => {
       Array.from({ length: 50 }, (_, index) => ({
         id: createId("thread"),
         askedAt: minutesBefore(1_000 + page * 50 + index),
+        ...(index === 49 ? { groupId: sales.id } : {}),
       })),
     );
     const client = scriptedClient(host, async (input) => {
@@ -4010,7 +4014,7 @@ describe("task lists from the shell and its pages", () => {
       await client.refresh({ resources: ["settings"] });
       expect(client.getSnapshot().taskGroups).toEqual([]);
       expect(reads).toEqual([]);
-      taskGroups = [{ id: createId("taskGroup"), name: "Sales", orderKey: "8" }];
+      taskGroups = [sales];
       await client.refresh({ resources: ["settings"] });
       await vi.waitFor(() =>
         expect(client.getSnapshot().tasks?.entries, "the list was never read whole").toHaveLength(
@@ -4019,6 +4023,16 @@ describe("task lists from the shell and its pages", () => {
       );
       expect(reads).toEqual(["page-0", "page-1", "page-2"]);
       expect(client.getSnapshot().tasks?.window.hasMore).toBe(false);
+      const checkAllTasks = () => {
+        const { open, groups } = taskList(client.getSnapshot());
+        expect(groups[0]?.rows.map((row) => row.threadId)).toEqual(
+          pages.map((page) => page[49]!.id),
+        );
+        expect(open.map((row) => row.threadId).sort()).toEqual(
+          [...settled, ...pages.flat()].map((row) => row.id).sort(),
+        );
+      };
+      checkAllTasks();
 
       // The Host repairs the shell: the list is read whole again, and never shrinks meanwhile.
       reads.length = 0;
@@ -4029,6 +4043,7 @@ describe("task lists from the shell and its pages", () => {
       await vi.waitFor(() => expect(client.getSnapshot().tasks?.window.hasMore).toBe(false));
       stop();
       expect([...lengths]).toEqual([175]);
+      checkAllTasks();
 
       // Another device finished all but five of them: the rest leave, with no page to replace them.
       const left = settled.slice(0, 5);
@@ -6409,6 +6424,81 @@ test("a person's moves reach the Home one at a time, in the order they made them
   }
 });
 
+test("a restart restores every root task and its group even after an app that dropped membership", async () => {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  const [member, pinned] = taskList(mock.getSnapshot()).open.filter((row) => !row.done);
+  const sales = await mock.createTaskGroup("Sales", member!.threadId);
+  await mock.placeTask(pinned!.threadId, { pinned: true, after: null });
+  const host = new MockPersonalHost(mock);
+  const storage = memoryCheckpointStorage();
+  const cache = createPersonalStreamCache(storage);
+  const shell = mock.scopedShell();
+  const identity = {
+    deploymentId: shell.deploymentId,
+    viewerId: shell.viewerId,
+    epoch: shell.epoch,
+    scopeKey: "shell",
+  };
+  // The old app was caught up, so a resume would get no changes for the missing group IDs.
+  const key = JSON.stringify([72, shell.deploymentId, shell.viewerId, shell.epoch, "shell", null]);
+  storage.values.set(key, {
+    savedAt: 1,
+    value: JSON.stringify({
+      kind: "shell",
+      scope: { ...identity, format: 72 },
+      cursor: { ...identity, afterSequence: String(mock.getSnapshot().revision) },
+      state: { ...shell, tasks: shell.tasks.map(({ groupId: _group, ...row }) => row) },
+      fence: 0,
+    }),
+  });
+  const start = () =>
+    new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      capabilities: ["task-arrangement-v1", "task-groups-v1", "task-group-order-v1"],
+      streamCache: cache,
+      fetch: host.fetch,
+      webSocketFactory: host.connect,
+    });
+  const placement = (source: HostClient) => {
+    const list = taskList(source.getSnapshot());
+    return {
+      pinned: list.pinned.map((row) => row.threadId),
+      recent: list.items.map((item) =>
+        item.kind === "task"
+          ? item.id
+          : { group: item.id, tasks: item.group.rows.map((row) => row.threadId) },
+      ),
+    };
+  };
+  const expected = placement(mock);
+  expect(expected.recent).toContainEqual({ group: sales, tasks: [member!.threadId] });
+  let client = start();
+  try {
+    await client.load();
+    await vi.waitFor(() => expect(client.getSnapshot().taskGroups).toHaveLength(1));
+    expect(placement(client)).toEqual(expected);
+    client.flushSavedState();
+    await vi.waitFor(async () =>
+      expect(
+        (await cache.latestShell())?.state.tasks.find((row) => row.id === member!.threadId)
+          ?.groupId,
+      ).toBe(sales),
+    );
+    client.dispose();
+    client = start();
+    await client.load();
+    await vi.waitFor(() => expect(placement(client)).toEqual(expected));
+    // The same client stays open while another device changes the list.
+    await mock.placeTask(member!.threadId, { pinned: false, groupId: null, after: null });
+    await vi.waitFor(() => expect(placement(client)).toEqual(placement(mock)));
+    await mock.createTaskGroup("Hiring", member!.threadId);
+    await vi.waitFor(() => expect(placement(client)).toEqual(placement(mock)));
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
 test("a person's groups change at once, go to the Home in turn, and step back when refused", async () => {
   const mock = new MockHostClient({ latencyMs: 0 });
   const host = new MockPersonalHost(mock);
@@ -6694,6 +6784,30 @@ test("a Home from before groups is never sent one", async () => {
     client.dispose();
     host.dispose();
   }
+});
+
+test("a shell past the saved row limit can resume in memory without saving a partial list", () => {
+  const f = fixture();
+  const start = f.shellSnapshot();
+  const tasks = Array.from({ length: 256 }, () => ({ ...task, id: createId("thread") }));
+  const recentTaskIds = [tasks[0]!.id];
+  f.stream.receive({ ...start, snapshot: { ...start.snapshot, tasks, recentTaskIds } });
+  f.stream.receive({ ...f.shell, type: "host.synchronized", throughSequence: "1" });
+  expect(f.stream.shell.checkpoint()?.tasks).toHaveLength(256);
+  f.stream.receive({
+    ...f.shell,
+    type: "host.changes",
+    fromSequence: "1",
+    throughSequence: "2",
+    changes: [{ ...upsert("task", task.id, task), sequence: "2", ordinal: 0 }],
+  });
+  expect(f.stream.shell.getSnapshot().tasks.size).toBe(257);
+  expect(f.stream.shell.checkpoint()).toBeUndefined();
+  const sent: ScopedClientMessage[] = [];
+  f.stream.attach((frame) => sent.push(frame));
+  expect(sent[0]).toMatchObject({ type: "client.attach", cursor: { afterSequence: "2" } });
+  f.stream.shell.removeTask(task.id);
+  expect(f.stream.shell.checkpoint()?.recentTaskIds).toEqual(recentTaskIds);
 });
 
 test("cold attach does not resume a shell with a viewer purge queued behind a write", async () => {
