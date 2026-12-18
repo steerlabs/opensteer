@@ -1392,7 +1392,7 @@ it.skipIf(!reportPath)(
             { detail: null, operation: "send_message", remedy: null, state: "ready" },
           ];
         },
-        async invoke(operation) {
+        async call(operation) {
           expect(operation).toBe("query_messages");
           return { columns: ["guid"], rows: [["fixture-result"]], truncated: false };
         },

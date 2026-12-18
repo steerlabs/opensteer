@@ -1,3 +1,6 @@
+import { z } from "zod";
+import type { HostToIntegrationsModuleMessage } from "@opensteer/protocol";
+import type { openAuxiliaryStream } from "./computer-apps.test-support.js";
 import { readFileSync } from "node:fs";
 import type { AppleDataPluginsMcpParams } from "@opensteer/protocol";
 
@@ -34,6 +37,21 @@ export const macPluginTools: SwiftPluginTools = {
   ...table("packages/apple-data/Sources/OpensteerAppleData/Resources/tools.json"),
   ...table(
     "apps/desktop/native/apple-data-helper/Sources/AppleDataHelperKit/Resources/apple-messages-tools.json",
+  ),
+};
+
+const iphonePluginTools: SwiftPluginTools = {
+  ...table("packages/apple-data/Sources/OpensteerAppleData/Resources/tools.json"),
+  ...JSON.parse(
+    readFileSync(
+      new URL(
+        "../../../../apps/mobile/modules/iphone-apps/ios/Sources/IphoneAppsCore/IphonePluginTools.generated.swift",
+        import.meta.url,
+      ),
+      "utf8",
+    )
+      .split('#"""')[1]!
+      .split('"""#')[0]!,
   ),
 };
 
@@ -116,4 +134,43 @@ export function swiftPluginResponse(
     default:
       return error(-32601, `Method not found: ${method}`);
   }
+}
+
+export function answerPhonePlugins(
+  stream: Awaited<ReturnType<typeof openAuxiliaryStream>>,
+  call: SwiftPluginCall,
+  frames: string[] = [],
+) {
+  const sessions = new Map<string, string>();
+  stream.socket.on("message", (raw) => {
+    const frame = JSON.parse(raw.toString()) as HostToIntegrationsModuleMessage;
+    frames.push(frame.type);
+    if (frame.type === "host.integrations.mcp.open" && frame.launch.type === "builtin") {
+      sessions.set(frame.sessionId, frame.launch.pluginId);
+      stream.socket.send(
+        JSON.stringify({
+          ...stream.fence,
+          sessionId: frame.sessionId,
+          type: "runner.integrations.mcp.opened",
+        }),
+      );
+    } else if (frame.type === "host.integrations.mcp.message") {
+      const pluginId = sessions.get(frame.sessionId)!;
+      const message = swiftPluginResponse(
+        { pluginId, message: z.record(z.string(), z.json()).parse(frame.message) },
+        iphonePluginTools,
+        "test",
+        call,
+      );
+      if (message && stream.socket.readyState === stream.socket.OPEN)
+        stream.socket.send(
+          JSON.stringify({
+            ...stream.fence,
+            sessionId: frame.sessionId,
+            message,
+            type: "runner.integrations.mcp.message",
+          }),
+        );
+    }
+  });
 }

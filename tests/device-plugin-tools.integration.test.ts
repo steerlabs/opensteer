@@ -1,9 +1,10 @@
+import { BuiltinMcp } from "../apps/host/src/plugins/parts/builtin-mcp.js";
 import { localNamespace } from "../apps/host/src/plugins/provider-names.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComputerAppHub } from "../apps/host/src/computer-apps/computer-app-hub.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { ComputerUseBridgeError, createHelperAppProvider } from "../apps/runner/src/index.js";
+import { ComputerUseBridgeError } from "../apps/runner/src/index.js";
 import { CommandRequestStore, TriggerStore } from "../packages/database/src/index.js";
 import {
   EngineHome,
@@ -23,7 +24,6 @@ import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-eng
 import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
 import {
   connectComputerAppMachine,
-  contractOf,
   expectPluginSettingRefusal,
   integrationGateway,
   pluginCall,
@@ -89,9 +89,9 @@ integration("device data apps as plugin tools", () => {
     const computer = await connectComputerAppMachine(
       host,
       [
-        createHelperAppProvider("apple-calendar", helper.port),
-        createHelperAppProvider("apple-reminders", helper.port),
-        ...(options.messages ? [createHelperAppProvider("apple-messages", helper.port)] : []),
+        helper.provider("apple-calendar"),
+        helper.provider("apple-reminders"),
+        ...(options.messages ? [helper.provider("apple-messages")] : []),
       ],
       { statusIntervalMs: 200 },
     );
@@ -314,14 +314,14 @@ integration("device data apps as plugin tools", () => {
     60000,
   );
 
-  it("refuses a write when task mode narrows during the final Runner send lookup", async () => {
+  it("refuses a write when task mode narrows before MCP handoff", async () => {
     const { host, helper, gateway, run } = await start();
     const path = await pluginPath(gateway, "create_reminder", "create_reminder");
     const entered = Promise.withResolvers<void>();
     const released = Promise.withResolvers<void>();
-    const original = ComputerAppHub.prototype.send;
-    const send = vi.spyOn(ComputerAppHub.prototype, "send").mockImplementationOnce(async function (
-      this: ComputerAppHub,
+    const original = BuiltinMcp.prototype.call;
+    const send = vi.spyOn(BuiltinMcp.prototype, "call").mockImplementationOnce(async function (
+      this: BuiltinMcp,
       input,
     ) {
       entered.resolve();
@@ -472,12 +472,9 @@ integration("device data apps as plugin tools", () => {
     });
     expect(listed.value).toEqual(page);
     expect(helper.invocations.at(-1)).toEqual({
-      access: "read",
       arguments: { end: "2026-10-07", start: "2026-10-01" },
-      contract: contractOf("apple-calendar", "list_events"),
-      definitionId: "apple-calendar",
-      effect: "read",
-      operation: "list_events",
+      pluginId: "apple-calendar",
+      tool: "list_events",
     });
 
     const batch = await gateway.call("plugin_call", {
@@ -868,7 +865,7 @@ return { found, described, refused };`,
       status: "completed",
       result: { execution: { ok: true, value: page } },
     });
-    expect(helper.invocations.at(-1)).toMatchObject({ operation: "list_events", access: "read" });
+    expect(helper.invocations.at(-1)).toMatchObject({ tool: "list_events" });
 
     const devices = host.runtime.devices;
     const handlers = new DeviceToolHandlers({
@@ -1012,7 +1009,7 @@ return { found, described, refused };`,
       status: "completed",
       result: { execution: { value: { ok: true, value: rows } } },
     });
-    expect(helper.invocations.slice(before)).toMatchObject([{ operation: "query_messages" }]);
+    expect(helper.invocations.slice(before)).toMatchObject([{ tool: "query_messages" }]);
   }, 240_000);
 });
 

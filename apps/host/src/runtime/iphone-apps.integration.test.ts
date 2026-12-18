@@ -1,3 +1,4 @@
+import { answerPhonePlugins } from "./swift-plugin-responder.test-support.js";
 import { localNamespace } from "../plugins/provider-names.js";
 import {
   AgentConnectionStore,
@@ -17,7 +18,6 @@ import { isComputerAppDefinition } from "@opensteer/integration-core/computer-ap
 import { type ComputerAppSetupSummary } from "@opensteer/integration-core/computer-app-setup";
 import { type IntegrationAccess } from "@opensteer/integration-core/access";
 import {
-  HostIntegrationsInvokeSchema,
   RunnerChallengeSchema,
   RunnerDescriptorSchema,
   hostApi,
@@ -183,7 +183,7 @@ integration.sequential("iPhone integrations Host contract", () => {
           definitionId: "apple-calendar",
           platforms: ["darwin"],
           inspect: async () => macStatus.operations,
-          invoke: async (...args) => {
+          call: async (...args) => {
             macCalls.push(args);
             return { calendars: [] };
           },
@@ -1317,6 +1317,38 @@ integration.sequential("iPhone integrations Host contract", () => {
     ]);
   }, 60_000);
 
+  it("asks for an update and sends no plugin frames to an older iPhone", async () => {
+    await start();
+    const phone = keep(
+      await connectPhone(host, (await mint(host, "older")).token, {
+        ...iphoneDescriptor(),
+        capabilities: [],
+      }),
+    );
+    await phone.heartbeat();
+    const { plugins } = await testRpcData(
+      host.origin,
+      "access.get",
+      {},
+      { headers: host.ownerHeaders },
+    );
+    const title = "Update Opensteer on this iPhone";
+    expect(plugins.find((p) => p.pluginId === "iphone-photos")).toMatchObject({
+      tools: [],
+      sources: [{ needs: { title, detail: null } }],
+    });
+    const device = (await machines(host)).find((m) => m.selfRunnerId === phone.runnerId);
+    expect(device?.capabilities?.find((c) => c.id === "apple-calendar")).toMatchObject({
+      reason: { kind: "driver-update-required" },
+      detail: title,
+    });
+    expect(
+      phone.frames.filter(
+        (type) => type.startsWith("host.integrations.mcp.") || type === "host.integrations.invoke",
+      ),
+    ).toEqual([]);
+  });
+
   it("H1 H5 H15 mints isolated immutable profiles and projects pending phones truthfully", async () => {
     await start();
     const minted = await mint(host, "iphone");
@@ -1789,7 +1821,7 @@ integration.sequential("iPhone integrations Host contract", () => {
           definitionId: "apple-calendar",
           platforms: ["darwin"],
           inspect: async () => status("apple-calendar").operations,
-          invoke: async (...args) => {
+          call: async (...args) => {
             macCalls.push(args);
             return { calendars: [] };
           },
@@ -2113,7 +2145,7 @@ async function machines(host: MachineAccessWireHost) {
 function iphoneDescriptor(): RunnerDescriptor {
   return RunnerDescriptorSchema.parse({
     bootId: `rbt_${randomUUID()}`,
-    capabilities: [],
+    capabilities: ["builtin-plugins-v1"],
     device: { form: "phone", platform: "ios" },
     modules: { integrations: { platform: "ios", protocolVersion: 2 } },
     name: "Test iPhone",
@@ -2146,12 +2178,14 @@ async function connectPhone(
   const primary = await connectPrimary(host.hostPort, descriptor, { token }, socket);
   expect(await welcomed).toMatchObject({ allowedModules: ["integrations"] });
   let stream: Awaited<ReturnType<typeof openAuxiliaryStream>>;
-  const invocations: z.infer<typeof HostIntegrationsInvokeSchema>[] = [];
+  const invocations: { operation: string }[] = [];
+  const frames: string[] = [];
   const phone = {
     primary,
     descriptor,
     runnerId: descriptor.runnerId,
     invocations,
+    frames,
     dropWriteAnswer: false,
     async answer(
       request: ComputerAppSetupSummary,
@@ -2202,31 +2236,15 @@ async function connectPhone(
     },
     async reconnect() {
       stream = await openAuxiliaryStream(host.hostPort, primary, "integrations");
-      stream.socket.on("message", (raw) => {
-        const frame = JSON.parse(raw.toString()) as { type: string; requestId?: string };
-        if (frame.type === "host.integrations.invoke") {
-          const invoke = HostIntegrationsInvokeSchema.parse(frame);
-          invocations.push(invoke);
-          if (phone.dropWriteAnswer && invoke.operation === "create_event") {
-            stream.socket.close();
-            return;
-          }
-          stream.socket.send(
-            JSON.stringify({
-              ...stream.fence,
-              requestId: invoke.requestId,
-              result: {
-                kind: "ok",
-                value:
-                  invoke.operation === "list_calendars"
-                    ? { calendars: [] }
-                    : { events: [], nextCursor: null },
-              },
-              type: "runner.integrations.result",
-            }),
-          );
-        }
-      });
+      answerPhonePlugins(
+        stream,
+        ({ tool }) => {
+          invocations.push({ operation: tool });
+          if (phone.dropWriteAnswer && tool === "create_event") stream.socket.close();
+          return tool === "list_calendars" ? { calendars: [] } : { events: [], nextCursor: null };
+        },
+        frames,
+      );
       if (reportOnConnect)
         stream.socket.send(
           JSON.stringify({

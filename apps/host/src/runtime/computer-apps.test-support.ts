@@ -1,8 +1,5 @@
 import { randomUUID, type KeyObject } from "node:crypto";
 import { expect } from "vitest";
-import { computerAppIntegrations } from "@opensteer/integration-catalog/devices";
-import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
-import { computerAppOperationContract } from "@opensteer/integration-core/computer-app-tools";
 import { once } from "node:events";
 import WebSocket, { WebSocketServer } from "ws";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -35,10 +32,11 @@ import {
   type RunnerModuleName,
   type RunnerDevice,
   type ComputerUseDataGrants,
-  type ComputerUseDataInvokeParams,
 } from "@opensteer/protocol";
 import { createRunnerAuxiliarySignature } from "@opensteer/runner-auth";
 import {
+  LocalMcpServers,
+  createHelperAppProvider,
   ComputerAppModuleHandler,
   createHostTransport,
   type ComputerAppProvider,
@@ -46,6 +44,8 @@ import {
   type ComputerAppValue,
   type HelperDataPort,
 } from "@opensteer/runner";
+import { macPluginTools, swiftPluginResponse } from "./swift-plugin-responder.test-support.js";
+import { z } from "zod";
 import { testRpcData } from "../server/test-host-api-request.js";
 import { ownerSignedInMomentsAgo } from "./personal-machine.test-support.js";
 import {
@@ -63,9 +63,21 @@ import {
  * a `messaging` module it advertises, attached separately with
  * `attachMessaging`. App decisions use the owner's authenticated Host session.
  */
+export type TestAppProvider = Pick<
+  ComputerAppProvider,
+  "inspect" | "definitionId" | "platforms"
+> & {
+  call?(
+    operation: string,
+    args: Readonly<Record<string, unknown>>,
+    signal: AbortSignal,
+    scratchDirectory: string | undefined,
+  ): Promise<unknown>;
+};
+
 export async function connectComputerAppMachine(
   host: MachineAccessHost,
-  provider: ComputerAppProvider | readonly ComputerAppProvider[],
+  provider: TestAppProvider | readonly TestAppProvider[],
   options: {
     readonly allowedModules?: readonly RunnerModuleName[];
     readonly device?: RunnerDevice;
@@ -84,8 +96,7 @@ export async function connectComputerAppMachine(
     readonly enrolled?: { readonly runnerId: RunnerId; readonly privateKey: KeyObject };
   } = {},
 ) {
-  const providers = Array.isArray(provider) ? provider : [provider];
-  const desktop = options.desktop ?? {};
+  const providers: readonly TestAppProvider[] = Array.isArray(provider) ? provider : [provider];
   const runnerId = options.enrolled?.runnerId ?? createId("runner");
   const mainSocket = options.personalMain
     ? new WebSocket(`ws://127.0.0.1:${host.hostPort}/internal/v1/runners`)
@@ -93,7 +104,11 @@ export async function connectComputerAppMachine(
   const descriptor = RunnerDescriptorSchema.parse({
     bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
     // Kept for 0.1.808: a test Runner runs plugin servers unless it stands for a 0.1.808 one.
-    capabilities: options.capabilities ?? [pluginServersCapability],
+    capabilities:
+      options.capabilities ??
+      (providers.some((p) => p.call)
+        ? [pluginServersCapability, "builtin-plugins-v1"]
+        : [pluginServersCapability]),
     ...(options.device ? { device: options.device } : {}),
     modules: {
       ...(options.personalMain
@@ -147,7 +162,7 @@ export async function connectComputerAppMachine(
       primary,
       providers,
       options.statusIntervalMs,
-      desktop,
+      options.desktop,
     );
   } catch (error) {
     await close();
@@ -202,7 +217,7 @@ export async function connectComputerAppMachine(
         primary,
         providers,
         options.statusIntervalMs,
-        restarted ?? desktop,
+        restarted ?? options.desktop,
       );
     },
     heartbeat: () => module.heartbeat(),
@@ -316,20 +331,43 @@ export async function openAuxiliaryStream(
 export async function attachIntegrations(
   hostPort: number,
   primary: PrimaryConnection,
-  providers: readonly ComputerAppProvider[],
+  providers: readonly TestAppProvider[],
   statusIntervalMs = 60_000,
-  desktop: Pick<ComputerAppModuleHandlerOptions, "computerUse" | "localMcp"> = {},
+  desktopOptions: Pick<ComputerAppModuleHandlerOptions, "computerUse" | "localMcp"> = {},
 ) {
   const { fence, socket, welcome } = await openAuxiliaryStream(hostPort, primary, "integrations");
   const hostTransport = createHostTransport({
     hostOrigin: new URL(`http://127.0.0.1:${hostPort}`),
     mode: "development",
   });
+  const desktop = { ...desktopOptions };
+
+  if (!desktop.localMcp && providers.some((p) => p.call))
+    desktop.localMcp = new LocalMcpServers({
+      builtin: {
+        has: (id) => providers.some((p) => p.definitionId === id && p.call),
+        async request(params, { signal }) {
+          const provider = providers.find((p) => p.definitionId === params.pluginId)!;
+          const call =
+            params.message.method === "tools/call"
+              ? z
+                  .object({ name: z.string(), arguments: z.record(z.string(), z.unknown()) })
+                  .parse(params.message.params)
+              : undefined;
+          const value =
+            call &&
+            (await provider.call!(call.name, call.arguments, signal, params.scratchDirectory));
+          const response = swiftPluginResponse(params, macPluginTools, "test", () => value);
+          return response && z.record(z.string(), z.json()).parse(response);
+        },
+      },
+    });
+
   const handler = new ComputerAppModuleHandler({
     ...desktop,
     hostTransport,
     logger: { error() {}, info() {} },
-    providers,
+    providers: providers as readonly ComputerAppProvider[],
     statusIntervalMs,
   });
   // Kept for 0.1.808: as host-connection.ts does, from the challenge.
@@ -671,38 +709,31 @@ export function scriptedHelper() {
     "full-disk-access": "denied",
     reminders: "requestable",
   };
-  const invocations: ComputerUseDataInvokeParams[] = [];
+  const invocations: unknown[] = [];
   const script: { answer: () => ComputerAppValue } = {
     answer: () => {
       throw new Error("No step expects a call to the helper now");
     },
   };
-  const port: HelperDataPort = {
-    dataGrants: async () => ({ ...grants }),
-    dataInvoke: async (params) => {
-      invocations.push(params);
-      return script.answer();
-    },
-  };
+  const port = { dataGrants: async () => ({ ...grants }) } as HelperDataPort;
   return {
     grants,
     invocations,
     port,
+    provider(pluginId: Parameters<typeof createHelperAppProvider>[0]) {
+      return {
+        ...createHelperAppProvider(pluginId, port),
+        async call(tool: string, args: Readonly<Record<string, unknown>>) {
+          invocations.push({ pluginId, tool, arguments: args });
+          return script.answer();
+        },
+      };
+    },
     /** How the helper answers the calls of the step that is running. */
     set answer(answer: () => ComputerAppValue) {
       script.answer = answer;
     },
   };
-}
-
-export function contractOf(definitionId: string, name: string): string {
-  const definition = computerAppIntegrations.find(({ id }) => id === definitionId);
-  const found =
-    definition && isComputerAppDefinition(definition)
-      ? definition.config.operations.find((candidate) => candidate.name === name)
-      : undefined;
-  if (!found) throw new Error(`The catalog must define ${definitionId}.${name}`);
-  return computerAppOperationContract(found);
 }
 
 /** A plugin tool's exact path, found by searching as an agent does. */

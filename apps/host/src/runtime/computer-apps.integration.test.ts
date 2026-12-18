@@ -10,11 +10,7 @@ import { createId } from "@opensteer/core";
 
 import { RunnerAuxiliaryStreamIdSchema } from "@opensteer/protocol";
 
-import {
-  ComputerUseBridgeError,
-  createHelperAppProvider,
-  type ComputerAppProvider,
-} from "@opensteer/runner";
+import { ComputerUseBridgeError } from "@opensteer/runner";
 import { testRpcData } from "../server/test-host-api-request.js";
 import { ownerSignedInMomentsAgo } from "./personal-machine.test-support.js";
 import {
@@ -24,7 +20,7 @@ import {
   pluginPath,
   requestComputerAppSetup,
   setComputerApp,
-  contractOf,
+  type TestAppProvider,
   scriptedHelper,
 } from "./computer-apps.test-support.js";
 import {
@@ -605,10 +601,7 @@ integration("computer apps", () => {
       closers.unshift(() => caller.close());
       const computer = await connectComputerAppMachine(
         host,
-        [
-          createHelperAppProvider("apple-calendar", helper.port),
-          createHelperAppProvider("apple-reminders", helper.port),
-        ],
+        [helper.provider("apple-calendar"), helper.provider("apple-reminders")],
         { statusIntervalMs: 200 },
       );
       closers.unshift(() => computer.close());
@@ -709,12 +702,9 @@ integration("computer apps", () => {
       record("list_events", { answer: listed, reached: helper.invocations.at(-1) });
       expect(listed).toEqual(page);
       expect(helper.invocations.at(-1)).toEqual({
-        access: "read",
         arguments: { end: "2026-10-07", start: "2026-10-01" },
-        contract: contractOf("apple-calendar", "list_events"),
-        definitionId: "apple-calendar",
-        effect: "read",
-        operation: "list_events",
+        pluginId: "apple-calendar",
+        tool: "list_events",
       });
 
       // 5. A malformed date stops at the Host.
@@ -731,7 +721,7 @@ integration("computer apps", () => {
       expect(malformed.raw.isError).toBe(true);
       expect(helper.invocations).toHaveLength(before);
 
-      // 6. A change, with write access and its contract.
+      // 6. A change, with write access.
       const created = {
         reminder: {
           completed: false,
@@ -764,12 +754,9 @@ integration("computer apps", () => {
       ).toEqual(created);
       record("create_reminder", { answer: created, reached: helper.invocations.at(-1) });
       expect(helper.invocations.at(-1)).toEqual({
-        access: "read-write",
         arguments: createArguments,
-        contract: contractOf("apple-reminders", "create_reminder"),
-        definitionId: "apple-reminders",
-        effect: "write",
-        operation: "create_reminder",
+        pluginId: "apple-reminders",
+        tool: "create_reminder",
       });
 
       // 7. A change whose answer is lost.
@@ -821,7 +808,7 @@ function fakeMessagesProvider() {
     sent: [] as string[],
     writeStarted: Promise.resolve(),
   };
-  const provider: ComputerAppProvider & {
+  const provider: TestAppProvider & {
     readonly sent: readonly string[];
     readonly writeStarted: Promise<void>;
     holdNextWrite(): void;
@@ -838,7 +825,7 @@ function fakeMessagesProvider() {
         { detail: null, operation: "send_message", remedy: null, state: "ready" },
       ] as const;
     },
-    async invoke(operationName, args, signal) {
+    async call(operationName, args, signal) {
       if (operationName === "query_messages") {
         return {
           columns: ["guid"],
