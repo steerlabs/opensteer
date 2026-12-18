@@ -152,6 +152,18 @@ export const PluginAccountReadinessSchema = z.enum([
 export const PluginServerSummaryViewSchema = z.object({
   computerId: RunnerIdSchema.nullable(),
   state: AppStateSchema,
+  // Kept for 0.1.998: accept summaries from older Homes until they retire.
+  installations: z
+    .array(
+      z.object({
+        deviceId: DeviceIdSchema,
+        state: AppStateSchema,
+        desiredState: z.enum(["running", "stopped"]),
+        lastError: z.string().nullable(),
+        version: z.number().int().positive(),
+      }),
+    )
+    .optional(),
 });
 export type PluginServerSummaryView = z.infer<typeof PluginServerSummaryViewSchema>;
 
@@ -766,6 +778,10 @@ const pluginPublishParts = z
         z.strictObject({
           ...serverPlacement,
           kind: z.literal("launch"),
+          platforms: z
+            .array(z.enum(["macos", "windows", "linux"]))
+            .min(1)
+            .optional(),
           source: pluginSourcePath.optional(),
           launch: LocalMcpLaunchSchema.options[0]
             .omit({ pluginId: true, packageDigest: true, type: true })
@@ -774,6 +790,10 @@ const pluginPublishParts = z
         z.strictObject({
           ...serverPlacement,
           kind: z.literal("attach"),
+          platforms: z
+            .array(z.enum(["macos", "windows", "linux"]))
+            .min(1)
+            .optional(),
           url: LocalMcpLaunchSchema.options[1].shape.url,
         }),
       ])
@@ -865,19 +885,35 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("plugins.server.secrets.set"),
     idempotencyKey,
+    deviceId: DeviceIdSchema.optional(),
     pluginId: PluginIdSchema,
     secrets: LocalMcpSecretValuesSchema,
   }),
   z.strictObject({
     type: z.literal("plugins.server.start"),
     idempotencyKey,
+    deviceId: DeviceIdSchema.optional(),
     pluginId: PluginIdSchema,
   }),
   z.strictObject({
     type: z.literal("plugins.server.stop"),
     idempotencyKey,
+    deviceId: DeviceIdSchema.optional(),
     pluginId: PluginIdSchema,
   }),
+  z.strictObject({
+    type: z.literal("plugins.server.install"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+    deviceId: DeviceIdSchema,
+  }),
+  z.strictObject({
+    type: z.literal("plugins.server.uninstall"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+    deviceId: DeviceIdSchema,
+  }),
+  // Kept for 0.1.998: drop place once clients use install and uninstall.
   z.strictObject({
     type: z.literal("plugins.server.place"),
     idempotencyKey,
@@ -1095,6 +1131,8 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("plugins.server.secrets.set") }),
   z.object({ type: z.literal("plugins.server.start") }),
   z.object({ type: z.literal("plugins.server.stop") }),
+  z.object({ type: z.literal("plugins.server.install"), version: z.number().int().positive() }),
+  z.object({ type: z.literal("plugins.server.uninstall") }),
   z.object({ type: z.literal("plugins.server.place"), version: z.number().int().positive() }),
   AppHostedExecResultSchema.extend({ type: z.literal("plugins.hosted.exec") }),
   z.object({

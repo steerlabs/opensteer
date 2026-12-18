@@ -64,6 +64,7 @@ it("requires an explicit receipt rule for command outputs that carry a status or
       typeof type === "string" &&
       Object.hasOwn(commandTable, type) &&
       (hasOutcomeProperty(z.toJSONSchema(variant, { io: "input", unrepresentable: "any" })) ||
+        type === "plugins.server.install" ||
         type === "plugins.server.place")
     )
       commands.add(type);

@@ -197,6 +197,8 @@ const withoutTool: Readonly<Record<string, string>> = {
   "plugins.connection.set": "plugin bindings are configured through the command door",
   "plugins.server.start":
     "opensteer_plugin_start sends this command through the door itself: there is no other tool path to compare",
+  "plugins.server.install": "only the canonical command installs a server",
+  "plugins.server.uninstall": "only the canonical command removes a server",
   "plugins.server.place": "only the canonical command moves a server",
   "plugins.server.stop":
     "opensteer_plugin_stop sends this command through the door itself: there is no other tool path to compare",

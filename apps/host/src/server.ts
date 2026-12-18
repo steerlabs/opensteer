@@ -4169,6 +4169,7 @@ export function advertisedCapabilities(
       : []),
     "automatic-models-v1",
     "plugin-account-access-v1",
+    "plugin-installations-v1",
     "model-access-v1",
     ...(dependencies.notificationPreviews ? ["notification-preview-v1" as const] : []),
     "voice-run-v1",

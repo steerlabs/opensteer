@@ -174,6 +174,16 @@ export const commandResultReceipts: Partial<
   },
   "tab.close": tabCloseReceipt,
   "tab.group.close": tabCloseReceipt,
+  "plugins.server.install": {
+    capture: (output) => {
+      const result = PluginCommandResultSchema.safeParse(output).data;
+      return result?.type === "plugins.server.install" ? { status: "done", result } : undefined;
+    },
+    replay: (output) => {
+      const result = PluginCommandResultSchema.safeParse(output).data;
+      return result?.type === "plugins.server.install" ? result : undefined;
+    },
+  },
   "plugins.server.place": {
     capture: (output) => {
       const result = PluginCommandResultSchema.safeParse(output).data;
