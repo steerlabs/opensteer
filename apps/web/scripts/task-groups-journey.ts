@@ -705,9 +705,34 @@ try {
     await field.press("Enter");
     await heading(page, "Deals").waitFor();
     await menu(page, "group", sales, "New task");
-    await page.getByRole("region", { name: "Task group" }).waitFor();
+    const place = page.getByRole("group", { name: "Where this task starts" });
+    await place.getByRole("button", { name: "Group: Deals" }).waitFor();
     await settle(page);
     await shot(page, "15-new-task-in-group.png");
+    // Its row stands where the task will land, and slides there as another place is chosen.
+    const above = () =>
+      page.locator(`${listSelector} > [data-motion-key="tasks:draft"]`).evaluate((draft) => {
+        const before = draft.previousElementSibling as HTMLElement | null;
+        return before?.dataset.motionKey ?? null;
+      });
+    const chosen: (string | null)[] = [await above()];
+    for (const [from, to] of [
+      ["Deals", "No group"],
+      ["no group", "Deals"],
+    ] as const) {
+      await place.getByRole("button", { name: `Group: ${from}` }).click();
+      const choice = page.getByRole("menuitemradio", { name: to, exact: true });
+      await choice.waitFor();
+      const motion = await watchMotion(page);
+      await choice.click();
+      expectSmooth(await motion.jumps(), `choosing ${to}`);
+      chosen.push(await above());
+    }
+    expectThat(
+      { chosen, sales },
+      chosen[0] === sales && chosen[1] !== sales && chosen[2] === sales,
+      "the draft's row is not where its task will land",
+    );
     await page.locator('[contenteditable="true"], textarea').first().click();
     await page.keyboard.type("Draft the renewal email");
     await page.getByRole("button", { name: "Start task" }).click();
@@ -811,6 +836,44 @@ try {
     await shot(page, "18-made-out-of-sight.png");
     await context.close();
     return {};
+  });
+
+  await check("the task being written comes into view in a group out of sight", async () => {
+    const { context, page } = await open({ width: 1440, height: 560 });
+    const list = page.locator(listSelector);
+    const draft = page.locator(`${listSelector} > [data-motion-key="tasks:draft"]`);
+    // A group at the list's foot, made where its last task stands.
+    const last = page.locator(`${listSelector} > .side-task:not([data-motion-key="tasks:draft"])`);
+    const key = (await last.last().getAttribute("data-motion-key"))!;
+    await row(page, key).scrollIntoViewIfNeeded();
+    await menu(page, "task", key);
+    await page.getByRole("menuitem", { name: "Move to group" }).hover();
+    await page.getByRole("menuitem", { name: "New group…" }).click();
+    await nameGroup(page, "Archive");
+    await list.evaluate((element) => (element.scrollTop = 0));
+    await settle(page);
+    const inSight = () =>
+      draft.evaluate((row) => {
+        const list = row.parentElement!.getBoundingClientRect();
+        const box = row.getBoundingClientRect();
+        // A row slides its last 4px in, so that much of its blank edge may be past the list's.
+        return box.top >= list.top - 4 && box.bottom <= list.bottom + 4;
+      });
+    expectThat({ shown: await inSight() }, await inSight(), "the draft is not atop the list");
+    const place = page.getByRole("group", { name: "Where this task starts" });
+    await place.getByRole("button", { name: "Group: no group" }).click();
+    await page.getByRole("menuitemradio", { name: "Archive", exact: true }).click();
+    await settle(page);
+    await page.waitForTimeout(400);
+    const placed = await draft.evaluate((row) => {
+      const before = row.previousElementSibling;
+      return before?.querySelector(".side-group__name")?.textContent ?? null;
+    });
+    expectThat({ placed }, placed === "Archive", "the draft is not under Archive");
+    expectThat({ shown: await inSight() }, await inSight(), "the draft slid out of sight");
+    await shot(page, "18b-draft-out-of-sight.png");
+    await context.close();
+    return { placed };
   });
 
   for (const [name, width, height] of [

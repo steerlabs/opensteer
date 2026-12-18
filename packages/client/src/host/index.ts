@@ -17,6 +17,7 @@ export * from "./composer-surface.js";
 export * from "./question-answers.js";
 export * from "./connection-usage.js";
 export * from "./execution-computers.js";
+export * from "./new-task-place.js";
 export * from "./execution-menu.js";
 export * from "./execution-preferences.js";
 export * from "./host-api-client.js";

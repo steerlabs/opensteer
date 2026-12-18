@@ -403,25 +403,21 @@ export function TaskGroupNamer({
   );
 }
 
-/** “Move to group” in a task's menu: the person's groups, out of any, or a new one. */
-export function MoveToGroupRow({
+/** The person's groups in their order, none of them, or a new one: the rows of a menu. */
+export function TaskGroupChoices({
   groupId,
-  hostClient,
-  onMove,
+  groups,
+  onChoose,
   onNewGroup,
 }: {
-  /** The group it is in. */
+  /** The group chosen now. */
   readonly groupId: string | null;
-  readonly hostClient: HostClient;
-  /** Puts it in a group, or in none. */
-  readonly onMove: (groupId: string | null) => void;
+  readonly groups: readonly TaskGroupView[];
+  readonly onChoose: (groupId: string | null) => void;
   readonly onNewGroup: () => void;
 }) {
-  const available = useHostSelector(hostClient, (snapshot) => snapshot.taskGroupsAvailable);
-  const groups = useHostSelector(hostClient, (snapshot) => snapshot.taskGroups);
-  if (!available || !groups) return null;
   return (
-    <SurfaceSubmenuRow label="Move to group">
+    <>
       {groups.length ? (
         <div className="picker__section">
           {[...groups, { id: null, name: "No group" }].map(({ id, name }) => (
@@ -430,7 +426,7 @@ export function MoveToGroupRow({
               className="picker__row"
               data-group={id ?? "none"}
               key={id}
-              onClick={() => onMove(id)}
+              onClick={() => onChoose(id)}
               role="menuitemradio"
               type="button"
             >
@@ -454,6 +450,35 @@ export function MoveToGroupRow({
           <span className="picker__label">New group…</span>
         </button>
       </div>
+    </>
+  );
+}
+
+/** “Move to group” in a task's menu. */
+export function MoveToGroupRow({
+  groupId,
+  hostClient,
+  onMove,
+  onNewGroup,
+}: {
+  /** The group it is in. */
+  readonly groupId: string | null;
+  readonly hostClient: HostClient;
+  /** Puts it in a group, or in none. */
+  readonly onMove: (groupId: string | null) => void;
+  readonly onNewGroup: () => void;
+}) {
+  const available = useHostSelector(hostClient, (snapshot) => snapshot.taskGroupsAvailable);
+  const groups = useHostSelector(hostClient, (snapshot) => snapshot.taskGroups);
+  if (!available || !groups) return null;
+  return (
+    <SurfaceSubmenuRow label="Move to group">
+      <TaskGroupChoices
+        groupId={groupId}
+        groups={groups}
+        onChoose={onMove}
+        onNewGroup={onNewGroup}
+      />
     </SurfaceSubmenuRow>
   );
 }

@@ -5,8 +5,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeLayoutMetrics } from "../../modules/native-layout/index.js";
 import { DictationController } from "@opensteer/client/dictation";
-import { createUsageNoticeDismissals } from "@opensteer/client/host";
+import { createUsageNoticeDismissals, folderName } from "@opensteer/client/host";
 import { createConnectionController } from "@opensteer/client/connections";
+import { threadFolderMaxBytes } from "@opensteer/core";
 import { MockHostClient } from "@opensteer/client/mock";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { createThreadDraftStore, newTaskDraftKey } from "../client/thread-drafts.js";
@@ -22,6 +23,7 @@ import {
   layout,
   layoutWindow,
   overlaps,
+  reachable,
   textElement,
   readingColumn,
   textFaults,
@@ -281,6 +283,9 @@ async function home(
   phone: LayoutPhone,
   fontScale: number,
   options: {
+    readonly folder?: string;
+    /** The one group there is, which the task starts in. */
+    readonly group?: string;
     readonly live?: boolean;
     /** Drawn as Home, the root whose composer shares its row with the tab dock. */
     readonly root?: boolean;
@@ -303,6 +308,7 @@ async function home(
       : null;
   Object.assign(layoutWindow, phone.window, { fontScale });
   typed.text = options.text ?? null;
+  let groupId: string | null = null;
   if (options.live) {
     liveClient = new MockHostClient({
       latencyMs: 0,
@@ -314,6 +320,7 @@ async function home(
       privateFiles: new MemoryPrivateFilesystem(),
     });
     await Promise.all([liveClient.load(), liveDrafts.load()]);
+    if (options.group) groupId = await liveClient.createTaskGroup(options.group);
     if (options.text !== undefined) {
       const { deploymentId, user } = liveClient.getSnapshot();
       await liveDrafts.writeDraft(
@@ -351,6 +358,9 @@ async function home(
       <View style={{ height: phone.window.height, paddingTop: paneTop, width: phone.window.width }}>
         <View style={{ flex: 1 }}>
           <NewTaskPane
+            folder={options.folder}
+            groupId={groupId}
+            onGroup={() => undefined}
             autoFocus={false}
             avoidKeyboard
             deploymentId={options.live ? liveClient!.getSnapshot().deploymentId! : "dep_mock"}
@@ -706,10 +716,10 @@ describe("Home's composer", () => {
     });
 
   for (const phone of layoutPhones)
-    it(`moves one computer control above the field when typing on ${phone.name}`, async () => {
+    it(`moves the place line above the field when typing on ${phone.name}`, async () => {
       const { container, frames: rest } = await home(phone, 1, { live: true, root: true });
       const field = container.querySelector("textarea")!;
-      const control = () => byTestId(container, "task-computer");
+      const control = () => byTestId(container, "task-place");
       expect(rest.frame(control()).y).toBeGreaterThanOrEqual(
         bottom(rest.frame(textElement(container, heading))),
       );
@@ -718,7 +728,7 @@ describe("Home's composer", () => {
       await act(async () => field.focus());
       const typing = await layout(container, phone.window);
       expect(typing.settled).toBe(true);
-      expect(container.querySelectorAll('[data-testid="task-computer"]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-testid="task-place"]')).toHaveLength(1);
       expect(byTestId(container, "composer-dock-stack").contains(control())).toBe(true);
       expect(container.textContent).not.toContain(heading);
       expect(bottom(typing.frame(control()))).toBeLessThanOrEqual(
@@ -732,9 +742,80 @@ describe("Home's composer", () => {
       await layout(container, phone.window);
       expect(container.textContent).toContain(heading);
       expect(byTestId(container, "stage-invitation").contains(control())).toBe(true);
-      expect(container.querySelectorAll('[data-testid="task-computer"]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-testid="task-place"]')).toHaveLength(1);
       expect(container.querySelector("textarea")).toBe(field);
     });
+
+  const folders = {
+    short: "/Users/ana/acme",
+    // As deep as a folder may be.
+    deep: `/Users/person/${"proposals-2026/".repeat(68)}`.slice(0, threadFolderMaxBytes),
+    // As long a name as a disk allows.
+    "long-named": `/Users/person/Clients/${"northwind-traders-".repeat(13)}final`,
+  };
+  for (const phone of layoutPhones)
+    for (const fontScale of [1, 1.6])
+      for (const [kind, folder] of Object.entries(folders))
+        it(`fits a long group and a ${kind} folder by its name on one row each at ${fontScale}× on ${phone.name}`, async () => {
+          const { container, frames: rest } = await home(phone, fontScale, {
+            folder,
+            group: "Quarterly planning with the leadership team",
+            live: true,
+            root: true,
+          });
+          const field = container.querySelector("textarea")!;
+          const fits = (frames: Frames) => {
+            expect(frames.settled).toBe(true);
+            const line = byTestId(container, "task-place");
+            const edges = frames.frame(line);
+            const parts = [...line.children];
+            expect(parts.map((part) => part.textContent)).toEqual([
+              "In Quarterly planning with the leadership team",
+              expect.stringMatching(/^on /u),
+              // "in", then the folder's icon and its own name.
+              `in${folderName(folder)}`,
+            ]);
+            for (const part of parts) {
+              const frame = frames.frame(part);
+              expect(frame.height).toBeGreaterThanOrEqual(44);
+              expect(frame.x).toBeGreaterThanOrEqual(edges.x - 0.5);
+              expect(frame.x + frame.width).toBeLessThanOrEqual(edges.x + edges.width + 0.5);
+            }
+            for (const [index, part] of parts.entries())
+              for (const other of parts.slice(index + 1))
+                expect(overlaps(frames.frame(part), frames.frame(other))).toBe(false);
+            expect(edges.x).toBeGreaterThanOrEqual(phone.insets.left);
+            expect(edges.x + edges.width).toBeLessThanOrEqual(
+              phone.window.width - phone.insets.right,
+            );
+            // The folder takes one row, as the computer does, however deep it is: its name stands
+            // whole, and only a name longer than the row gives way to an ellipsis.
+            const [, computer, place] = parts;
+            expect(frames.frame(place!).height).toBe(frames.frame(computer!).height);
+            const name = [...place!.querySelectorAll('[data-rn="Text"]')].find(
+              (element) => element.textContent === folderName(folder),
+            )!;
+            expect(frames.cut(name)).toBe(kind === "long-named");
+            expect(frames.shown(name).length).toBeGreaterThan(0);
+          };
+          fits(rest);
+          geometry.keyboardProgress = 1;
+          await act(async () => field.focus());
+          const typing = await layout(container, phone.window);
+          fits(typing);
+          const bar = typing.frame(byTestId(container, "composer-bar"));
+          const place = byTestId(container, "task-place");
+          const line = typing.visible(place)!;
+          expect(bottom(line)).toBeLessThanOrEqual(bar.y);
+          // Its top stands above the keyboard too, with the field under it: a line taller than its
+          // share of that room scrolls there, every name within reach.
+          const keyboard = 300;
+          expect(bottom(bar) - line.y).toBeLessThanOrEqual(
+            phone.window.height - keyboard - phone.insets.top,
+          );
+          expect(reachable(typing, place.children[2]!, phone.window)).toBe(true);
+          expect(container.querySelector("textarea")).toBe(field);
+        });
 
   it("restores the question during Android Back while the field still has focus", async () => {
     const { Platform } = await import("react-native");
@@ -750,7 +831,7 @@ describe("Home's composer", () => {
       await act(async () => geometry.keyboardListeners.get("keyboardWillHide")!());
       expect(document.activeElement).toBe(field);
       expect(container.textContent).toContain(heading);
-      expect(container.querySelectorAll('[data-testid="task-computer"]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-testid="task-place"]')).toHaveLength(1);
       await act(async () => geometry.keyboardListeners.get("keyboardWillShow")!());
       expect(container.textContent).not.toContain(heading);
     } finally {
@@ -758,7 +839,7 @@ describe("Home's composer", () => {
     }
   });
 
-  it("keeps the picker below the question while typing in a tall pane", async () => {
+  it("keeps the place line below the question while typing in a tall pane", async () => {
     const phone = layoutPanes.at(-1)!;
     const { container } = await home(phone, 1, { live: true, root: true });
     geometry.keyboardProgress = 1;
@@ -766,7 +847,7 @@ describe("Home's composer", () => {
     const typing = await layout(container, phone.window);
     expect(typing.settled).toBe(true);
     expect(
-      byTestId(container, "stage-invitation").contains(byTestId(container, "task-computer")),
+      byTestId(container, "stage-invitation").contains(byTestId(container, "task-place")),
     ).toBe(true);
     expect(container.textContent).toContain(heading);
   });
@@ -790,17 +871,17 @@ describe("Home's composer", () => {
       const frames = await layout(container, phone.window);
       expect(frames.settled).toBe(true);
       expect(
-        byTestId(container, "stage-invitation").contains(byTestId(container, "task-computer")),
+        byTestId(container, "stage-invitation").contains(byTestId(container, "task-place")),
       ).toBe(true);
       const picker = container.querySelector('[aria-label^="AI: "]')!;
       const model = frames.frame(picker);
-      const computer = frames.frame(byTestId(container, "task-computer"));
+      const computer = frames.frame(byTestId(container, "task-place"));
       const send = frames.frame(container.querySelector('[aria-label="Send message"]')!);
       expect(frames.cut(picker.querySelector('[data-rn="Text"]')!)).toBe(false);
       expect(model.y + model.height / 2).toBeCloseTo(send.y + send.height / 2, 0);
       expect(overlaps(model, computer)).toBe(false);
       expect(overlaps(computer, send)).toBe(false);
-      expect(frames.visible(byTestId(container, "task-computer"))).toEqual(computer);
+      expect(frames.visible(byTestId(container, "task-place"))).toEqual(computer);
     });
 
   for (const phone of layoutPanes)

@@ -1283,8 +1283,14 @@ label.action-row input {
   transform: scale(0.95);
 }
 
+/* Not to be pressed now (nothing to send yet, a send or a resume under way, a send held back): a
+   plate of the toolbar's own. It turns ember once it can go. */
 .composer__send:disabled {
-  opacity: 0.35;
+  --face-sheen: var(--sheen);
+  --face-fill: var(--fill-plate);
+  --face-rim: var(--rim-plate);
+  --face-edge: none;
+  color: var(--muted-dim);
 }
 
 .composer__send svg {

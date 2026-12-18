@@ -9,9 +9,12 @@ import {
   click,
   element,
   goTo,
+  historyState,
   mount,
+  pageTab,
   pressEnter,
   settle,
+  tabSearch,
   typeInto,
   until,
   write,
@@ -41,6 +44,17 @@ const inMenu = (text: string) =>
     (item) => item.textContent?.trim() === text,
   )!;
 
+/** The line under the composer, as a person reads it. */
+const line = () =>
+  [...element('[aria-label="Where this task starts"]').children]
+    .map((part) =>
+      [...part.querySelectorAll(":scope > span, .task-place__words")]
+        .map((word) => word.textContent)
+        .join(" "),
+    )
+    .join(" ");
+const draftRow = () => document.querySelector('[data-motion-key="tasks:draft"]');
+
 /** Sales, holding the list's first two open tasks, and an empty Hiring. */
 async function grouped(host: MockHostClient) {
   const tasks = taskList(host.getSnapshot())
@@ -59,7 +73,7 @@ const typeName = (name: string) =>
 
 it("opens a task's move menu on a touch hold without a browser contextmenu event", async () => {
   await mount("/");
-  const task = element<HTMLAnchorElement>(".side-task__main");
+  const task = element<HTMLAnchorElement>("[data-thread-id] .side-task__main");
   const touch = (type: string, y = 0) =>
     task.dispatchEvent(
       new PointerEvent(type, { bubbles: true, pointerType: "touch", isPrimary: true, clientY: y }),
@@ -165,7 +179,10 @@ it("starts a task in the group its + was pressed in, and the next one in none", 
   const add = element<HTMLButtonElement>('[aria-label="New task in Hiring"]');
   expect(add.previousElementSibling?.getAttribute("aria-label")).toBe("Hiring actions");
   await click(add);
-  expect(element(".task-folder-pill").textContent).toContain("Hiring");
+  expect(line()).toContain("In Hiring");
+  // The draft stands where the task will land, in place of "No open tasks".
+  expect(heading("Hiring")!.nextElementSibling).toBe(draftRow());
+  expect(heading("Hiring")!.parentElement!.textContent).not.toContain("No open tasks");
   const field = element<HTMLElement>("[data-composer-input]");
   await write(field, "Draft the job post");
   await pressEnter(field);
@@ -177,9 +194,179 @@ it("starts a task in the group its + was pressed in, and the next one in none", 
       true,
     );
   });
+  // Home again once the task has taken over from it.
+  await until("the task opened", () =>
+    expect(document.querySelector('[data-thread-id] [aria-current="page"]')).not.toBeNull(),
+  );
   await act(async () => goTo!("/"));
   await settle();
-  expect(document.querySelector(".task-folder-pill")).toBeNull();
+  expect(line()).toContain("In no group");
+  expect(element(".side-list").firstElementChild).toBe(draftRow());
+});
+
+describe("where a new task goes", () => {
+  const choose = async (name: string) => {
+    await click(element('[aria-label^="Group: "]'));
+    await click(inMenu(name));
+  };
+  const placed = async () => {
+    await mount("/?folder=notes");
+    let groups!: Awaited<ReturnType<typeof grouped>>;
+    await act(async () => void (groups = await grouped(client)));
+    await settle();
+    return groups;
+  };
+
+  it("changes to any group or none from its own line, and nothing else of the draft does", async () => {
+    const groups = await placed();
+    const create = vi.spyOn(client, "createThread");
+    const field = element<HTMLElement>("[data-composer-input]");
+    await write(field, "Call Northwind");
+    expect(line()).toMatch(/^In no group on .+ in notes$/u);
+
+    await choose("Sales");
+    expect(line()).toMatch(/^In Sales on .+ in notes$/u);
+    expect(heading("Sales")!.nextElementSibling).toBe(draftRow());
+    expect(draftRow()!.nextElementSibling).toBe(row(groups.tasks[0]!));
+    // The same field, with its words and its caret.
+    expect(element("[data-composer-input]")).toBe(field);
+    expect(field.textContent).toContain("Call Northwind");
+
+    await choose("No group");
+    expect(line()).toContain("In no group");
+    expect(element(".side-list").firstElementChild).toBe(draftRow());
+
+    await choose("Hiring");
+    await pressEnter(field);
+    await until("the task started", () => expect(create).toHaveBeenCalledOnce());
+    expect(create.mock.calls[0]![0]).toMatchObject({ folder: "notes", groupId: groups.hiring });
+    await until("the task stands in its place", () => expect(draftRow()).toBeNull());
+  });
+
+  it("names a new group and goes there", async () => {
+    await placed();
+    await choose("New group…");
+    await typeName("Finance");
+    await click(element(".group-name button"));
+    await until("the line names it", () => expect(line()).toContain("In Finance"));
+    expect(heading("Finance")!.nextElementSibling).toBe(draftRow());
+    // Chosen again, the menu opens on the groups, not on the name it last asked for.
+    await click(element('[aria-label="Group: Finance"]'));
+    expect(inMenu("Finance").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("leaves a person who has gone elsewhere where they are once their group is made", async () => {
+    const groups = await placed();
+    let made!: (id: string) => void;
+    vi.spyOn(client, "createTaskGroup").mockReturnValue(
+      new Promise<string>((resolve) => (made = resolve)),
+    );
+    await choose("New group…");
+    await typeName("Finance");
+    await click(element(".group-name button"));
+    await act(async () => goTo!(`/tasks/${groups.tasks[0]!}`));
+    await settle();
+    await act(async () => made(groups.hiring));
+    await settle();
+    expect(row(groups.tasks[0]!)!.querySelector('[aria-current="page"]')).not.toBeNull();
+    expect(draftRow()).toBeNull();
+  });
+
+  it("keeps every choice made while its group is made", async () => {
+    const groups = await placed();
+    const made: ((id: string) => void)[] = [];
+    vi.spyOn(client, "createTaskGroup").mockImplementation(
+      () => new Promise<string>((resolve) => made.push(resolve)),
+    );
+    // Back in Agent home meanwhile: the task goes into the group, and stays in Agent home.
+    await choose("New group…");
+    await typeName("Finance");
+    await click(element(".group-name button"));
+    await click(element('[aria-label="Folder: notes"]'));
+    await click(inMenu("Agent home"));
+    await act(async () => made[0]!(groups.hiring));
+    await settle();
+    expect(line()).toMatch(/^In Hiring on /u);
+    expect(line()).not.toContain("notes");
+
+    // In another group and back meanwhile: that last choice stands.
+    await choose("New group…");
+    await typeName("Legal");
+    await click(element(".group-name button"));
+    await choose("Sales");
+    await choose("Hiring");
+    await act(async () => made[1]!(groups.sales));
+    await settle();
+    expect(line()).toMatch(/^In Hiring on /u);
+
+    // Another group asked for meanwhile: the later one stands, whichever is made first.
+    await choose("New group…");
+    await typeName("Legal");
+    await click(element(".group-name button"));
+    await choose("New group…");
+    await typeName("Ops");
+    await click(element(".group-name button"));
+    await act(async () => made[2]!(groups.sales));
+    await settle();
+    expect(line()).toMatch(/^In Hiring on /u);
+    await act(async () => made[3]!(groups.sales));
+    await settle();
+    expect(line()).toMatch(/^In Sales on /u);
+
+    // The group it is in chosen again meanwhile: it stays there.
+    await choose("New group…");
+    await typeName("Ops");
+    await click(element(".group-name button"));
+    await choose("Sales");
+    await act(async () => made[4]!(groups.hiring));
+    await settle();
+    expect(line()).toMatch(/^In Sales on /u);
+  });
+
+  it("brings back the conversation it stands for, hidden beside a page", async () => {
+    await placed();
+    await act(async () => goTo!(`/${tabSearch(pageTab())}&folder=notes`));
+    await settle();
+    await click(element('[aria-label="Hide the conversation"]'));
+    expect(document.querySelector('[aria-label="Hide the conversation"]')).toBeNull();
+    await click(element("button", draftRow()!));
+    expect(element('[aria-label="Hide the conversation"]')).not.toBeNull();
+    await until("the task being written has the keyboard", () =>
+      expect(document.activeElement).toBe(element("[data-composer-input]")),
+    );
+  });
+
+  it("leaves what the page beside it saved, whatever group or folder it goes in", async () => {
+    const state = { startId: "new-tab", startFrom: "panel=browser" };
+    await mount({ pathname: "/", search: "?folder=notes", state });
+    await act(async () => void (await grouped(client)));
+    await settle();
+    await choose("Sales");
+    expect(line()).toMatch(/^In Sales on /u);
+    expect(historyState).toEqual(state);
+    await click(element('[aria-label="Folder: notes"]'));
+    await click(inMenu("Agent home"));
+    expect(line()).not.toContain("notes");
+    expect(historyState).toEqual(state);
+  });
+
+  it("is in none once its group is deleted", async () => {
+    const groups = await placed();
+    await choose("Sales");
+    await act(async () => client.deleteTaskGroup(groups.sales));
+    await settle();
+    expect(line()).toContain("In no group");
+    expect(element(".side-list").firstElementChild).toBe(draftRow());
+  });
+
+  it("marks a folded group's heading, and leaves it folded", async () => {
+    await placed();
+    await click(toggle("Sales"));
+    await choose("Sales");
+    expect(draftRow()).toBeNull();
+    expect(toggle("Sales").getAttribute("aria-expanded")).toBe("false");
+    expect(toggle("Sales").getAttribute("aria-current")).toBe("true");
+  });
 });
 
 /** The mock Home, saying this of the person's groups. */
@@ -207,12 +394,13 @@ it("offers no groups on a Home without them", async () => {
   await click(element('[aria-label^="Task view"], .side-head .side-head__action'));
   expect(inMenu("Scheduled")).toBeDefined();
   expect(document.body.textContent).not.toContain("New group…");
-  const task = element(".side-task");
+  const task = element(".side-task[data-thread-id]");
   await act(async () => {
     task.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
   });
   expect(inMenu("Pin") ?? inMenu("Unpin")).toBeDefined();
   expect(document.body.textContent).not.toContain("Move to group");
+  expect(document.querySelector('[aria-label^="Group: "]')).toBeNull();
 });
 
 it.each([

@@ -1,10 +1,7 @@
-import {
-  MenuView as SystemMenu,
-  type MenuAction,
-  type MenuComponentRef,
-} from "../ui/platform-menu.js";
+import { MenuView as SystemMenu, type MenuComponentRef } from "../ui/platform-menu.js";
 import type { ReactNode, Ref } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
+import type { AnchoredMenuAction } from "../ui/menu-popup.android.js";
 import type { NativeMenuOption, NativeMenuSection } from "./composer-menu.js";
 
 export interface MenuViewProps {
@@ -24,8 +21,8 @@ export interface MenuViewProps {
  * Android's menu: Material's dropdown, mounted only while open, anchored to a
  * React Native trigger (`ui/platform-menu`). The trigger lays out as any React
  * Native view does, so `fill` asks nothing more of it than the style already
- * says. A section is drawn between rules, and a choice's icon as its Material
- * Symbol.
+ * says. A section is drawn between rules, a choice's icon as its Material
+ * Symbol, and its detail as the line under its title.
  */
 export function MenuView(props: MenuViewProps): ReactNode {
   return (
@@ -54,7 +51,7 @@ function menuOptions(
 
 function menuActions(
   options: readonly NativeMenuOption[] | readonly NativeMenuSection[],
-): MenuAction[] {
+): AnchoredMenuAction[] {
   if (!options.some(isSection)) return (options as readonly NativeMenuOption[]).map(menuAction);
   return (options as readonly NativeMenuSection[])
     .filter((section) => section.length > 0)
@@ -70,7 +67,7 @@ function isSection(entry: NativeMenuOption | NativeMenuSection): entry is Native
   return Array.isArray(entry);
 }
 
-function menuAction(option: NativeMenuOption): MenuAction {
+function menuAction(option: NativeMenuOption): AnchoredMenuAction {
   const attributes = {
     ...(option.destructive === true ? { destructive: true } : {}),
     ...(option.disabled === true ? { disabled: true } : {}),
@@ -79,6 +76,7 @@ function menuAction(option: NativeMenuOption): MenuAction {
     id: option.id,
     title: option.label,
     ...(Object.keys(attributes).length > 0 ? { attributes } : {}),
+    ...(option.detail === undefined ? {} : { subtitle: option.detail }),
     ...(option.icon === undefined ? {} : { image: option.icon }),
     ...(option.selected === undefined ? {} : { state: option.selected ? "on" : "off" }),
   };

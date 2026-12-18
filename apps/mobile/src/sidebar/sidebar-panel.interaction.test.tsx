@@ -1268,6 +1268,18 @@ describe("task groups", () => {
     await move();
     await press(container, /^No group$/);
     await placed(null);
+    // A move that fails says so in the move list, and not on the name form after it.
+    const failing = vi.spyOn(host, "placeTask").mockRejectedValueOnce(new Error("offline"));
+    await move();
+    await press(container, /^Sales$/);
+    await act(async () =>
+      vi.waitFor(() =>
+        expect(container.textContent).toContain("Couldn't confirm this task moved."),
+      ),
+    );
+    await press(container, /^New group…$/);
+    expect(failing).toHaveBeenCalledOnce();
+    expect(container.textContent).not.toContain("Couldn't confirm this task moved.");
   });
 
   it("brings a new group into view once the list has drawn it, and only when out of it", async () => {

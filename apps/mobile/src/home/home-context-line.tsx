@@ -1,9 +1,14 @@
-import { canStartTaskOnComputer, type ExecutionComputer } from "@opensteer/client/host";
-import type { ReactNode } from "react";
+import {
+  canStartTaskOnComputer,
+  folderName,
+  type ExecutionComputer,
+  type NewTaskPlacePart,
+} from "@opensteer/client/host";
+import type { TaskGroupView } from "@opensteer/core";
+import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { color, controlFontScaleLimit, space, touchTarget } from "../theme.js";
-import { NativeMenu } from "../thread/composer-menu.js";
-import { computerSymbols } from "../screens/settings-model.js";
+import { NativeMenu, type NativeMenuOption } from "../thread/composer-menu.js";
 import { Symbol } from "../ui/symbol.js";
 import { computerOptions, type HomeComputerChoice } from "./computer-options.js";
 import { useHomeStage } from "./home-stage.js";
@@ -25,77 +30,179 @@ export function homeComputerStatus(
   return null;
 }
 
-/** A single place to see and change the destination, including when it becomes unavailable. */
+/** The groups a new task could start in. */
+export interface HomeGroupChoice {
+  /** The one it starts in; null for none. */
+  readonly group: TaskGroupView | null;
+  readonly groups: readonly TaskGroupView[];
+  readonly onGroup: (groupId: string | null) => void;
+  readonly onNewGroup: () => void;
+}
+
+/**
+ * Where the task being written will go, read as one line: "In Sales on Mac mini", each name a
+ * menu. The computer's state stands under it, also while there is nothing to choose.
+ */
 export function HomeContextLine(
-  props: HomeComputerChoice & {
-    readonly fallbackName: string | null;
-    readonly status: HomeComputerStatus | null;
-  },
+  props: HomeComputerChoice &
+    HomeGroupChoice & {
+      readonly fallbackName: string | null;
+      readonly onClearFolder: (() => void) | undefined;
+      /** What can be chosen, in the order it reads (`newTaskPlace`). */
+      readonly place: readonly NewTaskPlacePart[];
+      readonly status: HomeComputerStatus | null;
+    },
 ): ReactNode {
   const { centered } = useHomeStage();
-  const { selected, options } = props.computers;
-  const name = selected?.name ?? (props.fallbackName?.trim() || "This computer");
-  const { status } = props;
-  if (selected && options.length > 1) {
-    return (
-      <NativeMenu
-        accessibilityLabel={status ? `Run on ${name}, ${status.label}` : `Run on ${name}`}
-        accessibilityHint="Choose which computer runs this task"
-        disabledReason={props.disabledReason}
-        fill
-        options={computerOptions(props)}
-        style={styles.menu}
-      >
-        <View style={[styles.picker, centered && styles.pickerCentered]} testID="task-computer">
-          <Symbol name={computerSymbols[selected.glyph]} size={19} tint={color.textSoft} />
-          <AppText
-            role="body"
-            tone="muted"
-            style={styles.words}
-            numberOfLines={1}
-            maxFontSizeMultiplier={controlFontScaleLimit}
-          >
-            Run on{" "}
-            <AppText inline style={styles.name}>
-              {name}
-            </AppText>
-          </AppText>
-          <Symbol name="chevron.down" size={12} tint={color.muted} />
-        </View>
-        {status ? (
-          <AppText role="caption" tone="muted" style={centered ? styles.centerText : undefined}>
-            {status.label}
-          </AppText>
-        ) : null}
-      </NativeMenu>
-    );
-  }
-  if (!status) return null;
+  // iOS takes a menu's width from what it holds (`menu-view.ios.tsx`), so a long name is told
+  // the room the line has rather than squeezed into it.
+  const [room, setRoom] = useState<number | null>(null);
+  const { place, status } = props;
+  const name = props.computers.selected?.name ?? (props.fallbackName?.trim() || "This computer");
+  const named = place.some((part) => part.kind === "computer");
+  const folder = place.find((part) => part.kind === "folder")?.name ?? "";
+  const menus = {
+    computer: {
+      label: status ? `Run on ${name}, ${status.label}` : `Run on ${name}`,
+      hint: "Choose which computer runs this task",
+      options: [computerOptions(props)],
+    },
+    folder: {
+      label: `Folder: ${folder}`,
+      hint: "Choose which folder this task works in",
+      options: [folderOptions(folder, props.onClearFolder)],
+    },
+    group: {
+      label: `Group: ${props.group?.name ?? "no group"}`,
+      hint: "Choose which group this task starts in",
+      options: groupOptions(props),
+    },
+  };
   return (
-    <View
-      accessibilityLabel={`${name}, ${status.label.toLocaleLowerCase()}`}
-      accessible
-      style={[styles.line, centered && styles.centered]}
-    >
-      <View style={[styles.dot, { backgroundColor: status.dot }]} />
-      <AppText role="caption" style={styles.words} tone="muted">
-        <AppText inline style={styles.name}>
-          {name}
-        </AppText>
-        {` · ${status.label}`}
-      </AppText>
+    <View style={styles.context}>
+      {place.length > 0 ? (
+        <View
+          onLayout={({ nativeEvent }) => setRoom(nativeEvent.layout.width)}
+          style={[styles.line, centered && styles.lineCentered]}
+          testID="task-place"
+        >
+          {place.map((part) => {
+            const menu = menus[part.kind];
+            const none = part.kind === "group" && props.group === null;
+            return (
+              <NativeMenu
+                accessibilityHint={menu.hint}
+                accessibilityLabel={menu.label}
+                disabledReason={props.disabledReason}
+                key={part.kind}
+                options={menu.options}
+              >
+                <View style={[styles.part, room !== null && { maxWidth: room }]}>
+                  {part.kind === "folder" ? (
+                    <>
+                      <AppText {...wordsProps}>{part.lead}</AppText>
+                      <Symbol name="folder" size={15} tint={color.muted} />
+                      {/* Its own name, as a title bar says it: its path is in its menu and in
+                          what is read out. A name too long for the row keeps its start and end. */}
+                      <AppText
+                        {...wordsProps}
+                        ellipsizeMode="middle"
+                        numberOfLines={1}
+                        style={[styles.name, styles.words]}
+                      >
+                        {folderName(part.name)}
+                      </AppText>
+                    </>
+                  ) : (
+                    <AppText {...wordsProps} numberOfLines={1} style={styles.words}>
+                      {`${part.lead} `}
+                      <AppText inline style={none ? undefined : styles.name}>
+                        {part.name}
+                      </AppText>
+                    </AppText>
+                  )}
+                  <Symbol name="chevron.down" size={12} tint={color.muted} />
+                </View>
+              </NativeMenu>
+            );
+          })}
+        </View>
+      ) : null}
+      {status ? (
+        <View
+          accessibilityLabel={`${name}, ${status.label.toLocaleLowerCase()}`}
+          accessible
+          style={[styles.status, centered && styles.statusCentered]}
+        >
+          <View style={[styles.dot, { backgroundColor: status.dot }]} />
+          <AppText role="caption" style={styles.words} tone="muted">
+            {named ? null : (
+              <AppText inline style={styles.name}>
+                {name}
+              </AppText>
+            )}
+            {named ? status.label : ` · ${status.label}`}
+          </AppText>
+        </View>
+      ) : null}
     </View>
   );
 }
 
+const wordsProps = {
+  maxFontSizeMultiplier: controlFontScaleLimit,
+  role: "body",
+  tone: "muted",
+} as const;
+
+function groupOptions(choice: HomeGroupChoice): readonly (readonly NativeMenuOption[])[] {
+  const chosen = choice.group?.id ?? null;
+  const option = (id: string | null, label: string): NativeMenuOption => ({
+    id: id === null ? "none" : `group:${id}`,
+    label,
+    onPress: () => {
+      if (id !== chosen) choice.onGroup(id);
+    },
+    selected: id === chosen,
+  });
+  return [
+    [...choice.groups.map(({ id, name }) => option(id, name)), option(null, "No group")],
+    [
+      {
+        icon: "plus.square.on.square",
+        id: "create",
+        label: "New group…",
+        onPress: choice.onNewGroup,
+      },
+    ],
+  ];
+}
+
+/** The folder a page or an app asked for, by its name and under it its path; and the way out. */
+function folderOptions(
+  folder: string,
+  onClear: (() => void) | undefined,
+): readonly NativeMenuOption[] {
+  return [
+    {
+      detail: folder,
+      id: "folder",
+      label: folderName(folder),
+      onPress: () => undefined,
+      selected: true,
+    },
+    ...(onClear ? [{ id: "home", label: "Agent home", onPress: onClear, selected: false }] : []),
+  ];
+}
+
 const styles = StyleSheet.create({
-  centered: { alignSelf: "center" },
+  context: { alignSelf: "stretch", gap: space[4] },
   dot: { borderRadius: 4, height: 7, width: 7 },
-  menu: { alignSelf: "stretch" },
-  picker: { flexDirection: "row", alignItems: "center", gap: space[8], minHeight: touchTarget },
-  pickerCentered: { justifyContent: "center" },
-  centerText: { textAlign: "center" },
-  line: { alignItems: "center", flexDirection: "row", gap: space[8], maxWidth: "100%" },
+  line: { columnGap: space[8], flexDirection: "row", flexWrap: "wrap" },
+  lineCentered: { justifyContent: "center" },
   name: { color: color.textSoft, fontWeight: "600" },
+  part: { alignItems: "center", flexDirection: "row", gap: space[6], minHeight: touchTarget },
+  status: { alignItems: "center", flexDirection: "row", gap: space[8], maxWidth: "100%" },
+  statusCentered: { alignSelf: "center" },
   words: { flexShrink: 1 },
 });

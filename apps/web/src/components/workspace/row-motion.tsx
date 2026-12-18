@@ -205,8 +205,9 @@ function slideRows(
       continue;
     }
     const to = after.get(row.dataset.motionKey!)!;
-    // A row's own indent eases in its styles.
-    const dx = tiles ? from.x - to.x : 0;
+    // A row that kept its element still stands at its old indent, which eases in its styles. One
+    // React put elsewhere in the list has lost that, and slides sideways too.
+    const dx = from.x - to.x;
     const dy = from.y - to.y;
     if (Math.hypot(dx, dy) < 0.5) continue;
     started.push(

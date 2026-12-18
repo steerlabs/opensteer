@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { useNavigate, useSearchParams } from "react-router";
-import { isAbsoluteThreadFolder, normalizeThreadFolder, type TaskGroupView } from "@opensteer/core";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { normalizeThreadFolder, type TaskGroupView } from "@opensteer/core";
 import {
   accessModeConflict,
   accountGettingReady,
@@ -30,6 +30,7 @@ import { useComposerContext } from "../workspace/composer-context.js";
 import { MainComputerHeldNotice } from "../devices/main-computer-card.js";
 import { HomeAsks } from "./home-asks.js";
 import { AddDeviceCards } from "./add-device-cards.js";
+import { TaskPlace } from "./task-place.js";
 import { TasksHome } from "./tasks-home.js";
 import { belongsToPreviousLogin, heldTaskStart } from "./task-start.js";
 import { setAsideStagedFiles } from "../attachments/use-staged-attachments.js";
@@ -40,6 +41,7 @@ type ComposerSuggestion = { readonly key: number; readonly text: string; readonl
 export function HomeRoute() {
   const { snapshot } = useShell();
   const [params, setParams] = useSearchParams();
+  const { state } = useLocation();
   const draftId = params.get("draft") ?? homeDraftId;
   const draftKey = composerDraftKeyFor(snapshot.deploymentId, snapshot.user?.id ?? null, {
     kind: "task",
@@ -50,10 +52,12 @@ export function HomeRoute() {
   const groupId = params.get("group");
   // A group deleted since the address was made is no group.
   const group = snapshot.taskGroups?.find(({ id }) => id === groupId) ?? null;
-  const clearParam = (name: "folder" | "group") => {
+  const setParam = (name: "folder" | "group", value: string | null) => {
     const next = new URLSearchParams(params);
-    next.delete(name);
-    setParams(next, { replace: true });
+    if (value === null) next.delete(name);
+    else next.set(name, value);
+    // The same entry, so the page beside Home keeps what it saved there.
+    setParams(next, { replace: true, state });
   };
   return (
     <HomeDraft
@@ -61,8 +65,8 @@ export function HomeRoute() {
       folder={initialFolder}
       group={group}
       key={draftKey ?? draftId}
-      onClearFolder={() => clearParam("folder")}
-      onClearGroup={() => clearParam("group")}
+      onClearFolder={() => setParam("folder", null)}
+      onGroup={(id) => setParam("group", id)}
     />
   );
 }
@@ -72,8 +76,10 @@ interface HomeDraftProps {
   readonly folder: string | null;
   /** The group of the person's the task starts in. */
   readonly group: TaskGroupView | null;
+  /** Starts it in Agent home instead. */
   readonly onClearFolder: () => void;
-  readonly onClearGroup: () => void;
+  /** Starts it in another group of the person's, or in none. */
+  readonly onGroup: (groupId: string | null) => void;
 }
 
 function HomeDraft(props: HomeDraftProps) {
@@ -143,7 +149,7 @@ function NewTaskComposer({
   folder,
   group,
   onClearFolder,
-  onClearGroup,
+  onGroup,
   onSuggestionApplied,
   suggestion,
 }: HomeDraftProps & {
@@ -200,7 +206,8 @@ function NewTaskComposer({
   const agentHome = snapshot.personalSettings?.agentHome ?? null;
   const {
     accessMode,
-    controls,
+    // Named in the line under the composer, not among its settings.
+    controls: { computer, ...settings },
     execution,
     selectComputer,
     chosenEnvironmentId,
@@ -218,19 +225,6 @@ function NewTaskComposer({
     selection,
   } = execution;
   const activeComputer = execution.computers.selected;
-  const agentHomePath = agentHome ? normalizeThreadFolder(agentHome.path) : null;
-  const folderOutsideHome = Boolean(
-    folder &&
-    isAbsoluteThreadFolder(folder) &&
-    (activeComputer?.home === false ||
-      !agentHomePath ||
-      (folder !== agentHomePath &&
-        !folder.startsWith(`${agentHomePath}/`) &&
-        !folder.startsWith(`${agentHomePath}\\`))),
-  );
-  const folderConfirmKey = folder ? `${activeEnvironmentId ?? ""}\0${folder}` : null;
-  const [confirmedOutsideFolder, setConfirmedOutsideFolder] = useState<string | null>(null);
-  const needsOutsideConfirm = folderOutsideHome && confirmedOutsideFolder !== folderConfirmKey;
   const wake = useWorkspaceWake(
     hostClient,
     resume ? null : activeComputer,
@@ -242,8 +236,14 @@ function NewTaskComposer({
           home: execution.computers.options.find((item) => item.home),
           select: selectComputer,
           task:
-            draftKey && canCreate && !needsOutsideConfirm && !previousLogin
-              ? { key: draftKey, folder: folder ?? null, mode: accessMode, execution }
+            draftKey && canCreate && !previousLogin
+              ? {
+                  // Sent to another group meanwhile, it is another start: the wake sends nothing.
+                  key: JSON.stringify([draftKey, group?.id ?? null]),
+                  folder,
+                  mode: accessMode,
+                  execution,
+                }
               : undefined,
         }
       : undefined,
@@ -257,9 +257,7 @@ function NewTaskComposer({
   const sendBlocked = hostMessageOutbox(hostClient)
     ? resume
       ? null
-      : needsOutsideConfirm
-        ? "Confirm running this task in the folder outside Agent home."
-        : accessConflict
+      : accessConflict
     : presentClientIssue({ code: "storage-unavailable" }).title;
   const attachmentTarget =
     draftKey && deploymentId ? { client: hostClient, scope: draftKey, deploymentId } : null;
@@ -373,7 +371,7 @@ function NewTaskComposer({
       ) : (
         <>
           {!resume && wake ? (
-            <div className="task-folder-bar" role="status">
+            <div className="task-wake" role="status">
               <span>{wake.message}</span>
               {wake.action ? (
                 <button type="button" className="btn btn--small" onClick={wake.action.run}>
@@ -382,85 +380,55 @@ function NewTaskComposer({
               ) : null}
             </div>
           ) : null}
-          {folder ? (
-            <div className="task-folder-bar" role="region" aria-label="Task folder">
-              <span className="task-folder-pill" title={folder}>
-                <span className="task-folder-pill__label">Folder:</span>
-                <code className="task-folder-pill__path">{folder}</code>
-                <button
-                  aria-label="Clear folder and use Agent home"
-                  className="task-folder-pill__clear"
-                  onClick={() => {
-                    setConfirmedOutsideFolder(null);
-                    onClearFolder();
-                  }}
-                  type="button"
-                >
-                  ×
-                </button>
-              </span>
-              {folderOutsideHome ? (
-                <label className="task-folder-bar__confirm">
-                  <input
-                    checked={confirmedOutsideFolder === folderConfirmKey}
-                    onChange={(event) =>
-                      setConfirmedOutsideFolder(event.target.checked ? folderConfirmKey : null)
-                    }
-                    type="checkbox"
-                  />
-                  <span>Allow running in this folder outside Agent home</span>
-                </label>
-              ) : null}
-            </div>
-          ) : null}
-          {group ? (
-            <div className="task-folder-bar" role="region" aria-label="Task group">
-              <span className="task-folder-pill" title={group.name}>
-                <span className="task-folder-pill__label">Group:</span>
-                <span className="task-folder-pill__name">{group.name}</span>
-                <button
-                  aria-label="Start it in no group"
-                  className="task-folder-pill__clear"
-                  onClick={onClearGroup}
-                  type="button"
-                >
-                  ×
-                </button>
-              </span>
-            </div>
-          ) : null}
-          <Composer
-            attachments={attachmentTarget}
-            autoFocus
-            dictationScope={`${deploymentId}/${userId}/new-task`}
-            disabled={!canCreateThread}
-            draftKey={draftKey}
-            workspaceTarget={target}
-            footerExtras={<ExecutionControls {...controls} />}
-            inputRef={inputRef}
-            key={editorVersion}
-            onReloadDraft={() => {
-              releaseWorkspace();
-              if (draftKey) setAsideStagedFiles(draftKey).forget();
-              context.reset();
-              const saved = draftKey ? composerDrafts.read(draftKey)?.places : undefined;
-              if (saved) context.restore(saved);
-              setEditorVersion((version) => version + 1);
+          <TaskPlace
+            computer={computer}
+            // A start being finished already has its place.
+            fixed={resume}
+            folder={folder}
+            group={group}
+            groups={snapshot.taskGroups}
+            hostClient={hostClient}
+            onClearFolder={() => {
+              onClearFolder();
+              // Its name and its menu go with the folder: the person goes back to the words.
+              inputRef.current?.focus();
             }}
-            connection={hostClient.connection}
-            onSend={startThread}
-            placeContext={placeContext}
-            placeholder={
-              resume
-                ? "Finish starting this task…"
-                : wake
-                  ? "Write a task…"
-                  : placeholderFor(selection !== null, blockedPlacement, canCreate)
-            }
-            references={(query) => personalReferenceCandidates(hostClient, query)}
-            sendBlocked={sendBlocked}
-            sendLabel={resume ? "Resume task" : wake?.send ? "Wake and send" : "Start task"}
-          />
+            onGroup={onGroup}
+            startingEnvironmentIds={settings.startingEnvironmentIds}
+          >
+            <Composer
+              attachments={attachmentTarget}
+              autoFocus
+              dictationScope={`${deploymentId}/${userId}/new-task`}
+              disabled={!canCreateThread}
+              draftKey={draftKey}
+              workspaceTarget={target}
+              footerExtras={<ExecutionControls {...settings} />}
+              inputRef={inputRef}
+              key={editorVersion}
+              onReloadDraft={() => {
+                releaseWorkspace();
+                if (draftKey) setAsideStagedFiles(draftKey).forget();
+                context.reset();
+                const saved = draftKey ? composerDrafts.read(draftKey)?.places : undefined;
+                if (saved) context.restore(saved);
+                setEditorVersion((version) => version + 1);
+              }}
+              connection={hostClient.connection}
+              onSend={startThread}
+              placeContext={placeContext}
+              placeholder={
+                resume
+                  ? "Finish starting this task…"
+                  : wake
+                    ? "Write a task…"
+                    : placeholderFor(selection !== null, blockedPlacement, canCreate)
+              }
+              references={(query) => personalReferenceCandidates(hostClient, query)}
+              sendBlocked={sendBlocked}
+              sendLabel={resume ? "Resume task" : wake?.send ? "Wake and send" : "Start task"}
+            />
+          </TaskPlace>
         </>
       )}
       {draftKey && (generation || legacyStart) ? (
