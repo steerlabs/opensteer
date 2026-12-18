@@ -86,6 +86,7 @@ import {
   runEventsUpdateReason,
   runEventsVersion,
   runRetryCapability,
+  messagePhaseCapability,
   runWorkingCapability,
   runPlacementCapability,
   type RunnerChallenge,
@@ -1887,6 +1888,7 @@ export class ReconnectingHostConnection {
               }
             : {}),
           runRetryEvents: welcome.runRetryEvents === true,
+          messagePhaseEvents: welcome.messagePhaseEvents === true,
           acceptsRunWorking: welcome.acceptsRunWorking === true,
           acceptsRunPlacement: welcome.acceptsRunPlacement === true,
           hostTransport: this.#hostTransport,
@@ -2225,6 +2227,8 @@ interface AgentsWorkSessionOptions {
   readonly signFileTransfer?: (payload: string) => string;
   /** Whether the connected Host confirmed support for `run.retry` events on welcome. */
   readonly runRetryEvents?: boolean | undefined;
+  /** Whether the connected Host confirmed support for `message-phase-v1` on welcome. */
+  readonly messagePhaseEvents?: boolean | undefined;
   /** Whether the connected Host confirmed support for `runner.run-working` on welcome. */
   readonly acceptsRunPlacement?: boolean | undefined;
   readonly acceptsRunWorking?: boolean | undefined;
@@ -2294,6 +2298,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
   constructor(options: AgentsWorkSessionOptions) {
     this.#options = options;
     options.agents.runtime.setHostRunRetryEvents(options.runRetryEvents === true);
+    options.agents.runtime.setHostMessagePhaseEvents(options.messagePhaseEvents === true);
     options.agents.runtime.setHostRunWorking(options.acceptsRunWorking === true);
     options.agents.runtime.setHostRunPlacement(options.acceptsRunPlacement === true);
     this.#signal = AbortSignal.any([options.signal, this.#lifetime.signal]);
@@ -3843,6 +3848,7 @@ export function runnerCapabilities(
 
     "agent-home-settings-v1",
     runRetryCapability,
+    messagePhaseCapability,
     runWorkingCapability,
     runPlacementCapability,
     "settings-plugin-policy-v1",

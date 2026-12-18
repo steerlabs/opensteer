@@ -14,6 +14,7 @@ import {
   RunnerCommandSchema,
   pluginServersCapability,
   pluginServersUpdateReason,
+  messagePhaseCapability,
   runnerPowerStateCapability,
   pluginSyncCapability,
   runWorkingCapability,
@@ -3308,6 +3309,7 @@ describe("Runner connection registry", () => {
           acceptsRunPlacement: true,
           type: "host.welcome",
         });
+        expect(welcome && "messagePhaseEvents" in welcome).toBe(false);
         const runId = createId("run");
         const threadId = createId("thread");
         await registry.handle(peer, {
@@ -3326,6 +3328,31 @@ describe("Runner connection registry", () => {
             type: "runner.run-working",
           }),
         );
+      } finally {
+        await registry.close();
+      }
+    });
+    it("acknowledges messagePhaseEvents on host.welcome only when the Runner advertises message-phase-v1", async () => {
+      const registry = new RunnerRegistry({
+        hooks: { authorize: async () => undefined, onEvent: commitThrough },
+      });
+      const runnerId = createId("runner");
+      const environmentId = createId("environment");
+      const peer = new MemoryRunnerPeer("message-phase-signal");
+      try {
+        await registerAttached(
+          registry,
+          {
+            ...hello(runnerId, environmentId, "boot-1"),
+            capabilities: [messagePhaseCapability],
+          },
+          peer,
+        );
+        const welcome = peer.messages.find((message) => message.type === "host.welcome");
+        expect(welcome).toMatchObject({
+          messagePhaseEvents: true,
+          type: "host.welcome",
+        });
       } finally {
         await registry.close();
       }

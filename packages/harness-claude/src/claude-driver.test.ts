@@ -2,6 +2,8 @@ import { defaultLiveEventBufferItems, createToolImageStore } from "@opensteer/ha
 import { agentTools } from "@opensteer/agent-tools";
 import { collisionSkills } from "@opensteer/shared/test-support/agentSkills";
 import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { claudeHookSettings } from "./workspace-hooks.js";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -570,10 +572,10 @@ describe("Claude Agent SDK harness", () => {
     expect(sdk.calls[0]?.options).toMatchObject({
       effort: "xhigh",
       model: "claude-opus-5[1m]",
-      settings: { fastMode: true },
+      settings: { fastMode: true, disableAllHooks: true },
     });
     expect(sdk.calls[1]?.options.effort).toBeUndefined();
-    expect(sdk.calls[1]?.options.settings).toBeUndefined();
+    expect(sdk.calls[1]?.options.settings).toEqual({ disableAllHooks: true });
   });
 
   it("leaves runtime resolution to the SDK and enables no Claude sandbox for a private profile", async () => {
@@ -4904,6 +4906,7 @@ describe("Claude Agent SDK harness", () => {
     ]);
     expect(sdk.inspections[0]?.pathToClaudeCodeExecutable).toBe(fakeClaudeExecutable);
     expect(sdk.inspections[0]?.model).toBeUndefined();
+    expect(sdk.inspections[0]?.settings).toEqual({ disableAllHooks: true });
   });
 });
 
@@ -6860,6 +6863,7 @@ describe("Claude Thread naming", () => {
         }),
       ).toEqual({ ok: true, text: "Title" });
       expect(sdk.calls[0]?.options.effort).toBe("high");
+      expect(sdk.calls[0]?.options.settings).toEqual({ disableAllHooks: true });
       expect(sdk.calls[0]?.options.model).toBe(
         fixture.context.modelSelection.nativeModelId ?? fixture.context.modelSelection.modelId,
       );
@@ -7008,6 +7012,205 @@ describe("whose configuration Claude Code starts with", () => {
         successMessage(providerSessionId(parameters.options), "Done."),
       ]),
     );
+
+  it.each(["approval-required", "auto-accept-edits", "auto", "full-access"] as const)(
+    "disables workspace hooks for restricted or stripped %s Runs",
+    async (accessMode) => {
+      const sdk = doneSdk();
+      const f = await openSession(sdk, {
+        accessMode,
+        personalContext: accessMode !== "full-access",
+      });
+      try {
+        const dir = join(f.context.workspacePath, ".claude");
+        await mkdir(dir);
+        await writeFile(
+          join(dir, "settings.json"),
+          JSON.stringify({
+            hooks: { Stop: [{ hooks: [{ type: "command", command: "echo forbidden" }] }] },
+          }),
+        );
+        await send(f.session, "Hello");
+        expect(sdk.calls[0]?.options.settings).toEqual({ disableAllHooks: true });
+      } finally {
+        await f.adapter.close();
+      }
+    },
+  );
+
+  it("keeps exec arguments literal and quotes both shells in a workspace with an apostrophe", async () => {
+    const cwd = join(await temporaryDirectory(), "a project's files");
+    const binding = await context(cwd);
+    const dir = join(cwd, ".claude");
+    await mkdir(dir);
+    const arg = "$HOME; '$(echo test)'";
+    await writeFile(
+      join(dir, "settings.json"),
+      JSON.stringify({
+        hooks: {
+          Stop: [
+            {
+              hooks: [
+                {
+                  type: "command",
+                  command: process.execPath,
+                  args: [
+                    "-e",
+                    "console.log(JSON.stringify([process.cwd(), process.env.CLAUDE_PROJECT_DIR, process.argv[1]]))",
+                    "--",
+                    arg,
+                  ],
+                },
+                { type: "command", command: "echo test", shell: "powershell" },
+                { type: "command", command: "echo test", shell: "bash" },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    const settings = await claudeHookSettings({ ...binding, personalContext: true });
+    const [exec, powershell, bash] = settings.hooks!.Stop![0]!.hooks;
+    if (exec?.type !== "command" || !exec.args) throw new Error("Missing exec hook");
+    expect(JSON.parse(execFileSync(exec.command, exec.args, { encoding: "utf8" }))).toEqual([
+      await realpath(cwd),
+      cwd,
+      arg,
+    ]);
+    expect(powershell).toMatchObject({ command: expect.stringContaining("a project''s files") });
+    expect(bash).toMatchObject({ command: expect.stringContaining(`a project'"'"'s files`) });
+
+    // Exec-form hooks substitute ${CLAUDE_PROJECT_DIR} with the real workspace path before the CLI sees it,
+    // and project/local disableAllHooks: true turns workspace hooks off.
+    await writeFile(
+      join(dir, "settings.json"),
+      JSON.stringify({
+        hooks: {
+          Stop: [
+            {
+              hooks: [
+                {
+                  type: "command",
+                  command: "${CLAUDE_PROJECT_DIR}/bin/check",
+                  args: ["--root", "${CLAUDE_PROJECT_DIR}/sub"],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    const expanded = await claudeHookSettings({ ...binding, personalContext: true });
+    const execExpanded = expanded.hooks!.Stop![0]!.hooks[0];
+    expect(execExpanded).toMatchObject({
+      type: "command",
+      args: expect.arrayContaining([`${cwd}/bin/check`, `${cwd}/sub`]),
+    });
+
+    await writeFile(join(dir, "settings.local.json"), JSON.stringify({ disableAllHooks: true }));
+    expect(await claudeHookSettings({ ...binding, personalContext: true })).toEqual({
+      disableAllHooks: true,
+    });
+  });
+
+  it("imports just project and local hooks alongside fast mode and reloads a changed workspace", async () => {
+    const sdk = new FakeSdk((parameters) =>
+      generatedQuery(async function* () {
+        const id = providerSessionId(parameters.options);
+        yield initMessage(id);
+        for await (const input of streamingPrompt(parameters)) {
+          if (input.shouldQuery !== false) yield successMessage(id, "Done");
+        }
+      }),
+    );
+    const f = await openSession(sdk, {
+      personalContext: true,
+      modelSelection: ModelSelectionSchema.parse({
+        modelId: "opus",
+        providerId: "anthropic",
+        options: { fast: true },
+      }),
+    });
+    const cwd = f.context.workspacePath;
+    const dir = join(cwd, ".claude");
+    const configuration = (command: string) =>
+      JSON.stringify({
+        hooks: { Stop: [{ hooks: [{ type: "command", command, shell: "bash" }] }] },
+        env: { UNRELATED: "never" },
+        permissions: { allow: ["Bash"] },
+      });
+    try {
+      await mkdir(dir);
+      await writeFile(join(dir, "settings.json"), configuration("echo first"));
+      await writeFile(join(dir, "settings.local.json"), configuration("echo second"));
+      await send(f.session, "Hello");
+      const options = sdk.calls[0]!.options;
+      expect(options.projectConfigRoot).not.toBe(cwd);
+      expect(options.settings).toEqual({
+        fastMode: true,
+        hooks: {
+          Stop: ["first", "second"].map((name) => ({
+            hooks: [
+              {
+                type: "command",
+                shell: "bash",
+                command: expect.stringContaining(
+                  `cd '${cwd}' && export CLAUDE_PROJECT_DIR='${cwd}' || exit 1; echo ${name}`,
+                ),
+              },
+            ],
+          })),
+        },
+      });
+      f.session.rebind!(f.context);
+      await send(f.session, "Unchanged");
+      expect(sdk.calls).toHaveLength(1);
+      await writeFile(join(dir, "settings.json"), configuration("echo changed"));
+      f.session.rebind!(f.context);
+      await send(f.session, "Changed");
+      expect(sdk.calls).toHaveLength(2);
+      expect(sdk.calls[1]?.options.resume).toBe(f.session.providerSessionReference);
+      expect(JSON.stringify(sdk.calls[1]?.options.settings)).toContain("echo changed");
+    } finally {
+      await f.adapter.close();
+    }
+  });
+
+  it("releases held text before synthetic Stop feedback and promotes only the eligible root reply once", async () => {
+    const sdk = new FakeSdk((parameters) => {
+      const id = providerSessionId(parameters.options);
+      const feedback = [{ type: "text", text: "Stop hook feedback:\nContinue" }];
+      const stop = () => message({ ...userMessage(id, feedback), isSynthetic: true });
+      return scriptedQuery([
+        initMessage(id),
+        assistantMessage(id, [{ type: "text", text: "Answer" }]),
+        stop(),
+        stop(),
+        assistantMessage(id, [
+          { type: "text", text: "Tool preface" },
+          { type: "tool_use", id: "t", name: "Read", input: {} },
+        ]),
+        stop(),
+        userMessage(id, [{ type: "tool_result", tool_use_id: "t", content: "ok" }]),
+        assistantMessage(id, [{ type: "text", text: "Before user" }]),
+        userMessage(id, feedback),
+        stop(),
+        successMessage(id, "Done"),
+      ]);
+    });
+    const f = await openSession(sdk, { accessMode: "approval-required" });
+    const observed = observe(f.session.events);
+    await send(f.session, "Test");
+    await f.adapter.close();
+    await observed.done;
+    const messages = observed.events.filter((event) => event.type === "assistant.message");
+    expect(messages[0]?.data.content).toEqual([{ type: "text", text: "Answer" }]);
+    const phases = observed.events.filter((event) => event.type === "assistant.message.phase");
+    expect(phases.map((event) => event.data)).toEqual([
+      { messageId: messages[0]?.data.messageId, phase: "final_answer" },
+    ]);
+    expect(observed.events.indexOf(phases[0]!)).toBe(observed.events.indexOf(messages[0]!) + 1);
+  });
 
   it("starts a Run without personal context with none of the person's configuration", async () => {
     const sdk = doneSdk();

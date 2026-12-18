@@ -5181,6 +5181,126 @@ describe("ACP reply-ended and background phase", () => {
     await Promise.resolve();
   };
 
+  it.each(["closing", "tool", "thought", "normal tool", "background", "steer", "interim"] as const)(
+    "promotes only earlier root answers across %s activity",
+    async (scenario) => {
+      const f = await openControlled();
+      const session = await f.adapter.startSession(f.context);
+      const observed = observe(session.events);
+      const update = (text: string, thought = false) =>
+        f.handlers.update("root-session", {
+          sessionUpdate: thought ? "agent_thought_chunk" : "agent_message_chunk",
+          content: { text, type: "text" },
+        });
+      const end = () =>
+        f.handlers.update("root-session", {
+          sessionUpdate: "usage_update",
+          size: 10000,
+          used: 500,
+        });
+      const tool = (id: string, open = false) =>
+        f.handlers.update("root-session", {
+          sessionUpdate: "tool_call",
+          title: "run_command",
+          kind: "execute",
+          toolCallId: id,
+          status: open ? "in_progress" : "completed",
+        });
+      const phases = () =>
+        observed.events.filter((event) => event.type === "assistant.message.phase");
+      const answer = "The report contains all requested figures and the totals match. ".repeat(4);
+      try {
+        const running = session.execute(f.turn("Work"));
+        await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
+        if (scenario === "background") tool("background", true);
+        update(
+          scenario === "interim"
+            ? "Let me check."
+            : scenario === "closing"
+              ? "First answer."
+              : answer,
+        );
+        if (scenario === "normal tool") tool("foreground");
+        end();
+        if (scenario === "steer") await session.steer!(f.steerInput("Change direction"));
+        if (scenario === "thought") update("Checking.", true);
+        if (scenario === "tool" || scenario === "normal tool" || scenario === "background")
+          tool("after");
+        if (scenario === "background")
+          f.handlers.update("root-session", {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "background",
+            status: "completed",
+          });
+        update(scenario === "interim" ? answer : "Done.");
+        end();
+        const promote = scenario === "closing" || scenario === "tool" || scenario === "thought";
+        await vi.waitFor(() =>
+          expect(observed.events.filter((e) => e.type === "assistant.message")).toHaveLength(2),
+        );
+        if (promote) await vi.waitFor(() => expect(phases()).toHaveLength(1));
+        for (const prompt of f.activePrompts)
+          prompt.deferred.resolve({
+            stopReason: scenario === "closing" ? "cancelled" : "end_turn",
+          });
+        await running;
+        const first = observed.events.find((e) => e.type === "assistant.message");
+        expect(phases().map((e) => e.data)).toEqual(
+          promote ? [{ messageId: first?.data.messageId, phase: "final_answer" }] : [],
+        );
+      } finally {
+        await session.stop();
+        await observed.done;
+        await f.adapter.close();
+      }
+    },
+  );
+
+  it("never promotes pre-tool progress notes separated by thought chunks before a tool starts", async () => {
+    const f = await openControlled();
+    const session = await f.adapter.startSession(f.context);
+    const observed = observe(session.events);
+    try {
+      const running = session.execute(f.turn("Check config and run tests"));
+      await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
+      f.handlers.update("root-session", {
+        sessionUpdate: "agent_message_chunk",
+        content: { text: "Let me check the config first.", type: "text" },
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "agent_thought_chunk",
+        content: { text: "Now running the tests.", type: "text" },
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "agent_message_chunk",
+        content: { text: "Now I'll run the test suite.", type: "text" },
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "tool_call",
+        title: "run_command",
+        kind: "execute",
+        toolCallId: "test-cmd",
+        status: "completed",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "agent_message_chunk",
+        content: { text: "All tests pass.", type: "text" },
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 10000,
+        used: 500,
+      });
+      f.activePrompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await running;
+      expect(observed.events.filter((e) => e.type === "assistant.message.phase")).toEqual([]);
+    } finally {
+      await session.stop();
+      await observed.done;
+      await f.adapter.close();
+    }
+  });
+
   it("flushes assistant and reasoning immediately on reply-ended without duplicating at prompt finish", async () => {
     const f = await openControlled();
     const session = await f.adapter.startSession(f.context);

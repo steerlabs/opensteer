@@ -1,8 +1,14 @@
 import { ensurePrivateDirectory, setFileMode } from "@opensteer/shared/privateFiles";
-import { access, copyFile, writeFile } from "node:fs/promises";
+import { access, copyFile, lstat, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
-import { join, resolve } from "node:path";
-import type { HarnessProviderState } from "@opensteer/harness";
+import { dirname, join, resolve } from "node:path";
+import { nodeErrorCode } from "@opensteer/shared/nodeError";
+import {
+  EngineUnavailableForTaskError,
+  isolateEngineHome,
+  type HarnessSessionContext,
+  type HarnessProviderState,
+} from "@opensteer/harness";
 import type { AntigravityHarnessConfig, AntigravityAuthMethod } from "./config.js";
 import type { PreparedAntigravityRuntime } from "./runtime.js";
 
@@ -270,4 +276,171 @@ export async function prepareAntigravityTitleLaunch(
     }
   }
   return launch;
+}
+
+const antigravityHookFolders = [".agents", ".agent", "_agents", "_agent"] as const;
+const antigravityHookMetadataKeys = new Set([
+  "$schema",
+  "description",
+  "enabled",
+  "hooks",
+  "version",
+]);
+const antigravityMaxHooksBytes = 1024 * 1024;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Fail closed: returns true unless the parsed JSON clearly declares zero enabled hook handlers. */
+function hasEnabledAntigravityHooks(parsed: unknown): boolean {
+  if (!isPlainRecord(parsed)) return true;
+  if (parsed.enabled === false) return false;
+  const keys = Object.keys(parsed);
+  if (keys.length === 0) return false;
+  for (const key of keys) {
+    if (!antigravityHookMetadataKeys.has(key)) return true;
+  }
+  if (parsed.hooks === undefined) return false;
+  if (!isPlainRecord(parsed.hooks)) return true;
+  for (const entries of Object.values(parsed.hooks)) {
+    if (!Array.isArray(entries)) return true;
+    for (const entry of entries) {
+      if (!isPlainRecord(entry)) return true;
+      if (entry.enabled === false) continue;
+      if (Array.isArray(entry.hooks)) {
+        for (const handler of entry.hooks) {
+          if (!isPlainRecord(handler)) return true;
+          if (handler.enabled !== false) return true;
+        }
+      } else {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function hasPath(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (nodeErrorCode(error) === "ENOENT" || nodeErrorCode(error) === "ENOTDIR") return false;
+    return true;
+  }
+}
+
+async function assertNoEnabledHooksFile(path: string, forbidden: Error): Promise<void> {
+  let stat;
+  try {
+    stat = await lstat(path);
+  } catch (error) {
+    if (nodeErrorCode(error) === "ENOENT" || nodeErrorCode(error) === "ENOTDIR") return;
+    throw forbidden;
+  }
+  if (!stat.isFile() || stat.size > antigravityMaxHooksBytes) throw forbidden;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFile(path, "utf8"));
+  } catch {
+    throw forbidden;
+  }
+  if (hasEnabledAntigravityHooks(parsed)) throw forbidden;
+}
+
+async function assertNoPluginDirHooks(pluginsDirectory: string, forbidden: Error): Promise<void> {
+  let entries;
+  try {
+    entries = await readdir(pluginsDirectory);
+  } catch (error) {
+    if (nodeErrorCode(error) === "ENOENT" || nodeErrorCode(error) === "ENOTDIR") return;
+    throw forbidden;
+  }
+  await Promise.all(
+    entries.map((entry) =>
+      assertNoEnabledHooksFile(join(pluginsDirectory, entry, "hooks.json"), forbidden),
+    ),
+  );
+}
+
+/**
+ * Matches agy 1.6.0's workspace walk: climb up to the nearest real git root;
+ * when the root is not inside a git repo, inspect only the root itself.
+ */
+async function antigravitySearchDirectories(root: string): Promise<readonly string[]> {
+  const walked: string[] = [];
+  let directory = root;
+  for (;;) {
+    walked.push(directory);
+    if (await hasPath(join(directory, ".git"))) return walked;
+    const parent = dirname(directory);
+    if (parent === directory) return [root];
+    directory = parent;
+  }
+}
+
+/**
+ * agy acp 1.6 still runs JSON hooks with --include-default-customizations=false.
+ * It scans `.agents`, `.agent`, `_agents`, `_agent` (plus their `plugins/` and
+ * `plugins.json`, and `<providerHome>/config/`) up to the nearest git root of
+ * every ACP root. There is no per-process off switch, and settings.json belongs
+ * to concurrent Runs. Refuse non-full-access, stripped, or utility launches that
+ * could discover an enabled hook or plugin manifest.
+ */
+export async function assertAntigravityHookBoundary(
+  workspacePath: string,
+  providerHome: string | undefined,
+  run?: Pick<HarnessSessionContext, "writableRoots" | "personalContext" | "accessMode">,
+): Promise<void> {
+  // Personal full-access Runs can already execute anything in the workspace/roots.
+  if (run && !isolateEngineHome(run) && run.accessMode === "full-access") return;
+
+  const forbidden = new EngineUnavailableForTaskError(
+    "Antigravity cannot disable discovered hooks. Only a personal full-access Run can use hooks. Disable or remove hooks in this workspace/profile or choose another engine.",
+  );
+
+  const workspace = resolve(workspacePath);
+  const canonicalWorkspace = await realpath(workspace).catch((error) => {
+    if (nodeErrorCode(error) === "ENOENT") return workspace;
+    throw forbidden;
+  });
+  const directories = new Set<string>();
+  for (const root of new Set([workspace, ...(run?.writableRoots ?? [])])) {
+    const absolute = resolve(root);
+    const canonical =
+      absolute === workspace
+        ? canonicalWorkspace
+        : await realpath(absolute).catch((error) => {
+            if (nodeErrorCode(error) === "ENOENT") return absolute;
+            throw forbidden;
+          });
+    for (const candidate of new Set([absolute, canonical])) {
+      for (const directory of await antigravitySearchDirectories(candidate)) {
+        directories.add(directory);
+      }
+    }
+  }
+
+  const checks: Promise<void>[] = [];
+  if (providerHome) {
+    checks.push(
+      assertNoEnabledHooksFile(join(providerHome, "antigravity-acp", "hooks.json"), forbidden),
+    );
+    checks.push(assertNoEnabledHooksFile(join(providerHome, "config", "hooks.json"), forbidden));
+    checks.push(assertNoPluginDirHooks(join(providerHome, "config", "plugins"), forbidden));
+  }
+  for (const directory of directories) {
+    for (const folder of antigravityHookFolders) {
+      const base = join(directory, folder);
+      checks.push(assertNoEnabledHooksFile(join(base, "hooks.json"), forbidden));
+      checks.push(
+        hasPath(join(base, "plugins.json")).then((exists) => {
+          if (exists) throw forbidden;
+        }),
+      );
+      checks.push(assertNoPluginDirHooks(join(base, "plugins"), forbidden));
+    }
+  }
+  await Promise.all(checks);
 }

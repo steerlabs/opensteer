@@ -26,6 +26,7 @@ import {
   taskStartsFreshMigrationName,
   unifiedPhonesMigrationName,
   usageLimitRecoveryMigrationName,
+  messagePhaseMigrationName,
 } from "./migrations.js";
 import type {
   AppKvTable,
@@ -205,6 +206,7 @@ const fixtureSchemaMigrations = new Set<string>([
   taskStartsFreshMigrationName,
   unifiedPhonesMigrationName,
   usageLimitRecoveryMigrationName,
+  messagePhaseMigrationName,
 ]);
 
 export async function initializePluginHistory(

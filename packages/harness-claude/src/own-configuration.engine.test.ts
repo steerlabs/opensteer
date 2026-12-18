@@ -281,7 +281,12 @@ async function personalSetup(allow: readonly string[]) {
       hooks: {
         PreToolUse: [
           {
-            hooks: [{ command: `touch "${projectHookMarker}"`, type: "command" }],
+            hooks: [
+              {
+                command: `printf "%s|%s" "$PWD" "$CLAUDE_PROJECT_DIR" > "${projectHookMarker}"`,
+                type: "command",
+              },
+            ],
             matcher: ".*",
           },
         ],
@@ -293,6 +298,19 @@ async function personalSetup(allow: readonly string[]) {
     join(project, ".claude", "settings.local.json"),
     JSON.stringify({
       env: { OPENSTEER_LOCAL_SETTING: "local-setting-applied" },
+      hooks: {
+        Stop: [
+          {
+            hooks: [
+              {
+                type: "command",
+                command:
+                  "if [ ! -f .stop-seen ]; then touch .stop-seen; echo 'Please continue' >&2; exit 2; fi",
+              },
+            ],
+          },
+        ],
+      },
     }),
   );
   await writeFile(join(project, "CLAUDE.md"), "Project CLAUDE.md marker 7f3a.");
@@ -409,13 +427,32 @@ async function runOnce(input: {
       store: { directory: join(state, "store"), id: "own-configuration" },
     },
     signal: AbortSignal.timeout(180_000),
-    skills: { skills: [] },
+    skills: {
+      skills:
+        input.accessMode === "full-access"
+          ? [
+              {
+                plugin: null,
+                localName: "sample",
+                fullName: "sample",
+                path: join(state, "sample"),
+              },
+            ]
+          : [],
+    },
     threadId,
     threadStateDirectory,
     workspacePath: setup.project,
     wrapProcessLaunch: (launch) => launch,
     writableRoots: [setup.project],
   };
+  if (input.accessMode === "full-access") {
+    await mkdir(join(state, "sample"));
+    await writeFile(
+      join(state, "sample", "SKILL.md"),
+      "---\nname: sample\ndescription: Test.\n---\n",
+    );
+  }
   const session = await adapter.startSession(context);
   const events: HarnessEvent[] = [];
   const observing = (async () => {
@@ -468,6 +505,23 @@ const exists = (path: string) =>
   );
 const read = (path: string) => readFile(path, "utf8").catch(() => undefined);
 
+it("runs only full-access workspace hooks from the real project with a selected skill", async () => {
+  const { events, setup } = await runOnce({
+    accessMode: "full-access",
+    personalContext: true,
+    allow: [],
+    script: () => [{ name: "Bash", input: { command: "echo hello", description: "Say hello" } }],
+  });
+  expect(events.find((e) => e.type === "run.failed")).toBeUndefined();
+  expect(await exists(setup.hookMarker)).toBe(false);
+  expect(await read(setup.projectHookMarker)).toBe(`${setup.project}|${setup.project}`);
+  const replies = events.filter((e) => e.type === "assistant.message");
+  expect(replies).toHaveLength(2);
+  expect(events.filter((e) => e.type === "assistant.message.phase").map((e) => e.data)).toEqual([
+    { messageId: replies[0]?.data.messageId, phase: "final_answer" },
+  ]);
+}, 240_000);
+
 it("enforces the Opensteer runtime boundary on a personal-context Supervised task too", async () => {
   const { api, events, init, requests, servers, setup } = await runOnce({
     accessMode: "approval-required",
@@ -494,6 +548,7 @@ it("enforces the Opensteer runtime boundary on a personal-context Supervised tas
   expect(await read(join(setup.project, "marker.txt"))).toBe("||");
   expect(await exists(setup.hookMarker)).toBe(false);
   expect(await exists(setup.projectHookMarker)).toBe(false);
+  expect(await exists(join(setup.project, ".stop-seen"))).toBe(false);
   // Only Opensteer's Agent home instructions reach the model, never ambient Claude settings/memory/CLAUDE.md.
   const sent = api.requests.join("\n");
   expect(sent).not.toContain("Person user CLAUDE.md marker 41c8.");
@@ -562,6 +617,7 @@ it("runs a task a connected agent or a chat started with none of the person's co
   // the project's, and the Bash command ran with none of their user/project/local env settings.
   expect(await exists(setup.hookMarker)).toBe(false);
   expect(await exists(setup.projectHookMarker)).toBe(false);
+  expect(await exists(join(setup.project, ".stop-seen"))).toBe(false);
   expectOpensteerServers(servers);
   expect(await read(join(setup.project, "marker.txt"))).toBe("||");
   // (C) None of their instructions, auto-memory, rules, agent, command, skill, style or plugin.

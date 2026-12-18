@@ -37,7 +37,7 @@ import {
   recoverLostRunTransaction,
   recoverPreStartBrokenSessionTransaction,
 } from "./run-recovery.js";
-import { moveTranscriptMessageToTail } from "./message-visibility.js";
+import { moveTranscriptMessageToTail, syncTranscriptMessage } from "./message-visibility.js";
 import { clearThreadStartHold, confirmThreadUnconfirmedStop } from "./execution-recovery.js";
 import { sqlPayloadFlag, wakeParkedSteersIfAny } from "./steer-delivery.js";
 import {
@@ -82,7 +82,7 @@ import {
 import { requestInsert } from "./request-store.js";
 import { enqueueChannelConversationStatus, enqueueChannelReply } from "./channel-deliveries.js";
 import { executionBindingHolds, refuseExecutionBinding } from "./execution-authority.js";
-import { runReply } from "./run-reply.js";
+import { runAnswers, undeliveredRunAnswers } from "./run-reply.js";
 import {
   revokeRunGrants,
   runHasActiveGrant,
@@ -201,6 +201,7 @@ async function publishRunnerMessage(
     seedInRun: false,
     assigned: false,
     direct: row.addressedToUserId !== null,
+    phase: row.phase,
   });
   if (published !== row.published)
     await tx.updateTable("messages").set({ published }).where("id", "=", row.id).execute();
@@ -313,6 +314,7 @@ async function applyEventProjection(
         content: jsonValue(event.data.content),
         id: event.data.messageId,
         kind: "assistant",
+        ...(event.data.phase ? { phase: event.data.phase } : {}),
         published: true,
         runId: event.runId,
         sequence: thread.nextMessageSequence,
@@ -859,6 +861,26 @@ async function applyEventProjection(
     case "assistant.message":
       close(event.data.messageId);
       break;
+    case "assistant.message.phase": {
+      // Promote-only to `final_answer`; never demote and never bump `messages.revision`.
+      if (event.data.phase === "final_answer" && event.runId) {
+        const updated = await transaction
+          .updateTable("messages")
+          .set({ phase: "final_answer" })
+          .where("id", "=", event.data.messageId)
+          .where("runId", "=", event.runId)
+          .where("threadId", "=", event.threadId)
+          .where("kind", "=", "assistant")
+          .where("addressedToUserId", "is", null)
+          .where(sql<boolean>`phase is distinct from 'final_answer'`)
+          .returning("id")
+          .executeTakeFirst();
+        if (updated) {
+          await syncTranscriptMessage(transaction, updated.id);
+        }
+      }
+      break;
+    }
     case "tool.started":
     case "tool.completed": {
       if (event.data.nodeId)
@@ -1055,23 +1077,28 @@ async function projectRunPhase(
   const completionChanged = holdsCompletion !== run.backgroundHoldsCompletion;
   const now = executionDate(transaction);
   const replyTarget = run.replyTarget ? ReplyTargetSchema.parse(run.replyTarget) : null;
-  const reply =
+  const answers =
     background && replyTarget?.kind === "channel"
-      ? await runReply(transaction, {
+      ? await runAnswers(transaction, {
           id: event.runId,
           threadId: run.threadId,
         })
-      : null;
-  const deliver = reply !== null && reply.id !== run.turnReplyMessageId;
+      : [];
+  const terminal = answers.at(-1) ?? null;
+  const pendingReplies =
+    answers.length > 0
+      ? await undeliveredRunAnswers(transaction, answers, run.turnReplyMessageId)
+      : [];
+  const advanceTurnReply = terminal !== null && terminal.id !== run.turnReplyMessageId;
   await transaction
     .updateTable("runs")
     .set({
       ...(phaseChanged ? { phase: event.data.phase } : {}),
       ...(completionChanged ? { backgroundHoldsCompletion: holdsCompletion } : {}),
       backgroundDeadlineAt: background ? new Date(now.getTime() + runBackgroundMaxMs) : null,
-      ...(deliver
+      ...(advanceTurnReply
         ? {
-            turnReplyMessageId: reply.id,
+            turnReplyMessageId: terminal.id,
           }
         : {}),
     })
@@ -1101,14 +1128,16 @@ async function projectRunPhase(
       status: "completed",
     });
   }
-  if (deliver && replyTarget?.kind === "channel") {
-    await enqueueChannelReply(transaction, {
-      content: reply.content,
-      conversationId: replyTarget.conversationId,
-      links,
-      messageId: reply.id,
-      threadId: run.threadId,
-    });
+  if (pendingReplies.length > 0 && replyTarget?.kind === "channel") {
+    for (const reply of pendingReplies) {
+      await enqueueChannelReply(transaction, {
+        content: reply.content,
+        conversationId: replyTarget.conversationId,
+        links,
+        messageId: reply.id,
+        threadId: run.threadId,
+      });
+    }
   }
   if (wakingAssignment)
     await deliverConversationInputsInTransaction(transaction, event.runId, true);
@@ -1317,7 +1346,9 @@ export async function commitRunnerEvent(
         // and must keep reasoning flushed while winding down so live text hands off to
         // durable history instead of vanishing when its streams close.
         const flushedFromLiveAttempt =
-          (event.type === "assistant.message" || event.type === "reasoning.completed") &&
+          (event.type === "assistant.message" ||
+            event.type === "assistant.message.phase" ||
+            event.type === "reasoning.completed") &&
           attempt.endedAt === null;
         if (
           authority.kind === "superseded" &&

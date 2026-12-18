@@ -13333,3 +13333,75 @@ it.each(["stop", "idle"])(
     }
   },
 );
+
+it("remaps assistant.message.phase across live streaming IDs and gates phases on Host support", async () => {
+  const driverMessageId = createId("message");
+  const unstreamedId = createId("message");
+  const unknownId = createId("message");
+  const reported: HarnessEvent[] = [
+    { type: "assistant.delta", data: { text: "Full report" } },
+    {
+      type: "assistant.message",
+      data: {
+        messageId: driverMessageId,
+        content: [{ type: "text", text: "Full report" }],
+      },
+    },
+    {
+      type: "assistant.message.phase",
+      data: { messageId: driverMessageId, phase: "final_answer" },
+    },
+    {
+      type: "assistant.message.phase",
+      data: { messageId: unknownId, phase: "final_answer" },
+    },
+    {
+      type: "assistant.message",
+      data: {
+        messageId: unstreamedId,
+        content: [{ type: "text", text: "Double checked everything." }],
+        phase: "commentary",
+      },
+    },
+  ];
+
+  const runWithHostSupport = async (supported: boolean) => {
+    const registry = new HarnessRegistry();
+    registry.registerDriver(
+      new FakeHarnessDriver("scripted-driver", () => new ScriptedHarnessSession(reported)),
+    );
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({ environmentId, registry });
+    const sent: RunnerOperationalReport[] = [];
+    const sink: RunnerMessageSink = { send: async (message) => void sent.push(message) };
+    try {
+      runtime.setHostMessagePhaseEvents(supported);
+      const command = executeCommand(environmentId, "scripted-driver");
+      await reconcile(registry, command);
+      await expect(runtime.handleCommand(command, sink)).resolves.toEqual({ status: "accepted" });
+      await waitUntil(() => hasEvent(sent, "run.completed"));
+      return sent.flatMap((message) => (message.type === "runner.event" ? [message.event] : []));
+    } finally {
+      await runtime.close();
+    }
+  };
+
+  const supportedEvents = await runWithHostSupport(true);
+  const supportedMessages = supportedEvents.filter((event) => event.type === "assistant.message");
+  const promotions = supportedEvents.filter((event) => event.type === "assistant.message.phase");
+  expect(supportedMessages).toHaveLength(2);
+  // The streamed reply received a Runner-minted messageId different from driverMessageId.
+  expect(supportedMessages[0]!.data.messageId).not.toBe(driverMessageId);
+  expect(promotions).toHaveLength(1);
+  expect(promotions[0]!.data).toEqual({
+    messageId: supportedMessages[0]!.data.messageId,
+    phase: "final_answer",
+  });
+  expect(supportedMessages[1]!.data.phase).toBe("commentary");
+
+  const legacyEvents = await runWithHostSupport(false);
+  const legacyMessages = legacyEvents.filter((event) => event.type === "assistant.message");
+  expect(legacyMessages).toHaveLength(2);
+  expect(legacyEvents.filter((event) => event.type === "assistant.message.phase")).toHaveLength(0);
+  for (const msg of legacyMessages) expect("phase" in msg.data).toBe(false);
+});

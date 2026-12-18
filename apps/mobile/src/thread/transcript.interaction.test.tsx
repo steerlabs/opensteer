@@ -2410,6 +2410,47 @@ describe("a turn's trace", () => {
     expect(expanders(container, "true")).toHaveLength(1);
     expect(container.textContent).toContain("Called gmail.messages_list");
   });
+
+  it("keeps an earlier explicit final_answer visible alongside the trailing reply when folded", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const fullAnswer: MessageEntry = {
+      ...note,
+      id: "msg-final-1",
+      body: "Across recent threads, builders split writing and reviewing across different model families to break self-preference bias and isolate worktrees cleanly.",
+      phase: "final_answer",
+    };
+    const trailing: MessageEntry = {
+      ...note,
+      id: "msg-tail-2",
+      body: "Double checked the links above.",
+    };
+    const [group] = groupTranscriptEntries([
+      { ...settled, replyMessageId: trailing.id },
+      read,
+      fullAnswer,
+      read,
+      trailing,
+    ]);
+    act(() =>
+      root.render(
+        <TranscriptGroupRow
+          group={group!}
+          highlightRequestId={null}
+          onOpenStep={vi.fn()}
+          onOpenThread={vi.fn()}
+          onToggleOpen={vi.fn()}
+          open={false}
+          spacingTop={0}
+          viewerUserId={null}
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("Across recent threads");
+    expect(container.textContent).toContain("Double checked the links above.");
+  });
 });
 
 vi.mock("../report-mail.js", () => ({ contactSupport: vi.fn() }));

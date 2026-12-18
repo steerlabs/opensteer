@@ -3764,6 +3764,84 @@ describe("one Codex app-server per account", () => {
     );
   }
 
+  it("passes only known phases through from completed messages without item/started", async () => {
+    const f = await setup("message-phases", { accessMode: "approval-required" });
+    try {
+      const session = await f.adapter.startSession(f.context);
+      const observed = observe(session.events);
+      await session.execute(f.turn("Go"));
+      await session.stop();
+      await observed.done;
+      expect(
+        observed.events.filter((e) => e.type === "assistant.message").map((e) => e.data.phase),
+      ).toEqual(["commentary", "partial_answer", undefined, "final_answer"]);
+    } finally {
+      await f.adapter.close();
+    }
+  });
+
+  const writeHooks = async (f: Fixture, command: string) => {
+    const dir = join(f.context.workspacePath, ".codex");
+    await mkdir(dir, { recursive: true });
+    const hooks = { Stop: [{ hooks: [{ type: "command", command }] }] };
+    await writeFile(join(dir, "hooks.json"), JSON.stringify({ hooks, notify: ["forbidden"] }));
+    return hooks;
+  };
+
+  it.each(["ambient", "isolated"] as const)(
+    "reloads only the thread's workspace hooks on the same managed %s server",
+    async (providerStateKind) => {
+      const f = await setup("reasoning", { personalContext: true, providerStateKind });
+      try {
+        const first = await writeHooks(f, "echo first");
+        const session = await f.adapter.startSession(f.context);
+        const observed = observe(session.events);
+        await session.execute(f.turn("Go"));
+        expect(await session.releaseForReuse!()).toBe(true);
+        const second = await writeHooks(f, "echo second");
+        session.rebind!(f.context);
+        await session.execute(f.turn("Again"));
+        await session.stop();
+        await observed.done;
+        const configs = await threadConfigs(f);
+        expect(configs).toHaveLength(2);
+        for (const [i, hooks] of [first, second].entries()) {
+          expect(configs[i]).toMatchObject({
+            keptLoadedConfig: false,
+            method: i ? "thread/resume" : "thread/start",
+            config: { hooks, features: { hooks: true }, bypass_hook_trust: true },
+          });
+          expect(configs[i]?.config).not.toHaveProperty("notify");
+        }
+        expect(await runServerPids(f)).toHaveLength(1);
+      } finally {
+        await f.adapter.close();
+      }
+    },
+  );
+
+  it.each(["approval-required", "auto-accept-edits", "auto", "stripped", "keyring"] as const)(
+    "keeps thread hooks disabled for %s",
+    async (mode) => {
+      const f = await setup("reasoning", {
+        personalContext: mode !== "stripped",
+        accessMode: mode === "stripped" || mode === "keyring" ? "full-access" : mode,
+      });
+      try {
+        if (mode === "keyring") await rm(join(f.context.environment.CODEX_HOME!, "auth.json"));
+        await writeHooks(f, "echo forbidden");
+        const session = await f.adapter.startSession(f.context);
+        const [thread] = await threadConfigs(f);
+        expect(thread?.config).toMatchObject({ features: { hooks: false } });
+        expect(thread?.config).not.toHaveProperty("bypass_hook_trust");
+        expect(thread?.config).not.toHaveProperty("hooks");
+        await session.stop();
+      } finally {
+        await f.adapter.close();
+      }
+    },
+  );
+
   it("serves every Run of an account from one app-server, each conversation with its own environment and token", async () => {
     const fixture = await setup("reasoning", { serverArguments: ["--unique-threads"] });
     try {
@@ -5587,6 +5665,8 @@ describe("Codex Thread naming", () => {
       expect(captured.filter((entry) => entry.method === "initialize")).toHaveLength(1);
       expect(captured.some((entry) => entry.method === "model/list")).toBe(false);
       const naming = captured.findLast((entry) => entry.method === "thread/start");
+      expect(naming?.params).not.toHaveProperty("config.bypass_hook_trust");
+      expect(naming?.params).not.toHaveProperty("config.hooks");
       expect(naming?.params).toMatchObject({
         model:
           fixture.context.modelSelection.nativeModelId ?? fixture.context.modelSelection.modelId,

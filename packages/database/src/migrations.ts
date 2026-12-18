@@ -152,6 +152,7 @@ import { applyTaskGroupOrder, taskGroupOrderMigrationName } from "./task-group-o
 import { applyTaskGroups, taskGroupsMigrationName } from "./task-groups-migration.js";
 export { taskGroupOrderMigrationName } from "./task-group-order-migration.js";
 export const usageLimitRecoveryMigrationName = "0221_usage_limit_recovery";
+export const messagePhaseMigrationName = "0222_message_phase";
 export { taskGroupsMigrationName } from "./task-groups-migration.js";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
@@ -1778,6 +1779,14 @@ export function migrationProvider(options?: {
                         and id not in (select id from dropped_attention)
                     ) listed
                     where exists (select 1 from retired);
+                  `.execute(database);
+                },
+              },
+              [messagePhaseMigrationName]: {
+                async up(database) {
+                  await sql`
+                    alter table messages add column if not exists phase text
+                      check (phase in ('commentary', 'partial_answer', 'final_answer'));
                   `.execute(database);
                 },
               },

@@ -8,6 +8,7 @@ import {
   DelegationIdSchema,
   ExecutionNodeIdSchema,
   MessageIdSchema,
+  MessagePhaseSchema,
   MessageViewSchema,
   MessageAuthorViewSchema,
   MessageEditViewSchema,
@@ -152,6 +153,8 @@ export const TranscriptItemSchema = z.discriminatedUnion("kind", [
     messageKind: z.enum(["assistant", "input", "continuation"]).optional(),
     /** Explicitly addressed to the person (`send_to_person`); never folded into a Run's steps. */
     direct: z.boolean().optional(),
+    /** Semantic phase reported or promoted for an assistant reply. */
+    phase: MessagePhaseSchema.optional().catch(undefined),
     author: MessageAuthorViewSchema.optional(),
     edit: MessageEditViewSchema.optional(),
     delivery: z

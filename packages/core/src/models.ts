@@ -204,6 +204,8 @@ export const RunnerCapabilitySchema = z.enum([
   "agent-session-guards-v1",
   // Emits durable `run.retry` events when the Host acknowledges `runRetryEvents: true` on welcome.
   "run-retry-v1",
+  // Emits `phase` on `assistant.message` and durable `assistant.message.phase` promotion events when the Host acknowledges `messagePhaseEvents: true`.
+  "message-phase-v1",
   // Reports when a starting Run finished engine startup and dispatched its prompt (`runner.run-working`).
   "run-working-v1",
   "run-placement-v1",

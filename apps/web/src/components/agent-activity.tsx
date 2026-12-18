@@ -628,7 +628,13 @@ export const AgentTranscript = memo(function AgentTranscript({
           44 + Math.max(1, messageKind === "input" ? Math.min(20, lines(body)) : lines(body)) * 22
         );
       }
-      if (group.kind === "turn") return 60 + Math.max(2, lines(group.turn.reply?.body ?? "")) * 22;
+      if (group.kind === "turn") {
+        const answerLines = (group.turn.answers ?? []).reduce(
+          (total, answer) => total + lines(answer.body),
+          0,
+        );
+        return 60 + Math.max(2, answerLines + lines(group.turn.reply?.body ?? "")) * 22;
+      }
       return 84;
     },
     [rows],
@@ -900,6 +906,7 @@ function sameGroup(left: TranscriptGroup, right: TranscriptGroup): boolean {
   return (
     a.run === b.run &&
     a.reply === b.reply &&
+    same(a.answers, b.answers) &&
     a.runId === b.runId &&
     a.continued === b.continued &&
     a.since === b.since &&
@@ -1350,8 +1357,16 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
           )}
         </div>
       ) : null}
+      {view.answers.map((answer) => (
+        <ReplyBubble arrived={false} key={answer.id} message={answer} turnKey={null} />
+      ))}
       {view.reply ? (
-        <ReplyBubble arrived={typed.current} message={view.reply} turnKey={turnKey} />
+        <ReplyBubble
+          arrived={typed.current}
+          key={view.reply.id}
+          message={view.reply}
+          turnKey={turnKey}
+        />
       ) : composing ? (
         <Typing turnKey={turnKey} />
       ) : startHold !== null ? (
@@ -1954,10 +1969,27 @@ function TurnContent({
     return turnTrace(workRows(entries ?? turn.work, { active }), turn);
   }, [active, entries, folded, turn]);
   const agents = useTurnAgents(turn, folded);
+  const answerIds = useMemo(
+    () => new Set((turn.answers ?? []).map((answer) => answer.id)),
+    [turn.answers],
+  );
+  const replyIds = useMemo(() => {
+    if (!status || active) return undefined;
+    const anchorId =
+      turn.reply?.id ??
+      (turn.answers && turn.answers.length > 0
+        ? turn.work.findLast((entry) => entry.kind === "message")?.id
+        : undefined);
+    const ids = [
+      ...(turn.answers ?? []).map((answer) => answer.id),
+      ...(anchorId ? [anchorId] : []),
+    ];
+    return ids.length > 0 ? ids : undefined;
+  }, [active, status, turn.answers, turn.reply, turn.work]);
   const trace = traceWindow(items, {
     showAll: folded || showAll,
     keep: reveal,
-    replyId: status && !active ? turn.reply?.id : undefined,
+    replyIds,
   });
   const lastWord = active
     ? null
@@ -2005,7 +2037,7 @@ function TurnContent({
         if (row.kind === "note") {
           return (
             <Reply
-              copyable={item === lastWord}
+              copyable={item === lastWord || (!active && answerIds.has(row.entry.id))}
               key={row.key}
               message={row.entry}
               streaming={live && row.entry.streaming === true}

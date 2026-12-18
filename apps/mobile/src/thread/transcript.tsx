@@ -520,10 +520,23 @@ function ConversationTurn(props: {
       ) : null}
       {turn.source ? <TurnSource source={turn.source} onOpenThread={props.onOpenThread} /> : null}
       <ConversationAgents live={props.live} turn={turn} />
+      {view.answers.map((answer) => (
+        <ReplyBubble
+          arrived={false}
+          continued
+          key={answer.id}
+          message={answer}
+          onActivity={onActivity}
+          onReply={props.onReply}
+          showSurfaces={false}
+          turnKey={null}
+        />
+      ))}
       {view.reply !== null ? (
         <ReplyBubble
           arrived={typed.current}
           continued={props.continued}
+          key={view.reply.id}
           turn={turn}
           turnKey={props.turnKey}
           message={view.reply}
@@ -580,6 +593,7 @@ function ConversationTurn(props: {
 function ReplyBubble(props: {
   readonly arrived?: boolean;
   readonly continued: boolean;
+  readonly showSurfaces?: boolean;
   readonly turn?: Turn;
   readonly turnKey: string | null;
   readonly message: MessageEntry;
@@ -633,7 +647,8 @@ function ReplyBubble(props: {
       <MessagePages pages={message.pages ?? []} />
       <MessagePlaces places={message.places ?? []} />
       {/* The record of a finished reply; while its Run works, the conversation's header follows it. */}
-      {props.turn === undefined || turnState(props.turn) === "settled" ? (
+      {props.showSurfaces !== false &&
+      (props.turn === undefined || turnState(props.turn) === "settled") ? (
         <ReplySurfaces
           turn={props.turn ?? { runId: message.runId, work: [] }}
           turnKey={props.turnKey}
@@ -903,10 +918,31 @@ function TurnRows(
     held.current = next;
     return drawn;
   }, [active, closed, props.entries, turn]);
-  const replyId = status && !active ? turn.reply?.id : undefined;
+  const answerIds = useMemo(
+    () => new Set((turn.answers ?? []).map((answer) => answer.id)),
+    [turn.answers],
+  );
+  const replyIds = useMemo(() => {
+    if (!status || active) return undefined;
+    const anchorId =
+      turn.reply?.id ??
+      (turn.answers && turn.answers.length > 0
+        ? turn.work.findLast((entry) => entry.kind === "message")?.id
+        : undefined);
+    const ids = [
+      ...(turn.answers ?? []).map((answer) => answer.id),
+      ...(anchorId ? [anchorId] : []),
+    ];
+    return ids.length > 0 ? ids : undefined;
+  }, [active, status, turn.answers, turn.reply, turn.work]);
   const shown = useMemo(
-    () => traceWindow(items, { showAll: closed || showAll, keep: props.reveal ?? null, replyId }),
-    [closed, items, props.reveal, showAll, replyId],
+    () =>
+      traceWindow(items, {
+        showAll: closed || showAll,
+        keep: props.reveal ?? null,
+        replyIds,
+      }),
+    [closed, items, props.reveal, replyIds, showAll],
   );
   const drawnItems = useMemo(() => withAgentsInTrace(shown.items, agents), [agents, shown.items]);
   const cards = useMemo(
@@ -1024,7 +1060,10 @@ function TurnRows(
               const content = (
                 <WorkRowView
                   active={active}
-                  answer={row === lastWord}
+                  answer={
+                    row === lastWord ||
+                    (!active && row.kind === "note" && answerIds.has(row.entry.id))
+                  }
                   {...(surfacesInReply && row === lastWord ? { surfaces: props.surfaces } : {})}
                   highlightRequestId={highlightRequestId}
                   live={props.live}

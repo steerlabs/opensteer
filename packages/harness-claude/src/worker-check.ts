@@ -130,6 +130,7 @@ async function examineTurn(examination: ClaudeRelayExamination): Promise<WorkerE
         pathToClaudeCodeExecutable: executable,
         persistSession: false,
         settingSources: [],
+        settings: { disableAllHooks: true },
         skills: [],
         strictMcpConfig: true,
         tools: [],
