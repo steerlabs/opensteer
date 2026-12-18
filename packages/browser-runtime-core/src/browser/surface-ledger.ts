@@ -111,6 +111,8 @@ interface SurfaceLedgerOptions {
      */
     woke?: { readonly from: string; readonly itself: boolean },
   ) => string | undefined | void;
+  /** Makes a popup of one of the session's pages reachable as it is created. */
+  claimPopup?: (targetId: string, openerId: string) => void;
   /** `asleep`: the ledger put the tab to sleep; its target ends, the tab does not. */
   releaseTarget?: (targetId: string, asleep?: boolean) => void;
   /** The size the session starts at, until the person's view gives it one. */
@@ -403,8 +405,12 @@ export class SurfaceLedger {
   private discoveries = 0;
   private activeId: BrowserSurfaceId | null = null;
   private readonly adoptedTargetIds = new Set<string>();
+  /** Popups of this session's pages, by target, until their own pages are registered. */
+  private readonly popupTargetIds = new Set<string>();
+  private stopPopups: (() => void) | undefined;
   private readonly releaseTarget: SurfaceLedgerOptions["releaseTarget"];
   private readonly claimTarget: SurfaceLedgerOptions["claimTarget"];
+  private readonly claimPopup: SurfaceLedgerOptions["claimPopup"];
   private readonly beforeResize: SurfaceLedgerOptions["beforeResize"];
   private closed = false;
   private tearingDown = false;
@@ -449,12 +455,33 @@ export class SurfaceLedger {
       .catch(() => undefined);
   };
 
+  /**
+   * A popup is its opener's session's from birth, so that session's agents keep it however late
+   * its page arrives and whatever its opener does meanwhile.
+   */
+  private readonly onPopup = (targetId: string, openerId: string) => {
+    if (this.closed || this.tearingDown) return;
+    // A page this session is still taking in is its own already: it can open one as it loads.
+    const ours =
+      this.surfaceIdsByTarget.has(openerId) ||
+      this.adoptedTargetIds.has(openerId) ||
+      this.popupTargetIds.has(openerId);
+    if (!ours) return;
+    this.popupTargetIds.add(targetId);
+    try {
+      this.claimPopup?.(targetId, openerId);
+    } catch {
+      // Registering its page claims it again, and refuses a page that may not be claimed.
+    }
+  };
+
   constructor(context: BrowserContext, options: SurfaceLedgerOptions = {}) {
     this.context = context;
     this.navigationVersion = options.navigationVersion;
     this.initialSurfaceId = options.initialSurfaceId;
     this.creationOrigin = options.creationOrigin ?? "person";
     this.claimTarget = options.claimTarget;
+    this.claimPopup = options.claimPopup;
     this.releaseTarget = options.releaseTarget;
     this.beforeResize = options.beforeResize;
     this.pages = options.pages ?? new PageOwnership();
@@ -477,6 +504,7 @@ export class SurfaceLedger {
     this.started = true;
     this.pages.attachSession(this.context, this.session);
     this.context.onPage(this.onPage);
+    this.stopPopups = this.context.onPopup(this.onPopup);
     const pages = this.rootPages ?? this.context.pages();
     for (const [index, page] of pages.entries())
       if (this.pages.claim(page, this.session))
@@ -1763,6 +1791,7 @@ export class SurfaceLedger {
     for (const record of this.records.values()) record.lease.close();
     this.emit({ type: "closed" });
     this.context.offPage(this.onPage);
+    this.stopPopups?.();
     const registrations = [...this.registrations.values()];
     const removals = [...this.removals.values()];
     let records: TabRecord[] = [];
@@ -1772,6 +1801,7 @@ export class SurfaceLedger {
       this.pageIds.clear();
       this.surfaceIdsByTarget.clear();
       this.adoptedTargetIds.clear();
+      this.popupTargetIds.clear();
       this.activeId = null;
     });
     await withTimeout(
@@ -1907,9 +1937,11 @@ export class SurfaceLedger {
     await this.creatingPage;
     if (!this.rootPages) this.pages.claim(page, this.session);
     else if (this.pages.sessionOf(page) === null) {
-      // A raw target this session created arrives unowned until it is adopted.
+      // A raw target this session created arrives unowned until it is adopted, as does a popup
+      // whose opener the engine can no longer name.
       const targetId = await page.targetId().catch(() => null);
-      if (!targetId || !this.adoptedTargetIds.has(targetId)) return;
+      if (!targetId) return;
+      if (!this.adoptedTargetIds.has(targetId) && !this.popupTargetIds.has(targetId)) return;
       if (!this.pages.claim(page, this.session)) this.adoptedTargetIds.delete(targetId);
     }
     if (this.pages.sessionOf(page) !== this.session) return;
@@ -2266,6 +2298,7 @@ export class SurfaceLedger {
         this.records.set(id, record);
         if (previousTargetId) this.surfaceIdsByTarget.delete(previousTargetId);
         this.surfaceIdsByTarget.set(targetId, id);
+        this.popupTargetIds.delete(targetId);
         const native = page.nativeSurface;
         const publishFavicon = (favicon: string | null) => {
           if (

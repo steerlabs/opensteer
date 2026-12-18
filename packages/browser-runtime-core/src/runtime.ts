@@ -1462,6 +1462,8 @@ export class BrowserRuntime implements NativePresentationSource {
               // one its agents can list and attach to.
               claimTarget: (targetId, openerId, woke) =>
                 sessionRouter.claimTarget(claims.sessionId, targetId, openerId, woke),
+              claimPopup: (targetId, openerId) =>
+                sessionRouter.claimPopup(claims.sessionId, targetId, openerId),
               releaseTarget: (targetId, asleep) =>
                 sessionRouter.releaseTarget(claims.sessionId, targetId, asleep),
               // A person who started the browser from a view gets its first page

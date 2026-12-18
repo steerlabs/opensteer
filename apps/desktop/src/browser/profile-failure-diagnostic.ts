@@ -13,6 +13,7 @@ export function profileFailureDiagnostic(error: unknown, depth = 0): unknown {
       "BrowserRuntimeError",
       "ProtectedStorageUnavailableError",
       "ProtectedStateUnreadableError",
+      "SessionCdpRouterError",
     ].includes(error.name)
       ? error.name
       : "Error",
@@ -42,6 +43,12 @@ export function profileFailureDiagnostic(error: unknown, depth = 0): unknown {
       "ENOTFOUND",
       "EHOSTUNREACH",
       "ENETUNREACH",
+      // What the CDP router or the runtime refused, by its own fixed code.
+      "bad_command",
+      "conflict",
+      "forbidden",
+      "not_found",
+      "too_large",
     ].includes(code)
       ? { code }
       : {}),

@@ -432,6 +432,13 @@ export interface BrowserContext {
   handOff(
     listener: (page: BrowserPage, opener: BrowserPage | null, inferred?: boolean) => void,
   ): () => void;
+  /**
+   * One page of this context opened another, said by target as the new one is created. Its page
+   * can arrive much later (a slow site's, after its opener has closed). Only a page born here is
+   * said: one taken in from elsewhere, such as a desktop tab, was opened by no page of this
+   * context, whatever its target names as its opener. Returns the unsubscribe.
+   */
+  onPopup(listener: (targetId: string, openerId: string) => void): () => void;
   offPage(listener: (page: BrowserPage) => void): void;
   onPage(listener: (page: BrowserPage) => void): void;
   pages(): BrowserPage[];

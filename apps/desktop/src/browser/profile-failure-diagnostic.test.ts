@@ -1,3 +1,4 @@
+import { SessionCdpRouterError } from "@opensteer/browser-core";
 import { expect, it } from "vitest";
 import { profileFailureDiagnostic } from "./profile-failure-diagnostic.js";
 
@@ -38,4 +39,15 @@ it("bounds cyclic causes and refuses arbitrary diagnostic names and codes", () =
   const diagnostic = JSON.stringify(profileFailureDiagnostic(error));
   expect(diagnostic).toContain("TruncatedCause");
   expect(diagnostic).not.toMatch(/private|ESECRET/u);
+});
+
+it("says what the CDP router refused by its code, never its message", () => {
+  const refused = new SessionCdpRouterError("conflict", "Root target target-secret is taken.");
+  const diagnostic = profileFailureDiagnostic(
+    new Error("The tab could not open.", { cause: refused }),
+  );
+  expect(diagnostic).toMatchObject({
+    cause: { name: "SessionCdpRouterError", code: "conflict" },
+  });
+  expect(JSON.stringify(diagnostic)).not.toContain("target-secret");
 });

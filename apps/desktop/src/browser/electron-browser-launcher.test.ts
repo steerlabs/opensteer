@@ -5,7 +5,7 @@ import {
   type BrowserLaunchRequest,
 } from "@opensteer/browser-runtime-core";
 import { createId } from "@opensteer/core";
-import type { LocalProfileBinding } from "@opensteer/protocol";
+import type { BrowserSurfaceId, LocalProfileBinding } from "@opensteer/protocol";
 import {
   BrowserSessionIdSchema,
   BrowserTabRecordSchema,
@@ -69,6 +69,8 @@ const electron = vi.hoisted(() => ({
   storage: undefined as undefined | (() => Promise<unknown>),
   pageLoad: undefined as undefined | ((url: string) => Promise<void>),
   blankLoad: undefined as undefined | (() => Promise<void>),
+  /** Names each page's target as Chromium does, one of its own; otherwise every page is target-1. */
+  targetId: undefined as undefined | ((webContentsId: number) => string),
   bootstrap: undefined as
     | undefined
     | ((
@@ -146,11 +148,11 @@ vi.mock("electron", () => {
             method === "Target.attachToTarget"
               ? { sessionId: "agent-native-session" }
               : method === "Target.getTargetInfo"
-                ? { targetInfo: { targetId: "target-1" } }
+                ? { targetInfo: { targetId: this.#targetId() } }
                 : method === "Page.getFrameTree"
                   ? {
                       frameTree: {
-                        frame: { id: "target-1", loaderId: "loader-1", url: this.getURL() },
+                        frame: { id: this.#targetId(), loaderId: "loader-1", url: this.getURL() },
                       },
                     }
                   : method === "Network.getAllCookies"
@@ -169,6 +171,9 @@ vi.mock("electron", () => {
     readonly endFrameSubscription = vi.fn();
     #onDestroying: (() => void) | undefined;
     #destroyed = false;
+    #targetId(): string {
+      return electron.targetId?.(this.id) ?? "target-1";
+    }
     readonly #destroyedListeners: Array<{ readonly fn: () => void; readonly once: boolean }> = [];
     attachView(onDestroying: () => void): void {
       this.#onDestroying = onDestroying;
@@ -7637,6 +7642,7 @@ it("routes root and attached cookie commands to the admitted native profile cont
       }),
     ).rejects.toMatchObject({ code: "forbidden" });
   } finally {
+    electron.bootstrap = undefined;
     await router.close();
     await browser.close();
   }
@@ -8061,65 +8067,101 @@ function webContentsIdOf(contents: object): number {
   return (contents as { readonly id: number }).id;
 }
 
+/** The desktop app's browser as it runs: its own tabs, and the sessions a Home attaches to them. */
+async function localTabDesktop(kind: string) {
+  const { AsyncLocalStorage } = await import("node:async_hooks");
+  const { DesktopBrowserRuntime } = await import("../supervisor/local-browser-runtime.js");
+  const { sessionFilesRoot } = await import("@opensteer/browser-runtime-core");
+  const { FakeSink, FakeTicketVerifier, validClaims } =
+    await import("@opensteer/browser-runtime-core/test-support");
+  const { createLocalTabId } = await import("@opensteer/core");
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "desktop-open-")));
+  const scope = new AsyncLocalStorage<{ id?: ReturnType<typeof createLocalTabId> }>();
+  const launcher = new ElectronBrowserLauncher({
+    pagePolicyPreloadPath: "/policy.cjs",
+    localProfileRoot: root,
+    downloads: { accept: vi.fn() },
+    initialSurface: () => scope.getStore()?.id,
+  });
+  const verifier = new FakeTicketVerifier();
+  const runtime = new DesktopBrowserRuntime(
+    {
+      launcher,
+      localProfiles: { root },
+      ticketVerifier: verifier,
+      runtimeId: "runtime_test",
+      sessionFilesRoot: sessionFilesRoot(root),
+    },
+    scope,
+  );
+  await runtime.prepare();
+  const binding: LocalProfileBinding = {
+    version: 1,
+    deploymentId: createId("deployment"),
+    profileId: createId("browserProfile"),
+    runnerId: createId("runner"),
+    bindingId: randomUUID(),
+    storageInstanceId: runtime.localProfileStorage!.storageInstanceId,
+    engine: "electron",
+  };
+  const profile = {
+    kind: "profile-local" as const,
+    binding,
+    initialized: false,
+    readyUrl: "https://host.test/ready",
+  };
+  return {
+    binding,
+    launcher,
+    runtime,
+    verifier,
+    input: {
+      type: "open" as const,
+      deploymentId: binding.deploymentId,
+      runnerId: binding.runnerId,
+      profileId: kind === "profile" ? binding.profileId : null,
+      tabId: createLocalTabId(),
+      url: "https://instant.test/",
+    },
+    async provision() {
+      verifier.setClaims("provision", validClaims({ identity: profile }));
+      await (await runtime.attach("provision", new FakeSink())).close();
+    },
+    /** A person's session, opening on one of the desktop's own tabs. */
+    claims: (
+      tab: { readonly tabId: BrowserSurfaceId; readonly url: string },
+      operationKey: string,
+    ) =>
+      validClaims({
+        sessionId: BrowserSessionIdSchema.parse(`bsn_${randomUUID()}`),
+        creationOrigin: "person",
+        identity: kind === "profile" ? { ...profile, initialized: true } : { kind: "fresh" },
+        tabRestoreVersion: 1,
+        initialSurfaceId: tab.tabId,
+        initialNavigation: { operationKey, url: tab.url },
+      }),
+    async close() {
+      await runtime.shutdown();
+      launcher.close();
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
 describe("human local-first desktop tabs", () => {
   it.each(["guest", "profile"])(
     "opens %s before Host admission and adopts the live renderer on each attachment",
     async (kind) => {
-      const { AsyncLocalStorage } = await import("node:async_hooks");
-      const { DesktopBrowserRuntime } = await import("../supervisor/local-browser-runtime.js");
-      const { sessionFilesRoot } = await import("@opensteer/browser-runtime-core");
-      const { FakeSink, FakeTicketVerifier, validClaims } =
+      const { FakeSink, validClaims } =
         await import("@opensteer/browser-runtime-core/test-support");
       const { createLocalTabId } = await import("@opensteer/core");
-      const root = await realpath(await mkdtemp(path.join(tmpdir(), "desktop-open-")));
-      const scope = new AsyncLocalStorage<{ id?: ReturnType<typeof createLocalTabId> }>();
-      const launcher = new ElectronBrowserLauncher({
-        pagePolicyPreloadPath: "/policy.cjs",
-        localProfileRoot: root,
-        downloads: { accept: vi.fn() },
-        initialSurface: () => scope.getStore()?.id,
-      });
-      const verifier = new FakeTicketVerifier();
-      const runtime = new DesktopBrowserRuntime(
-        {
-          launcher,
-          localProfiles: { root },
-          ticketVerifier: verifier,
-          runtimeId: "runtime_test",
-          sessionFilesRoot: sessionFilesRoot(root),
-        },
-        scope,
-      );
+      const desktop = await localTabDesktop(kind);
+      const { binding, input, launcher, runtime, verifier } = desktop;
       const load = Promise.withResolvers<void>();
       try {
-        await runtime.prepare();
-        const binding: LocalProfileBinding = {
-          version: 1,
-          deploymentId: createId("deployment"),
-          profileId: createId("browserProfile"),
-          runnerId: createId("runner"),
-          bindingId: randomUUID(),
-          storageInstanceId: runtime.localProfileStorage!.storageInstanceId,
-          engine: "electron",
-        };
-        const profile = {
-          kind: "profile-local" as const,
-          binding,
-          initialized: false,
-          readyUrl: "https://host.test/ready",
-        };
-        const input = {
-          type: "open" as const,
-          deploymentId: binding.deploymentId,
-          runnerId: binding.runnerId,
-          profileId: kind === "profile" ? binding.profileId : null,
-          tabId: createLocalTabId(),
-          url: "https://instant.test/",
-        };
         if (kind === "profile") {
           await expect(runtime.openLocalPage(input)).rejects.toThrow();
-          verifier.setClaims("provision", validClaims({ identity: profile }));
-          await (await runtime.attach("provision", new FakeSink())).close();
+          await desktop.provision();
           await expect(
             runtime.openLocalPage({ ...input, runnerId: createId("runner") }),
           ).rejects.toThrow();
@@ -8166,15 +8208,10 @@ describe("human local-first desktop tabs", () => {
           expect(electron.views).toHaveLength(count);
         }
         for (const token of ["reconnect", "agent"]) {
-          const claims = validClaims({
-            sessionId: BrowserSessionIdSchema.parse(`bsn_${randomUUID()}`),
-            actor: token === "agent" ? "agent" : "person",
-            creationOrigin: "person",
-            identity: kind === "profile" ? { ...profile, initialized: true } : { kind: "fresh" },
-            tabRestoreVersion: 1,
-            initialSurfaceId: input.tabId,
-            initialNavigation: { operationKey: token, url: input.url },
-          });
+          const claims = {
+            ...desktop.claims(input, token),
+            actor: token === "agent" ? ("agent" as const) : ("person" as const),
+          };
           verifier.setClaims(token, claims);
           const attached = await runtime.attach(token, new FakeSink());
           const remote = runtime.presentSurface(claims.sessionId, input.tabId)!;
@@ -8194,14 +8231,7 @@ describe("human local-first desktop tabs", () => {
         expect(launcher.hasLocalPage(input.tabId)).toBe(false);
         expect(child.page.isClosed()).toBe(false);
         if (kind === "guest") expect(guest.clearStorageData).not.toHaveBeenCalled();
-        const claims = validClaims({
-          sessionId: BrowserSessionIdSchema.parse("bsn_" + randomUUID()),
-          creationOrigin: "person",
-          identity: kind === "profile" ? { ...profile, initialized: true } : { kind: "fresh" },
-          tabRestoreVersion: 1,
-          initialSurfaceId: child.tabId,
-          initialNavigation: { operationKey: "popup", url: popupUrl },
-        });
+        const claims = desktop.claims({ tabId: child.tabId, url: popupUrl }, "popup");
         verifier.setClaims("popup", claims);
         const attached = await runtime.attach("popup", new FakeSink());
         const borrowed = runtime.presentSurface(claims.sessionId, child.tabId)!;
@@ -8234,12 +8264,190 @@ describe("human local-first desktop tabs", () => {
       } finally {
         load.resolve();
         electron.pageLoad = undefined;
-        await runtime.shutdown();
-        launcher.close();
-        await rm(root, { recursive: true, force: true });
+        await desktop.close();
       }
     },
   );
+
+  it.each(["guest", "profile"])(
+    "gives the tab a link opens its own %s session while the tab it came from keeps its own",
+    async (kind) => {
+      const { FakeSink } = await import("@opensteer/browser-runtime-core/test-support");
+      const desktop = await localTabDesktop(kind);
+      const { input, runtime, verifier } = desktop;
+      electron.targetId = (id) => `target-${id}`;
+      const attach = (
+        token: string,
+        claims: ReturnType<typeof desktop.claims>,
+        sink = new FakeSink(),
+      ) => {
+        verifier.setClaims(token, claims);
+        return runtime.attach(token, sink);
+      };
+      /** What an agent working through this session can list. */
+      const listed = async (
+        attached: Awaited<ReturnType<typeof attach>>,
+        sink: InstanceType<typeof FakeSink>,
+      ) => {
+        const requestId = randomUUID();
+        await attached.handle(
+          JSON.stringify({
+            type: "cdp.command",
+            requestId,
+            command: { method: "Target.getTargets" },
+          }),
+        );
+        return JSON.stringify(
+          sink.messages.filter(
+            (message) => "requestId" in message && message.requestId === requestId,
+          ),
+        );
+      };
+      try {
+        if (kind === "profile") await desktop.provision();
+        const opener = await runtime.openLocalPage(input);
+        const openerSink = new FakeSink();
+        const openerAttached = await attach("opener", desktop.claims(input, "opener"), openerSink);
+
+        const opened: Array<typeof opener> = [];
+        opener.onPopup = (child) => opened.push(child);
+        const url = "https://child.test/";
+        const open = electron.views.at(-1)!.webContents.setWindowOpenHandler.mock.calls[0]![0];
+        open({ url, disposition: "foreground-tab" }).createWindow({});
+        const child = opened[0]!;
+        const targets = [await opener.page.targetId(), await child.page.targetId()];
+        expect(new Set(targets).size).toBe(2);
+
+        // An opening the Home loses part-way leaves nothing behind: the tab stays the window's.
+        const lost = new FakeSink();
+        lost.sendServerImplementation = async () => {
+          throw new Error("The Home went away.");
+        };
+        const link = { tabId: child.tabId, url };
+        await expect(attach("lost", desktop.claims(link, "lost"), lost)).rejects.toThrow();
+        expect(child.borrowed).toBe(false);
+        expect(child.page.isClosed()).toBe(false);
+
+        const claims = desktop.claims(link, "link");
+        const sink = new FakeSink();
+        const attached = await attach("link", claims, sink);
+        const shown = runtime.presentSurface(claims.sessionId, child.tabId)!;
+        expect(shown.page).toBe(child.page);
+        shown.release();
+        // Each session's agents see its own tab, never the other's.
+        const [byOpener, byLink] = [
+          await listed(openerAttached, openerSink),
+          await listed(attached, sink),
+        ];
+        expect(byOpener).toContain(targets[0]);
+        expect(byOpener).not.toContain(`"${targets[1]}"`);
+        expect(byLink).toContain(targets[1]);
+        expect(byLink).not.toContain(`"${targets[0]}"`);
+
+        // Either may end first: the other, and both tabs, stay.
+        await openerAttached.close();
+        expect(await listed(attached, sink)).toContain(targets[1]);
+        await attached.close();
+        expect([opener.page.isClosed(), child.page.isClosed()]).toEqual([false, false]);
+      } finally {
+        electron.targetId = undefined;
+        await desktop.close();
+      }
+    },
+  );
+
+  it("says a popup is born only where a page opened it, never for a desktop tab taken in", async () => {
+    const { createLocalTabId } = await import("@opensteer/core");
+    electron.targetId = (id) => `target-${id}`;
+    let initial: BrowserSurfaceId | undefined;
+    const launcher = new ElectronBrowserLauncher({
+      downloads: { accept: vi.fn() },
+      pagePolicyPreloadPath: "/policy.cjs",
+      initialSurface: () => initial,
+    });
+    const tabId = createLocalTabId();
+    const open = (view: (typeof electron.views)[number]) =>
+      view.webContents.setWindowOpenHandler.mock.calls[0]![0]({
+        url: "https://child.test/",
+        disposition: "foreground-tab",
+      }).createWindow({});
+    try {
+      const opener = await launcher.openLocalPage(
+        {
+          type: "open",
+          deploymentId: createId("deployment"),
+          runnerId: createId("runner"),
+          profileId: null,
+          tabId,
+          url: "https://instant.test/",
+        },
+        { hasSession: () => false, presentSurface: () => null },
+        null,
+      );
+      const opened: Array<typeof opener> = [];
+      opener.onPopup = (child) => opened.push(child);
+      open(electron.views.at(-1)!);
+      const child = opened[0]!;
+      const childTarget = await child.page.targetId();
+
+      initial = child.tabId;
+      const browser = await launcher.launch({
+        partitionKey: "session:taken-in",
+        storage: { kind: "guest" },
+        initialViewport: { width: 800, height: 600, devicePixelRatio: 1 },
+      });
+      const heard: unknown[] = [];
+      browser.context.onPopup((...popup) => heard.push(["popup", ...popup]));
+      browser.cdp.onEvent((method, parameters) => {
+        if (method === "Target.targetCreated" || method === "Target.targetDestroyed")
+          heard.push([
+            method,
+            (parameters.targetInfo as { targetId?: string } | undefined)?.targetId ??
+              parameters.targetId,
+          ]);
+      });
+      const handedOff: unknown[] = [];
+      browser.context.handOff((page, from) => handedOff.push([page, from]));
+      const own = vi.fn();
+      await browser.context.createPage({ surfaceId: child.tabId, own });
+      expect(own).toHaveBeenCalledExactlyOnceWith(child.page);
+      // Whoever asks later hears the same: no page of this context opened it.
+      browser.context.handOff((page, from) => handedOff.push([page, from]));
+      expect(handedOff).toEqual([
+        [child.page, null],
+        [child.page, null],
+      ]);
+      expect(heard).toEqual([["Target.targetCreated", childTarget]]);
+
+      // It leaves as it came, and the window keeps it.
+      child.release();
+      expect(heard).toEqual([
+        ["Target.targetCreated", childTarget],
+        ["Target.targetDestroyed", childTarget],
+      ]);
+      expect(child.page.isClosed()).toBe(false);
+
+      // A page this context made itself: its popup is said first, then its target.
+      heard.length = 0;
+      const page = await browser.context.createPage({
+        own: () => undefined,
+        surfaceId: createLocalTabId(),
+      });
+      const pageTarget = await page.targetId();
+      open(electron.views.at(-1)!);
+      await vi.waitFor(() => expect(heard).toHaveLength(3));
+      const popup = (heard[1] as unknown[])[1];
+      expect(heard).toEqual([
+        ["Target.targetCreated", pageTarget],
+        ["popup", popup, pageTarget],
+        ["Target.targetCreated", popup],
+      ]);
+      await browser.close();
+    } finally {
+      electron.targetId = undefined;
+      launcher.close();
+    }
+  });
 
   it("shares an ephemeral jar only among living human Guest tabs", async () => {
     const { createLocalTabId } = await import("@opensteer/core");

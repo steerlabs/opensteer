@@ -416,6 +416,7 @@ describe("SessionCdpRouter", () => {
     await alias("Target.setDiscoverTargets", { discover: true });
     const popup = { targetId: "popup", type: "page", openerId: page.targetId };
     backend.targetInfos.push(popup);
+    router.claimPopup("a", "popup", String(page.targetId));
     backend.emit("Target.targetCreated", { targetInfo: popup });
     expect(events.filter(({ method }) => method === "Target.targetCreated")).toEqual([
       expect.objectContaining({
@@ -514,10 +515,10 @@ describe("SessionCdpRouter", () => {
     expect(second).toHaveBeenCalledWith(expect.objectContaining({ method: "Log.entryAdded" }));
     second.mockClear();
 
-    router.claimTarget("session", popup.targetId);
+    router.claimPopup("session", popup.targetId, root.targetId);
     backend.emit("Target.targetCreated", { targetInfo: popup });
     backend.emit("Target.targetCreated", { targetInfo: siblingPopup });
-    router.claimTarget("session", siblingPopup.targetId);
+    router.claimPopup("session", siblingPopup.targetId, other.targetId);
     expect(first).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ parameters: { targetInfo: popup } }),
     );
@@ -790,6 +791,7 @@ describe("SessionCdpRouter", () => {
     const popup = { targetId: "popup", type: "page", openerId: "root-a" };
     const claimed = { targetId: "claimed", type: "page" };
     backend.targetInfos.push(popup, claimed);
+    router.claimPopup("a", "popup", "root-a");
     backend.emit("Target.targetCreated", { targetInfo: popup });
     backend.emit("Target.targetCreated", { targetInfo: claimed });
     router.claimTarget("a", "claimed");
@@ -838,6 +840,7 @@ describe("SessionCdpRouter", () => {
       method: "Target.setDiscoverTargets",
       parameters: { discover: true },
     });
+    router.claimPopup("a", "popup", "root-a");
     backend.emit("Target.targetCreated", { targetInfo: popup });
     backend.emit("Target.targetInfoChanged", { targetInfo: { ...popup, title: "changed" } });
     directory.resolve({ targetInfos: [root, popup, { targetId: "root-b", type: "page" }] });
@@ -1640,7 +1643,7 @@ describe("SessionCdpRouter", () => {
     await router.close();
   });
 
-  it("claims created targets, popups, and related workers for their parent session", async () => {
+  it("claims created targets, popups, and their workers for their session", async () => {
     const backend = new FakeBackend();
     const router = new SessionCdpRouter(backend);
     router.registerSession("session-a", "root-a", async () => true, "/opensteer-files/session-a");
@@ -1648,6 +1651,7 @@ describe("SessionCdpRouter", () => {
       method: "Target.createTarget",
       parameters: { url: "about:blank" },
     })) as { targetId: string };
+    router.claimPopup("session-a", "popup-a", created.targetId);
     backend.emit("Target.targetCreated", {
       targetInfo: { openerId: created.targetId, targetId: "popup-a", type: "page" },
     });
@@ -1660,6 +1664,122 @@ describe("SessionCdpRouter", () => {
       "popup-a",
       "worker-a",
     ]);
+  });
+
+  it("gives a page to the session that claims it, never to its opener's", async () => {
+    const backend = new FakeBackend();
+    const router = new SessionCdpRouter(backend);
+    const opener = { targetId: "opener", type: "page", url: "https://a.test/" };
+    const handedOver = {
+      targetId: "handed-over",
+      type: "page",
+      url: "https://b.test/",
+      openerId: "opener",
+      openerFrameId: "opener",
+      canAccessOpener: true,
+    };
+    backend.targetInfos = [opener, handedOver];
+    router.registerSession("first", "opener", async () => true, "/files/first");
+    const told: CdpEvent[] = [];
+    const listen = (event: CdpEvent) => void told.push(event);
+    router.onEvent("first", listen);
+    const agent = router.openStandardClient("first", {
+      wholeContext: false,
+      connection: true,
+      lineage: { attachmentId: "agent", seedTargetId: "opener" },
+    });
+    agent.onEvent(listen);
+    await agent.send({ method: "Target.setDiscoverTargets", parameters: { discover: true } });
+    const budget = { maxBytes: 64_000, maxDepth: 16, maxEntries: 1_024 };
+    router.openScriptAttachment("first", "script", "opener", budget, listen);
+    told.length = 0;
+    try {
+      backend.emit("Target.targetCreated", { targetInfo: handedOver });
+      expect(router.listOwnedTargets("first")).toEqual(["opener"]);
+      // The tab becomes another session's own root, while the page that opened it stays open.
+      router.registerSession("second", "handed-over", async () => true, "/files/second");
+      backend.emit("Target.targetInfoChanged", {
+        targetInfo: { ...handedOver, title: "Loaded" },
+      });
+      expect(told).toEqual([]);
+      const attach = {
+        method: "Target.attachToTarget",
+        parameters: { targetId: "handed-over", flatten: true },
+      };
+      for (const refused of [
+        router.send("first", attach),
+        router.send("first", { ...attach, scriptAttachmentId: "script" }),
+        agent.send(attach),
+      ])
+        await expect(refused).rejects.toMatchObject({ code: "forbidden" });
+      await expect(router.send("second", attach)).resolves.toHaveProperty("sessionId");
+      // Its own session is not told of a page outside it, also not as the opener.
+      const { targetInfos } = (await router.send("second", { method: "Target.getTargets" })) as {
+        targetInfos: unknown[];
+      };
+      expect(targetInfos).toEqual([
+        {
+          targetId: "handed-over",
+          type: "page",
+          url: "https://b.test/",
+          canAccessOpener: false,
+        },
+      ]);
+      // A failed open gives it up whole: the tab can be taken again at once.
+      await router.unregisterSession("second");
+      router.registerSession("third", "handed-over", async () => true, "/files/third");
+      expect(router.listOwnedTargets("third")).toEqual(["handed-over"]);
+      expect(() => router.claimPopup("first", "handed-over", "opener")).toThrow(
+        "CDP target belongs to another session.",
+      );
+    } finally {
+      await router.close();
+    }
+  });
+
+  it("keeps a popup in its session, and for whatever is confined to its opener, once that opener ends", async () => {
+    const backend = new FakeBackend();
+    const router = new SessionCdpRouter(backend);
+    router.registerSession("session", "root", async () => true, "/files/a");
+    router.claimTarget("session", "opener");
+    backend.targetInfos = [{ targetId: "popup", type: "page", openerId: "opener" }];
+    const agent = (attachmentId: string, seedTargetId: string) =>
+      router.openStandardClient("session", {
+        wholeContext: false,
+        connection: true,
+        lineage: { attachmentId, seedTargetId },
+      });
+    const own = agent("own", "opener");
+    const other = agent("other", "root");
+    const targets = { method: "Target.getTargets" };
+    try {
+      router.claimPopup("session", "popup", "opener");
+      backend.emit("Target.targetCreated", { targetInfo: backend.targetInfos[0]! });
+      backend.emit("Target.targetDestroyed", { targetId: "opener" });
+      expect(router.listOwnedTargets("session")).toEqual(["root", "popup"]);
+      // The ledger admits its page later, with no opener left to name.
+      expect(router.claimTarget("session", "popup")).toBe("own");
+      await expect(own.send(targets)).resolves.toMatchObject({
+        targetInfos: [{ targetId: "popup" }],
+      });
+      await expect(other.send(targets)).resolves.toEqual({ targetInfos: [] });
+    } finally {
+      await router.close();
+    }
+  });
+
+  it("gives a frame or worker to its page's session, whatever opened it", async () => {
+    const backend = new FakeBackend();
+    const router = new SessionCdpRouter(backend);
+    router.registerSession("a", "root-a", async () => true, "/files/a");
+    router.registerSession("b", "root-b", async () => true, "/files/b");
+    for (const type of ["iframe", "worker"])
+      backend.emit("Target.targetCreated", {
+        targetInfo: { targetId: `${type}-a`, type, parentId: "root-a", openerId: "root-b" },
+      });
+    expect(router.listOwnedTargets("a")).toEqual(["root-a", "iframe-a", "worker-a"]);
+    expect(router.listOwnedTargets("b")).toEqual(["root-b"]);
+    await router.close();
   });
 
   it("maps attached channels to virtual session IDs and streams correlated events", async () => {
@@ -1883,6 +2003,7 @@ describe("SessionCdpRouter", () => {
         url: "about:blank",
         openerId: "root-0",
       });
+      router.claimPopup("session-0", "popup-129", "root-0");
       backend.emit("Target.targetCreated", { targetInfo: backend.targetInfos.at(-1)! });
       await expect(
         router.send("session-0", {
@@ -2816,6 +2937,8 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
     router.registerSession("session", "root", async () => true, "/files/a");
     const extensionPage = `chrome-extension://${"a".repeat(32)}/page.html`;
     // Claimed under the root before the script attachment opened, so never projected to it.
+    for (const targetId of ["ext-popup", "web-early"])
+      router.claimPopup("session", targetId, "root");
     backend.emit("Target.targetCreated", {
       targetInfo: { targetId: "ext-popup", type: "page", openerId: "root", url: extensionPage },
     });
@@ -2829,6 +2952,8 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
       connection: true,
     });
     try {
+      for (const targetId of ["ext-popup-2", "web-late"])
+        router.claimPopup("session", targetId, "root");
       backend.emit("Target.targetCreated", {
         targetInfo: { targetId: "ext-popup-2", type: "page", openerId: "root", url: extensionPage },
       });
@@ -2882,6 +3007,7 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
     try {
       const web = (url: string) => ({ targetId: "tab-1", type: "page", openerId: "root", url });
       backend.targetInfos.push(web("https://a.test/"));
+      router.claimPopup("session", "tab-1", "root");
       backend.emit("Target.targetCreated", { targetInfo: web("https://a.test/") });
       const { sessionId } = (await router.send("session", {
         method: "Target.attachToTarget",
@@ -2929,6 +3055,8 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
     try {
       backend.targetInfos.push({ targetId: "root", type: "page", url: "https://root.test/" });
       await standard.send({ method: "Target.setDiscoverTargets", parameters: { discover: true } });
+      router.claimPopup("session", "ext-popup", "root");
+      router.claimPopup("session", "web-from-ext", "ext-popup");
       backend.emit("Target.targetCreated", {
         targetInfo: { targetId: "ext-popup", type: "page", openerId: "root", url: extensionPage },
       });
@@ -3015,6 +3143,7 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
           url: `chrome-extension://${"a".repeat(32)}/frame.html`,
         },
       });
+      router.claimPopup("session", "popup", "root");
       for (const [targetId, info] of [
         [
           "popup",
@@ -3328,6 +3457,7 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
       openerId: "seed",
     };
     backend.targetInfos.push(extChild);
+    router.claimPopup("a", "ext-child-page", "seed");
     backend.emit("Target.targetCreated", { targetInfo: extChild });
     expect(events.some((event) => JSON.stringify(event).includes(extId))).toBe(false);
     await expect(client.send({ method: "Target.getTargets" })).resolves.toEqual({
@@ -4487,6 +4617,7 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
       (e) => scriptEvents.push(e),
       { connection: true },
     );
+    router.claimPopup("a", "ext-popup", "seed");
     backend.emit("Target.targetCreated", {
       targetInfo: {
         targetId: "ext-popup",

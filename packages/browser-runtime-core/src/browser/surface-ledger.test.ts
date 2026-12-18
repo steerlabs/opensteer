@@ -8,6 +8,7 @@ import {
   withoutTitleSamples,
 } from "../test-support/fakes.js";
 import { PageFavicon } from "./favicon.js";
+import { PageOwnership } from "./page-ownership.js";
 import { SurfaceLedger, type SurfaceLedgerEvent } from "./surface-ledger.js";
 
 /** The agent-cursor observer an announced page installs, after its events and size. */
@@ -1228,6 +1229,107 @@ describe("SurfaceLedger", () => {
       expect.objectContaining({ active: false, title: "Unrelated" }),
     ]);
 
+    await ledger.close();
+  });
+
+  it("claims a popup as it is born for the one session whose page opened it", async () => {
+    const pageA = new FakePage({ title: "A" });
+    const pageB = new FakePage({ title: "B" });
+    const context = new FakeContext([pageA, pageB]);
+    const pages = new PageOwnership();
+    const claimA = vi.fn();
+    const claimB = vi.fn();
+    const ledgerA = new SurfaceLedger(context, { rootPages: [pageA], pages, claimPopup: claimA });
+    const ledgerB = new SurfaceLedger(context, { rootPages: [pageB], pages, claimPopup: claimB });
+    await ledgerA.start();
+    await ledgerB.start();
+
+    context.openPopup("popup", await pageA.targetId());
+    // Its page has not arrived, and may not for a while: its own popup is the session's too.
+    context.openPopup("popup-of-popup", "popup");
+    context.openPopup("stranger", "a-page-nobody-has");
+    expect(claimA.mock.calls).toEqual([
+      ["popup", await pageA.targetId()],
+      ["popup-of-popup", "popup"],
+    ]);
+    expect(claimB).not.toHaveBeenCalled();
+
+    await ledgerA.close();
+    context.openPopup("late", await pageA.targetId());
+    expect(claimA).toHaveBeenCalledTimes(2);
+    context.openPopup("other", await pageB.targetId());
+    expect(claimB).toHaveBeenCalledExactlyOnceWith("other", await pageB.targetId());
+    await ledgerB.close();
+  });
+
+  it("claims a popup of a page it is still taking in", async () => {
+    const root = new FakePage({ title: "Root" });
+    const context = new FakeContext([root]);
+    const claimPopup = vi.fn();
+    const ledger = new SurfaceLedger(context, { rootPages: [root], claimPopup });
+    await ledger.start();
+
+    // An agent's new page, created at an address that opens another as it loads.
+    const adopting = ledger.adoptTarget("created");
+    context.openPopup("popup", "created");
+    expect(claimPopup).toHaveBeenCalledExactlyOnceWith("popup", "created");
+    context.addPage(new FakePage({ targetId: "created", title: "Created" }));
+    expect(await adopting).toBe(true);
+    await ledger.close();
+  });
+
+  it("keeps a popup whose page arrives after its opener closed, for its own session only", async () => {
+    const pageA = new FakePage({ title: "A" });
+    const pageB = new FakePage({ title: "B" });
+    const context = new FakeContext([pageA, pageB]);
+    const pages = new PageOwnership();
+    const claimTarget = vi.fn();
+    const ledgerA = new SurfaceLedger(context, { rootPages: [pageA], pages, claimTarget });
+    const ledgerB = new SurfaceLedger(context, { rootPages: [pageB], pages });
+    await ledgerA.start();
+    await ledgerB.start();
+
+    context.openPopup("popup", await pageA.targetId());
+    pageA.crash();
+    await vi.waitFor(() => expect(ledgerA.snapshot()).toHaveLength(0));
+    claimTarget.mockClear();
+    // The engine can no longer name its opener, and nobody told of this other page.
+    context.addPage(new FakePage({ targetId: "popup", title: "Popup" }));
+    context.addPage(new FakePage({ targetId: "unrelated", title: "Unrelated" }));
+    await vi.waitFor(() =>
+      expect(ledgerA.snapshot()).toEqual([expect.objectContaining({ title: "Popup" })]),
+    );
+    await flushMicrotasks();
+    expect(claimTarget.mock.calls.map(([targetId]) => targetId)).toEqual(["popup"]);
+    expect(ledgerB.snapshot()).toEqual([expect.objectContaining({ title: "B" })]);
+    await ledgerA.close();
+    await ledgerB.close();
+  });
+
+  it("leaves a popup it may not claim at birth to its page's own registration", async () => {
+    const root = new FakePage({ title: "Root" });
+    const context = new FakeContext([root]);
+    const refuse = vi.fn(() => {
+      throw new Error("CDP target belongs to another session.");
+    });
+    const ledger = new SurfaceLedger(context, {
+      rootPages: [root],
+      claimPopup: refuse,
+      claimTarget: (targetId) => {
+        if (targetId === "popup") refuse();
+      },
+    });
+    await ledger.start();
+
+    expect(() => context.openPopup("popup", "unknown")).not.toThrow();
+    expect(refuse).not.toHaveBeenCalled();
+    const rootTarget = await root.targetId();
+    expect(() => context.openPopup("popup", rootTarget)).not.toThrow();
+    expect(refuse).toHaveBeenCalledOnce();
+    context.addPage(new FakePage({ opener: root, targetId: "popup", title: "Popup" }));
+    await vi.waitFor(() => expect(refuse).toHaveBeenCalledTimes(2));
+    await flushMicrotasks();
+    expect(ledger.snapshot()).toEqual([expect.objectContaining({ title: "Root" })]);
     await ledger.close();
   });
 

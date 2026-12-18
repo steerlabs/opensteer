@@ -1842,6 +1842,7 @@ async function lineageSetup(name: string) {
   const ledger = new SurfaceLedger(launched.context, {
     claimTarget: (targetId, openerId, woke) =>
       router.claimTarget(sessionId, targetId, openerId, woke),
+    claimPopup: (targetId, openerId) => router.claimPopup(sessionId, targetId, openerId),
     releaseTarget: (targetId, asleep) => router.releaseTarget(sessionId, targetId, asleep),
     rootPages: [root],
   });
