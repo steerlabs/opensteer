@@ -183,7 +183,7 @@ vi.mock("react-native-webview", () => ({ WebView: () => null }));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardChatScrollView: () => null,
   useKeyboardState: () => 0,
-  useReanimatedKeyboardAnimation: () => ({ height: { value: 0 }, progress: { value: 0 } }),
+  useKeyboardHandler: () => undefined,
 }));
 vi.mock("../dictation/context.js", () => ({ useDictation: () => dictation }));
 

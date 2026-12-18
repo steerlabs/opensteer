@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-import { act, type ReactNode } from "react";
+import { act, useRef, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { KeyboardHandler } from "react-native-keyboard-controller";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { layout, layoutWindow, type Rect } from "../../test-support/yoga-frames.js";
 
@@ -20,14 +21,17 @@ import { layout, layoutWindow, type Rect } from "../../test-support/yoga-frames.
  */
 
 const geometry = vi.hoisted(() => ({
+  focused: true,
   frame: { height: 0, width: 0 },
   insets: { bottom: 0, left: 0, right: 0, top: 0 },
+  keyboard: {} as KeyboardHandler,
 }));
 
 vi.mock(
   "react-native",
   async () => (await import("../../test-support/yoga-frames.js")).layoutReactNative,
 );
+vi.mock("@react-navigation/native", () => ({ useIsFocused: () => geometry.focused }));
 vi.mock("react-native-reanimated", async () => {
   const base = (await import("../../test-support/yoga-frames.js")).layoutReanimated;
   const chain: object = new Proxy({}, { get: () => () => chain });
@@ -37,13 +41,16 @@ vi.mock("react-native-reanimated", async () => {
     LinearTransition: chain,
     useAnimatedStyle: () => ({}),
     useDerivedValue: (run: () => unknown) => ({ value: run() }),
+    useSharedValue: (value: unknown) => useRef({ value }).current,
   };
 });
 vi.mock("react-native-keyboard-controller", async () => {
   const { ScrollView } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
   return {
     KeyboardChatScrollView: ScrollView,
-    useReanimatedKeyboardAnimation: () => ({ height: { value: 0 }, progress: { value: 0 } }),
+    useKeyboardHandler: (handler: KeyboardHandler) => {
+      geometry.keyboard = handler;
+    },
   };
 });
 vi.mock("react-native-safe-area-context", () => ({
@@ -56,7 +63,8 @@ vi.mock("./native-layout.js", () => ({
   useDuoBottomBarInset: () => null,
 }));
 
-const { ComposerDockLayout } = await import("../thread/composer-dock.js");
+const { ComposerDockLayout, useDockKeyboard, dockOffset } =
+  await import("../thread/composer-dock.js");
 const { useCenteredContentInsets } = await import("./screen.js");
 const { ScrollView, Text, View } = (await import("../../test-support/yoga-frames.js"))
   .layoutReactNative;
@@ -68,6 +76,60 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   layoutWindow.fontScale = 1;
+  geometry.focused = true;
+  geometry.keyboard = {};
+});
+
+it("follows keyboard frames through a cancelled drag and ignores Search closing over the dock", () => {
+  const root = createRoot(document.createElement("div"));
+  roots.push(root);
+  let offset!: () => number;
+  function Stage() {
+    const { follow, height, progress, settle } = useDockKeyboard();
+    offset = () => dockOffset(follow, height.value, progress.value, settle);
+    return null;
+  }
+  function render(focused: boolean) {
+    geometry.focused = focused;
+    act(() =>
+      root.render(
+        <ComposerDockLayout avoidKeyboard dock={null}>
+          {() => <Stage />}
+        </ComposerDockLayout>,
+      ),
+    );
+  }
+  function send(event: keyof KeyboardHandler, progress: number) {
+    geometry.keyboard[event]?.({ duration: 250, height: 300 * progress, progress, target: 1 });
+  }
+  // With 34pt below the dock at rest and 8pt above the keyboard, a 300pt keyboard
+  // moves it 274pt. A start event announces that destination without moving it.
+  geometry.insets = { bottom: 34, left: 0, right: 0, top: 59 };
+  render(true);
+  send("onStart", 1);
+  expect(offset()).toBe(0);
+  send("onMove", 0.5);
+  expect(offset()).toBe(-137);
+  send("onEnd", 1);
+  expect(offset()).toBe(-274);
+  send("onInteractive", 0.5);
+  expect(offset()).toBe(-137);
+  send("onEnd", 1);
+  send("onStart", 0);
+  expect(offset()).toBe(-274);
+  send("onMove", 0.5);
+  expect(offset()).toBe(-137);
+  send("onEnd", 0);
+  expect(offset()).toBe(0);
+
+  render(false);
+  send("onStart", 1);
+  send("onEnd", 1);
+  expect(offset()).toBe(0);
+  render(true);
+  send("onStart", 0);
+  send("onMove", 0.5);
+  expect(offset()).toBe(0);
 });
 
 const right = (rect: Rect): number => rect.x + rect.width;

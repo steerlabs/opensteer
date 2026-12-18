@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import type { KeyboardHandler } from "react-native-keyboard-controller";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -72,10 +73,12 @@ vi.mock("react-native-keyboard-controller", async () => {
   return {
     KeyboardChatScrollView: ScrollView,
     useKeyboardState: () => 300 * geometry.keyboardProgress,
-    useReanimatedKeyboardAnimation: () => ({
-      height: { value: -300 * geometry.keyboardProgress },
-      progress: { value: geometry.keyboardProgress },
-    }),
+    useKeyboardHandler: (handler: KeyboardHandler) => {
+      const progress = geometry.keyboardProgress;
+      const frame = { duration: 250, height: 300 * progress, progress, target: 1 };
+      handler.onStart?.(frame);
+      handler.onMove?.(frame);
+    },
   };
 });
 vi.mock("react-native-safe-area-context", () => ({
@@ -673,10 +676,13 @@ describe("Home's composer", () => {
       );
       expect(typing.frame(control()).height).toBeGreaterThanOrEqual(44);
       expect(container.querySelector("textarea")).toBe(field);
-      geometry.keyboardProgress = 0;
+      // Blur arrives before keyboardDidHide. The invitation can already fade in while
+      // the keyboard still reports its full height.
       await act(async () => field.blur());
       await layout(container, phone.window);
+      expect(container.textContent).toContain(heading);
       expect(byTestId(container, "stage-invitation").contains(control())).toBe(true);
+      expect(container.querySelectorAll('[data-testid="task-computer"]')).toHaveLength(1);
       expect(container.querySelector("textarea")).toBe(field);
     });
 
