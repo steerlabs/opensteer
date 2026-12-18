@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createId } from "@opensteer/core";
 import { createIntegrationId } from "@opensteer/integration-core";
+import { computerAppMaxTimeoutMs, computerUseOutOfTimeSentence } from "@opensteer/protocol";
 import { createHostTransport } from "@opensteer/runner-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RunFiles } from "../attachments/run-files.js";
@@ -232,6 +233,54 @@ describe("a plugin that comes with the Mac", () => {
     });
   });
 
+  it("forwards a full page of a result once, inside what one answer may carry", async () => {
+    // What `Paging.byteBudget` (512 KiB) lets a page hold, in text JSON writes with escapes.
+    const text = '"\n'.repeat(131_000);
+    const page = {
+      id: 1,
+      jsonrpc: "2.0",
+      result: {
+        content: [{ text: "The result is in structuredContent.", type: "text" }],
+        structuredContent: { text },
+      },
+    };
+    const f = setup(async () => page);
+    await f.open();
+    f.send(call(1, "list_events"));
+    expect(await f.reply(1)).toEqual(page);
+  });
+
+  it.each([
+    { _meta: run, name: 7 },
+    { _meta: run, arguments: [], name: "list_events" },
+    { _meta: "opensteer", name: "list_events" },
+    { _meta: run },
+    [run],
+    undefined,
+  ])("answers a tool call it cannot read itself: %j", async (params) => {
+    const f = setup(async ({ message }) => result(message.id, {}));
+    await f.open();
+    f.send({ id: 1, jsonrpc: "2.0", method: "tools/call", ...(params ? { params } : {}) });
+    expect(await f.reply(1)).toEqual({
+      error: { code: -32_602, message: "The parameters are not valid." },
+      id: 1,
+      jsonrpc: "2.0",
+    });
+    // With nobody to answer, it is not carried either.
+    f.send({ jsonrpc: "2.0", method: "tools/call", params: { _meta: run, name: "list_events" } });
+    f.send({ id: 2, jsonrpc: "2.0", method: "ping" });
+    await f.reply(2);
+    expect(f.asked.mock.calls.map(([{ message }]) => message.method)).toEqual(["ping"]);
+  });
+
+  it("sends a call on as it read it, without what the Host wrote beside it", async () => {
+    const f = setup(async ({ message }) => result(message.id, {}));
+    await f.open();
+    f.send({ ...call(1, "list_events", { limit: 5 }, run), _meta: run });
+    await f.reply(1);
+    expect(f.asked.mock.calls[0]![0].message).toEqual(call(1, "list_events", { limit: 5 }));
+  });
+
   it("reads the app's readiness again after a refusal for a macOS grant", async () => {
     const refused = {
       id: 1,
@@ -262,7 +311,11 @@ describe("a plugin that comes with the Mac", () => {
 });
 
 describe("a built-in tool that moves files", () => {
-  async function files() {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function files(staging: (signal: AbortSignal) => Promise<void> = async () => undefined) {
     const root = await temporary();
     const workspace = path.join(root, "workspace");
     const attachments = path.join(root, "attachments");
@@ -279,8 +332,10 @@ describe("a built-in tool that moves files", () => {
           mode: "development",
         }),
         port: {
-          withRunFiles: async (_execution, signal, work) =>
-            await work({ directory: attachments, roots: [workspace], signal }),
+          withRunFiles: async (_execution, signal, work) => {
+            await staging(signal);
+            return await work({ directory: attachments, roots: [workspace], signal });
+          },
         },
       }),
       workspace,
@@ -345,6 +400,49 @@ describe("a built-in tool that moves files", () => {
     expect(await f.reply(2)).toMatchObject({
       result: { isError: true, structuredContent: { error: { code: "outcome-unknown" } } },
     });
+  });
+
+  it("gives the Mac what staging left of the time the Host waits", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const { files: runFiles, workspace } = await files(async () => {
+      await vi.advanceTimersByTimeAsync(45_000);
+    });
+    await writeFile(path.join(workspace, "chart.png"), "png");
+    const arrived = Date.now();
+    const f = setup(async ({ message }) => result(message.id, { accepted: true }), {
+      files: runFiles,
+    });
+    await f.open("apple-messages");
+    f.send(call(1, "send_message", { files: ["chart.png"] }, run));
+    expect(await f.reply(1)).toMatchObject({ result: { structuredContent: { accepted: true } } });
+    expect(Date.now() - arrived).toBeGreaterThanOrEqual(45_000);
+    const { deadline } = f.asked.mock.calls[0]![1];
+    expect(deadline - arrived).toBeLessThanOrEqual(computerAppMaxTimeoutMs + 1_000);
+  });
+
+  it("asks nothing of the Mac once staging has used all of it", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const { files: runFiles } = await files(async (signal) => {
+      const stopped = new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => {
+          reject(signal.reason as Error);
+        });
+      });
+      void vi.advanceTimersByTimeAsync(computerAppMaxTimeoutMs);
+      await stopped;
+    });
+    const f = setup(async ({ message }) => result(message.id, {}), { files: runFiles });
+    await f.open("apple-messages");
+    f.send(call(1, "send_message", { files: ["chart.png"] }, run));
+    expect(await f.reply(1)).toMatchObject({
+      result: {
+        isError: true,
+        structuredContent: {
+          error: { code: "failed", message: computerUseOutOfTimeSentence },
+        },
+      },
+    });
+    expect(f.asked).not.toHaveBeenCalled();
   });
 
   it("refuses files it cannot read, without asking the Mac", async () => {

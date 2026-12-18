@@ -17,6 +17,8 @@ public final class IPCConnection: @unchecked Sendable {
   private var isClosed = false
   /// Only read or written on `writeQueue`.
   private var descriptorClosed = false
+  /// Entered while the descriptor is open: left once everything queued has been written.
+  private let open = DispatchGroup()
 
   private let onFrame: @Sendable (IPCConnection, Data) -> Void
   private let onClose: @Sendable (IPCConnection) -> Void
@@ -41,15 +43,17 @@ public final class IPCConnection: @unchecked Sendable {
   }
 
   func resume() {
+    open.enter()
     let source = DispatchSource.makeReadSource(fileDescriptor: fileDescriptor, queue: readQueue)
     source.setEventHandler { [weak self] in self?.readAvailable() }
-    source.setCancelHandler { [weak self, fileDescriptor, writeQueue] in
+    source.setCancelHandler { [weak self, fileDescriptor, open, writeQueue] in
       // Closed on the write queue, behind anything already queued there, so
       // an answer sent just before a close (a refused `hello`) still arrives.
       let connection = self
       writeQueue.async {
         connection?.descriptorClosed = true
         Darwin.close(fileDescriptor)
+        open.leave()
       }
     }
     lock.lock()
@@ -109,6 +113,11 @@ public final class IPCConnection: @unchecked Sendable {
         }
       }
     }
+  }
+
+  /// Waits, after `close`, for what was queued before it to reach the peer's socket.
+  func waitUntilWritten(by deadline: DispatchTime) {
+    _ = open.wait(timeout: deadline)
   }
 
   public var closedFlag: Bool {

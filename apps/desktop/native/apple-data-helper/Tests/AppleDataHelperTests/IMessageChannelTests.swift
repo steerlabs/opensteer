@@ -1,6 +1,6 @@
-import XCTest
-
+import MacOSSigning
 import OpensteerAppleData
+import XCTest
 
 @testable import AppleDataHelperKit
 
@@ -34,7 +34,7 @@ final class IMessageChannelTests: XCTestCase {
   }
 
   private func harness(
-    database: URL? = nil, records: URL? = nil, earlier: URL? = nil,
+    database: URL? = nil, records: URL? = nil, earlier: EarlierIMessageHelper? = nil,
     outcome: OsascriptOutcome = OsascriptOutcome(exitCode: 0)
   ) throws -> Harness {
     let database = try database ?? MessagesFixture.create()
@@ -52,7 +52,7 @@ final class IMessageChannelTests: XCTestCase {
         sent.value.append(request)
         return outcome
       }),
-      sendRecords: records, earlierSendRecords: earlier, now: { now.value })
+      sendRecords: records, earlier: earlier, now: { now.value })
     return Harness(
       channel: channel, database: database, account: account, sent: sent, now: now,
       records: records)
@@ -405,13 +405,26 @@ final class IMessageChannelTests: XCTestCase {
 
   // MARK: - Sends recorded by the earlier helper
 
-  private func earlier(_ text: String) throws -> URL {
+  private func earlier(
+    _ records: String, installed version: Int? = EarlierIMessageHelper.screenOnlyProtocol
+  ) throws -> EarlierIMessageHelper {
     let folder = FileManager.default.temporaryDirectory
       .appendingPathComponent("earlier-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let url = folder.appendingPathComponent("imessage-sends.json")
-    try Data(text.utf8).write(to: url)
-    return url
+    let earlier = EarlierIMessageHelper(folder: folder)
+    try Data(records.utf8).write(to: earlier.records)
+    try install(earlier, version: version)
+    return earlier
+  }
+
+  /// As the desktop puts a helper in place; nil is one from before helpers declared a protocol.
+  private func install(_ earlier: EarlierIMessageHelper, version: Int?) throws {
+    let contents = earlier.folder.appendingPathComponent("Opensteer Computer Use.app/Contents")
+    try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+    var info: [String: Any] = ["CFBundleIdentifier": "com.opensteer.computer-use"]
+    info[EarlierIMessageHelper.protocolKey] = version
+    try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0)
+      .write(to: contents.appendingPathComponent("Info.plist"))
   }
 
   /// Opensteer Computer Use sent these before this helper existed: a delivery
@@ -420,9 +433,9 @@ final class IMessageChannelTests: XCTestCase {
     let earlier = try earlier(
       #"{"cdl_sent":{"key":"cdl_sent","sentAt":"2026-09-22T10:00:05Z"},"cdl_lost":{"key":"cdl_lost"}}"#)
     let harness = try self.harness(earlier: earlier)
-    try await harness.channel.adoptEarlierRecords()
-    // The carried record no longer needs the earlier folder.
-    try FileManager.default.removeItem(at: earlier.deletingLastPathComponent())
+    try await harness.channel.takeOver()
+    // The carried record no longer needs the earlier file.
+    try FileManager.default.removeItem(at: earlier.records)
     let restarted = try self.harness(
       database: harness.database, records: harness.records, earlier: earlier)
     let receipt = try await send(restarted, key: "cdl_sent")
@@ -433,16 +446,80 @@ final class IMessageChannelTests: XCTestCase {
     XCTAssertEqual(restarted.sent.value.count, 1)
   }
 
-  /// Another Opensteer on this Mac may still run the earlier helper, so what
-  /// it records after this one started counts too.
-  func testADeliveryTheEarlierHelperMakesLaterIsStillSeen() async throws {
+  /// Either helper may be the one that saw a delivery confirmed.
+  func testAConfirmationWinsOverAnAttemptWhicheverHelperHasIt() async throws {
+    let records = FileManager.default.temporaryDirectory
+      .appendingPathComponent("own-\(UUID().uuidString).json")
+    try Data(
+      #"{"cdl_a":{"key":"cdl_a"},"cdl_b":{"key":"cdl_b","sentAt":"2026-09-22T10:00:02Z"}}"#.utf8
+    ).write(to: records)
+    let earlier = try earlier(
+      #"{"cdl_a":{"key":"cdl_a","sentAt":"2026-09-22T10:00:01Z"},"cdl_b":{"key":"cdl_b"}}"#)
+    let harness = try self.harness(records: records, earlier: earlier)
+    let first = try await send(harness, key: "cdl_a")
+    XCTAssertEqual(first.sentAt, "2026-09-22T10:00:01Z")
+    let second = try await send(harness, key: "cdl_b")
+    XCTAssertEqual(second.sentAt, "2026-09-22T10:00:02Z")
+    XCTAssertEqual(harness.sent.value, [])
+    // Kept, not only answered.
+    let restarted = try self.harness(database: harness.database, records: records)
+    let again = try await send(restarted, key: "cdl_a")
+    XCTAssertEqual(again, first)
+    XCTAssertEqual(restarted.sent.value, [])
+  }
+
+  /// Until the helper that also sends is replaced, this one reads and sends
+  /// nothing; what that one recorded up to then counts.
+  func testNothingIsReadOrSentWhileTheEarlierHelperCanStillSend() async throws {
+    for version in [nil, 11] {
+      let earlier = try earlier("{}", installed: version)
+      let harness = try self.harness(earlier: earlier)
+      await assertSend(harness, key: "cdl_one", failsWith: .incompatibleVersion)
+      do {
+        _ = try await poll(harness)
+        XCTFail("The channel was read.")
+      } catch { XCTAssertEqual((error as? HelperError)?.code, .incompatibleVersion) }
+
+      try Data(#"{"cdl_one":{"key":"cdl_one","sentAt":"2026-09-22T11:00:00Z"}}"#.utf8)
+        .write(to: earlier.records)
+      try install(earlier, version: EarlierIMessageHelper.screenOnlyProtocol)
+      let receipt = try await send(harness, key: "cdl_one")
+      XCTAssertEqual(receipt.sentAt, "2026-09-22T11:00:00Z")
+      XCTAssertEqual(harness.sent.value, [])
+      _ = try await poll(harness)
+    }
+    // An older Opensteer would install one that sends.
+    let absent = try earlier("{}")
+    try FileManager.default.removeItem(
+      at: absent.folder.appendingPathComponent("Opensteer Computer Use.app"))
+    await assertSend(
+      try self.harness(earlier: absent), key: "cdl_one", failsWith: .incompatibleVersion)
+  }
+
+  /// Whoever holds the lock may be putting a helper in place or launching it.
+  func testTheRecordsAreTakenOverOnceAndOnlyUnderTheEarlierHelpersLock() async throws {
     let earlier = try earlier("{}")
     let harness = try self.harness(earlier: earlier)
-    _ = try await send(harness, key: "cdl_one")
-    try Data(#"{"cdl_two":{"key":"cdl_two","sentAt":"2026-09-22T11:00:00Z"}}"#.utf8)
-      .write(to: earlier)
-    let receipt = try await send(harness, key: "cdl_two")
+    let lock = try HelperInstanceLock.acquire(at: earlier.lifecycleLock, wait: 0)
+    do {
+      try await harness.channel.takeOver(within: 0.1)
+      XCTFail("The records were read without the lock.")
+    } catch { XCTAssertEqual((error as? HelperError)?.code, .failed) }
+    let sending = Task { try await self.send(harness, key: "cdl_one") }
+    try await Task.sleep(nanoseconds: 100_000_000)
+    XCTAssertEqual(harness.sent.value, [])
+    try Data(#"{"cdl_one":{"key":"cdl_one","sentAt":"2026-09-22T11:00:00Z"}}"#.utf8)
+      .write(to: earlier.records)
+    close(lock)
+    let receipt = try await sending.value
     XCTAssertEqual(receipt.sentAt, "2026-09-22T11:00:00Z")
+    XCTAssertEqual(harness.sent.value, [])
+
+    // Once: the lock is not asked for again, and the file is not read again.
+    try Data("broken json".utf8).write(to: earlier.records)
+    let held = try HelperInstanceLock.acquire(at: earlier.lifecycleLock, wait: 0)
+    defer { close(held) }
+    _ = try await send(harness, key: "cdl_two")
     XCTAssertEqual(harness.sent.value.count, 1)
   }
 

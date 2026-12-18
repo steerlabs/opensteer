@@ -28,6 +28,7 @@ import {
   RunnerDescriptorSchema,
   pluginServersCapability,
   runnerIntegrationsProtocolVersion,
+  computerUseBridgePluginsHeader,
   type RunnerAuxiliaryModule,
   type RunnerMessagingModule,
   type RunnerIntegrationsModule,
@@ -561,8 +562,14 @@ export type FakeDesktopAnswer =
  */
 export async function startFakeDesktop(
   answer: (request: ComputerUseBridgeRequest) => FakeDesktopAnswer | undefined = () => undefined,
-  options: { readonly computerUseVersion?: 2; readonly ownerViewVersion?: 3 } = {},
+  options: {
+    readonly computerUseVersion?: 2;
+    readonly ownerViewVersion?: 3;
+    /** It can serve `plugins.mcp`, and says so to a Runner that asks; an older desktop does not. */
+    readonly pluginsMcp?: true;
+  } = {},
 ) {
+  const { pluginsMcp, ...readiness } = options;
   const token = randomUUID();
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   const requests: ComputerUseBridgeRequest[] = [];
@@ -582,7 +589,7 @@ export async function startFakeDesktop(
         frame.method === "permissions.get"
           ? {
               result: {
-                ...options,
+                ...readiness,
                 permissions: { accessibility: "granted", screenRecording: "granted" },
               },
             }
@@ -596,6 +603,9 @@ export async function startFakeDesktop(
                     "full-disk-access": "granted",
                     reminders: "granted",
                   },
+                  ...(pluginsMcp && request.headers[computerUseBridgePluginsHeader] === "1"
+                    ? { pluginsMcp: 1 }
+                    : {}),
                 },
               }
             : (answer(frame) ?? {

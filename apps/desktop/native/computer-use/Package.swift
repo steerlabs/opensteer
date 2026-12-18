@@ -4,9 +4,9 @@ import PackageDescription
 /// `Opensteer Computer Use.app` — the only process on the Mac that holds the
 /// Accessibility and Screen Recording grants.
 ///
-/// The helper and shared Apple data package are signed into one executable.
-/// Its designated requirement is what the desktop app trusts, so every byte
-/// of the shared provider is reviewed with the helper.
+/// The helper is signed as one executable. Its designated requirement is what
+/// the desktop app trusts, so it links only the wire values it shares with
+/// Opensteer Apple Data, never the providers that read the person's data.
 ///
 /// Swift 5 language mode with complete strict-concurrency *diagnostics*: the
 /// AppKit, Accessibility and CoreGraphics surfaces this helper lives on are
@@ -44,7 +44,7 @@ let package = Package(
     ),
     .target(
       name: "ComputerUseCore",
-      dependencies: ["LockedUseCore", .product(name: "OpensteerAppleData", package: "apple-data"), .product(name: "MacOSSigning", package: "macos-signing")],
+      dependencies: ["LockedUseCore", .product(name: "OpensteerHelperWire", package: "apple-data"), .product(name: "MacOSSigning", package: "macos-signing")],
       path: "Sources/ComputerUseCore",
       exclude: ["LockedUse"],
       swiftSettings: strictConcurrency
@@ -88,14 +88,14 @@ let package = Package(
     // Host-safe logic only: no windows, live AX/input, activation or subprocess automation.
     .testTarget(
       name: "ComputerUseCoreTests",
-      dependencies: ["ComputerUseCore", "LockedUseCore", "ComputerUseTestSupport", .product(name: "OpensteerAppleData", package: "apple-data")],
+      dependencies: ["ComputerUseCore", "LockedUseCore", "ComputerUseTestSupport", .product(name: "OpensteerHelperWire", package: "apple-data")],
       path: "Tests/ComputerUseCoreTests",
       swiftSettings: strictConcurrency
     ),
     // Window-server, AppKit window, live process, focus and input tests run only in the VM.
     .testTarget(
       name: "ComputerUseLiveTests",
-      dependencies: ["ComputerUseCore", "ComputerUseTestSupport", .product(name: "OpensteerAppleData", package: "apple-data")],
+      dependencies: ["ComputerUseCore", "ComputerUseTestSupport", .product(name: "OpensteerHelperWire", package: "apple-data")],
       path: "Tests/ComputerUseLiveTests",
       swiftSettings: strictConcurrency
     ),

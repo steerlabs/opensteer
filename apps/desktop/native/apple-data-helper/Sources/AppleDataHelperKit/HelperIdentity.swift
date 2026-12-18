@@ -43,10 +43,9 @@ public enum HelperIdentity {
   static var instanceLock: URL { root.appendingPathComponent("helper.lock") }
   static var sendRecords: URL { root.appendingPathComponent("imessage-sends.json") }
 
-  /// Where the sends were recorded while Opensteer Computer Use served the
-  /// iMessage channel.
-  static var earlierSendRecords: URL {
-    support.appendingPathComponent("Computer Use/imessage-sends.json")
+  /// Opensteer Computer Use's folder, the same for every Opensteer on this Mac.
+  static var computerUseRoot: URL {
+    support.appendingPathComponent("Computer Use", isDirectory: true)
   }
 
   /// What the process serving the socket must be: this helper.

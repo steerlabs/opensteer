@@ -35,35 +35,6 @@ final class PluginMCPResponderTests: XCTestCase {
     }
   }
 
-  private actor FakeDataProvider: DataProvider {
-    var received: (operation: String, arguments: [String: JSONValue], scratchDirectory: String?, budget: WorkBudget)?
-    let responder: @Sendable (String, [String: JSONValue], String?, WorkBudget) async throws -> JSONValue
-
-    init(
-      responder: @escaping @Sendable (String, [String: JSONValue], String?, WorkBudget) async throws -> JSONValue
-    ) {
-      self.responder = responder
-    }
-
-    func invoke(
-      operation: String,
-      arguments: [String: JSONValue],
-      budget: WorkBudget
-    ) async throws -> JSONValue {
-      try await invoke(operation: operation, arguments: arguments, scratchDirectory: nil, budget: budget)
-    }
-
-    func invoke(
-      operation: String,
-      arguments: [String: JSONValue],
-      scratchDirectory: String?,
-      budget: WorkBudget
-    ) async throws -> JSONValue {
-      received = (operation, arguments, scratchDirectory, budget)
-      return try await responder(operation, arguments, scratchDirectory, budget)
-    }
-  }
-
   private static let readTool = PluginTool(
     name: "list_items",
     title: "List items",
@@ -231,7 +202,7 @@ final class PluginMCPResponderTests: XCTestCase {
     XCTAssertEqual(second["annotations"], .object(["readOnlyHint": .bool(false)]))
   }
 
-  func testToolsCallSuccessMatchesTextAndStructuredContent() async throws {
+  func testToolsCallSuccessCarriesTheResultOnceInStructuredContent() async throws {
     let expectedResult: JSONValue = .object([
       "count": .number(2),
       "items": .array([.string("alpha"), .string("beta")]),
@@ -267,14 +238,35 @@ final class PluginMCPResponderTests: XCTestCase {
     let result = try object(envelope["result"])
     XCTAssertNil(result["isError"])
     XCTAssertEqual(result["structuredContent"], expectedResult)
-    guard case .array(let content) = result["content"], content.count == 1 else {
-      return XCTFail("Expected single text content item")
-    }
-    let item = try object(content[0])
-    XCTAssertEqual(item["type"], .string("text"))
-    let text = try XCTUnwrap(item["text"]?.stringValue)
-    let decodedFromText = try JSONCoding.decoder.decode(JSONValue.self, from: Data(text.utf8))
-    XCTAssertEqual(decodedFromText, expectedResult)
+    XCTAssertEqual(
+      result["content"],
+      .array([
+        .object([
+          "type": .string("text"), "text": .string("The result is in structuredContent."),
+        ])
+      ]))
+  }
+
+  /// A page is cut at `Paging.byteBudget` so that it fits the integrations frame
+  /// (`computerAppMaxFrameBytes`, 1 MiB). Text that JSON escapes must not double it on the way.
+  func testAFullPageLeavesRoomInTheFrame() async throws {
+    let items = (0..<2_000).map { "\($0) " + String(repeating: "\"\n", count: 200) }
+    let page = try Paging.page(
+      items, cursor: nil, limit: nil, defaultLimit: 2_000, maxLimit: 2_000, listing: [])
+    XCTAssertNotNil(page.nextCursor, "the page is full")
+    let value = JSONValue.object(["items": .array(page.items.map(JSONValue.string))])
+    let host = RecordingHost(tables: ["apple-calendar": [Self.readTool]]) { _, _, _, _ in value }
+
+    let reply = await PluginMCPResponder(host: host, serverVersion: "1.0.0").respond(
+      pluginId: "apple-calendar",
+      message: .object([
+        "jsonrpc": .string("2.0"), "id": .number(1), "method": .string("tools/call"),
+        "params": .object(["name": .string("list_items")]),
+      ]))
+
+    let size = try JSONCoding.encoder.encode(XCTUnwrap(reply)).count
+    XCTAssertGreaterThan(size, Paging.byteBudget - 4 * 1_024)
+    XCTAssertLessThan(size, Paging.byteBudget + 4 * 1_024)
   }
 
   func testToolsCallMapsPermissionHelperErrorWithRemedy() async throws {
@@ -529,68 +521,5 @@ final class PluginMCPResponderTests: XCTestCase {
         }
       }
     }
-  }
-
-  func testDataProviderPluginHostRoutesToolsAndAppliesPrepareHook() async throws {
-    let provider = FakeDataProvider { operation, arguments, scratch, _ in
-      .object([
-        "op": .string(operation),
-        "argCount": .number(Double(arguments.count)),
-        "scratch": scratch.map(JSONValue.string) ?? .null,
-      ])
-    }
-    let calendarTools = try XCTUnwrap(PluginTools.tools(for: "apple-calendar"))
-    let host = DataProviderPluginHost(
-      plugins: ["apple-calendar": (tools: calendarTools, provider: provider)],
-      prepareCall: { _, tool in
-        if !tool.readOnly {
-          throw HelperError(.permissionRequired, "Write permission missing.", remedy: "calendars")
-        }
-        return .unlimited
-      }
-    )
-    let responder = PluginMCPResponder(host: host, serverVersion: "0.2.0")
-
-    let okReply = await responder.respond(
-      pluginId: "apple-calendar",
-      message: .object([
-        "jsonrpc": .string("2.0"),
-        "id": .number(1),
-        "method": .string("tools/call"),
-        "params": .object(["name": .string("list_calendars")]),
-      ]),
-      scratchDirectory: URL(fileURLWithPath: "/tmp/scratch")
-    )
-    let okResult = try object(try object(okReply)["result"])
-    XCTAssertEqual(
-      okResult["structuredContent"],
-      .object([
-        "op": .string("list_calendars"),
-        "argCount": .number(0),
-        "scratch": .string("/tmp/scratch"),
-      ])
-    )
-
-    let blockedReply = await responder.respond(
-      pluginId: "apple-calendar",
-      message: .object([
-        "jsonrpc": .string("2.0"),
-        "id": .number(2),
-        "method": .string("tools/call"),
-        "params": .object(["name": .string("create_event")]),
-      ])
-    )
-    let blockedResult = try object(try object(blockedReply)["result"])
-    XCTAssertEqual(blockedResult["isError"], .bool(true))
-    XCTAssertEqual(
-      blockedResult["structuredContent"],
-      .object([
-        "error": .object([
-          "code": .string("permission-required"),
-          "message": .string("Write permission missing."),
-          "remedy": .string("calendars"),
-        ])
-      ])
-    )
   }
 }

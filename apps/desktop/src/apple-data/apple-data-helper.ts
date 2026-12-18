@@ -22,9 +22,10 @@ import {
   computerUseHelperAnswerGraceMs,
   untilComputerUseDeadline,
 } from "../computer-use/helper-client.js";
-import { connectSignedHelper } from "../signed-helpers/connect.js";
+import { SignedHelperReplaced, connectSignedHelper } from "../signed-helpers/connect.js";
 import {
   defaultSignedHelperRun,
+  readBundleInfo,
   readBundleVersion,
   type InstalledSignedHelper,
   type SignedHelperProcess,
@@ -149,6 +150,27 @@ export class AppleDataHelper {
     return await this.#readGrants("data.status", {}, options.deadline);
   }
 
+  /**
+   * Whether a plugin's message would reach a helper that speaks this app's protocol, as far as
+   * can be known without installing or launching one. Grants do not count: a tool says which is
+   * missing.
+   */
+  async servesPlugins(): Promise<boolean> {
+    const { bundledAppPath, development, enabled, homeDirectory } = this.#options;
+    if (!enabled || this.#stopped) return false;
+    if (this.#socket) return true;
+    const run = this.#options.run ?? defaultSignedHelperRun;
+    const [bundled, installed] = await Promise.all([
+      readBundleInfo(run, bundledAppPath()),
+      readBundleInfo(run, appleDataHelperAppPath(development, homeDirectory)),
+    ]);
+    // A missing or older one is put in place by the first request; a newer Opensteer's stays.
+    return (
+      bundled?.protocolVersion === appleDataHelperProtocolVersion &&
+      (installed?.protocolVersion ?? 0) <= appleDataHelperProtocolVersion
+    );
+  }
+
   /** The person may have changed a grant: the next probe asks the helper again. */
   forgetGrants(): void {
     this.#lastKnownGrants = null;
@@ -241,14 +263,8 @@ export class AppleDataHelper {
         log,
         run,
       });
-      if (installed.protocolVersion !== appleDataHelperProtocolVersion) {
-        throw new ComputerUseHelperFailure(
-          "incompatible-version",
-          (installed.protocolVersion ?? 0) < appleDataHelperProtocolVersion
-            ? "Opensteer is updating Opensteer Apple Data on this Mac. Try again in a moment."
-            : "Update Opensteer to use this Mac's apps.",
-        );
-      }
+      if (installed.protocolVersion !== appleDataHelperProtocolVersion)
+        throw incompatible(installed.protocolVersion);
       if (this.#stopped) throw shuttingDown();
       const socket = await this.#open(installed);
       if (!socket) throw new Error("Opensteer Apple Data did not start");
@@ -256,6 +272,7 @@ export class AppleDataHelper {
     })()
       .catch((error: unknown) => {
         if (error instanceof ComputerUseHelperFailure) throw error;
+        if (error instanceof SignedHelperReplaced) throw incompatible(error.protocolVersion);
         this.#options.log?.("desktop.apple-data.helper-unreachable", {
           message: error instanceof Error ? error.message : "unknown",
         });
@@ -391,6 +408,15 @@ export class AppleDataHelper {
     }, this.#options.idleDisconnectMs ?? defaultIdleDisconnectMs);
     this.#idleTimer.unref();
   }
+}
+
+function incompatible(protocolVersion: number | null): ComputerUseHelperFailure {
+  return new ComputerUseHelperFailure(
+    "incompatible-version",
+    (protocolVersion ?? 0) < appleDataHelperProtocolVersion
+      ? "Opensteer is updating Opensteer Apple Data on this Mac. Try again in a moment."
+      : "Update Opensteer to use this Mac's apps.",
+  );
 }
 
 /** A change whose answer never came may have happened, so it is never a clean failure. */

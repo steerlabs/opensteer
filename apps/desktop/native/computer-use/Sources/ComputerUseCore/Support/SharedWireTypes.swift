@@ -1,11 +1,11 @@
-import OpensteerAppleData
+import OpensteerHelperWire
 
-// The wire values both Mac helpers speak. They live in the Apple data package,
-// the one Swift package the two share with the phone.
-public typealias AnyEncodable = OpensteerAppleData.AnyEncodable
-public typealias HelperError = OpensteerAppleData.HelperError
-public typealias HelperErrorCode = OpensteerAppleData.HelperErrorCode
-public typealias JSONCoding = OpensteerAppleData.JSONCoding
-public typealias JSONValue = OpensteerAppleData.JSONValue
-public typealias Nullable = OpensteerAppleData.Nullable
-public typealias WorkBudget = OpensteerAppleData.WorkBudget
+// The wire values both Mac helpers speak: the one target of the Apple data package this app
+// links. The providers beside it belong to Opensteer Apple Data and the phone.
+public typealias AnyEncodable = OpensteerHelperWire.AnyEncodable
+public typealias HelperError = OpensteerHelperWire.HelperError
+public typealias HelperErrorCode = OpensteerHelperWire.HelperErrorCode
+public typealias JSONCoding = OpensteerHelperWire.JSONCoding
+public typealias JSONValue = OpensteerHelperWire.JSONValue
+public typealias Nullable = OpensteerHelperWire.Nullable
+public typealias WorkBudget = OpensteerHelperWire.WorkBudget

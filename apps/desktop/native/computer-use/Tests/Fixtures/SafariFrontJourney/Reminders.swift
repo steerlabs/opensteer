@@ -1,7 +1,6 @@
 import AppKit
 import ApplicationServices
 import Darwin
-import OpensteerAppleData
 
 // Item i: Calendar, then Reminders, set up through the real helper app, launched by
 // LaunchServices as the product launches it, so macOS records its answer for the helper's own
@@ -188,14 +187,24 @@ final class HelperSocket {
     throw last ?? JourneyFailure.failed("no helper socket")
   }
 
+  private struct Operation: Decodable { let contract: String, effect: String }
+  /// The table Opensteer Apple Data embeds, read from the checkout the journey runs in
+  /// (`apps/desktop`): the core this compiles links none of the providers.
+  private static func reminderOperations() throws -> [String: Operation] {
+    struct Table: Decodable { let operations: [String: [String: Operation]] }
+    let file = URL(fileURLWithPath: "../../packages/apple-data/Sources/OpensteerAppleData/Resources/contracts.json")
+    let table = try JSONDecoder().decode(Table.self, from: Data(contentsOf: file))
+    return try table.operations["apple-reminders"].unwrap("apple-reminders")
+  }
+
   /// An agent's read of reminder lists, and a reminder created and deleted.
   static func agent(_ socket: HelperSocket) async throws -> [String: Any] {
-    let operations = DataContracts.operations["apple-reminders"] ?? [:]
+    let operations = try reminderOperations()
     func invoke(_ operation: String, _ arguments: [String: Any]) async throws -> Any {
       let contract = try operations[operation].unwrap(operation)
       let reply = try await socket.request("data.invoke", [
         "definitionId": "apple-reminders", "operation": operation, "access": "read-write",
-        "contract": contract.contract, "effect": contract.effect.rawValue, "arguments": arguments,
+        "contract": contract.contract, "effect": contract.effect, "arguments": arguments,
       ])
       return reply["result"] ?? reply["error"] ?? NSNull()
     }

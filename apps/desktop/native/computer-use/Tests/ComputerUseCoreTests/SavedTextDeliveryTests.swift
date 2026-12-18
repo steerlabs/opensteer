@@ -1,5 +1,5 @@
 import ApplicationServices
-import OpensteerAppleData
+import OpensteerHelperWire
 import XCTest
 
 @testable import ComputerUseCore

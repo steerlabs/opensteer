@@ -1,4 +1,5 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -538,6 +539,77 @@ describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and 
     );
     expect(harness.helper.params("data.status").length).toBeGreaterThan(probes);
     expect(harness.helper.commands).not.toContain("/usr/bin/open");
+  });
+
+  /** As the channel refuses while a helper that also sends is installed. */
+  const channelHarness = async (bundles: ReturnType<typeof computerUseBundles>) => {
+    const harness = await dataHarness({ computerUse: bundles });
+    harness.helper.state.answer = () =>
+      bundles.installed(harness.home) >= computerUseHelperProtocolVersion
+        ? { result: { key: "cdl_one", sentAt: "2026-09-22T10:00:00Z" } }
+        : { error: { code: "incompatible-version", message: "Still the earlier helper's." } };
+    return harness;
+  };
+  const reply = { accountId: "account", key: "cdl_one", owner: "cha_one", text: "Hi", to: "+1555" };
+
+  it("replaces a computer use helper that can still send iMessages, then sends once", async () => {
+    const bundles = computerUseBundles(11);
+    const harness = await channelHarness(bundles);
+    await expect(harness.bridge.imessageSend(reply)).resolves.toMatchObject({ key: "cdl_one" });
+    expect(bundles.installed(harness.home)).toBe(computerUseHelperProtocolVersion);
+    expect(harness.helper.params("imessage.send")).toEqual([reply, reply]);
+    expect(bundles.commands).toContain("Opensteer Computer Use --prepare-replacement");
+    expect(bundles.commands.some((command) => command.startsWith("open"))).toBe(false);
+  });
+
+  it("sends nothing while that helper is in use, and does not keep asking it to go", async () => {
+    const bundles = computerUseBundles(11, { inUse: true });
+    const harness = await channelHarness(bundles);
+    for (let attempt = 0; attempt < 3; attempt += 1)
+      await expect(harness.bridge.imessageSend(reply)).rejects.toMatchObject({
+        code: "incompatible-version",
+      });
+    expect(bundles.installed(harness.home)).toBe(11);
+    expect(
+      bundles.commands.filter((command) => command.endsWith("--prepare-replacement")),
+    ).toHaveLength(1);
+    // Anything else the helper serves is not the channel's business.
+    await expect(
+      harness.bridge.pluginsMcp(
+        { message: { id: 1, jsonrpc: "2.0", method: "ping" }, pluginId: "apple-contacts" },
+        { deadline: Date.now() + 5_000 },
+      ),
+    ).rejects.toMatchObject({ code: "incompatible-version" });
+  });
+
+  it("says it can serve plugins whatever the grants, until its helper or the desktop cannot", async () => {
+    const harness = await dataHarness({ installed: false, running: false });
+    const changed = vi.fn();
+    const { bridge } = harness;
+    await bridge.dataGrants();
+    expect(bridge.servesPlugins()).toBe(true);
+    bridge.onServesPluginsChanged(changed);
+
+    // The Host went away and came back: the Runner let the bridge go, and the desktop is as it was.
+    bridge.releaseSessions();
+    await bridge.dataGrants();
+    expect(changed).not.toHaveBeenCalled();
+
+    // A newer Opensteer's helper is installed, which this desktop cannot speak to.
+    await mkdir(path.join(harness.helper.installedAppPath, "Contents"), { recursive: true });
+    await writeFile(path.join(harness.helper.installedAppPath, "Contents", "Info.plist"), "{}");
+    harness.helper.state.protocolVersion = 99;
+    await bridge.dataGrants().catch(() => undefined);
+    expect(bridge.servesPlugins()).toBe(false);
+    harness.helper.state.protocolVersion = 1;
+    await bridge.dataGrants();
+    expect(bridge.servesPlugins()).toBe(true);
+    expect(changed).toHaveBeenCalledTimes(2);
+
+    // The desktop quits; nobody asks this Runner anything in between.
+    await harness.computerUse.stop();
+    await vi.waitFor(() => expect(bridge.servesPlugins()).toBe(false), waitLong);
+    expect(changed).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -1734,10 +1806,13 @@ async function dataHarness(
     readonly idleDisconnectMs?: number;
     readonly installed?: boolean;
     readonly running?: boolean;
+    /** The computer use helper installed and shipped here; without it this Mac has none. */
+    readonly computerUse?: ReturnType<typeof computerUseBundles>;
   } = {},
 ) {
   const home = await mkdtemp(path.join(process.platform === "darwin" ? "/tmp" : tmpdir(), "oscu-"));
   cleanups.push(async () => rm(home, { force: true, recursive: true }));
+  await options.computerUse?.write(home);
   const helper = await fakeAppleDataHelper(home, options);
   cleanups.push(async () => helper.stop());
   const appleData = new AppleDataHelper({
@@ -1756,12 +1831,14 @@ async function dataHarness(
     appleData,
     appVersion: "0.0.0",
     // An app's data never needs the computer use helper, so this Mac has none.
-    bundledHelperPath: () => "/nowhere",
+    bundledHelperPath: () => (options.computerUse ? path.join(home, "shipped") : "/nowhere"),
     homeDirectory: home,
     platform: "darwin",
-    run: async (file) => {
-      throw new Error(`computer use ran ${file}`);
-    },
+    run:
+      options.computerUse?.run ??
+      (async (file) => {
+        throw new Error(`computer use ran ${file}`);
+      }),
     teamId: null,
   });
   cleanups.push(async () => computerUse.stop());
@@ -1790,8 +1867,10 @@ async function dataHarness(
   } satisfies RunnerModuleStream);
   return {
     appleData,
+    bridge: runnerComputerUse,
     computerUse,
     helper,
+    home,
     hostStream,
     /** The Host's invoke of Contacts' one operation, with read access. */
     invoke: async (requestId: string, args: Readonly<Record<string, unknown>>) =>
@@ -1803,6 +1882,54 @@ async function dataHarness(
       }),
     /** The Host's invoke of any operation of any app the helper serves. */
     invokeApp: async (requestId: string, call: AppCall) => invokeApp(module, requestId, call),
+  };
+}
+
+/**
+ * An installed computer use helper of one protocol and the shipped one of this build's, as the
+ * installer reads and replaces them; only the macOS tools are stood in for.
+ */
+function computerUseBundles(installedProtocol: number, options: { readonly inUse?: boolean } = {}) {
+  const commands: string[] = [];
+  const bundle = async (app: string, protocol: number) => {
+    const plist = path.join(app, "Contents", "Info.plist");
+    await mkdir(path.dirname(plist), { recursive: true });
+    await writeFile(
+      plist,
+      JSON.stringify({ CFBundleVersion: "1", OpensteerProtocolVersion: protocol }),
+    );
+  };
+  const installed = (home: string) =>
+    (
+      JSON.parse(
+        readFileSync(path.join(computerUseHelperAppPath(home), "Contents", "Info.plist"), "utf8"),
+      ) as { readonly OpensteerProtocolVersion: number }
+    ).OpensteerProtocolVersion;
+  const run: ComputerUseHelperProcess = async (file, arguments_) => {
+    commands.push([path.basename(file), arguments_[0]].join(" "));
+    if (file === "/usr/bin/plutil") return await readFile(arguments_.at(-1)!, "utf8");
+    if (file === "/usr/bin/codesign")
+      return arguments_[0] === "-dv"
+        ? "Identifier=com.opensteer.computer-use\nSignature=adhoc\nCDHash=same\n"
+        : "";
+    if (file === "/usr/bin/ditto") {
+      await cp(arguments_[1]!, arguments_[2]!, { recursive: true });
+      return "";
+    }
+    if (arguments_[0] === "--prepare-replacement") {
+      if (options.inUse) throw new Error("the canonical helper is still running");
+      return "";
+    }
+    throw new Error(`unexpected command ${file}`);
+  };
+  return {
+    commands,
+    installed,
+    run,
+    write: async (home: string) => {
+      await bundle(path.join(home, "shipped"), computerUseHelperProtocolVersion);
+      await bundle(computerUseHelperAppPath(home), installedProtocol);
+    },
   };
 }
 

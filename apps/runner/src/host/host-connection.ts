@@ -890,7 +890,8 @@ export class ReconnectingHostConnection {
   /**
    * Says hello again when what this computer's integrations can do changed after the hello: a
    * Windows or Linux driver that answered only after the Runner's start probe gave up, and so
-   * was advertised without the window video it streams. Like `recheckEngines`, it waits for the
+   * was advertised without the window video it streams, or a Mac whose desktop began or ceased to
+   * serve its own plugins. Like `recheckEngines`, it waits for the
    * Host commands this socket is still serving.
    */
   recheckIntegrations(): void {
@@ -899,8 +900,11 @@ export class ReconnectingHostConnection {
     const module = this.#integrationsModule;
     if (!advertised || !module || advertised.socket !== this.#socket) return;
     if (advertised.socket.readyState !== WebSocket.OPEN) return;
-    if (descriptorSignature(this.#integrationsDescriptorNow(module)) === advertised.signature)
-      return;
+    const signature = descriptorSignature(
+      this.#integrationsDescriptorNow(module),
+      module.servesBuiltinPlugins?.(),
+    );
+    if (signature === advertised.signature) return;
     const serving = this.#work;
     if (serving?.socket === advertised.socket && !serving.work.settled()) {
       this.#integrationsRecheckTimer = setTimeout(() => {
@@ -1203,7 +1207,13 @@ export class ReconnectingHostConnection {
     if (this.#advertisedCapabilities?.withheldContainment) this.#scheduleCapabilityRecheck();
     const advertisedIntegrations = descriptor.modules.integrations;
     this.#advertisedIntegrations = advertisedIntegrations
-      ? { signature: descriptorSignature(advertisedIntegrations), socket }
+      ? {
+          signature: descriptorSignature(
+            advertisedIntegrations,
+            descriptor.capabilities.includes("builtin-plugins-v1"),
+          ),
+          socket,
+        }
       : undefined;
     this.#logger.info("Runner connected to Host", {
       connectionGeneration: response.connectionGeneration,
@@ -1265,7 +1275,9 @@ export class ReconnectingHostConnection {
           ? [agentHomeFilesCapability, agentHomeTransferCapability]
           : []),
         ...(this.#supportsPowerState() ? [runnerPowerStateCapability] : []),
-        ...(this.#integrationsModule?.builtinPlugins ? ["builtin-plugins-v1" as const] : []),
+        ...(this.#integrationsModule?.servesBuiltinPlugins?.()
+          ? ["builtin-plugins-v1" as const]
+          : []),
         runnerPlannedStopCapability,
         ...(this.#agentsStoppedSince === undefined ? [] : [runnerAgentStopCapability]),
         ...(agents

@@ -194,6 +194,29 @@ describe.skipIf(process.platform !== "darwin")("Opensteer Apple Data", () => {
     expect(f.helper.frames).toEqual([]);
   });
 
+  it("connects to nothing another Opensteer put in place after the version was read", async () => {
+    const home = { replaced: false };
+    const f: Awaited<ReturnType<typeof setup>> = await setup({
+      run: async (file, arguments_) => {
+        const output = await f.helper.run(file, arguments_);
+        // Beta replaces the helper between the install check and the launch, which is where
+        // the installed bundle's signature is checked for the second time.
+        const checked = f.helper.commands.filter((command) => command === "/usr/bin/codesign");
+        if (checked.length > 4 && !home.replaced) {
+          home.replaced = true;
+          f.helper.state.protocolVersion = 99;
+        }
+        return output;
+      },
+    });
+    await expect(f.ping()).rejects.toMatchObject({
+      code: "incompatible-version",
+      message: "Update Opensteer to use this Mac's apps.",
+    });
+    expect(home.replaced).toBe(true);
+    expect(f.helper.accepted()).toBe(0);
+  });
+
   it("runs nothing in a launch that runs no helpers", async () => {
     const f = await setup({ enabled: false, installed: false, running: false });
     await expect(f.ping()).rejects.toMatchObject({ code: "unsupported" });

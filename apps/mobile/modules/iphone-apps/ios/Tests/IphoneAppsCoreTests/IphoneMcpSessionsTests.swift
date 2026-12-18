@@ -834,8 +834,8 @@ final class IphoneMcpSessionsTests: XCTestCase {
 
   func testOversizedReplyEndsSessionWithTooLarge() async throws {
     let hugeProvider = StubProvider { _, _, _ in
-      // Both content[0].text and structuredContent carry this string, so 600 KB exceeds 1 MiB.
-      .object(["blob": .string(String(repeating: "a", count: 600_000))])
+      // structuredContent alone carries this string, so it must exceed 1 MiB by itself.
+      .object(["blob": .string(String(repeating: "a", count: 1_100_000))])
     }
     let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-contacts": hugeProvider]))
     let sessionId = UUID().uuidString.lowercased()

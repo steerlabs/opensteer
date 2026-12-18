@@ -1769,6 +1769,7 @@ describe("ReconnectingHostConnection reconnect timers", () => {
     const address = server.address() as AddressInfo;
     const webSockets = new WebSocketServer({ perMessageDeflate: false, server });
     const advertised: unknown[] = [];
+    const servedPlugins: boolean[] = [];
     webSockets.on("connection", (socket, request) => {
       if (request.url !== "/internal/v1/runners") {
         socket.close();
@@ -1790,6 +1791,7 @@ describe("ReconnectingHostConnection reconnect timers", () => {
         const message = RunnerToHostMessageSchema.parse(JSON.parse(raw.toString("utf8")));
         if (message.type !== "runner.enroll" && message.type !== "runner.authenticate") return;
         advertised.push(message.descriptor.modules.integrations);
+        servedPlugins.push(message.descriptor.capabilities.includes("builtin-plugins-v1"));
         socket.send(
           JSON.stringify({
             bootId: message.descriptor.bootId,
@@ -1824,6 +1826,7 @@ describe("ReconnectingHostConnection reconnect timers", () => {
       computerUseVersion: 2,
     } as const;
     let current: RunnerIntegrationsModule = initial;
+    let servesPlugins = false;
     const listeners = new Set<() => void>();
     const info = vi.fn();
     let connected = 0;
@@ -1854,6 +1857,7 @@ describe("ReconnectingHostConnection reconnect timers", () => {
       integrationsModule: {
         descriptor: initial,
         currentDescriptor: () => current,
+        servesBuiltinPlugins: () => servesPlugins,
         onDescriptorChanged: (listener) => {
           listeners.add(listener);
           return () => listeners.delete(listener);
@@ -1883,6 +1887,16 @@ describe("ReconnectingHostConnection reconnect timers", () => {
       expect(info).toHaveBeenCalledWith(restated);
       await vi.waitFor(() => expect(connected).toBe(2));
       expect(advertised).toEqual([initial, current]);
+
+      // A Mac's desktop that can serve its plugins, and then no longer can, changes only the
+      // capability, so the Host stops or starts asking for them.
+      for (const serves of [true, false]) {
+        servesPlugins = serves;
+        for (const listener of listeners) listener();
+        await vi.waitFor(() => expect(servedPlugins.at(-1)).toBe(serves));
+        await vi.waitFor(() => expect(connected).toBe(servedPlugins.length));
+      }
+      expect(servedPlugins).toEqual([false, false, true, false]);
     } finally {
       abort.abort(new Error("test complete"));
       await running.catch(() => undefined);

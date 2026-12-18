@@ -100,7 +100,7 @@ export function swiftPluginResponse(
           scratchDirectory,
         });
         return result({
-          content: [{ type: "text", text: sortedJson(value) }],
+          content: [{ type: "text", text: "The result is in structuredContent." }],
           structuredContent: value,
         });
       } catch (failure) {
@@ -116,13 +116,4 @@ export function swiftPluginResponse(
     default:
       return error(-32601, `Method not found: ${method}`);
   }
-}
-
-/** The text copy of a result is written with its keys sorted. */
-function sortedJson(value: unknown): string {
-  return JSON.stringify(value, (_key, entry: unknown) =>
-    typeof entry === "object" && entry !== null && !Array.isArray(entry)
-      ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : 1)))
-      : entry,
-  );
 }

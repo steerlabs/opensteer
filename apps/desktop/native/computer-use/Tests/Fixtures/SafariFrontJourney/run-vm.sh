@@ -28,7 +28,7 @@ compile() {
   if [[ "$output" == --typecheck ]]; then
     flags=(-typecheck -I "$modules")
   else
-    flags=(-I "$build" -L "$build" -lOpensteerAppleData -lMacOSSigning -o "$output")
+    flags=(-I "$build" -L "$build" -lOpensteerHelperWire -lMacOSSigning -o "$output")
   fi
   if [[ "$output" == --typecheck || "${suite_mode:-}" == owner-input ]]; then
     flags+=(-D SAFARI_OWNER_STALL_FIXTURE)

@@ -19,6 +19,7 @@ import { DeploymentIdSchema } from "@opensteer/core";
 import {
   ComputerViewHelperRequestSchema,
   ComputerUseHelperRequestSchema,
+  computerUseHelperProtocolVersion,
   computerUseMaxInstalledApps,
   computerUseOutOfTimeSentence,
   type LoginReceiverKey,
@@ -71,6 +72,8 @@ const defaultIdleDisconnectMs = 60_000;
  * an approval's app lookup — which names none of its own.
  */
 const defaultRequestTimeoutMs = 30_000;
+/** How often replacing a computer use helper that still serves iMessage is tried. */
+const retireChannelIntervalMs = 30_000;
 
 interface LockedUseRuntimeFailure {
   readonly detail: string;
@@ -202,6 +205,8 @@ export class ComputerUseService {
    * earlier one's lack of time.
    */
   #installing: { at: number } | null = null;
+  #retiringChannel: Promise<boolean> | undefined;
+  #retireChannelAgainAt = -Infinity;
   /**
    * Every bridge connection's interest in the helper, held here rather than on
    * a client: a Runner connects before the helper is reached, and one that
@@ -772,7 +777,26 @@ export class ComputerUseService {
   /** Opensteer Apple Data on a Mac; a Windows or Linux driver refuses it all as Apple's. */
   #appleDataPort(): AppleDataBridgePort {
     const { appleData } = this.#options;
-    if (appleData) return appleData;
+    if (appleData)
+      return {
+        readinessDataGrants: async (options) => await appleData.readinessDataGrants(options),
+        request: async (method, params, options) => {
+          const ask = async () => await appleData.request(method, params, options);
+          if (method !== "imessage.poll" && method !== "imessage.send") return await ask();
+          try {
+            return await ask();
+          } catch (error) {
+            if (!(error instanceof ComputerUseHelperFailure)) throw error;
+            if (error.code !== "incompatible-version") throw error;
+            // Nothing was read or sent: this Mac's computer use helper still serves the channel.
+            if (!(await this.#retireEarlierChannel(options.deadline))) throw error;
+            return await ask();
+          }
+        },
+        ...(appleData.servesPlugins
+          ? { servesPlugins: async () => (await appleData.servesPlugins?.()) === true }
+          : {}),
+      };
     const refuse = async (
       method: AppleDataBridgeMethod,
       params: unknown,
@@ -786,6 +810,44 @@ export class ComputerUseService {
         ComputerUseDataStatusResultSchema.parse(await refuse("data.status", {}, options)).grants,
       request: refuse,
     };
+  }
+
+  /**
+   * Puts this build's computer use helper in place of one from before Opensteer Apple Data, which
+   * can still send iMessages; the install asks that one to quit first. Nothing is launched. False
+   * when it is still there: an agent may be using it, so it is tried again only after a while.
+   */
+  async #retireEarlierChannel(deadline: number): Promise<boolean> {
+    if (this.#stopped || !this.supported) return false;
+    if (!this.#retiringChannel) {
+      if (this.#now() < this.#retireChannelAgainAt) return false;
+      this.#retireChannelAgainAt = this.#now() + retireChannelIntervalMs;
+      this.#retiringChannel = this.#ensureInstalled({ at: deadline })
+        .then(
+          ({ protocolVersion }) => (protocolVersion ?? 0) >= computerUseHelperProtocolVersion,
+          (error: unknown) => {
+            this.#logError("desktop.computer-use.channel-not-retired", error);
+            return false;
+          },
+        )
+        .finally(() => {
+          this.#retiringChannel = undefined;
+        });
+    }
+    return await untilComputerUseDeadline(this.#retiringChannel, deadline, this.#now);
+  }
+
+  async #ensureInstalled(deadline: { readonly at: number }) {
+    const { homeDirectory, log, run } = this.#options;
+    return await ensureHelperInstalled({
+      bundledAppPath: this.#options.bundledHelperPath(),
+      deadline,
+      ...(homeDirectory === undefined ? {} : { homeDirectory }),
+      ...(log === undefined ? {} : { log }),
+      now: this.#now,
+      ...(run === undefined ? {} : { run }),
+      teamId: this.#options.teamId,
+    });
   }
 
   /**
@@ -1115,18 +1177,7 @@ export class ComputerUseService {
     }
     const due = { at: deadline };
     const creating = (async () => {
-      const bundledAppPath = this.#options.bundledHelperPath();
-      const installed = await ensureHelperInstalled({
-        bundledAppPath,
-        deadline: due,
-        ...(this.#options.homeDirectory === undefined
-          ? {}
-          : { homeDirectory: this.#options.homeDirectory }),
-        ...(this.#options.log === undefined ? {} : { log: this.#options.log }),
-        now: this.#now,
-        ...(this.#options.run === undefined ? {} : { run: this.#options.run }),
-        teamId: this.#options.teamId,
-      });
+      const installed = await this.#ensureInstalled(due);
       if (this.#stopped) throw this.#shuttingDownFailure();
       let client: ComputerUseHelperClient;
       client = new ComputerUseHelperClient({
@@ -1178,7 +1229,7 @@ export class ComputerUseService {
         ...(this.#options.run === undefined ? {} : { run: this.#options.run }),
         socketPath: computerUseHelperSocketPath(this.#options.homeDirectory),
         teamId: this.#options.teamId,
-        verifierAppPath: bundledAppPath,
+        verifierAppPath: this.#options.bundledHelperPath(),
       });
       client.onEvent((event) => {
         if (this.#stopped || this.#client !== client) return;

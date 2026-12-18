@@ -129,7 +129,12 @@ public final class IPCServer: @unchecked Sendable {
 
   /// Stops listening and closes every connection. The socket file is removed
   /// only while it is still this server's own.
-  public func stop() {
+  ///
+  /// A process about to exit passes `writing`, the longest it waits for answers
+  /// already given to reach their peers: they are written on queues of their
+  /// own, which end with the process. A peer that stopped reading costs that
+  /// long and no more.
+  public func stop(writing timeout: TimeInterval = 0) {
     let owned = ownsSocketPath()
     acceptSource?.cancel()
     acceptSource = nil
@@ -140,6 +145,9 @@ public final class IPCServer: @unchecked Sendable {
     }
     if owned { unlink(socketURL.path) }
     for connection in open { connection.close() }
+    guard timeout > 0 else { return }
+    let deadline = DispatchTime.now() + timeout
+    for connection in open { connection.waitUntilWritten(by: deadline) }
   }
 
   private func acceptPending() {

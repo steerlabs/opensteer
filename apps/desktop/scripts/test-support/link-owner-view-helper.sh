@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Links the OwnerViewHelper fixture against the built ComputerUseCore, OpensteerAppleData
+# Links the OwnerViewHelper fixture against the built ComputerUseCore, OpensteerHelperWire
 # and MacOSSigning objects: proof the owner-view surface compiles and links
 # outside the helper app. --dependencies <directory> exports the SwiftPM-built
 # dependency modules and archives for fixtures that compile the core as source. Usage (from apps/desktop): link-owner-view-helper.sh <output>
@@ -21,7 +21,7 @@ bin=$(swift build -j 2 --package-path "$package" --show-bin-path)
 objects=()
 if [[ -d "$bin/Modules" ]]; then modules="$bin/Modules"; else modules="$bin"; fi
 configuration=$(basename "$bin")
-for target in ComputerUseCore OpensteerAppleData MacOSSigning; do
+for target in ComputerUseCore OpensteerHelperWire MacOSSigning; do
   if [[ -d "$bin/Modules" ]]; then
     target_objects=("$bin/$target.build"/*.o)
   else

@@ -22,76 +22,6 @@ public struct PluginArgumentsError: Error, Sendable, Equatable {
   public init(_ message: String) { self.message = message }
 }
 
-/// One built-in plugin backed by its declared MCP tool list and a `DataProvider`.
-public struct DataProviderPlugin: Sendable {
-  public let tools: [PluginTool]
-  public let provider: any DataProvider
-
-  public init(tools: [PluginTool], provider: any DataProvider) {
-    self.tools = tools
-    self.provider = provider
-  }
-}
-
-/// Assembles a `PluginHost` from `[pluginKey: (tools, DataProvider)]` so the Mac helper
-/// and iPhone runtime share the routing glue.
-public struct DataProviderPluginHost: PluginHost, Sendable {
-  public typealias PrepareCall =
-    @Sendable (_ pluginId: String, _ tool: PluginTool) async throws -> WorkBudget
-
-  private let plugins: [String: DataProviderPlugin]
-  private let prepareCall: PrepareCall
-
-  public init(
-    plugins: [String: DataProviderPlugin],
-    prepareCall: @escaping PrepareCall = { _, _ in .unlimited }
-  ) {
-    self.plugins = plugins
-    self.prepareCall = prepareCall
-  }
-
-  public init(
-    plugins: [String: (tools: [PluginTool], provider: any DataProvider)],
-    prepareCall: @escaping PrepareCall = { _, _ in .unlimited }
-  ) {
-    self.plugins = plugins.mapValues { DataProviderPlugin(tools: $0.tools, provider: $0.provider) }
-    self.prepareCall = prepareCall
-  }
-
-  public func tools(for pluginId: String) -> [PluginTool]? {
-    plugins[pluginId]?.tools
-  }
-
-  public func call(
-    pluginId: String,
-    tool: String,
-    arguments: [String: JSONValue],
-    scratchDirectory: URL?
-  ) async throws -> JSONValue {
-    guard let plugin = plugins[pluginId] else {
-      throw HelperError(.unsupported, "This device does not serve that plugin.")
-    }
-    guard let definition = plugin.tools.first(where: { $0.name == tool }) else {
-      throw HelperError(.unsupported, "This operation is not supported.")
-    }
-    let budget = try await prepareCall(pluginId, definition)
-    do {
-      return try await plugin.provider.invoke(
-        operation: tool,
-        arguments: arguments,
-        scratchDirectory: scratchDirectory?.path,
-        budget: budget
-      )
-    } catch let error as HelperError {
-      throw error
-    } catch {
-      throw definition.readOnly
-        ? HelperError(.failed, "This device could not complete that request.")
-        : HelperError(.outcomeUnknown, "The request may already have taken effect.")
-    }
-  }
-}
-
 /// Stateless JSON-RPC 2.0 MCP responder shared by the Mac helper and iPhone runtime.
 public struct PluginMCPResponder: Sendable {
   /// Protocol versions accepted by `@modelcontextprotocol/sdk` on the Home server.
@@ -104,11 +34,9 @@ public struct PluginMCPResponder: Sendable {
   ]
   public static let defaultProtocolVersion = "2025-06-18"
 
-  private static let textEncoder: JSONEncoder = {
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
-    return encoder
-  }()
+  /// What `content` says of a result. The Home reads `structuredContent` alone, and a second copy
+  /// as escaped text would take a full page (`Paging.byteBudget`) past the integrations frame.
+  static let resultText = "The result is in structuredContent."
 
   private let host: any PluginHost
   private let serverVersion: String
@@ -290,25 +218,13 @@ public struct PluginMCPResponder: Sendable {
         arguments: arguments,
         scratchDirectory: scratchDirectory
       )
-      guard let encoded = try? Self.textEncoder.encode(value),
-        let text = String(data: encoded, encoding: .utf8)
-      else {
-        return resultResponse(
-          id: id,
-          result: toolErrorResult(
-            code: HelperErrorCode.failed.rawValue,
-            message: "The tool result could not be encoded as JSON.",
-            remedy: nil
-          )
-        )
-      }
       return resultResponse(
         id: id,
         result: .object([
           "content": .array([
             .object([
               "type": .string("text"),
-              "text": .string(text),
+              "text": .string(Self.resultText),
             ])
           ]),
           "structuredContent": value,
