@@ -2,6 +2,7 @@ import {
   listItemRows,
   taskGroupDeletion,
   taskGroupEmpty,
+  taskGroupOffer,
   taskGroupState,
   taskGroupStep,
   taskGroupWords,
@@ -472,6 +473,9 @@ function GroupSheet({
     : undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // As the sheet opened: the list moves the task at once, and the sheet, sliding away or waiting
+  // for the Home, would otherwise change its title and its rows under the person's finger.
+  const [offer] = useState(() => taskGroupOffer(task?.groupId ?? null));
   if (("id" in panel && !group) || (threadId && !task)) return null;
   const put = async (groupId: string | null) => {
     if (!task) return close();
@@ -505,7 +509,7 @@ function GroupSheet({
       {checked ? <Symbol name="checkmark" size={18} tint={color.ember} /> : null}
     </Pressable>
   );
-  const title = panel.kind === "move" ? "Move to group" : group ? "Rename group" : "New group";
+  const title = panel.kind === "move" ? offer.label : group ? "Rename group" : "New group";
   return (
     <Sheet open title={title} onClose={close}>
       {panel.kind !== "move" ? (
@@ -518,20 +522,20 @@ function GroupSheet({
         />
       ) : (
         <>
-          {task && list.groups.length
-            ? [...list.groups, { id: null, name: "No group" }].map(({ id, name }) =>
-                item(
-                  id ?? "none",
-                  name,
-                  // Already there, and not in Pinned: there is nowhere to move it.
-                  () => (id === task.groupId && !task.pinned ? close() : void put(id)),
-                  id === task.groupId,
-                ),
-              )
-            : null}
+          {task &&
+            list.groups.map(({ id, name }) =>
+              item(
+                id,
+                name,
+                // Already there, and not in Pinned: there is nowhere to move it.
+                () => (id === task.groupId && !task.pinned ? close() : void put(id)),
+                id === task.groupId,
+              ),
+            )}
           {item("create", "New group…", () =>
             show(task ? { kind: "create", threadId: task.threadId } : { kind: "create" }),
           )}
+          {offer.remove ? item("remove", offer.remove, () => void put(null)) : null}
           {/* A move's own: the name form says its own. */}
           {error ? (
             <AppText role="secondary" tone="danger">

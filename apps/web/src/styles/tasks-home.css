@@ -243,12 +243,18 @@
   outline-offset: 0;
 }
 
-.task-place__name.is-none {
+/* With no word before it, a name starts where the line's words do, its plate reaching out. */
+.task-place__part:first-child > .task-place__name:first-child {
+  margin-inline-start: calc(-1 * var(--name-inset));
+}
+
+/* What can be done, not what is so: as quiet as the prepositions until it is pointed at. */
+.task-place__name.is-offer {
   color: var(--muted);
   font-weight: inherit;
 }
 
-.task-place__name.is-none:is(:hover, [aria-expanded="true"]) {
+.task-place__name.is-offer:is(:hover, [aria-expanded="true"]) {
   color: var(--text-soft);
 }
 
@@ -268,6 +274,10 @@
   width: 12px;
   height: 12px;
   color: var(--muted);
+}
+
+.task-place__name.is-offer > .icon {
+  color: inherit;
 }
 
 /* Every space of a folder's name stands, two running included: "A  B" is not the folder "A B". */

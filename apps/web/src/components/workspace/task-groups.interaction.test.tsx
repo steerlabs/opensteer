@@ -59,6 +59,11 @@ const line = () =>
         .join(" "),
     )
     .join(" ");
+/** The line's way into its group's menu, whichever of its words it has. */
+const groupName = () =>
+  element<HTMLElement>(
+    '.task-place__line :is([aria-label="Add to group"], [aria-label^="Group: "])',
+  );
 const draftRow = () => document.querySelector('[data-motion-key="tasks:draft"]');
 
 /** Sales, holding the list's first two open tasks, and an empty Hiring. */
@@ -92,19 +97,19 @@ it("opens a task's move menu on a touch hold without a browser contextmenu event
       await vi.advanceTimersByTimeAsync(600);
       touch("pointerup", 25);
     });
-    expect(inMenu("Move to group")).toBeUndefined();
+    expect(inMenu("Add to group")).toBeUndefined();
     await act(async () => {
       touch("pointerdown");
       await vi.advanceTimersByTimeAsync(600);
       touch("pointerup");
     });
-    expect(inMenu("Move to group")).toBeDefined();
+    expect(inMenu("Add to group")).toBeDefined();
     const release = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
     await act(async () => {
       task.dispatchEvent(release);
     });
     expect(release.defaultPrevented).toBe(true);
-    expect(inMenu("Move to group")).toBeDefined();
+    expect(inMenu("Add to group")).toBeDefined();
   } finally {
     vi.useRealTimers();
   }
@@ -185,7 +190,7 @@ it("starts a task in the group its + was pressed in, and the next one in none", 
   const add = element<HTMLButtonElement>('[aria-label="New task in Hiring"]');
   expect(add.previousElementSibling?.getAttribute("aria-label")).toBe("Hiring actions");
   await click(add);
-  expect(line()).toContain("In Hiring");
+  expect(line()).toMatch(/in Hiring$/u);
   // The draft stands where the task will land, in place of "No open tasks".
   expect(heading("Hiring")!.nextElementSibling).toBe(draftRow());
   expect(heading("Hiring")!.parentElement!.textContent).not.toContain("No open tasks");
@@ -206,13 +211,13 @@ it("starts a task in the group its + was pressed in, and the next one in none", 
   );
   await act(async () => goTo!("/"));
   await settle();
-  expect(line()).toContain("In no group");
+  expect(line()).toMatch(/ Add to group$/u);
   expect(element(".side-list").firstElementChild).toBe(draftRow());
 });
 
 describe("where a new task goes", () => {
   const choose = async (name: string) => {
-    await click(element('[aria-label^="Group: "]'));
+    await click(groupName());
     await click(inMenu(name));
   };
   const placed = async () => {
@@ -223,23 +228,29 @@ describe("where a new task goes", () => {
     return groups;
   };
 
-  it("changes to any group or none from its own line, and nothing else of the draft does", async () => {
+  it("changes to any group or out of it from its own line, and nothing else of the draft does", async () => {
     const groups = await placed();
     const create = vi.spyOn(client, "createThread");
     const field = element<HTMLElement>("[data-composer-input]");
     await write(field, "Call Northwind");
-    expect(line()).toMatch(/^In no group on .+ in notes$/u);
+    expect(line()).toMatch(/^Run on .+ notes Add to group$/u);
+    const button = groupName();
+    const before = line().replace(/ Add to group$/u, "");
 
     await choose("Sales");
-    expect(line()).toMatch(/^In Sales on .+ in notes$/u);
+    // The name stands where the offer did, in the same button, and the rest of the line stays.
+    expect(line()).toBe(`${before} in Sales`);
+    expect(groupName()).toBe(button);
+    expect(document.activeElement).toBe(button);
     expect(heading("Sales")!.nextElementSibling).toBe(draftRow());
     expect(draftRow()!.nextElementSibling).toBe(row(groups.tasks[0]!));
     // The same field, with its words and its caret.
     expect(element("[data-composer-input]")).toBe(field);
     expect(field.textContent).toContain("Call Northwind");
 
-    await choose("No group");
-    expect(line()).toContain("In no group");
+    await choose("Remove from group");
+    expect(line()).toBe(`${before} Add to group`);
+    expect(groupName()).toBe(button);
     expect(element(".side-list").firstElementChild).toBe(draftRow());
 
     await choose("Hiring");
@@ -254,7 +265,7 @@ describe("where a new task goes", () => {
     await choose("New group…");
     await typeName("Finance");
     await click(element(".group-name button"));
-    await until("the line names it", () => expect(line()).toContain("In Finance"));
+    await until("the line names it", () => expect(line()).toMatch(/ in Finance$/u));
     expect(heading("Finance")!.nextElementSibling).toBe(draftRow());
     // Chosen again, the menu opens on the groups, not on the name it last asked for.
     await click(element('[aria-label="Group: Finance"]'));
@@ -292,7 +303,7 @@ describe("where a new task goes", () => {
     await click(inMenu("Agent home"));
     await act(async () => made[0]!(groups.hiring));
     await settle();
-    expect(line()).toMatch(/^In Hiring on /u);
+    expect(line()).toMatch(/^Run on .+ in Hiring$/u);
     expect(line()).not.toContain("notes");
 
     // In another group and back meanwhile: that last choice stands.
@@ -303,7 +314,7 @@ describe("where a new task goes", () => {
     await choose("Hiring");
     await act(async () => made[1]!(groups.sales));
     await settle();
-    expect(line()).toMatch(/^In Hiring on /u);
+    expect(line()).toMatch(/ in Hiring$/u);
 
     // Another group asked for meanwhile: the later one stands, whichever is made first.
     await choose("New group…");
@@ -314,10 +325,10 @@ describe("where a new task goes", () => {
     await click(element(".group-name button"));
     await act(async () => made[2]!(groups.sales));
     await settle();
-    expect(line()).toMatch(/^In Hiring on /u);
+    expect(line()).toMatch(/ in Hiring$/u);
     await act(async () => made[3]!(groups.sales));
     await settle();
-    expect(line()).toMatch(/^In Sales on /u);
+    expect(line()).toMatch(/ in Sales$/u);
 
     // The group it is in chosen again meanwhile: it stays there.
     await choose("New group…");
@@ -326,7 +337,7 @@ describe("where a new task goes", () => {
     await choose("Sales");
     await act(async () => made[4]!(groups.hiring));
     await settle();
-    expect(line()).toMatch(/^In Sales on /u);
+    expect(line()).toMatch(/ in Sales$/u);
   });
 
   it("brings back the conversation it stands for, hidden beside a page", async () => {
@@ -348,7 +359,7 @@ describe("where a new task goes", () => {
     await act(async () => void (await grouped(client)));
     await settle();
     await choose("Sales");
-    expect(line()).toMatch(/^In Sales on /u);
+    expect(line()).toMatch(/ in Sales$/u);
     expect(historyState).toEqual(state);
     await click(element('[aria-label="Folder: notes"]'));
     await click(inMenu("Agent home"));
@@ -361,8 +372,31 @@ describe("where a new task goes", () => {
     await choose("Sales");
     await act(async () => client.deleteTaskGroup(groups.sales));
     await settle();
-    expect(line()).toContain("In no group");
+    expect(line()).toMatch(/ Add to group$/u);
     expect(element(".side-list").firstElementChild).toBe(draftRow());
+  });
+
+  it("offers the way out only of a group it is in, and never being in none as a choice", async () => {
+    await placed();
+    const rows = () =>
+      [...document.querySelectorAll<HTMLElement>('.popover [role^="menuitem"]')].map((item) => [
+        item.textContent?.trim(),
+        item.getAttribute("aria-checked"),
+      ]);
+    await click(groupName());
+    expect(rows()).toEqual([
+      ["Hiring", "false"],
+      ["Sales", "false"],
+      ["New group…", null],
+    ]);
+    await click(inMenu("Sales"));
+    await click(groupName());
+    expect(rows()).toEqual([
+      ["Hiring", "false"],
+      ["Sales", "true"],
+      ["New group…", null],
+      ["Remove from group", null],
+    ]);
   });
 
   it("marks a folded group's heading, and leaves it folded", async () => {
@@ -445,7 +479,7 @@ describe("a pinned group", () => {
     expect(drawn().slice(0, 4)).toEqual(["Pinned", "# Sales", "—", "# Hiring"]);
     await click(toggle("Sales"));
     await click(element('[aria-label="New task in Sales"]'));
-    expect(line()).toContain("In Sales");
+    expect(line()).toMatch(/ in Sales$/u);
     expect(heading("Sales")!.nextElementSibling).toBe(draftRow());
 
     // Its tasks would leave for the rest, and the dialog says so.
@@ -519,7 +553,8 @@ it("offers no groups on a Home without them", async () => {
     task.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
   });
   expect(inMenu("Pin") ?? inMenu("Unpin")).toBeDefined();
-  expect(document.body.textContent).not.toContain("Move to group");
+  expect(document.body.textContent).not.toMatch(/(?:Add|Move) to group/u);
+  expect(document.querySelector('.task-place__line [aria-label="Add to group"]')).toBeNull();
   expect(document.querySelector('[aria-label^="Group: "]')).toBeNull();
 });
 

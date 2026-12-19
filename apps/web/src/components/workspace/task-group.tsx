@@ -7,6 +7,7 @@ import {
 } from "@opensteer/core";
 import {
   taskGroupDeletion,
+  taskGroupOffer,
   taskGroupStep,
   taskGroupWords,
   taskList,
@@ -416,7 +417,7 @@ export function TaskGroupNamer({
   );
 }
 
-/** The person's groups in their order, none of them, or a new one: the rows of a menu. */
+/** The person's groups in their order, a new one, and the way out of the one chosen: a menu's rows. */
 export function TaskGroupChoices({
   groupId,
   groups,
@@ -426,18 +427,20 @@ export function TaskGroupChoices({
   /** The group chosen now. */
   readonly groupId: string | null;
   readonly groups: readonly TaskGroupView[];
+  /** Null takes it out of the group it is in. */
   readonly onChoose: (groupId: string | null) => void;
   readonly onNewGroup: () => void;
 }) {
+  const { remove } = taskGroupOffer(groupId);
   return (
     <>
       {groups.length ? (
         <div className="picker__section">
-          {[...groups, { id: null, name: "No group" }].map(({ id, name }) => (
+          {groups.map(({ id, name }) => (
             <button
               aria-checked={id === groupId}
               className="picker__row"
-              data-group={id ?? "none"}
+              data-group={id}
               key={id}
               onClick={() => onChoose(id)}
               role="menuitemradio"
@@ -462,13 +465,25 @@ export function TaskGroupChoices({
           </span>
           <span className="picker__label">New group…</span>
         </button>
+        {remove ? (
+          <button
+            className="picker__row"
+            data-action="remove-from-group"
+            onClick={() => onChoose(null)}
+            role="menuitem"
+            type="button"
+          >
+            <span className="picker__check" />
+            <span className="picker__label">{remove}</span>
+          </button>
+        ) : null}
       </div>
     </>
   );
 }
 
-/** “Move to group” in a task's menu. */
-export function MoveToGroupRow({
+/** “Add to group” in a task's menu, or “Move to group” once it is in one. */
+export function TaskGroupMenuRow({
   groupId,
   hostClient,
   onMove,
@@ -477,7 +492,7 @@ export function MoveToGroupRow({
   /** The group it is in. */
   readonly groupId: string | null;
   readonly hostClient: HostClient;
-  /** Puts it in a group, or in none. */
+  /** Puts it in a group, or takes it out of its own. */
   readonly onMove: (groupId: string | null) => void;
   readonly onNewGroup: () => void;
 }) {
@@ -485,7 +500,7 @@ export function MoveToGroupRow({
   const groups = useHostSelector(hostClient, (snapshot) => snapshot.taskGroups);
   if (!available || !groups) return null;
   return (
-    <SurfaceSubmenuRow label="Move to group">
+    <SurfaceSubmenuRow label={taskGroupOffer(groupId).label}>
       <TaskGroupChoices
         groupId={groupId}
         groups={groups}

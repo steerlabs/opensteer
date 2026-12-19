@@ -81,6 +81,21 @@ export function taskGroupDeletion({ pinned }: Pick<TaskGroupRows, "pinned">): st
     : "Its tasks stay where they are in your list, in no group.";
 }
 
+/**
+ * What putting a task in a group is called wherever it is offered. A task in none is added to one;
+ * a task in one is moved to another, or removed from it, so being in no group is never a choice
+ * of its own: it is where a task is before the first, and after the last.
+ */
+export function taskGroupOffer(groupId: string | null): {
+  readonly label: "Add to group" | "Move to group";
+  /** The way out of the group it is in; null for a task in none. */
+  readonly remove: "Remove from group" | null;
+} {
+  return groupId === null
+    ? { label: "Add to group", remove: null }
+    : { label: "Move to group", remove: "Remove from group" };
+}
+
 /** What a collapsed group says of the tasks it hides: the most pressing thing first. */
 export interface TaskGroupState {
   /** How many of its tasks wait on the person. */

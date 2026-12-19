@@ -110,7 +110,7 @@ import {
   useTaskGroups,
   type TaskEntry,
 } from "../threads/task-groups.js";
-import { moveToGroupItem, sameMobileTaskList, useTaskPlaceMenus } from "../threads/task-place.js";
+import { sameMobileTaskList, taskGroupItem, useTaskPlaceMenus } from "../threads/task-place.js";
 import { useContentInsets, usePaneClearance, useTopBand } from "../ui/pane.js";
 import { physicalPadding, physicalSide } from "../ui/physical-edges.js";
 import { useRetainedScroll, type ScrollMemory } from "../ui/retained-scroll.js";
@@ -978,7 +978,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
               open === undefined ? "done" : "open",
               nested,
               moveGroup && open && !task.done
-                ? [...(menu ?? []), moveToGroupItem(task.threadId, moveGroup)]
+                ? [...(menu ?? []), taskGroupItem(task, moveGroup)]
                 : menu,
             )}
           </Arrive>

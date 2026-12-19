@@ -3,6 +3,7 @@ import type { TaskGroupView } from "@opensteer/core";
 import {
   taskGroupDeletion,
   taskGroupEmpty,
+  taskGroupOffer,
   taskGroupState,
   taskGroupWords,
   TaskGroupChanges,
@@ -156,6 +157,11 @@ describe("changes the Home has not answered", () => {
     // Another Home counts from its own start.
     expect(names(changes.read([group("d")], "1"))).toEqual(["d"]);
   });
+});
+
+it("offers a way out only of a group the task is in", () => {
+  expect(taskGroupOffer(null)).toEqual({ label: "Add to group", remove: null });
+  expect(taskGroupOffer("a")).toEqual({ label: "Move to group", remove: "Remove from group" });
 });
 
 it("says where a deleted group's tasks go: where it stood, or out of Pinned with it", () => {

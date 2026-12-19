@@ -319,7 +319,7 @@ it.each(["edited", "cancelled", "account changed", "group changed", "manual stop
       );
     if (reason === "group changed") {
       await act(async () => void (await client.createTaskGroup("Sales")));
-      await click(element('[aria-label="Group: no group"]'));
+      await click(element('[aria-label="Add to group"]'));
       await click(element('[role="menuitemradio"][aria-checked="false"]'));
     }
     if (reason === "account changed") {
