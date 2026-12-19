@@ -1,6 +1,7 @@
-import { lazy, Suspense, useContext, useState } from "react";
+import { lazy, Suspense, useContext, useRef, useState } from "react";
 import { Image, Linking, Modal, Pressable, SafeAreaView, Text, View } from "react-native";
 
+import type { WebView as NativeWebView } from "react-native-webview";
 import { useAssetImage } from "@opensteer/client/react";
 import type { FileSource } from "@opensteer/protocol";
 import { visualEvent, visualMediaType } from "@opensteer/shared/transcriptMedia";
@@ -30,6 +31,8 @@ export function TranscriptMedia({
     retry,
     reload,
   } = useAssetImage(source, "media", { enabled: visible });
+  const player = useRef<NativeWebView<object>>(null);
+  const playback = useRef<{ revision: string; time: number; playing: boolean } | null>(null);
   const [height, setHeight] = useState(320);
   const [link, setLink] = useState<string | null>(null);
   const [expanded, expand] = useState(false);
@@ -49,6 +52,7 @@ export function TranscriptMedia({
   const visual = media.mediaType === visualMediaType;
   const pdf = media.mediaType === "application/pdf";
   const audio = media.mediaType.startsWith("audio/");
+  const playable = audio || media.mediaType.startsWith("video/");
   const url = media.source;
   const tag = audio ? "audio" : "video";
   const document =
@@ -78,13 +82,42 @@ export function TranscriptMedia({
             allowUniversalAccessFromFileURLs={false}
             sharedCookiesEnabled={false}
             thirdPartyCookiesEnabled={false}
-            javaScriptEnabled={visual}
+            ref={player}
+            javaScriptEnabled={visual || playable}
+            onLoad={() => {
+              if (!playable) return;
+              // Only this app-owned player document gets playback controls. The signed
+              // resource is a media source and can never replace the document.
+              const last = playback.current;
+              const resume = last?.revision === media.revision ? last : null;
+              player.current?.injectJavaScript(`(() => {
+                const el = document.querySelector("audio,video");
+                if (!el || el.ontimeupdate) return;
+                const send = value => window.ReactNativeWebView.postMessage(JSON.stringify(value));
+                el.onerror = () => send({type:"error"});
+                if (el.error) return el.onerror();
+                let previous = -1;
+                el.onpause = el.onplay = el.ontimeupdate = el.onseeked = event => {
+                  if (el.error || !el.readyState) return;
+                  const time = el.currentTime;
+                  if (event.type === "timeupdate" && Math.abs(time - previous) < 1) return;
+                  previous = time;
+                  send({time, playing:!el.paused});
+                };
+                const resume = ${JSON.stringify(resume)};
+                if (resume && resume.time) {
+                  el.currentTime = resume.time;
+                  if (resume.playing) el.play().catch(() => {});
+                }
+              })();true;`);
+            }}
             javaScriptCanOpenWindowsAutomatically={false}
             domStorageEnabled={false}
+            mediaPlaybackRequiresUserAction={!playable}
             allowsInlineMediaPlayback
             allowsFullscreenVideo
             onShouldStartLoadWithRequest={(req) =>
-              req.url === url ||
+              (!playable && req.url === url) ||
               req.url === "about:blank" ||
               (visual && !req.isTopFrame && req.url === "about:srcdoc")
             }
@@ -92,11 +125,27 @@ export function TranscriptMedia({
             onContentProcessDidTerminate={() => setRestart((n) => n + 1)}
             onRenderProcessGone={() => setRestart((n) => n + 1)}
             onError={onError}
-            onHttpError={onError}
+            {...(playable ? {} : { onHttpError: onError })}
             onMessage={(event) => {
-              if (!visual || event.nativeEvent.data.length > 8192) return;
+              if (event.nativeEvent.data.length > 8192) return;
               try {
-                const action = visualEvent(JSON.parse(event.nativeEvent.data));
+                const message = JSON.parse(event.nativeEvent.data);
+                if (playable) {
+                  if (message?.type === "error") onError();
+                  else if (
+                    Number.isFinite(message?.time) &&
+                    message.time >= 0 &&
+                    typeof message.playing === "boolean"
+                  )
+                    playback.current = {
+                      revision: media.revision,
+                      time: message.time,
+                      playing: message.playing,
+                    };
+                  return;
+                }
+                if (!visual) return;
+                const action = visualEvent(message);
                 if (action?.type === "height") setHeight(action.height);
                 if (action?.type === "link") setLink(action.url);
               } catch {

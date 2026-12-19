@@ -143,6 +143,8 @@ const webView = vi.hoisted(() =>
   vi.fn(
     (_view: {
       javaScriptEnabled: boolean;
+      ref: { current: { injectJavaScript: (script: string) => void } | null };
+      onLoad: () => void;
       onMessage: (event: { nativeEvent: { data: string } }) => void;
       source: { html?: string };
       onShouldStartLoadWithRequest: (input: { url: string; isTopFrame?: boolean }) => boolean;
@@ -747,7 +749,7 @@ it.each(["ios", "android"] as const)(
         expect.anything(),
       );
       const views = webView.mock.calls.map((args) => args[0]);
-      const visual = views.find((view) => view.javaScriptEnabled);
+      const visual = views.find((view) => !view.source.html);
       expect(visual).toMatchObject({
         incognito: true,
         allowFileAccess: false,
@@ -779,8 +781,19 @@ it.each(["ios", "android"] as const)(
       expect(confirm?.textContent).toContain("Open ");
       act(() => confirm!.click());
       expect(linking.openURL).toHaveBeenCalledWith("https://example.invalid/report");
-      const audio = views.find((view) => !view.javaScriptEnabled);
-      expect(audio?.source.html).toContain("<audio playsinline controls");
+      const audio = views.find((view) => view.source.html)!;
+      expect(audio.source.html).toContain("<audio playsinline controls");
+      expect(
+        audio.onShouldStartLoadWithRequest({ url: "https://home.invalid/media/token/file" }),
+      ).toBe(false);
+      const injectJavaScript = vi.fn();
+      audio.ref.current = { injectJavaScript };
+      audio.onMessage({ nativeEvent: { data: JSON.stringify({ time: 152, playing: false }) } });
+      audio.onLoad();
+      expect(injectJavaScript).toHaveBeenCalledWith(
+        expect.stringContaining('"time":152,"playing":false'),
+      );
+      audio.ref.current = null;
     } finally {
       act(() => root.unmount());
       client.dispose();
