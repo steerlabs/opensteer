@@ -372,6 +372,38 @@ it("returns bounded text, safe image URLs, download-only binary and size-only ca
   }
 });
 
+it("prefers a Home task's folder and still opens links to Agent home after a folder is selected", async () => {
+  const f = await fixture();
+  try {
+    const threadId = f.task.threadId;
+    const folder = join(f.root, "project");
+    await mkdir(folder);
+    await f.database.updateTable("threads").set({ folder }).where("id", "=", threadId).execute();
+    await writeFile(join(f.homePath, "note.txt"), "home");
+    await writeFile(join(folder, "note.txt"), "project");
+    await writeFile(join(f.homePath, "legacy.txt"), "legacy");
+    for (const [path, expected] of [
+      ["note.txt", "project"],
+      [join(f.homePath, "note.txt"), "home"],
+      ["legacy.txt", "legacy"],
+    ] as const) {
+      const opened = await f.files.open(
+        { threadId, source: { kind: "path", runId: f.task.run.id, path } },
+        f.actor,
+      );
+      expect(opened).toMatchObject({ status: "ok", preview: { kind: "text", text: expected } });
+      if (opened.status !== "ok") throw Error("Expected file");
+      expect(
+        Buffer.from(
+          (await f.files.content({ threadId, resource: opened.resource }, f.actor)).bytes,
+        ).toString(),
+      ).toBe(expected);
+    }
+  } finally {
+    await f.close();
+  }
+});
+
 it("resolves a relative or ~/ path against Agent home only for a task on the Agent home computer", async () => {
   const f = await fixture();
   try {

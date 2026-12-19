@@ -105,6 +105,15 @@ describe("HomeFilesHandler", () => {
         metadata: { sizeBytes: 7 },
       });
       await expect(resolve(project, "away")).resolves.toMatchObject({ kind: "resolve" });
+      const alias = join(root, "alias");
+      await symlink(project, alias, "junction");
+      for (const workspace of ["home", "away"] as const) {
+        const fromAlias = await resolve(alias, workspace, join(alias, "data.txt"));
+        expect(fromAlias).toEqual(await resolve(alias, workspace, join(project, "data.txt")));
+        await expect(
+          resolve(alias, workspace, join(root, "alias-other", "data.txt")),
+        ).rejects.toThrow();
+      }
       await expect(resolve("project", "away")).rejects.toThrow();
       await expect(resolve(project, "away", "//example.test/doc.txt")).rejects.toThrow();
     } finally {

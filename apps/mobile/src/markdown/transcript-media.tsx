@@ -83,7 +83,11 @@ export function TranscriptMedia({
             domStorageEnabled={false}
             allowsInlineMediaPlayback
             allowsFullscreenVideo
-            onShouldStartLoadWithRequest={(req) => req.url === url || req.url === "about:blank"}
+            onShouldStartLoadWithRequest={(req) =>
+              req.url === url ||
+              req.url === "about:blank" ||
+              (visual && !req.isTopFrame && req.url === "about:srcdoc")
+            }
             onOpenWindow={() => {}}
             onContentProcessDidTerminate={() => setRestart((n) => n + 1)}
             onRenderProcessGone={() => setRestart((n) => n + 1)}

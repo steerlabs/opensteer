@@ -145,7 +145,7 @@ const webView = vi.hoisted(() =>
       javaScriptEnabled: boolean;
       onMessage: (event: { nativeEvent: { data: string } }) => void;
       source: { html?: string };
-      onShouldStartLoadWithRequest: (input: { url: string }) => boolean;
+      onShouldStartLoadWithRequest: (input: { url: string; isTopFrame?: boolean }) => boolean;
     }) => null,
   ),
 );
@@ -758,6 +758,12 @@ it.each(["ios", "android"] as const)(
       expect(
         visual?.onShouldStartLoadWithRequest({ url: "https://home.invalid/media/token/file" }),
       ).toBe(true);
+      expect(visual?.onShouldStartLoadWithRequest({ url: "about:srcdoc", isTopFrame: false })).toBe(
+        true,
+      );
+      expect(visual?.onShouldStartLoadWithRequest({ url: "about:srcdoc", isTopFrame: true })).toBe(
+        false,
+      );
       linking.openURL.mockClear();
       const sendLink = (url: string) =>
         visual?.onMessage({ nativeEvent: { data: JSON.stringify({ type: "visual-link", url }) } });

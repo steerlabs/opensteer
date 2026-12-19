@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appMaxBytes, isAbsoluteThreadFolder } from "@opensteer/core";
+import { appMaxBytes, isAbsoluteThreadFolder, normalizeThreadFolder } from "@opensteer/core";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,6 +33,7 @@ import { attachmentFileName } from "../attachments/attachment-cache.js";
 import {
   AgentInstructionsError,
   agentInstructionsErrorMessage,
+  isOutsideRoot,
   readAgentHomeInstructions,
   resolveTaskFolder,
 } from "./agent-home.js";
@@ -515,8 +516,22 @@ export class HomeFilesHandler {
     if (!isAbsolute(candidate) || isNetworkPath(candidate)) {
       throw new HomeFilesError("not_found", "File unavailable");
     }
-    const rel = relative(root, candidate);
-    if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    // The configured folder may itself be an alias. Strip that exact prefix too,
+    // but only open descendants through the same pinned, canonical directory.
+    let rel = relative(root, candidate);
+    if (typeof request.root === "object" && request.root.folder) {
+      const folder = normalizeThreadFolder(request.root.folder);
+      if (folder) {
+        const alias = isAbsolute(folder)
+          ? folder
+          : this.#agentHomePath && join(this.#agentHomePath, folder);
+        if (alias && alias !== root) {
+          const fromAlias = relative(alias, candidate);
+          if (!isOutsideRoot(fromAlias)) rel = fromAlias;
+        }
+      }
+    }
+    if (!rel || isOutsideRoot(rel)) {
       throw new HomeFilesError("not_found", "File unavailable");
     }
     const rawParts = rel.split(sep);

@@ -312,32 +312,35 @@ export class TranscriptFileAccess {
         const image = images.find((i) => i.path === source.path);
         if (image) return await this.#resolveImage(image, undefined, signal);
       }
+      const options = { allowRelative: true, allowTilde: true };
       if (source.runId) {
         const placement = await this.options.taskRoot?.(context, source.runId);
         if (!placement) return null;
-        const f = await this.options.home.resolvePath(
-          source.path,
-          {
-            ...placement,
-            allowRelative: true,
-            allowTilde: true,
-          },
-          signal,
-        );
-        return {
-          resource: { kind: "task", runId: source.runId, key: f.key, revision: f.revision },
-          name: f.name,
-          sizeBytes: f.sizeBytes,
-          mediaType: transcriptMediaType(f.name),
-        };
-      }
-      // Legacy paths without a run retain their original Agent home scope.
-      if (!isAbsoluteAnyPlatform(source.path) && !(await local)) return null;
-      const f = await this.options.home.resolvePath(
-        source.path,
-        { allowRelative: true, allowTilde: true },
-        signal,
-      );
+        try {
+          const f = await this.options.home.resolvePath(
+            source.path,
+            { ...placement, ...options },
+            signal,
+          );
+          return {
+            resource: { kind: "task", runId: source.runId, key: f.key, revision: f.revision },
+            name: f.name,
+            sizeBytes: f.sizeBytes,
+            mediaType: transcriptMediaType(f.name),
+          };
+        } catch (error) {
+          // Home tasks can also link Agent home. Prefer the working folder when both
+          // contain the same relative name. Never redirect an away or offline read.
+          if (
+            placement.root?.workspace !== "home" ||
+            !placement.root.folder ||
+            !(error instanceof OpensteerError) ||
+            error.code !== "not_found"
+          )
+            throw error;
+        }
+      } else if (!isAbsoluteAnyPlatform(source.path) && !(await local)) return null;
+      const f = await this.options.home.resolvePath(source.path, options, signal);
       return {
         resource: { kind: "home", key: f.key, revision: f.revision },
         name: f.name,

@@ -13,7 +13,7 @@ import { ensurePrivateDirectory, readBoundedRegularFile } from "@opensteer/share
 /** Runner-private directory for temporary per-session instructions files (swept at startup). */
 export const runInstructionsDirectoryName = "run-instructions";
 
-function isOutsideRoot(rel: string): boolean {
+export function isOutsideRoot(rel: string): boolean {
   return rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../") || isAbsolute(rel);
 }
 

@@ -68,6 +68,7 @@
     "apps/desktop/src/apple-data/install.ts",
     "apps/desktop/src/apple-data/paths.ts",
     "apps/desktop/src/bridge/desktop-bridge-channels.ts",
+    "apps/desktop/src/browser/extensions/pdf-viewer.ts",
     "apps/desktop/src/computer-use/computer-app-setup-panel.ts",
     "apps/desktop/src/computer-use/computer-use-bridge-server.test.ts",
     "apps/desktop/src/computer-use/computer-use-bridge-server.ts",
