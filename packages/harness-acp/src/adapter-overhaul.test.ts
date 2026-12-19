@@ -883,7 +883,8 @@ describe("ACP adapter runtime hardening", () => {
 
   it("passes client terminal/create launches through the current context wrapProcessLaunch", async () => {
     const dir = await makeTempDir("acp-terminal-wrap-");
-    const wrappedCalls: Array<{ readonly args: readonly string[]; readonly executable: string }> = [];
+    const wrappedCalls: Array<{ readonly args: readonly string[]; readonly executable: string }> =
+      [];
     const spawnedCalls: Array<{
       readonly args: readonly string[];
       readonly environment: Readonly<Record<string, string>>;
@@ -905,7 +906,7 @@ describe("ACP adapter runtime hardening", () => {
     });
     const { proc } = makeFakeProc();
     const { proc: termProc, exited: termExited } = makeFakeProc();
-    let handlersRef: Parameters<AcpAdapterDependencies["createClient"]>[0]["handlers"] | undefined;
+    let handlersRef: AcpProtocolHandlers | undefined;
     let spawnCount = 0;
 
     const adapter = new AcpHarnessAdapter(
@@ -937,7 +938,7 @@ describe("ACP adapter runtime hardening", () => {
         }),
         policy: {
           cancel: { behavior: "wait-for-prompt" },
-          clientCapabilities: { fileSystem: "none", terminal: true },
+          clientCapabilities: { elicitation: false, fileSystem: "none", terminal: true },
           clientInfo: { name: "opensteer", version: "1.0.0" },
           eagerAuthentication: false,
           inactivityTimeoutMs: 0,

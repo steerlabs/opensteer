@@ -154,6 +154,7 @@ export class OpencodeHarnessSession implements HarnessSession {
   #follower: OpencodeEventFollower | undefined;
   #reference = "";
   #turn: OpencodeTurn | undefined;
+  #nativeWorkMaybeActive = false;
   #stopPromise: Promise<void> | undefined;
   #writtenProfileConfig: Record<string, unknown> | undefined;
   #mcpServerName: string;
@@ -948,6 +949,7 @@ export class OpencodeHarnessSession implements HarnessSession {
       await this.#interruptStrayExecution(api, turn.root, run.signal);
       if (turn.terminal || turn.interruptRequested) return;
       turn.sending = true;
+      this.#nativeWorkMaybeActive = true;
       const sentAt = Date.now();
       try {
         await api.prompt(turn.root, {
@@ -958,14 +960,19 @@ export class OpencodeHarnessSession implements HarnessSession {
         turn.admitted = true;
         this.#started(turn);
       } catch (error) {
-        if (definiteRefusal(error)) throw error;
+        if (definiteRefusal(error)) {
+          this.#nativeWorkMaybeActive = false;
+          throw error;
+        }
         if (!turn.admitted) {
           const found = await this.#findPrompt(api, turn.promptId, sentAt);
           if (found === "found") {
             turn.admitted = true;
             this.#started(turn);
-          } else if (found === "absent") throw error;
-          else {
+          } else if (found === "absent") {
+            this.#nativeWorkMaybeActive = false;
+            throw error;
+          } else {
             this.#fatal(error, "OpenCode could not confirm prompt delivery");
             return;
           }
@@ -1132,6 +1139,7 @@ export class OpencodeHarnessSession implements HarnessSession {
         await this.#reconcile(deadline, { serverRestarted: false });
         const reconciled = await bounded.activeSessions();
         if (![turn.root, ...children].some((id) => reconciled[id])) {
+          this.#nativeWorkMaybeActive = false;
           turn.closeOpenBlocks();
           this.#finish(
             turn,
@@ -1513,6 +1521,7 @@ export class OpencodeHarnessSession implements HarnessSession {
       turn.interruptBackfill ??= this.#backfillInterrupted(turn);
       return;
     }
+    this.#nativeWorkMaybeActive = false;
     this.#finish(turn, turn.outcome);
   }
 
@@ -1798,20 +1807,24 @@ export class OpencodeHarnessSession implements HarnessSession {
   }
 
   async #stop(notify: boolean): Promise<void> {
-    const hadUnsettledTurn = this.#turn !== undefined && !this.#turn.terminal;
+    const turn = this.#turn;
+    const needsNativeStop = this.#nativeWorkMaybeActive || (turn !== undefined && !turn.terminal);
     this.#life.abort();
     this.context.signal.removeEventListener("abort", this.#stopForAbort);
-    if (this.#turn) this.#finish(this.#turn, { status: "interrupted" });
+    if (turn) this.#finish(turn, { status: "interrupted" });
+    let nativeStopProven = !needsNativeStop;
     try {
+      if (needsNativeStop && this.#server?.isRunning && this.#reference) {
+        nativeStopProven = await this.#stopNativeWorkOnServer(this.#server, turn);
+      }
       await this.#removeRegisteredMcp();
       await this.#follower?.done;
-      if (hadUnsettledTurn) {
-        // When stopped before the server settled the turn, do not leave a stuck
-        // idle process alive to poison the conversation's next Run; stop it if no
-        // healthy sibling borrows it.
-        await this.#lease?.releaseAndStopIfIdle();
-      } else {
+      if (nativeStopProven) {
         await this.#lease?.release();
+      } else {
+        // Native execution could not be confirmed stopped on the server; do not
+        // leave a stuck idle process alive to poison the next Run.
+        await this.#lease?.releaseAndStopIfIdle();
       }
       if (this.#ownsServerOwner) await this.#owner.close();
     } finally {
@@ -1832,6 +1845,80 @@ export class OpencodeHarnessSession implements HarnessSession {
         ].map((path) => rm(path, { force: true }).catch(() => undefined)),
       );
       if (notify) this.onClose(this);
+    }
+  }
+
+  /**
+   * Cancels any queued prompts, active root/child executions, and running jobs
+   * belonging to this session on the shared OpenCode server and waits until
+   * OpenCode confirms they are idle (or the server exits via `retireEngine`).
+   */
+  async #stopNativeWorkOnServer(
+    server: RunningOpencodeServer,
+    turn: OpencodeTurn | undefined,
+  ): Promise<boolean> {
+    const root = this.#reference;
+    if (!root || !server.isRunning) {
+      this.#nativeWorkMaybeActive = false;
+      return true;
+    }
+    const serverExited = new AbortController();
+    void server.exited.then(() => serverExited.abort());
+    const deadline = AbortSignal.any([
+      serverExited.signal,
+      AbortSignal.timeout(this.dependencies.interruptTimeoutMs ?? interruptTimeoutMs),
+    ]);
+    const api = server.api(this.context.workspacePath, this.#protocolLogger).withSignal(deadline);
+    try {
+      const inbox = await api.inbox(root).catch(() => []);
+      const inboxIds = new Set<string>([
+        ...(turn && !turn.delivered ? [turn.promptId] : []),
+        ...(turn ? [...turn.steers.keys()] : []),
+        ...inbox
+          .filter((item) => item.type === "user" && item.id.startsWith("msg_os_"))
+          .map((item) => item.id),
+      ]);
+      await Promise.all(
+        [...inboxIds].map((id) => api.cancelInbox(root, id).catch(ignoreSettledError)),
+      );
+      await api.interrupt(root);
+      const initialJobs = await api.jobs(root, undefined, true).catch(() => []);
+      const runningJobs = initialJobs.filter((job) => job.status === "running");
+      const children = new Set<string>([
+        ...(turn ? turn.children.keys() : []),
+        ...runningJobs.flatMap((job) => (job.childSessionID ? [job.childSessionID] : [])),
+      ]);
+      await Promise.all([
+        ...[...children].map((child) => api.interrupt(child).catch(ignoreSettledError)),
+        ...runningJobs.map((job) => api.cancelJob(job.id).catch(ignoreSettledError)),
+      ]);
+      while (server.isRunning) {
+        const [active, jobs] = await Promise.all([
+          api.activeSessions(),
+          api.jobs(root, undefined, true).catch(() => []),
+        ]);
+        const stillRunningJobs = jobs.filter((job) => job.status === "running");
+        for (const job of stillRunningJobs) {
+          if (job.childSessionID && !children.has(job.childSessionID)) {
+            children.add(job.childSessionID);
+            await api.interrupt(job.childSessionID).catch(ignoreSettledError);
+          }
+          await api.cancelJob(job.id).catch(ignoreSettledError);
+        }
+        if (![root, ...children].some((id) => active[id]) && stillRunningJobs.length === 0) {
+          this.#nativeWorkMaybeActive = false;
+          return true;
+        }
+        await delay(100, undefined, { signal: deadline });
+      }
+      this.#nativeWorkMaybeActive = false;
+      return true;
+    } catch {
+      if (!server.isRunning) {
+        this.#nativeWorkMaybeActive = false;
+        return true;
+      }
+      return false;
     }
   }
 

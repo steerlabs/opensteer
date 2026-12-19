@@ -943,11 +943,11 @@ describe("OpenCode v2 adapter", () => {
     await expect(
       first.rebind!({
         ...fx.context,
-        modelSelection: {
+        modelSelection: ModelSelectionSchema.parse({
           ...fx.context.modelSelection,
           modelId: "opencode/nonexistent-model",
           nativeModelId: "nonexistent-model",
-        },
+        }),
       }),
     ).rejects.toThrow();
     expect(first.usable).toBe(false);
@@ -955,7 +955,7 @@ describe("OpenCode v2 adapter", () => {
     // Sibling session `second` must still be healthy and able to execute a turn
     // on the same shared server without a restart.
     expect(second.usable).toBe(true);
-    const events: HarnessSessionEvent[] = [];
+    const events: HarnessEvent[] = [];
     const done = (async () => {
       for await (const event of second.events) events.push(event);
     })();
@@ -967,6 +967,54 @@ describe("OpenCode v2 adapter", () => {
     const launches = (await fx.capture()).filter((row) => row.kind === "launch");
     expect(launches).toHaveLength(1);
   }, 15_000);
+
+  it("aborts and confirms native execution idle before releasing the shared server on direct stop()", async () => {
+    const fx = await setup("steer-restart");
+    const first = await fx.open();
+    const second = await fx.open({
+      threadId: createId("thread"),
+      threadStateDirectory: join(fx.directory, "thread-2"),
+    });
+    const firstEvents: HarnessEvent[] = [];
+    const firstDone = (async () => {
+      for await (const event of first.events) firstEvents.push(event);
+    })();
+    const running = first.execute(fx.turn("[hold] keep running"));
+    await vi.waitFor(() =>
+      expect(firstEvents.some((event) => event.type === "run.started")).toBe(true),
+    );
+
+    // Stopping `first` directly must abort and confirm its native turn idle on
+    // the shared server before releasing its lease, while keeping `second` alive.
+    await first.stop();
+    await running;
+    await firstDone;
+
+    const rowsAfterStop = await fx.capture();
+    expect(
+      rowsAfterStop.some(
+        (row) =>
+          row.method === "POST" &&
+          row.path === `/api/session/${first.providerSessionReference}/interrupt`,
+      ),
+    ).toBe(true);
+    expect(
+      rowsAfterStop.some((row) => row.method === "GET" && row.path === "/api/session/active"),
+    ).toBe(true);
+    expect(second.usable).toBe(true);
+
+    const secondEvents: HarnessEvent[] = [];
+    const secondDone = (async () => {
+      for await (const event of second.events) secondEvents.push(event);
+    })();
+    await second.execute(fx.turn("sibling keeps running"));
+    await second.stop();
+    await secondDone;
+
+    expect(secondEvents.at(-1)?.type).toBe("run.completed");
+    const launches = (await fx.capture()).filter((row) => row.kind === "launch");
+    expect(launches).toHaveLength(1);
+  });
 
   it("retries startup up to 3 times on SQLITE_BUSY database locks", async () => {
     const fx = await setup("sqlite-busy");

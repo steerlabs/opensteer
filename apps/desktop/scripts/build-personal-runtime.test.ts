@@ -46,16 +46,13 @@ describe("bundleNodeService", () => {
       process.platform === "darwin" || process.platform === "win32" ? process.platform : "linux";
     const targetArch = process.arch === "arm64" ? "arm64" : "amd64";
     const staged = await stageCursorSdkRuntime(directory, targetOs, targetArch);
-    expect(staged.some((entry) => entry.path === "services/node_modules/@cursor/sdk/package.json")).toBe(
-      true,
-    );
+    expect(
+      staged.some((entry) => entry.path === "services/node_modules/@cursor/sdk/package.json"),
+    ).toBe(true);
     expect(staged.some((entry) => entry.path === "services/node_modules/zod/package.json")).toBe(
       true,
     );
-    const sdkEsmPath = path.join(
-      directory,
-      "services/node_modules/@cursor/sdk/dist/esm/index.js",
-    );
+    const sdkEsmPath = path.join(directory, "services/node_modules/@cursor/sdk/dist/esm/index.js");
     const sqliteEsmPath = path.join(
       directory,
       "services/node_modules/@cursor/sdk/dist/esm/sqlite.js",

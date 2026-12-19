@@ -215,8 +215,7 @@ export function createAcpClientTerminals(options: {
           typeof options.defaultCwd === "function" ? options.defaultCwd() : options.defaultCwd;
         const baseEnvironment =
           typeof options.environment === "function" ? options.environment() : options.environment;
-        const baseSignal =
-          typeof options.signal === "function" ? options.signal() : options.signal;
+        const baseSignal = typeof options.signal === "function" ? options.signal() : options.signal;
         const rawLaunch = {
           args,
           cwd: params.cwd ?? baseCwd,

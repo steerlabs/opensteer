@@ -711,6 +711,7 @@
     "apps/runner/src/folders/agent-home.ts",
     "apps/runner/src/folders/agent-instructions-report.ts",
     "apps/runner/src/folders/home-files.ts",
+    "apps/runner/src/harness/credential-watcher.ts",
     "apps/runner/src/harness/engine-maintenance.ts",
     "apps/runner/src/harness/harness-drivers.ts",
     "apps/runner/src/harness/harness-provider-state.ts",
