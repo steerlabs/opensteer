@@ -12,7 +12,6 @@ import {
 import { useLocation } from "react-router";
 import type { ComputerAppIdentity, DesktopUseComputerViewResult } from "@opensteer/protocol";
 import { useMediaQuery } from "../../ui-utils.js";
-import { DeviceGrantFollowUpProvider } from "./device-grant-follow-ups.js";
 import { placeSelection, type PlaceSelection, type WorkspaceNavigation } from "./navigation.js";
 import type { TaskView } from "./task-views.js";
 
@@ -267,9 +266,7 @@ export function WorkspaceProvider({
   );
   return (
     <WorkspaceContext.Provider value={value}>
-      <WorkspaceAttention value={attention}>
-        <DeviceGrantFollowUpProvider>{children}</DeviceGrantFollowUpProvider>
-      </WorkspaceAttention>
+      <WorkspaceAttention value={attention}>{children}</WorkspaceAttention>
     </WorkspaceContext.Provider>
   );
 }

@@ -9,7 +9,6 @@ import { HostClientRequestError, type HostClient } from "@opensteer/client/host"
 import type { ComputerUseView } from "@opensteer/client/integrations";
 import type { IntegrationDefinitionSummary } from "@opensteer/integration-core/adapter";
 import { hostApi, type ComputerUseSessionSummary, type MachineSummary } from "@opensteer/protocol";
-import type { DesktopOpenComputerUsePermissionsPanelResult } from "@opensteer/protocol/desktop";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
@@ -47,91 +46,27 @@ describe("ComputerUseBlock", () => {
     expect(radio(container, "automatic").disabled).toBe(false);
   });
 
-  it("points a remote viewer at the Mac instead of offering the panel", async () => {
-    const { container } = await mount({
-      local: null,
-      view: view({
-        state: {
-          kind: "permission-required",
-          missing: ["accessibility"],
-          permissions: { accessibility: "denied", screenRecording: "granted" },
-        },
-      }),
-    });
+  const accessibilityOff = view({
+    state: {
+      kind: "permission-required",
+      missing: ["accessibility"],
+      permissions: { accessibility: "denied", screenRecording: "granted" },
+    },
+  });
+
+  it("says where to turn it on for a viewer who isn't at the Mac", async () => {
+    const { container } = await mount({ local: null, view: accessibilityOff });
     expect(container.querySelectorAll(".computer-use__grant--done")).toHaveLength(1);
-    expect(button(container, "Set up on this Mac")).toBeNull();
-    expect(container.textContent).toContain(
-      "Set up from Studio. In the Opensteer desktop app there, open Settings → Devices → Studio.",
-    );
+    expect(button(container, "Turn on")).toBeNull();
+    expect(container.textContent).toContain("Turn it on from Studio.");
   });
 
-  it("says why a build that is not Developer ID signed cannot set up computer use", async () => {
-    const { container } = await mount({
-      local: localActions({
-        openPermissions: async () => ({ opened: false, reason: "unsigned-build" }),
-      }),
-      view: view({
-        state: {
-          kind: "permission-required",
-          missing: ["accessibility"],
-          permissions: { accessibility: "denied", screenRecording: "granted" },
-        },
-      }),
-    });
-    await click(button(container, "Set up on this Mac"));
-    expect(container.querySelector("[role=alert]")?.textContent).toBe(
-      "This build isn’t signed with a Developer ID, so it can’t set up computer use. See apps/desktop/README.md.",
-    );
-  });
-
-  it("shows why the setup panel did not open", async () => {
-    const { container } = await mount({
-      local: localActions({
-        openPermissions: async () => {
-          throw new Error(
-            "The Computer use permissions panel could not load the bundled application.",
-          );
-        },
-      }),
-      view: view({
-        state: {
-          kind: "permission-required",
-          missing: ["accessibility"],
-          permissions: { accessibility: "denied", screenRecording: "granted" },
-        },
-      }),
-    });
-    await click(button(container, "Set up on this Mac"));
-    expect(container.querySelector("[role=alert]")?.textContent).toBe(
-      "Couldn't confirm System Settings opened.",
-    );
-  });
-
-  it("keeps the latest setup attempt's answer when an earlier one settles last", async () => {
-    const first = deferred<DesktopOpenComputerUsePermissionsPanelResult>();
-    const second = deferred<DesktopOpenComputerUsePermissionsPanelResult>();
-    const attempts = [first, second];
-    const { container } = await mount({
-      local: localActions({
-        openPermissions: () => {
-          const attempt = attempts.shift();
-          if (!attempt) throw new Error("unexpected setup attempt");
-          return attempt.promise;
-        },
-      }),
-      view: view({
-        state: {
-          kind: "permission-required",
-          missing: ["accessibility"],
-          permissions: { accessibility: "denied", screenRecording: "granted" },
-        },
-      }),
-    });
-    await click(button(container, "Set up on this Mac"));
-    await click(button(container, "Set up on this Mac"));
-    await act(async () => second.resolve({ opened: true }));
-    await act(async () => first.reject(new Error("The first panel could not open.")));
-    expect(container.querySelector("[role=alert]")).toBeNull();
+  it("turns on just what the Mac still keeps off, at the Mac itself", async () => {
+    const turnOn = vi.fn();
+    const { container } = await mount({ local: { turnOn }, view: accessibilityOff });
+    expect(turnOn).not.toHaveBeenCalled();
+    await click(button(container, "Turn on"));
+    expect(turnOn.mock.calls).toEqual([[["accessibility"]]]);
   });
 
   it("confirms automatic approval with the Host from any device", async () => {
@@ -520,12 +455,12 @@ describe("ComputerUseBlock", () => {
           kind: "permission-required",
           missing: [],
           permissions: null,
-          detail: "Allow remote control in the desktop's sharing prompt.",
+          detail: "Allow screen sharing in the desktop's sharing prompt.",
         },
         desktop: {
           view: "ready",
           act: "permission-required",
-          remedyCodes: ["linux-portal-remote-desktop"],
+          remedyCodes: ["linux-portal-screencast"],
           sharedDesktopInput: true,
           capabilities: { tree: true, screenshots: true, video: false, ownerViews: false },
         },
@@ -533,7 +468,7 @@ describe("ComputerUseBlock", () => {
     });
     const remedies = [...container.querySelectorAll(".computer-use__remedies > li")];
     expect(remedies.map((step) => step.textContent)).toEqual([
-      expect.stringContaining("Allow remote control"),
+      expect.stringContaining("Allow screen sharing"),
     ]);
     const abilities = [...container.querySelectorAll(".computer-use__abilities > li")];
     expect(
@@ -549,16 +484,11 @@ describe("ComputerUseBlock", () => {
     ]);
     // Never a macOS grant list on Windows or Linux.
     expect(container.textContent).not.toContain("Screen Recording");
-    expect(container.textContent).not.toContain("Set up on this Mac");
+    expect(container.textContent).not.toContain("Accessibility");
   });
 
-  it("raises a Wayland portal's consent prompt from its step, on the computer itself", async () => {
-    const requestPermission = vi.fn(async () => ({
-      accessibility: "granted",
-      screenRecording: "granted",
-    }));
-    const openPermissions = vi.fn(async () => ({ opened: true as const }));
-    const onChanged = vi.fn(async () => undefined);
+  it("turns on a Wayland desktop's sharing from its step, on the computer itself", async () => {
+    const turnOn = vi.fn();
     const wayland = view({
       state: {
         kind: "permission-required",
@@ -573,27 +503,12 @@ describe("ComputerUseBlock", () => {
         sharedDesktopInput: true,
       },
     });
-    const { container } = await mount({
-      local: { openPermissions, requestPermission },
-      onChanged,
-      view: wayland,
-    });
+    const { container } = await mount({ local: { turnOn }, view: wayland });
     const steps = [...container.querySelectorAll<HTMLElement>(".computer-use__remedies > li")];
-    expect(
-      steps.map((step) =>
-        [...step.querySelectorAll("button")].map(({ textContent }) => textContent),
-      ),
-    ).toEqual([["Open the sharing prompt"], ["Open the control prompt"]]);
-
-    await click(button(steps[0]!, "Open the sharing prompt"));
-    await settle();
-    expect(requestPermission).toHaveBeenCalledWith("screen-recording");
-    await click(button(steps[1]!, "Open the control prompt"));
-    await settle();
-    expect(requestPermission).toHaveBeenLastCalledWith("accessibility");
-    expect(onChanged).toHaveBeenCalled();
-    // Never the macOS panel on Windows or Linux.
-    expect(openPermissions).not.toHaveBeenCalled();
+    // Wayland has no prompt that lets an agent act, so only seeing can be turned on.
+    expect(steps.map((step) => button(step, "Turn on") !== null)).toEqual([true, false]);
+    await click(button(steps[0]!, "Turn on"));
+    expect(turnOn.mock.calls).toEqual([[["screen-recording"]]]);
 
     // A viewer anywhere else reads the steps; only the computer itself can raise its prompt.
     document.body.replaceChildren();
@@ -604,7 +519,6 @@ describe("ComputerUseBlock", () => {
 
   it("offers no prompt for a remedy only the person's settings can change", async () => {
     const { container } = await mount({
-      local: { openPermissions: vi.fn(), requestPermission: vi.fn() },
       view: view({
         desktop: {
           view: "permission-required",
@@ -1004,7 +918,7 @@ async function mount(input: MountInput) {
       <MemoryRouter>
         <ComputerUseBlock
           hostClient={hostClient}
-          local={input.local === undefined ? localActions({}) : input.local}
+          local={input.local === undefined ? { turnOn: () => undefined } : input.local}
           machine={{ id: mac, name: "Studio", status: "online" } as MachineSummary}
           onChanged={input.onChanged ?? (async () => undefined)}
           owned
@@ -1014,13 +928,6 @@ async function mount(input: MountInput) {
     );
   });
   return { container };
-}
-
-function localActions(overrides: Partial<ComputerUseLocalActions>): ComputerUseLocalActions {
-  return {
-    openPermissions: async () => ({ opened: true }),
-    ...overrides,
-  };
 }
 
 function view(overrides: Partial<ComputerUseView>): ComputerUseView {

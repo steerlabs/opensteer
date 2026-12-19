@@ -31,7 +31,6 @@ import { RequestStack, useDockedRequests } from "./input-surface.js";
 import { LoadingRows } from "./loading-rows.js";
 import { MessageFold } from "./message-fold.js";
 import { SubagentStop } from "./subagent-stop.js";
-import { useDeviceGrantFollowUps } from "./thread-device-access-action.js";
 import {
   AgentEngine,
   AgentFolds,
@@ -286,9 +285,7 @@ export function SubagentPane({
           )}
         </div>
       </div>
-      {view ? (
-        <PaneFooter nodeId={nodeId} parentTitle={parentTitle} threadId={threadId} view={view} />
-      ) : null}
+      {view ? <PaneFooter parentTitle={parentTitle} threadId={threadId} view={view} /> : null}
     </section>
   );
 }
@@ -515,12 +512,10 @@ function LiveStatus({ card: reported, scope }: { card: AgentCard; scope: Transcr
 
 /** In the composer's place: its question, if it asked one, and who it reports to. */
 function PaneFooter({
-  nodeId,
   parentTitle,
   threadId,
   view,
 }: {
-  nodeId: string;
   parentTitle: string;
   threadId: string;
   view: SubagentDetail;
@@ -533,11 +528,6 @@ function PaneFooter({
   const own = card.requestId
     ? items.filter((item) => item.surface.request.id === card.requestId)
     : [];
-  const followUps = useDeviceGrantFollowUps({
-    liveRequestIds: own.map((item) => item.surface.request.id),
-    nodeId,
-    scope: threadId,
-  });
   const footer = subagentFooter(
     card,
     parentTitle,
@@ -545,7 +535,7 @@ function PaneFooter({
   );
   return (
     <div className="subagent-pane__foot">
-      {own.length > 0 || followUps ? (
+      {own.length > 0 ? (
         <div className="input-surface">
           <RequestStack
             asker={false}
@@ -554,7 +544,6 @@ function PaneFooter({
             onOpen={() => undefined}
             openId={card.requestId}
             scope={threadId}
-            subagentNodeId={nodeId}
           />
         </div>
       ) : null}

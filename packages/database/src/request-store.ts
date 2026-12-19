@@ -55,7 +55,6 @@ import {
   type PendingRequest,
   type Request,
   type RequestCancellationReason,
-  type RequestExternalAction,
   type RequestId,
   type RequestPayload,
   type RequestPresentation,
@@ -1595,137 +1594,6 @@ export class RequestStore {
       };
     });
   }
-  async declineMachineFullDiskAccessRequest(input: {
-    readonly requestId: RequestId;
-    readonly expectedRevision: string;
-    readonly resolvedBy: UserId;
-    readonly settlementSessionId?: string;
-    readonly response: RequestResponse;
-  }): Promise<{
-    request: Request;
-  }> {
-    // Only "not now" is a person's to say; the grant itself arrives from the
-    // machine, so any other external value here is a client that misunderstood.
-    const value = input.response.kind === "external" ? input.response.value : undefined;
-    const declined =
-      value !== undefined && Object.keys(value).length === 1 && value.decision === "declined";
-    if (!declined) {
-      throw new OpensteerError({
-        code: "bad_request",
-        message: "macOS Full Disk Access Requests can only be declined by a person",
-      });
-    }
-    return commitPersonalMutation(this.#database, async (transaction) => {
-      const observed = await transaction
-        .selectFrom("requests")
-        .selectAll()
-        .where("id", "=", input.requestId)
-        .executeTakeFirst();
-      if (
-        !observed ||
-        observed.status !== "pending" ||
-        observed.kind !== "machine.full-disk-access" ||
-        observed.requestedBy !== input.resolvedBy
-      ) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: "macOS Full Disk Access Request is no longer pending for this requester",
-        });
-      }
-      assertRequestRevision(observed, input.expectedRevision);
-      await lockActiveDurableRequestAuthority(transaction, requestFromRow(observed));
-      await lockRequestThreads(transaction, [observed.originatingThreadId]);
-      const now = new Date();
-      const row = await transaction
-        .updateTable("requests")
-        .set({
-          status: "declined",
-          resolvedAt: now,
-          resolvedBy: input.resolvedBy,
-          settlementProvenance: await readRequestSettlementProvenance(
-            transaction,
-            input.resolvedBy,
-            input.settlementSessionId,
-          ),
-          response: jsonValue(input.response),
-        })
-        .where("id", "=", input.requestId)
-        .where("status", "=", "pending")
-        .returningAll()
-        .executeTakeFirst();
-      if (!row)
-        throw new OpensteerError({
-          code: "conflict",
-          message: "macOS Full Disk Access Request is no longer pending",
-        });
-      const request = requestFromRow(row);
-      await enqueueContinuation(transaction, request, now);
-      await requestSettlementActor(transaction, input.resolvedBy, input.settlementSessionId);
-      await refreshRequestState(transaction, request.id);
-      return {
-        request,
-      };
-    });
-  }
-  async fulfillMachineFullDiskAccessRequests(machineId: RunnerId): Promise<{
-    requests: Request[];
-  }> {
-    return commitPersonalMutation(this.#database, async (transaction) => {
-      const pending = transaction
-        .selectFrom("requests")
-        .selectAll()
-        .where("kind", "=", "machine.full-disk-access")
-        .where("status", "=", "pending")
-        .where(sql<string>`payload->>'machineId'`, "=", machineId);
-      const parents = await pending
-        .clearSelect()
-        .select("originatingThreadId")
-        .distinct()
-        .execute();
-      await lockRequestThreads(
-        transaction,
-        parents.map(({ originatingThreadId }) => originatingThreadId),
-      );
-      const rows = await pending.orderBy("id").forNoKeyUpdate().execute();
-      const requests: Request[] = [];
-      for (const row of rows) {
-        try {
-          await lockActiveDurableRequestAuthority(transaction, requestFromRow(row));
-        } catch (error) {
-          // Revocation and cancellation own Requests whose origin authority has ended.
-          if (error instanceof OpensteerError) continue;
-          throw error;
-        }
-        const now = new Date();
-        const resolved = await transaction
-          .updateTable("requests")
-          .set({
-            status: "fulfilled",
-            resolvedAt: now,
-            resolvedBy: row.requestedBy,
-            response: jsonValue({
-              kind: "external",
-              value: {
-                decision: "fulfilled",
-              },
-            }),
-          })
-          .where("id", "=", row.id)
-          .where("status", "=", "pending")
-          .returningAll()
-          .executeTakeFirst();
-        if (!resolved) continue;
-        const request = requestFromRow(resolved);
-        await enqueueContinuation(transaction, request, now);
-        await refreshRequestState(transaction, request.id);
-        requests.push(request);
-      }
-      return {
-        requests,
-      };
-    });
-  }
-
   /**
    * Opens or coalesces a unified device-needs Request covering one or more unmet
    * requirements on a device (switch off, app approval, live OS permission, waking
@@ -1739,7 +1607,6 @@ export class RequestStore {
       readonly needs: readonly DeviceNeed[];
       readonly title: string;
       readonly detail?: string;
-      readonly externalAction?: RequestExternalAction;
       readonly requestedBy: UserId;
     } & RequestOriginInput,
   ): Promise<RequestMutation> {
@@ -1786,7 +1653,6 @@ export class RequestStore {
           deviceName: input.deviceName,
           needs: [...input.needs],
           needsKey: key,
-          ...(input.externalAction ? { externalAction: input.externalAction } : {}),
         },
       });
     });
@@ -1874,38 +1740,6 @@ export class RequestStore {
       this.#pendingDeviceNeedsDevices?.delete(deviceId);
     }
     return result;
-  }
-
-  /**
-   * Lists pending owner-originated unified `device-needs` Requests waiting on `deviceId`
-   * (for Mac wake/reconnect replay). Excludes every connected-agent and connection-lineage
-   * origin (Rule 3: nothing leaves the Home for a connection lineage without being in its
-   * Disconnect set).
-   */
-  async listPendingDeviceAsksForDevice(deviceId: DeviceId): Promise<Request[]> {
-    const rows = await this.#database
-      .selectFrom("requests")
-      .leftJoin("threads", "threads.id", "requests.originatingThreadId")
-      .leftJoin("runs", "runs.id", "requests.originatingRunId")
-      .leftJoin("triggerOccurrences", "triggerOccurrences.id", "requests.originatingOccurrenceId")
-      .leftJoin(
-        "triggerWatchActivations",
-        "triggerWatchActivations.id",
-        "requests.originatingWatchActivationId",
-      )
-      .selectAll("requests")
-      .where("requests.status", "=", "pending")
-      .where("requests.originatingConnectionId", "is", null)
-      .where("threads.originConnectionId", "is", null)
-      .where("runs.connectionId", "is", null)
-      .where("triggerOccurrences.connectionId", "is", null)
-      .where("triggerWatchActivations.connectionId", "is", null)
-      .where(sql<string>`requests.settlement->>'subjectKind'`, "=", "device-needs")
-      .where(sql<string>`requests.settlement->>'deviceId'`, "=", deviceId)
-      .orderBy("requests.createdAt", "asc")
-      .orderBy("requests.id", "asc")
-      .execute();
-    return rows.map(requestFromRow);
   }
 
   /**

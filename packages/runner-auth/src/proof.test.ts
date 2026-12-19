@@ -193,7 +193,6 @@ describe("Runner identity proofs", () => {
           shell: {
             hostPublicKey: "signed host key",
             platform: "darwin",
-            fullDiskAccess: true,
             future: { version: 7 },
           },
           futureModule: { kind: "unknown", nested: { value: "signed" } },

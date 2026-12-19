@@ -38,10 +38,6 @@ import {
   type RunnerId,
 } from "@opensteer/core";
 import {
-  ComputerAppSetupRequestSchema,
-  type ComputerAppSetupRequest,
-} from "@opensteer/integration-core/computer-app-setup";
-import {
   DesktopPersonalDeploymentStatusSchema,
   personalUpgradeHeartbeatLine,
   personalUpgradeProgressLine,
@@ -525,13 +521,6 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
 
   get status(): DesktopPersonalDeploymentStatus {
     return this.#status;
-  }
-
-  async assertComputerAppSetupTarget(requestInput: ComputerAppSetupRequest): Promise<void> {
-    const request = ComputerAppSetupRequestSchema.parse(requestInput);
-    const target = await this.checkComputerUseRunnerTarget(request.deploymentId, request.runnerId);
-    if (!target.local)
-      throw new Error("Computer app setup does not target this enrolled Personal Runner");
   }
 
   async checkComputerUseRunnerTarget(

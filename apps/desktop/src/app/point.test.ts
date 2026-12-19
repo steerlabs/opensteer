@@ -56,20 +56,19 @@ function fixture(custom = false) {
   const permissions = vi.fn(
     async () => ({ screenRecording: "denied", accessibility: "denied" }) as const,
   );
-  const requestPermissions = vi.fn();
-  const openSettings = vi.fn();
+  const turnOnScreenRecording = vi.fn();
   const state = vi.fn(() => enabledState);
   const home = vi.fn(() => deploymentId);
   const locked = vi.fn(() => false);
   const show = vi.fn();
   const admits = vi.fn((value: string) => value === origin);
   const point = new DesktopPoint({
-    computer: { pickPoint, permissions, requestPermissions },
+    computer: { pickPoint, permissions },
     settings: { state },
     home,
     admits,
     locked,
-    openSettings,
+    turnOnScreenRecording,
     show,
     prepare: vi.fn(),
     workspaceFocused: () => true,
@@ -89,8 +88,7 @@ function fixture(custom = false) {
     sender,
     show,
     permissions,
-    requestPermissions,
-    openSettings,
+    turnOnScreenRecording,
     state,
   };
 }
@@ -228,30 +226,24 @@ it("skips disabled picks and calls the picker directly when enabled", async () =
   expect(permissions).not.toHaveBeenCalled();
 });
 
-it.each(["granted", "denied"])(
-  "handles permission-required then Screen Recording %s",
-  async (screenRecording) => {
-    const { frame, point, permissions, requestPermissions, openSettings, pickPoint } = fixture();
-    pickPoint.mockRejectedValueOnce({ code: "permission-required" });
-    vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 0, checkboxChecked: false });
-    requestPermissions.mockResolvedValue({ screenRecording });
-    await point.pick();
-    expect(permissions).not.toHaveBeenCalled();
-    expect(requestPermissions).toHaveBeenCalledWith("screen-recording");
-    const granted = screenRecording === "granted";
-    expect(openSettings).toHaveBeenCalledTimes(granted ? 0 : 1);
-    expect(pickPoint).toHaveBeenCalledTimes(granted ? 2 : 1);
-    expect(frame.send).toHaveBeenCalledTimes(granted ? 1 : 0);
-  },
-);
+it("takes the person through Screen Recording when the pick needs it, and picks nothing", async () => {
+  const { frame, point, permissions, turnOnScreenRecording, pickPoint } = fixture();
+  pickPoint.mockRejectedValueOnce({ code: "permission-required" });
+  vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 0, checkboxChecked: false });
+  await point.pick();
+  expect(permissions).not.toHaveBeenCalled();
+  expect(turnOnScreenRecording).toHaveBeenCalledOnce();
+  expect(pickPoint).toHaveBeenCalledOnce();
+  expect(frame.send).not.toHaveBeenCalled();
+});
 
 it("checks older helper permissions only after unsupported and respects Cancel", async () => {
-  const { point, permissions, requestPermissions, pickPoint } = fixture();
+  const { point, permissions, turnOnScreenRecording, pickPoint } = fixture();
   pickPoint.mockRejectedValueOnce({ code: "unsupported" });
   vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 1, checkboxChecked: false });
   await point.pick();
   expect(pickPoint).toHaveBeenCalledBefore(permissions);
-  expect(requestPermissions).not.toHaveBeenCalled();
+  expect(turnOnScreenRecording).not.toHaveBeenCalled();
 });
 
 it("grows upward from the initial bottom edge until it reaches the work area margin", () => {

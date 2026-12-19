@@ -4,7 +4,6 @@ import {
   computerAppPermissionNotice,
   computerAppPlatformTargetLabel,
   computerAppRunsOnPhone,
-  computerAppSetupElsewhere,
   computerAppStateLabel,
   computerAppTargets,
   type ComputerAppTarget,
@@ -93,11 +92,7 @@ export function ComputerAppPicker(props: {
         ))}
       </RowGroup>
       {permissionNotice === null || chosen === null ? null : (
-        <Notice
-          detail={`${permissionNotice.detail} ${computerAppSetupElsewhere(chosen.machine.name)}`}
-          title={permissionNotice.title}
-          tone="neutral"
-        />
+        <Notice detail={permissionNotice.detail} title={permissionNotice.title} tone="neutral" />
       )}
       {available.length === 0 ? (
         <AppText role="secondary" tone="muted">

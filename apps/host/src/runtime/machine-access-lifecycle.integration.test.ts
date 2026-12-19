@@ -76,7 +76,7 @@ integration("Machine access session lifecycle", () => {
     await closing?.close();
   }, 60_000);
 
-  it("fulfills a full access Request only after the Mac reports its grant", async () => {
+  it("answers a Full Disk Access Request once the Mac reports it on", async () => {
     const host = await startMachineAccessWireHost(databaseUrl, {
       remoteAccess: true,
       manualRunner: true,
@@ -123,23 +123,24 @@ integration("Machine access session lifecycle", () => {
       });
       const requestId = await heldRequest(host, run.runId);
       expect(await host.store.requests.get(requestId)).toMatchObject({
-        kind: "machine.full-disk-access",
+        kind: "person.question",
         mode: "durable",
-        requiredActor: "requester",
+        requiredActor: "owner",
         status: "pending",
-        payload: {
-          kind: "machine.full-disk-access",
-          machineId: target.runnerId,
-          machineName: "Test Mac",
-          reason: "Read Mail",
-        },
         presentation: {
           kind: "external",
-          subject: { kind: "machine", id: target.runnerId },
-          title: "Allow macOS Full Disk Access on Test Mac",
+          subject: { kind: "device.needs", id: target.runnerId },
+          title: "Full Disk Access is off on Test Mac",
           detail: "Read Mail",
         },
+        settlement: {
+          subjectKind: "device-needs",
+          deviceId: target.runnerId,
+          needs: [{ kind: "os-permission", permission: "full-disk-access", state: "denied" }],
+        },
       });
+      // Nothing opens on the Mac itself: it is only read again while the Request waits.
+      await expect.poll(() => target.looks(), { timeout: 15_000 }).toBeGreaterThan(0);
       const feed = await openRealtime(host, host.ownerHeaders, ["machine"]);
       closers.unshift(() => feed.close());
       const firstChange = feed.messages.length;
@@ -155,9 +156,9 @@ integration("Machine access session lifecycle", () => {
               "machine" in message.revisions,
           ),
       );
-      await waitForCondition(
-        async () => (await host.store.requests.get(requestId))?.status === "fulfilled",
-      );
+      await expect
+        .poll(async () => (await host.store.requests.get(requestId))?.status, { timeout: 15_000 })
+        .toBe("fulfilled");
       expect(
         (await list()).machines.find((machine) => machine.id === target.runnerId)?.fullDiskAccess,
       ).toBe(true);
@@ -174,9 +175,9 @@ integration("Machine access session lifecycle", () => {
     }
   }, 180_000);
 
-  it("fulfills a pending full access Request when the Mac comes back holding the grant", async () => {
-    // macOS applies the grant only after the app quits and reopens, so the
-    // grant arrives as a fresh registration, not as a change message.
+  it("answers a pending Full Disk Access Request when the Mac comes back with it on", async () => {
+    // macOS applies it only after the app quits and reopens, so it arrives as a fresh
+    // registration, not as a change message.
     const host = await startMachineAccessWireHost(databaseUrl, {
       remoteAccess: true,
       manualRunner: true,
@@ -1175,5 +1176,5 @@ async function heldRequest(host: ShellAccessScenario["host"], runId: RunId): Pro
 async function expectGrantedInTheHeldCall(held: ReturnType<typeof callMcpTool>): Promise<void> {
   const response = await held;
   expect(response.isError, JSON.stringify(response)).not.toBe(true);
-  expect(JSON.stringify(response.content)).toContain("Full Disk Access is now on");
+  expect(JSON.stringify(response.content)).toContain("Test Mac is ready");
 }

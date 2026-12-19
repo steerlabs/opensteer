@@ -18,11 +18,7 @@ import { createConnection } from "node:net";
 import { once } from "node:events";
 import { closeHttpServerNow, refuseConnection } from "@opensteer/shared/httpServer";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
-import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
-import type { IntegrationAccess } from "@opensteer/integration-core/access";
-import { parseComputerAppConfig } from "@opensteer/integration-core/computer-app";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import { z } from "zod";
 import {
   DisplayAckSchema,
   displayMaxEnvelopeBytes,
@@ -42,9 +38,7 @@ import {
   ComputerUseBridgeFrameSchema,
   AppleDataBridgeMethodSchema,
   AppleDataHelperRequestSchema,
-  ComputerUseDataAppIdSchema,
   type AppleDataBridgeMethod,
-  type AppleDataPluginsMcpParams,
   ComputerUseHelperRequestSchema,
   ComputerUseSessionIdSchema,
   computerUseBridgeMaxFrameBytes,
@@ -56,7 +50,6 @@ import {
   computerUseBridgeVideoProfileHeader,
   computerUseRequestMayHaveEffect,
   type ComputerUseBridgeDriver,
-  type ComputerUseDataAppId,
   type ComputerUseDataGrants,
   type ComputerUseErrorCode,
   type MacSessionState,
@@ -130,7 +123,9 @@ export interface ComputerUseBridgeHelperPort {
    * The grants as a status probe may read them: without installing a helper
    * that was never set up, and from what it last said while it is asleep.
    */
-  readinessPermissions(options: ComputerUseHelperRequestOptions): Promise<ComputerUsePermissions>;
+  readinessPermissions(
+    options: ComputerUseHelperRequestOptions & { readonly fresh?: boolean | undefined },
+  ): Promise<ComputerUsePermissions>;
   request<Method extends ComputerUseHelperMethod>(
     method: Method,
     params: unknown,
@@ -152,7 +147,10 @@ export interface AppleDataPluginCall {
 /** The Mac's app data, held by `Opensteer Apple Data` and reached beside computer use. */
 export interface AppleDataBridgePort {
   /** The grants, read the same way as `readinessPermissions`. */
-  readinessDataGrants(options: { readonly deadline: number }): Promise<ComputerUseDataGrants>;
+  readinessDataGrants(options: {
+    readonly deadline: number;
+    readonly fresh?: boolean | undefined;
+  }): Promise<ComputerUseDataGrants>;
   /** Whether `plugins.mcp` has a helper here to answer it; absent where there is none. */
   servesPlugins?(): Promise<boolean>;
   /** One `plugins.mcp` call that can be stopped; absent where there is no helper to stop it. */
@@ -694,17 +692,6 @@ export interface ComputerUseBridgeServerOptions {
   readonly helper: ComputerUseBridgeHelperPort;
   readonly log?: (event: string, fields?: Readonly<Record<string, string>>) => void;
   readonly now?: () => number;
-  /**
-   * A Runner's call to an app the helper serves found a macOS grant missing.
-   * The Host forwards an agent's call whatever the Mac's readiness says, so
-   * this is the one place on this Mac that learns an agent needs the grant
-   * now; desktop main offers the person setup. The Runner still gets the
-   * refusal, and nothing here asks macOS anything.
-   */
-  readonly onDataPermissionRequired?: (input: {
-    readonly access: IntegrationAccess;
-    readonly definitionId: ComputerUseDataAppId;
-  }) => void;
   readonly ownership: ComputerUseSessionOwnership;
   /**
    * Where this slot's Runner hands the Host's approval frames. Each is taken
@@ -805,7 +792,6 @@ export class ComputerUseBridgeServer {
   readonly #httpServer: HttpServer;
   readonly #log: NonNullable<ComputerUseBridgeServerOptions["log"]>;
   readonly #appleData: AppleDataBridgePort;
-  readonly #onDataPermissionRequired: ComputerUseBridgeServerOptions["onDataPermissionRequired"];
   #closing: Promise<void> | null = null;
   #listening: Promise<unknown> | null = null;
   readonly #now: () => number;
@@ -1163,7 +1149,6 @@ export class ComputerUseBridgeServer {
     this.#helper = options.helper;
     this.#log = options.log ?? (() => undefined);
     this.#appleData = options.appleData;
-    this.#onDataPermissionRequired = options.onDataPermissionRequired;
     this.#now = options.now ?? Date.now;
     this.#leaseNow = options.now ?? (() => performance.now());
     this.#ownership = options.ownership;
@@ -2072,8 +2057,12 @@ export class ComputerUseBridgeServer {
       refuse("failed", "Opensteer could not read that computer use request.");
       return;
     }
-    if (method === "permissions.get") {
-      const outcome = await this.#within(this.#helper.readinessPermissions({ deadline }), deadline);
+    if (request.data.method === "permissions.get") {
+      const { fresh } = request.data.params;
+      const outcome = await this.#within(
+        this.#helper.readinessPermissions({ deadline, fresh }),
+        deadline,
+      );
       if (outcome.kind === "answer") {
         const ownerViewVersion = this.#helper.ownerViewVersion?.();
         const ownerInputVersion =
@@ -2423,21 +2412,16 @@ export class ComputerUseBridgeServer {
           if (owner.pluginCalls.get(id) === call) owner.pluginCalls.delete(id);
         }
       }
-      if (method !== "data.status")
+      if (request.data.method !== "data.status")
         return await this.#appleData.request(method, request.data.params, { deadline });
       const [grants, plugins] = await Promise.all([
-        this.#appleData.readinessDataGrants({ deadline }),
+        this.#appleData.readinessDataGrants({ deadline, fresh: request.data.params.fresh }),
         owner.reportPlugins ? this.#appleData.servesPlugins?.() : false,
       ]);
       return { grants, ...(plugins ? { pluginsMcp: 1 } : {}) };
     };
     const outcome = await this.#within(work(), deadline);
     if (outcome.kind === "answer") {
-      const missing =
-        request.data.method === "plugins.mcp"
-          ? pluginCallMissingGrant(request.data.params, outcome.value)
-          : null;
-      if (missing) this.#onDataPermissionRequired?.(missing);
       answer(outcome.value);
       return;
     }
@@ -2620,44 +2604,6 @@ function iphoneFailureDetail(code: string): {
     default:
       return { code: "failed", message: `iPhone: ${code}.` };
   }
-}
-
-const PermissionRequiredReplySchema = z.object({
-  message: z.object({
-    result: z.object({
-      isError: z.literal(true),
-      structuredContent: z.object({
-        error: z.object({ code: z.literal("permission-required") }),
-      }),
-    }),
-  }),
-});
-const PluginToolCallSchema = z.object({
-  method: z.literal("tools/call"),
-  params: z.object({ name: z.string() }),
-});
-
-/**
- * The app and access a plugin call needed and macOS does not allow yet. The
- * refusal is an ordinary tool result, so it is found by looking; which access
- * it was follows from the tool, whose effect the catalog names.
- */
-function pluginCallMissingGrant(
-  request: AppleDataPluginsMcpParams,
-  reply: unknown,
-): { readonly access: IntegrationAccess; readonly definitionId: ComputerUseDataAppId } | null {
-  if (!PermissionRequiredReplySchema.safeParse(reply).success) return null;
-  const app = ComputerUseDataAppIdSchema.safeParse(request.pluginId);
-  const call = PluginToolCallSchema.safeParse(request.message);
-  const definition = app.success ? getDeviceDefinition(app.data) : undefined;
-  if (!app.success || !call.success || !definition) return null;
-  const operation = parseComputerAppConfig(definition).operations.find(
-    ({ name }) => name === call.data.params.name,
-  );
-  return {
-    access: operation?.effect === "read" ? "read" : "read-write",
-    definitionId: app.data,
-  };
 }
 
 function asFailure(error: unknown): {

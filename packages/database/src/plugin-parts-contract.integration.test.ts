@@ -51,6 +51,7 @@ import {
   hostedBrowserTabsMigrationName,
   attemptAgentHomeMigrationName,
   providerCatalogV2MigrationName,
+  devicePermissionRequestsMigrationName,
   guestTabTombstonesMigrationName,
 } from "./migrations.js";
 import { deviceAccessRulesMigrationName } from "./device-access-rules-migration.js";
@@ -380,6 +381,7 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
     { migrationName: hostedBrowserTabsMigrationName, direction: "Up", status: "Success" },
     { migrationName: attemptAgentHomeMigrationName, direction: "Up", status: "Success" },
     { migrationName: providerCatalogV2MigrationName, direction: "Up", status: "Success" },
+    { migrationName: devicePermissionRequestsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database
@@ -462,6 +464,7 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: hostedBrowserTabsMigrationName, direction: "Up", status: "Success" },
     { migrationName: attemptAgentHomeMigrationName, direction: "Up", status: "Success" },
     { migrationName: providerCatalogV2MigrationName, direction: "Up", status: "Success" },
+    { migrationName: devicePermissionRequestsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   expect(

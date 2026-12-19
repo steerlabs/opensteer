@@ -2596,10 +2596,6 @@ p.ai-servers__empty {
   padding-top: var(--space-8);
 }
 
-.computer-apps__remedy {
-  color: var(--muted-dim);
-}
-
 .computer-apps__permission {
   width: 100%;
   align-items: flex-start;
@@ -2618,8 +2614,7 @@ p.ai-servers__empty {
   color: var(--muted);
 }
 
-.computer-apps__permission .btn,
-.computer-apps__permission .computer-apps__remedy {
+.computer-apps__permission .btn {
   margin-left: auto;
 }
 
@@ -2724,8 +2719,7 @@ p.ai-servers__empty {
     flex-wrap: wrap;
   }
 
-  .computer-apps__permission .btn,
-  .computer-apps__permission .computer-apps__remedy {
+  .computer-apps__permission .btn {
     width: 100%;
     margin-left: 0;
   }
@@ -3467,11 +3461,6 @@ p.ai-servers__empty {
   color: var(--muted);
   font-size: var(--text-sm);
   line-height: 1.45;
-}
-
-.computer-use__setup-hint > strong {
-  color: var(--text-soft);
-  font-weight: var(--weight-strong);
 }
 
 /* A task is using this Mac right now. */

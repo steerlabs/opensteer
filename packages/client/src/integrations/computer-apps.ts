@@ -5,14 +5,16 @@ import type {
   IntegrationAccess,
   IntegrationDefinitionSummaryView,
 } from "@opensteer/integration-core";
+import { devicePermissionFeature } from "@opensteer/core";
 import { computerAppUsesSessions } from "@opensteer/integration-core";
-import type {
-  ComputerAppRemedy,
-  MachineAppStatus,
-  MachineDevice,
-  MachineSummary,
+import {
+  remedyPermission,
+  type ComputerAppRemedy,
+  type MachineAppStatus,
+  type MachineDevice,
+  type MachineSummary,
 } from "@opensteer/protocol";
-import { appleDataHelperName } from "./computer-use.js";
+import { offInMacos, turnOnFrom } from "../host/device-permissions.js";
 import { androidAccessibilityStep } from "./phone-screen.js";
 import {
   computerTargetId,
@@ -207,30 +209,11 @@ function computerAppLiveState(input: {
   return { detail: detail ?? `${input.name} is not available.`, kind: "unavailable" };
 }
 
-/**
- * The sentence for a remedy the computer named but did not describe. Each
- * names the macOS grant in the words macOS itself shows, because that is the
- * row a person has to find.
- */
+/** What is off, in the words a person turns it on by, where the computer gave no sentence. */
 function computerAppRemedyDetail(remedy: ComputerAppRemedy | null, name: string): string {
-  switch (remedy) {
-    case "full-disk-access":
-      return `Protected data access for ${name} needs permission.`;
-    case "automation":
-      return `${name} needs permission.`;
-    case "accessibility":
-      return `Operating ${name} needs macOS Accessibility.`;
-    case "screen-recording":
-      return `Seeing ${name} needs macOS Screen Recording.`;
-    case "contacts":
-      return `Reading ${name} needs macOS access to Contacts.`;
-    case "calendars":
-      return `${name} needs macOS full access to calendars.`;
-    case "reminders":
-      return `${name} needs macOS full access to reminders.`;
-    case null:
-      return `${name} needs permission.`;
-  }
+  return remedy === null
+    ? `${name} needs permission.`
+    : `${devicePermissionFeature(remedyPermission(remedy))} is off.`;
 }
 
 export function computerAppAccessLabel(
@@ -351,18 +334,7 @@ export function computerAppStateLabel(
       return state.detail ?? "Ready";
     case "permission-required":
       if (platform === "ios") return state.detail;
-      switch (state.remedy) {
-        case "full-disk-access":
-        case "accessibility":
-        case "screen-recording":
-        case "contacts":
-        case "calendars":
-        case "reminders":
-          return "Needs macOS permission";
-        case "automation":
-        case null:
-          return state.detail;
-      }
+      return state.remedy === null ? state.detail : offInMacos;
     case "unavailable":
       return state.detail;
   }
@@ -379,20 +351,9 @@ export function computerAppSetupRequested(appName: string, machineName: string):
 }
 
 /**
- * Where a computer app's macOS permission is given, for a reader who is not
- * at that Mac. The notice names the grant: each app's is its own, given to
- * Opensteer Apple Data, never the Full Disk Access of whatever runs
- * Opensteer.
- */
-export function computerAppSetupElsewhere(machineName: string): string {
-  return `Complete setup on ${machineName}.`;
-}
-
-/**
- * Context for the system grants clients can name. The remedy is the authority:
- * app names and provider detail are never used to infer a system permission,
- * and a remedy with no context here shows the provider's own sentence alone
- * rather than directions to the wrong Settings pane.
+ * What a computer's own system still keeps off, for a reader who isn't at it. The remedy is the
+ * authority: app names and provider detail are never used to infer a permission, and a remedy with
+ * none shows the provider's own sentence alone.
  */
 export function computerAppPermissionNotice(input: {
   readonly appName: string;
@@ -409,45 +370,12 @@ export function computerAppPermissionNotice(input: {
       state: input.state,
     });
   }
-  switch (input.state.remedy) {
-    case "full-disk-access":
-      return {
-        detail: `${input.state.detail} Switching on ${appleDataHelperName} in Full Disk Access lets it read ${input.appName} on ${input.machineName} for the agents you approve. It does not change the agent access selected for this app.`,
-        title: `Reading ${input.appName} needs macOS Full Disk Access`,
-      };
-    case "screen-recording":
-      return {
-        detail: `${input.state.detail} macOS Screen Recording lets Opensteer Computer Use see ${input.appName} on ${input.machineName}. It does not change the agent access selected for this app.`,
-        title: `Seeing ${input.appName} needs macOS Screen Recording`,
-      };
-    case "accessibility":
-      return {
-        detail: `${input.state.detail} macOS Accessibility lets Opensteer Computer Use operate ${input.appName} on ${input.machineName}. It does not change the agent access selected for this app.`,
-        title: `Operating ${input.appName} needs macOS Accessibility`,
-      };
-    case "contacts":
-      return {
-        detail: `${input.state.detail} Allowing ${appleDataHelperName} in Contacts lets it read contacts on ${input.machineName} for the agents you approve. It does not change the agent access selected for this app.`,
-        title: `Reading ${input.appName} needs macOS Contacts access`,
-      };
-    case "calendars":
-      return {
-        detail: `${input.state.detail} Full access for ${appleDataHelperName} in Calendars lets it read and change calendars on ${input.machineName} for the agents you approve. It does not change the agent access selected for this app.`,
-        title: `${input.appName} needs macOS Calendars access`,
-      };
-    case "reminders":
-      return {
-        detail: `${input.state.detail} Full access for ${appleDataHelperName} in Reminders lets it read and change reminders on ${input.machineName} for the agents you approve. It does not change the agent access selected for this app.`,
-        title: `${input.appName} needs macOS Reminders access`,
-      };
-    case "automation":
-      return {
-        detail: `${input.state.detail} Allowing ${appleDataHelperName} to control ${input.appName} lets it send on ${input.machineName} for the agents you approve. It does not change the agent access selected for this app.`,
-        title: `Sending in ${input.appName} needs macOS Automation permission`,
-      };
-    case null:
-      return null;
-  }
+  const { remedy } = input.state;
+  if (remedy === null) return null;
+  return {
+    detail: turnOnFrom(input.machineName),
+    title: `${devicePermissionFeature(remedyPermission(remedy))} is off on ${input.machineName}`,
+  };
 }
 
 /**

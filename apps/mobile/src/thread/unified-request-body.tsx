@@ -1,6 +1,5 @@
 import {
   DeviceIdSchema,
-  devicePermissionLabel,
   isDeviceNeedMet,
   type DeviceCapabilitySwitch,
   type DeviceNeed,
@@ -10,6 +9,9 @@ import {
 } from "@opensteer/core";
 import { deviceCapabilityName } from "@opensteer/client/computers";
 import {
+  agentAskAnswers,
+  finishOn,
+  goesOnWhenAwake,
   pausedTaskView,
   removedDeviceForId,
   removedDeviceLabel,
@@ -20,9 +22,9 @@ import {
 import { useHostSelector, useThreadRow } from "@opensteer/client/react";
 import { deviceAccess, type MachineSummary, type RemovedDeviceSummary } from "@opensteer/protocol";
 import { useMemo, useState, type ReactNode } from "react";
-import { Linking, StyleSheet, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { color, radius, space } from "../theme.js";
-import { AppText, Notice, StatusDot } from "../ui/primitives.js";
+import { AppText, StatusDot } from "../ui/primitives.js";
 import { AnswerPill, AnswerRow } from "./answer-pill.js";
 
 function evaluationStateForMachine(machine: MachineSummary): DeviceNeedEvaluationState {
@@ -39,16 +41,19 @@ function evaluationStateForMachine(machine: MachineSummary): DeviceNeedEvaluatio
   };
 }
 
-function needLabel(need: DeviceNeed): string {
+/** The needs a person answers one by one. The rest are the ask itself, which its title says. */
+type ListedNeed = Extract<DeviceNeed, { kind: "switch" | "app-approval" | "update" }>;
+
+function isListed(need: DeviceNeed): need is ListedNeed {
+  return need.kind === "switch" || need.kind === "app-approval" || need.kind === "update";
+}
+
+function needLabel(need: ListedNeed): string {
   switch (need.kind) {
-    case "awake":
-      return `Waiting for ${need.deviceName}`;
     case "switch":
       return `Turn on ${deviceCapabilityName(need.capability)}`;
     case "app-approval":
       return `Allow ${need.appName}`;
-    case "os-permission":
-      return `Allow ${devicePermissionLabel(need.permission)}`;
     case "update":
       return `Update Opensteer on ${need.deviceName}`;
   }
@@ -145,9 +150,8 @@ export function PausedTaskBody(props: {
 }
 
 /**
- * Unified Mobile Request sheet body driven by a `device-needs` `request.settlement`. Renders live
- * checklist progress, inline switch toggles for `any-client` needs, and crisp "Waiting for <Mac>"
- * / "Finish on <Mac>" status for Mac-bound steps.
+ * What a task needs of a device, on the phone: answered here, or on that device when only it can.
+ * The task goes on by itself once everything is.
  */
 export function UnifiedRequestBody(props: UnifiedRequestBodyProps): ReactNode {
   const { canRespond, machines, pendingId, settlement } = props;
@@ -166,54 +170,36 @@ export function UnifiedRequestBody(props: UnifiedRequestBodyProps): ReactNode {
     (need): need is Extract<DeviceNeed, { kind: "switch" }> =>
       need.kind === "switch" && (!evalState || !isDeviceNeedMet(need, evalState)),
   );
-  const waitingForWake = needs.some(
-    (need) => need.kind === "awake" && (!evalState || !isDeviceNeedMet(need, evalState)),
-  );
-  const hasOnDeviceUnmet = needs.some(
-    (need) =>
-      need.settledOn === "device" &&
-      need.kind !== "awake" &&
-      (!evalState || !isDeviceNeedMet(need, evalState)),
-  );
-  const isPassiveWait =
-    waitingForWake || needs.every((need) => need.kind === "awake" || need.kind === "update");
-  const openExternalUrl =
-    settlement.externalAction?.kind === "open-url" &&
-    settlement.externalAction.url?.startsWith("https://")
-      ? settlement.externalAction
+  const unmet = needs.filter((need) => !evalState || !isDeviceNeedMet(need, evalState));
+  const listed = needs.filter(isListed);
+  const note = unmet.some((need) => need.kind === "awake")
+    ? goesOnWhenAwake
+    : unmet.some((need) => need.settledOn === "device")
+      ? finishOn(deviceName)
       : null;
 
   return (
     <View style={styles.container}>
-      <View style={styles.list}>
-        {needs.map((need, index) => {
-          const met = evalState ? isDeviceNeedMet(need, evalState) : false;
-          return (
-            <View key={`${need.kind}:${index}`} style={styles.row}>
-              <StatusDot tone={met ? "green" : need.kind === "awake" ? "muted" : "amber"} />
-              <AppText style={[styles.rowText, met && styles.rowTextMet]} role="body">
-                {needLabel(need)}
-              </AppText>
-              <AppText style={styles.rowState} role="caption">
-                {met ? "Ready" : need.settledOn === "device" ? `On ${deviceName}` : "Needed"}
-              </AppText>
-            </View>
-          );
-        })}
-      </View>
+      {listed.length > 0 ? (
+        <View style={styles.list}>
+          {listed.map((need, index) => {
+            const met = !unmet.includes(need);
+            return (
+              <View key={`${need.kind}:${index}`} style={styles.row}>
+                <StatusDot tone={met ? "green" : "amber"} />
+                <AppText style={[styles.rowText, met && styles.rowTextMet]} role="body">
+                  {needLabel(need)}
+                </AppText>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
 
-      {waitingForWake ? (
-        <Notice
-          title={`Waiting for ${deviceName}`}
-          detail={`This task will continue automatically once ${deviceName} wakes up.`}
-          tone="neutral"
-        />
-      ) : hasOnDeviceUnmet ? (
-        <Notice
-          title={`Finish on ${deviceName}`}
-          detail={`Complete this step on ${deviceName}. Opensteer will continue automatically once allowed there.`}
-          tone="neutral"
-        />
+      {note ? (
+        <AppText role="secondary" tone="soft">
+          {note}
+        </AppText>
       ) : null}
 
       <AnswerRow>
@@ -226,18 +212,10 @@ export function UnifiedRequestBody(props: UnifiedRequestBodyProps): ReactNode {
             tone="primary"
           />
         ) : null}
-        {openExternalUrl && openExternalUrl.url ? (
-          <AnswerPill
-            disabled={pendingId !== null}
-            label={openExternalUrl.label}
-            onPress={() => void Linking.openURL(openExternalUrl.url!).catch(() => undefined)}
-            tone="primary"
-          />
-        ) : null}
         <AnswerPill
           busy={pendingId === "unified-decline"}
           disabled={pendingId !== null}
-          label={isPassiveWait ? "Not now" : "Don’t Allow"}
+          label={agentAskAnswers.notNow}
           onPress={props.onDecline}
           tone="secondary"
         />
@@ -273,8 +251,5 @@ const styles = StyleSheet.create({
   rowTextMet: {
     color: color.muted,
     textDecorationLine: "line-through",
-  },
-  rowState: {
-    color: color.muted,
   },
 });

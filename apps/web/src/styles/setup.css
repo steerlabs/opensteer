@@ -1019,14 +1019,6 @@ html.electron-shell .setup-frame__bar {
   height: 15px;
 }
 
-.setup-row--missing .setup-row__icon {
-  border-style: dashed;
-  border-color: var(--line-strong);
-  background: none;
-  box-shadow: none;
-  color: var(--muted);
-}
-
 .setup-row--attention .setup-row__icon {
   border-color: var(--amber-line);
   color: var(--amber);
@@ -1050,10 +1042,6 @@ html.electron-shell .setup-frame__bar {
   white-space: nowrap;
 }
 
-.setup-row--missing .setup-row__title {
-  color: var(--text-soft);
-}
-
 .setup-row__detail {
   color: var(--muted);
   font-size: var(--text-xs);
@@ -1070,22 +1058,6 @@ html.electron-shell .setup-frame__bar {
   display: flex;
   align-items: center;
   gap: var(--space-6);
-}
-
-.setup-done {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-  color: var(--green);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  white-space: nowrap;
-}
-
-.setup-done svg {
-  width: 13px;
-  height: 13px;
-  stroke-width: 2.3;
 }
 
 .setup-status {

@@ -18,22 +18,26 @@ import type {
   IntegrationDefinitionSummaryView,
   IntegrationPlatformDashboardView,
 } from "@opensteer/integration-core";
-import type { ComputerAppRemedy, MachineSummary } from "@opensteer/protocol";
+import type { MachineSummary } from "@opensteer/protocol";
 import {
-  appleDataHelperName,
   computerAppAccessLabel,
   computerAppPermissionNotice,
   computerAppRows,
-  computerAppSetupElsewhere,
   computerAppStateDotClass,
   computerAppTurnOffConsequence,
-  computerUseSetUpFromSteps,
   computerUseView,
   iphoneAppStatus,
   isIphone,
   type ComputerAppRow,
 } from "@opensteer/client/integrations";
-import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
+import {
+  mutationIdempotencyKey,
+  offInMacos,
+  turnOnFrom,
+  turnOnLabel,
+  unwrapRpcResult,
+  type HostClient,
+} from "@opensteer/client/host";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { act, failureWords, runRead } from "../use-action.js";
 
@@ -127,12 +131,11 @@ export interface ComputerAppApprovalInput extends ComputerAppAccessInput {
 export interface ComputerAppLocalApproval {
   /** False means the native confirmation was declined without changing access. */
   readonly approveAccess: (input: ComputerAppApprovalInput) => Promise<boolean>;
-  /** Sets the app up on this Mac at the access it was allowed. */
-  readonly reviewPermission?: (input: {
+  /** Takes the person through what this Mac keeps off from the app, at the access allowed. */
+  readonly turnOn?: (input: {
     readonly access: IntegrationAccess;
     readonly definitionId: string;
-    readonly remedy: ComputerAppRemedy | null;
-  }) => Promise<void>;
+  }) => void;
 }
 
 interface PendingChange {
@@ -543,7 +546,7 @@ function AppRow({
                   (request !== null ||
                     row.access === null ||
                     row.state.kind !== "permission-required" ||
-                    localApproval.reviewPermission !== undefined)
+                    localApproval.turnOn !== undefined)
                 }
                 machineOnline={machine.status === "online"}
                 onCancelRequest={onCancelRequest}
@@ -559,7 +562,7 @@ function AppRow({
         ) : null}
       </div>
 
-      {!expanded && (localApproval === null || !localApproval.reviewPermission) ? (
+      {!expanded && !localApproval?.turnOn ? (
         request ? (
           <div className="computer-apps__row-note">
             <span>
@@ -580,7 +583,7 @@ function AppRow({
                     platform: "ios",
                     state: row.state,
                   })?.detail ?? row.state.detail)
-                : `${row.state.detail} ${computerAppSetupElsewhere(machine.name)} ${computerUseSetUpFromSteps(machine.name)}`}
+                : `${offInMacos}. ${turnOnFrom(machine.name)}`}
             </span>
           </div>
         ) : null
@@ -960,52 +963,23 @@ function SetupPanel({
 
   const setup = setupState(row, target);
   if (setup.kind === "permission-required") {
-    if (!localApproval.reviewPermission)
-      return (
-        <p className="computer-apps__workspace-lead">
-          {row.state.kind === "permission-required" ? row.state.detail : setup.detail}{" "}
-          {computerAppSetupElsewhere(machine.name)}
-        </p>
-      );
-
-    // Every grant the helper holds is set up by this Mac's setup panel, which
-    // shows each step; the page names the app and offers to begin.
-    const helperGrant =
-      setup.remedy === "full-disk-access" ||
-      setup.remedy === "automation" ||
-      setup.remedy === "contacts" ||
-      setup.remedy === "calendars" ||
-      setup.remedy === "reminders";
+    const turnOn = localApproval.turnOn;
+    if (!turnOn) return <p className="computer-apps__workspace-lead">{turnOnFrom(machine.name)}</p>;
     return (
       <div className="computer-apps__setup-step">
-        <span className="computer-apps__step-label">macOS permission</span>
         <h3>
-          {helperGrant
-            ? `Allow ${row.definition.name} on this Mac`
-            : `Finish ${row.definition.name} setup`}
+          {row.definition.name} is off on {machine.name}
         </h3>
-        {helperGrant ? null : <p className="computer-apps__workspace-lead">{setup.detail}</p>}
         <div className="form-actions">
           <button className="btn btn--ghost btn--small" onClick={onClose} type="button">
-            Not now
+            {agentAskAnswers.notNow}
           </button>
           <button
             className="btn btn--primary btn--small"
-            onClick={() =>
-              void localApproval.reviewPermission?.({
-                access: target,
-                definitionId: row.definition.id,
-                remedy: setup.remedy,
-              })
-            }
-            title={
-              setup.remedy === "full-disk-access"
-                ? `Turns on Full Disk Access for ${appleDataHelperName}, which opens protected files on ${machine.name} and reads only ${row.definition.name} for the agents you approve.`
-                : undefined
-            }
+            onClick={() => turnOn({ access: target, definitionId: row.definition.id })}
             type="button"
           >
-            {helperGrant ? "Set up" : "Review macOS permission"}
+            {turnOnLabel}
           </button>
         </div>
       </div>

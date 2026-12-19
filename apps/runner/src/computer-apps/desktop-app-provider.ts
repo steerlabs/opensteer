@@ -4,7 +4,6 @@ import {
   desktopSessionProblem,
   driverCanAct,
   driverCanView,
-  permissionRemedyLegacyRemedy,
   type ComputerUseBridgeDriver,
   type PermissionRemedy,
   type PermissionRemedyBlock,
@@ -152,8 +151,7 @@ function blocked(
   const remedy = remedies.find((candidate) => candidate.blocks.includes(part));
   return {
     detail: remedy?.detail ?? desktopComputerUseProbeFailedSentence,
-    // Only the remedies an older Host has a name for travel as one; the sentence says the rest.
-    remedy: remedy ? permissionRemedyLegacyRemedy(remedy.code) : null,
+    remedy: null,
     ...(remedy ? { remedyCode: remedy.code } : {}),
     state: "permission-required",
   };

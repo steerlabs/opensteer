@@ -21,6 +21,13 @@ public struct PermissionsState: Codable, Sendable, Equatable {
   public var bothGranted: Bool {
     accessibility == .granted && screenRecording == .granted
   }
+
+  /// This process's own answer, with what has been granted since it started.
+  func granting(_ fresh: PermissionsState?) -> PermissionsState {
+    PermissionsState(
+      accessibility: fresh?.accessibility == .granted ? .granted : accessibility,
+      screenRecording: fresh?.screenRecording == .granted ? .granted : screenRecording)
+  }
 }
 
 /// The two macOS grants, in the words the product uses for them:

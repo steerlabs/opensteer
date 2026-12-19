@@ -87,13 +87,10 @@ import { DesktopBrowserPresentationManager } from "./browser/browser-presentatio
 import { configureElectronBrowserCommandLine } from "./browser/browser-session-policy.js";
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { ComputerAppSetupGuide, dataGrantSettingsUrls } from "./computer-app-setup-guide.js";
 import { homedir, release } from "node:os";
 import { AppleDataHelper, appleDataShutdownStep } from "./apple-data/apple-data-helper.js";
 import {
   askEarlierHelperGrants,
-  earlierDataGrantsToNotice,
-  markEarlierDataGrantsNoticed,
   upgradeEarlierComputerUseHelper,
 } from "./apple-data/earlier-helper.js";
 import { appleDataHelperAppPath, bundledAppleDataHelperPath } from "./apple-data/paths.js";
@@ -168,6 +165,7 @@ import { DesktopAccessProjection } from "./connections/access-projection.js";
 import { DesktopDeploymentProbe } from "./connections/deployment-probe.js";
 import { DeploymentCatalogStore, DesktopUpdatesService } from "@opensteer/client/connections";
 import type { DeploymentId } from "@opensteer/core";
+import { computerUseIconMaxBase64Length } from "@opensteer/protocol";
 import {
   desktopComputerUseOffInTrial,
   resolveDesktopAppBranding,
@@ -282,16 +280,23 @@ import {
 import type { DesktopPrivateFilesystem } from "./secrets/desktop-private-files.js";
 import type { PersonalLocalRuntimePort } from "./supervisor/personal-local-runtime.js";
 import { probeFullDiskAccess } from "./full-disk-access/full-disk-access-probe.js";
-import { FullDiskAccessPanel } from "./full-disk-access/full-disk-access-panel.js";
-import { DeviceAskPanel } from "./permissions/device-ask-panel.js";
+import { DevicePermissions } from "./permissions/device-permissions.js";
+import { PermissionGuide } from "./permissions/permission-guide.js";
+import { PermissionGuideWindow } from "./permissions/permission-guide-window.js";
+import {
+  macAsksHowMuch,
+  macPermissionSettingsUrl,
+  watchSystemSettings,
+} from "./permissions/system-settings.js";
 import {
   ComputerUseService,
   computerUseShutdownStep,
 } from "./computer-use/computer-use-service.js";
-import { ComputerUsePermissionsPanel } from "./computer-use/computer-use-permissions-panel.js";
-import { ComputerAppSetupPanel } from "./computer-use/computer-app-setup-panel.js";
 import { ensureHelperInstalled } from "./computer-use/helper-install.js";
-import { bundledComputerUseHelperPath } from "./computer-use/helper-paths.js";
+import {
+  bundledComputerUseHelperPath,
+  computerUseHelperAppPath,
+} from "./computer-use/helper-paths.js";
 import {
   portableComputerUseHelperLocation,
   resolvePortableComputerUseHelper,
@@ -1366,22 +1371,10 @@ async function runDesktop(
   // Main reads and writes each Home under that Home's own sign-in, selected or not.
   const homeApi = homeHostApi(hostTransport);
   const ownerHost = (deploymentId: string) => homeApi(DeploymentIdSchema.parse(deploymentId));
-  let handleDeviceAsk: (
-    deploymentId: DeploymentId,
-    ask: import("./supervisor/runner-worker-secrets.js").RunnerWorkerDeviceAsk,
-  ) => void = () => undefined;
-  let handleDeviceAskClear: (
-    deploymentId: DeploymentId,
-    requestId: import("@opensteer/core").RequestId,
-  ) => void = () => undefined;
-  let handleDeviceAsksCleared: (deploymentId: DeploymentId) => void = () => undefined;
   const localRunner = new LocalRunnerService(loaded.config, {
     onFinishingSignIn: (ms) => shutdown.allowLonger(ms),
     agentsStoppedSince: () => localStop.agentsStoppedSince,
     onUncontainedBoot: (mode: string) => localStop.noteUncontainedBoot(mode),
-    onDeviceAsk: (deploymentId, ask) => handleDeviceAsk(deploymentId, ask),
-    onDeviceAskClear: (deploymentId, requestId) => handleDeviceAskClear(deploymentId, requestId),
-    onDeviceAsksCleared: (deploymentId) => handleDeviceAsksCleared(deploymentId),
     assertAccountSource: (source) => nativeAuth.assertAccountSource(source),
     fenceDeployment: (deploymentId) => {
       for (const sessions of sessionOwners) sessions.blockDeployment(deploymentId);
@@ -2293,86 +2286,68 @@ async function runDesktop(
       }
     }
   }
-  const computerUsePermissionsPanel = new ComputerUsePermissionsPanel({
-    openExternal: (url, options) => shell.openExternal(url, options),
-    screen,
-    webPreferences: panelWebPreferences,
-    windowFactory: (options) => new BrowserWindow(options),
-  });
-  // Every macOS step for the apps the helper serves happens in one panel on
-  // this Mac: after an approval, from the computer's page, or when an agent's
-  // call finds a grant missing.
-  const computerAppSetupPanel = new ComputerAppSetupPanel({
-    onClosed: () => void computerAppSetup.dismiss(),
-    screen,
-    webPreferences: panelWebPreferences,
-    windowFactory: (options) => new BrowserWindow(options),
-  });
-  const computerAppSetup = new ComputerAppSetupGuide({
-    appIcon: (bundleId) => computerUse.appIcon(bundleId),
-    appName: app.getName(),
-    dataGrants: () => appleData.dataGrants(),
-    helperAppPath: appleDataHelperAppPath(!app.isPackaged),
-    log: (event, fields) => reportEvent(event, fields),
-    openSettings: (grant) => shell.openExternal(dataGrantSettingsUrls[grant], { activate: true }),
-    ownFullDiskAccess: () => probeFullDiskAccess(loaded.config.localExecution.nativeFsHelperBinary),
-    panel: computerAppSetupPanel,
-    requestDataGrant: async (grant) => {
-      const grants = await appleData.requestDataGrant(grant);
-      computerUse.announceGrantsChanged();
-      return grants;
+  const ownFullDiskAccess = () =>
+    probeFullDiskAccess(loaded.config.localExecution.nativeFsHelperBinary);
+  const asksHowMuch = process.platform === "darwin" && macAsksHowMuch(process.getSystemVersion());
+  const devicePermissions = new DevicePermissions({
+    announce: () => computerUse.announceGrantsChanged(),
+    appleData: {
+      ask: () => appleData.dataGrants(),
+      read: () => appleData.readinessDataGrants({ deadline: Date.now() + 10_000 }),
+      request: (grant) => appleData.requestDataGrant(grant),
     },
+    computerUse: {
+      ask: () => computerUse.permissions(),
+      off: () => computerUse.offReason(),
+      read: () => computerUse.readinessPermissions({ deadline: Date.now() + 10_000 }),
+      request: (pane) => computerUse.requestPermissions(pane),
+    },
+    asksHowMuch,
+    fullDiskAccess: ownFullDiskAccess,
+    platform: process.platform,
   });
-  // After the update: the grants the earlier helper held that Opensteer Apple Data does not
-  // yet, offered once. A Mac that never used Apple data recorded none and sees nothing.
-  if (upgradesEarlierHelper)
-    void earlierHelperUpgrade
-      .then(() => earlierDataGrantsToNotice({ dataGrants: () => appleData.dataGrants() }))
-      .then((grants) =>
-        computerAppSetup.offerMoved({
-          grants,
-          onSettled: () =>
-            void markEarlierDataGrantsNoticed().catch((error: unknown) =>
-              reportNonFatal("desktop.apple-data.earlier-notice-unsaved", error),
-            ),
-        }),
-      )
-      .catch((error: unknown) => reportNonFatal("desktop.apple-data.earlier-notice-failed", error));
-  const detachSetupOffers = computerUse.supported
-    ? computerUse.attachDataPermissionOffers((input) => computerAppSetup.offerForAgent(input))
-    : () => undefined;
-  const fullDiskAccessPanel = new FullDiskAccessPanel({
-    appName: app.getName(),
-    openExternal: (url, options) => shell.openExternal(url, options),
+  const permissionGuideWindow = new PermissionGuideWindow({
+    onClosed: () => permissionGuide.close(),
+    returnToSettings: () => void shell.openPath("/System/Applications/System Settings.app"),
     screen,
+    systemPreferences,
     webPreferences: panelWebPreferences,
     windowFactory: (options) => new BrowserWindow(options),
   });
-  const deviceAskPanel = new DeviceAskPanel({
-    appName: app.getName(),
-    openExternal: (url, options) => shell.openExternal(url, options),
-    screen,
-    webPreferences: panelWebPreferences,
-    windowFactory: (options) => new BrowserWindow(options),
+  const helperApp = (file: string) => ({ file, name: path.basename(file, ".app") });
+  const permissionGuide: PermissionGuide = new PermissionGuide({
+    app: (permission) => {
+      switch (permission) {
+        case "accessibility":
+        case "screen-recording":
+          return helperApp(computerUseHelperAppPath());
+        case "full-disk-access":
+          return { file: path.resolve(process.execPath, "..", "..", ".."), name: app.getName() };
+        default:
+          return helperApp(appleDataHelperAppPath(!app.isPackaged));
+      }
+    },
+    asksHowMuch,
+    finished: () => {
+      mainProcess.focus();
+      app.focus({ steal: true });
+    },
+    icon: async (file) => {
+      for (const size of [128, 64]) {
+        const icon = await nativeImage.createThumbnailFromPath(file, { height: size, width: size });
+        if (icon.isEmpty()) return null;
+        const encoded = icon.toPNG().toString("base64");
+        if (encoded.length <= computerUseIconMaxBase64Length) return encoded;
+      }
+      return null;
+    },
+    log: (event, fields) => reportEvent(event, fields),
+    openSettings: (permission) =>
+      shell.openExternal(macPermissionSettingsUrl(permission), { activate: true }),
+    permissions: devicePermissions,
+    watch: watchSystemSettings,
+    window: permissionGuideWindow,
   });
-  handleDeviceAsk = (deploymentId, ask) => {
-    void deviceAskPanel
-      .show({
-        deploymentId,
-        requestId: ask.requestId,
-        homeName: ask.homeName,
-        title: ask.title,
-        ...(ask.detail !== undefined ? { detail: ask.detail } : {}),
-        needs: ask.needs,
-      })
-      .catch((error: unknown) => reportNonFatal("desktop.device-ask.panel-failed", error));
-  };
-  handleDeviceAskClear = (_deploymentId, requestId) => {
-    deviceAskPanel.clear(requestId);
-  };
-  handleDeviceAsksCleared = (deploymentId) => {
-    deviceAskPanel.clearForDeployment(deploymentId);
-  };
   const loginSession = new DesktopLoginSession(powerMonitor, process.platform);
   const detachLoginSession = integrationAuthorizations.useLoginSession(loginSession);
   let workspaceContents: Electron.WebContents | null = null;
@@ -2489,7 +2464,7 @@ async function runDesktop(
     prepare: () => mainProcess.prepareWindow(),
     show: () => mainProcess.focus(),
     workspaceFocused: () => Boolean(appWindow && !appWindow.isDestroyed() && appWindow.isFocused()),
-    openSettings: () => computerUsePermissionsPanel.openSystemSettings("screen-recording"),
+    turnOnScreenRecording: () => permissionGuide.turnOn(["screen-recording"]),
   });
   const detachPointMenu = pointSettings.subscribe((state) =>
     syncPointMenu(Menu.getApplicationMenu(), state),
@@ -2603,46 +2578,30 @@ async function runDesktop(
     },
     bridgeToken,
     accountLinkCourier: accountDirectory,
-    fullDiskAccess: {
-      check: () => probeFullDiskAccess(loaded.config.localExecution.nativeFsHelperBinary),
-      closePanel: async () => fullDiskAccessPanel.close(),
-      request: async () => {
-        await fullDiskAccessPanel.open();
+    permissions: {
+      read: () => devicePermissions.read(),
+      subscribe: (listener) => devicePermissions.subscribe(listener),
+      turnOn: async (permissions) => {
+        if (process.platform === "darwin") {
+          await permissionGuide.turnOn(permissions);
+          return;
+        }
+        // Linux asks through the desktop's own portal; Windows has nothing to turn on.
+        for (const permission of permissions)
+          if (permission === "accessibility" || permission === "screen-recording")
+            await devicePermissions.request(permission);
       },
-    },
-    deviceAsks: {
-      activeAsks: () =>
-        deviceAskPanel
-          .activeAsks()
-          .map(({ deploymentId: _ignored, needs, ...ask }) => ({ ...ask, needs: [...needs] })),
-      subscribe: (listener) =>
-        deviceAskPanel.subscribe((asks) =>
-          listener(
-            asks.map(({ deploymentId: _ignored, needs, ...ask }) => ({
-              ...ask,
-              needs: [...needs],
-            })),
-          ),
-        ),
-      openSystemSettings: (permission) => deviceAskPanel.openSystemSettings(permission),
-      dismiss: (requestId) => {
-        if (requestId) deviceAskPanel.clear(requestId);
-        else deviceAskPanel.clearAll();
-      },
-    },
-    relaunchApp: () => {
-      app.relaunch();
-      shutdown.request("start-fresh");
-    },
-    computerApps: {
-      dragIcon: (file) => app.getFileIcon(file, { size: "normal" }),
-      setup: {
-        begin: (input) => computerAppSetup.begin(input),
-        close: (input) => computerAppSetup.dismiss(input),
-        dragItem: () => computerAppSetup.dragItem(),
-        open: (input) => computerAppSetup.open(input),
-        showAgain: () => computerAppSetup.openSettings(),
-        status: () => computerAppSetup.status(),
+      guide: {
+        close: () => permissionGuide.close(),
+        current: () => permissionGuide.current(),
+        dragIcon: (file) => app.getFileIcon(file, { size: "normal" }),
+        dragItem: () => {
+          permissionGuideWindow.dragged();
+          return permissionGuide.dragItem();
+        },
+        shows: (contents) => permissionGuideWindow.shows(contents),
+        fit: (height) => permissionGuideWindow.fit(height),
+        subscribe: (listener) => permissionGuide.subscribe(listener),
       },
     },
     computerUse: {
@@ -2656,17 +2615,9 @@ async function runDesktop(
         telemetry.record({ name: "feature_used", properties: { feature: "computer_use" } });
         return computerUse.useComputerViewOnThisMac(input);
       },
-      closePermissionsPanel: async () => computerUsePermissionsPanel.close(),
-      openPermissionsPanel: async () => {
-        await computerUsePermissionsPanel.open();
-      },
-      verifyBundledHelper: () => computerUse.verifyBundledHelper(),
-      openSystemSettings: (pane) => computerUsePermissionsPanel.openSystemSettings(pane),
       setupApps: (input) => computerUse.setupApps(input),
-      permissions: () => computerUse.permissions(),
       lockedUseStatus: () => computerUse.lockedUseStatus(),
       setLockedUse: (enabled) => computerUse.setLockedUse(enabled),
-      requestPermissions: (pane) => computerUse.requestPermissions(pane),
     },
     browserPresentation,
     setBrowserOrigin: (windowId, id, origin) => videoPower.setOrigin(windowId, id, origin),
@@ -2874,7 +2825,7 @@ async function runDesktop(
       window.on("focus", () => {
         if (shutdown.requested) return;
         access.networkChanged();
-        computerUse.announceGrantsChanged();
+        devicePermissions.refresh();
         void desktopHomeUi
           .focus()
           .catch((error: unknown) => reportNonFatal("desktop.home-ui.focus-failed", error));
@@ -3672,11 +3623,7 @@ async function runDesktop(
       detachHomeUi();
       desktopHomeUi.dispose();
       detachEraseIdentity();
-      detachSetupOffers();
-      computerAppSetup.close();
-      fullDiskAccessPanel.close();
-      computerUsePermissionsPanel.close();
-      deviceAskPanel.close();
+      permissionGuide.close();
       unsubscribeOwnOrigins();
       access.dispose();
       for (const sessions of sessionOwners) sessions.dispose();

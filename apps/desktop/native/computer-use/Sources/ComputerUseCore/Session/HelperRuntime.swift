@@ -226,8 +226,13 @@ public final class HelperRuntime {
   private var exitRequested = false
   private var exiting = false
   private var lastPermissions: PermissionsState?
+  /// What a process started later was told, while this one's own answer is still no.
+  private var freshPermissions: PermissionsState?
+  private var lastFreshPermissionsAt: Date?
+  private var readingFreshPermissions: Task<PermissionsState?, Never>?
 
   private let permissions: @Sendable () -> PermissionsState
+  private let readFreshPermissions: @Sendable () async -> PermissionsState?
   private let appRunning: @Sendable (String, String) -> Bool
   private let ownerInputAccess: @Sendable () -> (trusted: Bool, unlocked: Bool)
   private nonisolated let lockedUse: (any LockedUseRuntimeServing)?
@@ -245,6 +250,7 @@ public final class HelperRuntime {
       helperVersion: helperVersion, peerRequirement: peerRequirement,
       catalog: catalog,
       permissions: { Permissions.current() },
+      readFreshPermissions: { await FreshPermissions.read() },
       appRunning: { AppProcess.anyInstanceRunning(bundleId: $0, path: $1) },
       lockedUse: LockedUseRuntime.current())
   }
@@ -254,6 +260,7 @@ public final class HelperRuntime {
     peerRequirement: PeerRequirementMode,
     catalog: AppCatalog = AppCatalog(),
     permissions: @escaping @Sendable () -> PermissionsState,
+    readFreshPermissions: @escaping @Sendable () async -> PermissionsState? = { nil },
     appRunning: @escaping @Sendable (String, String) -> Bool = {
       AppProcess.anyInstanceRunning(bundleId: $0, path: $1)
     },
@@ -265,6 +272,7 @@ public final class HelperRuntime {
     lockedUse: (any LockedUseRuntimeServing)? = nil
   ) {
     self.permissions = permissions
+    self.readFreshPermissions = readFreshPermissions
     self.appRunning = appRunning
     self.ownerInputAccess = ownerInputAccess
     self.overlay = overlay
@@ -665,6 +673,7 @@ public final class HelperRuntime {
     case "hello":
       throw HelperError(.failed, "This connection has already said hello.")
     case "permissions.get":
+      await learnFreshPermissions()
       return Wire.PermissionsResult(permissions: refreshPermissions(deferRestart: true))
     case "point.pick":
       activePointPickConnectionID = connection.id
@@ -683,7 +692,8 @@ public final class HelperRuntime {
     case "permissions.request":
       let params = try envelope.decodeParams(Wire.PermissionsRequestParams.self, method: method)
       let pane = try params.validatedPane()
-      return Wire.PermissionsResult(permissions: requestPermissions(pane: pane))
+      Permissions.request(pane: pane)
+      return Wire.PermissionsResult(permissions: refreshPermissions(deferRestart: true))
     case "apps.installed":
       return await catalog.installed(
         try envelope.decodeParams(Wire.InstalledAppsParams.self, method: method))
@@ -884,25 +894,35 @@ public final class HelperRuntime {
 
   // MARK: - Permissions
 
-  private func requestPermissions(pane: PermissionPane?) -> PermissionsState {
-    refreshPermissions(Permissions.request(pane: pane), deferRestart: true)
+  /// Only while something is off, and at most once a second: the answer costs a process.
+  private func learnFreshPermissions() async {
+    guard !permissions().bothGranted else { return }
+    if let reading = readingFreshPermissions {
+      if let fresh = await reading.value { freshPermissions = fresh }
+      return
+    }
+    if let last = lastFreshPermissionsAt, Date().timeIntervalSince(last) < 1 { return }
+    let reading = Task { [readFreshPermissions] in
+      defer { readingFreshPermissions = nil }
+      return await readFreshPermissions()
+    }
+    readingFreshPermissions = reading
+    let fresh = await reading.value
+    lastFreshPermissionsAt = Date()
+    if let fresh { freshPermissions = fresh }
   }
 
   @discardableResult
-  private func refreshPermissions(
-    _ current: PermissionsState? = nil,
-    deferRestart: Bool
-  ) -> PermissionsState {
-    let current = current ?? permissions()
+  private func refreshPermissions(deferRestart: Bool) -> PermissionsState {
+    let own = permissions()
+    let current = own.granting(freshPermissions)
     let before = lastPermissions ?? current
     lastPermissions = current
-    let transition = Self.permissionTransition(from: before, to: current)
 
-    if transition.restartForScreenRecording {
-      quitOnceIdleReason =
-        "Screen Recording was granted; restarting so ScreenCaptureKit can see it."
+    if quitOnceIdleReason == nil, Self.needsRestart(from: before, to: current, own: own) {
+      quitOnceIdleReason = "A permission was granted; restarting so this process can use it."
       Log.permissions.notice(
-        "macOS Screen Recording was granted; the helper will restart once no session is open."
+        "macOS granted a permission; the helper will restart once no session is open."
       )
       if deferRestart {
         // After the answer to this very request has been written. The desktop
@@ -916,25 +936,19 @@ public final class HelperRuntime {
     return current
   }
 
-  public struct PermissionTransition: Equatable, Sendable {
-    public let restartForScreenRecording: Bool
-  }
-
-  public nonisolated static func permissionTransition(
-    from previous: PermissionsState,
-    to current: PermissionsState
-  ) -> PermissionTransition {
-    PermissionTransition(
-      restartForScreenRecording: previous.screenRecording == .denied
-        && current.screenRecording == .granted
-    )
+  /// Whether a grant is one this process can't use: one it is not told of itself, and Screen
+  /// Recording in any case, which ScreenCaptureKit reads at process start.
+  public nonisolated static func needsRestart(
+    from previous: PermissionsState, to current: PermissionsState, own: PermissionsState
+  ) -> Bool {
+    (previous.screenRecording == .denied && current.screenRecording == .granted)
+      || (own.accessibility == .denied && current.accessibility == .granted)
   }
 
   /// Whether the process has to go, now that a grant has changed.
   ///
-  /// ScreenCaptureKit reads the Screen Recording grant at process start, so a
-  /// helper that was running when the person granted it can never capture; the
-  /// desktop relaunches it and the person sees nothing. Work under way is the
+  /// A helper that was running when the person granted it can never use it (see `needsRestart`);
+  /// the desktop relaunches it and the person sees nothing. Work under way is the
   /// only reason to wait — a live session, which it would be rude to leave
   /// mid-batch — and an open connection is not, because the desktop always has
   /// one.
@@ -1131,7 +1145,7 @@ public final class HelperRuntime {
     if quitOnceIdleReason != nil, registry.sessions.isEmpty {
       throw HelperError(
         .permissionRequired,
-        "Opensteer Computer Use is restarting to finish Screen Recording setup.")
+        "Opensteer Computer Use is restarting to finish permission setup.")
     }
     let lease: LockedUseLease?
     if let lockedUse {

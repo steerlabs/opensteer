@@ -1164,42 +1164,33 @@ describeStore("PostgreSQL store", (it) => {
       });
       return sessionId;
     }
-    it("updates full access only on a non-revoked shell descriptor", async ({ storeFixture }) => {
-      const { store, database } = storeFixture;
+    it("tells a Run of a Mac's Full Disk Access only as that Mac last said it", async ({
+      storeFixture,
+    }) => {
+      const { store } = storeFixture;
       const { userId: ownerId } = await storeFixture.createRunFixture("machine-owner");
-      const runnerId = await shellMachine(storeFixture, {
+      const self = await shellMachine(storeFixture, {
         ownerId,
-        name: "Mac",
-        tokenSuffix: "fda",
+        name: "Caller",
+        tokenSuffix: "self",
       });
-      await database
-        .updateTable("runners")
-        .set({
-          moduleDescriptors: sql`jsonb_set(module_descriptors, '{shell,platform}', '"darwin"'::jsonb)`,
-        })
-        .where("id", "=", runnerId)
-        .execute();
-      expect(await store.setRunnerShellFullDiskAccess(runnerId, true)).toBe(true);
-      expect((await store.getMachineAccessTarget(runnerId))?.shell?.fullDiskAccess).toBe(true);
-      expect(await store.setRunnerShellFullDiskAccess(runnerId, false)).toBe(true);
-      await database
-        .updateTable("runners")
-        .set({
-          revokedAt: new Date(),
-        })
-        .where("id", "=", runnerId)
-        .execute();
-      expect(await store.setRunnerShellFullDiskAccess(runnerId, true)).toBe(false);
-      await database
-        .updateTable("runners")
-        .set({
-          revokedAt: null,
-          moduleDescriptors: sql`module_descriptors - 'shell'`,
-        })
-        .where("id", "=", runnerId)
-        .execute();
-      expect(await store.setRunnerShellFullDiskAccess(runnerId, true)).toBe(false);
-      expect(await store.setRunnerShellFullDiskAccess(createId("runner"), true)).toBe(false);
+      const mac = await shellMachine(storeFixture, { ownerId, name: "Mac", tokenSuffix: "fda" });
+      await store.updateMachineAccessPolicy({
+        allowDeployment: false,
+        expectedRevision: 1,
+        ownerId,
+        policy: { ...openPolicy, use: true },
+        runnerId: mac,
+      });
+      const fullDiskAccess = async () =>
+        (await store.listReachableMachines(ownerId, self)).map((machine) => machine.fullDiskAccess);
+      expect(await fullDiskAccess()).toEqual([null]);
+      await store.recordDeviceFacts(mac, { permissions: { "full-disk-access": "denied" } });
+      expect(await fullDiskAccess()).toEqual([false]);
+      await store.recordDeviceFacts(mac, { permissions: { "full-disk-access": "granted" } });
+      // Apple Data's own, and what it can't say, are not this one.
+      await store.recordDeviceFacts(mac, { permissions: { messages: "denied" } });
+      expect(await fullDiskAccess()).toEqual([true]);
     });
     it("writes a policy only over the revision the editor read", async ({ storeFixture }) => {
       const { store } = storeFixture;

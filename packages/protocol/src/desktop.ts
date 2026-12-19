@@ -29,8 +29,11 @@ import {
   BrowserSurfaceIdSchema,
   CanonicalOriginSchema,
   DeploymentIdSchema,
-  DeviceNeedSchema,
   DevicePermissionKeySchema,
+  DevicePermissionsMapSchema,
+  MacPermissionSchema,
+  devicePermissionKeys,
+  macPermissionKeys,
   UserIdSchema,
   MessageIdSchema,
   DeploymentDisplayKindSchema,
@@ -65,17 +68,11 @@ import {
   IntegrationAuthorizationAttemptIdSchema,
   IntegrationAuthorizationReturnPortSchema,
   IntegrationAuthorizationReturnProofSchema,
-  IntegrationAccessSchema,
 } from "@opensteer/integration-core";
 import {
   type ComputerUseInstalledAppsParams,
   type ComputerUseInstalledAppsResultSchema,
-  ComputerUsePermissionsViewSchema,
-  ComputerUsePermissionPaneSchema,
-  ComputerUsePermissionsRequestParamsSchema,
   computerUseIconMaxBase64Length,
-  ComputerUseDataAppIdSchema,
-  ComputerUseDataGrantSchema,
 } from "./computer-use.js";
 import { AgentPhoneArtifactManifestSchema, agentPhoneApkMaxBytes } from "./android-phone.js";
 
@@ -338,69 +335,79 @@ export type DesktopCreatePersonalDeploymentInput = z.infer<
   typeof DesktopCreatePersonalDeploymentInputSchema
 >;
 
-/** One app the helper serves, set up on this Mac at the access its connection allows. */
-export const DesktopOpenComputerAppSetupInputSchema = z.strictObject({
-  access: IntegrationAccessSchema,
-  definitionId: ComputerUseDataAppIdSchema,
+/**
+ * What this computer's own system lets agents do, read without ever prompting. A permission that
+ * does not exist here is absent: a Windows computer reports none. `asksHowMuch` is a Mac whose
+ * System Settings asks how much an app may reach, and names its pages to match (27.3 and later).
+ * `computerUseOff` is why Computer Use can't be turned on here at all, in this app's own words.
+ */
+export const DesktopDevicePermissionsSchema = z.strictObject({
+  permissions: DevicePermissionsMapSchema,
+  asksHowMuch: z.literal(true).optional(),
+  computerUseOff: z.string().min(1).max(500).optional(),
 });
-export type DesktopOpenComputerAppSetupInput = z.infer<
-  typeof DesktopOpenComputerAppSetupInputSchema
->;
-
-/** False when macOS already gives everything that access needs. */
-export const DesktopOpenComputerAppSetupResultSchema = z.strictObject({ opened: z.boolean() });
-export type DesktopOpenComputerAppSetupResult = z.infer<
-  typeof DesktopOpenComputerAppSetupResultSchema
->;
+export type DesktopDevicePermissions = z.infer<typeof DesktopDevicePermissionsSchema>;
 
 /**
- * One macOS step: `settings` is a switch only System Settings gives (Full
- * Disk Access, or a grant macOS refused before), `ask` a question macOS asks
- * in place.
+ * The permissions one Turn on takes the person through. Named, never as a URL or a file: which
+ * settings page opens and which app is dragged into it are main's own.
  */
-export const DesktopComputerAppSetupStepSchema = z.strictObject({
-  grant: ComputerUseDataGrantSchema,
-  kind: z.enum(["settings", "ask"]),
-  state: z.enum(["waiting", "current", "done"]),
+export const DesktopTurnOnPermissionsInputSchema = z.strictObject({
+  permissions: z.array(DevicePermissionKeySchema).min(1).max(devicePermissionKeys.length),
 });
-export type DesktopComputerAppSetupStep = z.infer<typeof DesktopComputerAppSetupStepSchema>;
+export type DesktopTurnOnPermissionsInput = z.infer<typeof DesktopTurnOnPermissionsInputSchema>;
 
 /**
- * The setup panel's whole picture. `offer` waits for the person's Set up;
- * `steps` takes them; `done` lingers and closes. `appName` is this app as
- * macOS lists it, struck out in the panel when `thisAppHasFullDiskAccess`,
- * because that grant is not the one the helper reads with. `appIconPng` is the
- * target app's icon from the helper (base64 PNG), or null. `moved` is the
- * one-time notice after an update moved this Mac's data grants to Opensteer
- * Apple Data: its steps are the grants the earlier helper held, up to all five.
+ * What the person does now, in the one app the permission belongs to:
+ *
+ * - `drag`: drop the app into the list, which macOS takes up to 27.2.
+ * - `switch`: the app is in the list, off.
+ * - `open`: macOS 27.3 stops one page short of Full Disk Access, where + adds the app.
+ * - `add`: press + and pick the app, which macOS 27.3 names there once it has asked.
+ * - `choose`: macOS has its window for picking an app open; dropping the icon there picks it.
+ * - `allow`: macOS 27.3 asks how much to allow.
+ * - `confirm`: macOS 27.3 lists what that means, and waits for each OK and the password.
+ * - `done`: the permission is on.
+ * - `reopen`: it is on, and macOS asks to reopen the app, which was running, so that it can use it.
+ *   Opensteer itself can already, and stays open.
  */
-export const DesktopComputerAppSetupSchema = z.strictObject({
-  appIconPng: z.string().max(computerUseIconMaxBase64Length).nullable(),
-  appName: z.string().min(1).max(120),
-  definitionId: ComputerUseDataAppIdSchema,
-  helperReachable: z.boolean(),
-  phase: z.enum(["offer", "steps", "done"]),
-  moved: z.literal(true).optional(),
-  steps: z.array(DesktopComputerAppSetupStepSchema).min(1).max(5),
-  targetName: z.string().min(1).max(60),
-  thisAppHasFullDiskAccess: z.boolean(),
-});
-export type DesktopComputerAppSetup = z.infer<typeof DesktopComputerAppSetupSchema>;
+export const DesktopPermissionGuideStepSchema = z.enum([
+  "drag",
+  "switch",
+  "open",
+  "add",
+  "choose",
+  "allow",
+  "confirm",
+  "done",
+  "reopen",
+]);
+export type DesktopPermissionGuideStep = z.infer<typeof DesktopPermissionGuideStepSchema>;
 
-/**
- * The app the setup panel showed when the person acted. Main ignores an act
- * that arrives after another app replaced it.
- */
-export const DesktopComputerAppSetupTargetSchema = z.strictObject({
-  definitionId: ComputerUseDataAppIdSchema,
+/** The whole guide, as it is drawn beside System Settings. Null while there is nothing to show. */
+export const DesktopPermissionGuideSchema = z.strictObject({
+  /** The app this permission belongs to, as macOS lists it. */
+  app: z.strictObject({
+    name: z.string().min(1).max(120),
+    iconPng: z.string().max(computerUseIconMaxBase64Length).nullable(),
+  }),
+  /** macOS 27.3 and later; see `macAsksHowMuch`. */
+  asksHowMuch: z.literal(true).optional(),
+  permission: MacPermissionSchema,
+  /** Every permission this Turn on covers, in order, and which are on. */
+  permissions: z
+    .array(z.strictObject({ permission: MacPermissionSchema, on: z.boolean() }))
+    .min(1)
+    .max(macPermissionKeys.length),
+  step: DesktopPermissionGuideStepSchema,
 });
-export type DesktopComputerAppSetupTarget = z.infer<typeof DesktopComputerAppSetupTargetSchema>;
+export type DesktopPermissionGuide = z.infer<typeof DesktopPermissionGuideSchema>;
 
-/** Null when nothing is being set up, which closes the panel. */
-export const DesktopComputerAppSetupStatusSchema = z.strictObject({
-  setup: DesktopComputerAppSetupSchema.nullable(),
+/** The guide's own height for what it shows, so its window is never larger than it looks. */
+export const DesktopPermissionGuideFitInputSchema = z.strictObject({
+  height: z.number().int().min(40).max(900),
 });
-export type DesktopComputerAppSetupStatus = z.infer<typeof DesktopComputerAppSetupStatusSchema>;
+export type DesktopPermissionGuideFitInput = z.infer<typeof DesktopPermissionGuideFitInputSchema>;
 
 /** Desktop main verifies selected deployment + authenticated local machine + the view's exact app. */
 export const DesktopUseComputerViewInputSchema = ComputerViewRefSchema.extend({
@@ -434,11 +441,6 @@ export const desktopComputerUseUnsupported =
 export const desktopComputerUseOffInTrial =
   "Apps are off in a trial of Opensteer, so there is nothing to allow in macOS for them.";
 
-export const DesktopComputerUsePermissionsResultSchema = ComputerUsePermissionsViewSchema;
-export type DesktopComputerUsePermissionsResult = z.infer<
-  typeof DesktopComputerUsePermissionsResultSchema
->;
-
 /**
  * The local, privileged Locked Use installation on this Mac.
  *
@@ -454,31 +456,6 @@ export type DesktopLockedUseStatus = z.infer<typeof DesktopLockedUseStatusSchema
 
 export const DesktopSetLockedUseInputSchema = z.strictObject({ enabled: z.boolean() });
 export type DesktopSetLockedUseInput = z.infer<typeof DesktopSetLockedUseInputSchema>;
-
-/**
- * Which System Settings pane to open, by name rather than by URL.
- *
- * `openExternalUrl` refuses anything but web pages for the same reason it does for
- * Full Disk Access: a renderer that could name an `x-apple.systempreferences:`
- * target would hold a general way to launch system panes. The two panes this
- * feature needs live in the main process, and the page asks for one of them.
- */
-export const DesktopComputerUseSettingsPaneSchema = ComputerUsePermissionPaneSchema;
-export type DesktopComputerUseSettingsPane = z.infer<typeof DesktopComputerUseSettingsPaneSchema>;
-
-export const DesktopOpenComputerUseSettingsInputSchema = ComputerUsePermissionsRequestParamsSchema;
-export type DesktopOpenComputerUseSettingsInput = z.infer<
-  typeof DesktopOpenComputerUseSettingsInputSchema
->;
-
-/** A build that is not Developer ID signed refuses its own helper, so it opens no panel. */
-export const DesktopOpenComputerUsePermissionsPanelResultSchema = z.union([
-  z.strictObject({ opened: z.literal(true) }),
-  z.strictObject({ opened: z.literal(false), reason: z.literal("unsigned-build") }),
-]);
-export type DesktopOpenComputerUsePermissionsPanelResult = z.infer<
-  typeof DesktopOpenComputerUsePermissionsPanelResultSchema
->;
 
 export const DesktopOpenIntegrationAuthorizationInputSchema = z.strictObject({
   attemptId: IntegrationAuthorizationAttemptIdSchema,
@@ -921,31 +898,6 @@ export interface DesktopDeploymentUpdatesBridge {
   ): Promise<DesktopDeploymentUpdateRequestResult>;
   cancel(waitId: string): Promise<void>;
 }
-
-/**
- * macOS Full Disk Access for this app, and therefore for every agent command
- * that runs as its descendant. The main process asks the native helper, which
- * opens a location macOS gates behind the grant; there is no API to read the
- * setting itself.
- */
-export const DesktopFullDiskAccessStatusSchema = z.strictObject({ granted: z.boolean() });
-export type DesktopFullDiskAccessStatus = z.infer<typeof DesktopFullDiskAccessStatusSchema>;
-
-/**
- * Asking for the grant takes no input on purpose.
- *
- * `openExternalUrl` refuses anything but web pages, and relaxing it so a page
- * could name an `x-apple.systempreferences:` target would hand the renderer a
- * general way to launch system panes. The one pane a person is sent to lives
- * in the main process, which opens it and floats the panel that walks the
- * person through the list; this call only asks for that.
- */
-export const DesktopRequestFullDiskAccessResultSchema = z.strictObject({
-  opened: z.literal(true),
-});
-export type DesktopRequestFullDiskAccessResult = z.infer<
-  typeof DesktopRequestFullDiskAccessResultSchema
->;
 
 /**
  * A folder somebody chose in the desktop's own file dialog, or null when they
@@ -2475,39 +2427,6 @@ export const DesktopCloudComputerActResultSchema = z.discriminatedUnion("ok", [
 ]);
 export type DesktopCloudComputerActResult = z.infer<typeof DesktopCloudComputerActResultSchema>;
 
-export const DesktopDeviceAskSchema = z.strictObject({
-  requestId: RequestIdSchema,
-  homeName: z.string().min(1).max(160),
-  title: z.string().min(1).max(300),
-  detail: z.string().max(4_000).optional(),
-  needs: z.array(DeviceNeedSchema).min(1).max(32),
-});
-export type DesktopDeviceAsk = z.infer<typeof DesktopDeviceAskSchema>;
-
-export const DesktopDeviceAsksResultSchema = z.strictObject({
-  asks: z.array(DesktopDeviceAskSchema),
-});
-export type DesktopDeviceAsksResult = z.infer<typeof DesktopDeviceAsksResultSchema>;
-
-export const DesktopDeviceAskOpenSettingsInputSchema = z.strictObject({
-  permission: DevicePermissionKeySchema,
-});
-export type DesktopDeviceAskOpenSettingsInput = z.infer<
-  typeof DesktopDeviceAskOpenSettingsInputSchema
->;
-
-export const DesktopDeviceAskOpenSettingsResultSchema = z.strictObject({
-  opened: z.boolean(),
-});
-export type DesktopDeviceAskOpenSettingsResult = z.infer<
-  typeof DesktopDeviceAskOpenSettingsResultSchema
->;
-
-export const DesktopDeviceAskDismissInputSchema = z.strictObject({
-  requestId: RequestIdSchema.optional(),
-});
-export type DesktopDeviceAskDismissInput = z.infer<typeof DesktopDeviceAskDismissInputSchema>;
-
 /** A path in Opensteer's own UI: same-origin, never another origin or scheme. */
 export const DesktopOpenStandardUiInputSchema = z.strictObject({
   path: z
@@ -2664,65 +2583,33 @@ export interface OpensteerDesktopBridge {
     input: DesktopUseComputerViewInput,
   ): Promise<DesktopUseComputerViewResult>;
 
-  /** Waits for this Mac's answer to a setup request the page just created. */
-
+  /** What this computer's system lets agents do, read without prompting. */
+  devicePermissions(): Promise<DesktopDevicePermissions>;
+  onDevicePermissionsChanged(listener: (state: DesktopDevicePermissions) => void): () => void;
   /**
-   * Opens this Mac's setup panel for one app the helper serves, which takes
-   * every macOS step that access needs. False when macOS already gives them.
+   * Takes the person at this computer through turning these on, and returns once that has begun:
+   * the system's own question where it has one, otherwise its settings with the guide beside them.
+   * Nothing but this opens either, and what is already on is skipped.
    */
-  openComputerAppSetup(
-    input: DesktopOpenComputerAppSetupInput,
-  ): Promise<DesktopOpenComputerAppSetupResult>;
+  turnOnPermissions(input: DesktopTurnOnPermissionsInput): Promise<void>;
   /**
-   * The setup panel's own calls: what to draw, polled; the person's Set up on
-   * an offer; showing the step again (its pane, or macOS's question); a native
-   * drag of the installed helper into System Settings' list; and closing.
-   * Every target — the pane, the question, the dragged file — is main's own.
-   * Set up and closing name the app they answer.
+   * The guide window's own calls: what to draw, a native drag of the app its step is about,
+   * closing, which is not now, and its height.
    */
-  computerAppSetupStatus(): Promise<DesktopComputerAppSetupStatus>;
-  computerAppSetupBegin(input: DesktopComputerAppSetupTarget): Promise<void>;
-  computerAppSetupShowAgain(): Promise<void>;
-  computerAppSetupStartDrag(): Promise<void>;
-  closeComputerAppSetup(input: DesktopComputerAppSetupTarget): Promise<void>;
-  /**
-   * The approval panel's two calls. It is opened with a token and reads its
-   * presentation back, so nothing a page says decides which app, access or
-   * Deployment somebody is being asked about.
-   */
+  permissionGuide?(): Promise<DesktopPermissionGuide | null>;
+  onPermissionGuideChanged?(listener: (guide: DesktopPermissionGuide | null) => void): () => void;
+  permissionGuideStartDrag?(): Promise<void>;
+  permissionGuideClose?(): Promise<void>;
+  permissionGuideFit?(input: DesktopPermissionGuideFitInput): Promise<void>;
 
   /** Locally listed while choosing apps before a Mac has a Home device ID. */
   computerUseSetupApps?(
     params: ComputerUseInstalledAppsParams,
   ): Promise<z.infer<typeof ComputerUseInstalledAppsResultSchema>>;
-  /** Reads the two grants without prompting, which is what polling needs. */
-  computerUsePermissionsGet(): Promise<DesktopComputerUsePermissionsResult>;
   /** Older desktop shells may load a newer Home UI without either Locked Use method. */
   computerUseLockedUseStatus?(): Promise<DesktopLockedUseStatus>;
   /** Installs or removes Locked Use after a local macOS administrator authorizes the change. */
   computerUseLockedUseSet?(input: DesktopSetLockedUseInput): Promise<DesktopLockedUseStatus>;
-  /** Requests one macOS grant after an explicit action on this Mac. */
-  computerUsePermissionsRequest(
-    input: DesktopOpenComputerUseSettingsInput,
-  ): Promise<DesktopComputerUsePermissionsResult>;
-  /** Opens one System Settings pane by name, without activating this app. */
-  computerUseOpenSystemSettings(input: DesktopOpenComputerUseSettingsInput): Promise<void>;
-  /** Opens the permissions panel; called from the computer's page on this Mac. */
-  openComputerUsePermissionsPanel(): Promise<DesktopOpenComputerUsePermissionsPanelResult>;
-  /** From the panel: done, or not now. */
-  closeComputerUsePermissionsPanel(): Promise<void>;
-  /** Active asks pushed from connected Homes to this Mac's floating device-ask panel. */
-  deviceAsksGet?(): Promise<DesktopDeviceAsksResult>;
-  /** Subscribes to changes in the active asks for this Mac's floating device-ask panel. */
-  onDeviceAsksChanged?(listener: (result: DesktopDeviceAsksResult) => void): () => void;
-  /** Opens a macOS Privacy & Security System Settings pane for a permission key. */
-  deviceAskOpenSettings?(
-    input: DesktopDeviceAskOpenSettingsInput,
-  ): Promise<DesktopDeviceAskOpenSettingsResult>;
-  /** Dismisses one active device ask (or all asks) from this Mac's floating guide panel. */
-  deviceAskDismiss?(input?: DesktopDeviceAskDismissInput): Promise<void>;
-  /** Gracefully relaunches Opensteer (for permissions that require an app restart). */
-  relaunchApp?(): Promise<void>;
   addDirect(input: DesktopAddDirectRouteInput): Promise<void>;
   cancel(): Promise<void>;
   /** Abandons one Host request main is forwarding for this renderer. */
@@ -2788,12 +2675,6 @@ export interface OpensteerDesktopBridge {
     readonly expectedDeploymentId?: string;
   }): Promise<{ readonly requestId: string }>;
   pickFolder(): Promise<DesktopPickFolderResult>;
-  /** The grant as the helper sees it right now, on this Mac. */
-  checkFullDiskAccess(): Promise<DesktopFullDiskAccessStatus>;
-  /** Opens the Full Disk Access pane and floats the panel that guides the grant. */
-  requestFullDiskAccess(): Promise<DesktopRequestFullDiskAccessResult>;
-  /** From the panel: done, or not now. */
-  closeFullDiskAccessPanel(): Promise<void>;
   issuePersonalAccountLinkChallenge?(
     input: import("@opensteer/control-plane-protocol").IssuePersonalHostAccountLinkChallengeRequest,
   ): Promise<

@@ -239,6 +239,7 @@ export async function serveMcp(
     computerToolEnabled: () => false,
     computerUseVersion: async () => undefined,
     localDeviceAccessBlocked: async () => undefined,
+    deviceLink: () => undefined,
     computerAppApprovals: {
       computerUseInventory: async () => ({ machines: [], phones: [] }),
       computerAppHolders: () => new Map(),

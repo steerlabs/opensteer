@@ -16,6 +16,7 @@ import {
   interruptedRunsNotNewsMigrationName,
   builtinPluginToolsMigrationName,
   builtinToolsContractMigrationName,
+  devicePermissionRequestsMigrationName,
   migrateToLatest,
   pluginInstallationsMigrationName,
   taskGroupPinsMigrationName,
@@ -857,6 +858,11 @@ describeStore(
         { migrationName: builtinPluginToolsMigrationName, direction: "Up", status: "Success" },
         { migrationName: pluginInstallationsMigrationName, direction: "Up", status: "Success" },
         { migrationName: builtinToolsContractMigrationName, direction: "Up", status: "Success" },
+        {
+          migrationName: devicePermissionRequestsMigrationName,
+          direction: "Up",
+          status: "Success",
+        },
       ]);
 
       expect(

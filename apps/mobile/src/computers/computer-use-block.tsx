@@ -1,7 +1,7 @@
 import { agentAskAnswers, namedAgent, type NamedConnection } from "@opensteer/client/host";
 import type { WorkOwner } from "@opensteer/core";
 import { ActivityIndicator, Modal, Pressable, ScrollView, TextInput, View } from "react-native";
-import { AppText, Notice, SecondaryButton, SectionLabel, StatusDot } from "../ui/primitives.js";
+import { AppText, SecondaryButton, SectionLabel, StatusDot } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { MacAppIcon } from "./app-mark.js";
 import { FailureText } from "./block-actions.js";
@@ -19,7 +19,6 @@ import {
   computerUseAppApprovalDetail,
   computerUseAppApprovalLabel,
   computerUseSessionTitle,
-  computerUseSetUpFromSteps,
   computerUseStatusLine,
   computerUseStop,
   computerUseStops,
@@ -115,10 +114,6 @@ export function ComputerUseBlock(props: {
       {/* Offline is the device's own status; ready is what the lists below show. */}
       {view.state.kind === "unavailable" || view.state.kind === "permission-required" ? (
         <AppText role="secondary">{computerUseStatusLine(view, viewer)}</AppText>
-      ) : null}
-      {/* A Windows or Linux driver names its own remedy in the status line, never a macOS grant. */}
-      {view.state.kind === "permission-required" && view.state.missing.length > 0 ? (
-        <Notice title="macOS permissions needed" detail={computerUseSetUpFromSteps(machine.name)} />
       ) : null}
       {/* The installed-apps listing is a Mac's; elsewhere apps arrive as a task asks. */}
       {viewer.desktop ? null : (

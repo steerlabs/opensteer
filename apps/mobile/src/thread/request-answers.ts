@@ -84,8 +84,12 @@ function choose(options: readonly CardChoice[]): RequestCardAnswers {
 
 /** The kinds this client has a way to answer; anything newer waits for a computer. */
 function externalAnswerable(request: Request): boolean {
+  if (
+    request.settlement?.subjectKind === "device-needs" ||
+    request.settlement?.subjectKind === "home-auth"
+  )
+    return true;
   switch (request.payload.kind) {
-    case "machine.full-disk-access":
     case "computer.app.access":
     case "browser.sign-in":
     case "browser.password-sign-in":

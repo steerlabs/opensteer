@@ -25,7 +25,6 @@ import {
 import { hasUnfinishedPluginWorkflows } from "../plugins/engine-storage.js";
 
 const shell = {
-  fullDiskAccess: false,
   hostPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
   platform: "darwin" as const,
 };
@@ -112,7 +111,7 @@ it("says a Device is stopped while its person has agents stopped, through a reco
           OPENSTEER_RUNNER_NAME: "Studio MacBook",
         }),
         device,
-        fullDiskAccessProbe: { probe: async () => false },
+        probeFullDiskAccess: async () => false,
         identity: await identityStore.loadOrCreate(),
         identityStore,
         logger: {

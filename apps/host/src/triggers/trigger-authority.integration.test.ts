@@ -183,9 +183,7 @@ integration.sequential("Trigger authority through real Host services and Postgre
     ...services,
     browserSources: { agentCopyChromeCookies: unexpected },
     savedLogins: { useSavedLogin: unexpected, useCard: unexpected },
-    machineFullDiskAccess: {
-      request: unexpected,
-    },
+    needAsk: { open: unexpected, permission: unexpected },
     browser: {
       createProfile: unexpected,
       closeAgentSession: unexpected,

@@ -69,12 +69,10 @@ describe("Devices", () => {
     expect(page.browser).toBe(
       "Agents can also use Opensteer’s browser here. It’s separate from your Chrome.",
     );
-    expect(deviceAccessView(view, air)).toMatchObject({
-      needs: { title: "Finish Computer Use setup" },
-      preset: { note: "Includes apps and plugins you add later." },
-    });
+    expect(deviceAccessView(view, air).preset?.note).toBe(
+      "Includes apps and plugins you add later.",
+    );
     expect(deviceAccessView(view, air, { setup: true, browser: false })).toMatchObject({
-      needs: null,
       browser: null,
       who: null,
     });
@@ -89,7 +87,6 @@ describe("Devices", () => {
     expect(deviceAccessRows({ devices: [off], plugins: [] })[0]!.summary).toBe("No access");
     const page = deviceAccessView(view, off);
     expect(page).toMatchObject({
-      needs: null,
       browser: null,
       who: null,
       preset: {
@@ -111,7 +108,10 @@ describe("Devices", () => {
     expect(mobile).toMatchObject({
       phone: true,
       browser: null,
-      rows: [{ detail: "Phone screen", summary: "Ask first" }, { title: "Plugins" }],
+      rows: [
+        { detail: "Phone screen", summary: "Ask first" },
+        { title: "Plugins", summary: "All 4 allowed" },
+      ],
     });
     expect(filesView(phone, studio.name)).toBeNull();
     expect(deviceAccessView(view, { ...phone, screen: null }).rows).toHaveLength(1);

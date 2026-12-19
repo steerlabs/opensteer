@@ -1,5 +1,4 @@
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
-import { DeviceIdSchema } from "@opensteer/core";
 import { pauseAfterLock } from "./lock-race.test-support.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { createDatabase } from "./connection.js";
@@ -8,7 +7,7 @@ import { withPersonalTransaction } from "./personal-transaction.js";
 import { prepareThreadInsertion } from "./thread-insertion.js";
 import { takeTransactionConflicts } from "./lock-order-checker.test-support.js";
 
-import { HarnessIdSchema, createId, type RunnerId } from "@opensteer/core";
+import { HarnessIdSchema, createId } from "@opensteer/core";
 import { CamelCasePlugin, Kysely, PostgresDialect, sql } from "kysely";
 import { Pool } from "pg";
 import type { DatabaseSchema } from "./schema.js";
@@ -899,111 +898,6 @@ describeStore("PostgreSQL store", (it) => {
           .execute(),
       ).toEqual([]);
     });
-  });
-  it("declines full access only for its requester and fulfills only the reporting machine replay-safely", async ({
-    storeFixture,
-  }) => {
-    const { startRunFixture, store, database } = storeFixture;
-    const fixture = await startRunFixture("full-disk-access");
-    const machineId = createId("runner");
-    const otherMachineId = createId("runner");
-    const create = (callId: string, target: RunnerId) =>
-      store.requests.create({
-        callId,
-        kind: "machine.full-disk-access",
-        mode: "durable",
-        requiredActor: "requester",
-        originatingRunId: fixture.run.id,
-        originatingThreadId: fixture.thread.id,
-        requestedBy: fixture.userId,
-        payload: {
-          kind: "machine.full-disk-access",
-          machineId: DeviceIdSchema.parse(target),
-          machineName: "Mac",
-          reason: "Read Mail",
-        },
-        presentation: {
-          kind: "external",
-          subject: {
-            kind: "machine",
-            id: target,
-          },
-          title: "Allow full access on Mac",
-          detail: "Read Mail",
-        },
-      });
-    const declined = await create("decline", machineId);
-    const otherUser = await store.createUser("Other requester");
-    await expect(
-      store.requests.declineMachineFullDiskAccessRequest({
-        expectedRevision: (await store.requests.revision(declined.request.id))!,
-        requestId: declined.request.id,
-        resolvedBy: otherUser,
-        response: {
-          kind: "external",
-          value: {
-            decision: "declined",
-          },
-        },
-      }),
-    ).rejects.toMatchObject({
-      code: "conflict",
-    });
-    await expect(
-      store.requests.declineMachineFullDiskAccessRequest({
-        expectedRevision: (await store.requests.revision(declined.request.id))!,
-        requestId: declined.request.id,
-        resolvedBy: fixture.userId,
-        response: {
-          kind: "external",
-          value: {
-            decision: "fulfilled",
-          },
-        },
-      }),
-    ).rejects.toMatchObject({
-      code: "bad_request",
-    });
-    expect(
-      await store.requests.declineMachineFullDiskAccessRequest({
-        expectedRevision: (await store.requests.revision(declined.request.id))!,
-        requestId: declined.request.id,
-        resolvedBy: fixture.userId,
-        response: {
-          kind: "external",
-          value: {
-            decision: "declined",
-          },
-        },
-      }),
-    ).toMatchObject({
-      request: {
-        status: "declined",
-        resolvedBy: fixture.userId,
-      },
-    });
-    const first = await create("first", machineId);
-    const second = await create("second", machineId);
-    const other = await create("other", otherMachineId);
-    const fulfilled = await store.requests.fulfillMachineFullDiskAccessRequests(machineId);
-    expect(fulfilled.requests.map((request) => request.id).sort()).toEqual(
-      [first.request.id, second.request.id].sort(),
-    );
-    expect(
-      fulfilled.requests.every(
-        (request) => request.status === "fulfilled" && request.resolvedBy === fixture.userId,
-      ),
-    ).toBe(true);
-    expect((await store.requests.get(other.request.id))?.status).toBe("pending");
-    expect(await store.requests.fulfillMachineFullDiskAccessRequests(machineId)).toEqual({
-      requests: [],
-    });
-    const continuations = await database
-      .selectFrom("requestContinuations")
-      .select("requestId")
-      .where("requestId", "in", [declined.request.id, first.request.id, second.request.id])
-      .execute();
-    expect(continuations).toHaveLength(3);
   });
   it("deduplicates durable Requests by call identity and withdraws them replay-safely", async ({
     storeFixture,

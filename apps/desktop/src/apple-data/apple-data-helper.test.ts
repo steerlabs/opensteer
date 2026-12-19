@@ -104,24 +104,30 @@ describe.skipIf(process.platform !== "darwin")("Opensteer Apple Data", () => {
     expect(f.helper.frames).toEqual([]);
   });
 
-  it("answers readiness from the last report once idle, until a grant may have changed", async () => {
-    const f = await setup({ idleDisconnectMs: 30 });
-    await expect(f.appleData.readinessDataGrants(f.deadline())).resolves.toMatchObject({
-      "full-disk-access": "denied",
-    });
-    await vi.waitFor(() => expect(f.helper.connections()).toBe(0));
-    // Full Disk Access restarts the helper, so it has quit by the time the person is back.
-    await f.helper.stop();
-    f.helper.state.grants = granted;
-    await expect(f.appleData.readinessDataGrants(f.deadline())).resolves.toMatchObject({
-      "full-disk-access": "denied",
-    });
-    expect(f.launches()).toBe(0);
+  it.each(["a grant may have changed", "a task waits on one"])(
+    "answers readiness from the last report once idle, until %s",
+    async (reason) => {
+      const f = await setup({ idleDisconnectMs: 30 });
+      await expect(f.appleData.readinessDataGrants(f.deadline())).resolves.toMatchObject({
+        "full-disk-access": "denied",
+      });
+      await vi.waitFor(() => expect(f.helper.connections()).toBe(0));
+      // Full Disk Access restarts the helper, so it has quit by the time the person is back.
+      await f.helper.stop();
+      f.helper.state.grants = granted;
+      await expect(f.appleData.readinessDataGrants(f.deadline())).resolves.toMatchObject({
+        "full-disk-access": "denied",
+      });
+      expect(f.launches()).toBe(0);
 
-    f.appleData.forgetGrants();
-    await expect(f.appleData.readinessDataGrants(f.deadline())).resolves.toEqual(granted);
-    expect(f.launches()).toBe(1);
-  });
+      const fresh = reason === "a task waits on one";
+      if (!fresh) f.appleData.forgetGrants();
+      await expect(f.appleData.readinessDataGrants({ ...f.deadline(), fresh })).resolves.toEqual(
+        granted,
+      );
+      expect(f.launches()).toBe(1);
+    },
+  );
 
   it("asks macOS for one grant with the longest deadline the helper takes", async () => {
     const f = await setup({ now: () => 1_000 });

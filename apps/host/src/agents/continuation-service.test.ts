@@ -31,7 +31,7 @@ type InventoryEntry = Awaited<
 >[number];
 describe("ContinuationService", () => {
   it("continues device fulfillment with fresh routes and preserves a task decline", async () => {
-    const base = fulfilledRequest("machine.full-disk-access");
+    const base = fulfilledRequest("browser.access");
     const fulfilled = RequestSchema.parse({
       ...base,
       kind: "device.access",
@@ -213,7 +213,7 @@ describe("ContinuationService", () => {
     const requests = [
       fulfilledRequest("browser.access"),
       fulfilledRequest("integration.access"),
-      fulfilledRequest("machine.full-disk-access"),
+      fulfilledRequest("person.question"),
     ];
     const fixture = makeService(requests, {
       enqueueThreadInput: vi
@@ -384,7 +384,7 @@ describe("ContinuationService", () => {
 });
 describe("continuationMessage", () => {
   it("marks a cancelled Thread input as undeliverable instead of queued", async () => {
-    const request = fulfilledRequest("machine.full-disk-access");
+    const request = fulfilledRequest("person.question");
     const fixture = makeService([request], {
       enqueueThreadInput: vi.fn(async () => delivery("cancelled")),
     });
@@ -1036,8 +1036,25 @@ function triggerOriginatedRequest(): Request {
     originatingRunId: null,
   });
 }
+const testMac = DeviceIdSchema.parse(createId("runner"));
+const fullDiskAccessNeeded = {
+  mode: "device-report",
+  subjectKind: "device-needs",
+  deviceId: testMac,
+  deviceName: "Test Mac",
+  needs: [
+    {
+      kind: "os-permission",
+      deviceId: testMac,
+      deviceName: "Test Mac",
+      permission: "full-disk-access",
+      state: "denied",
+      settledOn: "device",
+    },
+  ],
+};
 function fulfilledRequest(
-  kind: "browser.access" | "integration.access" | "machine.full-disk-access",
+  kind: "browser.access" | "integration.access" | "person.question",
   account?: {
     readonly accountIdentifier: string | null;
     readonly displayName: string;
@@ -1049,6 +1066,7 @@ function fulfilledRequest(
     createdAt: now,
     id: createId("request"),
     kind,
+    ...(kind === "person.question" ? { settlement: fullDiskAccessNeeded } : {}),
     mode: "durable",
     originatingOccurrenceId: null,
     originatingRunId: createId("run"),
@@ -1081,7 +1099,7 @@ function fulfilledRequest(
     status: "fulfilled",
   });
 }
-function payloadFor(kind: "browser.access" | "integration.access" | "machine.full-disk-access") {
+function payloadFor(kind: "browser.access" | "integration.access" | "person.question") {
   switch (kind) {
     case "browser.access":
       return {
@@ -1101,13 +1119,8 @@ function payloadFor(kind: "browser.access" | "integration.access" | "machine.ful
         requestedConnectionId: null,
         requestedServerId: null,
       };
-    case "machine.full-disk-access":
-      return {
-        kind,
-        machineId: createId("runner"),
-        machineName: "Test Mac",
-        reason: "Read Mail",
-      };
+    case "person.question":
+      return { kind };
   }
 }
 

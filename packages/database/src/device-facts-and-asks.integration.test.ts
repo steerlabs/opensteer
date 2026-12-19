@@ -2,13 +2,18 @@ import {
   DeviceIdSchema,
   HarnessIdSchema,
   createId,
+  type DeviceId,
   type DeviceNeed,
+  type DevicePermissionsMap,
   type RequestId,
+  osPermissionNeed,
 } from "@opensteer/core";
-import { expect } from "vitest";
+import { machineAccessPolicyDefault } from "@opensteer/protocol";
+import { describe, expect } from "vitest";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { RequestStore } from "./request-store.js";
 import { cancelPending } from "./request-cancellation.js";
+import { jsonValue } from "./store-primitives.js";
 import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
 
 async function continuationsFor(f: StoreFixture, requestId: RequestId) {
@@ -117,9 +122,6 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
     });
     expect(second.request.id).toBe(first.request.id);
     expect(first.request.settlement?.subjectKind).toBe("device-needs");
-
-    const pendingBefore = await f.store.requests.listPendingDeviceAsksForDevice(deviceId);
-    expect(pendingBefore.map((entry) => entry.id)).toContain(first.request.id);
 
     // Waking without Accessibility granted leaves the ask pending.
     const partial = await f.store.requests.settleDeviceNeedsForDevice(deviceId, {
@@ -472,57 +474,152 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
     expect((await completed(new Date())).requests).toEqual([]);
   });
 
-  it("excludes connection-lineage device asks from listPendingDeviceAsksForDevice (Rule 3)", async ({
-    storeFixture: f,
-  }) => {
-    const ownerRun = await f.startRunFixture("device-ask-owner");
-    const lineageRun = await f.startRunFixture("device-ask-lineage");
-    const deviceId = DeviceIdSchema.parse(
-      (await f.store.getSelfDeviceId(ownerRun.runnerId)) ?? createId("device"),
-    );
-    const needs: readonly DeviceNeed[] = [
-      {
-        kind: "os-permission",
-        deviceId,
-        deviceName: "Studio Mac",
-        permission: "accessibility",
-        state: "denied",
-        settledOn: "device",
-      },
-    ];
+  describe("what a task waits for on a device", () => {
+    const permission = (
+      deviceId: DeviceId,
+      name: "accessibility" | "screen-recording" | "messages",
+    ): DeviceNeed => osPermissionNeed({ deviceId, deviceName: "Studio Mac" }, name, "denied");
+    const asks =
+      (f: StoreFixture, deviceId: DeviceId) =>
+      (
+        run: Awaited<ReturnType<StoreFixture["startRunFixture"]>>,
+        callId: string,
+        needs: readonly DeviceNeed[],
+      ) =>
+        f.store.requests.createDeviceNeedsRequest({
+          callId,
+          deviceId,
+          deviceName: "Studio Mac",
+          needs,
+          title: "Computer Use is off on Studio Mac",
+          originatingRunId: run.run.id,
+          originatingThreadId: run.thread.id,
+          requestedBy: run.userId,
+        });
+    const reports = (
+      f: StoreFixture,
+      deviceId: DeviceId,
+      permissions: DevicePermissionsMap,
+      about = deviceId,
+    ) =>
+      f.store.requests.settleDeviceNeedsForDevice(deviceId, {
+        deviceId: about,
+        online: true,
+        asleep: false,
+        switches: {},
+        facts: { permissions },
+      });
 
-    // Mark lineageRun's Run row as belonging to a connected agent's lineage (even on an owner thread).
-    await f.database
-      .updateTable("runs")
-      .set({ connectionId: "mcn_lineage_test" })
-      .where("id", "=", lineageRun.run.id)
-      .execute();
+    it("is one Request per task for the same needs, and a call that asks again reads its own", async ({
+      storeFixture: f,
+    }) => {
+      const task = await f.startRunFixture("needs-one-request");
+      const other = await f.startRunFixture("needs-other-task");
+      const deviceId = await f.store.requireSelfDeviceId(task.runnerId);
+      const ask = asks(f, deviceId);
+      const screen = permission(deviceId, "screen-recording");
+      const control = permission(deviceId, "accessibility");
 
-    const ownerAsk = await f.store.requests.createDeviceNeedsRequest({
-      callId: "call_owner_ask",
-      deviceId,
-      deviceName: "Studio Mac",
-      needs,
-      title: "Allow Accessibility on Studio Mac",
-      originatingRunId: ownerRun.run.id,
-      originatingThreadId: ownerRun.thread.id,
-      requestedBy: ownerRun.userId,
+      const first = await ask(task, "call-1", [screen, control]);
+      expect(first).toMatchObject({ replayed: false, request: { status: "pending" } });
+      for (const [callId, needs] of [
+        ["call-1", [screen, control]],
+        ["call-2", [control, screen]],
+      ] as const)
+        expect(await ask(task, callId, needs)).toEqual({ replayed: true, request: first.request });
+
+      const fewer = await ask(task, "call-3", [screen]);
+      const elsewhere = await ask(other, "call-1", [screen, control]);
+      expect(fewer.replayed || elsewhere.replayed).toBe(false);
+      expect(new Set([first, fewer, elsewhere].map(({ request }) => request.id)).size).toBe(3);
+
+      await f.store.requests.answerPersonQuestion({
+        requestId: first.request.id,
+        expectedRevision: (await f.store.requests.revision(first.request.id))!,
+        resolvedBy: task.userId,
+        response: { kind: "external", value: { decision: "declined" } },
+      });
+      expect(await ask(task, "call-1", [screen, control])).toMatchObject({
+        replayed: true,
+        request: { id: first.request.id, status: "declined" },
+      });
+      const again = await ask(task, "call-4", [screen, control]);
+      expect(again).toMatchObject({ replayed: false, request: { status: "pending" } });
+      expect(again.request.id).not.toBe(first.request.id);
     });
-    const lineageAsk = await f.store.requests.createDeviceNeedsRequest({
-      callId: "call_lineage_ask",
-      deviceId,
-      deviceName: "Studio Mac",
-      needs,
-      title: "Allow Accessibility on Studio Mac",
-      detail: "Connected agent detail that must not be replayed over host.device.ask",
-      originatingRunId: lineageRun.run.id,
-      originatingThreadId: lineageRun.thread.id,
-      requestedBy: lineageRun.userId,
+
+    it("is answered once, by its own device, when every permission it names is on", async ({
+      storeFixture: f,
+    }) => {
+      const task = await f.startRunFixture("needs-every-permission");
+      const deviceId = await f.store.requireSelfDeviceId(task.runnerId);
+      const another = createId("device");
+      const ask = asks(f, deviceId);
+      const both = await ask(task, "both", [
+        permission(deviceId, "screen-recording"),
+        permission(deviceId, "accessibility"),
+      ]);
+      const messages = await ask(task, "messages", [permission(deviceId, "messages")]);
+
+      for (const permissions of [
+        {},
+        { "screen-recording": "granted" },
+        { "screen-recording": "granted", accessibility: "unknown" },
+        { "screen-recording": "granted", "full-disk-access": "granted" },
+      ] as const)
+        expect((await reports(f, deviceId, permissions)).requests).toEqual([]);
+      const on = { "screen-recording": "granted", accessibility: "granted" } as const;
+      expect((await reports(f, another, on)).requests).toEqual([]);
+      expect((await reports(f, deviceId, on, another)).requests).toEqual([]);
+
+      const answered = await reports(f, deviceId, on);
+      expect(answered.requests).toMatchObject([
+        { id: both.request.id, status: "fulfilled", resolvedBy: task.userId },
+      ]);
+      expect((await reports(f, deviceId, on)).requests).toEqual([]);
+      expect(await continuationsFor(f, both.request.id)).toHaveLength(1);
+      expect((await f.store.requests.get(messages.request.id))?.status).toBe("pending");
     });
 
-    const replayable = await f.store.requests.listPendingDeviceAsksForDevice(deviceId);
-    const replayableIds = replayable.map((entry) => entry.id);
-    expect(replayableIds).toContain(ownerAsk.request.id);
-    expect(replayableIds).not.toContain(lineageAsk.request.id);
+    it("ends with the device, while what is asked of another one goes on waiting", async ({
+      storeFixture: f,
+    }) => {
+      const task = await f.startRunFixture("needs-removed-device");
+      const { deploymentId } = await f.database
+        .selectFrom("devices")
+        .select("deploymentId")
+        .where("id", "=", await f.store.requireSelfDeviceId(task.runnerId))
+        .executeTakeFirstOrThrow();
+      const device = async () => {
+        const id = createId("device");
+        await f.database
+          .insertInto("devices")
+          .values({
+            id,
+            deploymentId,
+            ownerKind: "user",
+            ownerUserId: task.userId,
+            name: "Studio Mac",
+            kind: "computer",
+            platform: "macos",
+            form: "desktop",
+            accessPolicy: jsonValue(machineAccessPolicyDefault),
+          })
+          .execute();
+        return id;
+      };
+      const removed = await device();
+      const kept = await device();
+      const gone = await asks(f, removed)(task, "gone", [permission(removed, "accessibility")]);
+      const waits = await asks(f, kept)(task, "waits", [permission(kept, "accessibility")]);
+
+      const effects = await f.store.removeDevice(removed, task.userId);
+      expect(effects.cancelledRequestIds).toEqual([gone.request.id]);
+      expect(await f.store.requests.get(gone.request.id)).toMatchObject({
+        status: "cancelled",
+        cancellationReason: "resource-deleted",
+      });
+      expect((await f.store.requests.get(waits.request.id))?.status).toBe("pending");
+    });
   });
 });

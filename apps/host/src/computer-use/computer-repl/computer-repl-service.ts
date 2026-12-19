@@ -14,14 +14,11 @@ import {
   agentOperationEndingOf,
   utf8Prefix,
   OpensteerError,
-  type DevicePermissionKey,
-  type DevicePermissionState,
+  MacPermissionSchema,
+  type DeviceId,
+  type MacPermission,
 } from "@opensteer/core";
-import {
-  computerUseRequestMayHaveEffect,
-  PermissionRemedyCodeSchema,
-  type PermissionRemedyCode,
-} from "@opensteer/protocol";
+import { computerUseRequestMayHaveEffect } from "@opensteer/protocol";
 import { systemClock, type Clock } from "@opensteer/shared/clock";
 import { delay } from "@opensteer/shared/delay";
 import type { z } from "zod";
@@ -92,15 +89,7 @@ interface Call<Request> {
   /** True once any mutating operation in this script has completed or may have taken effect. */
   scriptHadEffect: boolean;
   accessLookup?: ComputerLookup;
-  lastDeviceNeedError?: {
-    readonly code: string;
-    readonly deviceName?: string;
-    readonly platform?: "macos" | "android" | "ios" | "linux" | "windows";
-    readonly permission?: DevicePermissionKey;
-    readonly remedyCode?: PermissionRemedyCode;
-    readonly permissionState?: DevicePermissionState;
-    readonly minVersion?: string;
-  };
+  lastDeviceRefusal?: DeviceRefusal;
   uncertainty: ReplFailure | undefined;
   operationsInFlight: number;
   abandonedRead: boolean;
@@ -143,16 +132,19 @@ type ReplEvents = {
 
 const settledDeadlineErrors = new WeakSet<ReplFailure>();
 
+/** A device's refusal as the Home raised it. A script can word an error of its own, never this. */
+export interface DeviceRefusal {
+  readonly code: string;
+  readonly machineId: DeviceId;
+  readonly capability?: string | undefined;
+  /** The permission a Mac lacks, which the person can turn on there. */
+  readonly permission?: MacPermission | undefined;
+}
+
 export interface ReplFailureContext {
   readonly accessLookup?: ComputerLookup;
   readonly hadEffect: boolean;
-  readonly deviceName?: string;
-  readonly platform?: "macos" | "android" | "ios" | "linux" | "windows";
-  readonly permission?: DevicePermissionKey;
-  /** The driver's structured remedy, so no reader matches a sentence. */
-  readonly remedyCode?: PermissionRemedyCode;
-  readonly permissionState?: DevicePermissionState;
-  readonly minVersion?: string;
+  readonly deviceRefusal?: DeviceRefusal;
 }
 
 const replFailureContexts = new WeakMap<ReplFailure, ReplFailureContext>();
@@ -553,49 +545,17 @@ export class ReplService<Request extends AnyReplRequest> {
         call.scriptHadEffect = true;
       }
       if (error instanceof ComputerAccessNeeded) call.accessLookup = error.lookup;
-      if (error instanceof DeviceAccessRefusal) {
-        call.lastDeviceNeedError = {
+      // A device agents can't use at all takes no asks.
+      if (failure.machineId && !(error instanceof DeviceAccessRefusal && !error.useOn))
+        call.lastDeviceRefusal = {
           code: failure.code,
-          ...(error.machineName ? { deviceName: error.machineName } : {}),
+          machineId: failure.machineId,
+          capability: failure.capability,
+          permission:
+            error instanceof OpensteerError
+              ? MacPermissionSchema.safeParse(error.details?.permission).data
+              : undefined,
         };
-      } else if (error instanceof OpensteerError && error.details) {
-        const details = error.details;
-        const deviceName =
-          typeof details.deviceName === "string"
-            ? details.deviceName
-            : typeof details.machineName === "string"
-              ? details.machineName
-              : undefined;
-        const platform =
-          details.platform === "macos" ||
-          details.platform === "android" ||
-          details.platform === "ios" ||
-          details.platform === "linux" ||
-          details.platform === "windows"
-            ? details.platform
-            : undefined;
-        const remedyCode = PermissionRemedyCodeSchema.safeParse(details.remedyCode).data;
-        const permission =
-          typeof details.permission === "string"
-            ? (details.permission as DevicePermissionKey)
-            : undefined;
-        const permissionState =
-          typeof details.permissionState === "string"
-            ? (details.permissionState as DevicePermissionState)
-            : undefined;
-        const minVersion = typeof details.minVersion === "string" ? details.minVersion : undefined;
-        if (deviceName || platform || permission || remedyCode || permissionState || minVersion) {
-          call.lastDeviceNeedError = {
-            code: failure.code,
-            ...(deviceName ? { deviceName } : {}),
-            ...(platform ? { platform } : {}),
-            ...(permission ? { permission } : {}),
-            ...(remedyCode ? { remedyCode } : {}),
-            ...(permissionState ? { permissionState } : {}),
-            ...(minVersion ? { minVersion } : {}),
-          };
-        }
-      }
       if (call.context.reportUnknownEffects && failure.code === "outcome-unknown") {
         this.#rememberUncertainty(call, failure, request.operation);
       }
@@ -953,21 +913,14 @@ export class ReplService<Request extends AnyReplRequest> {
         call.mutationsInFlight.size > 0 ||
         call.uncertainty !== undefined ||
         failure.performed.length > 0;
-      const meta =
-        call.lastDeviceNeedError && call.lastDeviceNeedError.code === failure.code
-          ? call.lastDeviceNeedError
-          : undefined;
       replFailureContexts.set(failure, {
         hadEffect,
         ...(call.accessLookup && failure.code === "access_required"
           ? { accessLookup: call.accessLookup }
           : {}),
-        ...(meta?.deviceName ? { deviceName: meta.deviceName } : {}),
-        ...(meta?.platform ? { platform: meta.platform } : {}),
-        ...(meta?.permission ? { permission: meta.permission } : {}),
-        ...(meta?.remedyCode ? { remedyCode: meta.remedyCode } : {}),
-        ...(meta?.permissionState ? { permissionState: meta.permissionState } : {}),
-        ...(meta?.minVersion ? { minVersion: meta.minVersion } : {}),
+        ...(call.lastDeviceRefusal?.code === failure.code
+          ? { deviceRefusal: call.lastDeviceRefusal }
+          : {}),
       });
     }
     if (settledDeadline && failure?.code === "deadline") settledDeadlineErrors.add(failure);

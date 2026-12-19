@@ -6,7 +6,6 @@ import {
   type PortableComputerUseDriverStatus,
   type PortableComputerUseHelperResolution,
 } from "./platform/index.js";
-import { macAppIdentityOf } from "@opensteer/integration-core/computer-app";
 import { waitForWorkerDrain, type ComputerUseWorkerDrain } from "./worker-drain.js";
 import type { DesktopIphoneRunnerPort } from "../iphone/iphone-service.js";
 import type {
@@ -20,7 +19,6 @@ import {
   ComputerViewHelperRequestSchema,
   ComputerUseHelperRequestSchema,
   computerUseHelperProtocolVersion,
-  computerUseMaxInstalledApps,
   computerUseOutOfTimeSentence,
   type LoginReceiverKey,
   type ComputerUseHelperEvent,
@@ -57,6 +55,7 @@ import {
   verifyBundledComputerUseHelper,
   type ComputerUseHelperProcess,
 } from "./helper-install.js";
+import { AdHocSignedHelperError } from "../signed-helpers/signed-helper.js";
 import { computerUseHelperLockPath, computerUseHelperSocketPath } from "./helper-paths.js";
 import { readLockedUseStatus, setLockedUseEnabled, type LockedUseProcess } from "./locked-use.js";
 
@@ -117,12 +116,9 @@ export interface ComputerUseBridgeHandle {
   readonly url: URL;
 }
 
-/** Where every slot's Runner hands the Host's approval frames, by slot. */
-
-/** An app call on this Mac that found one of the helper's grants missing. */
-export type ComputerUseDataPermissionPort = NonNullable<
-  ComputerUseBridgeServerOptions["onDataPermissionRequired"]
->;
+/** Computer use needs a build signed with a Developer ID; see apps/desktop/README.md. */
+const unsignedBuildSentence =
+  "This build isn’t signed with a Developer ID, so it can’t set up computer use. See apps/desktop/README.md.";
 
 export interface ComputerUseServiceOptions {
   /** The Mac's app data, whose Runner requests arrive on the same bridges. */
@@ -218,7 +214,7 @@ export class ComputerUseService {
   readonly #helperEvents = new Set<(event: ComputerUseHelperEvent) => void>();
   readonly #helperDisconnects = new Set<() => void>();
 
-  #dataPermissionRequired: ComputerUseDataPermissionPort | null = null;
+  #bundledHelper: Promise<string | null> | undefined;
   /** Work this service has started and not finished, connecting included. */
   #active = 0;
   #idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -528,7 +524,6 @@ export class ComputerUseService {
               this.#options.log?.(event, { ...fields, deploymentId }),
           }),
       now: this.#now,
-      onDataPermissionRequired: (input) => this.#dataPermissionRequired?.(input),
       ownership: this.#ownership,
     });
     const url = await server.start();
@@ -568,24 +563,6 @@ export class ComputerUseService {
     }
   }
 
-  /**
-   * Receives every slot's approval lists and outcomes. Desktop main holds no
-   * Host connection of its own: each Host reaches this Mac through the Runner
-   * it supervises, on that Runner's own authenticated stream.
-   */
-
-  /**
-   * Hears every slot's app call that found a macOS grant missing, whichever
-   * Deployment it came from: the grant is this Mac's, and so is the person who
-   * can give it.
-   */
-  attachDataPermissionOffers(port: ComputerUseDataPermissionPort): () => void {
-    this.#dataPermissionRequired = port;
-    return () => {
-      if (this.#dataPermissionRequired === port) this.#dataPermissionRequired = null;
-    };
-  }
-
   workerDisconnected(deploymentIdInput: string): ComputerUseWorkerDrain {
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     const existing = this.#workerDrains.get(deploymentId);
@@ -617,20 +594,24 @@ export class ComputerUseService {
   }
 
   /**
-   * The two grants, read without prompting, for somebody at this Mac. Unlike a
-   * Runner's readiness probe it launches the helper, because the permissions
-   * panel is where computer use is set up.
+   * Why computer use can't be turned on here, or null: off in this launch, or a helper this build
+   * would never launch.
    */
-  /** Refuses, before any setup panel opens, a helper this build would never launch. */
-  async verifyBundledHelper(): Promise<void> {
-    this.#assertMacHelper();
-    await verifyBundledComputerUseHelper({
+  async offReason(): Promise<string | null> {
+    if (this.#options.unsupported !== undefined) return this.#options.unsupported;
+    if (this.#platform !== "darwin") return null;
+    this.#bundledHelper ??= verifyBundledComputerUseHelper({
       bundledAppPath: this.#options.bundledHelperPath(),
       ...(this.#options.run === undefined ? {} : { run: this.#options.run }),
       teamId: this.#options.teamId,
-    });
+    }).then(
+      () => null,
+      (error: unknown) => (error instanceof AdHocSignedHelperError ? unsignedBuildSentence : null),
+    );
+    return await this.#bundledHelper;
   }
 
+  /** The grants, read without prompting; unlike a readiness probe it installs and launches. */
   async permissions(): Promise<ComputerUsePermissions> {
     this.#assertSupported();
     return (await this.#request("permissions.get", {})).permissions;
@@ -670,26 +651,6 @@ export class ComputerUseService {
   async resolveApp(app: string): Promise<ComputerUseResolvedApp> {
     this.#assertSupported();
     return (await this.#request("app.resolve", { app })).app;
-  }
-
-  /**
-   * One app's icon for the approval panel. `app.resolve` carries none — only
-   * the picker listing does — so this asks the listing for that bundle id,
-   * which the helper matches on the Mac and draws icons for only the matches.
-   */
-  async appIcon(bundleId: string): Promise<string | null> {
-    if (!this.supported) return null;
-    const result = await this.#request("apps.installed", {
-      icons: true,
-      limit: computerUseMaxInstalledApps,
-      offset: 0,
-      query: bundleId,
-    });
-    const key = bundleId.toLowerCase();
-    return (
-      result.apps.find(({ identity }) => macAppIdentityOf(identity)?.bundleId.toLowerCase() === key)
-        ?.iconPng ?? null
-    );
   }
 
   /** Agent sessions open on this Mac's apps, across every slot. */
@@ -900,22 +861,25 @@ export class ComputerUseService {
         );
         return await client.attachDisplay(token, onFrame, onLost, options);
       },
-      readinessPermissions: async (options) => await this.#readinessPermissions(options),
+      readinessPermissions: async (options) => await this.readinessPermissions(options),
       request: async (method, params, options) => await this.#request(method, params, options),
     };
   }
 
   /**
-   * The grants as a Runner's status probe asks for them: from the helper when
+   * The grants as a Runner's status probe or a page asks for them: from the helper when
    * it is connected, which is cheap and bypasses its work queue; otherwise
    * from what it last reported. Only when nothing has been reported since this
    * app started or since the person may have changed a grant does a probe
    * launch an installed helper, and a Mac with no helper installed is not set
-   * up — it is never installed for a probe.
+   * up — it is never installed for a probe. `fresh` asks it whatever it last reported.
    */
-  async #readinessPermissions(
-    options: ComputerUseHelperRequestOptions,
-  ): Promise<ComputerUsePermissions> {
+  async readinessPermissions({
+    fresh,
+    ...options
+  }: ComputerUseHelperRequestOptions & {
+    readonly fresh?: boolean | undefined;
+  }): Promise<ComputerUsePermissions> {
     this.#assertSupported();
     if (this.#portable) {
       // A v12 driver is asked each time: it is the person's own process, and its remedies
@@ -931,7 +895,7 @@ export class ComputerUseService {
       this.#lastKnownPermissions = result.permissions;
       return result.permissions;
     }
-    if (this.#lastKnownPermissions) return this.#lastKnownPermissions;
+    if (this.#lastKnownPermissions && !fresh) return this.#lastKnownPermissions;
     const installed = await installedComputerUseHelperVersion({
       ...(this.#options.homeDirectory === undefined
         ? {}

@@ -36,7 +36,6 @@ import {
   AssignmentRunContextSchema,
   CommandIdSchema,
   DeviceFactsSchema,
-  DeviceNeedSchema,
   EnvironmentIdSchema,
   ExecutionNodeIdSchema,
   HarnessIdSchema,
@@ -1637,10 +1636,12 @@ export const RunnerAgentsStoppedSchema = z.strictObject({
 export type RunnerAgentsStopped = z.infer<typeof RunnerAgentsStoppedSchema>;
 
 /**
- * Capability advertised by Runners that report signed device facts (`runner.device.facts`)
- * and receive open device-bound asks (`host.device.ask` / `host.device.ask.clear`).
+ * Capability advertised by Runners that report signed device facts (`runner.device.facts`) and
+ * read them again when the Home asks (`host.device.look`).
  */
-export const runnerDeviceFactsCapability = "runner-device-facts-v1" as const;
+export const runnerDeviceFactsCapability = "runner-device-facts-v2" as const;
+/** A released Runner's: its facts are read, and it is never asked to look. */
+export const releasedRunnerDeviceFactsCapability = "runner-device-facts-v1" as const;
 
 export const ExitReportSchema = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("revoked"), revision: ExitRevision }),
@@ -1673,24 +1674,14 @@ export const RunnerDeviceFactsSchema = z.strictObject({
 });
 export type RunnerDeviceFacts = z.infer<typeof RunnerDeviceFactsSchema>;
 
-export const HostDeviceAskSchema = z.strictObject({
+/** Read this device's facts again, and report them if they changed (or whenever `force` is set). */
+export const HostDeviceLookSchema = z.strictObject({
   ...fencedMessageBase,
-  detail: z.string().max(4_000).optional(),
-  homeName: z.string().min(1).max(160).optional(),
-  needs: z.array(DeviceNeedSchema).min(1).max(16),
-  requestId: RequestIdSchema,
-  threadId: ThreadIdSchema,
-  title: z.string().min(1).max(240),
-  type: z.literal("host.device.ask"),
+  /** Report what this device reads now even when it matches its last report. */
+  force: z.literal(true).optional(),
+  type: z.literal("host.device.look"),
 });
-export type HostDeviceAsk = z.infer<typeof HostDeviceAskSchema>;
-
-export const HostDeviceAskClearSchema = z.strictObject({
-  ...fencedMessageBase,
-  requestId: RequestIdSchema,
-  type: z.literal("host.device.ask.clear"),
-});
-export type HostDeviceAskClear = z.infer<typeof HostDeviceAskClearSchema>;
+export type HostDeviceLook = z.infer<typeof HostDeviceLookSchema>;
 
 /** The person resumed agents on this computer; held work may start now. */
 export const RunnerAgentsResumedSchema = z.strictObject({
@@ -2494,16 +2485,7 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
     modules: z.array(RunnerModuleReadinessReportSchema).min(1).max(5),
     type: z.literal("runner.modules.report"),
   }),
-  /**
-   * The macOS Full Disk Access grant changed since this Runner said hello.
-   *
-   * The descriptor is signed once, at connect; this is the one fact in it that
-   * a person changes underneath a live connection, in System Settings, so the
-   * Runner announces the new answer on the fenced connection instead of
-   * reconnecting. The connection fence is the whole authority — enough for a
-   * boolean that grants nothing on the Host, and never a way to change the
-   * host key, which only a signed hello may state.
-   */
+  // A released Runner says it beside its facts, which are what is read.
   z.strictObject({
     ...fencedMessageBase,
     fullDiskAccess: z.boolean(),
@@ -2754,14 +2736,12 @@ export const RunnerToHostMessageSchema = z.discriminatedUnion("type", [
 export type RunnerToHostMessage = z.infer<typeof RunnerToHostMessageSchema>;
 
 export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
-  z.strictObject({ ...fencedMessageBase, type: z.literal("host.shell.probe-full-disk-access") }),
   z.strictObject({
     ...fencedMessageBase,
     type: z.literal("host.browser-exit"),
     control: ExitControlSchema,
   }),
-  HostDeviceAskSchema,
-  HostDeviceAskClearSchema,
+  HostDeviceLookSchema,
   HostStoppingRecordedSchema,
   z.strictObject({
     ...fencedMessageBase,
@@ -2792,7 +2772,7 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     /** The Home records `runner.stopping` and answers `host.stopping.recorded`. */
     acceptsPlannedStop: z.literal(true).optional(),
     acceptsBrowserExit: z.literal(true).optional(),
-    /** The Home understands `runner.device.facts` and may send `host.device.ask`. */
+    /** The Home understands `runner.device.facts` and may send `host.device.look`. */
     acceptsDeviceFacts: z.literal(true).optional(),
     /** The Home understands `runner.agents.stopped` and `runner.agents.resumed`. */
     acceptsAgentStop: z.literal(true).optional(),

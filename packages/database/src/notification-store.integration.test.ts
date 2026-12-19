@@ -948,28 +948,24 @@ integration("notification decision boundary", () => {
         await startRequestRun(fixture);
         const opened =
           outcome === "system"
-            ? await store.requests.create({
+            ? await store.requests.createDeviceNeedsRequest({
                 callId: randomUUID(),
-                kind: "machine.full-disk-access",
-                mode: "durable",
+                deviceId: DeviceIdSchema.parse(fixture.runnerId),
+                deviceName: "Test Mac",
+                needs: [
+                  {
+                    kind: "os-permission",
+                    deviceId: DeviceIdSchema.parse(fixture.runnerId),
+                    deviceName: "Test Mac",
+                    permission: "full-disk-access",
+                    state: "denied",
+                    settledOn: "device",
+                  },
+                ],
+                title: "Full Disk Access is off on Test Mac",
                 originatingRunId: fixture.runId,
                 originatingThreadId: fixture.threadId,
                 requestedBy: fixture.ownerId,
-                requiredActor: "requester",
-                payload: {
-                  kind: "machine.full-disk-access",
-                  machineId: DeviceIdSchema.parse(fixture.runnerId),
-                  machineName: "Test Mac",
-                  reason: "Read files",
-                },
-                presentation: {
-                  kind: "external",
-                  title: "Full Disk Access",
-                  subject: {
-                    kind: "machine",
-                    id: fixture.runnerId,
-                  },
-                },
               })
             : await store.requests.openPasswordSignIn({
                 callId: randomUUID(),
@@ -1000,7 +996,13 @@ integration("notification decision boundary", () => {
                 },
               });
         if (outcome === "system")
-          await store.requests.fulfillMachineFullDiskAccessRequests(fixture.runnerId);
+          await store.requests.settleDeviceNeedsForDevice(DeviceIdSchema.parse(fixture.runnerId), {
+            deviceId: DeviceIdSchema.parse(fixture.runnerId),
+            online: true,
+            asleep: false,
+            switches: {},
+            facts: { permissions: { "full-disk-access": "granted" } },
+          });
         else
           await store.requests.settlePasswordSignInRequest({
             ownerId: fixture.ownerId,

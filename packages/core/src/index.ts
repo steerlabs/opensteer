@@ -65,6 +65,7 @@ export * from "./tool-error.js";
 
 export * from "./devices.js";
 export * from "./device-facts.js";
+export * from "./mac-permissions.js";
 export * from "./setup-view.js";
 export * from "./presence.js";
 export * from "./phone-screen-proof.js";

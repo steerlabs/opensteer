@@ -4,7 +4,6 @@ import { constants } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { join, resolve } from "node:path";
-import { probeFullDiskAccess } from "./full-disk-access.js";
 
 const executeFile = promisify(execFile);
 
@@ -18,13 +17,7 @@ export async function prepareShellModule(options: {
   readonly dataDirectory: string;
   readonly helperBinary: string;
   readonly platform?: NodeJS.Platform;
-  readonly probeFullDiskAccess?: (binary: string) => Promise<boolean>;
   readonly runKeygen?: (binary: string, directory: string) => Promise<string>;
-  /**
-   * Skips the initial macOS Full Disk Access probe when the caller already probes
-   * it during Host handshake, eliminating a duplicate native helper spawn on boot.
-   */
-  readonly skipInitialFdaProbe?: boolean;
 }): Promise<PreparedShellModule | undefined> {
   const platform = options.platform ?? process.platform;
   if (platform !== "darwin" && platform !== "linux" && platform !== "win32") return undefined;
@@ -46,17 +39,8 @@ export async function prepareShellModule(options: {
   if (!isCanonicalEd25519SshPublicKey(publicKey)) {
     throw new Error("The native filesystem helper produced an invalid shell host public key");
   }
-  // The grant is a macOS fact and macOS offers no API for it, so the answer is
-  // probed once here and restated on the connection whenever it changes. Linux
-  // has no such gate, and a key absent from the descriptor is how the Host
-  // tells "no gate exists" apart from "the gate is closed".
-  const fullDiskAccess =
-    platform === "darwin" && !options.skipInitialFdaProbe
-      ? await (options.probeFullDiskAccess ?? probeFullDiskAccess)(helperBinary)
-      : undefined;
   return {
     descriptor: {
-      ...(fullDiskAccess === undefined ? {} : { fullDiskAccess }),
       hostPublicKey: publicKey,
       platform,
     },

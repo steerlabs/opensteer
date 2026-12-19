@@ -49,16 +49,19 @@ final class NativeSafetyLogicTests: XCTestCase {
       AppWindows.window(at: CGPoint(x: 350, y: 200), among: [], keyWindow: key), key)
   }
 
-  func testPermissionTransitionsRequestScreenRecordingRestart() {
+  func testAGrantThisProcessCannotUseAsksForARestart() {
     let denied = PermissionsState(accessibility: .denied, screenRecording: .denied)
-    let granted = PermissionsState(accessibility: .granted, screenRecording: .granted)
-    XCTAssertEqual(
-      HelperRuntime.permissionTransition(from: denied, to: granted),
-      HelperRuntime.PermissionTransition(restartForScreenRecording: true)
-    )
-    XCTAssertEqual(
-      HelperRuntime.permissionTransition(from: granted, to: granted),
-      HelperRuntime.PermissionTransition(restartForScreenRecording: false)
-    )
+    let accessibility = PermissionsState(accessibility: .granted, screenRecording: .denied)
+    let both = PermissionsState(accessibility: .granted, screenRecording: .granted)
+    func needsRestart(
+      _ previous: PermissionsState, _ current: PermissionsState, own: PermissionsState
+    ) -> Bool {
+      HelperRuntime.needsRestart(from: previous, to: current, own: own)
+    }
+    XCTAssertTrue(needsRestart(denied, both, own: both), "ScreenCaptureKit reads it at start")
+    XCTAssertTrue(needsRestart(denied, accessibility, own: denied), "it is not told of this one")
+    XCTAssertFalse(needsRestart(denied, accessibility, own: accessibility))
+    XCTAssertFalse(needsRestart(both, both, own: both))
+    XCTAssertFalse(needsRestart(both, denied, own: denied))
   }
 }

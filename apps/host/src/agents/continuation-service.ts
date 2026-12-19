@@ -384,6 +384,8 @@ export async function continuationMessage(
     case "plugin.approval":
     case "plugin.input":
       throw new Error("Plugin execution continuation needs its execution payload");
+    case "machine.full-disk-access":
+      throw new Error("This Home keeps Full Disk Access Requests as device needs");
     case "device.access": {
       if (request.payload.kind !== "device.access")
         throw new Error("Device access Request payload is invalid");
@@ -394,14 +396,6 @@ export async function continuationMessage(
     }
     case "person.question":
       return personQuestionContinuation(request);
-    case "machine.full-disk-access": {
-      if (request.payload.kind !== "machine.full-disk-access")
-        throw new Error("macOS Full Disk Access Request payload is invalid");
-      const { machineName } = request.payload;
-      return request.status === "fulfilled"
-        ? `Request ${request.id} was fulfilled. macOS Full Disk Access is now on for ${machineName}. Commands already authorized through machine access can now open Messages, Mail, Safari data, Desktop, Documents, and Downloads there. Continue the task.`
-        : `Request ${request.id} was declined by the user. Continue the task without macOS Full Disk Access on ${machineName} and do not request it again unless the user asks.`;
-    }
     case "browser.access": {
       if (request.status === "declined")
         return `Request ${request.id} was declined by the user. Browser profiles your Opensteer could already use are unchanged: browser_profile_list shows them. Do not request this access again unless the user asks.`;

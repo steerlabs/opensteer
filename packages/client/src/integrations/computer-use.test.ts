@@ -26,7 +26,7 @@ import { withDeviceSwitch } from "../computers/device-access-request.js";
 import { deviceAllowed } from "@opensteer/protocol";
 import {
   canWatchComputer,
-  computerAppAccessApproval,
+  computerAppAccessNote,
   computerUseDesktopAbilities,
   computerUseDesktopRemedies,
   computerUseNow,
@@ -662,6 +662,21 @@ describe("computerUseState", () => {
   });
 });
 
+it("says where to turn on what macOS keeps off, except at that Mac, where the page has Turn on", () => {
+  const view = computerUseView({
+    connections: [],
+    definitions: [gui()],
+    hostConnected: true,
+    machine: machine({
+      computerUse: report("permission-required", {
+        permissions: { accessibility: "denied", screenRecording: "granted" },
+      }),
+    }),
+  })!;
+  expect(computerUseStatusLine(view, studio)).toBe("Off in macOS. Turn it on from Studio.");
+  expect(computerUseStatusLine(view, { ...studio, here: true })).toBe("Off in macOS.");
+});
+
 describe("a Windows or Linux computer", () => {
   const paint = {
     platform: "windows" as const,
@@ -777,9 +792,18 @@ describe("what a Windows or Linux computer needs, and what agents get there", ()
       act: "permission-required",
       remedyCodes: ["linux-portal-remote-desktop", "linux-atspi-disabled"],
     });
-    expect(computerUseDesktopRemedies(wayland).map(({ code, title }) => [code, title])).toEqual([
-      ["linux-portal-remote-desktop", "Allow remote control"],
-      ["linux-atspi-disabled", "Turn on accessibility"],
+    expect(computerUseDesktopRemedies(wayland).map(({ code }) => code)).toEqual([
+      "linux-portal-remote-desktop",
+      "linux-atspi-disabled",
+    ]);
+    // Only the desktop's own sharing question can be asked for; Wayland has none for control.
+    expect(
+      computerUseDesktopRemedies(
+        desktop({ remedyCodes: ["linux-portal-remote-desktop", "linux-portal-screencast"] }),
+      ).map(({ code, turnOn }) => [code, turnOn]),
+    ).toEqual([
+      ["linux-portal-screencast", ["screen-recording"]],
+      ["linux-portal-remote-desktop", undefined],
     ]);
     expect(
       computerUseDesktopRemedies(desktop({ remedyCodes: ["linux-x11-xtest-unavailable"] }))[0]
@@ -859,7 +883,7 @@ describe("what a Windows or Linux computer needs, and what agents get there", ()
         }),
         true,
       ),
-    ).toBe("Needs macOS permissions");
+    ).toBe("Off in macOS");
   });
 
   it("names a Windows or Linux session's apps from desktopApps", () => {
@@ -1017,7 +1041,7 @@ describe("a list of Macs", () => {
         machine({ computerUse: report("permission-required"), status: "online" }),
         true,
       ),
-    ).toBe("Needs macOS permissions");
+    ).toBe("Off in macOS");
     expect(computerUseMachineLine(machine({ computerUse: report("unavailable") }), true)).toBe(
       "Not set up",
     );
@@ -1234,54 +1258,41 @@ describe("an Android phone", () => {
   });
 });
 
-describe("where an app access Request is answered", () => {
-  const machines = [
-    { id: mac, name: "Studio" },
-    { id: pixel, name: "Pixel" },
-  ];
-
-  it("names the Mac, or this Mac to a reader sitting at it", () => {
-    expect(
-      computerAppAccessApproval({
-        definitionId: "macos-app",
-        machines,
-        onThatMac: false,
-        deviceId: mac,
-      }),
-    ).toEqual({
-      approveOn: "Allow on this device",
-      detail: "You can give agents access to Studio here.",
+describe("what allowing an app access Request lets it do", () => {
+  const note = (
+    access: "read" | "read-write",
+    desktop: NonNullable<MachineSummary["computerUse"]>["desktop"] = undefined,
+    definitionId: "android-phone" | "macos-app" = "macos-app",
+  ) =>
+    computerAppAccessNote({
+      access,
+      definitionId,
+      deviceId: mac,
+      machines: [machine({ computerUse: report("ready", desktop ? { desktop } : {}) })],
     });
-    expect(
-      computerAppAccessApproval({
-        definitionId: "macos-app",
-        machines,
-        onThatMac: true,
-        deviceId: mac,
-      }).approveOn,
-    ).toBe("Allow on this device");
-    expect(
-      computerAppAccessApproval({
-        definitionId: "macos-app",
-        machines: [],
-        onThatMac: false,
-        deviceId: mac,
-      }).approveOn,
-    ).toBe("Allow on this device");
+  const desktop = {
+    act: "ready" as const,
+    remedyCodes: [],
+    sharedDesktopInput: true,
+    view: "ready" as const,
+  };
+
+  it("says that operating a Windows or Linux computer takes the person's own mouse", () => {
+    expect(note("read-write", desktop)).toBe("It will use your mouse and keyboard.");
+    expect(note("read", desktop)).toBe("Can see.");
   });
 
-  it("says phone access can be allowed from this client", () => {
+  it("says nothing of a mouse for a Mac, a phone, or a computer this viewer can't see", () => {
+    expect(note("read-write")).toBe("Can see and control.");
+    expect(note("read-write", desktop, "android-phone")).toBe("Can see and control.");
     expect(
-      computerAppAccessApproval({
-        definitionId: "android-phone",
-        machines,
-        onThatMac: true,
-        deviceId: pixel,
+      computerAppAccessNote({
+        access: "read-write",
+        definitionId: "macos-app",
+        deviceId: mac,
+        machines: [],
       }),
-    ).toEqual({
-      approveOn: "Allow on this device",
-      detail: "You can give agents access to Pixel here.",
-    });
+    ).toBe("Can see and control.");
   });
 });
 

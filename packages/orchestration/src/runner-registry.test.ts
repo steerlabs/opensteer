@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  emptyDeviceFacts,
   HarnessIdSchema,
   ModelSelectionSchema,
   OpensteerError,
@@ -15,6 +16,8 @@ import {
   pluginServersCapability,
   pluginServersUpdateReason,
   messagePhaseCapability,
+  releasedRunnerDeviceFactsCapability,
+  runnerDeviceFactsCapability,
   runnerPowerStateCapability,
   pluginSyncCapability,
   runWorkingCapability,
@@ -383,142 +386,76 @@ describe("Runner connection registry", () => {
     }
   });
 
-  it("updates the macOS shell fact without changing the connection fence", async () => {
-    const hook = vi.fn(async () => undefined);
-    const registry = new RunnerRegistry({
-      hooks: {
-        authorize: vi.fn(async () => undefined),
-        onEvent: vi.fn(commitThrough),
-        onShellFullDiskAccess: hook,
-      },
-    });
-    const original = hello(createId("runner"), createId("environment"), "boot-1");
-    const peer = new MemoryRunnerPeer("mac");
-    await registerAttached(
-      registry,
-      {
-        ...original,
-        modules: {
-          ...original.modules,
-          shell: {
-            hostPublicKey: "ssh-ed25519 AAAA",
-            platform: "darwin",
-            fullDiskAccess: false,
-          },
-        },
-      },
-      peer,
-    );
-    const before = registry.identityForRunner(original.runnerId);
-    await registry.handle(peer, {
-      ...fenceOf(peer),
-      type: "runner.shell.full-disk-access",
-      fullDiskAccess: true,
-    });
-    const identity = registry.identityForRunner(original.runnerId);
-    expect(identity).toEqual({
-      ...before,
-      modules: {
-        ...before?.modules,
-        shell: {
-          ...before?.modules.shell,
-          fullDiskAccess: true,
-        },
-      },
-    });
-    expect(identity?.fence).toBe(before?.fence);
-    expect(hook).toHaveBeenCalledWith(identity, true);
-    await registry.handle(peer, {
-      ...fenceOf(peer),
-      type: "runner.shell.full-disk-access",
-      fullDiskAccess: false,
-    });
-    expect(hook).toHaveBeenLastCalledWith(registry.identityForRunner(original.runnerId), false);
-  });
-  it("asks only a Mac Runner that understands it to recheck Full Disk Access", async () => {
+  it("asks only a connected Runner that understands it to look at its device again", async () => {
     const registry = new RunnerRegistry({
       hooks: { authorize: vi.fn(async () => undefined), onEvent: vi.fn(commitThrough) },
     });
+    const join = async (name: string, capabilities: RunnerIdentity["capabilities"]) => {
+      const identity = hello(createId("runner"), createId("environment"), "boot-1");
+      const peer = new MemoryRunnerPeer(name);
+      await registerAttached(registry, { ...identity, capabilities }, peer);
+      return { peer, runnerId: identity.runnerId };
+    };
+    const looks = ({ peer }: { readonly peer: MemoryRunnerPeer }) =>
+      peer.messages.filter((message) => message.type === "host.device.look");
     try {
-      const shell = {
-        hostPublicKey: "ssh-ed25519 AAAA",
-        platform: "darwin" as const,
-        fullDiskAccess: false,
-      };
-      const peers = await Promise.all(
-        [["filesystem"], ["filesystem", "full-disk-access-probe-v1"]].map(
-          async (capabilities, index) => {
-            const identity = hello(createId("runner"), createId("environment"), "boot-1");
-            const peer = new MemoryRunnerPeer(`mac-${index}`);
-            await registerAttached(
-              registry,
-              {
-                ...identity,
-                capabilities: capabilities as RunnerIdentity["capabilities"],
-                modules: { ...identity.modules, shell },
-              },
-              peer,
-            );
-            return peer;
-          },
-        ),
-      );
-      registry.probeFullDiskAccess();
-      const probes = peers.map(
-        (peer) =>
-          peer.messages.filter((message) => message.type === "host.shell.probe-full-disk-access")
-            .length,
-      );
-      // An older Mac would drop its connection on a frame it cannot parse.
-      expect(probes).toEqual([0, 1]);
+      const mac = await join("mac", ["filesystem", runnerDeviceFactsCapability]);
+      const other = await join("other-mac", ["filesystem", runnerDeviceFactsCapability]);
+      // An older Runner would drop its connection on a frame it cannot parse.
+      const older = await join("older", ["filesystem"]);
+      const gone = await join("gone", ["filesystem", runnerDeviceFactsCapability]);
+      await registry.disconnect(gone.peer);
+
+      registry.lookAtDevices();
+      expect([mac, other, older, gone].map((runner) => looks(runner).length)).toEqual([1, 1, 0, 0]);
+      expect(looks(mac)).toEqual([{ ...fenceOf(mac.peer), type: "host.device.look" }]);
+
+      registry.lookAtDevices(mac.runnerId);
+      registry.lookAtDevices(older.runnerId);
+      registry.lookAtDevices(gone.runnerId);
+      expect([mac, other, older, gone].map((runner) => looks(runner).length)).toEqual([2, 1, 0, 0]);
     } finally {
       await registry.close();
     }
   });
-  it.each(["missing", "linux"] as const)(
-    "refuses full access reports from a %s shell",
-    async (platform) => {
-      const hook = vi.fn(async () => undefined);
-      const registry = new RunnerRegistry({
-        hooks: {
-          authorize: vi.fn(async () => undefined),
-          onEvent: vi.fn(commitThrough),
-          onShellFullDiskAccess: hook,
-        },
+  it("reads a released Runner's facts without asking it to look", async () => {
+    const onDeviceFacts = vi.fn(async () => undefined);
+    const registry = new RunnerRegistry({
+      hooks: {
+        authorize: vi.fn(async () => undefined),
+        onEvent: vi.fn(commitThrough),
+        onDeviceFacts,
+      },
+    });
+    const identity = hello(createId("runner"), createId("environment"), "boot-1");
+    const peer = new MemoryRunnerPeer("released");
+    await registerAttached(
+      registry,
+      { ...identity, capabilities: ["filesystem", releasedRunnerDeviceFactsCapability] },
+      peer,
+    );
+    try {
+      const facts = {
+        ...emptyDeviceFacts,
+        permissions: { accessibility: "granted" as const, "full-disk-access": "granted" as const },
+      };
+      await registry.handle(peer, { ...fenceOf(peer), type: "runner.device.facts", facts });
+      await registry.handle(peer, {
+        ...fenceOf(peer),
+        type: "runner.shell.full-disk-access",
+        fullDiskAccess: true,
       });
-      const original = hello(createId("runner"), createId("environment"), "boot-1");
-      const peer = new MemoryRunnerPeer("other");
-      await registerAttached(
-        registry,
-        {
-          ...original,
-          modules: {
-            ...original.modules,
-            ...(platform === "linux"
-              ? {
-                  shell: {
-                    hostPublicKey: "ssh-ed25519 AAAA",
-                    platform,
-                  },
-                }
-              : {}),
-          },
-        },
-        peer,
+      // A v1 Runner's `full-disk-access` combined Apple Data and Opensteer, so it is dropped.
+      expect(onDeviceFacts).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ runnerId: identity.runnerId }),
+        { ...emptyDeviceFacts, permissions: { accessibility: "granted" } },
       );
-      await expect(
-        registry.handle(peer, {
-          ...fenceOf(peer),
-          type: "runner.shell.full-disk-access",
-          fullDiskAccess: true,
-        }),
-      ).rejects.toMatchObject({
-        code: "forbidden",
-        message: "Runner reported Full Disk Access without a macOS shell module",
-      });
-      expect(hook).not.toHaveBeenCalled();
-    },
-  );
+      registry.lookAtDevices();
+      expect(peer.messages.filter(({ type }) => type === "host.device.look")).toEqual([]);
+    } finally {
+      await registry.close();
+    }
+  });
   it("replaces a prior boot and fences the old peer", async () => {
     const hooks = {
       authorize: vi.fn(async () => undefined),
@@ -4496,7 +4433,7 @@ describe("Runner connection fences and leases", () => {
           ...identity,
           modules: {
             ...identity.modules,
-            shell: { hostPublicKey: "ssh-ed25519 AAAA", platform: "darwin", fullDiskAccess: true },
+            shell: { hostPublicKey: "ssh-ed25519 AAAA", platform: "darwin" },
           },
         },
         peer,

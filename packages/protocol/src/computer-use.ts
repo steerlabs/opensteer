@@ -17,7 +17,12 @@ import {
 } from "./mac-window-video.js";
 import { ComputerViewHelperRequestSchema } from "./computer-view-requests.js";
 import { ComputerViewNativeResultSchema } from "./computer-view.js";
-import { IsoDateTimeSchema, RunIdSchema, WorkOwnerViewSchema } from "@opensteer/core";
+import {
+  IsoDateTimeSchema,
+  RunIdSchema,
+  WorkOwnerViewSchema,
+  type MacPermission,
+} from "@opensteer/core";
 import {
   ComputerAppIdentitySchema,
   ComputerAppIdentityViewSchema,
@@ -790,6 +795,12 @@ export type ComputerUseHelperMethod = z.infer<typeof ComputerUseHelperMethodSche
 const EmptyParamsSchema = z.strictObject({});
 
 /**
+ * A read of the grants. `fresh` is the Home's look for a task that waits on one: the desktop asks the
+ * helper again instead of answering from what it last said. The helper itself is never sent it.
+ */
+const ReadGrantsParamsSchema = z.strictObject({ fresh: z.literal(true).optional() });
+
+/**
  * The exact local graphical login that a Locked Use lease belongs to.
  * Desktop carries this opaque native identity only for fail-closed cleanup;
  * it is never sufficient to grant use or initiate an unlock.
@@ -904,6 +915,18 @@ export const ComputerUseDataGrantsSchema = z.strictObject({
   reminders: ComputerUseDataGrantStateSchema,
 });
 export type ComputerUseDataGrants = z.infer<typeof ComputerUseDataGrantsSchema>;
+
+/**
+ * The permission each grant is, as every surface names it. Opensteer Apple Data's own Full Disk
+ * Access is what reading Messages takes, and is never the one files and commands use.
+ */
+export const computerUseDataGrantPermission = {
+  automation: "automation",
+  calendars: "calendars",
+  contacts: "contacts",
+  "full-disk-access": "messages",
+  reminders: "reminders",
+} as const satisfies Readonly<Record<ComputerUseDataGrant, MacPermission>>;
 
 /**
  * The apps the helper serves, each with the grants its reads and
@@ -1227,7 +1250,7 @@ export const ComputerUseHelperRequestSchema = z.discriminatedUnion("method", [
     id: helperRequestIdSchema,
     timeoutMs: ComputerUseTimeoutMsSchema.optional(),
     method: z.literal("permissions.get"),
-    params: EmptyParamsSchema,
+    params: ReadGrantsParamsSchema,
   }),
   z.strictObject({
     id: helperRequestIdSchema,
@@ -1402,7 +1425,7 @@ export const AppleDataHelperRequestSchema = z.discriminatedUnion("method", [
     id: helperRequestIdSchema,
     timeoutMs: ComputerUseTimeoutMsSchema.optional(),
     method: z.literal("data.status"),
-    params: EmptyParamsSchema,
+    params: ReadGrantsParamsSchema,
   }),
   z.strictObject({
     id: helperRequestIdSchema,

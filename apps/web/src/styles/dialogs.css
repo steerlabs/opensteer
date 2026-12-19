@@ -751,41 +751,6 @@ button.agent-row:hover,
   overflow-wrap: anywhere;
 }
 
-.permission-review__kicker {
-  margin: calc(var(--space-8) * -1) 0 0;
-  color: var(--muted);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-bold);
-}
-
-.permission-review__facts {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-}
-
-.permission-review__facts p {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-8);
-  margin: 0;
-  padding: var(--space-10) var(--space-12);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface-code);
-  color: var(--muted);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-}
-
-.permission-review__facts svg {
-  width: 15px;
-  height: 15px;
-  flex: none;
-  margin-top: 2px;
-  color: var(--green);
-}
-
 .account-sign-in {
   display: flex;
   flex-direction: column;

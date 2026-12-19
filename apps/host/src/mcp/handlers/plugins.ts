@@ -56,6 +56,13 @@ import { delay } from "@opensteer/shared/delay";
 import { directResult, requireDirectWork } from "./direct.js";
 import type { AgentWorkService } from "../../agent-work/agent-work-service.js";
 import { forgetLent } from "../lent-now.js";
+import { IntegrationConnectionIdSchema } from "@opensteer/integration-core";
+import type { DeviceNeedAnswer, DeviceNeedAsk } from "../../devices/device-need-ask.js";
+import type { DeviceService } from "../../devices/device-service.js";
+import { permissionRequiredCode } from "../../devices/target-blocked.js";
+
+/** A device app's provider id, before the approval it is. */
+const deviceApp = "app_device_";
 
 const owner = { caller: "personal", mode: "automatic" } as const;
 
@@ -72,6 +79,9 @@ export class PluginToolHandlers {
     service: PluginService;
     /** Device data apps and local servers, which list beside plugins. */
     localProviders?: Pick<HostProviders, "providers">;
+    /** Asks the person for a permission a device app's operation lacks, in the task that calls it. */
+    needAsk?: Pick<DeviceNeedAsk, "ask" | "refused">;
+    devices?: Pick<DeviceService, "appPermissionOff">;
     authority: PluginAuthority;
     executions: PluginExecutions;
     command?: NonNullable<AgentToolHandlers["opensteer_command"]>;
@@ -557,11 +567,68 @@ export class PluginToolHandlers {
             ? access.direct(call.caller, wait, "plugin_call", call)
             : wait;
       }
+      let entries = visible;
+      if (!ready && call.caller.kind !== "connection" && o.devices && o.needAsk) {
+        await call.checkLive?.();
+        const after = await o.service.resolveTools(
+          { paths },
+          o.authority.admit(call.caller),
+          call.signal,
+        );
+        entries = after.map((r) =>
+          r && (!grant || grantHolds(grant, r.plugin, false)) ? r : null,
+        );
+      }
+      const off = await this.#turnOn(call, entries);
+      if (off?.status === "ready") ready = undefined;
+      else if (off)
+        return {
+          requestId: off.requestId,
+          status: off.status === "ended" ? "cancelled" : off.status,
+          replayed: off.replayed,
+          next: off.text,
+        };
       if (!ready) await call.checkLive?.();
     }
     return call.caller.kind === "connection"
       ? this.#directExecution(call.caller, call, ready)
       : o.executions.execute(call.caller, "call", call.input, call.signal);
+  }
+
+  /**
+   * The permissions these calls lack on the person's devices, asked for where the task can wait for
+   * them, one device at a time. Null where every call can run as it is, or says itself why not.
+   */
+  async #turnOn(
+    call: ToolCall<"plugin_call">,
+    entries: PluginOutput<"resolveTools">,
+  ): Promise<DeviceNeedAnswer | null> {
+    const { caller } = call;
+    const { devices, needAsk } = this.options;
+    if (caller.kind === "connection" || !devices || !needAsk) return null;
+    let answer: DeviceNeedAnswer | null = null;
+    for (const entry of entries) {
+      if (entry?.blocked?.code !== permissionRequiredCode || !entry.plugin.startsWith(deviceApp))
+        continue;
+      // Read as it is now: one answer may have turned on what the next call lacks too.
+      const off = await devices.appPermissionOff({
+        ownerUserId: caller.userId,
+        connectionId: IntegrationConnectionIdSchema.parse(entry.plugin.slice(deviceApp.length)),
+        operation: entry.tool,
+        effect: entry.readOnly ? "read" : "write",
+      });
+      const needs = off && (await needAsk.refused({ code: permissionRequiredCode, ...off }));
+      if (!needs) continue;
+      answer = await needAsk.ask(caller, needs, {
+        tool: "plugin_call",
+        operationKey: call.operationKey,
+        reason: call.input.reason,
+        signal: call.signal,
+        hold: call.hold,
+      });
+      if (answer.status !== "ready") return answer;
+    }
+    return answer;
   }
 
   async #directExecution(

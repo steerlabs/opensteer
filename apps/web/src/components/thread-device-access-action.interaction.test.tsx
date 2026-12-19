@@ -4,7 +4,8 @@ import { expect, it, vi } from "vitest";
 import type { TranscriptFixtureSnapshot, NodeEntry } from "@opensteer/client/host";
 import type { Request } from "@opensteer/core";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
-import { client, goTo, mount, settle } from "./workspace/workspace.interaction.test-support.js";
+import { desktopWithPermissions } from "./devices/device-permissions.test-support.js";
+import { client, mount, settle } from "./workspace/workspace.interaction.test-support.js";
 
 const laptopId = "rnr_33333333-3333-4333-8333-333333333333";
 vi.mock("./computers/here.js", async (actual) => ({
@@ -12,12 +13,14 @@ vi.mock("./computers/here.js", async (actual) => ({
   useHereId: () => laptopId,
 }));
 
-let accessibility: "denied" | "granted" = "denied";
+const desktop = desktopWithPermissions({
+  accessibility: "denied",
+  "screen-recording": "granted",
+});
 const bridge = {
+  ...desktop.bridge,
   browserIsLocal: async () => false,
   browserWindowFocused: async () => true,
-  checkFullDiskAccess: async () => ({ granted: true }),
-  computerUsePermissionsGet: async () => ({ accessibility, screenRecording: "granted" }),
   getLocalVisibility: async () => true,
   onLocalVisibilityChanged: () => () => undefined,
   onPersonalTabCommand: () => () => undefined,
@@ -82,7 +85,7 @@ function askedBySubagent(source: typeof client) {
   return { device, nodeId: node.nodeId, threadId: thread.id };
 }
 
-it("keeps the macOS grant after Allow resolves a subagent's last Request and its pane drops the dock", async () => {
+it("turns a device on from a subagent's own view, and asks nothing of macOS until a task needs it", async () => {
   let asked: ReturnType<typeof askedBySubagent> | null = null;
   await mount(
     (source) => {
@@ -91,7 +94,7 @@ it("keeps the macOS grant after Allow resolves a subagent's last Request and its
     },
     { mock: { devices: "seeded" }, shell: { desktopBridge: bridge } },
   );
-  const { device, threadId } = asked!;
+  const { device } = asked!;
   const pane = () => document.querySelector(".subagent-pane");
   const button = (scope: Element | null, name: string) =>
     [...(scope?.querySelectorAll("button") ?? [])].find(
@@ -114,28 +117,11 @@ it("keeps the macOS grant after Allow resolves a subagent's last Request and its
         .flat()
         .some((entry) => entry.id === device.id);
       if (pending) throw new Error("The Request was never resolved");
-      if (!pane()?.textContent?.includes("Screen & apps is on for"))
-        throw new Error("The macOS follow-up left with the subagent's dock");
     },
     { timeout: 2_000 },
   );
-  expect(button(pane(), "Always allow")).toBeUndefined();
-  expect(pane()?.textContent).toContain("macOS still has to allow it here.");
-
-  // The conversation it was asked in still has it, and it turns green when macOS allows it.
-  await act(async () => goTo!(`/tasks/${threadId}`));
   await settle();
-  expect(pane()).toBeNull();
-  expect(document.body.textContent).toContain("Screen & apps is on for");
-  accessibility = "granted";
-  await act(async () => window.dispatchEvent(new Event("focus")));
-  await vi.waitFor(
-    () => {
-      if (!document.body.textContent?.includes("macOS allows it now."))
-        throw new Error("The grant never turned green");
-    },
-    { timeout: 2_000 },
-  );
-  await act(async () => button(document.body, "Done")!.click());
-  expect(document.body.textContent).not.toContain("Screen & apps is on for");
+  // macOS keeps Accessibility off here, which is a question of its own once a task meets it.
+  expect(pane()?.querySelector(".request-card")).toBeNull();
+  expect(desktop.turnOnPermissions).not.toHaveBeenCalled();
 });

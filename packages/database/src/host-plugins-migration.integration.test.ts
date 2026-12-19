@@ -18,6 +18,7 @@ import {
   builtinPluginToolsMigrationName,
   pluginInstallationsMigrationName,
   builtinToolsContractMigrationName,
+  devicePermissionRequestsMigrationName,
   taskGroupsMigrationName,
   migrateToLatest,
 } from "./migrations.js";
@@ -94,6 +95,11 @@ describeStore(
         { migrationName: builtinPluginToolsMigrationName, direction: "Up", status: "Success" },
         { migrationName: pluginInstallationsMigrationName, direction: "Up", status: "Success" },
         { migrationName: builtinToolsContractMigrationName, direction: "Up", status: "Success" },
+        {
+          migrationName: devicePermissionRequestsMigrationName,
+          direction: "Up",
+          status: "Success",
+        },
       ]);
       await previousHomeWrites(database, { ...ids, execution: "pex_after" });
       expect((await migrateToLatest(database)).results).toEqual([]);

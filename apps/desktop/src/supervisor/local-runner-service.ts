@@ -31,10 +31,6 @@ import {
   type DesktopLocalExecutionStatus,
   type DesktopStartLocalRunnerInput,
 } from "@opensteer/protocol/desktop";
-import {
-  ComputerAppSetupRequestSchema,
-  type ComputerAppSetupRequest,
-} from "@opensteer/integration-core/computer-app-setup";
 import { inspectRunnerIdentity, type RunnerIdentityDescriptor } from "@opensteer/runner";
 import {
   hostKeyFingerprint,
@@ -88,9 +84,6 @@ import { computerName } from "./computer-name.js";
 import type { PersonalLocalBrowserHandle } from "./personal-local-runtime.js";
 import {
   RunnerWorkerActivityMessageSchema,
-  RunnerWorkerDeviceAskClearMessageSchema,
-  RunnerWorkerDeviceAskMessageSchema,
-  type RunnerWorkerDeviceAsk,
   runnerWorkerEnginesRecheckMessage,
   type RunnerWorkerPowerMessage,
   type RunnerWorkerRun,
@@ -185,8 +178,6 @@ const WorkerMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("runner.worker.failed"),
   }),
   RunnerWorkerActivityMessageSchema,
-  RunnerWorkerDeviceAskMessageSchema,
-  RunnerWorkerDeviceAskClearMessageSchema,
 ]);
 
 /** A Run a Device Runner on this Mac is doing work for, and the Home it serves. */
@@ -283,12 +274,6 @@ export interface LocalRunnerServiceDependencies {
   readonly agentsStoppedSince?: () => string | null;
   readonly confirmShutdown?: typeof confirmRunnerShutdown;
   readonly onUncontainedBoot?: (mode: string) => void;
-  readonly onDeviceAsk?: (deploymentId: DeploymentId, ask: RunnerWorkerDeviceAsk) => void;
-  readonly onDeviceAskClear?: (
-    deploymentId: DeploymentId,
-    requestId: import("@opensteer/core").RequestId,
-  ) => void;
-  readonly onDeviceAsksCleared?: (deploymentId: DeploymentId) => void;
 }
 
 interface RunnerSlot {
@@ -424,9 +409,6 @@ export class LocalRunnerService {
   readonly #confirmShutdown: typeof confirmRunnerShutdown;
   readonly #onUncontainedBoot: LocalRunnerServiceDependencies["onUncontainedBoot"];
   readonly #onFinishingSignIn: LocalRunnerServiceDependencies["onFinishingSignIn"];
-  readonly #onDeviceAsk: LocalRunnerServiceDependencies["onDeviceAsk"];
-  readonly #onDeviceAskClear: LocalRunnerServiceDependencies["onDeviceAskClear"];
-  readonly #onDeviceAsksCleared: LocalRunnerServiceDependencies["onDeviceAsksCleared"];
 
   constructor(config: DesktopConfiguration, dependencies: LocalRunnerServiceDependencies) {
     this.#log =
@@ -484,17 +466,7 @@ export class LocalRunnerService {
     this.#confirmShutdown = dependencies.confirmShutdown ?? confirmRunnerShutdown;
     this.#onUncontainedBoot = dependencies.onUncontainedBoot;
     this.#onFinishingSignIn = dependencies.onFinishingSignIn;
-    this.#onDeviceAsk = dependencies.onDeviceAsk;
-    this.#onDeviceAskClear = dependencies.onDeviceAskClear;
-    this.#onDeviceAsksCleared = dependencies.onDeviceAsksCleared;
     this.#unsubscribeTargets = this.#targets.subscribe(() => void this.reconcile());
-  }
-
-  async assertComputerAppSetupTarget(requestInput: ComputerAppSetupRequest): Promise<void> {
-    const request = ComputerAppSetupRequestSchema.parse(requestInput);
-    const target = await this.checkComputerUseRunnerTarget(request.deploymentId, request.runnerId);
-    if (!target.local)
-      throw new Error("Computer app setup does not target this Mac's current enrolled Runner");
   }
 
   async checkComputerUseRunnerTarget(
@@ -2415,14 +2387,6 @@ export class LocalRunnerService {
                 this.#emit();
                 return;
               }
-              if (parsed.data.type === "runner.worker.device-ask") {
-                this.#onDeviceAsk?.(target.deploymentId, parsed.data.ask);
-                return;
-              }
-              if (parsed.data.type === "runner.worker.device-ask.clear") {
-                this.#onDeviceAskClear?.(target.deploymentId, parsed.data.requestId);
-                return;
-              }
               const messageGeneration = ++statusGeneration;
               switch (parsed.data.type) {
                 case "runner.worker.connected": {
@@ -2531,7 +2495,6 @@ export class LocalRunnerService {
                     return;
                   }
                   if (slot.child !== child) return;
-                  this.#onDeviceAsksCleared?.(target.deploymentId);
                   this.#restartPolicies.get(target.deploymentId)?.dispose();
                   slot.state = "starting";
                   slot.detail = "Reconnecting this Mac to the Host…";
@@ -2539,7 +2502,6 @@ export class LocalRunnerService {
                   break;
                 case "runner.worker.revoked": {
                   if (slot.child !== child) return;
-                  this.#onDeviceAsksCleared?.(target.deploymentId);
                   // The web revokes at the Host first and calls this app second.
                   // Either order ends here, so a removal that never reached this
                   // Mac — the app was closed, the call failed — still finishes.
@@ -2571,7 +2533,6 @@ export class LocalRunnerService {
           });
           child.on("exit", (code) => {
             if (slot.child !== child || tearingDown) return;
-            this.#onDeviceAsksCleared?.(target.deploymentId);
             if (!startupSettled) {
               fail(new Error(`The Runner stopped before it was ready (exit ${code}).`));
               return;

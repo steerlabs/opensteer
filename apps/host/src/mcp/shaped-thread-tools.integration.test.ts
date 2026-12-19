@@ -174,7 +174,7 @@ function setup(storeFixture: StoreFixture, f: Fixture) {
     browserSources: {} as never,
     savedLogins: {} as never,
     deviceAccess: {} as never,
-    machineFullDiskAccess: {} as never,
+    needAsk: {} as never,
     execution: personalTestExecution(store, f),
   });
   const caller: RunCaller = {
@@ -542,6 +542,12 @@ describeStore("agents answering task questions", (it) => {
       "harness.input": { kind: "harness.input" },
       "harness.approval": { kind: "harness.approval" },
       "browser.access": { kind: "browser.access", reason, suggestion: { kind: "user_choice" } },
+      "machine.full-disk-access": {
+        kind: "machine.full-disk-access",
+        machineId: createId("device"),
+        machineName: "Mac",
+        reason,
+      },
       "browser.sign-in": {
         kind: "browser.sign-in",
         reason,
@@ -574,12 +580,6 @@ describeStore("agents answering task questions", (it) => {
         machineId: DeviceIdSchema.parse(s.f.runnerId),
         machineName: "Mac",
         access: "files",
-      },
-      "machine.full-disk-access": {
-        kind: "machine.full-disk-access",
-        reason,
-        machineId: DeviceIdSchema.parse(s.f.runnerId),
-        machineName: "Mac",
       },
       "computer.app.access": {
         kind: "computer.app.access",

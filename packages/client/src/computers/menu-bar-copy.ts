@@ -46,7 +46,7 @@ export const menuBarCopy = {
   "menubar.switch.on": "On",
   "menubar.switch.fixedHome": "Always on. Opensteer lives on this computer.",
   "menubar.switch.fixed": "Always on",
-  "menubar.switch.needsMacos": "On · needs macOS permission",
+  "menubar.switch.needsMacos": "On · macOS blocks some of it",
   "menubar.switch.unavailable": "That switch can’t be changed from here right now.",
   "menubar.switch.conflict": "This changed on another device. The switches show what’s set now.",
   "menubar.stopAll": "Stop everything on this Mac",

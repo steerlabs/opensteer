@@ -1,5 +1,6 @@
 import {
   computerUseDefinitionId,
+  fullDiskAccessOf,
   hasReportedDeviceFacts,
   isPhoneDisplayDefinitionId,
   runnerRunsItsDeployment,
@@ -532,13 +533,7 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
       fullDiskAccess:
         runner.ownedByViewer === false && runner.ownerKind === "user"
           ? null
-          : (runner.modules.shell?.fullDiskAccess ??
-            (runner.facts?.permissions["full-disk-access"] === "granted"
-              ? true
-              : runner.facts?.permissions["full-disk-access"] === "denied" ||
-                  runner.facts?.permissions["full-disk-access"] === "needs_restart"
-                ? false
-                : null)),
+          : fullDiskAccessOf(runner.facts),
       id: runner.id,
       kind: deviceKind({
         main: personalMain,

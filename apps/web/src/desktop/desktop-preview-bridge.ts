@@ -5,7 +5,14 @@ import {
 import { assertDeviceSessionAllowed } from "@opensteer/client/computers";
 import { hostApi, type HostApiClient, type PasswordSignInCard } from "@opensteer/protocol";
 import type { PasswordSignInAccount } from "@opensteer/client/host";
-import { createId, DeploymentIdSchema, RunnerIdSchema } from "@opensteer/core";
+import {
+  computerUseMacPermissions,
+  createId,
+  DeploymentIdSchema,
+  MacPermissionSchema,
+  RunnerIdSchema,
+  type DevicePermissionsMap,
+} from "@opensteer/core";
 import {
   DesktopDownloadSchema,
   DesktopDownloadTargetSchema,
@@ -38,7 +45,9 @@ import {
   type DesktopPersonalAccountLinkStatus,
   type OpensteerDesktopBridge,
   type DeploymentAccessSnapshot,
-  type DesktopComputerAppSetup,
+  DesktopPermissionGuideStepSchema,
+  type DesktopDevicePermissions,
+  type DesktopPermissionGuide,
 } from "@opensteer/protocol/desktop";
 
 import { previewPersonalHost, previewDate } from "./preview-personal-host.js";
@@ -74,20 +83,34 @@ interface DesktopPreviewBridgeOptions {
   };
 }
 
-/** The setup panel's preview: Messages, with this app switched on as the wrong row. */
-let previewSetup: DesktopComputerAppSetup | null = {
-  appIconPng: null,
-  appName: "Opensteer",
-  definitionId: "apple-messages",
-  helperReachable: true,
-  phase: "offer",
-  steps: [
-    { grant: "full-disk-access", kind: "settings", state: "current" },
-    { grant: "automation", kind: "ask", state: "waiting" },
-  ],
-  targetName: "Messages",
-  thisAppHasFullDiskAccess: true,
-};
+/**
+ * The guide, as `&guide=<step>` draws it: `&permission=` is the one being turned on, and `&on=`
+ * the ones already on, of `&covers=` (the two Computer Use takes unless it says otherwise).
+ */
+function previewGuide(search: string): DesktopPermissionGuide | null {
+  const query = new URLSearchParams(search);
+  const listed = (name: string) =>
+    (query.get(name) ?? "")
+      .split(",")
+      .flatMap((key) => MacPermissionSchema.safeParse(key).data ?? []);
+  const step = DesktopPermissionGuideStepSchema.safeParse(query.get("guide")).data;
+  if (!step) return null;
+  const permission = listed("permission")[0] ?? "screen-recording";
+  const covers = listed("covers");
+  const on = listed("on");
+  return {
+    app: {
+      iconPng: null,
+      name: permission === "full-disk-access" ? "Opensteer" : "Opensteer Computer Use",
+    },
+    permission,
+    permissions: (covers.length > 0 ? covers : computerUseMacPermissions).map((key) => ({
+      on: on.includes(key),
+      permission: key,
+    })),
+    step,
+  };
+}
 
 /**
  * An explicit development-only simulator for browser rendering of the
@@ -259,6 +282,12 @@ export function desktopPreviewBridge(
   }
 
   const passwordsListeners = new Set<(status: DesktopPasswordsStatus) => void>();
+  const permissionListeners = new Set<(state: DesktopDevicePermissions) => void>();
+  const previewPermissions: DevicePermissionsMap = {
+    accessibility: "denied",
+    "full-disk-access": "denied",
+    "screen-recording": "granted",
+  };
   const passwords = previewPasswordsStatus(search);
 
   const localExecutionListeners = new Set<(status: DesktopLocalExecutionStatus) => void>();
@@ -494,16 +523,6 @@ export function desktopPreviewBridge(
     readAgentPhoneArtifact: async () => null,
     onUsbDeviceChoice: () => () => undefined,
     chooseUsbDevice: async () => undefined,
-    openComputerAppSetup: async () => ({ opened: true }),
-    computerAppSetupStatus: async () => ({ setup: previewSetup }),
-    computerAppSetupBegin: async () => {
-      previewSetup = previewSetup && { ...previewSetup, phase: "steps" };
-    },
-    computerAppSetupShowAgain: async () => undefined,
-    computerAppSetupStartDrag: async () => undefined,
-    closeComputerAppSetup: async () => {
-      previewSetup = null;
-    },
 
     addDirect: async (input) => {
       const parsed = DesktopAddDirectRouteInputSchema.parse(input);
@@ -646,20 +665,21 @@ export function desktopPreviewBridge(
       return { connectionId };
     },
 
-    // The preview has no macOS grant to read, and no pane or panel to open:
-    // the four Full access calls answer without a Mac behind them.
-    checkFullDiskAccess: async () => ({ granted: false }),
-    // The computer-use panels, as the preview shows them: the permissions
-    // card with Screen Recording already on, and an approval for Notes as the
-    // picker asks it, or `&approval=task` as a task asks it, or
-    // `&approval=policy` for turning automatic approval on.
-    closeComputerUsePermissionsPanel: async () => undefined,
-
-    computerUseOpenSystemSettings: async () => undefined,
-    computerUsePermissionsGet: async () => ({
-      accessibility: "denied" as const,
-      screenRecording: "granted" as const,
-    }),
+    // A Mac with Screen Recording already on, whose Turn on answers itself after a moment.
+    devicePermissions: async () => ({ permissions: { ...previewPermissions } }),
+    onDevicePermissionsChanged: (listener) => subscribe(permissionListeners, listener),
+    turnOnPermissions: async ({ permissions }) => {
+      setTimeout(() => {
+        for (const key of permissions) previewPermissions[key] = "granted";
+        for (const listener of permissionListeners)
+          listener({ permissions: { ...previewPermissions } });
+      }, 900);
+    },
+    permissionGuide: async () => previewGuide(search),
+    onPermissionGuideChanged: () => () => undefined,
+    permissionGuideStartDrag: async () => undefined,
+    permissionGuideClose: async () => undefined,
+    permissionGuideFit: async () => undefined,
     computerUseLockedUseStatus: async () => ({
       state: "unavailable" as const,
       detail: "Locked Use is available only in the installed macOS app.",
@@ -668,18 +688,6 @@ export function desktopPreviewBridge(
       state: "unavailable" as const,
       detail: "Locked Use is available only in the installed macOS app.",
     }),
-    computerUsePermissionsRequest: async () => ({
-      accessibility: "denied" as const,
-      screenRecording: "granted" as const,
-    }),
-    openComputerUsePermissionsPanel: async () => ({ opened: true as const }),
-    deviceAsksGet: async () => ({ asks: [] }),
-    onDeviceAsksChanged: () => () => undefined,
-    deviceAskOpenSettings: async () => ({ opened: true }),
-    deviceAskDismiss: async () => undefined,
-    relaunchApp: async () => undefined,
-    requestFullDiskAccess: async () => ({ opened: true }),
-    closeFullDiskAccessPanel: async () => undefined,
 
     // Opensteer Passwords, set up and on, or the state `&passwords=` names;
     // a sign-in card on this Mac

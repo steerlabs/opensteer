@@ -87,9 +87,7 @@ const titlebars = new Set([
   "html.electron-shell :is(.onboarding, .splash, .setup-frame):not(.app-shell *)::before, html.electron-shell :is(.dialog-scrim, .shelf-preview__scrim, .watch-theater, .sidebar-scrim)::before",
   "@media (max-width: 900px) { html.electron-shell .dialog--large:not(:has(.dialog-layer))::after",
   // Panel windows with no titlebar of their own: the card is the whole window.
-  ".full-access-panel",
-  ".cu-panel",
-  ".cas-panel",
+  ".permission-guide",
   ".point-window .point-card",
 ]);
 

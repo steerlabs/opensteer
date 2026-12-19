@@ -7,8 +7,6 @@ import { computerUseHelperAppPath, computerUseHelperRoot } from "../computer-use
 import type { SignedHelperProcess } from "../signed-helpers/signed-helper.js";
 import {
   earlierDataGrantsPath,
-  earlierDataGrantsToNotice,
-  markEarlierDataGrantsNoticed,
   parseProcessTable,
   readEarlierDataGrants,
   systemHelperProcesses,
@@ -184,17 +182,6 @@ describe("upgradeEarlierComputerUseHelper", () => {
 
     expect(mac.events).toEqual([]);
     expect(await readEarlierDataGrants(mac.home)).toBeNull();
-    let asked = false;
-    expect(
-      await earlierDataGrantsToNotice({
-        dataGrants: async () => {
-          asked = true;
-          throw new Error("Opensteer Apple Data is not needed here");
-        },
-        homeDirectory: mac.home,
-      }),
-    ).toEqual([]);
-    expect(asked).toBe(false);
   });
 
   it("does nothing in a trial", async () => {
@@ -248,21 +235,6 @@ describe("upgradeEarlierComputerUseHelper", () => {
         "contacts",
         "full-disk-access",
       ]);
-
-      // The notice opens in whichever app reads it first; closed there, neither shows it again.
-      const appleData = async (): Promise<ComputerUseDataGrants> => ({
-        ...oldHelperGrants,
-        contacts: "granted",
-        calendars: "requestable",
-        "full-disk-access": "denied",
-      });
-      expect(
-        await earlierDataGrantsToNotice({ dataGrants: appleData, homeDirectory: mac.home }),
-      ).toEqual(["calendars", "full-disk-access"]);
-      await markEarlierDataGrantsNoticed(mac.home);
-      expect(
-        await earlierDataGrantsToNotice({ dataGrants: appleData, homeDirectory: mac.home }),
-      ).toEqual([]);
     });
   }
 
@@ -298,34 +270,11 @@ describe("upgradeEarlierComputerUseHelper", () => {
     expect(mac.events.filter((event) => event.startsWith("tccutil"))).toHaveLength(5);
     expect(earlierDataGrantsPath(mac.home)).toContain("Computer Use");
   });
-});
 
-describe("earlierDataGrantsToNotice", () => {
-  it("settles by itself when Opensteer Apple Data already holds every recorded grant", async () => {
+  it("records that an old helper held no data grant", async () => {
     const mac = await FakeMac.create();
     await mac.install(11, "old");
-    await mac.upgrade("stable");
-    const everything: ComputerUseDataGrants = {
-      automation: "granted",
-      calendars: "granted",
-      contacts: "granted",
-      "full-disk-access": "granted",
-      reminders: "granted",
-    };
-    let reads = 0;
-    const dataGrants = async () => {
-      reads += 1;
-      return everything;
-    };
 
-    expect(await earlierDataGrantsToNotice({ dataGrants, homeDirectory: mac.home })).toEqual([]);
-    expect(await earlierDataGrantsToNotice({ dataGrants, homeDirectory: mac.home })).toEqual([]);
-    expect(reads).toBe(1);
-  });
-
-  it("shows nothing for a Mac whose old helper held no data grant", async () => {
-    const mac = await FakeMac.create();
-    await mac.install(11, "old");
     await mac.upgrade("stable", {
       grants: {
         automation: "requestable",
@@ -337,14 +286,6 @@ describe("earlierDataGrantsToNotice", () => {
     });
 
     expect(await readEarlierDataGrants(mac.home)).toEqual([]);
-    expect(
-      await earlierDataGrantsToNotice({
-        dataGrants: async () => {
-          throw new Error("not asked");
-        },
-        homeDirectory: mac.home,
-      }),
-    ).toEqual([]);
   });
 });
 

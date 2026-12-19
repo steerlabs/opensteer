@@ -48,7 +48,7 @@ describe("ComputerAppPicker", () => {
               definitionId: "apple-messages",
               operations: [
                 {
-                  detail: "Full Disk Access is required.",
+                  detail: "Messages is off on this Mac.",
                   operation: "query_messages",
                   remedy: "full-disk-access",
                   state: "permission-required",
@@ -61,7 +61,8 @@ describe("ComputerAppPicker", () => {
       onTurnOn,
     });
 
-    expect(container.textContent).toContain("Reading Messages needs macOS Full Disk Access");
+    expect(container.textContent).toContain("Messages is off on Alex's MacBook Pro");
+    expect(container.textContent).toContain("Turn it on from Alex's MacBook Pro.");
     expect(container.textContent).toContain("Review setup");
     expect(
       container.querySelector(`a[href="/settings/devices/${macBook}#computer-app-apple-messages"]`),

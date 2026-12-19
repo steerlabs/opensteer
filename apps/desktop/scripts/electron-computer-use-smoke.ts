@@ -6,20 +6,27 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { app, BrowserWindow, ipcMain, nativeImage, protocol, screen, session } from "electron";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  nativeImage,
+  protocol,
+  screen,
+  session,
+  systemPreferences,
+} from "electron";
 import { z } from "zod";
-import type {
-  ComputerUseDataGrant,
-  ComputerUseDataGrants,
-  ComputerUsePermissions,
-} from "@opensteer/protocol";
+import type { MacPermission } from "@opensteer/core";
+import type { ComputerUsePermissions } from "@opensteer/protocol";
 import { installDesktopAppProtocol, registerDesktopAppScheme } from "../src/app/app-protocol.js";
 import { configureDesktopSession, desktopWebPreferences } from "../src/app/electron-window.js";
 import { DesktopAppOriginPolicy } from "../src/app/navigation-policy.js";
 import { registerDesktopBridge } from "../src/bridge/registration.js";
-import { ComputerUsePermissionsPanel } from "../src/computer-use/computer-use-permissions-panel.js";
-import { ComputerAppSetupGuide } from "../src/computer-app-setup-guide.js";
-import { ComputerAppSetupPanel } from "../src/computer-use/computer-app-setup-panel.js";
+import { DevicePermissions } from "../src/permissions/device-permissions.js";
+import { PermissionGuideWindow } from "../src/permissions/permission-guide-window.js";
+import { PermissionGuide } from "../src/permissions/permission-guide.js";
+import type { SystemSettingsView } from "../src/permissions/system-settings.js";
 import {
   runPasswordsMacJourney,
   stopPasswordsMacProcesses,
@@ -30,8 +37,8 @@ installSmokeGuard("computer-use", 360000);
 
 const smokeDownloads = smokeDesktopDownloads();
 
-// Separate profile and simulated grant reads keep the smoke away from the
-// person's saved deployments, app data, and macOS permission prompts.
+// A separate profile, simulated permissions and a simulated System Settings keep the smoke away
+// from the person's saved deployments, app data and macOS permissions.
 const profile = mkdtempSync(path.join(tmpdir(), "opensteer-consent-smoke-"));
 app.setPath("userData", profile);
 registerDesktopAppScheme(protocol);
@@ -53,7 +60,7 @@ function finish(code: number): void {
   stopPasswordsMacProcesses();
   clearInterval(liveness);
   clearTimeout(watchdog);
-  // This also covers setup failures before run's panel cleanup and the watchdog.
+  // This also covers setup failures before run's own cleanup, and the watchdog.
   try {
     if (app.isReady()) for (const window of BrowserWindow.getAllWindows()) window.destroy();
     rmSync(profile, { recursive: true, force: true });
@@ -81,75 +88,97 @@ async function run(): Promise<void> {
     null,
     smokeDownloads,
   );
-  let permissions: ComputerUsePermissions = { accessibility: "denied", screenRecording: "denied" };
-  let permissionWindow: BrowserWindow | undefined;
-  const permissionRequests: string[] = [];
-  let failNextPermissionRequest = false;
-  const settings: string[] = [];
-  const permissionPanel = new ComputerUsePermissionsPanel({
-    openExternal: async (url) => {
-      settings.push(url);
-    },
-    screen,
-    webPreferences: preferences,
-    windowFactory: (options) => {
-      permissionWindow = new BrowserWindow(options);
-      return permissionWindow;
-    },
-  });
-  // The setup guide over simulated helper grants: the real panel window, the
-  // real bridge, and a helper whose answers the journey decides.
-  let dataGrants: ComputerUseDataGrants = {
-    automation: "requestable",
-    calendars: "granted",
-    contacts: "granted",
-    "full-disk-access": "denied",
-    reminders: "granted",
-  };
-  let thisAppHasFullDiskAccess = false;
-  let failNextDataRequest = false;
-  const dataRequests: ComputerUseDataGrant[] = [];
-  const dataSettings: ComputerUseDataGrant[] = [];
-  const drags: { readonly file: string }[] = [];
+  const screenshots = path.join(
+    process.env.OPENSTEER_JOURNEY_OUT ?? tmpdir(),
+    "opensteer-consent-smoke-screenshots",
+  );
+  await mkdir(screenshots, { recursive: true });
+  try {
+    await dragJourney(guideFixture(bridgeToken, preferences, false), screenshots);
+    await overrideJourney(guideFixture(bridgeToken, preferences, true), screenshots);
+    process.stdout.write(`The permission guide passed. Screenshots: ${screenshots}\n`);
+  } finally {
+    for (const window of BrowserWindow.getAllWindows()) window.destroy();
+    uninstallProtocol();
+  }
+}
+
+/**
+ * The real guide, its real windows and the real bridge, over permissions and a System Settings the
+ * journey decides.
+ */
+function guideFixture(
+  bridgeToken: string,
+  webPreferences: Electron.WebPreferences,
+  asksHowMuch: boolean,
+) {
+  let held: ComputerUsePermissions = { accessibility: "denied", screenRecording: "denied" };
   const helperAppPath = path.join(profile, "Opensteer Computer Use.app");
-  let setupWindow: BrowserWindow | undefined;
-  const setupPanel = new ComputerAppSetupPanel({
-    onClosed: () => void setupGuide.dismiss(),
+  const settings: MacPermission[] = [];
+  const asked: string[] = [];
+  const drags: string[] = [];
+  const opened: BrowserWindow[] = [];
+  let tell: (view: SystemSettingsView) => void = () => undefined;
+  let watching = 0;
+  const notHeldHere = async (): Promise<never> => {
+    throw new Error("The journey turns on Computer Use alone");
+  };
+  const permissions = new DevicePermissions({
+    announce: () => undefined,
+    appleData: { ask: notHeldHere, read: notHeldHere, request: notHeldHere },
+    asksHowMuch,
+    computerUse: {
+      ask: async () => held,
+      off: async () => null,
+      read: async () => held,
+      request: async (pane) => {
+        asked.push(pane);
+        return held;
+      },
+    },
+    fullDiskAccess: notHeldHere,
+    platform: "darwin",
+  });
+  const guideWindow = new PermissionGuideWindow({
+    onClosed: () => guide.close(),
+    returnToSettings: () => undefined,
     screen,
-    webPreferences: preferences,
+    systemPreferences,
+    webPreferences,
     windowFactory: (options) => {
-      setupWindow = new BrowserWindow(options);
-      // A real drag needs a person's pointer; the journey records what main
-      // would drag instead.
-      setupWindow.webContents.startDrag = (item) => {
-        drags.push({ file: String(item.file) });
+      const window = new BrowserWindow(options);
+      // A real drag needs a person's pointer; the journey records what main would drag instead.
+      window.webContents.startDrag = (item) => {
+        drags.push(String(item.file));
       };
-      return setupWindow;
+      opened.push(window);
+      return window;
     },
   });
-  const setupGuide = new ComputerAppSetupGuide({
-    appIcon: async () => null,
-    appName: "Opensteer",
-    dataGrants: async () => dataGrants,
-    helperAppPath,
-    ownFullDiskAccess: async () => thisAppHasFullDiskAccess,
-    openSettings: async (grant) => {
-      dataSettings.push(grant);
+  const guide: PermissionGuide = new PermissionGuide({
+    app: () => ({ file: helperAppPath, name: "Opensteer Computer Use" }),
+    asksHowMuch,
+    finished: () => undefined,
+    icon: async () => null,
+    openSettings: async (permission) => {
+      settings.push(permission);
     },
-    panel: setupPanel,
-    requestDataGrant: async (grant) => {
-      dataRequests.push(grant);
-      if (failNextDataRequest) {
-        failNextDataRequest = false;
-        throw new Error("This Mac's Computer use helper did not answer in time.");
-      }
-      return dataGrants;
+    permissions,
+    watch: ({ changed }) => {
+      watching += 1;
+      tell = changed;
+      return {
+        stop: () => {
+          watching -= 1;
+        },
+      };
     },
+    window: guideWindow,
   });
-  // Register the actual IPC handlers; unrelated desktop services fail if a
-  // consent route unexpectedly starts depending on them.
+  // The actual IPC handlers; unrelated desktop services fail if the guide
+  // unexpectedly starts depending on them.
   const unused = (): never => {
-    throw new Error("Consent panel used an unrelated desktop service");
+    throw new Error("The permission guide used an unrelated desktop service");
   };
   const subscribe = () => () => undefined;
   const unregisterBridge = registerDesktopBridge({
@@ -177,37 +206,24 @@ async function run(): Promise<void> {
     },
     agentPhone: { chooseUsbDevice: unused, readArtifact: unused },
     bridgeToken,
-    computerApps: {
-      dragIcon: async () => nativeImage.createFromPath(path.resolve("dist/web/computer-use.png")),
-      setup: {
-        begin: (input) => setupGuide.begin(input),
-        close: (input) => setupGuide.dismiss(input),
-        dragItem: () => setupGuide.dragItem(),
-        open: (input) => setupGuide.open(input),
-        showAgain: () => setupGuide.openSettings(),
-        status: () => setupGuide.status(),
+    computerUse: { onActivationError: () => undefined },
+    permissions: {
+      read: () => permissions.read(),
+      subscribe: (listener) => permissions.subscribe(listener),
+      turnOn: (wanted) => guide.turnOn(wanted),
+      guide: {
+        close: () => guide.close(),
+        current: () => guide.current(),
+        dragIcon: async () => nativeImage.createFromPath(path.resolve("dist/web/computer-use.png")),
+        dragItem: () => {
+          guideWindow.dragged();
+          return guide.dragItem();
+        },
+        fit: (height) => guideWindow.fit(height),
+        shows: (contents) => guideWindow.shows(contents),
+        subscribe: (listener) => guide.subscribe(listener),
       },
     },
-    computerUse: {
-      onActivationError: () => undefined,
-
-      closePermissionsPanel: async () => permissionPanel.close(),
-      openPermissionsPanel: async () => {
-        await permissionPanel.open();
-      },
-      verifyBundledHelper: async () => undefined,
-      openSystemSettings: (pane) => permissionPanel.openSystemSettings(pane),
-      permissions: async () => permissions,
-      requestPermissions: async (pane) => {
-        permissionRequests.push(pane);
-        if (failNextPermissionRequest) {
-          failNextPermissionRequest = false;
-          throw new Error("simulated permission request failure");
-        }
-        return permissions;
-      },
-    },
-    fullDiskAccess: { check: unused, closePanel: unused, request: unused },
     passwords: {
       open: unused,
       status: unused,
@@ -241,218 +257,137 @@ async function run(): Promise<void> {
       subscribe,
     },
   });
-  const screenshots = path.join(
-    process.env.OPENSTEER_JOURNEY_OUT ?? tmpdir(),
-    "opensteer-consent-smoke-screenshots",
-  );
-  await mkdir(screenshots, { recursive: true });
+  const { workArea } = screen.getPrimaryDisplay();
+  const frame = { x: workArea.x + 40, y: workArea.y + 40, width: 715, height: 560 };
+  return {
+    asked,
+    /** The window the person reads. */
+    card: () => {
+      const window = opened.find((candidate) => !candidate.isDestroyed());
+      assert(window, "The guide has a window");
+      return window;
+    },
+    close: () => {
+      guide.close();
+      unregisterBridge();
+    },
+    /** The move it draws into the list, while it draws it. */
+    drag: () => opened.filter((candidate) => !candidate.isDestroyed())[1],
+    drags,
+    frame,
+    grant: (granted: Partial<ComputerUsePermissions>) => {
+      held = { ...held, ...granted };
+    },
+    guide,
+    isOpen: () => opened.some((window) => !window.isDestroyed()),
+    isOver: () => opened.every((window) => window.isDestroyed()) && watching === 0,
+    /** System Settings as it now stands. */
+    see: (view: Partial<SystemSettingsView> = {}) =>
+      tell({
+        asking: false,
+        away: false,
+        open: true,
+        picker: null,
+        sheets: [],
+        window: frame,
+        ...view,
+      }),
+    settings,
+  };
+}
+
+type GuideFixture = ReturnType<typeof guideFixture>;
+
+/** Up to macOS 27.2: drag the app into each list, and nothing else. */
+async function dragJourney(mac: GuideFixture, screenshots: string): Promise<void> {
   try {
-    await permissionPanel.open();
-    assert(permissionWindow);
-    await rendered(permissionWindow, "Enable Screen Recording");
+    await mac.guide.turnOn(["screen-recording", "accessibility"]);
+    await until(() => mac.settings.length === 1, "System Settings");
+    mac.see();
+    await reads(mac, "Drag this icon into the list");
+    assert.deepEqual(mac.settings, ["screen-recording"], "One page opens, for the first of them");
+    assert.deepEqual(mac.asked, [], "macOS is asked nothing when its page is enough");
+    const card = mac.card();
+    await fits(card);
+    const { x, y } = card.getBounds();
     assert.deepEqual(
-      permissionRequests,
-      [],
-      "Opening the panel must not ask macOS for either grant",
+      { x, y },
+      { x: mac.frame.x + mac.frame.width, y: mac.frame.y + 28 },
+      "It stands right of System Settings",
     );
-    await click(permissionWindow, "Enable Screen Recording");
-    await rendered(permissionWindow, "Open System Settings");
-    assert.deepEqual(settings, [], "The macOS request must not immediately open System Settings");
-    assert.deepEqual(permissionRequests, ["screen-recording"]);
-    await click(permissionWindow, "Open System Settings");
-    await until(() => settings.length > 0, "System Settings action");
-    assert.match(settings[0] ?? "", /Privacy_ScreenCapture$/);
-    await assertPermissionContentFits(permissionWindow, false);
-    await writeFile(
-      path.join(screenshots, "permissions.png"),
-      (await permissionWindow.webContents.capturePage()).toPNG(),
-    );
-    permissions = { accessibility: "denied", screenRecording: "granted" };
-    await rendered(permissionWindow, "Enable Accessibility");
-    assert.deepEqual(permissionRequests, ["screen-recording"]);
-    failNextPermissionRequest = true;
-    await click(permissionWindow, "Enable Accessibility");
-    await until(
-      async () =>
-        Boolean(
-          await permissionWindow?.webContents.executeJavaScript(
-            "document.querySelector('[role=alert]')?.textContent.includes('Could not request Accessibility')",
-          ),
-        ),
-      "permission request failure",
-    );
-    await assertPermissionContentFits(permissionWindow, true);
-    await writeFile(
-      path.join(screenshots, "permissions-error.png"),
-      (await permissionWindow.webContents.capturePage()).toPNG(),
-    );
-    await click(permissionWindow, "Enable Accessibility");
-    await rendered(permissionWindow, "Open System Settings");
-    assert.deepEqual(permissionRequests, ["screen-recording", "accessibility", "accessibility"]);
-    assert.equal(settings.length, 1, "The Accessibility request must not open Settings itself");
-    await click(permissionWindow, "Open System Settings");
-    await until(() => settings.length > 1, "Accessibility System Settings action");
-    assert.match(settings[1] ?? "", /Privacy_Accessibility$/);
-    permissions = { accessibility: "granted", screenRecording: "granted" };
-    await until(
-      async () =>
-        Boolean(
-          await permissionWindow?.webContents.executeJavaScript(
-            "document.body.textContent.includes('Computer use is ready.')",
-          ),
-        ),
-      "permission ready state",
-    );
-    permissions = { accessibility: "denied", screenRecording: "granted" };
-    await rendered(permissionWindow, "Open System Settings");
-    assert.equal(permissionWindow.isDestroyed(), false, "A revoked grant keeps the panel open");
-    permissions = { accessibility: "granted", screenRecording: "granted" };
-    await until(() => permissionWindow?.isDestroyed() === true, "permission completion");
+    await until(() => mac.drag()?.isVisible() === true, "the way into the list");
+    await capture(card, screenshots, "drag");
 
-    // Setting up an app the helper serves: the incident's journey. The wrong
-    // app switched on first, an Automation question answered after the
-    // request that asked it gave up, and the agent's offer.
-    const journey: string[] = [];
-    const panelText = async () =>
-      String(await setupWindow?.webContents.executeJavaScript("document.body.textContent ?? ''"));
-    const capture = async (name: string) => {
-      const window = setupWindow;
-      assert(window && !window.isDestroyed());
-      // The panel fades in when it arrives and shakes when the wrong app
-      // turns on; a picture taken during either is not what the person sees.
-      // The looping pictures inside it never settle, so only finite ones wait.
-      await until(
-        async () =>
-          window.isVisible() &&
-          Boolean(
-            await window.webContents.executeJavaScript(`(() => {
-              const panel = document.querySelector(".cas-panel:not(.cas-panel--empty)");
-              return Boolean(panel) &&
-                getComputedStyle(panel).opacity === "1" &&
-                document.getAnimations().every((animation) =>
-                  animation.playState !== "running" ||
-                  animation.effect?.getComputedTiming().iterations === Infinity);
-            })()`),
-          ),
-        `the setup panel fully shown for ${name}`,
-      );
-      await window.webContents.executeJavaScript(
-        "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
-      );
-      await writeFile(
-        path.join(screenshots, `setup-${name}.png`),
-        (await window.webContents.capturePage()).toPNG(),
-      );
-      journey.push(name);
-    };
-
-    assert.deepEqual(
-      await setupGuide.open({ access: "read-write", definitionId: "apple-messages" }),
-      {
-        opened: true,
-      },
+    await card.webContents.executeJavaScript(
+      "document.querySelector('.permission-guide__app').dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true }))",
     );
-    await until(async () => (await panelText()).includes("Opensteer Computer Use"), "setup row");
-    assert.deepEqual(dataSettings, ["full-disk-access"], "The step's pane opens once, at once");
-    const workArea = screen.getPrimaryDisplay().workArea;
-    const setupBounds = setupWindow?.getBounds();
-    assert(setupBounds);
-    assert(
-      setupBounds.x > workArea.x + workArea.width / 2 &&
-        setupBounds.y > workArea.y + workArea.height / 2,
-      "The panel sits in the bottom-right corner, clear of System Settings' list",
-    );
-    assert.equal(
-      await setupWindow?.webContents.executeJavaScript(
-        "(() => { const name = document.querySelector('.cas-row__name'); return name.scrollWidth <= name.clientWidth; })()",
-      ),
-      true,
-      "The helper's name, which is how the person finds the row, is never cut",
-    );
-    await capture("1-full-disk-access");
+    await until(() => mac.drags.length === 1, "the app dragged");
+    assert.equal(path.basename(mac.drags[0] ?? ""), "Opensteer Computer Use.app");
+    assert.equal(mac.drag()?.isVisible(), false, "Nothing shows the way once the app is in hand");
 
-    thisAppHasFullDiskAccess = true;
-    await until(
-      async () =>
-        Boolean(
-          await setupWindow?.webContents.executeJavaScript(
-            "Boolean(document.querySelector('.cas-row--wrong'))",
-          ),
-        ),
-      "this app struck out",
-    );
-    assert((await panelText()).includes("Opensteer"));
-    await capture("2-wrong-app");
+    mac.see({ away: true });
+    assert.equal(card.isVisible(), false, "It steps aside for another app");
+    mac.see();
+    assert.equal(card.isVisible(), true);
 
-    await setupWindow?.webContents.executeJavaScript(
-      "document.querySelector('.cas-row--drag').dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true }))",
-    );
-    await until(() => drags.length === 1, "helper drag");
-    assert.deepEqual(
-      drags,
-      [{ file: helperAppPath }],
-      "Main drags the installed helper, nothing else",
-    );
+    mac.grant({ screenRecording: "granted" });
+    await reads(mac, "One more to go");
+    await capture(card, screenshots, "one-more");
+    await until(() => mac.settings.length === 2, "the next page");
+    assert.deepEqual(mac.settings, ["screen-recording", "accessibility"]);
+    await reads(mac, "Drag this icon into the list");
+    assert.equal(mac.card(), card, "One window goes through them all");
 
-    await clickLabel(setupWindow, "Show in System Settings");
-    await until(() => dataSettings.length === 2, "pane reopened");
-    assert.deepEqual(dataSettings, ["full-disk-access", "full-disk-access"]);
+    mac.grant({ accessibility: "granted" });
+    await reads(mac, "Computer Use is on");
+    await capture(card, screenshots, "done");
+    await until(mac.isOver, "the guide closes itself");
 
-    failNextDataRequest = true;
-    dataGrants = { ...dataGrants, "full-disk-access": "granted" };
-    await until(() => dataRequests.includes("automation"), "Automation asked");
-    await until(async () => (await panelText()).includes("Don’t Allow"), "macOS question drawn");
-    await capture("3-ask");
-    // The request gave up; the question is still on screen, and so is the step.
-    await delay(2_500);
-    assert((await panelText()).includes("Don’t Allow"), "A timed-out question ends nothing");
-    await clickLabel(setupWindow, "Ask again");
-    await until(
-      () => dataRequests.filter((grant) => grant === "automation").length === 2,
-      "asked again",
-    );
-
-    dataGrants = { ...dataGrants, automation: "granted" };
-    await until(async () => (await panelText()).includes("Done"), "done");
-    await capture("4-done");
-    await until(() => setupWindow?.isDestroyed() === true, "setup panel closes itself");
-
-    // An agent's call found sending missing: offered, not started.
-    dataGrants = { ...dataGrants, automation: "requestable" };
-    const before = dataRequests.length;
-    setupGuide.offerForAgent({ access: "read-write", definitionId: "apple-messages" });
-    await until(() => setupWindow !== undefined && !setupWindow.isDestroyed(), "offer opens");
-    const offerWindow = setupWindow;
-    assert(offerWindow);
-    await rendered(offerWindow, "Set up");
-    assert.equal(dataRequests.length, before, "An offer asks macOS nothing");
-    await capture("5-offer");
-    await click(offerWindow, "Set up");
-    await until(() => dataRequests.length === before + 1, "Set up asks");
-    await clickLabel(setupWindow, "Not now");
-    await until(() => setupWindow?.isDestroyed() === true, "not now closes");
-    setupGuide.offerForAgent({ access: "read-write", definitionId: "apple-messages" });
-    await delay(1_000);
-    assert.equal(setupWindow?.isDestroyed(), true, "Not now keeps that app's offers quiet");
-
-    setupGuide.close();
-    assert.deepEqual(await setupGuide.open({ access: "read", definitionId: "apple-contacts" }), {
-      opened: false,
-    });
-    await writeFile(
-      path.join(screenshots, "setup-journey.json"),
-      `${JSON.stringify({ dataRequests, dataSettings, drags, journey, passed: true }, null, 2)}\n`,
-    );
-
-    process.stdout.write(
-      `Consent renderer, IPC isolation, decisions, withdrawal, crash, close, quit, permission polling and app setup passed. Screenshots: ${screenshots}\n`,
-    );
+    // Not now: the person's own close, from the page.
+    mac.grant({ accessibility: "denied" });
+    await mac.guide.turnOn(["screen-recording", "accessibility"]);
+    await until(() => mac.settings.length === 3, "only what is off");
+    assert.equal(mac.settings[2], "accessibility");
+    mac.see();
+    await reads(mac, "Drag this icon into the list");
+    await click(mac.card(), ".permission-guide__close");
+    await until(mac.isOver, "not now");
+    assert.equal(mac.settings.length, 3, "Nothing opens again by itself");
   } finally {
-    permissionPanel.close();
-    setupGuide.close();
-    for (const window of BrowserWindow.getAllWindows()) window.destroy();
-    unregisterBridge();
-    uninstallProtocol();
+    mac.close();
+  }
+}
+
+/** From macOS 27.3: what macOS's own sheets ask is what the guide says. */
+async function overrideJourney(mac: GuideFixture, screenshots: string): Promise<void> {
+  try {
+    await mac.guide.turnOn(["accessibility"]);
+    await until(() => mac.settings.length === 1, "System Settings");
+    assert.deepEqual(mac.asked, ["accessibility"], "Asking is what lists the app there");
+    const sheet = { x: mac.frame.x + 90, y: mac.frame.y + 60, width: 540 };
+    for (const [name, title, sheets] of [
+      ["add", "Click + under the list", []],
+      ["allow", "Click Override System Protections", [{ ...sheet, height: 420 }]],
+      ["confirm", "Click every red OK", [{ ...sheet, height: 620 }]],
+    ] as const) {
+      mac.see({ sheets });
+      await reads(mac, title);
+      await fits(mac.card());
+      await capture(mac.card(), screenshots, name);
+    }
+    mac.grant({ accessibility: "granted" });
+    await reads(mac, "Computer Use is on");
+    await until(mac.isOver, "the guide closes itself");
+
+    mac.grant({ accessibility: "denied" });
+    await mac.guide.turnOn(["accessibility"]);
+    await until(() => mac.settings.length === 2, "System Settings again");
+    mac.see();
+    await reads(mac, "Click + under the list");
+    mac.see({ open: false, window: null });
+    assert.equal(mac.isOver(), true, "Closing System Settings is not now");
+  } finally {
+    mac.close();
   }
 }
 
@@ -464,65 +399,62 @@ async function until(check: () => boolean | Promise<boolean>, label: string): Pr
   }
 }
 
-async function rendered(window: BrowserWindow, button: string): Promise<void> {
-  await until(
-    async () =>
-      !window.isDestroyed() &&
+/** The guide is on screen with this as what to do. */
+async function reads(mac: GuideFixture, title: string): Promise<void> {
+  await until(async () => {
+    if (!mac.isOpen()) return false;
+    const window = mac.card();
+    return (
       window.isVisible() &&
       !window.webContents.isLoading() &&
       (await window.webContents.executeJavaScript(
-        `Array.from(document.querySelectorAll('button')).some(button => button.textContent === ${JSON.stringify(button)})`,
-      )),
-    button,
-  );
-  await window.webContents.executeJavaScript(
-    "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
+        "document.querySelector('.permission-guide h1')?.textContent ?? null",
+      )) === title
+    );
+  }, title);
+}
+
+/** The window is as tall as its card and the shadow around it, with nothing cut. */
+async function fits(window: BrowserWindow): Promise<void> {
+  await until(
+    async () =>
+      Boolean(
+        await window.webContents.executeJavaScript(`(() => {
+          const card = document.querySelector(".permission-guide");
+          const { bottom, left, right, top } = card.getBoundingClientRect();
+          const below = parseFloat(getComputedStyle(card).marginBottom);
+          return top >= 0 && left >= 0 && right <= innerWidth &&
+            Math.abs(bottom + below - innerHeight) <= 1 && card.scrollHeight <= card.clientHeight;
+        })()`),
+      ),
+    "the window to fit its card",
   );
 }
 
-async function click(window: BrowserWindow, text: string): Promise<void> {
+async function capture(window: BrowserWindow, screenshots: string, name: string): Promise<void> {
+  // The looping pictures never settle, so only what ends is waited for.
+  await until(
+    async () =>
+      Boolean(
+        await window.webContents.executeJavaScript(
+          "document.getAnimations().every((animation) => animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity)",
+        ),
+      ),
+    `${name} to settle`,
+  );
+  await writeFile(
+    path.join(screenshots, `guide-${name}.png`),
+    (await window.webContents.capturePage()).toPNG(),
+  );
+}
+
+async function click(window: BrowserWindow, selector: string): Promise<void> {
   const point = z.object({ x: z.number(), y: z.number() }).parse(
     await window.webContents.executeJavaScript(`(() => {
-    const button = Array.from(document.querySelectorAll('button')).find(button => button.textContent === ${JSON.stringify(text)});
-    const bounds = button.getBoundingClientRect();
+    const bounds = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
     return { x: Math.round(bounds.x + bounds.width / 2), y: Math.round(bounds.y + bounds.height / 2) };
   })()`),
   );
   window.webContents.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, ...point });
   window.webContents.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, ...point });
-}
-
-async function clickLabel(window: BrowserWindow | undefined, label: string): Promise<void> {
-  assert(window && !window.isDestroyed(), `No window for ${label}`);
-  const point = z.object({ x: z.number(), y: z.number() }).parse(
-    await window.webContents.executeJavaScript(`(() => {
-    const button = document.querySelector(${JSON.stringify(`[aria-label="${label}"]`)});
-    const bounds = button.getBoundingClientRect();
-    return { x: Math.round(bounds.x + bounds.width / 2), y: Math.round(bounds.y + bounds.height / 2) };
-  })()`),
-  );
-  window.webContents.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, ...point });
-  window.webContents.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, ...point });
-}
-
-async function assertPermissionContentFits(window: BrowserWindow, error: boolean): Promise<void> {
-  assert.equal(
-    await window.webContents.executeJavaScript(`(() => {
-      const panel = document.querySelector('.cu-panel');
-      const panelBounds = panel?.getBoundingClientRect();
-      const selectors = ['.cu-panel__headline', '.cu-panel__grants', '.cu-panel__dismiss',
-        ${error ? "'[role=alert]'" : "'.cu-panel__sub'"}];
-      return Boolean(panel && panelBounds && panel.scrollTop === 0 &&
-        panelBounds.top >= 0 && panelBounds.bottom <= innerHeight &&
-        selectors.every(selector => {
-          const element = document.querySelector(selector);
-          if (!element) return false;
-          const bounds = element.getBoundingClientRect();
-          return bounds.top >= panelBounds.top && bounds.bottom <= panelBounds.bottom &&
-            bounds.left >= panelBounds.left && bounds.right <= panelBounds.right;
-        }));
-    })()`),
-    true,
-    `The ${error ? "error" : "permission"} state must keep its heading, rows, and dismissal visible`,
-  );
 }

@@ -123,16 +123,19 @@ final class GrantReadingTests: XCTestCase {
     XCTAssertEqual(messages.checks, 0)
   }
 
-  // MARK: - Full Disk Access
+  // MARK: - Grants given after launch
 
-  func testFullDiskAccessThisProcessHasNeverStartsAProbe() async {
-    let probe = FakeFullDiskAccessProbe(thisProcess: .granted, fresh: .granted)
-    let grant = FullDiskAccessGrant(probe: probe)
-    let state = await grant.state()
-    XCTAssertEqual(state, .granted)
-    XCTAssertEqual(probe.freshProbes, 0)
-    let waiting = await grant.awaitingRestart
-    XCTAssertFalse(waiting)
+  func testWhatThisProcessHoldsNeverStartsAnother() async {
+    for own in [DataGrantState.granted, .requestable, .unknown] {
+      let fresh = FakeFreshGrants([.calendars])
+      let grants = GrantsAfterLaunch(fresh: fresh.read)
+      let reader = DataGrantReader(afterLaunch: grants, thisProcess: { _ in own })
+      let state = await reader.state(of: .calendars)
+      XCTAssertEqual(state, own)
+      XCTAssertEqual(fresh.reads, 0)
+      let waiting = await reader.awaitingRestart(.calendars)
+      XCTAssertFalse(waiting)
+    }
   }
 
   /// The person switched it on after this process started: macOS applies it
@@ -140,43 +143,40 @@ final class GrantReadingTests: XCTestCase {
   /// restarted, and until it has, the grant reads as this process has it, so
   /// nothing reports success before a read can succeed — however many reads
   /// race to find it.
-  func testFullDiskAccessGivenAfterLaunchAsksOnceForARestartAndReadsDeniedUntilThen() async {
-    let probe = FakeFullDiskAccessProbe(thisProcess: .denied, fresh: .granted)
-    let grant = FullDiskAccessGrant(probe: probe)
+  func testGrantsGivenAfterLaunchAskOnceForARestartAndReadDeniedUntilThen() async {
+    let given: Set<DataGrant> = [.calendars, .contacts, .fullDiskAccess, .reminders]
+    let fresh = FakeFreshGrants(given)
+    let grants = GrantsAfterLaunch(fresh: fresh.read)
+    let reader = DataGrantReader(afterLaunch: grants, thisProcess: { _ in .denied })
     let restarts = Counter()
-    await grant.whenGrantedAfterLaunch { restarts.increment() }
-    async let first = grant.state()
-    async let second = grant.state()
-    let states = await [first, second]
-    let third = await grant.state()
-    XCTAssertEqual(states, [.denied, .denied])
-    XCTAssertEqual(third, .denied)
-    let waiting = await grant.awaitingRestart
-    XCTAssertTrue(waiting)
+    await grants.whenFound { restarts.increment() }
+    await withTaskGroup(of: DataGrantState.self) { group in
+      for grant in Array(given) + Array(given) { group.addTask { await reader.state(of: grant) } }
+      for await state in group { XCTAssertEqual(state, .denied) }
+    }
+    for grant in given {
+      let waiting = await reader.awaitingRestart(grant)
+      XCTAssertTrue(waiting, grant.rawValue)
+    }
     XCTAssertEqual(restarts.value, 1)
-    XCTAssertEqual(probe.freshProbes, 1)
+    XCTAssertEqual(fresh.reads, 1)
   }
 
-  func testFullDiskAccessStillOffIsDeniedAndProbedAtMostOncePerInterval() async {
-    let probe = FakeFullDiskAccessProbe(thisProcess: .denied, fresh: .denied)
+  func testOneStillOffIsDeniedAndLookedForAtMostOncePerInterval() async {
+    let fresh = FakeFreshGrants([.reminders])
     let clock = TestClock()
-    let grant = FullDiskAccessGrant(probe: probe, freshInterval: 1, now: { clock.now })
+    let grants = GrantsAfterLaunch(fresh: fresh.read, interval: 1, now: { clock.now })
+    let reader = DataGrantReader(afterLaunch: grants, thisProcess: { _ in .denied })
     for _ in 0..<5 {
-      let state = await grant.state()
+      let state = await reader.state(of: .fullDiskAccess)
       XCTAssertEqual(state, .denied)
     }
-    XCTAssertEqual(probe.freshProbes, 1)
+    let waiting = await reader.awaitingRestart(.fullDiskAccess)
+    XCTAssertFalse(waiting)
+    XCTAssertEqual(fresh.reads, 1)
     clock.advance(1.1)
-    _ = await grant.state()
-    XCTAssertEqual(probe.freshProbes, 2)
-  }
-
-  func testAnOpenFailureThatIsNotTheGrantIsUnknownWithoutAProbe() async {
-    let probe = FakeFullDiskAccessProbe(thisProcess: .unknown, fresh: .granted)
-    let grant = FullDiskAccessGrant(probe: probe)
-    let state = await grant.state()
-    XCTAssertEqual(state, .unknown)
-    XCTAssertEqual(probe.freshProbes, 0)
+    _ = await reader.state(of: .fullDiskAccess)
+    XCTAssertEqual(fresh.reads, 2)
   }
 }
 
@@ -267,25 +267,19 @@ final class FakeMessagesApp: AutomationTarget, @unchecked Sendable {
   }
 }
 
-final class FakeFullDiskAccessProbe: FullDiskAccessProbing, @unchecked Sendable {
+final class FakeFreshGrants: @unchecked Sendable {
   private let lock = NSLock()
-  private let inProcess: DataGrantState
-  private let fresh: DataGrantState
-  private var freshCount = 0
+  private let held: Set<DataGrant>
+  private var count = 0
 
-  init(thisProcess: DataGrantState, fresh: DataGrantState) {
-    inProcess = thisProcess
-    self.fresh = fresh
-  }
+  init(_ held: Set<DataGrant>) { self.held = held }
 
-  var freshProbes: Int { lock.withLock { freshCount } }
+  var reads: Int { lock.withLock { count } }
 
-  func thisProcess() -> DataGrantState { inProcess }
-
-  func freshProcess() async -> DataGrantState {
+  @Sendable func read() async -> Set<DataGrant> {
     lock.withLock {
-      freshCount += 1
-      return fresh
+      count += 1
+      return held
     }
   }
 }

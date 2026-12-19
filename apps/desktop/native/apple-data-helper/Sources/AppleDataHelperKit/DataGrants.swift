@@ -90,24 +90,24 @@ final class EventKitGrants: Sendable {
 
 /// The grants as macOS reports them to this process.
 ///
-/// Nothing here runs on the caller's thread for long: Automation and Full
-/// Disk Access are their own actors, which take macOS's slow answers off the
-/// main actor, and Contacts and EventKit report authorization at once.
+/// Nothing here runs on the caller's thread for long: Automation and a fresh
+/// process's answers are actors of their own, which take what is slow off the
+/// main actor, and macOS reports the rest at once.
 public struct DataGrantReader: DataGrantReading {
   public static let standard = DataGrantReader()
 
   private let automation: MessagesAutomation
-  private let fullDiskAccess: FullDiskAccessGrant
-  private let eventKit: EventKitGrants
+  private let afterLaunch: GrantsAfterLaunch
+  private let thisProcess: @Sendable (DataGrant) -> DataGrantState
 
   init(
     automation: MessagesAutomation = .shared,
-    fullDiskAccess: FullDiskAccessGrant = .shared,
-    eventKit: EventKitGrants = .shared
+    afterLaunch: GrantsAfterLaunch = .shared,
+    thisProcess: @escaping @Sendable (DataGrant) -> DataGrantState = Self.stateInThisProcess
   ) {
-    self.eventKit = eventKit
     self.automation = automation
-    self.fullDiskAccess = fullDiskAccess
+    self.afterLaunch = afterLaunch
+    self.thisProcess = thisProcess
   }
 
   public func current() async -> DataGrants {
@@ -123,12 +123,11 @@ public struct DataGrantReader: DataGrantReading {
   }
 
   public func state(of grant: DataGrant) async -> DataGrantState {
-    switch grant {
-    case .automation: return await automation.state()
-    case .fullDiskAccess: return await fullDiskAccess.state()
-    case .contacts: return Self.state(CNContactStore.authorizationStatus(for: .contacts))
-    case .calendars, .reminders: return eventKit.state(grant)
-    }
+    // Automation is the one macOS answers a running process anew.
+    if grant == .automation { return await automation.state() }
+    let state = thisProcess(grant)
+    if state == .denied { await afterLaunch.look(for: grant) }
+    return state
   }
 
   public func request(_ grant: DataGrant) async -> DataGrants {
@@ -141,13 +140,27 @@ public struct DataGrantReader: DataGrantReading {
     case .contacts:
       _ = try? await CNContactStore().requestAccess(for: .contacts)
     case .calendars, .reminders:
-      await eventKit.request(grant)
+      await EventKitGrants.shared.request(grant)
     }
     return await current()
   }
 
   public func awaitingRestart(_ grant: DataGrant) async -> Bool {
-    grant == .fullDiskAccess ? await fullDiskAccess.awaitingRestart : false
+    await afterLaunch.awaitingRestart.contains(grant)
+  }
+
+  static func heldByThisProcess() -> Set<DataGrant> {
+    Set(DataGrant.allCases.filter { $0 != .automation && stateInThisProcess($0) == .granted })
+  }
+
+  /// As macOS settled it for this process, which can be from when it started.
+  private static func stateInThisProcess(_ grant: DataGrant) -> DataGrantState {
+    switch grant {
+    case .automation: return .unknown
+    case .fullDiskAccess: return FullDiskAccess.state()
+    case .contacts: return state(CNContactStore.authorizationStatus(for: .contacts))
+    case .calendars, .reminders: return EventKitGrants.shared.state(grant)
+    }
   }
 
   /// A limited Contacts grant still reads what the person chose to share.

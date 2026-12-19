@@ -25,7 +25,6 @@ export const runToolMaxDelegationDepth = agentDelegationMaxDepth;
 export type RunToolAction =
   | "assignment.cancel"
   | "device.access.request"
-  | "machine.full-disk-access.request"
   | "browser.access.request"
   | "browser.sign-in"
   | "browser.profile.create"
@@ -121,7 +120,6 @@ export interface WatchControlAdmissionResult {
 const actionClasses: Readonly<Record<RunToolAction, RunToolActionClass>> = {
   "assignment.cancel": "assignment.cancel",
   "device.access.request": "device.access.request",
-  "machine.full-disk-access.request": "machine.full-disk-access.request",
   "browser.access.request": "browser.access.request",
   "browser.sign-in": "browser.sign-in",
   "browser.profile.create": "browser.profile.create",

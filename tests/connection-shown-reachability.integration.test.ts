@@ -95,12 +95,6 @@ integration("what a connection is shown", () => {
       },
     ],
     ["the device is offline", (w) => w.computer.close()],
-    [
-      "a macOS permission is missing",
-      async (w) => {
-        w.helper.grants.calendars = "requestable";
-      },
-    ],
     ["the helper is not running", (w) => w.computer.disconnectModule()],
   ];
 
@@ -198,6 +192,74 @@ integration("what a connection is shown", () => {
       expect(await w.waitingRequests()).toEqual([]);
     },
   );
+
+  it("gives a connected agent the page that turns on a macOS permission, and asks for it in the task of a Run that calls", async () => {
+    const w = await world();
+    const agent = keep(
+      await connectAgent(w.host, grantOf(w.profileId, { calendar: w.calendar }), "full-access"),
+    );
+    const run = await dispatchCallerRun(w.host, w.caller, { key: "calendar-off", title: "Plan" });
+    closers.unshift(() => run.complete());
+    const gateway = keep(await integrationGateway(run.integrationTools));
+    const path = pathForms(namespaceOf(w.calendar), "list_events")[0]!;
+    const calls = { path, input: inputOf("list_events") };
+    const listed = async () => {
+      const page = (await agent.call("discover", {
+        id: `tools[${JSON.stringify(namespaceOf(w.calendar))}]`,
+      })) as { structuredContent: { items?: { id: string; blocked?: unknown }[] } };
+      const search = (await gateway.call("plugin_search", { query: "calendar" })) as {
+        items: { path: string; blocked?: unknown }[];
+        namespaces: { blocked?: unknown }[];
+      };
+      return {
+        connection: page.structuredContent.items?.find(({ id }) => id === path)?.blocked,
+        run:
+          search.items.find((item) => item.path === path)?.blocked ??
+          search.namespaces.find(({ blocked }) => blocked)?.blocked,
+      };
+    };
+    w.helper.grants.calendars = "requestable";
+    await waitForCondition(async () => {
+      const { connection, run: seen } = await listed();
+      return connection !== undefined && seen !== undefined;
+    });
+
+    const { connection, run: seen } = await listed();
+    const off = { code: "permission_required", message: "Calendar is off on Studio Mac." };
+    expect(connection).toEqual({
+      ...off,
+      next: expect.stringContaining(`/settings/devices/${w.mac}`),
+    });
+    expect(seen).toEqual({ ...off, next: expect.stringContaining("Use plugin_call.") });
+    expect(callError(await agent.call("plugin_call", { calls }))).toEqual(connection);
+    expect(await w.waitingRequests()).toEqual([]);
+
+    const called = gateway.callRaw("plugin_call", { calls });
+    await waitForCondition(async () => (await w.waitingRequests()).length === 1);
+    const requestId = (await w.waitingRequests())[0]!.id;
+    expect(await w.host.store.requests.get(requestId)).toMatchObject({
+      originatingThreadId: run.threadId,
+      presentation: { title: "Calendar is off on Studio Mac" },
+      settlement: {
+        deviceId: w.mac,
+        needs: [{ kind: "os-permission", permission: "calendars" }],
+      },
+    });
+    await testRpcData(
+      w.host.origin,
+      "commands.dispatch",
+      {
+        type: "request.respond",
+        idempotencyKey: randomUUID(),
+        requestId,
+        expectedRevision: (await w.host.store.requests.revision(requestId))!,
+        response: { kind: "external", value: { decision: "declined" } },
+      },
+      { headers: w.host.ownerHeaders },
+    );
+    expect((await called).structuredContent).toMatchObject({ status: "declined", requestId });
+    expect(w.helper.invocations).toEqual([]);
+  });
 
   const statements = statementsSent;
 

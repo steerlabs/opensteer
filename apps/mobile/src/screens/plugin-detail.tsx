@@ -3,6 +3,7 @@ import { useConnectedAgents } from "@opensteer/client/react";
 import { missingAccess, note, useAccessSettings, useOpenAccess } from "./access-settings.js";
 import { pluginSections } from "./plugin-access-sections.js";
 import { usePhonePluginRows } from "../iphone-apps/phone-plugin-rows.js";
+import { useHereDeviceId } from "../computers/here-device.js";
 import {
   pluginEmptyToolsText,
   configurePluginSchedule,
@@ -45,6 +46,7 @@ import {
   type PluginAccess,
 } from "@opensteer/client/plugins";
 import {
+  useHostSelector,
   usePlugin,
   usePluginEngine,
   usePluginScheduleRuns,
@@ -52,7 +54,12 @@ import {
   usePluginWorkflowRuns,
 } from "@opensteer/client/react";
 import { presentClientIssue, type ClientIssue } from "@opensteer/client/feedback";
-import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
+import {
+  devicePermissionsOf,
+  mutationIdempotencyKey,
+  type HostClient,
+  type HostSnapshot,
+} from "@opensteer/client/host";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useLayoutEffect, useState, type ReactNode } from "react";
@@ -75,6 +82,8 @@ import { addressDetail } from "../ui/sentence-parts.js";
 type Workflow = NonNullable<InstalledPluginView["workflows"]>[number];
 const when = (value: string) =>
   new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
 
 /** One plugin, the same sections as on a computer, in the phone's settings rows. */
 export function PluginDetailScreen({
@@ -113,6 +122,8 @@ export function PluginPage(props: {
   const [expanded, expand] = useState<string | null>();
   const open = useOpenAccess(deploymentId);
   const localRows = usePhonePluginRows(deploymentId, pluginId);
+  const here = useHereDeviceId(deploymentId);
+  const machines = useHostSelector(host, selectMachines);
   const plugin = editor?.view.plugins.find((p) => p.pluginId === pluginId);
   const navigation = useNavigation();
   const name = plugin?.name;
@@ -130,6 +141,11 @@ export function PluginPage(props: {
         expand,
         connections: agents.connections ?? undefined,
         localRows,
+        here,
+        permissionsOf: (deviceId) => {
+          const machine = machines?.find((entry) => entry.id === deviceId);
+          return machine ? devicePermissionsOf(machine) : null;
+        },
       }),
     );
     if (agents.readFailed)

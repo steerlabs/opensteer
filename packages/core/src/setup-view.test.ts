@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { DeviceFacts } from "./device-facts.js";
 import { computeSetupView } from "./setup-view.js";
 
 describe("computeSetupView", () => {
@@ -63,44 +64,78 @@ describe("computeSetupView", () => {
     );
   });
 
-  it("reflects persisted Mac permission states factually without a checklist", () => {
-    const view = computeSetupView({
+  const askedWhenNeeded = (
+    machines: readonly {
+      readonly id: string;
+      readonly name: string;
+      readonly facts?: DeviceFacts;
+      readonly status?: "online" | "offline";
+    }[],
+  ) =>
+    computeSetupView({
       homeKind: "mac",
       viewer: "mac",
       harnesses: [{ id: "hin_claude", name: "Claude Code", ready: true }],
-      machines: [
+      machines: machines.map((machine) => ({
+        platform: "macos",
+        status: "online",
+        isHome: false,
+        ...machine,
+      })),
+    })
+      .sections.find((section) => section.id === "askedWhenNeeded")!
+      .rows.filter((row) => row.deviceId)
+      .map((row) => [row.title, row.statusLabel]);
+
+  it("says what is on in macOS, and that a task asks for the rest", () => {
+    expect(
+      askedWhenNeeded([
         {
           id: "mch_mac",
           name: "Studio Mac",
-          platform: "macos",
-          status: "online",
-          isHome: true,
           facts: {
             permissions: {
               accessibility: "granted",
-              "screen-recording": "needs_restart",
+              "screen-recording": "granted",
               "full-disk-access": "denied",
             },
           },
         },
-      ],
-      chromeConnectedCount: 1,
-      pluginCount: 2,
-    });
+      ]),
+    ).toEqual([
+      ["Computer Use", "On"],
+      ["Files and commands", "Asked when needed"],
+    ]);
+  });
 
-    const asked = view.sections.find((section) => section.id === "askedWhenNeeded")!;
-    expect(asked.subtitle).toContain("first time a task needs them");
-    expect(asked.rows.find((row) => row.id === "perm:mch_mac:accessibility")?.statusLabel).toBe(
-      "Allowed",
-    );
-    expect(asked.rows.find((row) => row.id === "perm:mch_mac:screen-recording")?.statusLabel).toBe(
-      "Restart Opensteer",
-    );
-    expect(asked.rows.find((row) => row.id === "perm:mch_mac:full-disk-access")?.statusLabel).toBe(
-      "Asked when needed",
-    );
-    expect(asked.rows.find((row) => row.id === "perm:mch_mac:accessibility")?.locationNote).toBe(
-      null,
-    );
+  it("calls Computer Use on only once the Mac says both of its permissions are", () => {
+    const computerUse = (facts?: DeviceFacts) =>
+      askedWhenNeeded([{ id: "mch_mac", name: "Studio Mac", ...(facts ? { facts } : {}) }])[0];
+    for (const facts of [
+      { permissions: { accessibility: "granted", "screen-recording": "denied" } },
+      { permissions: { accessibility: "granted", "screen-recording": "unknown" } },
+      { permissions: { accessibility: "granted" } },
+      undefined,
+    ] as const)
+      expect(computerUse(facts)).toEqual(["Computer Use", "Asked when needed"]);
+  });
+
+  it("keeps what an offline Mac last said, and names each Mac where there are several", () => {
+    expect(
+      askedWhenNeeded([
+        {
+          id: "mch_studio",
+          name: "Studio Mac",
+          status: "offline",
+          facts: { permissions: { "full-disk-access": "granted" } },
+        },
+        { id: "mch_air", name: "MacBook Air" },
+      ]),
+    ).toEqual([
+      ["Computer Use · Studio Mac", "Asked when needed"],
+      ["Files and commands · Studio Mac", "On"],
+      ["Computer Use · MacBook Air", "Asked when needed"],
+      ["Files and commands · MacBook Air", "Asked when needed"],
+    ]);
   });
 });

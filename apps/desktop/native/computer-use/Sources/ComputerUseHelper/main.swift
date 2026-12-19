@@ -24,6 +24,11 @@ if CommandLine.arguments.dropFirst() == ["--verify-peer"] {
   exit(verified ? EXIT_SUCCESS : EXIT_FAILURE)
 }
 
+if CommandLine.arguments.dropFirst() == [FreshPermissions.argument] {
+  try? FileHandle.standardOutput.write(contentsOf: FreshPermissions.answer())
+  exit(EXIT_SUCCESS)
+}
+
 if CommandLine.arguments.dropFirst() == [HelperReplacement.argument] {
   let prepared = MainActor.assumeIsolated { HelperReplacement.prepare() }
   if !prepared {

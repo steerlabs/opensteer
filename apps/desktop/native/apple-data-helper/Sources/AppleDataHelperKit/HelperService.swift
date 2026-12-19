@@ -100,7 +100,7 @@ public final class HelperService: IPCServerDelegate {
     settle()
   }
 
-  /// Full Disk Access reached this helper's app after this process started,
+  /// A grant reached this helper's app after this process started,
   /// and macOS gives it to the next one.
   func restartForGrant(_ reason: String) {
     Log.permissions.notice("\(reason, privacy: .public)")

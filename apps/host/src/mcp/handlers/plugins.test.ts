@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { opensteer_plugin_list } from "@opensteer/agent-tools/tools";
+import { createId, DeviceIdSchema } from "@opensteer/core";
 import { PluginStore, grantAsHeld } from "@opensteer/database";
 import { agentToolFailureResult } from "@opensteer/agent-tools";
+import { createIntegrationId } from "@opensteer/integration-core";
 import { agentToolFailure } from "../agent-tool-failure.js";
 import type { AgentCaller } from "../agent-caller.js";
+import type { DeviceNeedAnswer } from "../../devices/device-need-ask.js";
+import type { DeviceService } from "../../devices/device-service.js";
 import type { PluginHostProvider } from "../../plugins/engine-protocol.js";
 import { localNamespace } from "../../plugins/provider-names.js";
 import { PluginToolHandlers } from "./plugins.js";
@@ -445,6 +449,162 @@ describe("plugin_call's reason for a tool that is there but cannot run", () => {
   it("tells the reason of the tool the engine names, in its own escaping", async () => {
     expect(await call("read-write", `tools.${namespace}.x%25`)).toContain(write.message);
     expect(await call("read", `tools.${namespace}.x%2525`)).toContain(read.message);
+  });
+});
+
+describe("plugin_call to a device app whose Mac keeps its permission off", () => {
+  const deviceId = DeviceIdSchema.parse(createId("runner"));
+  const requestId = createId("request");
+  const reads = createIntegrationId("connection");
+  const other = createIntegrationId("connection");
+  const off = { code: "permission_required", message: "Messages is off on Studio Mac.", next: "" };
+  type Off = Awaited<ReturnType<DeviceService["appPermissionOff"]>>;
+
+  /** Each path names its app's connection and whether it reads; every call is blocked as listed. */
+  async function call(input: {
+    readonly calls: readonly { id: string; tool: string; readOnly: boolean }[];
+    readonly permissions?: (call: { operation: string; effect: "read" | "write" }) => Off;
+    readonly answers?: readonly Pick<DeviceNeedAnswer, "status" | "text">[];
+    readonly caller?: AgentCaller;
+  }) {
+    const entries = input.calls.map(({ id, tool, readOnly }) => ({
+      plugin: `app_device_${id}`,
+      version: "dpl_1",
+      name: "Messages",
+      tool,
+      readOnly,
+      blocked: off,
+    }));
+    const appPermissionOff = vi.fn(
+      async (asked: { operation: string; effect: "read" | "write" }): Promise<Off> =>
+        input.permissions
+          ? input.permissions(asked)
+          : { machineId: deviceId, permission: "messages", also: ["messages", "contacts"] },
+    );
+    const refused = vi.fn(async (refusal: object) => refusal as never);
+    const answers = [...(input.answers ?? [])];
+    const ask = vi.fn(async () => ({
+      requestId,
+      replayed: false,
+      ...(answers.shift() ?? { status: "ready" as const, text: "Studio Mac is ready." }),
+    }));
+    const execute = vi.fn(async () => ({ status: "completed", result: "Three messages" }));
+    // The person has no rule of their own for this app, so access itself asks nothing.
+    const noRule: object = new Proxy(
+      {},
+      { get: (_, name) => (name === "executeTakeFirst" ? async () => undefined : () => noRule) },
+    );
+    const handlers = new PluginToolHandlers({
+      access: () => ({ database: noRule }),
+      service: {
+        list: async () => [],
+        resolveTools: async () => entries,
+      },
+      authority: {
+        admit: () => ({ caller: "personal", mode: "automatic" }),
+        scoped: (_caller: unknown, work: () => unknown) => work(),
+      },
+      settings: { settings: async () => [] },
+      executions: { execute },
+      devices: { appPermissionOff },
+      needAsk: { refused, ask },
+    } as unknown as PluginToolHandlers["options"]).handlers();
+    const result = await handlers.plugin_call!({
+      caller: input.caller ?? caller,
+      input: {
+        calls: entries.map(({ tool }) => ({ path: `tools.messages.${tool}`, input: {} })),
+        reason: "Find the address",
+      },
+      operationKey: "read-messages",
+    } as never);
+    return { appPermissionOff, refused, ask, execute, result };
+  }
+  const read = { id: reads, tool: "query_messages", readOnly: true };
+  const write = { id: reads, tool: "send_message", readOnly: false };
+
+  it("asks before the call runs, and runs it once when it is on", async () => {
+    const { appPermissionOff, ask, execute, refused, result } = await call({ calls: [read] });
+    expect(appPermissionOff).toHaveBeenCalledExactlyOnceWith({
+      ownerUserId: "user_1",
+      connectionId: reads,
+      operation: "query_messages",
+      effect: "read",
+    });
+    expect(refused).toHaveBeenCalledExactlyOnceWith({
+      code: "permission_required",
+      machineId: deviceId,
+      permission: "messages",
+      also: ["messages", "contacts"],
+    });
+    expect(ask).toHaveBeenCalledExactlyOnceWith(
+      caller,
+      expect.anything(),
+      expect.objectContaining({ tool: "plugin_call", reason: "Find the address" }),
+    );
+    expect(execute).toHaveBeenCalledOnce();
+    expect(result).toEqual({ status: "completed", result: "Three messages" });
+  });
+
+  it("asks for what each call does: a read never for what only a change needs", async () => {
+    const { appPermissionOff } = await call({ calls: [read, write] });
+    expect(
+      appPermissionOff.mock.calls.map(([{ operation, effect }]) => [operation, effect]),
+    ).toEqual([
+      ["query_messages", "read"],
+      ["send_message", "write"],
+    ]);
+  });
+
+  it("asks once for calls that lack the same thing, and again only for another device's", async () => {
+    let on = false;
+    const same = await call({
+      calls: [read, { ...read, tool: "list_threads" }],
+      permissions: () => {
+        if (on) return null;
+        on = true;
+        return { machineId: deviceId, permission: "messages", also: [] };
+      },
+    });
+    expect(same.ask).toHaveBeenCalledOnce();
+    expect(same.execute).toHaveBeenCalledOnce();
+
+    const two = await call({ calls: [read, { ...read, id: other }] });
+    expect(two.ask).toHaveBeenCalledTimes(2);
+    expect(two.execute).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["pending", "pending"],
+    ["declined", "declined"],
+    ["ended", "cancelled"],
+  ] as const)("runs nothing while the Request is %s", async (status, told) => {
+    const text = `Request ${requestId} is ${status}.`;
+    const { ask, execute, result } = await call({
+      calls: [read, { ...read, id: other }],
+      answers: [{ status, text }],
+    });
+    expect(result).toEqual({ requestId, status: told, replayed: false, next: text });
+    expect(ask).toHaveBeenCalledOnce();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("asks nothing for an app outside the grant the task works under", async () => {
+    const { appPermissionOff, ask, refused } = await call({
+      calls: [read],
+      caller: {
+        ...caller,
+        agentConnection: { grant: { scope: "selected", tasks: true, resources: [] } },
+      } as unknown as AgentCaller,
+    });
+    expect(appPermissionOff).not.toHaveBeenCalled();
+    expect(refused).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing when no permission stands in the way any more", async () => {
+    const { ask, execute } = await call({ calls: [read], permissions: () => null });
+    expect(ask).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledOnce();
   });
 });
 

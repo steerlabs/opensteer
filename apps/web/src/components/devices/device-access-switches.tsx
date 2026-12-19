@@ -8,7 +8,7 @@ import {
   type DeviceAllowedRow,
   type DeviceSwitchName,
 } from "@opensteer/client/computers";
-import type { HostClient } from "@opensteer/client/host";
+import { offInMacos, type HostClient } from "@opensteer/client/host";
 import { act, failureWords } from "../use-action.js";
 import { waitingForMacos } from "./device-access.js";
 
@@ -117,7 +117,7 @@ export function DeviceCapabilitiesSection({
   readonly onRevoke: (row: DeviceAllowedRow) => void;
   readonly onSetUse: (on: boolean) => void;
   readonly pending: PendingChange | null;
-  /** What fixes a missing macOS grant, where this window can. */
+  /** What turns on a permission macOS keeps off, or where to. */
   readonly remedy: Readonly<Record<string, ReactNode>>;
 }) {
   const view = deviceCapabilitiesView(machine);
@@ -180,7 +180,7 @@ export function DeviceCapabilitiesSection({
                         <span
                           className={`card__row-detail${waiting ? " device-uses__waiting" : ""}`}
                         >
-                          {revoking ? "Revoking…" : waiting ? "Needs macOS permission" : row.detail}
+                          {revoking ? "Revoking…" : waiting ? offInMacos : row.detail}
                         </span>
                       ) : null}
                     </span>

@@ -107,11 +107,7 @@ integration("personal task delegation lifecycle", () => {
         throw new Error("Unexpected saved login");
       },
     },
-    machineFullDiskAccess: {
-      request: async () => {
-        throw new Error("Unexpected full access request");
-      },
-    },
+    needAsk: { open: unexpected, permission: unexpected },
     browser: {
       createProfile: unexpected,
       closeAgentSession: unexpected,
@@ -2923,32 +2919,30 @@ integration("personal task delegation lifecycle", () => {
       .execute();
   }
   function openDurableRequest(fixture: Fixture, worker: WorkerRun) {
-    return store.requests.create({
-      callId: `machine-approval-${randomUUID()}`,
-      kind: "machine.full-disk-access",
-      mode: "durable",
+    const deviceId = DeviceIdSchema.parse(fixture.lentRunnerId);
+    return store.requests.createDeviceNeedsRequest({
+      callId: `full-disk-access-${randomUUID()}`,
+      deviceId,
+      deviceName: "Lent Mac",
+      title: "Full Disk Access is off on Lent Mac",
+      detail: "Check the retailer policy",
+      needs: [
+        {
+          kind: "os-permission",
+          deviceId,
+          deviceName: "Lent Mac",
+          permission: "full-disk-access",
+          state: "denied",
+          settledOn: "device",
+        },
+      ],
       originatingRunId: worker.runId,
       originatingThreadId: worker.threadId,
-      payload: {
-        kind: "machine.full-disk-access",
-        machineId: DeviceIdSchema.parse(fixture.lentRunnerId),
-        machineName: "Lent Mac",
-        reason: "Check the retailer policy",
-      },
-      presentation: {
-        kind: "external",
-        subject: {
-          id: fixture.lentRunnerId,
-          kind: "machine",
-        },
-        title: "Allow file access",
-      },
       requestedBy: fixture.userId,
-      requiredActor: "requester",
     });
   }
   async function declineRequest(fixture: Fixture, requestId: RequestId) {
-    return store.requests.declineMachineFullDiskAccessRequest({
+    return store.requests.answerPersonQuestion({
       requestId,
       expectedRevision: (await store.requests.revision(requestId))!,
       resolvedBy: fixture.userId,

@@ -47,14 +47,8 @@ const reactRoot = {
     ),
 };
 
-/** The path the desktop's floating Full access panel loads. */
-const fullAccessPanelPath = "/full-access";
-/** The desktop's two computer-use windows: over System Settings, and the approval. */
-const computerUsePermissionsPanelPath = "/computer-use/permissions";
-/** The desktop's setup panel for an app the helper serves, beside System Settings. */
-const computerAppSetupPanelPath = "/computer-app/setup";
-/** The desktop's floating guide panel for live device asks pushed from connected Homes. */
-const deviceAskPanelPath = "/device-ask";
+/** The desktop's guide beside System Settings, and the window showing where its icon is dragged. */
+const permissionGuidePath = "/permission-guide";
 
 async function renderOpensteer(): Promise<void> {
   // Chrome lands here from a link. The fragment is a one-use code: read it once
@@ -72,45 +66,18 @@ async function renderOpensteer(): Promise<void> {
   }
   const nativeBridge = desktopBridge();
   const bridge = nativeBridge ?? (await resolveDesktopPreviewBridge());
-  // The panel is its own window with its own document: one card, the bridge it
-  // drives, and no Host client — nothing about a Deployment belongs in it. The
-  // dev preview bridge reaches it too, so the card can be looked at in a browser.
-  if (bridge && window.location.pathname === fullAccessPanelPath) {
-    const { FullAccessPanel } = await import("./desktop/full-access-panel.js");
-    // Match the app name shown in the macOS permission list.
-    const appName = new URLSearchParams(window.location.search).get("app") ?? "Opensteer";
+  // The guide is its own window with its own document: one card, the bridge it drives, and no Host
+  // client — nothing about a Deployment belongs in it. The dev preview bridge reaches it too, so
+  // the card can be looked at in a browser.
+  if (bridge && window.location.pathname.startsWith(permissionGuidePath)) {
+    const { PermissionGuideDragPage, PermissionGuidePage } =
+      await import("./desktop/permission-guide.js");
+    const Page = window.location.pathname.endsWith("/drag")
+      ? PermissionGuideDragPage
+      : PermissionGuidePage;
     reactRoot.render(
       <StrictMode>
-        <FullAccessPanel appName={appName} bridge={bridge} />
-      </StrictMode>,
-    );
-    return;
-  }
-  if (bridge && window.location.pathname === computerUsePermissionsPanelPath) {
-    const { ComputerUsePermissionsPanel } =
-      await import("./desktop/computer-use-permissions-panel.js");
-    reactRoot.render(
-      <StrictMode>
-        <ComputerUsePermissionsPanel bridge={bridge} />
-      </StrictMode>,
-    );
-    return;
-  }
-  if (bridge && window.location.pathname === computerAppSetupPanelPath) {
-    const { ComputerAppSetupPanel } = await import("./desktop/computer-app-setup-panel.js");
-    reactRoot.render(
-      <StrictMode>
-        <ComputerAppSetupPanel bridge={bridge} />
-      </StrictMode>,
-    );
-    return;
-  }
-  if (bridge && window.location.pathname === deviceAskPanelPath) {
-    const { DeviceAskPanel } = await import("./desktop/device-ask-panel.js");
-    const appName = new URLSearchParams(window.location.search).get("app") ?? "Opensteer";
-    reactRoot.render(
-      <StrictMode>
-        <DeviceAskPanel appName={appName} bridge={bridge} />
+        <Page bridge={bridge} />
       </StrictMode>,
     );
     return;

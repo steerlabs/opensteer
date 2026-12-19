@@ -2450,62 +2450,9 @@ export async function enrollRunnerConnection(
     return connection;
   });
 }
-export async function setRunnerShellFullDiskAccess(
-  database: Kysely<DatabaseSchema>,
-  runnerId: RunnerId,
-  fullDiskAccess: boolean,
-  connectionGeneration?: number,
-): Promise<boolean> {
-  return commitPersonalMutation(database, async (tx, mutation) => {
-    let update = tx
-      .updateTable("runners")
-      .set({
-        moduleDescriptors: sql`jsonb_set(module_descriptors, '{shell,fullDiskAccess}', to_jsonb(${fullDiskAccess}::boolean))`,
-      })
-      .where("id", "=", runnerId)
-      .where("revokedAt", "is", null)
-      .where(sql<boolean>`module_descriptors ? 'shell'`)
-      .where(
-        sql<boolean>`module_descriptors #> '{shell,fullDiskAccess}' IS DISTINCT FROM to_jsonb(${fullDiskAccess}::boolean)`,
-      );
-    if (connectionGeneration !== undefined)
-      update = update.where("connectionGeneration", "=", String(connectionGeneration));
-    const result = await update.returning("id").executeTakeFirst(databaseOperationOptions());
-    if (result) {
-      const fdaState = fullDiskAccess ? "granted" : "denied";
-      const now = new Date();
-      await tx
-        .updateTable("devices")
-        .set({
-          facts: sql<DeviceFacts>`jsonb_set(
-            coalesce(facts, '{}'::jsonb),
-            '{permissions}',
-            coalesce(facts -> 'permissions', '{}'::jsonb) || ${JSON.stringify({ "full-disk-access": fdaState })}::jsonb,
-            true
-          )`,
-          factsReportedAt: now,
-          updatedAt: now,
-        })
-        .where("id", "in", (eb) =>
-          eb
-            .selectFrom("deviceDrivers")
-            .select("deviceId")
-            .where("runnerId", "=", runnerId)
-            .where("role", "=", "self")
-            .where("detachedAt", "is", null),
-        )
-        .where("removedAt", "is", null)
-        .execute(databaseOperationOptions());
-      mutation.bumpResource("machine");
-    }
-    return !!result;
-  });
-}
-
 /**
  * Persists signed last-known facts reported by a device's Runner (`runner.device.facts`),
- * fenced by `connectionGeneration` when given. Also keeps `module_descriptors.shell.fullDiskAccess`
- * synchronized when `full-disk-access` is reported.
+ * fenced by `connectionGeneration` when given.
  */
 export async function recordDeviceFacts(
   database: Kysely<DatabaseSchema>,
@@ -2574,22 +2521,6 @@ export async function recordDeviceFacts(
       .where("removedAt", "is", null)
       .execute(databaseOperationOptions());
 
-    const fda = merged.permissions["full-disk-access"];
-    if (fda === "granted" || fda === "denied") {
-      const fdaBool = fda === "granted";
-      await tx
-        .updateTable("runners")
-        .set({
-          moduleDescriptors: sql`jsonb_set(module_descriptors, '{shell,fullDiskAccess}', to_jsonb(${fdaBool}::boolean))`,
-        })
-        .where("id", "=", runnerId)
-        .where("revokedAt", "is", null)
-        .where(sql<boolean>`module_descriptors ? 'shell'`)
-        .where(
-          sql<boolean>`module_descriptors #> '{shell,fullDiskAccess}' IS DISTINCT FROM to_jsonb(${fdaBool}::boolean)`,
-        )
-        .execute(databaseOperationOptions());
-    }
     if (changed) mutation.bumpResource("machine");
     return { changed, deviceId: row.deviceId, facts: merged };
   });

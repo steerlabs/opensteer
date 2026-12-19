@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   accessCopy,
@@ -19,6 +19,7 @@ import {
   allTools,
   decideAccess,
   deviceThingDecision,
+  type DevicePermissionsMap,
   type RuledDevice,
   type ThreadAccessMode,
 } from "@opensteer/core";
@@ -32,6 +33,7 @@ import { AgentRules } from "./agent.js";
 import { DevicePluginRules, PluginRules, PluginRulesList } from "./plugins.js";
 import { AlreadyOn, applySetupRules } from "./setup.js";
 import * as here from "../computers/here.js";
+import { desktopWithPermissions } from "../devices/device-permissions.test-support.js";
 import { searchSettings } from "../settings/settings-search.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -40,7 +42,7 @@ let root: Root;
 let client: MockHostClient;
 const bridge = {
   pickFolder: vi.fn(async () => ({ path: "/Users/Alex/Taxes" })),
-  openComputerAppSetup: vi.fn(async () => ({ opened: true })),
+  ...desktopWithPermissions({}).bridge,
 } as unknown as OpensteerDesktopBridge;
 afterEach(() => {
   act(() => root?.unmount());
@@ -53,17 +55,23 @@ function start() {
   client = new MockHostClient({ accessRulesAvailable: true, latencyMs: 0 });
   return client;
 }
-async function mount(view: ReactNode) {
+async function mount(view: ReactNode, shown?: ShownIn) {
   const node = document.createElement("div");
   document.body.append(node);
   root = createRoot(node);
-  await render(view);
+  await render(view, shown);
 }
-async function render(view: ReactNode) {
+/** What differs from this file's own window. */
+interface ShownIn {
+  readonly desktopBridge?: object;
+  readonly snapshot?: ReturnType<MockHostClient["getSnapshot"]>;
+}
+async function render(view: ReactNode, shown: ShownIn = {}) {
   const shell = {
     hostClient: client,
     snapshot: client.getSnapshot(),
-    desktopBridge: bridge,
+    ...shown,
+    desktopBridge: { ...bridge, ...shown.desktopBridge },
   } as unknown as ShellContext;
   await act(async () =>
     root.render(
@@ -640,60 +648,140 @@ it("follows a running approval to a failed save without showing Allow again", as
   expect(read).toHaveBeenCalledTimes(2);
 });
 
-it("shows Set up on a built-in permission need on this Mac, but plain text only for an update need", async () => {
+/** Each Turn on shown, by the thing it turns on. */
+const turnOns = () =>
+  [...document.querySelectorAll<HTMLButtonElement>('button[aria-label^="Turn on "]')].map((el) =>
+    el.getAttribute("aria-label")!.slice("Turn on ".length),
+  );
+const row = (title: string) =>
+  [...document.querySelectorAll<HTMLElement>(".rule-row")].find(
+    (el) => el.querySelector(".card__row-title")?.textContent === title,
+  )!;
+/** MacBook Air as its Home last heard it. */
+function airSaid(permissions: DevicePermissionsMap) {
+  const snapshot = client.getSnapshot();
+  return {
+    ...snapshot,
+    machines: snapshot.machines.map((machine) =>
+      machine.id === macBook ? { ...machine, facts: { ...machine.facts, permissions } } : machine,
+    ),
+  } as typeof snapshot;
+}
+const airOff = {
+  accessibility: "denied",
+  "full-disk-access": "denied",
+  "screen-recording": "granted",
+} satisfies DevicePermissionsMap;
+
+it("turns on what macOS keeps off from this Mac's own rows, which still open their rules", async () => {
   start();
-  vi.spyOn(here, "useHereId").mockReturnValue(macMini);
-  const openSetup = vi.spyOn(bridge, "openComputerAppSetup");
+  vi.spyOn(here, "useHereId").mockReturnValue(macBook);
+  const desktop = desktopWithPermissions(airOff);
+  const at = vi.fn();
+  function At() {
+    at(useLocation().pathname);
+    return null;
+  }
+  await mount(
+    <AccessEditor client={client}>
+      {(editor) => (
+        <>
+          <DeviceRules editor={editor} device={air(editor.view)} />
+          <At />
+        </>
+      )}
+    </AccessEditor>,
+    { desktopBridge: desktop.bridge },
+  );
+  await wait("Computer Use");
+  expect(turnOns()).toEqual(["Computer Use", "Files and commands"]);
+  await click("Turn on Computer Use");
+  expect(desktop.turnOnPermissions.mock.calls).toEqual([[{ permissions: ["accessibility"] }]]);
+  expect(at).toHaveBeenLastCalledWith("/");
+
+  await desktop.say({ ...airOff, accessibility: "granted" });
+  expect(turnOns()).toEqual(["Files and commands"]);
+  await act(async () => row("Files and commands").querySelector("a")!.click());
+  expect(at).toHaveBeenLastCalledWith(expect.stringMatching(/\/files$/));
+  await desktop.say({ ...airOff, accessibility: "granted", "full-disk-access": "granted" });
+  expect(turnOns()).toEqual([]);
+});
+
+it("says where to turn it on from any other computer, and offers no button for it", async () => {
+  start();
+  const desktop = desktopWithPermissions({});
+  await mount(
+    <AccessEditor client={client}>
+      {(editor) => <DeviceRules editor={editor} device={air(editor.view)} />}
+    </AccessEditor>,
+    { desktopBridge: desktop.bridge, snapshot: airSaid(airOff) },
+  );
+  await wait("Computer Use");
+  expect(row("Computer Use").textContent).toContain("Turn it on from MacBook Air.");
+  expect(row("Files and commands").textContent).toContain("Allow them from MacBook Air.");
+  expect(turnOns()).toEqual([]);
+});
+
+it("turns on what a plugin needs of this Mac, and only says what else it needs", async () => {
+  start();
+  vi.spyOn(here, "useHereId").mockReturnValue(macBook);
+  const desktop = desktopWithPermissions({ calendars: "denied" });
+  const title = "Update Opensteer on this Mac";
   const get = client.getAccess.bind(client);
-  let title = "Allow Calendar on Studio Mac";
-  let kind: "permission" | "update" = "permission";
   vi.spyOn(client, "getAccess").mockImplementation(async (signal) => {
     const view = await get(signal);
     return {
       ...view,
-      plugins: view.plugins.map((plugin) =>
-        plugin.pluginId !== "apple-calendar"
-          ? plugin
-          : {
-              ...plugin,
-              sources: plugin.sources.map((source) =>
-                source.source.kind === "device" && source.source.deviceId === macMini
-                  ? { ...source, needs: { kind, title, detail: null } }
-                  : source,
-              ),
-            },
-      ),
+      plugins: view.plugins.map((plugin) => ({
+        ...plugin,
+        sources: plugin.sources.map((source) =>
+          plugin.pluginId === "apple-calendar" &&
+          source.source.kind === "device" &&
+          source.source.deviceId === macMini
+            ? { ...source, needs: { title, detail: null } }
+            : source,
+        ),
+      })),
     };
   });
-
-  await edit((editor) => (
-    <PluginRules
-      plugin={editor.view.plugins.find((p) => p.pluginId === "apple-calendar")!}
-      editor={editor}
-      initial={macMini}
-    />
-  ));
-  await wait("Allow Calendar on Studio Mac");
-  await click("Set up");
-  expect(openSetup).toHaveBeenCalledWith({
-    definitionId: "apple-calendar",
-    access: "read-write",
-  });
-
-  title = "Update Opensteer on this Mac";
-  kind = "update";
-  openSetup.mockClear();
-  act(() => root.unmount());
-  document.body.replaceChildren();
-  await edit((editor) => (
-    <PluginRules
-      plugin={editor.view.plugins.find((p) => p.pluginId === "apple-calendar")!}
-      editor={editor}
-      initial={macMini}
-    />
-  ));
-  await wait("Update Opensteer on this Mac");
-  expect([...document.querySelectorAll("button")].map((b) => b.textContent)).not.toContain(
-    "Set up",
+  const calendar = (deviceId: string) => (
+    <AccessEditor client={client} key={deviceId}>
+      {(editor) => (
+        <PluginRules
+          plugin={editor.view.plugins.find((p) => p.pluginId === "apple-calendar")!}
+          editor={editor}
+          initial={deviceId}
+        />
+      )}
+    </AccessEditor>
   );
+  await mount(calendar(macBook), { desktopBridge: desktop.bridge });
+  await wait("Off in macOS");
+  await click("Turn on Calendar");
+  expect(desktop.turnOnPermissions).toHaveBeenCalledWith({ permissions: ["calendars"] });
+
+  await render(calendar(macMini), { desktopBridge: desktop.bridge });
+  await wait(title);
+  expect(turnOns()).toEqual([]);
+});
+
+it("turns a plugin on from its own row, beside the choice it keeps", async () => {
+  start();
+  vi.spyOn(here, "useHereId").mockReturnValue(macBook);
+  const desktop = desktopWithPermissions({ calendars: "denied" });
+  await mount(
+    <AccessEditor client={client}>
+      {(editor) => <DevicePluginRules editor={editor} device={air(editor.view)} />}
+    </AccessEditor>,
+    { desktopBridge: desktop.bridge },
+  );
+  await wait("Calendar");
+  expect(turnOns()).toEqual(["Calendar"]);
+  expect(row("Calendar").textContent).toContain("Off in macOS");
+  expect(row("Calendar").querySelector("select")!.value).toBe("allow");
+  await click("Turn on Calendar");
+  expect(desktop.turnOnPermissions).toHaveBeenCalledWith({ permissions: ["calendars"] });
+  await desktop.say({ calendars: "granted" });
+  expect(turnOns()).toEqual([]);
+  expect(row("Calendar").textContent).not.toContain("Off in macOS");
 });

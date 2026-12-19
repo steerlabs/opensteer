@@ -7,15 +7,10 @@ import type { DesktopTelemetryService } from "../telemetry/desktop-telemetry.js"
 import type { DesktopBrowserPresentationManager } from "../browser/browser-presentation.js";
 import type { IpcMain, IpcMainInvokeEvent, NativeImage, WebContents, WebFrameMain } from "electron";
 import type { DesktopUpdates } from "@opensteer/client/connections";
-import type { DeploymentId } from "@opensteer/core";
+import type { DeploymentId, DevicePermissionKey } from "@opensteer/core";
 import { admittedDesktopUi, type DesktopUiAuthority } from "../app/app-protocol.js";
 import type {
   DesktopOpenInChromeResult,
-  DesktopComputerAppSetupStatus,
-  DesktopComputerAppSetupTarget,
-  DesktopOpenComputerAppSetupInput,
-  DesktopOpenComputerAppSetupResult,
-  DesktopComputerUseSettingsPane,
   DesktopPasswordsStatus,
   DesktopPointSubscription,
   DesktopUseComputerViewInput,
@@ -29,9 +24,10 @@ import type {
   DesktopUpdateState,
 } from "@opensteer/protocol/desktop";
 import type { DeploymentAccessService } from "../connections/deployment-access-service.js";
+import type { DevicePermissions } from "../permissions/device-permissions.js";
+import type { PermissionGuide } from "../permissions/permission-guide.js";
 import type { DesktopHostTransport } from "../connections/host-transport.js";
 import type { LocalRunnerService } from "../supervisor/local-runner-service.js";
-import type { ComputerUsePermissions } from "@opensteer/protocol";
 import type { ComputerUseRunnerTargetResult } from "../supervisor/local-runner-authority.js";
 
 export interface BridgeEnvelope {
@@ -80,17 +76,17 @@ export interface DesktopBridgeOptions {
     DesktopTelemetryService,
     "state" | "subscribe" | "setEnabled" | "acknowledgeNotice" | "record"
   >;
-  readonly deviceAsks?: {
-    readonly activeAsks: () => readonly import("@opensteer/protocol/desktop").DesktopDeviceAsk[];
-    readonly subscribe: (
-      listener: (asks: readonly import("@opensteer/protocol/desktop").DesktopDeviceAsk[]) => void,
-    ) => () => void;
-    readonly openSystemSettings: (
-      permission: import("@opensteer/core").DevicePermissionKey,
-    ) => Promise<boolean>;
-    readonly dismiss: (requestId?: import("@opensteer/core").RequestId) => void;
+  /** What this computer's system lets agents do, and the guide that turns it on here. */
+  readonly permissions: Pick<DevicePermissions, "read" | "subscribe"> & {
+    readonly turnOn: (permissions: readonly DevicePermissionKey[]) => Promise<void>;
+    readonly guide: Pick<PermissionGuide, "close" | "current" | "dragItem" | "subscribe"> & {
+      /** The picture macOS shows under the pointer while one file is dragged. */
+      readonly dragIcon: (file: string) => Promise<NativeImage>;
+      readonly fit: (height: number) => void;
+      /** Whether a page is the guide's own. */
+      readonly shows: (contents: WebContents) => boolean;
+    };
   };
-  readonly relaunchApp?: () => void;
   /** Shows Opensteer's own UI in the window at `path`, in place of the Home's own UI. */
   readonly openStandardUi?: (path: string | undefined) => void | Promise<void>;
   readonly interfaceWindow?: Pick<
@@ -151,37 +147,6 @@ export interface DesktopBridgeOptions {
     readonly subscribe: (listener: (visible: boolean) => void) => () => void;
   };
   readonly bridgeToken: string;
-  readonly computerApps: {
-    /** This desktop's approval key's public half, for the page on this Mac to register. */
-
-    /**
-     * Waits for this Mac's answer to one of the Deployment's setup requests by
-     * id, which reaches this Mac through its Runner like every other.
-     */
-
-    /**
-     * The setup guide for apps the helper serves: one panel on this Mac that
-     * takes every macOS step an app's access needs.
-     */
-    /** The picture macOS shows under the pointer while one file is dragged. */
-    readonly dragIcon: (file: string) => Promise<NativeImage>;
-    readonly setup: {
-      readonly begin: (input: DesktopComputerAppSetupTarget) => Promise<void>;
-      readonly close: (input: DesktopComputerAppSetupTarget) => Promise<void>;
-      /** The installed helper to drag, while that is the step; null otherwise. */
-      readonly dragItem: () => { readonly file: string } | null;
-      readonly open: (
-        input: DesktopOpenComputerAppSetupInput,
-      ) => Promise<DesktopOpenComputerAppSetupResult>;
-      readonly showAgain: () => Promise<void>;
-      readonly status: () => Promise<DesktopComputerAppSetupStatus>;
-    };
-  };
-  /**
-   * The two computer-use panels' own surface. The approval reads and answers a
-   * token the main process minted; the permissions panel reads, asks and opens
-   * one System Settings pane by name.
-   */
   readonly computerUse: {
     readonly onActivationError: (error: unknown) => void;
     readonly checkLocalComputerViewTarget?: (
@@ -191,31 +156,13 @@ export interface DesktopBridgeOptions {
     readonly useComputerViewOnThisMac?: (
       input: DesktopUseComputerViewInput,
     ) => Promise<DesktopUseComputerViewResult>;
-    /** Reads the presentation for the panel whose own contents are `sender`. */
-
-    /** Answers for the panel whose own contents are `sender`, and no other. */
-
-    readonly closePermissionsPanel: () => Promise<void>;
-    readonly openPermissionsPanel: () => Promise<void>;
-    /** Throws `AdHocSignedHelperError` when this build would refuse its own helper. */
-    readonly verifyBundledHelper: () => Promise<void>;
-    readonly openSystemSettings: (pane: DesktopComputerUseSettingsPane) => Promise<void>;
     readonly setupApps?: import("@opensteer/protocol/desktop").OpensteerDesktopBridge["computerUseSetupApps"];
-    readonly permissions: () => Promise<ComputerUsePermissions>;
     readonly lockedUseStatus?: () => Promise<
       import("@opensteer/protocol/desktop").DesktopLockedUseStatus
     >;
     readonly setLockedUse?: (
       enabled: boolean,
     ) => Promise<import("@opensteer/protocol/desktop").DesktopLockedUseStatus>;
-    readonly requestPermissions: (
-      pane: DesktopComputerUseSettingsPane,
-    ) => Promise<ComputerUsePermissions>;
-  };
-  readonly fullDiskAccess: {
-    readonly check: () => Promise<boolean>;
-    readonly closePanel: () => Promise<void>;
-    readonly request: () => Promise<void>;
   };
   /** The person's Cloud Computers through main's Account client; absent without an Account service. */
   readonly cloudComputers?: import("@opensteer/client/connections").CloudComputerAccount | null;
@@ -316,6 +263,10 @@ export interface DesktopBridgeContext {
   readonly localExecutionSenders: Map<WebContents, DeploymentId>;
   readonly options: DesktopBridgeOptions;
   readonly passwordsSenders: Set<WebContents>;
+  readonly permissionSenders: Set<WebContents>;
+  readonly watchPermissionSender?: (sender: WebContents) => void;
+  readonly unwatchPermissionSender?: (sender: WebContents) => void;
+  readonly permissionGuideSenders: Set<WebContents>;
   /**
    * Sign-in toolbars that read their window through the bridge: the only
    * renderers a window's change is pushed to, and each only its own.

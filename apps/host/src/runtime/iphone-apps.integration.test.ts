@@ -705,14 +705,13 @@ integration.sequential("iPhone integrations Host contract", () => {
     path: string,
     input: Record<string, unknown> = {},
   ) => (await agent.call("plugin_call", { calls: { path, input } })).structuredContent;
-  const permissionReply = {
+  const permissionReply = async (world: Awaited<ReturnType<typeof calendarsTurnedOn>>) => ({
     error: {
-      code: "unavailable",
-      message:
-        "Calendar needs macOS full access to calendars for Opensteer Apple Data on Studio Mac.",
-      next: "The person finishes this on Studio Mac. Tell them what the message says, and continue without Calendar on Studio Mac until then.",
+      code: "permission_required",
+      message: "Calendar is off on Studio Mac.",
+      next: `Tell the person to turn it on at https://personal.machine-access.test/settings/devices/${await host.store.requireSelfDeviceId(world.mac.runnerId as never)}, then try again.`,
     },
-  };
+  });
 
   it.each([
     ["Everything", { scope: "everything" }],
@@ -743,6 +742,7 @@ integration.sequential("iPhone integrations Host contract", () => {
         ),
       );
       await macPermissionMissing(world);
+      const off = await permissionReply(world);
       // Discover says the app is there and cannot be reached now; the call says why and whose
       // move it is, in the Home's words, never that it does not exist.
       expect(
@@ -750,11 +750,11 @@ integration.sequential("iPhone integrations Host contract", () => {
           start: "2026-11-26",
           end: "2026-11-27",
         }),
-      ).toEqual(permissionReply);
-      expect(await reply(agent, world.macPath())).toEqual(permissionReply);
+      ).toEqual(off);
+      expect(await reply(agent, world.macPath())).toEqual(off);
       // Discover says it in the same words, on the app, its tools and a tool by id.
       expect(await discoverReasons(agent, world.macPath("list_events"))).toEqual(
-        saysEverywhere(permissionReply.error),
+        saysEverywhere(off.error),
       );
       expect(world.macCalls).toHaveLength(0);
     },
@@ -845,7 +845,7 @@ integration.sequential("iPhone integrations Host contract", () => {
     const agent = keep(await connectAgent(host, { scope: "everything" }));
     await macPermissionMissing(world);
     expect(await reply(agent, bracketPath(world.macCalendar, "list_calendars"))).toEqual(
-      permissionReply,
+      await permissionReply(world),
     );
     expect(world.macCalls).toHaveLength(0);
   });
@@ -859,7 +859,7 @@ integration.sequential("iPhone integrations Host contract", () => {
       "Calendar on Studio Mac allows reading only.",
     );
     // Its reads still say what keeps them.
-    expect(await reply(agent, world.macPath())).toEqual(permissionReply);
+    expect(await reply(agent, world.macPath())).toEqual(await permissionReply(world));
     expect(world.macCalls).toHaveLength(0);
   });
 
@@ -1335,7 +1335,7 @@ integration.sequential("iPhone integrations Host contract", () => {
     const title = "Update Opensteer on this iPhone";
     expect(plugins.find((p) => p.pluginId === "iphone-photos")).toMatchObject({
       tools: [],
-      sources: [{ needs: { kind: "update", title, detail: null } }],
+      sources: [{ needs: { title, detail: null } }],
     });
     const device = (await machines(host)).find((m) => m.selfRunnerId === phone.runnerId);
     expect(device?.capabilities?.find((c) => c.id === "apple-calendar")).toMatchObject({

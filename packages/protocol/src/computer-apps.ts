@@ -19,6 +19,7 @@ import {
   AppIdSchema,
   DeviceIdSchema,
   DeviceDriverGenerationSchema,
+  type MacPermission,
   PhoneDisplayDefinitionIdSchema,
   isPhoneDisplayDefinitionId,
   iphoneScreenDefinitionId,
@@ -117,6 +118,7 @@ function pairedDeviceTarget(value: { deviceId?: unknown; driverGeneration?: unkn
 export const ComputerAppStateSchema = z.enum(["ready", "permission-required", "unavailable"]);
 export type ComputerAppState = z.infer<typeof ComputerAppStateSchema>;
 
+/** The macOS grant an operation lacks of the app that serves it, as released apps know them. */
 export const ComputerAppRemedySchema = z.enum([
   "full-disk-access",
   "automation",
@@ -127,6 +129,11 @@ export const ComputerAppRemedySchema = z.enum([
   "reminders",
 ]);
 export type ComputerAppRemedy = z.infer<typeof ComputerAppRemedySchema>;
+
+/** The permission that gives it. The one app here that takes Full Disk Access is Messages. */
+export function remedyPermission(remedy: ComputerAppRemedy): MacPermission {
+  return remedy === "full-disk-access" ? "messages" : remedy;
+}
 
 export const ComputerAppOperationStatusSchema = z.strictObject({
   /**

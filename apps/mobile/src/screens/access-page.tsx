@@ -4,8 +4,8 @@ import {
   filesView,
   readAppPage,
 } from "@opensteer/client/access";
-import type { HostClient } from "@opensteer/client/host";
-import { useDebouncedValue } from "@opensteer/client/react";
+import { devicePermissionsOf, type HostClient } from "@opensteer/client/host";
+import { useDebouncedValue, useHostSelector } from "@opensteer/client/react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useLayoutEffect, useState } from "react";
 import { readLine, settingsFooter, useScreenRead } from "../ui/client-feedback.js";
@@ -16,6 +16,7 @@ import {
   useAccessSettings,
   useOpenAccess,
 } from "./access-settings.js";
+import { useHereDeviceId } from "../computers/here-device.js";
 import { appMenu, computerSections, fileSections } from "./device-access-sections.js";
 import { devicePluginSections } from "./plugin-access-sections.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
@@ -140,24 +141,34 @@ function DevicePlugins({ host, deploymentId, deviceId }: DeviceParams & { host: 
   const open = useOpenAccess(deploymentId);
   const { editor, status, available } = useAccessSettings(host, "plugins:" + deviceId);
   const device = editor?.view.devices.find((d) => d.deviceId === deviceId);
+  const here = useHereDeviceId(deploymentId);
+  const machine = useHostSelector(host, (snapshot) =>
+    snapshot.machines.find((entry) => entry.id === deviceId),
+  );
   const [query, setQuery] = useState("");
   const sections = [...status];
   if (!available) sections.push(note("update", words.update));
   else if (editor && !device) sections.push(missingAccess());
   if (editor && device)
-    sections.push(...devicePluginSections(editor, device, open, query), {
-      key: "all",
-      title: "",
-      rows: [
-        {
-          kind: "button",
-          key: "all",
-          label: words.seePlugins,
-          opens: true,
-          onPress: () => navigation.navigate("SettingsPlugins", { deploymentId }),
-        },
-      ],
-    });
+    sections.push(
+      ...devicePluginSections(editor, device, open, query, {
+        here,
+        permissions: machine && devicePermissionsOf(machine),
+      }),
+      {
+        key: "all",
+        title: "",
+        rows: [
+          {
+            kind: "button",
+            key: "all",
+            label: words.seePlugins,
+            opens: true,
+            onPress: () => navigation.navigate("SettingsPlugins", { deploymentId }),
+          },
+        ],
+      },
+    );
   return (
     <NativeSettingsPage
       search={{

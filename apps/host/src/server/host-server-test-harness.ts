@@ -37,7 +37,6 @@ export function hostServerTestDependencies(
     passwordSignIns: inert(),
     signBrowserSourceInvitation: inert(),
     deviceAccess: inert(),
-    machineFullDiskAccess: inert(),
     browserAttachPublicKeys: [],
     browserRelay: inert(),
     channels: {

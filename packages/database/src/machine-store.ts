@@ -27,6 +27,8 @@ import {
   type RunId,
   type ThreadId,
   type RequestId,
+  DeviceFactsSchema,
+  fullDiskAccessOf,
   OpensteerError,
   runnerRunsItsDeployment,
   type ThreadAccessMode,
@@ -695,6 +697,7 @@ export async function listReachableMachines(
       "lastSeenAt",
       "moduleDescriptors",
       "devices.name",
+      "devices.facts",
     ])
     .where("revokedAt", "is", null)
     // A Run never reaches the machine it runs on over SSH.
@@ -742,7 +745,7 @@ export async function listReachableMachines(
         deviceId: row.deviceId,
         deviceKind: row.deviceKind,
         forwarding: row.accessPolicy.forwarding,
-        fullDiskAccess: shell.fullDiskAccess ?? null,
+        fullDiskAccess: fullDiskAccessOf(DeviceFactsSchema.safeParse(row.facts).data),
         hostPublicKey: shell.hostPublicKey,
         lastSeenAt: row.lastSeenAt,
         name: row.name,

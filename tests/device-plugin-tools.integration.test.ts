@@ -15,7 +15,12 @@ import { AccessAsk } from "../apps/host/src/access/access-ask.js";
 import { CommandRequestService } from "../apps/host/src/commands/requests.js";
 
 import type { AgentCaller } from "../apps/host/src/mcp/agent-caller.js";
-import { DeviceIdSchema, RequestIdSchema, type ThreadId } from "../packages/core/src/index.js";
+import {
+  DeviceIdSchema,
+  RequestIdSchema,
+  type RequestId,
+  type ThreadId,
+} from "../packages/core/src/index.js";
 import {
   hostInternalRoutePaths,
   type TriggerExecutionContext,
@@ -365,9 +370,32 @@ integration("device data apps as plugin tools", () => {
     helper.grants.reminders = "requestable";
     await waitForCondition(async () =>
       JSON.stringify(await gateway.call("plugin_search", { query: "list_reminders" })).includes(
-        "needs macOS full access",
+        "Reminders is off on Studio Mac.",
       ),
     );
+    const decline = async (
+      id: RequestId,
+      response:
+        | { kind: "form"; answers: { decision: string[] } }
+        | { kind: "external"; value: { decision: string } },
+    ) =>
+      testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "request.respond",
+          idempotencyKey: randomUUID(),
+          requestId: id,
+          expectedRevision: (await host.store.requests.revision(id))!,
+          response,
+        },
+        { headers: host.ownerHeaders },
+      );
+    /** What a task waits for on a device, as `device-needs` Requests. */
+    const deviceNeeds = async () =>
+      (await host.store.requests.waitingOnUserPage({ userId: host.ownerId, limit: 10 })).requests
+        .map(({ request }) => request)
+        .filter(({ settlement }) => settlement?.subjectKind === "device-needs");
     const answers = async (through = gateway) => {
       const pending = pluginCall(through, queryMessages, {});
       const request = await pendingAccess(host);
@@ -380,22 +408,13 @@ integration("device data apps as plugin tools", () => {
           rule: "allow",
         },
       });
-      await testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          type: "request.respond",
-          idempotencyKey: randomUUID(),
-          requestId: request.id,
-          expectedRevision: (await host.store.requests.revision(request.id))!,
-          response: { kind: "form", answers: { decision: ["decline"] } },
-        },
-        { headers: host.ownerHeaders },
-      );
-      return {
-        messages: (await pending).raw.structuredContent,
-        reminders: (await pluginCall(through, listReminders, {})).raw.structuredContent,
-      };
+      await decline(request.id, { kind: "form", answers: { decision: ["decline"] } });
+      const messages = (await pending).raw.structuredContent;
+      const listing = pluginCall(through, listReminders, {});
+      await waitForCondition(async () => (await deviceNeeds()).length === 1);
+      const [off] = await deviceNeeds();
+      await decline(off!.id, { kind: "external", value: { decision: "declined" } });
+      return { messages, off: off!, reminders: (await listing).raw.structuredContent };
     };
     const expectOwnReasons = (seen: Awaited<ReturnType<typeof answers>>) => {
       const text = JSON.stringify(seen);
@@ -403,9 +422,11 @@ integration("device data apps as plugin tools", () => {
       // Messages is on Ask first, so its read asks for access.
       expect(seen.messages).toMatchObject({ status: "declined", requestId: expect.any(String) });
       // Reminders is granted: what keeps its read is the Mac's missing permission.
-      expect(JSON.stringify(seen.reminders), text).toContain(
-        "Reminders needs macOS full access to reminders for Opensteer Apple Data on Studio Mac.",
-      );
+      expect(seen.off).toMatchObject({
+        presentation: { title: "Reminders is off on Studio Mac" },
+        settlement: { needs: [{ kind: "os-permission", permission: "reminders" }] },
+      });
+      expect(seen.reminders).toMatchObject({ status: "declined", requestId: seen.off.id });
     };
     // At Full access, and the same for a Run of the task once it is supervised or accepts edits
     // automatically: a Run takes its task's mode when it starts, so each is a new Run of the task

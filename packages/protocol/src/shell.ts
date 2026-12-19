@@ -88,19 +88,6 @@ const ShellHostPublicKeySchema = z
  * about itself, persisted with everything else the machine claims.
  */
 export const RunnerShellModuleSchema = z.object({
-  /**
-   * Whether macOS lets the process running this computer's Opensteer Runner
-   * open protected data — Messages, Mail, Safari data, Desktop, Documents,
-   * Downloads.
-   *
-   * Commands the Runner starts inherit that process's macOS identity, but their
-   * existing machine-access and sandbox rules still decide whether they may run
-   * and what they may reach. The helper probes actual access rather than reading
-   * a setting, because macOS offers no API for the fact, and the Runner announces
-   * it again whenever the probe's answer changes
-   * (`runner.shell.full-disk-access`). Linux and Windows omit this macOS-only field.
-   */
-  fullDiskAccess: z.boolean().optional(),
   hostPublicKey: ShellHostPublicKeySchema,
   platform: z.enum(["darwin", "linux", "win32"]),
 });

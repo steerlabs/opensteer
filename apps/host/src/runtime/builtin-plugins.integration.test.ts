@@ -504,7 +504,7 @@ return { length: notes.length, end: notes.slice(-2) };`,
     expect(w.faults).toHaveLength(1);
   }, 120_000);
 
-  it("identifies a permission the person can grant on the device", async () => {
+  it("leaves what macOS keeps off to the device's own facts", async () => {
     const w = await world();
     await w.host.store.database
       .updateTable("devices")
@@ -519,10 +519,17 @@ return { length: notes.length, end: notes.slice(-2) };`,
     );
     const calendar = plugins.find(({ pluginId }) => pluginId === "apple-calendar");
     expect(calendar?.sources).toContainEqual(
-      expect.objectContaining({
-        needs: { kind: "permission", title: "Allow Calendar on Studio Mac", detail: null },
-      }),
+      expect.objectContaining({ name: "Studio Mac", needs: null }),
     );
+    const { machines } = await testRpcData(
+      w.host.origin,
+      "machines.list",
+      {},
+      { headers: w.host.ownerHeaders },
+    );
+    expect(machines.find(({ id }) => id === w.deviceId)?.facts?.permissions).toEqual({
+      calendars: "denied",
+    });
   }, 120_000);
 
   it("asks for an update without sending a data call or opening MCP on an older Mac", async () => {
@@ -534,7 +541,7 @@ return { length: notes.length, end: notes.slice(-2) };`,
     expect(plugins.find(({ pluginId }) => pluginId === "apple-calendar")).toMatchObject({
       tools: [],
       sources: expect.arrayContaining([
-        expect.objectContaining({ needs: { kind: "update", title, detail: null } }),
+        expect.objectContaining({ needs: { title, detail: null } }),
       ]),
     });
     expect(await w.listed(calendar)).toEqual([]);

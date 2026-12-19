@@ -263,6 +263,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0229_hosted_browser_tabs",
         "0230_attempt_agent_home",
         "0231_provider_catalog_v2",
+        "0232_device_permission_requests",
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition
@@ -1384,6 +1385,9 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
     `.execute(database);
 
     // Run real device removal (`revokeRunner`): archives removedDeviceProfile with state='unconfirmed' and keeps its open saved tab.
+    // It ends what is asked of the device by the settlement 0134 adds: the column stands in for this
+    // removal alone and goes again, so 0134 still adds it below.
+    await sql`alter table requests add column settlement jsonb`.execute(database);
     await store.revokeRunner(removedRunnerId, owner.userId, {
       administration: {
         requestedBy: owner.userId,
@@ -1393,6 +1397,7 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
         authoritySource: { kind: "user-session", userId: owner.userId },
       },
     });
+    await sql`alter table requests drop column settlement`.execute(database);
 
     const beforeItems = [
       { kind: "tab", tabId: archivedOpenTab },

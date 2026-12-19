@@ -1,5 +1,5 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { DeviceIdSchema, type DevicePlatform } from "@opensteer/core";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { setupAccessDraft, setupEnrollmentAccess } from "@opensteer/client/access";
@@ -19,10 +19,10 @@ import { useShell } from "../app-shell.js";
 import { computerIcon } from "../computers/device-art.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
+import { ComputerUseStep } from "../first-run/computer-use-step.js";
 import { SetupFooter, SetupFrame } from "../first-run/setup-frame.js";
-import { SetupList, SetupRow } from "../first-run/setup-list.js";
+import { SetupRow } from "../first-run/setup-list.js";
 import { ErrorNotice } from "../onboarding-card.js";
-import { MacosPermissionRows, useMacosGrants } from "./macos-permission-rows.js";
 import { finishSetupLine } from "./device-setup.js";
 import { useHomeKind } from "./home-facts.js";
 import { homeAllows, homeDefaults, type ThisDevice } from "./this-device.js";
@@ -72,24 +72,26 @@ export function SetUpThisMac({
   readonly device: ThisDevice;
 }) {
   const { hostClient } = useShell();
+  const navigate = useNavigate();
   const access = useAccessRead(hostClient);
   const unread = useAccessUnread(access);
   const held = access.data?.devices.find((entry) => entry.deviceId === device.machineId);
   // Read as it stands now: what was chosen may have been turned off elsewhere since. Until that is
   // known nothing is asked of macOS, and the Added screen says it is checking or offers to try
-  // again. Access rules ask macOS only for apps; a Home without them also asks for files.
-  const allowed =
-    device.rulesAvailable === true
-      ? held && { apps: allowsApps(held), files: false }
-      : homeAllows(device.machine);
-  if (device.step === "macos" && allowed && (allowed.apps || allowed.files))
+  // again.
+  const rules = device.rulesAvailable === true;
+  const usesApps = rules
+    ? held !== undefined && allowsApps(held)
+    : homeAllows(device.machine)?.apps === true;
+  if (device.step === "macos" && usesApps)
     return (
-      <MacosStep
-        apps={allowed.apps}
-        bridge={bridge}
-        device={device}
-        files={allowed.files}
-        unread={device.rulesAvailable === true ? unread : null}
+      <ComputerUseStep
+        onDone={() => {
+          device.goTo(null);
+          void navigate("/");
+        }}
+        progress={progress}
+        unread={rules ? unread : null}
       />
     );
   return <AddComputer bridge={bridge} device={device} />;
@@ -308,60 +310,6 @@ function joinDevice(row: JoinDeviceRow) {
 
 function draftPlatform(platform: ThisDevice["platform"]): DevicePlatform {
   return platform === "macos" || platform === "windows" ? platform : "linux";
-}
-
-/** macOS's own permissions for what was allowed, asked once this computer is added. */
-function MacosStep({
-  apps,
-  bridge,
-  device,
-  files,
-  unread,
-}: {
-  readonly apps: boolean;
-  readonly bridge: OpensteerDesktopBridge;
-  readonly device: ThisDevice;
-  readonly files: boolean;
-  /** Shown instead of asking, while what this computer allows can't be read. */
-  readonly unread: ReactNode;
-}) {
-  const { grants, reload } = useMacosGrants(bridge);
-  return (
-    <SetupFrame
-      description={
-        apps && files
-          ? "macOS needs these permissions before agents can use apps and files on this Mac."
-          : apps
-            ? "macOS needs two permissions before agents can see and control apps on this Mac."
-            : "macOS needs one permission before agents can use files on this Mac."
-      }
-      footer={
-        <SetupFooter
-          action={
-            <Link className="btn btn--primary" onClick={() => device.goTo(null)} to="/">
-              Open Opensteer
-            </Link>
-          }
-        />
-      }
-      progress={progress}
-      stepKey="device-macos"
-      title={apps ? "Allow Computer Use" : "Allow Full Disk Access"}
-    >
-      {unread ?? (
-        <SetupList label="macOS permissions">
-          <MacosPermissionRows
-            apps={apps}
-            bridge={bridge}
-            files={files}
-            grants={grants}
-            onAsked={reload}
-          />
-        </SetupList>
-      )}
-      <p className="setup-frame__note">You can finish this later in Devices.</p>
-    </SetupFrame>
-  );
 }
 
 /** Setup that couldn't finish never blocks work: the workspace opens under this bar. */

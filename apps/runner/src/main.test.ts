@@ -505,9 +505,6 @@ describe("reach-only Runner startup", () => {
 
         expect(descriptor?.modules).toEqual({
           shell: {
-            // Only macOS gates the filesystem on an app-level grant, so only a
-            // Mac states the fact at all.
-            ...(process.platform === "darwin" ? { fullDiskAccess: false } : {}),
             hostPublicKey: canonicalHostKey,
             platform: process.platform,
           },

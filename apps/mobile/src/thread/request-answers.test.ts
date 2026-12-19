@@ -105,16 +105,29 @@ describe("requestCardAnswers", () => {
   });
 
   it("reviews what this client can answer, and leaves the rest to a computer", () => {
-    const external = (kind: string): Request =>
+    const external = (kind: string, settlement?: Request["settlement"]): Request =>
       request({
         kind,
         payload: { kind },
         presentation: { kind: "external", subject: { id: "a", kind: "b" }, title: "T" },
+        ...(settlement ? { settlement } : {}),
       });
     expect(requestCardAnswers(external("browser.sign-in"), false)).toEqual({
       kind: "sheet",
       label: "Review",
     });
+    expect(
+      requestCardAnswers(
+        external("person.question", { mode: "device-report", subjectKind: "device-needs" }),
+        false,
+      ),
+    ).toEqual({ kind: "sheet", label: "Review" });
+    expect(
+      requestCardAnswers(
+        external("person.question", { mode: "device-report", subjectKind: "home-auth" }),
+        false,
+      ),
+    ).toEqual({ kind: "sheet", label: "Review" });
     expect(requestCardAnswers(external("browser.profile.import"), false)).toEqual({ kind: "none" });
   });
 });

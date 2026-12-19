@@ -1,18 +1,12 @@
 import { AccessEditor } from "../access/editor.js";
 import { DeviceRules } from "../access/device.js";
 import { LegacyApp } from "../access/plugins.js";
-import { SettingsRow } from "../settings/primitives.js";
 import { DeviceExitSwitch } from "../settings/browser-exit.js";
 import { computerTargetId } from "@opensteer/client/host";
 import type { DesktopLockedUseStatus, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { useEffect, useId, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
-import {
-  ComputerUseDataAppIdSchema,
-  ComputerUseDataGrantSchema,
-  type MachineSummary,
-  type PhoneScreenDriverSummary,
-} from "@opensteer/protocol";
+import type { MachineSummary, PhoneScreenDriverSummary } from "@opensteer/protocol";
 import {
   computerGlyph,
   computerVersionLine,
@@ -26,10 +20,13 @@ import {
   hostsDeployment,
 } from "@opensteer/client/computers";
 import {
+  appsPermissions,
   canRespondToRequests,
-  fullAccessOnThisMac,
+  filesPermissions,
   mutationIdempotencyKey,
+  pluginPermissions,
   removeOtherDevice,
+  turnOnFrom,
 } from "@opensteer/client/host";
 import {
   ownsComputerApps,
@@ -65,7 +62,6 @@ import { AddIphoneDialog, type ExistingIphoneTarget } from "./add-iphone-dialog.
 import { useDeploymentName } from "../deployment-name.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
-import { MacOsPermissionReviewDialog } from "../macos-permission-review-dialog.js";
 import { MachineAccessSection } from "../machine-access/machine-access-section.js";
 import { PageHeader } from "../page-header.js";
 import { SettingsError } from "../settings/primitives.js";
@@ -78,9 +74,8 @@ import { computerAppIdFromHash, devicesRoute } from "./device-routes.js";
 import { useThisDevice } from "./this-device.js";
 import { HomeCloudComputerRow } from "../settings/sections/cloud-computer.js";
 import { HomeFacts, useHomeKind } from "./home-facts.js";
-import { openAppsPermissionsPanel } from "./macos-permission-rows.js";
+import { TurnOnButton, useIsHere, useTurnOn } from "./device-permissions.js";
 import { useOpenPhoneScreen } from "./phone-screen-finish.js";
-import { useToast } from "../toast.js";
 
 export function DevicePage() {
   const { deviceId } = useParams();
@@ -247,7 +242,6 @@ export function deviceRemovalCopy(input: {
 function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const homeKind = useHomeKind();
   const { desktopBridge, desktopDeployment, hostClient, snapshot } = useShell();
-  const toast = useToast();
   const navigate = useNavigate();
   const deploymentName = useDeploymentName();
   const device = useThisDevice();
@@ -305,7 +299,6 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
     | null
   >(null);
   const [removing, setRemoving] = useState(false);
-  const [permissionReview, setPermissionReview] = useState(false);
   const [pluggingIn, setPluggingIn] = useState(false);
   const [settingUpAgain, setSettingUpAgain] = useState<{
     readonly target: ExistingIphoneTarget;
@@ -314,12 +307,8 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const removalTitleId = useId();
   useEffect(() => setName(machine.name), [machine.name]);
 
-  const onThisMac = fullAccessOnThisMac({
-    hostsDeployment: home,
-    hostsDeploymentOnThisComputer: desktopDeployment?.onThisComputer === true,
-    inDesktopApp: desktopBridge !== null,
-    lentByThisDesktop: here && !home,
-  });
+  const onThisMac = useIsHere()(machine.id);
+  const turnOn = useTurnOn();
   const otherMacNamesFor = (runnerId: string) =>
     attachedMacs
       .filter((driver) => driver.runnerId !== runnerId)
@@ -605,11 +594,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
 
   const appsEditor = apps.data ? (
     <ComputerAppsSection
-      computerUseLocal={
-        onThisMac && desktopBridge
-          ? { openPermissions: () => desktopBridge.openComputerUsePermissionsPanel() }
-          : null
-      }
+      computerUseLocal={onThisMac ? { turnOn } : null}
       connections={apps.data.connections}
       definitions={apps.data.definitions}
       focusDefinitionId={focusDefinitionId}
@@ -617,17 +602,11 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
       hostConnected={canRespondToRequests(snapshot)}
       localApproval={{
         approveAccess: approveComputerAppAccess,
-        ...(onThisMac && desktopBridge
+        ...(onThisMac
           ? {
-              reviewPermission: async ({ access: wanted, definitionId, remedy }) => {
-                const app = ComputerUseDataAppIdSchema.safeParse(definitionId);
-                const grant = ComputerUseDataGrantSchema.safeParse(remedy);
-                if (!app.success || !grant.success) return;
-                await desktopBridge.openComputerAppSetup({
-                  access: wanted,
-                  definitionId: app.data,
-                });
-                await apps.reload();
+              turnOn: ({ access: wanted, definitionId }) => {
+                const permissions = pluginPermissions(definitionId, wanted === "read");
+                if (permissions.length > 0) turnOn(permissions);
               },
             }
           : {}),
@@ -718,30 +697,18 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         />
       ) : null,
   };
-  const elsewhere = (
-    <p className="device-uses__hint">Allow it in System Settings on {machine.name}.</p>
-  );
+  const elsewhere = <p className="device-uses__hint">{turnOnFrom(machine.name)}</p>;
   const remedy: Readonly<Record<string, React.ReactNode>> = {
-    apps:
-      onThisMac && desktopBridge ? (
-        <button
-          className="btn btn--small"
-          onClick={() => void openAppsPermissionsPanel(desktopBridge, toast.error)}
-          type="button"
-        >
-          Open System Settings
-        </button>
-      ) : (
-        elsewhere
-      ),
-    files:
-      onThisMac && desktopBridge ? (
-        <button className="btn btn--small" onClick={() => setPermissionReview(true)} type="button">
-          Open System Settings
-        </button>
-      ) : (
-        elsewhere
-      ),
+    apps: onThisMac ? (
+      <TurnOnButton name="Computer Use" permissions={appsPermissions} />
+    ) : (
+      elsewhere
+    ),
+    files: onThisMac ? (
+      <TurnOnButton name="Files and commands" permissions={filesPermissions} />
+    ) : (
+      elsewhere
+    ),
   };
 
   return (
@@ -841,23 +808,12 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                       definitionId={focusDefinitionId}
                     />
                   );
-                return (
-                  <DeviceRules
-                    editor={editor}
-                    device={target}
-                    remedy={onThisMac ? remedy.apps : null}
-                  />
-                );
+                return <DeviceRules editor={editor} device={target} />;
               }}
             </AccessEditor>
             {!hasScreen ? (
               <>
-                <div className="card">
-                  {editors.browser}
-                  {onThisMac && machine.device?.platform === "macos" ? (
-                    <SettingsRow title="Full Disk Access" action={remedy.files} />
-                  ) : null}
-                </div>
+                <div className="card">{editors.browser}</div>
                 {editors.files}
               </>
             ) : null}
@@ -1090,13 +1046,6 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         />
       ) : null}
       {approval.dialog}
-      {permissionReview && desktopBridge ? (
-        <MacOsPermissionReviewDialog
-          bridge={desktopBridge}
-          onClose={() => setPermissionReview(false)}
-          onError={setError}
-        />
-      ) : null}
     </div>
   );
 }

@@ -714,18 +714,6 @@ export class OpensteerStore {
   }): Promise<RunnerConnectionRecord> {
     return runnerStore.enrollRunnerConnection(this.#database, this.#links, input);
   }
-  async setRunnerShellFullDiskAccess(
-    runnerId: RunnerId,
-    fullDiskAccess: boolean,
-    connectionGeneration?: number,
-  ): Promise<boolean> {
-    return runnerStore.setRunnerShellFullDiskAccess(
-      this.#database,
-      runnerId,
-      fullDiskAccess,
-      connectionGeneration,
-    );
-  }
   async recordDeviceFacts(
     runnerId: RunnerId,
     facts: import("@opensteer/core").DeviceFacts,

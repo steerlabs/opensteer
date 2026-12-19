@@ -190,11 +190,7 @@ export function requestSymbol(request: Request): SFSymbolName | null {
     isPhoneDisplayDefinitionId(request.payload.definitionId)
   )
     return "smartphone";
-  if (
-    request.kind === "machine.full-disk-access" ||
-    request.kind === "computer.app.access" ||
-    request.kind === "device.access"
-  )
+  if (request.kind === "computer.app.access" || request.kind === "device.access")
     return "laptopcomputer";
   if (request.kind === "browser.sign-in" || request.kind === "browser.password-sign-in")
     return "key";

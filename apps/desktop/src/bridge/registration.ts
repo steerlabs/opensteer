@@ -37,13 +37,16 @@ import { z } from "zod";
 import type { DeploymentId } from "@opensteer/core";
 import { isRealtimeFrameMetadata } from "@opensteer/protocol";
 import { admittedDesktopUi } from "../app/app-protocol.js";
-import { assertAuthorizedRenderer, bindHomeDeployment, trackRenderer } from "./context.js";
+import {
+  assertAuthorizedRenderer,
+  bindHomeDeployment,
+  bindToDocument,
+  trackRenderer,
+} from "./context.js";
 import { clipboard, type IpcMainInvokeEvent, type WebContents } from "electron";
 import {
-  DesktopDeviceAskDismissInputSchema,
-  DesktopDeviceAskOpenSettingsInputSchema,
-  DesktopDeviceAskOpenSettingsResultSchema,
-  DesktopDeviceAsksResultSchema,
+  DesktopDevicePermissionsSchema,
+  DesktopPermissionGuideSchema,
   DesktopDownloadsSnapshotSchema,
   DesktopHomeUiTargetSchema,
   DesktopOpenStandardUiInputSchema,
@@ -67,22 +70,9 @@ import {
   handleReadAgentPhoneArtifact,
 } from "./methods/agent-phone.js";
 import {
-  handleCloseComputerAppSetup,
-  handleComputerAppSetupBegin,
-  handleComputerAppSetupShowAgain,
-  handleComputerAppSetupStartDrag,
-  handleComputerAppSetupStatus,
-  handleOpenComputerAppSetup,
-} from "./methods/computer-apps.js";
-import {
-  handleCloseComputerUsePermissionsPanel,
   handleUseComputerViewOnThisMac,
   handleListSetupApps,
-  handleGetComputerUsePermissions,
   handleGetComputerUseLockedUse,
-  handleOpenComputerUsePermissionsPanel,
-  handleOpenComputerUseSystemSettings,
-  handleRequestComputerUsePermissions,
   handleSetComputerUseLockedUse,
 } from "./methods/computer-use.js";
 import {
@@ -126,10 +116,13 @@ import {
 import { handleTailscaleShare, handleTailscaleStatus } from "./methods/tailscale.js";
 import { handleCloudComputerAct, handleCloudComputerRead } from "./methods/cloud-computers.js";
 import {
-  handleCheckFullDiskAccess,
-  handleCloseFullDiskAccessPanel,
-  handleRequestFullDiskAccess,
-} from "./methods/full-disk-access.js";
+  handleDevicePermissions,
+  handlePermissionGuide,
+  handlePermissionGuideClose,
+  handlePermissionGuideFit,
+  handlePermissionGuideStartDrag,
+  handleTurnOnPermissions,
+} from "./methods/permissions.js";
 import {
   handleGetLocalExecutionStatus,
   handleRecheckLocalEngines,
@@ -185,6 +178,21 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     localExecutionSenders: new Map(),
     options,
     passwordsSenders: new Set(),
+    permissionSenders: new Set(),
+    watchPermissionSender: (sender) => {
+      if (context.permissionSenders.has(sender)) return;
+      context.permissionSenders.add(sender);
+      unsubscribePermissions ??= options.permissions.subscribe((state) => {
+        const parsed = DesktopDevicePermissionsSchema.parse(state);
+        for (const target of context.permissionSenders) {
+          if (senderAuthority(target) !== null)
+            target.send(desktopBridgeChannels.devicePermissionsChanged, parsed);
+        }
+      });
+      bindToDocument(sender, () => unwatchPermissionSender(sender));
+    },
+    unwatchPermissionSender: (sender) => unwatchPermissionSender(sender),
+    permissionGuideSenders: new Set(),
     trackedHostSenders: new Set(),
   };
   const senderAuthority = (sender: WebContents, forHome?: DeploymentId) =>
@@ -274,12 +282,19 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
         sender.send(desktopBridgeChannels.localVisibilityChanged, visible);
     }
   });
-  const deviceAskSenders = new Set<WebContents>();
-  const unsubscribeDeviceAsks = options.deviceAsks?.subscribe((asks) => {
-    const parsed = DesktopDeviceAsksResultSchema.parse({ asks });
-    for (const sender of deviceAskSenders) {
+  const unwatchPermissionSender = (sender: WebContents) => {
+    context.permissionSenders.delete(sender);
+    if (context.permissionSenders.size === 0) {
+      unsubscribePermissions?.();
+      unsubscribePermissions = null;
+    }
+  };
+  let unsubscribePermissions: (() => void) | null = null;
+  const unsubscribePermissionGuide = options.permissions.guide.subscribe((guide) => {
+    const parsed = DesktopPermissionGuideSchema.nullable().parse(guide);
+    for (const sender of context.permissionGuideSenders) {
       if (senderAuthority(sender) !== null)
-        sender.send(desktopBridgeChannels.deviceAsksChanged, parsed);
+        sender.send(desktopBridgeChannels.permissionGuideChanged, parsed);
     }
   });
   // One bridge for whichever UI the window shows: `assertAuthorizedRenderer` admits Opensteer's
@@ -409,75 +424,27 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   for (const [channel, handler] of browserPresentationHandlers(context)) register(channel, handler);
 
   register(desktopBridgeChannels.useComputerViewOnThisMac, handleUseComputerViewOnThisMac(context));
-  register(desktopBridgeChannels.openComputerAppSetup, handleOpenComputerAppSetup(context));
-  register(desktopBridgeChannels.computerAppSetupStatus, handleComputerAppSetupStatus(context));
-  register(desktopBridgeChannels.computerAppSetupBegin, handleComputerAppSetupBegin(context));
-  register(
-    desktopBridgeChannels.computerAppSetupShowAgain,
-    handleComputerAppSetupShowAgain(context),
-  );
-  register(
-    desktopBridgeChannels.computerAppSetupStartDrag,
-    handleComputerAppSetupStartDrag(context),
-  );
-  register(desktopBridgeChannels.closeComputerAppSetup, handleCloseComputerAppSetup(context));
+  register(desktopBridgeChannels.devicePermissions, handleDevicePermissions(context));
+  register(desktopBridgeChannels.devicePermissionsUnsubscribe, (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    context.unwatchPermissionSender?.(event.sender);
+  });
+  register(desktopBridgeChannels.turnOnPermissions, handleTurnOnPermissions(context));
+  register(desktopBridgeChannels.permissionGuide, handlePermissionGuide(context));
+  register(desktopBridgeChannels.permissionGuideStartDrag, handlePermissionGuideStartDrag(context));
+  register(desktopBridgeChannels.permissionGuideClose, handlePermissionGuideClose(context));
+  register(desktopBridgeChannels.permissionGuideFit, handlePermissionGuideFit(context));
   register(desktopBridgeChannels.listSetupApps, handleListSetupApps(context));
-  register(
-    desktopBridgeChannels.getComputerUsePermissions,
-    handleGetComputerUsePermissions(context),
-  );
   register(desktopBridgeChannels.getComputerUseLockedUse, handleGetComputerUseLockedUse(context));
   register(desktopBridgeChannels.setComputerUseLockedUse, handleSetComputerUseLockedUse(context));
-  register(
-    desktopBridgeChannels.requestComputerUsePermissions,
-    handleRequestComputerUsePermissions(context),
-  );
-  register(
-    desktopBridgeChannels.openComputerUsePermissionsPanel,
-    handleOpenComputerUsePermissionsPanel(context),
-  );
-  register(
-    desktopBridgeChannels.closeComputerUsePermissionsPanel,
-    handleCloseComputerUsePermissionsPanel(context),
-  );
-  register(
-    desktopBridgeChannels.openComputerUseSystemSettings,
-    handleOpenComputerUseSystemSettings(context),
-  );
-  register(desktopBridgeChannels.getDeviceAsks, (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    trackRenderer(deviceAskSenders, event.sender);
-    return DesktopDeviceAsksResultSchema.parse({
-      asks: options.deviceAsks?.activeAsks() ?? [],
-    });
-  });
-  register(desktopBridgeChannels.openDeviceAskSettings, async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    const input = DesktopDeviceAskOpenSettingsInputSchema.parse(envelope.input);
-    const opened = (await options.deviceAsks?.openSystemSettings(input.permission)) ?? false;
-    return DesktopDeviceAskOpenSettingsResultSchema.parse({ opened });
-  });
-  register(desktopBridgeChannels.dismissDeviceAsk, (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    const input = envelope.input
-      ? DesktopDeviceAskDismissInputSchema.parse(envelope.input)
-      : undefined;
-    options.deviceAsks?.dismiss(input?.requestId);
-  });
-  register(desktopBridgeChannels.relaunchApp, (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    options.relaunchApp?.();
-  });
   register(desktopBridgeChannels.getPasswordsStatus, handleGetPasswordsStatus(context));
   register(desktopBridgeChannels.openPasswords, handleOpenPasswords(context));
   register(desktopBridgeChannels.addDirect, handleAddDirect(context));
   register(desktopBridgeChannels.cancel, handleCancel(context));
-  register(desktopBridgeChannels.checkFullDiskAccess, handleCheckFullDiskAccess(context));
   register(desktopBridgeChannels.agentPhoneAdbOpen, handleAgentPhoneAdbOpen(context));
   register(desktopBridgeChannels.agentPhoneAdbCall, handleAgentPhoneAdbCall(context));
   register(desktopBridgeChannels.agentPhoneAdbClose, handleAgentPhoneAdbClose(context));
   register(desktopBridgeChannels.chooseUsbDevice, handleChooseUsbDevice(context));
-  register(desktopBridgeChannels.closeFullDiskAccessPanel, handleCloseFullDiskAccessPanel(context));
   register(desktopBridgeChannels.cancelHostRequest, handleCancelHostRequest(context));
   register(desktopBridgeChannels.closeHostWebSocket, handleCloseHostWebSocket(context));
   register(desktopBridgeChannels.connectPrivate, handleConnectPrivate(context));
@@ -620,7 +587,6 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.checkDeployments, handleCheckDeployments(context));
   register(desktopBridgeChannels.refreshDirectory, handleRefreshDirectory(context));
   register(desktopBridgeChannels.retry, handleRetry(context));
-  register(desktopBridgeChannels.requestFullDiskAccess, handleRequestFullDiskAccess(context));
   register(desktopBridgeChannels.select, handleSelect(context));
   register(desktopBridgeChannels.sendHostWebSocket, handleSendHostWebSocket(context));
   register(desktopBridgeChannels.signIn, handleSignIn(context));
@@ -657,8 +623,11 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     context.linkedAndroidDevices.clear();
     unsubscribeVisibility();
     visibilitySenders.clear();
-    unsubscribeDeviceAsks?.();
-    deviceAskSenders.clear();
+    unsubscribePermissions?.();
+    unsubscribePermissions = null;
+    context.permissionSenders.clear();
+    unsubscribePermissionGuide();
+    context.permissionGuideSenders.clear();
     unsubscribeAccess();
     unsubscribeLocalExecution();
     unsubscribePasswords();

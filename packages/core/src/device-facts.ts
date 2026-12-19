@@ -7,6 +7,7 @@ export const devicePermissionKeys = [
   "accessibility",
   "screen-recording",
   "full-disk-access",
+  "messages",
   "automation",
   "calendars",
   "contacts",
@@ -35,6 +36,7 @@ export const DevicePermissionsMapSchema = z.object({
   accessibility: DevicePermissionStateSchema.optional(),
   "screen-recording": DevicePermissionStateSchema.optional(),
   "full-disk-access": DevicePermissionStateSchema.optional(),
+  messages: DevicePermissionStateSchema.optional(),
   automation: DevicePermissionStateSchema.optional(),
   calendars: DevicePermissionStateSchema.optional(),
   contacts: DevicePermissionStateSchema.optional(),
@@ -78,6 +80,26 @@ export function hasReportedDeviceFacts(facts: DeviceFacts | null | undefined): b
   return Object.values(facts.permissions ?? {}).some((value) => value !== undefined);
 }
 
+/** Whether commands and files on a Mac reach what macOS protects; null where it has not said. */
+export function fullDiskAccessOf(facts: DeviceFacts | null | undefined): boolean | null {
+  const state = facts?.permissions["full-disk-access"];
+  return state === undefined || state === "unknown" ? null : state === "granted";
+}
+
+/**
+ * Which of these the device has said its system keeps off. One it can't answer for yet, such as a
+ * Mac's sending messages while Messages is closed, isn't off.
+ */
+export function devicePermissionsOff<Key extends DevicePermissionKey>(
+  permissions: DevicePermissionsMap | null | undefined,
+  wanted: readonly Key[],
+): readonly Key[] {
+  return wanted.filter((permission) => {
+    const state = permissions?.[permission] ?? "unknown";
+    return state !== "granted" && state !== "unknown";
+  });
+}
+
 /** A policy-backed capability a device reports, by its open id ("browser", "files", "commands", …). */
 export const DeviceCapabilitySwitchSchema = z
   .string()
@@ -117,7 +139,10 @@ export const DeviceNeedSchema = z.discriminatedUnion("kind", [
     kind: z.literal("os-permission"),
     deviceId: DeviceIdSchema,
     deviceName: z.string().min(1).max(120),
-    permission: DevicePermissionKeySchema,
+    // Read it with `needPermission`: released apps know Messages' own switch only as the Full Disk
+    // Access it is, so `messages` beside it says which of the two it is.
+    permission: DevicePermissionKeySchema.exclude(["messages"]),
+    messages: z.literal(true).optional(),
     state: DevicePermissionStateSchema,
     settledOn: z.literal("device"),
   }),
@@ -136,6 +161,30 @@ export const DeviceNeedSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 export type DeviceNeed = z.infer<typeof DeviceNeedSchema>;
+type OsPermissionNeed = Extract<DeviceNeed, { kind: "os-permission" }>;
+
+export function osPermissionNeed(
+  device: Pick<OsPermissionNeed, "deviceId" | "deviceName">,
+  permission: DevicePermissionKey,
+  state: DevicePermissionState,
+): OsPermissionNeed {
+  return {
+    kind: "os-permission",
+    ...device,
+    ...(permission === "messages"
+      ? { permission: "full-disk-access" as const, messages: true as const }
+      : { permission }),
+    state,
+    settledOn: "device",
+  };
+}
+
+/** The permission a need waits for. */
+export function needPermission(
+  need: Pick<OsPermissionNeed, "messages" | "permission">,
+): DevicePermissionKey {
+  return need.messages ? "messages" : need.permission;
+}
 
 export function mergeDeviceFacts(
   previous: DeviceFacts | null | undefined,
@@ -203,7 +252,7 @@ export function isDeviceNeedMet(need: DeviceNeed, state: DeviceNeedEvaluationSta
     case "switch":
       return state.switches[need.capability] === true;
     case "os-permission":
-      return state.facts?.permissions[need.permission] === "granted";
+      return state.facts?.permissions[needPermission(need)] === "granted";
     case "app-approval":
       if (
         need.bundleId &&
@@ -241,7 +290,7 @@ export function deviceNeedsKey(needs: readonly DeviceNeed[]): string {
         case "switch":
           return `switch:${need.deviceId}:${need.capability}`;
         case "os-permission":
-          return `os:${need.deviceId}:${need.permission}`;
+          return `os:${need.deviceId}:${needPermission(need)}`;
         case "app-approval":
           return `app:${need.deviceId}:${(need.bundleId ?? need.appKey ?? need.definitionId ?? need.appName).toLowerCase()}`;
         case "update":
@@ -260,6 +309,8 @@ export function devicePermissionLabel(permission: DevicePermissionKey): string {
       return "Screen Recording";
     case "full-disk-access":
       return "Full Disk Access";
+    case "messages":
+      return "Messages";
     case "automation":
       return "Automation";
     case "calendars":

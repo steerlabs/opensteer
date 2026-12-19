@@ -3,7 +3,6 @@ import { ComputerAppSetupRequestViewSchema } from "@opensteer/integration-core/c
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { describe, expect, it } from "vitest";
 import {
-  ComputerAppRemedySchema,
   HostIntegrationsDisplayStartSchema,
   HostIntegrationsDisplayDemandSchema,
   HostToIntegrationsModuleMessageSchema,
@@ -121,19 +120,6 @@ describe("computer app auxiliary frames", () => {
     expect(HostToIntegrationsModuleMessageSchema.parse(cancel)).toEqual(cancel);
     expect(IntegrationsModuleEventSchema.parse(status)).toEqual(status);
     expect(IntegrationsModuleEventSchema.parse(result)).toEqual(result);
-  });
-
-  it("names every remedy a computer can ask a person for", () => {
-    expect(ComputerAppRemedySchema.options).toEqual([
-      "full-disk-access",
-      "automation",
-      "accessibility",
-      "screen-recording",
-      "contacts",
-      "calendars",
-      "reminders",
-    ]);
-    expect(ComputerAppRemedySchema.safeParse("full-disk").success).toBe(false);
   });
 
   it("rejects unknown result codes and oversized status inventories", () => {

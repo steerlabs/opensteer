@@ -6,7 +6,6 @@ import {
   idleTaskWork,
   isAbsoluteThreadFolder,
   normalizeThreadFolder,
-  RunnerIdSchema,
   threadAccessModeAtMost,
   utf8Prefix,
   type ThreadAccessMode,
@@ -27,6 +26,7 @@ type DelegationCall = ToolCall<"opensteer_task_delegate"> & {
     groupId?: ToolCall<"opensteer_task_create">["input"]["groupId"];
   };
 };
+import { accessUnavailable } from "../../access/access-ask.js";
 import type { DeviceAccessService } from "../../administration/device-access-service.js";
 import { threadWaitMaxMs, type AccessAskOf } from "@opensteer/agent-tools/tools";
 import {
@@ -106,11 +106,12 @@ import {
   type ThreadId,
   type Thread,
 } from "@opensteer/core";
-import type {
-  BrowserUsageCredit,
-  OpensteerStore,
-  RequestOriginInput,
-  ThreadCallerAuthority,
+import {
+  reachesAccessTarget,
+  type BrowserUsageCredit,
+  type OpensteerStore,
+  type RequestOriginInput,
+  type ThreadCallerAuthority,
 } from "@opensteer/database";
 import { MANAGED_MEMORY_WAKE_SKIPPED, TriggerScriptEventSchema } from "@opensteer/triggers";
 import type { CommandService } from "@opensteer/orchestration";
@@ -122,7 +123,7 @@ import type { SavedLoginService } from "../../browser/saved-logins.js";
 import type { PlaceContextService } from "../../computer-use/place-context-service.js";
 import type { ComputerUseService } from "../../computer-use/computer-use-service.js";
 
-import type { MachineFullDiskAccessService } from "../../shell/machine-full-disk-access-service.js";
+import { taskRequestOrigin, type DeviceNeedAsk } from "../../devices/device-need-ask.js";
 import { delegationPlacement } from "../../agents/delegation-placement.js";
 import { automaticTaskDefault } from "../../agents/new-task-selection.js";
 import { aiAccountDiscovery } from "../ai-accounts.js";
@@ -136,6 +137,8 @@ import {
   callerThread,
   taskTargetId,
   type AgentCaller,
+  type ProgramCaller,
+  type RunCaller,
 } from "../agent-caller.js";
 import type { ToolCall } from "./types.js";
 import {
@@ -297,7 +300,7 @@ export class ProductToolHandlers {
   readonly #browserSources: Pick<BrowserSourceService, "agentCopyChromeCookies">;
   readonly #savedLogins: Pick<SavedLoginService, "useSavedLogin" | "useCard">;
   readonly #deviceAccess: Pick<DeviceAccessService, "request">;
-  readonly #machineFullDiskAccess: Pick<MachineFullDiskAccessService, "request">;
+  readonly #needAsk: Pick<DeviceNeedAsk, "open" | "permission">;
   readonly #browser: Pick<
     BrowserService,
     | "createProfile"
@@ -335,7 +338,7 @@ export class ProductToolHandlers {
     readonly browserSources: Pick<BrowserSourceService, "agentCopyChromeCookies">;
     readonly savedLogins: Pick<SavedLoginService, "useSavedLogin" | "useCard">;
     readonly deviceAccess: Pick<DeviceAccessService, "request">;
-    readonly machineFullDiskAccess: Pick<MachineFullDiskAccessService, "request">;
+    readonly needAsk: Pick<DeviceNeedAsk, "open" | "permission">;
     readonly browser: Pick<
       BrowserService,
       | "createProfile"
@@ -371,7 +374,7 @@ export class ProductToolHandlers {
     this.#browserSources = options.browserSources;
     this.#savedLogins = options.savedLogins;
     this.#deviceAccess = options.deviceAccess;
-    this.#machineFullDiskAccess = options.machineFullDiskAccess;
+    this.#needAsk = options.needAsk;
     this.#browser = options.browser;
     this.#canRunHarness = options.canRunHarness;
     this.#assertAccessMode = options.assertAccessMode;
@@ -2034,48 +2037,8 @@ export class ProductToolHandlers {
   ) {
     const activeCaller = caller.kind === "connection" ? requireRun(caller) : caller;
     const callId = operationId(activeCaller, operationKey, "access_request");
-    const origin =
-      activeCaller.kind === "run"
-        ? ({ originatingRunId: activeCaller.claims.runId } as const)
-        : activeCaller.program.kind === "trigger"
-          ? ({ originatingOccurrenceId: activeCaller.program.occurrenceId } as const)
-          : ({ originatingWatchActivationId: activeCaller.program.activationId } as const);
-    const threadId = callerThread(activeCaller).id;
-    if (ask.access === "full_disk_access") {
-      const runnerId =
-        activeCaller.kind === "run"
-          ? activeCaller.claims.runnerId
-          : activeCaller.program.kind === "trigger"
-            ? activeCaller.program.runnerId
-            : (await this.#store.getEnvironment(activeCaller.anchor.environmentId))?.runnerId;
-      if (!runnerId) throw conflict("Selected computer is not available.");
-      const result = await this.#machineFullDiskAccess.request({
-        callId,
-        computerId: RunnerIdSchema.parse(ask.computerId),
-        reason: input.reason,
-        claims:
-          activeCaller.kind === "run"
-            ? activeCaller.claims
-            : {
-                threadId,
-                requestedBy: activeCaller.userId,
-                runnerId,
-                ...origin,
-              },
-      });
-      return {
-        ...result,
-        link: result.requestId
-          ? formatReferenceLink(result.requestId, "Full Disk Access")
-          : undefined,
-        next:
-          result.status === "pending"
-            ? requestPendingGuidance
-            : result.status === "fulfilled"
-              ? "Check computer access and continue the task."
-              : "The request is closed. Continue without this access.",
-      };
-    }
+    if (ask.access === "full_disk_access")
+      return this.#requestFullDiskAccess(activeCaller, ask.computerId, callId, input.reason);
     if (caller.kind === "run") {
       await this.#store.admitRunToolCall(runAdmission(caller, "access_request", input, callId));
     }
@@ -2088,9 +2051,9 @@ export class ProductToolHandlers {
         caller.kind === "run"
           ? caller.claims
           : {
-              threadId,
+              threadId: callerThread(activeCaller).id,
               requestedBy: caller.userId,
-              ...origin,
+              ...taskRequestOrigin(activeCaller),
             },
     });
     return {
@@ -2101,6 +2064,53 @@ export class ProductToolHandlers {
           ? requestPendingGuidance
           : result.status === "fulfilled"
             ? "Check computer access and continue the task."
+            : "The request is closed. Continue without this access.",
+    };
+  }
+
+  /** Full Disk Access on a Mac this task works on: its own computer, or one it reaches over SSH. */
+  async #requestFullDiskAccess(
+    caller: RunCaller | ProgramCaller,
+    computerId: DeviceId,
+    callId: string,
+    reason: string,
+  ) {
+    const runnerId =
+      caller.kind === "run"
+        ? caller.claims.runnerId
+        : caller.program.kind === "trigger"
+          ? caller.program.runnerId
+          : (await this.#store.getEnvironment(caller.anchor.environmentId))?.runnerId;
+    if (!runnerId) throw conflict("Selected computer is not available.");
+    const own = await this.#store.getRunnerHomeDeviceId(runnerId);
+    const grant = callerLineage(caller)?.grant ?? null;
+    const reached = (await this.#store.listReachableMachines(caller.userId, runnerId)).filter(
+      ({ deviceId }) => reachesAccessTarget(grant, { kind: "files", deviceId }, []),
+    );
+    const ownDevice =
+      own && reachesAccessTarget(grant, { kind: "files", deviceId: own }, []) ? own : undefined;
+    const deviceId =
+      computerId === own || computerId === String(runnerId)
+        ? ownDevice
+        : reached.find(
+            (machine) => String(machine.runnerId) === computerId || machine.deviceId === computerId,
+          )?.deviceId;
+    if (!deviceId) throw accessUnavailable({ kind: "files", deviceId: computerId });
+    const needs = await this.#needAsk.permission(deviceId, "full-disk-access");
+    if (!needs)
+      throw badRequest("Full Disk Access is already on there, or that computer is not a Mac.");
+    const { request, replayed } = await this.#needAsk.open(caller, needs, { id: callId, reason });
+    return {
+      kind: "person.question" as const,
+      replayed,
+      requestId: request.id,
+      status: request.status,
+      link: formatReferenceLink(request.id, "Full Disk Access"),
+      next:
+        request.status === "pending"
+          ? requestPendingGuidance
+          : request.status === "fulfilled"
+            ? "Full Disk Access is on. Continue the task."
             : "The request is closed. Continue without this access.",
     };
   }

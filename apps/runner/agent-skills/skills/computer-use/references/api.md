@@ -27,5 +27,6 @@ Outside a delegation, show your work without being asked: call `show_to_person({
 - `busy`: another task is acting on that computer or phone.
 - `stale-observation` or ended before sent: nothing ran.
 - `outcome-unknown`: it may have happened; observe before repeating anything.
-- Missing permission (a macOS privacy setting; a Windows window running as administrator, or the secure desktop; a declined Linux screen-sharing prompt), a locked desktop, an offline computer or an outdated Opensteer: only the person can fix it.
+- A macOS privacy setting that is off: the call asks the person in this task by itself and carries on once they turn it on; after Not now, continue without that computer.
+- A Windows window running as administrator or the secure desktop, a declined Linux screen-sharing prompt, a locked desktop, an offline computer or an outdated Opensteer: only the person can fix it; the message says how.
 - Stopped by the person: don't use that computer or phone again in this task unless they ask.

@@ -1,8 +1,6 @@
 import {
   AgentConnectionIdSchema,
   builtinPluginUpdate,
-  DeviceFactsSchema,
-  emptyDeviceFacts,
   toolScopeOf,
   deviceReachRule,
   type AgentGrant,
@@ -100,7 +98,6 @@ export async function accessView(
           phone && reaches({ kind: "screen", deviceId })
             ? { decision: thingDecision(ruled, platform, screenId, screenRule), own: screenRule }
             : null;
-        const { permissions } = DeviceFactsSchema.safeParse(d.facts).data ?? emptyDeviceFacts;
         const ids: string[] = [];
         for (const def of devicePlugins(platform)) {
           const source = { kind: "device" as const, deviceId };
@@ -134,12 +131,6 @@ export async function accessView(
               readOnly: op.effect === "read",
             });
           }
-          const permission =
-            def.id === "apple-calendar"
-              ? permissions.calendars
-              : def.id === "apple-messages"
-                ? permissions["full-disk-access"]
-                : Object.entries(permissions).find(([key]) => def.id.endsWith(key))?.[1];
           plugin.sources.push({
             source,
             name,
@@ -147,11 +138,7 @@ export async function accessView(
             own,
             decision: thingDecision(ruled, platform, def.id, own),
             tools: toolScopeOf(row?.computerAccess ?? "read-write", row?.computerTools),
-            needs: !capable
-              ? { kind: "update", title: builtinPluginUpdate(platform), detail: null }
-              : permission && permission !== "granted"
-                ? { kind: "permission", title: `Allow ${def.name} on ${name}`, detail: null }
-                : null,
+            needs: capable ? null : { title: builtinPluginUpdate(platform), detail: null },
             agents: also(target),
           });
           plugins.set(def.id, plugin);
@@ -179,22 +166,6 @@ export async function accessView(
                 runTasks: main || rules.kept.runTasks,
               }
             : null;
-        // What macOS still asks for before agents can use the apps allowed here.
-        const missing =
-          platform === "macos" && apps && apps.rule !== "refuse"
-            ? [
-                ["screen-recording", "Screen Recording"] as const,
-                ["accessibility", "Accessibility"] as const,
-              ].flatMap(([key, title]) =>
-                permissions[key] && permissions[key] !== "granted" ? [title] : [],
-              )
-            : [];
-        const needs = missing.length
-          ? {
-              title: "Finish Computer Use setup",
-              detail: `Needs ${missing.join(" and ")} on ${name}`,
-            }
-          : null;
         if (!apps && !files && !screen && !ids.length && !reaches(device)) continue;
         result.push({
           deviceId,
@@ -217,7 +188,7 @@ export async function accessView(
           files,
           screen,
           plugins: ids,
-          needs,
+          needs: null,
           agents: also(device),
         });
       }

@@ -6,6 +6,7 @@ import { parseHostConfig } from "@opensteer/config";
 import {
   createId,
   PendingRequestSchema,
+  type DeviceFacts,
   type EnvironmentId,
   type RequestId,
   type RunId,
@@ -25,6 +26,7 @@ import {
   RunnerBootIdSchema,
   RunnerChallengeSchema,
   RunnerDescriptorSchema,
+  runnerDeviceFactsCapability,
   RunnerEnrollmentCredentialSchema,
   runnerProofFormatVersion,
   ShellSessionIdSchema,
@@ -454,9 +456,15 @@ function primaryFence(message: RunnerConnectionFence): RunnerConnectionFence {
   };
 }
 
+function fullDiskAccessFacts(on: boolean): DeviceFacts {
+  return { permissions: { "full-disk-access": on ? "granted" : "denied" } };
+}
+
 export interface TargetMachine {
   readonly primary: PrimaryConnection;
   reportFullDiskAccess(fullDiskAccess: boolean): void;
+  /** How often the Home asked this computer to read its facts again. */
+  looks(): number;
   /** A readiness change on the live connection: a runtime fact, never a durable row. */
   reportShellReadiness(readiness: "ready" | "unavailable"): void;
   /** The display name the Deployment knows this computer by; refusals name it. */
@@ -528,12 +536,21 @@ export async function connectTargetMachine(
     runsAgents: boolean,
     environment: EnvironmentId,
     fullDiskAccess: boolean | undefined = input.fullDiskAccess,
-  ) =>
-    RunnerDescriptorSchema.parse({
+  ) => {
+    const isMac = fullDiskAccess !== undefined;
+    return RunnerDescriptorSchema.parse({
       bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
-      capabilities: input.integrations
-        ? [agentSessionGuardsCapability, ...(input.builtinPlugins ? ["builtin-plugins-v1"] : [])]
-        : [],
+      capabilities: [
+        ...(input.integrations ? [agentSessionGuardsCapability] : []),
+        ...(input.integrations && input.builtinPlugins ? ["builtin-plugins-v1"] : []),
+        ...(isMac ? [runnerDeviceFactsCapability] : []),
+      ],
+      ...(isMac
+        ? {
+            device: { app: "opensteer", form: "laptop", platform: "macos" },
+            deviceFacts: fullDiskAccessFacts(fullDiskAccess),
+          }
+        : {}),
       modules: {
         ...(input.integrations ? { integrations: input.integrations } : {}),
         ...(runsAgents
@@ -546,7 +563,7 @@ export async function connectTargetMachine(
           : {}),
         shell: {
           ...prepared.descriptor,
-          ...(fullDiskAccess === undefined ? {} : { platform: "darwin", fullDiskAccess }),
+          ...(isMac ? { platform: "darwin" } : {}),
         },
       },
       name: input.name,
@@ -554,6 +571,7 @@ export async function connectTargetMachine(
       runnerKind: input.runnerKind ?? "local",
       runtimeVersion: "integration",
     });
+  };
   const descriptor = descriptorFor(input.runsAgents ?? false, environmentId);
   const handler = new ShellModuleHandler({
     helperBinary: prepared.helperBinary,
@@ -562,15 +580,32 @@ export async function connectTargetMachine(
     logger: silentLogger,
     hostTransport: createHostTransport({ hostOrigin: new URL(host.origin), mode: "development" }),
   });
-  const connect = (
+  const connect = async (
     descriptor: RunnerDescriptor,
     credentials: Parameters<typeof connectPrimary>[2],
   ) => {
     const socket = new WebSocket(`ws://127.0.0.1:${host.hostPort}/internal/v1/runners`);
-    return connectPrimary(host.hostPort, descriptor, credentials, socket);
+    const connected = await connectPrimary(host.hostPort, descriptor, credentials, socket);
+    // A Runner announces the Runs it holds whatever it serves; only then is it sent anything else.
+    if (!descriptor.modules.agents)
+      socket.send(
+        JSON.stringify({
+          ...connected.fence,
+          complete: true,
+          executions: [],
+          type: "runner.executions.attach",
+        }),
+      );
+    return connected;
   };
+  let looks = 0;
+  const countLooks = () =>
+    primary.socket.on("message", (data) => {
+      if (JSON.parse(String(data)).type === "host.device.look") looks += 1;
+    });
   let primary = await connect(descriptor, { token: input.token });
   acknowledgeCommands(primary, () => true);
+  countLooks();
   let auxiliary = await attachShellStream(host.hostPort, primary, handler, reported);
   reportShellReadiness(primary);
   const disconnect = async () => {
@@ -587,6 +622,7 @@ export async function connectTargetMachine(
     );
     primary = await connect(booted, { privateKey: primary.privateKey });
     acknowledgeCommands(primary, () => true);
+    countLooks();
     auxiliary = await attachShellStream(host.hostPort, primary, handler, reported);
     reportShellReadiness(primary);
   };
@@ -604,8 +640,13 @@ export async function connectTargetMachine(
     name: input.name,
     reportFullDiskAccess: (fullDiskAccess) =>
       primary.socket.send(
-        JSON.stringify({ ...primary.fence, type: "runner.shell.full-disk-access", fullDiskAccess }),
+        JSON.stringify({
+          ...primary.fence,
+          facts: fullDiskAccessFacts(fullDiskAccess),
+          type: "runner.device.facts",
+        }),
       ),
+    looks: () => looks,
     reportShellReadiness: (readiness) => reportShellReadiness(primary, readiness),
     hostKeyPath: prepared.hostKeyPath,
     get hostPublicKey() {

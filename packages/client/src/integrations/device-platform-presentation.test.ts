@@ -37,7 +37,7 @@ import {
  *   and gets plug-in-a-phone directions;
  * - an iPhone is drawn as a plain computer, or treated as an Android phone so
  *   its own sentence is replaced by Android Accessibility steps;
- * - an iPhone's row is labelled "Needs macOS permission";
+ * - an iPhone's row is labelled "Off in macOS";
  * - an iPhone that is away reads as broken rather than closed, since it is
  *   offline whenever Opensteer is not open on it;
  * - a phone reading an iPhone's page is told to choose folders and commands
@@ -172,16 +172,15 @@ describe("an iPhone listed by the Host", () => {
     }
   });
 
-  it("leaves a Mac's notice exactly as it was, with or without its platform", () => {
+  it("sends a Mac's person to the Mac, with or without its platform", () => {
     const state: ComputerAppLiveState = {
-      detail: "Calendar needs macOS full access to calendars.",
+      detail: "Calendar is off on this Mac.",
       kind: "permission-required",
       remedy: "calendars",
     };
     const macNotice = {
-      detail:
-        "Calendar needs macOS full access to calendars. Full access for Opensteer Apple Data in Calendars lets it read and change calendars on Alex's MacBook Pro for the agents you approve. It does not change the agent access selected for this app.",
-      title: "Calendar needs macOS Calendars access",
+      detail: "Turn it on from Alex's MacBook Pro.",
+      title: "Calendar is off on Alex's MacBook Pro",
     };
     expect(
       computerAppPermissionNotice({ appName: "Calendar", machineName: mac!.name, state }),
@@ -198,7 +197,7 @@ describe("an iPhone listed by the Host", () => {
 });
 
 describe("an iPhone's state, in the words every surface shares", () => {
-  it("labels an iPhone's row with its own sentence, and a Mac's as before", () => {
+  it("labels an iPhone's row with its own sentence, and a Mac's by where it is off", () => {
     const [row] = computerAppRows({
       connections: [],
       definitions: [calendar!],
@@ -209,12 +208,12 @@ describe("an iPhone's state, in the words every surface shares", () => {
     );
     expect(computerAppStateLabel(row!.readState, "ios")).not.toContain("macOS");
     const macState: ComputerAppLiveState = {
-      detail: "Calendar needs macOS full access to calendars.",
+      detail: "Calendar is off on this Mac.",
       kind: "permission-required",
       remedy: "calendars",
     };
-    expect(computerAppStateLabel(macState)).toBe("Needs macOS permission");
-    expect(computerAppStateLabel(macState, mac!.device?.platform)).toBe("Needs macOS permission");
+    expect(computerAppStateLabel(macState)).toBe("Off in macOS");
+    expect(computerAppStateLabel(macState, mac!.device?.platform)).toBe("Off in macOS");
   });
 
   it("says an away iPhone is available while Opensteer is open on it", () => {

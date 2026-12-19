@@ -21,8 +21,6 @@ import {
   cardUseNoCard,
   chromeCandidateDetail,
   deriveSurface,
-  fullAccessDeclineLabel,
-  fullAccessRequestBody,
   isQuestionRequest,
   threadPlacementOptions,
   requestedSignIn,
@@ -46,7 +44,7 @@ import {
   requestScope,
   unwrapRpcResult,
 } from "@opensteer/client/host";
-import { computerAppAccessApproval, computerUseAccessLabel } from "@opensteer/client/integrations";
+import { computerAppAccessNote } from "@opensteer/client/integrations";
 import { isPluginRequest } from "@opensteer/client/plugins";
 import { PluginElicitationMessage, PluginRequestBody } from "./plugin-request-body.js";
 import { useScreenShowing } from "./screen-showing.js";
@@ -1229,25 +1227,6 @@ function RequestBody(props: {
           />
           <ResponseStatus failure={session.failure} reason={reason} />
         </View>
-      ) : request.kind === "machine.full-disk-access" &&
-        request.payload.kind === "machine.full-disk-access" ? (
-        <View style={styles.section}>
-          <Notice
-            detail={fullAccessRequestBody(request.payload.machineName)}
-            title={`macOS permission needed on ${request.payload.machineName}`}
-            tone="neutral"
-          />
-          <ResponseStatus failure={session.failure} reason={reason} />
-          <AnswerRow>
-            <AnswerPill
-              busy={session.pendingId === "full-disk-access-decline"}
-              disabled={session.pendingId !== null}
-              label={fullAccessDeclineLabel}
-              onPress={() => decline("full-disk-access-decline")}
-              tone="secondary"
-            />
-          </AnswerRow>
-        </View>
       ) : request.kind === "computer.app.access" &&
         request.payload.kind === "computer.app.access" ? (
         <ComputerAppAccessBody
@@ -1923,8 +1902,7 @@ function CardUseBody(props: {
 }
 
 /**
- * An agent asked to use an app on a Mac, or the whole screen of a phone.
- * Mac approval happens there; phone access can be allowed here.
+ * An agent asked to use an app on a computer, or the whole screen of a phone.
  */
 function ComputerAppAccessBody(props: {
   readonly access: "read" | "read-write";
@@ -1938,22 +1916,18 @@ function ComputerAppAccessBody(props: {
   readonly reason: string | null;
   readonly deviceId: string;
 }): ReactNode {
-  // A computer this viewer cannot see is still somewhere; it is just not
-  // named. The mobile app is never at the Mac it asks about.
-  const approval = computerAppAccessApproval({
+  const note = computerAppAccessNote({
+    access: props.access,
     definitionId: props.definitionId,
-    machines: props.machines,
-    onThatMac: false,
     deviceId: props.deviceId,
+    machines: props.machines,
   });
   const locked = props.pendingId !== null;
   return (
     <View style={styles.section}>
-      <Notice
-        detail={`${computerUseAccessLabel[props.access]}. ${approval.detail}`}
-        title={approval.approveOn}
-        tone="neutral"
-      />
+      <AppText role="secondary" tone="soft">
+        {note}
+      </AppText>
       <ResponseStatus failure={props.failure} reason={props.reason} />
       <AnswerRow>
         <AnswerPill

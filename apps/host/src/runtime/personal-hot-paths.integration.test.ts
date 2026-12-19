@@ -347,6 +347,8 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * A tab request's receipt binds its authority as every other receipt does; its insert is one statement still.
  * The Host settles a delivery lease that runs out while no messaging runtime asks for work, so Home
  * startup reads once when the next such lease ends ("home startup": 287 -> 288). No other path changes.
+ * A start looks for tasks still waiting on a device's permission, which macOS announces no change of
+ * ("home startup": 288 -> 289).
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",

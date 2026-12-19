@@ -158,24 +158,6 @@ void delivered
       onSignInRequired: () => {
         parent.postMessage({ type: "runner.worker.sign-in-required" });
       },
-      onDeviceAsk: (ask) => {
-        parent.postMessage({
-          ask: {
-            requestId: ask.requestId,
-            homeName: ask.homeName,
-            title: ask.title,
-            ...(ask.detail ? { detail: ask.detail } : {}),
-            needs: ask.needs,
-          },
-          type: "runner.worker.device-ask",
-        });
-      },
-      onDeviceAskClear: (requestId) => {
-        parent.postMessage({
-          requestId,
-          type: "runner.worker.device-ask.clear",
-        });
-      },
       secrets: bootstrap.secrets,
     });
   })

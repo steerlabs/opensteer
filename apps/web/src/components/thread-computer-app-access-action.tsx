@@ -4,15 +4,10 @@ import { requestSettlementLabel } from "@opensteer/client/host";
 import { ActionNote } from "./action-rows.js";
 import { useComputerAppApproval } from "./computer-apps/computer-app-approval.js";
 import type { Request } from "@opensteer/core";
-import { fullAccessOnThisMac, mutationIdempotencyKey } from "@opensteer/client/host";
-import {
-  computerAppAccessApproval,
-  computerUseAccessLabel,
-  setPhoneDisplayAccess,
-} from "@opensteer/client/integrations";
+import { mutationIdempotencyKey } from "@opensteer/client/host";
+import { computerAppAccessNote, setPhoneDisplayAccess } from "@opensteer/client/integrations";
 import { isPhoneDisplayDefinitionId } from "@opensteer/core";
 import { useState } from "react";
-import { hostsDeployment } from "@opensteer/client/computers";
 
 import { useShell } from "./app-shell.js";
 import { act, failureWords, requestAnswer } from "./use-action.js";
@@ -30,8 +25,7 @@ export function ThreadComputerAppAccessAction({
   readonly disabled?: boolean;
   readonly request: Request;
 }) {
-  const { desktopBridge, desktopDeployment, hostClient, localExecutionStatus, snapshot } =
-    useShell();
+  const { hostClient, snapshot } = useShell();
   const approval = useComputerAppApproval(hostClient);
   const [busy, setBusy] = useState<"allow" | "decline" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -47,20 +41,11 @@ export function ThreadComputerAppAccessAction({
     );
   }
   const { access, definitionId, deviceId } = request.payload;
-  const machine = snapshot.machines.find((candidate) => candidate.id === deviceId);
-  const { approveOn } = computerAppAccessApproval({
+  const note = computerAppAccessNote({
+    access,
     definitionId,
-    machines: snapshot.machines,
-    onThatMac:
-      machine !== undefined &&
-      fullAccessOnThisMac({
-        hostsDeployment: hostsDeployment(machine),
-        hostsDeploymentOnThisComputer: desktopDeployment?.onThisComputer === true,
-        inDesktopApp: desktopBridge !== null,
-        lentByThisDesktop:
-          machine !== undefined && localExecutionStatus?.runner.runnerId === machine.selfRunnerId,
-      }),
     deviceId,
+    machines: snapshot.machines,
   });
 
   async function decline() {
@@ -105,7 +90,7 @@ export function ThreadComputerAppAccessAction({
   return (
     <>
       {approval.dialog}
-      <ActionNote>{`${computerUseAccessLabel[access]} · ${approveOn}`}</ActionNote>
+      <ActionNote>{note}</ActionNote>
       <div className="action-buttons">
         {
           <button

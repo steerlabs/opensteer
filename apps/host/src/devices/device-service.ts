@@ -35,6 +35,9 @@ import {
   refused,
   UserIdSchema,
   type AgentConnectionId,
+  type Blocked,
+  type DevicePermissionKey,
+  type MacPermission,
   type RunId,
   type RunnerId,
   type ThreadId,
@@ -87,17 +90,20 @@ import type {
 } from "@opensteer/integration-core/models";
 import {
   ComputerUseBindParamsSchema,
+  ComputerUseDataAppIdSchema,
+  computerUseDataApps,
+  computerUseDataGrantPermission,
+  remedyPermission,
   type ComputerAppFiles,
   computerUseActHeadline,
   computerUseHeadline,
   computerUseToolRequiredSentence,
   computerUseUpdateMacSentence,
-  permissionRemedyLegacyRemedy,
-  type PermissionRemedyCode,
   type RunnerRunFileResult,
 } from "@opensteer/protocol";
 import type { RunnerRegistry } from "@opensteer/orchestration";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
+import { delay } from "@opensteer/shared/delay";
 import { validateJsonSchema } from "@opensteer/shared/jsonSchemaValidation";
 import { z } from "zod";
 import type { RunCapabilityClaims } from "../agents/run-capability.js";
@@ -133,7 +139,7 @@ import {
 } from "../computer-use/computer-use-service.js";
 import { DeviceAccessRefusal, type KnownDevice } from "../administration/device-access.js";
 import type { DeviceDriverIdentity } from "@opensteer/core";
-import { deviceAccessBlocked } from "./target-blocked.js";
+import { deviceAccessBlocked, permissionRequiredCode } from "./target-blocked.js";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { sanitizeToolResult, type ServerToolResult } from "../plugins/parts/server-mcp.js";
 import type { BuiltinMcp } from "../plugins/parts/builtin-mcp.js";
@@ -145,6 +151,13 @@ import {
   iphoneScreenStatusContent,
 } from "./computer-use-tool-result.js";
 import { IntegrationAuthorizationRequiredError } from "./integration-authorization-required.js";
+
+/** A computer that names no platform is a Mac. */
+const isMac = ({ platform }: { readonly platform?: string | undefined }) =>
+  platform !== "win32" && platform !== "linux";
+
+/** How long a device's apps may lag what the device itself just said of a permission. */
+const permissionsCaughtUpMs = 5_000;
 
 /** What moving a file between a Run and a computer app needs from the Host. */
 export interface RunFilePort {
@@ -386,6 +399,8 @@ export class DeviceService {
   readonly #computerUseVersion: (runnerId: RunnerId) => number | undefined;
   readonly #runFiles: RunFilePort | undefined;
   readonly #mcpImageContent: (context: EngineCapabilityQuery) => Promise<boolean>;
+  /** Where the person finds a device, for an agent in another app to pass on. */
+  readonly deviceLink: (deviceId: DeviceId) => string | undefined;
   /** Who may use which app on which Mac; this service only dispatches the calls. */
   readonly computerAppApprovals: ComputerAppApprovalService;
 
@@ -446,6 +461,7 @@ export class DeviceService {
      * available here, rather than a block it would drop or choke on.
      */
     readonly mcpImageContent?: (context: EngineCapabilityQuery) => Promise<boolean>;
+    readonly deviceLink?: (deviceId: DeviceId) => string;
     readonly definitions: readonly IntegrationDefinition[];
     /** Plugin servers on computers: a Run's sessions with them end with the Run. */
     readonly servers: Pick<ServerPart, "endRun">;
@@ -482,6 +498,7 @@ export class DeviceService {
     // image content is treated as one that does not, exactly as an older
     // Runner's unstated `steering` is treated as unsupported.
     this.#mcpImageContent = options.mcpImageContent ?? (async () => false);
+    this.deviceLink = options.deviceLink ?? (() => undefined);
     this.#store = options.store;
     this.#computerToolEnabled = options.computerToolEnabled ?? (() => false);
     this.#computerDriver = options.computerDriver;
@@ -596,6 +613,63 @@ export class DeviceService {
 
   async listCallableTools(input: IntegrationRequester) {
     return this.#store.listCallableTools(input);
+  }
+
+  /**
+   * The permission that keeps one operation of a Mac's app from running, as that Mac last reported
+   * it, and the others the same work reads with. Null where no permission stands in its way.
+   */
+  async appPermissionOff(input: {
+    readonly ownerUserId: UserId;
+    readonly connectionId: IntegrationConnectionId;
+    readonly operation: string;
+    readonly effect: "read" | "write";
+  }): Promise<{
+    readonly machineId: DeviceId;
+    readonly permission: MacPermission;
+    readonly also: readonly MacPermission[];
+  } | null> {
+    const placement = await this.#store.getDeviceComputerConnectionForCall(input);
+    const definitionId = placement?.connection.definitionId;
+    if (!placement || !definitionId) return null;
+    const status = await this.#deviceApps.appStatus(placement.deviceId, definitionId);
+    const operation = status?.operations.find(({ operation }) => operation === input.operation);
+    if (operation?.state !== "permission-required" || !operation.remedy) return null;
+    const app = ComputerUseDataAppIdSchema.safeParse(definitionId);
+    return {
+      machineId: placement.deviceId,
+      permission: remedyPermission(operation.remedy),
+      also: app.success
+        ? computerUseDataApps[app.data][input.effect].map(
+            (grant) => computerUseDataGrantPermission[grant],
+          )
+        : [],
+    };
+  }
+
+  /** Waits until no app on a device still reports one of these permissions as off, for a moment. */
+  async permissionsCaughtUp(
+    deviceId: DeviceId,
+    permissions: readonly DevicePermissionKey[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const apps = [computerUseDefinitionId, ...ComputerUseDataAppIdSchema.options];
+    const until = Date.now() + permissionsCaughtUpMs;
+    while (Date.now() < until) {
+      const statuses = await Promise.all(
+        apps.map((app) => this.#deviceApps.appStatus(deviceId, app)),
+      );
+      const behind = statuses.some((status) =>
+        status?.operations.some(
+          ({ remedy, state }) =>
+            state === "permission-required" &&
+            remedy !== null &&
+            permissions.includes(remedyPermission(remedy)),
+        ),
+      );
+      if (!behind) return;
+      await delay(100, signal);
+    }
   }
 
   localDiscoveryFacts(ownerUserId: UserId) {
@@ -735,12 +809,17 @@ export class DeviceService {
                   runnerConnected,
                   status: operationStatuses,
                 });
+          const permission =
+            runnerConnected && attached && operationStatus?.state === "permission-required"
+              ? operationStatus.remedy && remedyPermission(operationStatus.remedy)
+              : null;
           return detail === null
             ? readiness
             : {
                 ...readiness,
                 code: "INTEGRATION_UNAVAILABLE" as const,
                 detail,
+                ...(permission ? { permission } : {}),
                 provider: null,
                 requiredAccess: null,
               };
@@ -1235,6 +1314,7 @@ export class DeviceService {
           ? access.app(machine, { displayName: app.name, bundleId: app.bundleId })
           : undefined;
       const name = phone?.name ?? machine?.name;
+      const deviceId = phone?.deviceId ?? machine?.deviceId;
       const fallback =
         name && error.code !== "busy"
           ? computerMachineProblem({
@@ -1245,6 +1325,10 @@ export class DeviceService {
                   : error.code === "permission-required"
                     ? "permission-required"
                     : "ready",
+              // Only a Mac's permission is asked for; any other device says it in its own words.
+              ...(machine && isMac(machine)
+                ? { link: caller.agent && this.deviceLink(machine.deviceId) }
+                : { detail: error.message }),
               ...(error.code === "incompatible-version" ? { computerUseVersion: null } : {}),
             })?.blocked
           : undefined;
@@ -1259,76 +1343,16 @@ export class DeviceService {
             }
           : undefined);
       if (!problem) throw error;
-      const deviceId = phone?.deviceId ?? machine?.deviceId;
-      const platform = phone
-        ? "android"
-        : machine?.platform === "win32"
-          ? "windows"
-          : machine?.platform === "linux"
-            ? "linux"
-            : "macos";
-      let permission: string | undefined;
-      let permissionState: string | undefined;
-      // A driver-protocol-12 computer names its remedy as a code on its status; that code,
-      // not the sentence, decides what is asked for. The sentence is read only for a Mac
-      // whose helper predates codes.
-      const remedyCode =
-        machine && (problem.code === "permission_required" || error.code === "permission-required")
-          ? this.#computerApps
-              .appStatus(machine.deviceId, computerUseDefinitionId)
-              ?.operations.find(
-                (entry) =>
-                  entry.remedyCode !== undefined &&
-                  entry.state !== "ready" &&
-                  (operation === "act") === (entry.operation === "act"),
-              )?.remedyCode
-          : undefined;
-      if (platform === "windows" || platform === "linux") {
-        // Nothing on Windows or Linux is a macOS grant; the refusal carries its code instead.
-      } else if (remedyCode && legacyRemedyPermission(remedyCode)) {
-        permission = legacyRemedyPermission(remedyCode)!;
-        permissionState = "denied";
-      } else if (problem.code === "permission_required" || error.code === "permission-required") {
-        const lower = `${error.message} ${problem.message} ${problem.next ?? ""}`.toLowerCase();
-        permission =
-          platform === "android" || lower.includes("phone settings")
-            ? "android-accessibility"
-            : lower.includes("screen recording") && !lower.includes("accessibility")
-              ? "screen-recording"
-              : lower.includes("full disk access")
-                ? "full-disk-access"
-                : lower.includes("automation")
-                  ? "automation"
-                  : lower.includes("screen recording") &&
-                      (operation === "observe" || operation === "windows")
-                    ? "screen-recording"
-                    : "accessibility";
-        permissionState = /restart|reopen/u.test(lower)
-          ? "needs_restart"
-          : /toggle off|stale/u.test(lower)
-            ? "stale"
-            : "denied";
-      }
       throw Object.assign(
-        new OpensteerError({
-          code: "forbidden",
-          reason: problem.code,
-          message: problem.message,
-          next: problem.next,
-          ...(deviceId
-            ? {
-                details: {
-                  machineId: deviceId,
-                  capability: "apps",
-                  ...(name ? { deviceName: name } : {}),
-                  platform,
-                  ...(permission ? { permission } : {}),
-                  ...(remedyCode ? { remedyCode } : {}),
-                  ...(permissionState ? { permissionState } : {}),
-                },
-              }
-            : {}),
-        }),
+        machine && problem.code === permissionRequiredCode
+          ? this.#macPermissionRefusal(machine.deviceId, problem, operation)
+          : new OpensteerError({
+              code: "forbidden",
+              reason: problem.code,
+              message: problem.message,
+              next: problem.next,
+              ...(deviceId ? { details: { machineId: deviceId, capability: "apps" } } : {}),
+            }),
         {
           ...("performed" in error ? { performed: error.performed } : {}),
           ...("content" in error ? { content: error.content } : {}),
@@ -1337,6 +1361,29 @@ export class DeviceService {
       );
     }
   }
+
+  /** Computer Use is off on a Mac: the refusal names the permission, so the task can ask for it. */
+  #macPermissionRefusal(
+    deviceId: DeviceId,
+    blocked: Blocked,
+    operation = "observe",
+  ): OpensteerError {
+    const act = operation === "act";
+    const remedy = this.#computerApps
+      .appStatus(deviceId, computerUseDefinitionId)
+      ?.operations.find(
+        (entry) => entry.state === "permission-required" && act === (entry.operation === "act"),
+      )?.remedy;
+    const permission = remedy ?? (act ? "accessibility" : "screen-recording");
+    return new OpensteerError({
+      code: "forbidden",
+      reason: blocked.code,
+      message: blocked.message,
+      next: blocked.next,
+      details: { machineId: deviceId, capability: "apps", permission },
+    });
+  }
+
   // Re-resolve the actual target even for handles kept from earlier scripts.
   async #checkScriptTarget(
     script: TaskScriptReview,
@@ -1410,6 +1457,8 @@ export class DeviceService {
         : machine && app
           ? access.app(machine, { displayName: app.name, bundleId: app.bundleId })
           : undefined;
+      if (machine && state?.blocked?.code === permissionRequiredCode && operation !== "release")
+        throw this.#macPermissionRefusal(machine.deviceId, state.blocked, operation);
       if (operation !== "release" && state?.blocked)
         throw new OpensteerError({
           code: "forbidden",
@@ -2152,9 +2201,13 @@ export class DeviceService {
               return phone ? access.phone(phone).blocked : undefined;
             }
             const machine = access.machines.find((entry) => entry.deviceId === target.computerId);
-            return machine && target.kind === "window"
-              ? access.app(machine, target.app).blocked
-              : undefined;
+            const blocked =
+              machine && target.kind === "window"
+                ? access.app(machine, target.app).blocked
+                : undefined;
+            if (machine && blocked?.code === permissionRequiredCode)
+              throw this.#macPermissionRefusal(machine.deviceId, blocked);
+            return blocked;
           },
           bind: async (connection, target, existingTab) =>
             this.callComputerOperation(
@@ -2220,6 +2273,13 @@ export class DeviceService {
             query,
             ...(typeof computer === "string" ? { computer } : {}),
           });
+        const [match] = matches;
+        if (
+          request.operation === "apps" &&
+          matches.length === 1 &&
+          match?.blocked?.code === permissionRequiredCode
+        )
+          throw this.#macPermissionRefusal(match.computerId, match.blocked);
       }
       const key = `${request.context.runId}:${request.context.generation}`;
       const targets = this.#replTargets.get(key) ?? new Set<string>();
@@ -2812,15 +2872,4 @@ function callerRequester(
   caller: { readonly agentBindingId: string },
 ): IntegrationRequester {
   return { ownerUserId, agentBindingId: caller.agentBindingId };
-}
-
-/** The device permission a macOS remedy code names, or null for one that is not a Mac grant. */
-function legacyRemedyPermission(code: PermissionRemedyCode): string | null {
-  const remedy = permissionRemedyLegacyRemedy(code);
-  return remedy === "screen-recording" ||
-    remedy === "accessibility" ||
-    remedy === "full-disk-access" ||
-    remedy === "automation"
-    ? remedy
-    : null;
 }

@@ -1,6 +1,6 @@
 import type { IntegrationConnectionSummary } from "@opensteer/integration-core/models";
 import type { IntegrationDefinitionSummary } from "@opensteer/integration-core/adapter";
-import type { MachineSummary } from "@opensteer/protocol";
+import type { ComputerAppRemedy, MachineSummary } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import { mockDeviceMachine } from "../mock/mock-device-machine.js";
 import {
@@ -85,19 +85,19 @@ describe("computerAppRows", () => {
             operations: [
               {
                 operation: "query_messages",
-                detail: "Messages needs Full access.",
+                detail: "Messages is off on this Mac.",
                 remedy: "full-disk-access",
                 state: "permission-required",
               },
               {
                 operation: "export_attachment",
-                detail: "Messages needs Full access.",
+                detail: "Messages is off on this Mac.",
                 remedy: "full-disk-access",
                 state: "permission-required",
               },
               {
                 operation: "send_message",
-                detail: "Messages needs Full access.",
+                detail: "Messages is off on this Mac.",
                 remedy: "full-disk-access",
                 state: "permission-required",
               },
@@ -169,12 +169,12 @@ describe("computerAppRows", () => {
       }),
     });
     expect(reported?.state).toEqual({
-      detail: "Messages needs Full access.",
+      detail: "Messages is off on this Mac.",
       kind: "permission-required",
       remedy: "full-disk-access",
     });
     expect(fallback?.state).toEqual({
-      detail: "Protected data access for Messages needs permission.",
+      detail: "Messages is off.",
       kind: "permission-required",
       remedy: "full-disk-access",
     });
@@ -273,22 +273,18 @@ describe("computerAppRows", () => {
 });
 
 describe("computer app labels", () => {
-  it("explains Full Disk Access only from its explicit remedy", () => {
-    expect(
+  it("says what macOS keeps off and where to turn it on, only from its explicit remedy", () => {
+    const notice = (remedy: ComputerAppRemedy) =>
       computerAppPermissionNotice({
         appName: "Apple Messages",
         machineName: "Mac mini",
-        state: {
-          detail: "The provider supplied another description.",
-          kind: "permission-required",
-          remedy: "full-disk-access",
-        },
-      }),
-    ).toEqual({
-      detail:
-        "The provider supplied another description. Switching on Opensteer Apple Data in Full Disk Access lets it read Apple Messages on Mac mini for the agents you approve. It does not change the agent access selected for this app.",
-      title: "Reading Apple Messages needs macOS Full Disk Access",
+        state: { detail: "The provider's own words.", kind: "permission-required", remedy },
+      });
+    expect(notice("full-disk-access")).toEqual({
+      detail: "Turn it on from Mac mini.",
+      title: "Messages is off on Mac mini",
     });
+    expect(notice("automation")?.title).toBe("Sending messages is off on Mac mini");
     expect(
       computerAppPermissionNotice({
         appName: "Apple Messages",

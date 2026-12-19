@@ -295,13 +295,10 @@ function request(presentation: Request["presentation"]): RequestView {
 }
 
 describe("request surface connectivity", () => {
-  it("shows an agent's app request with its reason and where it is approved", async () => {
-    const node = document.createElement("div");
-    document.body.append(node);
-    root = createRoot(node);
-    const approval = {
+  const appRequest = (access: "read" | "read-write") =>
+    ({
       ...request({
-        detail: "Compare the two drafts. Preview on Studio — can see. Allow on any device.",
+        detail: "Compare the two drafts. Preview on Studio. Can see.",
         kind: "external",
         subject: { id: "setup-request", kind: "computer-app-setup" },
         title: "Wants to use Preview on Studio",
@@ -309,34 +306,42 @@ describe("request surface connectivity", () => {
       kind: "computer.app.access",
       mode: "durable",
       payload: {
-        access: "read",
+        access,
         app: { bundleId: "com.apple.Preview", displayName: "Preview", teamId: null },
         definitionId: "macos-app",
+        deviceId: "rnr_00000000-0000-4000-8000-000000000009",
         kind: "computer.app.access",
         reason: "Compare the two drafts.",
-        runnerId: "rnr_00000000-0000-4000-8000-000000000009",
         setupRequestId: "setup-request",
       },
       requiredActor: "owner",
-    } as unknown as Request;
-
+    }) as unknown as Request;
+  const showAppRequest = async (access: "read" | "read-write") => {
+    const node = document.createElement("div");
+    document.body.append(node);
+    root = createRoot(node);
     await act(async () => {
       root.render(
         <MemoryRouter>
           <InputSurface
             disabled={false}
             placeholder="Reply…"
-            requests={[approval]}
+            requests={[appRequest(access)]}
             running={false}
             threadId="thread"
           />
         </MemoryRouter>,
       );
     });
+    return node;
+  };
+  const note = (node: HTMLElement) => node.querySelector(".action-note")?.textContent;
 
+  it("shows an agent's app request with its reason and what allowing it lets it do", async () => {
+    const node = await showAppRequest("read");
     expect(node.textContent).toContain("Wants to use Preview on Studio");
     expect(node.querySelector(".request-detail")?.textContent).toBe("Compare the two drafts.");
-    expect(node.textContent).toContain("Can see · Allow on this device");
+    expect(note(node)).toBe("Can see.");
     expect(
       [...node.querySelectorAll(".action-buttons button")].map(({ textContent }) => textContent),
     ).toEqual(["Always allow", "Not now"]);
@@ -352,6 +357,21 @@ describe("request surface connectivity", () => {
         type: "request.respond",
       }),
     );
+  });
+
+  it("says before it is allowed that acting on Windows or Linux takes the person's own mouse", async () => {
+    const [studio] = shell.snapshot.machines as Record<string, unknown>[];
+    expect(note(await showAppRequest("read-write"))).not.toContain("mouse");
+    act(() => root.unmount());
+    studio!.computerUse = { desktop: { sharedDesktopInput: true } };
+    try {
+      expect(note(await showAppRequest("read-write"))).toBe("It will use your mouse and keyboard.");
+      act(() => root.unmount());
+      // Only looking takes nothing of theirs.
+      expect(note(await showAppRequest("read"))).toBe("Can see.");
+    } finally {
+      delete studio!.computerUse;
+    }
   });
 
   // Typing beside a docked approval must never answer it: declining it with the

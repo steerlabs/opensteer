@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { JsonObjectSchema, McpIdentifierSchema } from "./schema-primitives.js";
-import { RunnerIdSchema, DeviceIdSchema } from "@opensteer/core";
+import { RunnerIdSchema, DeviceIdSchema, MacPermissionSchema } from "@opensteer/core";
 import {
   ComputerAppIdentitySchema,
   ComputerAppIdentityViewSchema,
@@ -127,6 +127,8 @@ export const IntegrationReadinessSchema = z
     code: IntegrationReadinessCodeSchema,
     connectionId: IntegrationConnectionIdSchema.nullable(),
     detail: z.string().trim().min(1).max(1_000).nullable(),
+    /** The permission the person has off on the device that serves it, when that is all it lacks. */
+    permission: MacPermissionSchema.optional(),
     requiredAccess: IntegrationAccessSchema.nullable(),
     serverId: IntegrationServerIdSchema,
   })
