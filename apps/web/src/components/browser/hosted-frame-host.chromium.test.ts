@@ -1,5 +1,6 @@
+import { createServer, type ServerResponse } from "node:http";
 import { build } from "esbuild";
-import { chromium, webkit } from "playwright-core";
+import { chromium, webkit, type Page } from "playwright-core";
 import { expect, it } from "vitest";
 import { frameShortcuts } from "./hosted-frame-host.js";
 
@@ -29,6 +30,7 @@ it("binds the correct cross-origin frame, transfers one port and drops it on sig
       },()=>{});
       frame.mount(host);
       window.addEventListener("return-focus",()=>frame.send({t:"focus"}));
+      window.addEventListener("check-focus",()=>frame.send({t:"reload",tabId:"one"}));
       document.querySelector("button").onclick=()=>frame.signOut();
       frame.visibility(true,true,"one");
     `,
@@ -129,7 +131,12 @@ it("binds the correct cross-origin frame, transfers one port and drops it on sig
     // Transfer from the app, then deliver a late request while the person is typing
     // in a cross-origin prompt. Refocusing the outer iframe can blur that input.
     const outer = page.locator("main iframe");
+    // A cover can still be up when focus was requested. The next successful
+    // transfer is a barrier on the same port for that refused attempt.
+    await outer.evaluate((el) => el.setAttribute("inert", ""));
+    await page.evaluate(() => window.dispatchEvent(new Event("return-focus")));
     await outer.evaluate((el) => {
+      el.removeAttribute("inert");
       const focus = el.focus.bind(el);
       el.focus = (options) => {
         el.dataset.transfers = String(Number(el.dataset.transfers ?? 0) + 1);
@@ -147,6 +154,9 @@ it("binds the correct cross-origin frame, transfers one port and drops it on sig
     await child.locator("output").filter({ hasText: "reloadfocusfocus" }).waitFor();
     await page.keyboard.type(" second");
     expect(await prompt.inputValue()).toBe("first second");
+    await page.evaluate(() => window.dispatchEvent(new Event("check-focus")));
+    await child.locator("output").filter({ hasText: "focusreload" }).waitFor();
+    expect(await child.locator("output").textContent()).toMatch(/reloadfocusfocusreload$/);
     expect(await outer.getAttribute("data-transfers")).toBe("1");
     expect(navigations).toBe(1);
     await page.getByText("Sign out").click();
@@ -523,6 +533,18 @@ it("owns typing through a fresh admission and hands focus only to the selected p
   }
 }, 30000);
 
+async function samplePixel(page: Page, x: number, y: number) {
+  const png = await page.screenshot({ clip: { x, y, width: 2, height: 2 } });
+  return page.evaluate(async (data) => {
+    const image = new Image();
+    image.src = "data:image/png;base64," + data;
+    await image.decode();
+    const context = document.createElement("canvas").getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    return Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3);
+  }, png.toString("base64"));
+}
+
 // WebKit may report the device preference inside a cross-origin frame. Check
 // what is actually painted, including before the child runs its first script.
 it("paints the panel through admission and selects the matching initial shell", async () => {
@@ -568,17 +590,7 @@ it("paints the panel through admission and selects the matching initial shell", 
         });
         await page.goto("https://app.example/");
         await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
-        const pixel = async () => {
-          const png = await page.screenshot({ clip: { x: 26, y: 36, width: 2, height: 2 } });
-          return page.evaluate(async (data) => {
-            const image = new Image();
-            image.src = "data:image/png;base64," + data;
-            await image.decode();
-            const context = document.createElement("canvas").getContext("2d")!;
-            context.drawImage(image, 0, 0);
-            return Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3);
-          }, png.toString("base64"));
-        };
+        const pixel = () => samplePixel(page, 26, 36);
         expect(await pixel()).toEqual(ground);
         await page.evaluate(() => window.dispatchEvent(new Event("admit")));
         const shell = page.frameLocator("iframe").locator("body[data-ticket=once]");
@@ -711,3 +723,213 @@ it("keeps the original display lease when recovery cancels a pending replacement
     await browser.close();
   }
 });
+
+it.each(["web", "desktop"])(
+  "returns the keyboard to an unclaimed retained page on %s",
+  async (surface) => {
+    const bundle = await build({
+      stdin: {
+        contents: String.raw`
+          import {createRoot} from "react-dom/client";
+          import {flushSync} from "react-dom";
+          import {Frame} from "./src/components/browser/hosted-frame.tsx";
+          import {HostedBrowserFrame} from "../../packages/client/src/host/hosted-browser-frame.ts";
+          const root=createRoot(document.querySelector("main"));
+          const frame=new HostedBrowserFrame({browserId:"test", watch:false},{
+            open:async()=>({url:"https://frame.example/run/browser.html"})
+          },()=>{},()=>{},()=>{});
+          let active="one";
+          const browser={
+            frame, guest:id=>id, select(){}, mount:host=>frame.mount(host),
+            inputTab:()=>active, subscribe:()=>()=>{}, onEvent:()=>()=>{},
+            visibility:(...args)=>frame.visibility(...args), send:data=>frame.send(data)
+          };
+          window.onkeydown=e=>document.body.dataset.keys+=e.key;
+          const show=(id,chosen)=>{
+            if(id)active=id;
+            flushSync(()=>root.render(
+              <section hidden={!id} inert={!id}>
+                <Frame browser={browser} shown={!!id} tabId={id} wasChosen={()=>chosen}/>
+              </section>
+            ));
+          };
+          addEventListener("hide-page",()=>show(undefined,false));
+          addEventListener("show-page",({detail})=>show(detail.id,detail.chosen));
+          show("one",false);
+        `,
+        resolveDir: process.cwd() + "/apps/web",
+        loader: "tsx",
+      },
+      jsx: "automatic",
+      platform: "browser",
+      bundle: true,
+      write: false,
+      format: "iife",
+      define: { "process.env.NODE_ENV": '"production"' },
+    });
+    for (const engine of process.env.OPENSTEER_TEST_WEBKIT === "1"
+      ? [chromium, webkit]
+      : [chromium]) {
+      const browser = await engine.launch();
+      let barrier = Promise.withResolvers<ServerResponse>();
+      const server = createServer((req, res) => {
+        if (req.url === "/hold") {
+          res.setTimeout(3000, () => res.end());
+          barrier.resolve(res);
+        } else {
+          res.setHeader("Content-Type", "text/html");
+          res.end(
+            '<body data-keys=""><button>Tab</button><input aria-label="Address" autofocus><main style="position:relative;height:300px"></main>',
+          );
+        }
+      });
+      try {
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("Expected a loopback address");
+        const origin = "http://127.0.0.1:" + address.port;
+        const page = await browser.newPage();
+        const errors: string[] = [];
+        page.on("pageerror", (error) => errors.push(error.message));
+        await page.route("https://frame.example/**", (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: `<body style="background:rgb(6,70,119)" data-keys=""><script>
+            const state=document.body.dataset;
+            onkeydown=e=>state.keys+=e.key;
+            onmessage=({data,ports})=>{
+              if(data.t!=="connect")return;
+              state.initial=data.focused;
+              const port=ports[0];
+              port.onmessage=({data})=>{
+                if(data.t==="visibility")state.visible=data.visible+":"+data.focused;
+                if(data.t==="focus")state.takes=(state.takes||"")+state.visible+" ";
+              };
+              port.postMessage({t:"connected",v:1,caps:{}});
+            };
+            parent.postMessage({os:"browser",t:"ready",speaks:[1]},"${origin}");
+          </script>`,
+          }),
+        );
+        await page.goto(origin);
+        await page.getByRole("textbox").focus();
+        if (surface === "desktop")
+          await page.addScriptTag({
+            content: "window.opensteerDesktop={browserPresentation:{setFrameOrigin:async()=>{}}}",
+          });
+        await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+        const child = page.frameLocator("iframe").locator("body");
+        await page.frameLocator("iframe").locator("body[data-initial]").waitFor();
+        // A synchronous request while WebKit is intercepted would block its own response.
+        await page.unrouteAll();
+        expect.soft(await child.getAttribute("data-initial")).toBe("false");
+        for (const [id, owner] of [
+          ["one", "button"],
+          ["one", "input"],
+          ["one", "passive"],
+          ["one", "page"],
+          ["two", "page"],
+        ] as const) {
+          await page.evaluate((owner) => {
+            const button = document.querySelector("button")!;
+            button.focus();
+            window.dispatchEvent(new CustomEvent("hide-page"));
+            if (owner === "input") document.querySelector("input")!.focus();
+            if (owner === "passive" || owner === "page") button.blur();
+            document.body.dataset.keys = "";
+          }, owner);
+          await expect.poll(() => child.getAttribute("data-visible")).toBe("false:false");
+          await child.evaluate((el) => el.setAttribute("data-keys", ""));
+          // Check the parent boundary, including a press issued during the reveal turn.
+          // The child owns input from here to the first live picture.
+          barrier = Promise.withResolvers<ServerResponse>();
+          const reveal = page.evaluate(
+            ({ id, owner }) => {
+              window.dispatchEvent(
+                new CustomEvent("show-page", { detail: { id, chosen: owner !== "passive" } }),
+              );
+              const active = document.activeElement?.tagName;
+              const hold = new XMLHttpRequest();
+              hold.open("GET", "/hold", false);
+              hold.send();
+              return active;
+            },
+            { id, owner },
+          );
+          const request = await barrier.promise;
+          const first = page.keyboard.press("a");
+          request.end("ok");
+          const [target] = await Promise.all([reveal, first]);
+          await page.keyboard.press("b");
+          const takes = owner === "page";
+          const label = engine.name() + " " + owner + " " + id;
+          expect
+            .soft(target, label)
+            .toBe(takes ? "IFRAME" : owner === "passive" ? "BODY" : owner.toUpperCase());
+          await page.frameLocator("iframe").locator("body[data-visible^='true']").waitFor();
+          await expect.poll(() => samplePixel(page, 60, 140)).toEqual([6, 70, 119]);
+          await page.keyboard.press("c");
+          expect.soft(await child.getAttribute("data-keys"), label).toBe(takes ? "abc" : "");
+          expect
+            .soft(await page.locator("body").getAttribute("data-keys"), label)
+            .toBe(takes ? "" : "abc");
+          expect.soft(await child.getAttribute("data-visible"), label).toBe("true:" + takes);
+          expect
+            .soft(await child.getAttribute("data-takes"), label)
+            .toBe(takes ? "true:true ".repeat(id === "one" ? 1 : 2) : null);
+        }
+        await page.getByRole("textbox").focus();
+        await expect.poll(() => child.getAttribute("data-visible")).toBe("true:false");
+        await page.mouse.click(60, 140);
+        await expect.poll(() => child.getAttribute("data-visible")).toBe("true:true");
+        await page.evaluate(() => window.dispatchEvent(new CustomEvent("hide-page")));
+        await expect.poll(() => child.getAttribute("data-visible")).toBe("false:false");
+        await page.keyboard.press("d");
+        expect.soft(await page.locator("body").getAttribute("data-keys"), engine.name()).toBe("d");
+        expect.soft(await child.getAttribute("data-keys"), engine.name()).toBe("abc");
+        expect
+          .soft(await page.evaluate(() => document.activeElement?.tagName), engine.name())
+          .not.toBe("IFRAME");
+        // A nested viewer can take the keyboard back in Chromium as it becomes
+        // inert, even after the person already focused a control outside it.
+        await page.evaluate(() => {
+          const button = document.querySelector("button")!;
+          button.focus();
+          button.blur();
+          window.dispatchEvent(
+            new CustomEvent("show-page", { detail: { id: "two", chosen: true } }),
+          );
+        });
+        await expect.poll(() => child.getAttribute("data-visible")).toBe("true:true");
+        await child.evaluate((body) => {
+          const viewer = body.ownerDocument.createElement("iframe");
+          body.append(viewer);
+          viewer.focus();
+          const input = viewer.contentDocument!.createElement("input");
+          viewer.contentDocument!.body.append(input);
+          input.focus();
+        });
+        await page.keyboard.press("z");
+        await page.evaluate(() => {
+          document.querySelector("button")!.focus();
+          window.dispatchEvent(new CustomEvent("hide-page"));
+        });
+        await expect.poll(() => child.getAttribute("data-visible")).toBe("false:false");
+        await child.evaluate((body) => {
+          body.querySelector("iframe")!.inert = true;
+        });
+        await expect
+          .poll(() => page.evaluate(() => document.activeElement?.tagName))
+          .toBe("BUTTON");
+        await page.keyboard.press("q");
+        expect.soft(await page.locator("body").getAttribute("data-keys"), engine.name()).toBe("dq");
+        expect.soft(errors, engine.name()).toEqual([]);
+      } finally {
+        server.closeAllConnections();
+        server.close();
+        await browser.close();
+      }
+    }
+  },
+  30000,
+);

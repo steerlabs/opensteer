@@ -120,7 +120,7 @@ export const Viewfinder = memo(function Viewfinder({
         onBlur={() => highlight.set(null)}
         onClick={() => {
           if (onUnfold) onUnfold();
-          else if (destination) nav.showPlace(destination);
+          else if (destination) nav.showPlace(destination, { byPerson: true });
         }}
         onFocus={() => highlight.set({ placeKey: place.placeKey, threadId: null, threadIds: [] })}
         onPointerEnter={() =>

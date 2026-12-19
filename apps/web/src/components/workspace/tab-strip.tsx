@@ -147,7 +147,7 @@ export function TabStrip({
   const open = useCallback(
     (destination: PlaceItem["destination"], owner?: WorkOwner) =>
       owner === undefined
-        ? showPlace(destination)
+        ? showPlace(destination, { byPerson: true })
         : showPlaceWithConversation(destination, ownerPath(owner)),
     [showPlace, showPlaceWithConversation],
   );

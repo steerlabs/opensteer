@@ -523,10 +523,12 @@ export interface WorkspaceNavigation {
   ) => void;
   /** Includes synchronous choices made since the last render. */
   readonly address: () => Address;
+  /** Only for the commit of a person's choice. Never replayed from history. */
+  readonly wasChosen: (tabId: string) => boolean;
   /** Tab row, viewfinder, chip: the place only (opens Work from Talk). */
   readonly showPlace: (
     destination: SurfaceDestination,
-    options?: { readonly replace?: boolean },
+    options?: { readonly replace?: boolean; readonly byPerson?: boolean },
   ) => void;
   /** A mark on a tab: that place and that conversation, as one entry. */
   readonly showPlaceWithConversation: (destination: SurfaceDestination, path: string) => void;
@@ -559,6 +561,7 @@ export interface WorkspaceNavigation {
    */
   readonly beginPlaceOperation: (options?: {
     readonly address?: string;
+    readonly byPerson?: boolean;
     /** The answer takes the start page's own history entry, as a new tab's page does. */
     readonly replace?: boolean;
   }) => ((destination: SurfaceDestination) => void) & {
@@ -651,11 +654,22 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
     // Two choices in one event build on each other, not on the render before both.
     latest.current = { ...to, state };
   }, []);
+  // The same address can be reached by a person, a restore or a background update.
+  // A child can take an unclaimed keyboard during this navigation's layout effects.
+  const choice = useRef<TabId | null>(null);
+  const wasChosen = useCallback((tabId: string) => choice.current === tabId, []);
+  useLayoutEffect(() => {
+    choice.current = null;
+  }, [location]);
   const choosePlace = useCallback(
     (
       selection: PlaceSelection,
       pathname?: string,
-      options: { readonly replace?: boolean; readonly state?: unknown } = {},
+      options: {
+        readonly replace?: boolean;
+        readonly state?: unknown;
+        readonly byPerson?: boolean;
+      } = {},
     ) => {
       placeEpoch.current += 1;
       const currentScope = identity.current;
@@ -666,6 +680,12 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
       // Changing conversation leaves its message anchor behind; the place keeps everything.
       const params =
         path === current.pathname ? new URLSearchParams(current.search) : placeOnly(current.search);
+      choice.current =
+        options.byPerson &&
+        selection.kind === "place" &&
+        params.get("tab") !== selection.destination.tabId
+          ? selection.destination.tabId
+          : null;
       writePlace(params, selection);
       go({ pathname: path, search: searchString(params) }, options.state, options.replace);
     },
@@ -749,13 +769,14 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   const showPlace = useCallback<WorkspaceNavigation["showPlace"]>(
     (destination, options) =>
       choosePlace({ kind: "place", destination }, undefined, {
+        byPerson: options?.byPerson === true,
         replace: options?.replace === true,
       }),
     [choosePlace],
   );
   const showPlaceWithConversation = useCallback(
     (destination: SurfaceDestination, path: string) =>
-      choosePlace({ kind: "place", destination }, path),
+      choosePlace({ kind: "place", destination }, path, { byPerson: true }),
     [choosePlace],
   );
   const showLauncher = useCallback<WorkspaceNavigation["showLauncher"]>(
@@ -787,6 +808,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
     (from: string | null) => {
       const selection = from === null ? null : placeSelection(new URLSearchParams(from));
       choosePlace(selection?.kind === "place" ? selection : { kind: "talk" }, undefined, {
+        byPerson: true,
         replace: true,
       });
     },
@@ -809,12 +831,14 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
         remembered && available(remembered)
           ? { kind: "place", destination: remembered }
           : { kind: "launcher" },
+        undefined,
+        { byPerson: true },
       );
     },
     [choosePlace],
   );
-  const beginPlaceOperation = useCallback(
-    (options: { readonly replace?: boolean; readonly address?: string } = {}) => {
+  const beginPlaceOperation = useCallback<WorkspaceNavigation["beginPlaceOperation"]>(
+    (options = {}) => {
       operation.current += 1;
       const mine = operation.current;
       if (options.address !== undefined) showLauncher({ address: options.address, open: false });
@@ -829,6 +853,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
           if (!current()) return;
           setPending(null);
           choosePlace({ kind: "place", destination }, undefined, {
+            byPerson: options.byPerson === true,
             replace: options.address !== undefined || options.replace === true,
           });
         },
@@ -861,6 +886,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
     () => ({
       address,
       placeOpening: 0,
+      wasChosen,
       pendingPlace,
       beginPlaceOperation,
       conversationHref,
@@ -880,6 +906,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
     }),
     [
       address,
+      wasChosen,
       pendingPlace,
       beginPlaceOperation,
       conversationHref,

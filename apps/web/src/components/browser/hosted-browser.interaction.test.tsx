@@ -474,3 +474,60 @@ it("blocks input until the frame catches up with a rapid return to the selected 
   await list("one");
   expect(document.querySelector(".browser-input-cover")).toBeNull();
 });
+
+it("distinguishes a person's return from a restored workspace with the same address", async () => {
+  const { browser, tabId } = await hostedWorkspace();
+  const elsewhere = "/" + tabSearch(pageTab());
+  const go = async (path: string) => {
+    await act(async () => goTo!(path));
+    await settle();
+  };
+  const release = async () => {
+    await act(async () => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    expect(document.activeElement).toBe(document.body);
+    wire.post.mockClear();
+  };
+  await go(elsewhere);
+  await release();
+  await go("/" + tabSearch({ key: tabId }));
+  expect(browser.frame.visible).toBe(true);
+  expect(wire.post).not.toHaveBeenCalledWith({ t: "focus" });
+  await go(elsewhere);
+  await release();
+  await click(element('[data-place-key="' + tabId + '"] .side-tab__main'));
+  expect(browser.frame.visible).toBe(true);
+  expect(wire.post).toHaveBeenCalledWith({ t: "focus" });
+});
+
+it.each(["choice", "field", "passive"])(
+  "waits for the right tab before handing off a %s return",
+  async (mode) => {
+    const { browser } = await hostedWorkspace();
+    const first = browser.getSnapshot().tabs[0]!;
+    const tabs = [first, { ...first, id: "two" }];
+    const tabId = browser.id("two");
+    await act(async () => receive({ t: "tabs", active: "one", tabs }));
+    await act(async () => goTo!("/" + tabSearch(pageTab())));
+    await settle();
+    await act(async () => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    wire.post.mockClear();
+    if (mode === "passive") await act(async () => goTo!("/" + tabSearch({ key: tabId })));
+    else await click(element('[data-place-key="' + tabId + '"] .side-tab__main'));
+    await settle();
+    expect(wire.post).toHaveBeenCalledWith({ t: "select-tab", tabId: "two" });
+    expect(wire.post).not.toHaveBeenCalledWith({ t: "focus" });
+    if (mode === "field")
+      await act(async () =>
+        element<HTMLInputElement>('[aria-label="Search or enter address"]').focus(),
+      );
+    await act(async () => receive({ t: "tabs", active: "two", tabs }));
+    await settle();
+    expect(wire.post.mock.calls.filter(([m]) => m.t === "focus")).toHaveLength(
+      mode === "choice" ? 1 : 0,
+    );
+  },
+);

@@ -299,6 +299,7 @@ export function HostedBrowserView({
               browser={browser}
               tabId={asleep ? undefined : (tabId ?? undefined)}
               shown={visible && (!asleep || opening)}
+              wasChosen={nav.wasChosen}
             />
           </div>
           {asleep && !opening ? (

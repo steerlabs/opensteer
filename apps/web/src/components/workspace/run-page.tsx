@@ -166,7 +166,7 @@ export const RunPage = memo(function RunPage({
         disabled={destination === null && !unfoldsHere}
         onClick={() => {
           if (unfoldsHere) onUnfold();
-          else if (destination) nav.showPlace(destination);
+          else if (destination) nav.showPlace(destination, { byPerson: true });
         }}
         ref={viewRef}
         title={placeName(place)}

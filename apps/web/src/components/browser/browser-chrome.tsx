@@ -316,7 +316,7 @@ const BrowserAddress = memo(function BrowserAddress({
       const action = row.action;
       if (!row.available) return;
       if (action.kind === "switch-to-place")
-        workspace?.nav.beginPlaceOperation()(action.destination);
+        workspace?.nav.beginPlaceOperation({ byPerson: true })(action.destination);
       else if (action.kind === "open-url" || action.kind === "search-web") {
         onNavigate(
           action.kind === "open-url" ? action.url : webSearchUrl(action.query),

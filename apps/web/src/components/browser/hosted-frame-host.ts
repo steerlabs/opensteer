@@ -180,8 +180,11 @@ export function webFrameHost(
       } else {
         // A second DOM transfer can blur a prompt inside the frame. The port
         // command still goes through so the viewer can choose its own field.
-        if (command.t === "focus" && current && document.activeElement !== current)
-          current.focus({ preventScroll: true });
+        if (command.t === "focus") {
+          if (!current || !document.hasFocus()) return;
+          if (document.activeElement !== current) current.focus({ preventScroll: true });
+          if (document.activeElement !== current) return;
+        }
         port?.postMessage(command);
       }
     },

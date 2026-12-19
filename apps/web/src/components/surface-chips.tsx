@@ -225,7 +225,7 @@ export function SurfaceLink({
       onClick={(event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
         event.preventDefault();
-        workspace.nav.showPlace(destination);
+        workspace.nav.showPlace(destination, { byPerson: true });
       }}
       title={title}
       to={{ pathname: location.pathname, search: workspace.nav.placeSearch(destination) }}

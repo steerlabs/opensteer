@@ -648,7 +648,7 @@ function SelectedPlace({
         leading={leading}
         onTakeOver={(target) => {
           // Their own view of the same window, as a tab of theirs; a later choice supersedes it.
-          const show = nav.beginPlaceOperation({ replace: true });
+          const show = nav.beginPlaceOperation({ replace: true, byPerson: true });
           void hostClient
             .openTab(target)
             .then((tab) => show({ kind: "tab", tabId: tab.tabId }), onReportError);

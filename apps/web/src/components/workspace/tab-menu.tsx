@@ -102,7 +102,7 @@ export function TabMenu({
             if (hosted) {
               // With no person frame, bring the page forward so its own
               // resubmission prompt remains available after the command.
-              if (!hosted.frame.visible) nav.showPlace(place.destination);
+              if (!hosted.frame.visible) nav.showPlace(place.destination, { byPerson: true });
               void hosted.reload(tabId).catch(failed);
             } else if (pageSession)
               void sendToTab(hostClient, pageSession, tabId, {
@@ -117,7 +117,7 @@ export function TabMenu({
           label: "Duplicate tab",
           onSelect: () => {
             if (!url) return;
-            const show = nav.beginPlaceOperation();
+            const show = nav.beginPlaceOperation({ byPerson: true });
             void act(
               hostClient,
               {
@@ -179,7 +179,7 @@ export function TabMenu({
     icon: "reload",
     label: "Reopen closed tab",
     onSelect: () => {
-      const show = nav.beginPlaceOperation();
+      const show = nav.beginPlaceOperation({ byPerson: true });
       void act(
         hostClient,
         { label: "reopen the tab", done: "reopened", happened: "the tab reopened" },

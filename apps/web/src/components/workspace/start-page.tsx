@@ -653,10 +653,10 @@ export const StartPage = memo(function StartPage({
       return;
     }
     if (action.kind === "switch-to-place") {
-      nav.beginPlaceOperation({ replace: true })(action.destination);
+      nav.beginPlaceOperation({ replace: true, byPerson: true })(action.destination);
       return;
     }
-    const show = nav.beginPlaceOperation({ replace: true });
+    const show = nav.beginPlaceOperation({ replace: true, byPerson: true });
     setPending(result.key);
     try {
       const target =

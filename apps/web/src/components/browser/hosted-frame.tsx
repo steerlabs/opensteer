@@ -7,16 +7,38 @@ function editsPage(key: string) {
   return key.length === 1 || ["Backspace", "Delete", "Enter", "Dead", "Process"].includes(key);
 }
 
+function unclaimed() {
+  return (
+    document.hasFocus() && (!document.activeElement || document.activeElement === document.body)
+  );
+}
+
+// WebKit can keep routing keys into an inert, hidden frame even after blur().
+// Give them back to the parent without adding a tab stop or choosing a field.
+function releaseFrame(frame: HTMLIFrameElement) {
+  frame.blur();
+  if (document.activeElement !== frame) return;
+  const body = document.body;
+  const temporary = !body.hasAttribute("tabindex");
+  if (temporary) body.tabIndex = -1;
+  body.focus({ preventScroll: true });
+  if (temporary) body.removeAttribute("tabindex");
+}
+
 export function Frame({
   browser,
   shown,
   tabId,
+  wasChosen,
 }: {
   browser: HostedBrowser;
   shown: boolean;
   tabId: string | undefined;
+  wasChosen?: (tabId: string) => boolean;
 }) {
   const cover = useRef<HTMLDivElement>(null);
+  // Admission has its own input cover. Only a new choice can arm a retained page again.
+  const offerKeyboard = useRef(true);
   const [waiting, setWaiting] = useState(!browser.frame.watch);
   const active = useSyncExternalStore(browser.subscribe, browser.inputTab, browser.inputTab);
   const mismatch = !browser.frame.watch && !!tabId && active !== browser.guest(tabId);
@@ -79,12 +101,42 @@ export function Frame({
   }, [browser]);
   useLayoutEffect(() => {
     const container = root.current!;
+    let pending: number | undefined;
     const update = () => {
       const visible =
         shown &&
         document.visibilityState === "visible" &&
         !container.parentElement?.closest("[hidden],[inert]");
-      browser.visibility(visible, document.hasFocus(), tabId);
+      const frame = container.querySelector("iframe");
+      browser.visibility(
+        visible,
+        !!frame && document.activeElement === frame && document.hasFocus(),
+        tabId,
+      );
+      if (!visible && !document.hidden && frame && document.activeElement === frame)
+        releaseFrame(frame);
+    };
+    // Making the inner page inert can move Chromium's focus back to its
+    // hidden frame. Let that blur finish before returning the keys. Only
+    // restore a control displaced in this turn, never an earlier owner.
+    const onFocus = (event: FocusEvent) => {
+      if (browser.frame.visible) return update();
+      if (event.type !== "blur" || event.relatedTarget || pending !== undefined) return;
+      const lost = event.target;
+      pending = window.setTimeout(() => {
+        const frame = container.querySelector("iframe");
+        if (
+          frame &&
+          document.activeElement === frame &&
+          !document.hidden &&
+          !browser.frame.visible
+        ) {
+          if (lost instanceof HTMLElement && lost !== frame && lost.isConnected)
+            lost.focus({ preventScroll: true });
+          if (document.activeElement === frame) releaseFrame(frame);
+        }
+        pending = undefined;
+      }, 0);
     };
     // Settings, drawers and thread switches can cover an otherwise mounted frame.
     const observer = new MutationObserver(update);
@@ -95,19 +147,39 @@ export function Frame({
     ) {
       observer.observe(parent, { attributes: true, attributeFilter: ["hidden", "inert"] });
     }
-    update();
+    observer.observe(container, { childList: true });
     const guest = browser.guest(tabId);
+    const chosen = shown && !!tabId && wasChosen?.(tabId);
+    if (!shown) offerKeyboard.current = false;
+    else if (chosen) offerKeyboard.current = unclaimed();
+    update();
     if (shown && guest && !browser.frame.watch) browser.select(guest);
-    window.addEventListener("focus", update);
-    window.addEventListener("blur", update);
+    window.addEventListener("focus", onFocus, true);
+    window.addEventListener("blur", onFocus, true);
+    // Visibility must reach the shell first. Never hand input to a different page while switching.
+    if (
+      chosen &&
+      offerKeyboard.current &&
+      !container.inert &&
+      guest &&
+      browser.frame.visible &&
+      !browser.frame.watch &&
+      browser.inputTab() === guest &&
+      unclaimed()
+    ) {
+      offerKeyboard.current = false;
+      browser.send({ t: "focus" });
+      update();
+    }
     document.addEventListener("visibilitychange", update);
     return () => {
+      window.clearTimeout(pending);
       observer.disconnect();
-      window.removeEventListener("focus", update);
-      window.removeEventListener("blur", update);
+      window.removeEventListener("focus", onFocus, true);
+      window.removeEventListener("blur", onFocus, true);
       document.removeEventListener("visibilitychange", update);
     };
-  }, [browser, shown, tabId]);
+  }, [browser, shown, tabId, wasChosen]);
   // Keep the iframe rendering through admission. Only the shell can decide
   // where page input belongs after this frame names its first active tab.
   useLayoutEffect(() => {
@@ -115,12 +187,13 @@ export function Frame({
     if (!shown) {
       setHeld(0);
       setComposing(false);
-    } else if (waiting && document.activeElement === document.body) {
+    } else if (waiting && offerKeyboard.current && unclaimed()) {
       cover.current?.focus({ preventScroll: true });
     }
   }, [shown, waiting, mismatch]);
   useLayoutEffect(() => {
     if (!waiting || !shown || !active || !tabId || mismatch || held || composing) return;
+    offerKeyboard.current = false;
     const wantsPage = document.activeElement === cover.current;
     root.current!.inert = false;
     setWaiting(false);
