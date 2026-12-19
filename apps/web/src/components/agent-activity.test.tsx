@@ -295,11 +295,27 @@ describe("AgentTranscript", () => {
       );
       expect(markup).not.toContain("Run failed");
       expect(markup).not.toContain("Opensteer couldn’t finish");
+      expect(markup).not.toContain("turn-notice--failed");
+      expect(markup).not.toContain('role="alert"');
+      expect(markup).toContain('role="status"');
       expect(markup).toContain("Couldn’t confirm this stopped");
       expect(markup).toContain("may still be running on that device");
       expect(markup).not.toContain("Force unlock");
       expect(markup).not.toContain("Ignore");
     }
+    const retired = run({
+      interruptedCause: "engine-retired",
+      status: "interrupted",
+    });
+    const retiredMarkup = renderToStaticMarkup(
+      <MemoryRouter>
+        <AgentTranscript entries={[retired]} />
+      </MemoryRouter>,
+    );
+    expect(retiredMarkup).toContain("Run cut short");
+    expect(retiredMarkup).not.toContain("turn-notice--failed");
+    expect(retiredMarkup).not.toContain('role="alert"');
+    expect(retiredMarkup).toContain('role="status"');
     const confirmed = run({
       status: "interrupted",
       stopConfirmedAt: "2026-08-16T10:05:00.000Z",

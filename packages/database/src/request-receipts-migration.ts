@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const requestReceiptsMigrationName = "0224_request_receipts";
+export const requestReceiptsMigrationName = "0225_request_receipts";
 
 /**
  * A request's receipt keeps what was asked, as a digest, and the ids that answered it.

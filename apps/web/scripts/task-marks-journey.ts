@@ -269,13 +269,18 @@ try {
       const quiet = observed.filter((row) => row.done && row.state === "finished");
       // A failure stays bright while it is news; once seen it settles like any stopped task.
       const failed = observed.filter((row) => row.state === "failed");
+      const seenFailure = observed.find((row) =>
+        row.title?.includes("Download the September card statements"),
+      );
       const asking = observed.filter((row) => row.state === "needs-you");
       expectThat(
         { rows: observed },
         quiet.length > 0 &&
           quiet.every((row) => row.quiet) &&
           failed.length > 0 &&
-          failed.every((row) => row.quiet === !row.unread) &&
+          failed.every((row) => row.unread && !row.quiet) &&
+          seenFailure?.state === "finished" &&
+          seenFailure.quiet === true &&
           asking.length > 0 &&
           asking.every((row) => !row.quiet),
         "done rows are loud, an unread failure or an ask was muted, or a seen failure stays bright",

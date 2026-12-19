@@ -51,6 +51,7 @@ import {
   taskGroupPinsMigrationName,
   usageLimitRecoveryMigrationName,
   messagePhaseMigrationName,
+  interruptedRunsNotNewsMigrationName,
   requestReceiptsMigrationName,
   taskGroupsMigrationName,
 } from "./migrations.js";
@@ -1548,6 +1549,7 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
     { migrationName: usageLimitRecoveryMigrationName, direction: "Up", status: "Success" },
     { migrationName: messagePhaseMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: interruptedRunsNotNewsMigrationName, direction: "Up", status: "Success" },
     { migrationName: requestReceiptsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await database.selectFrom("personalTabs").select(["kind", "pluginId"]).execute()).toEqual([
@@ -2049,6 +2051,7 @@ it("turns a plugin the person set to Read-only into All, and holds Off or All af
     { migrationName: usageLimitRecoveryMigrationName, direction: "Up", status: "Success" },
     { migrationName: messagePhaseMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: interruptedRunsNotNewsMigrationName, direction: "Up", status: "Success" },
     { migrationName: requestReceiptsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(

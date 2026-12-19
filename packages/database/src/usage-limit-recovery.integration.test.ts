@@ -13,6 +13,7 @@ import { usageResetGraceMs, type HarnessObservedUsage } from "@opensteer/protoco
 import { expect } from "vitest";
 import { initializePluginHistory } from "./migration-replay.test-support.js";
 import {
+  interruptedRunsNotNewsMigrationName,
   migrateToLatest,
   taskGroupPinsMigrationName,
   usageLimitRecoveryMigrationName,
@@ -845,6 +846,11 @@ describeStore(
       expect((await migrateToLatest(database)).results).toEqual([
         { migrationName: usageLimitRecoveryMigrationName, direction: "Up", status: "Success" },
         { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
+        {
+          migrationName: interruptedRunsNotNewsMigrationName,
+          direction: "Up",
+          status: "Success",
+        },
       ]);
 
       expect(

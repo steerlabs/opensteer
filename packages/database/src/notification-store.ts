@@ -17,6 +17,7 @@ import {
   NotificationViewSchema,
   OpensteerError,
   requestTitleText,
+  runTerminationUnprovenCode,
   type ContentPart,
   type DeviceId,
   type EventId,
@@ -216,8 +217,32 @@ export class NotificationStore {
           .executeTakeFirst();
         return read ? "Reply was read before publication" : null;
       }
-      case "run-failed":
-        return null;
+      case "run-failed": {
+        if (!entry.runId) return "Notification names no Run";
+        const run = await this.#database
+          .selectFrom("runs")
+          .leftJoin("threadVisits", (join) =>
+            join
+              .onRef("threadVisits.threadId", "=", "runs.threadId")
+              .on("threadVisits.userId", "=", entry.userId),
+          )
+          .select([
+            "runs.status",
+            "runs.failure",
+            sql<boolean>`(runs.completed_at is not null and thread_visits.last_visited_at >= date_trunc('milliseconds', runs.completed_at))`.as(
+              "seen",
+            ),
+          ])
+          .where("runs.id", "=", entry.runId)
+          .executeTakeFirst();
+        if (!run || run.status !== "failed" || run.failure?.code === runTerminationUnprovenCode) {
+          return "Run is no longer failed";
+        }
+        if (await runWasStopped(this.#database, entry.runId)) {
+          return "Run was stopped before publication";
+        }
+        return run.seen ? "Failure was read before publication" : null;
+      }
       case "device-connected": {
         if (!entry.deviceId) return "Notification names no device";
         const cutoff = new Date(this.#now().getTime() - deviceConnectedNoticeLifetimeMs);
@@ -356,15 +381,7 @@ async function candidatesFor(
 
   const run = await transaction
     .selectFrom("runs")
-    .select([
-      "status",
-      "revision",
-      "terminalReplyMessageId",
-      "completedAt",
-      "failure",
-      "startedAt",
-      "backgroundDeadlineAt",
-    ])
+    .select(["status", "revision", "terminalReplyMessageId", "completedAt", "failure"])
     .where("id", "=", change.runId)
     .where("threadId", "=", change.threadId)
     .executeTakeFirst();
@@ -374,19 +391,18 @@ async function candidatesFor(
       ? replyCandidates(transaction, change, run.terminalReplyMessageId)
       : [];
   }
-  if (await runWasStopped(transaction, change.runId)) return [];
   if (
-    run.status === "interrupted" &&
-    (!run.startedAt || (run.backgroundDeadlineAt && run.backgroundDeadlineAt <= run.completedAt))
-  )
+    run.status !== "failed" ||
+    run.failure?.code === runTerminationUnprovenCode ||
+    (await runWasStopped(transaction, change.runId))
+  ) {
     return [];
+  }
   return failureCandidates(
     transaction,
     change,
-    run.status === "failed"
-      ? failureBody(run.failure?.ownerMessage ?? run.failure?.message ?? "")
-      : "Opensteer stopped before it finished.",
-    run.completedAt.toISOString(),
+    failureBody(run.failure?.ownerMessage ?? run.failure?.message ?? ""),
+    run.completedAt,
     run.revision,
   );
 }
@@ -633,17 +649,24 @@ async function failureCandidates(
   transaction: Transaction<DatabaseSchema>,
   change: { readonly threadId: ThreadId; readonly runId: RunId | null },
   body: string,
-  occurredAt: string,
+  completedAt: Date,
   sequence: string,
 ): Promise<readonly NotificationCandidate[]> {
   const recipient = await personAnswered(transaction, change);
   if (!recipient) return [];
+  const visit = await transaction
+    .selectFrom("threadVisits")
+    .select("lastVisitedAt")
+    .where("threadId", "=", change.threadId)
+    .where("userId", "=", recipient.userId)
+    .executeTakeFirst();
+  if (visit && visit.lastVisitedAt >= completedAt) return [];
   return [
     {
       body,
       connectionId: recipient.connectionId,
       kind: "run-failed",
-      occurredAt,
+      occurredAt: completedAt.toISOString(),
       sequence,
       messageId: null,
       requestId: null,

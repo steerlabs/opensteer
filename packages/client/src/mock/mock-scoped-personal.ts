@@ -63,9 +63,11 @@ export function mockScopedTask(
   lastReplyPreview: string | null,
   failurePreview: string | null,
   runs: readonly { readonly threadId: string; readonly status: string }[] = [],
-  summary?: Pick<ThreadSummary, "work">,
+  summary?: Pick<ThreadSummary, "failureCode" | "work">,
+  failureCode?: string | null,
 ) {
   const own = runs.filter(({ threadId }) => threadId === thread.id);
+  const resolvedFailureCode = failureCode ?? summary?.failureCode ?? null;
   return {
     title: thread.title,
     icon: thread.icon ?? null,
@@ -83,6 +85,7 @@ export function mockScopedTask(
     doneReason: thread.doneReason,
     pendingRequestCount: thread.pendingRequests,
     lastReplyPreview: lastReplyPreview?.slice(0, 500) ?? null,
+    ...(resolvedFailureCode ? { failureCode: resolvedFailureCode } : {}),
     failurePreview: failurePreview?.slice(0, 500) ?? null,
     latestRunCompletedAt: thread.latestRunCompletedAt,
     ...(thread.latestDirectMessageAt
@@ -114,8 +117,16 @@ export function mockScopedShell(
       threads.set(thread.id, { thread, lastReply: null, failure: null });
   const tasks = [...threads.values()]
     .slice(0, 256)
-    .map(({ thread, lastReply, failure }) =>
-      mockScopedTask(toThread(thread), revision, lastReply, failure, snapshot.runQueue, thread),
+    .map(({ thread, lastReply, failure, failureCode }) =>
+      mockScopedTask(
+        toThread(thread),
+        revision,
+        lastReply,
+        failure,
+        snapshot.runQueue,
+        thread,
+        failureCode,
+      ),
     );
   const listed = new Set<string>(tasks.map(({ id }) => id));
   const activeIds = active.map(({ thread }) => thread.id).filter((id) => listed.has(id));

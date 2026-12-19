@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef } from "react";
 import {
+  runTerminationUnprovenCode,
   sameTaskListSource,
   sameTaskMark,
   sameTaskRow,
@@ -186,7 +187,13 @@ export function useTaskStanding(hostClient: HostClient, threadId: string): TaskS
       if (!row) return null;
       return row.usageLimit
         ? { tone: "waiting", failure: null }
-        : { tone: row.tone, failure: row.tone === "failed" ? row.line : null };
+        : {
+            tone: row.tone,
+            failure:
+              row.tone === "failed" || row.failureCode === runTerminationUnprovenCode
+                ? row.line
+                : null,
+          };
     };
   }, [threadId]);
   return useHostSelector(hostClient, select, sameStanding);

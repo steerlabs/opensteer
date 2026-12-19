@@ -1,4 +1,10 @@
-import { type RequestId, type ThreadId, type ExecutionNodeId, utf8Prefix } from "@opensteer/core";
+import {
+  type ExecutionNodeId,
+  type RequestId,
+  runTerminationUnprovenCode,
+  type ThreadId,
+  utf8Prefix,
+} from "@opensteer/core";
 import { sql, type Insertable } from "kysely";
 import {
   commitPersonalMutation,
@@ -279,18 +285,17 @@ export async function unreadTaskContribution(tx: Tx, threadId: ThreadId) {
 }
 
 /**
- * When the end of the Run aliased `run` is news to its task's owner, or null. A Run that completed
- * or failed is news, as is one the Host, an agent or a teammate cut short after it started. One the
- * person stopped themselves is not, nor one that ended before it started: there is nothing to see.
- * A task's `latest_run_completed_at` is this for its latest Run, and unread compares it with the
- * owner's visit.
+ * When the end of the Run aliased `run` is news to its task's owner, or null.
+ * Completed Runs and genuine failures are news. Interrupted Runs (whether
+ * stopped by the person, locally on the Runner, by shared-engine retirement, or
+ * by cancellation) and unproven stop holds (`execution_termination_unproven`)
+ * are not news. A task's `latest_run_completed_at` is this for its latest Run,
+ * and unread compares it with the owner's visit.
  */
 export function runNewsAt(run: string) {
   const status = sql.ref(`${run}.status`);
-  return sql<Date | null>`case when ${status} in ('completed','failed') or (${status}='interrupted'
-    and ${sql.ref(`${run}.started_at`)} is not null
-    and not exists (select from commands where commands.run_id=${sql.ref(`${run}.id`)}
-      and commands.type='run.interrupt' and commands.authority_source->>'kind'='user-session'))
+  return sql<Date | null>`case when ${status}='completed' or (${status}='failed'
+    and ${sql.ref(`${run}.failure`)}->>'code' is distinct from ${sql.lit(runTerminationUnprovenCode)})
     then ${sql.ref(`${run}.completed_at`)} end`;
 }
 

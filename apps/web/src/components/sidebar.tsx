@@ -1,7 +1,12 @@
 import { TaskOriginLine } from "./agent-work.js";
 import { runAction, toastOutcome } from "./use-action.js";
 import { placeByKey } from "@opensteer/client/host";
-import type { TabGroupColor, TabId, WorkOwner } from "@opensteer/core";
+import {
+  runTerminationUnprovenCode,
+  type TabGroupColor,
+  type TabId,
+  type WorkOwner,
+} from "@opensteer/core";
 import { sameTaskRow, taskMark } from "@opensteer/client/host";
 import { TaskIconEditor } from "./task-icon-editor.js";
 import { ThreadTitleEditor } from "./thread-title-editor.js";
@@ -1555,7 +1560,7 @@ const TaskRowItem = memo(function TaskRowItem({
   const lit = useHighlightMatch(highlight, matches);
   const needsYou = row.tone === "needs-you" && ask !== null;
   const limit = useTaskUsageLimitLabel(row);
-  const work = limit ?? row.workLine;
+  const work = limit ?? (row.failureCode === runTerminationUnprovenCode ? row.line : row.workLine);
   // Open, a task reads like the conversation beside it.
   const quiet = row.quiet && !open;
   const classes = [

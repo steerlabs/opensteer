@@ -1,6 +1,6 @@
 import { OpensteerError, type ThreadId, type ThreadVisit, type UserId } from "@opensteer/core";
 import { commitPersonalMutation } from "./personal-mutation.js";
-import { unreadTaskContribution } from "./personal-attention-store.js";
+import { runNewsAt, unreadTaskContribution } from "./personal-attention-store.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { executionDate } from "./personal-transaction.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -14,7 +14,7 @@ export function threadUnreadPredicate(
 }
 
 export function latestRunCompletion(threadId: RawBuilder<string>): RawBuilder<Date | null> {
-  return sql<Date | null>`(select case when status in ('completed', 'failed', 'interrupted') then completed_at end
+  return sql<Date | null>`(select ${runNewsAt("runs")}
     from runs where thread_id = ${threadId} and maintenance is null order by run_ordinal desc limit 1)`;
 }
 

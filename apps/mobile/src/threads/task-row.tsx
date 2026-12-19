@@ -375,14 +375,11 @@ export function TaskRowState(
       )
     ) : row.tone === "failed" ? (
       <AppText role="caption" tone={limit === null ? "danger" : "muted"}>
-        {limit ??
-          (row.failureCode === runTerminationUnprovenCode
-            ? "Couldn’t confirm it stopped"
-            : "Couldn't finish")}
+        {limit ?? "Couldn't finish"}
       </AppText>
     ) : row.tone === "waiting" ? (
       <AppText role="caption" tone="muted">
-        Waiting
+        {row.failureCode === runTerminationUnprovenCode ? "Couldn’t confirm it stopped" : "Waiting"}
       </AppText>
     ) : null;
   const when =

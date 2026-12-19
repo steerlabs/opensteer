@@ -48,6 +48,7 @@ import {
   taskGroupsMigrationName,
   usageLimitRecoveryMigrationName,
   messagePhaseMigrationName,
+  interruptedRunsNotNewsMigrationName,
   requestReceiptsMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
@@ -374,6 +375,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: usageLimitRecoveryMigrationName, direction: "Up", status: "Success" },
     { migrationName: messagePhaseMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: interruptedRunsNotNewsMigrationName, direction: "Up", status: "Success" },
     { migrationName: requestReceiptsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);

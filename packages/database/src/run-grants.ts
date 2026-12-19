@@ -6,7 +6,7 @@ import {
   type RunInterruptedCause,
   type RunnerId,
 } from "@opensteer/core";
-import { sql, type Transaction } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import {
   currentRunAttempt,
   recordAttemptDispatch,
@@ -128,25 +128,25 @@ export async function runHasActiveGrant(
  * A Run's stops that still count: a stop fenced to an earlier binding was
  * aimed at an attempt the Run has since replaced.
  */
-function runStops(transaction: Transaction<DatabaseSchema>, runId: RunId) {
-  return transaction
+function runStops(database: Kysely<DatabaseSchema>, runId: RunId) {
+  return database
     .selectFrom("commands")
     .innerJoin("runs", "runs.id", "commands.runId")
     .where("commands.runId", "=", runId)
     .where("commands.type", "=", "run.interrupt")
     .where(
-      sql<boolean>`commands.payload->'stop' is null or
-        commands.payload->>'expectedBindingGeneration' = runs.binding_generation::text`,
+      sql<boolean>`(commands.payload->'stop' is null or
+        commands.payload->>'expectedBindingGeneration' = runs.binding_generation::text)`,
     );
 }
 
 /** Whether someone asked this Run to stop: the person, or a cancelled Assignment. */
 export async function runWasStopped(
-  transaction: Transaction<DatabaseSchema>,
+  database: Kysely<DatabaseSchema>,
   runId: RunId,
 ): Promise<boolean> {
   return (
-    (await runStops(transaction, runId).select("commands.id").limit(1).executeTakeFirst()) !==
+    (await runStops(database, runId).select("commands.id").limit(1).executeTakeFirst()) !==
     undefined
   );
 }

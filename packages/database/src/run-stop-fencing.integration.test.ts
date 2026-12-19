@@ -1962,6 +1962,216 @@ integration.sequential("Run stop fencing", () => {
       false,
     );
   });
+
+  it("coerces a Runner-reported ordinary failure to interrupted when the Run was stopped, while preserving execution_termination_unproven", async ({
+    storeFixture,
+  }) => {
+    const { fixture, running, database, store } = storeFixture;
+    const f = await fixture("runner-fail-races-stop");
+    const run1 = await running(f, "runner-fail-1");
+    await store.enqueueRunnerControl({
+      idempotencyKey: "stop-race-ordinary-failure",
+      requestedBy: f.userId,
+      runId: run1.id,
+      threadId: f.thread.id,
+      type: "run.interrupt",
+    });
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: {
+          code: "provider_error",
+          message: "Process exited with SIGTERM",
+          retryable: false,
+          status: "failed",
+        },
+        environmentId: f.environmentId,
+        ordinal: f.ordinal++,
+        runId: run1.id,
+        threadId: f.thread.id,
+        type: "run.failed",
+      }),
+    });
+    const runRow = await database
+      .selectFrom("runs")
+      .select(["status", "failure"])
+      .where("id", "=", run1.id)
+      .executeTakeFirstOrThrow();
+    expect(runRow).toEqual({ status: "interrupted", failure: null });
+    const threadRow = await database
+      .selectFrom("threads")
+      .select(["status", "failureCode", "latestRunCompletedAt"])
+      .where("id", "=", f.thread.id)
+      .executeTakeFirstOrThrow();
+    expect(threadRow).toEqual({
+      status: "idle",
+      failureCode: null,
+      latestRunCompletedAt: null,
+    });
+  });
+
+  it("projects runStartHoldReason previous-stop-unconfirmed on a queued Run behind an unconfirmed stop hold", async ({
+    storeFixture,
+  }) => {
+    const { fixture, running, database, store } = storeFixture;
+    const f = await fixture("queued-behind-unconfirmed-stop");
+    const run1 = await running(f, "unconfirmed-1");
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: {
+          code: "execution_termination_unproven",
+          message: "Could not confirm stop.",
+          retryable: false,
+          status: "failed",
+        },
+        environmentId: f.environmentId,
+        ordinal: f.ordinal++,
+        runId: run1.id,
+        threadId: f.thread.id,
+        type: "run.failed",
+      }),
+    });
+    await store.enqueueThreadInput({
+      threadId: f.thread.id,
+      requestedBy: f.userId,
+      content: [{ type: "text", text: "Try again" }],
+      source: { kind: "human" },
+      policy: "queue",
+      idempotencyKey: "queued-behind-unconfirmed-input",
+    });
+    const threadRow = await database
+      .selectFrom("threads")
+      .select(["status", "runStartHoldReason", "unconfirmedStopRunId"])
+      .where("id", "=", f.thread.id)
+      .executeTakeFirstOrThrow();
+    expect(threadRow).toEqual({
+      status: "running",
+      runStartHoldReason: "previous-stop-unconfirmed",
+      unconfirmedStopRunId: run1.id,
+    });
+  });
+
+  it("isolates runWasStopped per Run even when another Run's Stop carries the same expectedBindingGeneration", async ({
+    storeFixture,
+  }) => {
+    const { fixture, running, database, store } = storeFixture;
+    const fA = await fixture("stop-iso-a");
+    const runA = await running(fA, "iso-a");
+    const fB = await fixture("stop-iso-b");
+    const runB = await running(fB, "iso-b");
+    const stopA = await store.enqueueRunnerControl({
+      idempotencyKey: "stop-iso-a-cmd",
+      requestedBy: fA.userId,
+      runId: runA.id,
+      threadId: fA.thread.id,
+      type: "run.interrupt",
+    });
+    await database
+      .updateTable("commands")
+      .set({
+        payload: {
+          ...(stopA.command.payload as Record<string, unknown>),
+          expectedBindingGeneration: fB.bindingGeneration,
+          stop: { id: "stop-iso-a", bootId: fA.runnerBootId },
+        },
+      })
+      .where("id", "=", stopA.command.id)
+      .execute();
+    await store.commitRunnerEvent({
+      environmentId: fB.environmentId,
+      runnerBootId: fB.runnerBootId,
+      runnerId: fB.runnerId,
+      event: pendingEvent({
+        bindingGeneration: fB.bindingGeneration,
+        data: {
+          code: "provider_error",
+          message: "Unrelated failure on Run B",
+          retryable: false,
+          status: "failed",
+        },
+        environmentId: fB.environmentId,
+        ordinal: fB.ordinal++,
+        runId: runB.id,
+        threadId: fB.thread.id,
+        type: "run.failed",
+      }),
+    });
+    const runBRow = await database
+      .selectFrom("runs")
+      .select(["status", "failure"])
+      .where("id", "=", runB.id)
+      .executeTakeFirstOrThrow();
+    expect(runBRow.status).toBe("failed");
+    expect(runBRow.failure?.code).toBe("provider_error");
+  });
+
+  it("rotates a broken provider session even when harness_session_broken races Stop and coerces to interrupted", async ({
+    storeFixture,
+  }) => {
+    const { fixture, running, database, store } = storeFixture;
+    const f = await fixture("broken-session-races-stop");
+    const run1 = await running(f, "broken-1");
+    const beforeSession = await database
+      .selectFrom("providerSessions")
+      .select("id")
+      .where("threadId", "=", f.thread.id)
+      .where("active", "=", true)
+      .executeTakeFirstOrThrow();
+    await store.enqueueRunnerControl({
+      idempotencyKey: "stop-broken-race",
+      requestedBy: f.userId,
+      runId: run1.id,
+      threadId: f.thread.id,
+      type: "run.interrupt",
+    });
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: {
+          code: "harness_session_broken",
+          message: "Session state corrupted",
+          retryable: true,
+          status: "failed",
+        },
+        environmentId: f.environmentId,
+        ordinal: f.ordinal++,
+        runId: run1.id,
+        threadId: f.thread.id,
+        type: "run.failed",
+      }),
+    });
+    const runRow = await database
+      .selectFrom("runs")
+      .select(["status", "failure"])
+      .where("id", "=", run1.id)
+      .executeTakeFirstOrThrow();
+    expect(runRow).toEqual({ status: "interrupted", failure: null });
+    const sessions = await database
+      .selectFrom("providerSessions")
+      .select(["id", "active", "status", "providerSessionReference"])
+      .where("threadId", "=", f.thread.id)
+      .orderBy("createdAt", "asc")
+      .execute();
+    expect(sessions.find((row) => row.id === beforeSession.id)).toMatchObject({
+      active: false,
+      status: "broken",
+    });
+    expect(sessions.find((row) => row.id !== beforeSession.id)).toMatchObject({
+      active: true,
+      status: "starting",
+      providerSessionReference: null,
+    });
+  });
 });
 function pendingEvent<T extends PendingAgentEvent>(input: Omit<T, "emittedAt">): T {
   return {

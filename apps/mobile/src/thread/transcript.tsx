@@ -2212,12 +2212,13 @@ function RunOutcome(props: {
       return <UsageLimitOutcome limit={activeLimit} />;
     const message = runOutcomeMessage(run);
     const unproven = isRunTerminationUnproven(run);
+    const quiet = usageLimit || unproven;
     const threadId = scope?.threadId ?? null;
     return (
       <TurnNotice
-        role={usageLimit ? "summary" : "alert"}
+        role={quiet ? "summary" : "alert"}
         title={runOutcomeTitle(run, { conversation: props.conversation === true, mobile: true })}
-        tone={usageLimit ? "quiet" : "danger"}
+        tone={quiet ? "quiet" : "danger"}
       >
         {message === null ? null : (
           <AppText role="secondary" selectable tone="soft">
