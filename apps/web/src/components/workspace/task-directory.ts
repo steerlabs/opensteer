@@ -48,15 +48,15 @@ function sameTaskList(left: TaskList, right: TaskList): boolean {
     left === right ||
     (left.running === right.running &&
       left.hasMore === right.hasMore &&
-      sameRows(left.pinned, right.pinned) &&
       sameRows(left.open, right.open) &&
+      sameItems(left.pinned, right.pinned) &&
       sameItems(left.items, right.items) &&
       sameRows(left.done, right.done))
   );
 }
 
 /**
- * The list below Pinned alike in order, tasks and groups, each group by name; the tasks are
+ * Pinned, or the rest, alike in order, tasks and groups, each group by name; the tasks are
  * compared with the open list, which holds them.
  */
 function sameItems(left: TaskList["items"], right: TaskList["items"]): boolean {
@@ -110,6 +110,7 @@ function sameTaskDirectory(left: TaskDirectory, right: TaskDirectory): boolean {
     a.taskMarksAvailable === b.taskMarksAvailable &&
     tasksArrangeable(a) === tasksArrangeable(b) &&
     a.taskGroupsAvailable === b.taskGroupsAvailable &&
+    a.taskGroupPinsAvailable === b.taskGroupPinsAvailable &&
     a.voiceThreadId === b.voiceThreadId &&
     sameRecordKeys(a.assignments, b.assignments) &&
     sameTaskList(left.list, right.list) &&
@@ -141,8 +142,8 @@ function taskDirectory(
 ): TaskDirectory {
   const list = taskList(snapshot, { openThreadId, previous });
   const rows = new Map<string, TaskRow>();
-  for (const row of [...list.pinned, ...list.open, ...list.done]) rows.set(row.threadId, row);
-  const order = [...list.pinned, ...list.open].map((row) => row.threadId);
+  for (const row of [...list.open, ...list.done]) rows.set(row.threadId, row);
+  const order = list.open.map((row) => row.threadId);
   const asks = taskAttention(snapshot);
   const attentionByThread = new Map(asks.map((ask) => [ask.threadId, ask]));
   const attention = order.flatMap((threadId) => {
@@ -180,9 +181,7 @@ export function useTaskStanding(hostClient: HostClient, threadId: string): TaskS
       if (source === null || !sameTaskListSource(source, snapshot)) {
         source = snapshot;
         const list = taskList(snapshot);
-        rows = new Map(
-          [...list.pinned, ...list.open, ...list.done].map((row) => [row.threadId, row]),
-        );
+        rows = new Map([...list.open, ...list.done].map((row) => [row.threadId, row]));
       }
       const row = rows.get(threadId);
       if (!row) return null;

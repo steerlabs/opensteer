@@ -49,6 +49,7 @@ import {
   phoneLayoutsMigrationName,
   taskArrangementMigrationName,
   taskGroupOrderMigrationName,
+  taskGroupPinsMigrationName,
   harnessAuthRefusalMigrationName,
   interruptedRunsNotNewsMigrationName,
   waitingInputEditsMigrationName,
@@ -3617,6 +3618,20 @@ it("stands each group where it showed, last and in its order, as a task stands (
   expect(await epoch()).not.toBe(before);
 });
 
+it("pins none of the groups a person has, and keeps each where it stands (0223)", async () => {
+  await startBefore(taskGroupPinsMigrationName);
+  const person = await seedPersonalFixture(database, "/tmp/opensteer-task-group-pins");
+  const sales = createId("taskGroup");
+  await sql`insert into task_groups(id,owner_id,name,order_key)
+    values(${sales},${person.userId},'Sales','8')`.execute(database);
+
+  await migrateToLatest(database);
+
+  expect(await readTaskGroups(database, person.userId)).toEqual([
+    { id: sales, name: "Sales", pinned: false, orderKey: "8" },
+  ]);
+});
+
 it("lists every task where it showed, newest asked first, and orders the open list by place (0209)", async () => {
   await startBefore(taskArrangementMigrationName);
   const person = await seedPersonalFixture(database, "/tmp/opensteer-task-arrangement");
@@ -3711,7 +3726,7 @@ it("lists every task where it showed, newest asked first, and orders the open li
   for (const [index, row] of after.entries()) expect(row.epoch).not.toBe(before[index]?.epoch);
 });
 
-it("clears stored completion news on interrupted and unproven runs while keeping genuine failures and direct messages (0223)", async () => {
+it("clears stored completion news on interrupted and unproven runs while keeping genuine failures and direct messages (0224)", async () => {
   await startBefore(interruptedRunsNotNewsMigrationName);
   const person = await seedPersonalFixture(database, "/tmp/opensteer-interrupted-not-news");
   const principal = await database

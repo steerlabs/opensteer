@@ -473,9 +473,7 @@ const taskIds = (container: HTMLElement) =>
 async function standardDrawn(container: HTMLElement, host: MockHostClient) {
   const list = taskList(host.getSnapshot());
   await vi.waitFor(() =>
-    expect(taskIds(container)).toEqual(
-      [...list.pinned, ...list.open].map(({ threadId }) => threadId),
-    ),
+    expect(taskIds(container)).toEqual(list.open.map(({ threadId }) => threadId)),
   );
   expect(has(container, /^Tabs\b/u)).toBe(true);
   expect(container.textContent).toContain("Recent");
@@ -663,7 +661,7 @@ describe("the sidebar drawn from a phone interface's tree", () => {
     });
     const { container } = await panel(host);
     const list = taskList(host.getSnapshot());
-    const open = [...list.pinned, ...list.open].map(({ threadId }) => threadId);
+    const open = list.open.map(({ threadId }) => threadId);
     await vi.waitFor(() =>
       expect(taskIds(container)).toEqual(
         open.filter((id) => id !== firstOpen.threadId && id !== secondOpen.threadId),
@@ -1462,7 +1460,7 @@ describe("a tree's tasks", () => {
       sidebar: () =>
         tree({
           type: "Tasks",
-          exclude: [...list.pinned, ...list.open].map(({ threadId }) => threadId),
+          exclude: list.open.map(({ threadId }) => threadId),
         }),
     });
     const { container } = await panel(host);

@@ -6,6 +6,7 @@ import {
   tasksArrangeable,
   taskStep,
   type HostClient,
+  type TaskGroupPlacement,
   type TaskPlacement,
 } from "@opensteer/client/host";
 import { useHostSnapshot } from "@opensteer/client/react";
@@ -70,9 +71,10 @@ import {
   arrangeLayout,
   arrangeLines,
   dropPlacement,
-  groupDrop,
+  groupDropPlacement,
   heightOf,
   nearestGap,
+  partTitle,
   placementWords,
   restOf,
   topsOf,
@@ -91,10 +93,10 @@ const title = "Arrange Tasks";
 /**
  * Every open task in the person's order, Pinned first, to put in the order they
  * want by its handle: up, down, into Pinned or out of it, into a group or out of
- * one. A group moves by its own handle. At its foot, the upper
- * half of the gap is last in the group and the lower half just after it. A drop
- * is the move; nothing else moves a task here. Done tasks are not listed: they
- * are not arranged.
+ * one. A group moves by its own handle, into Pinned or out of it as a task does.
+ * At its foot, the upper half of the gap is last in the group and the lower half
+ * just after it. A drop is the move; nothing else moves a task here. Done tasks
+ * are not listed: they are not arranged.
  */
 export function ArrangeTasksScreen(props: ArrangeTasksScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
@@ -139,15 +141,16 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
     [tasks, snapshot.taskGroupsAvailable],
   );
   const lines = useMemo(() => arrangeLines(list), [list]);
+  const groupsPinnable = snapshot.taskGroupPinsAvailable === true;
   const { fontScale } = useWindowDimensions();
   const scale = Math.min(Math.max(fontScale, 1), controlFontScaleLimit);
   const lineHeight = Math.max(plainRowHeight, Math.round(24 * scale + space[12] * 2));
   const headingHeight = Math.round(20 * scale + space[16] + space[8]);
   const layout = useMemo<ArrangeLayout>(
-    () => arrangeLayout(lines, { task: lineHeight, heading: headingHeight }),
-    [headingHeight, lineHeight, lines],
+    () => arrangeLayout(lines, { task: lineHeight, heading: headingHeight }, groupsPinnable),
+    [groupsPinnable, headingHeight, lineHeight, lines],
   );
-  const signature = `${layout.keys.join("|")}@${lineHeight},${headingHeight}`;
+  const signature = `${layout.keys.join("|")}@${lineHeight},${headingHeight},${groupsPinnable}`;
   const [notice, setNotice] = useState<ToastNotice | null>(null);
   const [dragging, setDragging] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -265,12 +268,10 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   );
 
   const moveGroup = useCallback(
-    (groupId: string, after: string | null) => {
+    (groupId: string, placement: TaskGroupPlacement) => {
       const { hostClient, list } = latest.current;
-      AccessibilityInfo.announceForAccessibility(
-        placementWords(list, groupId, { pinned: false, groupId: null, after }),
-      );
-      void placeGroup(hostClient, groupId, after)
+      AccessibilityInfo.announceForAccessibility(placementWords(list, groupId, placement));
+      void placeGroup(hostClient, groupId, placement)
         .then(say)
         .finally(() => sync(false));
     },
@@ -424,10 +425,10 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
       const { lines } = latest.current;
       const line = lines.find((item) => item.key === key);
       if (line?.kind === "group") {
-        const after = groupDrop(lines, line.groupId, aboveKey);
-        if (after === undefined) return sync(false);
+        const placement = groupDropPlacement(lines, line.groupId, aboveKey);
+        if (placement === null) return sync(false);
         void Haptics.selectionAsync();
-        return moveGroup(line.groupId, after);
+        return moveGroup(line.groupId, placement);
       }
       const placement = dropPlacement(lines, key, aboveKey);
       if (placement === null) return sync(false);
@@ -439,18 +440,14 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   const onAction = useCallback(
     (line: MovableLine, action: string) => {
       const { list } = latest.current;
+      const direction = action === "decrement" ? -1 : action === "increment" ? 1 : null;
+      const pin = action === "pin" ? { pinned: !line.pinned, after: null } : null;
       if (line.kind === "group") {
-        if (action !== "decrement" && action !== "increment") return;
-        const after = taskGroupStep(list, line.groupId, action === "decrement" ? -1 : 1);
-        if (after !== undefined) moveGroup(line.groupId, after);
+        const placement = direction ? taskGroupStep(list, line.groupId, direction) : pin;
+        if (placement !== null) moveGroup(line.groupId, placement);
         return;
       }
-      const placement =
-        action === "pin"
-          ? { pinned: !line.pinned, after: null }
-          : action === "decrement" || action === "increment"
-            ? taskStep(list, line.key, action === "decrement" ? -1 : 1)
-            : null;
+      const placement = direction ? taskStep(list, line.key, direction) : pin;
       if (placement !== null) place(line.key, placement);
     },
     [moveGroup, place],
@@ -485,7 +482,7 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
           }}
         >
           <SheetBar
-            detail="Drag to reorder. Pin tasks at the top."
+            detail="Drag to reorder. What you pin stays at the top."
             onClose={() => navigation.goBack()}
             title={title}
           />
@@ -529,16 +526,13 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
                     canUp={line.index > 0}
                     drag={drag}
                     height={lineHeight}
-                    indent={
-                      line.kind === "task" && line.groupId !== null && !line.pinned
-                        ? groupIndent
-                        : 0
-                    }
+                    indent={line.kind === "task" && line.groupId !== null ? groupIndent : 0}
                     key={line.key}
                     line={line}
                     onAction={onAction}
+                    pinnable={line.kind === "task" || groupsPinnable}
                     top={tops0[line.key]!}
-                    words={`In ${line.kind === "group" ? "Recent" : line.title}, ${line.index + 1} of ${line.size}`}
+                    words={`In ${line.kind === "group" ? partTitle(line.pinned) : line.title}, ${line.index + 1} of ${line.size}`}
                   />
                 ),
               )}
@@ -685,6 +679,7 @@ const MovableRow = memo(function MovableRow(props: {
   readonly indent: number;
   readonly line: MovableLine;
   readonly onAction: (line: MovableLine, action: string) => void;
+  readonly pinnable: boolean;
   readonly top: number;
   readonly words: string;
 }): ReactNode {
@@ -748,13 +743,11 @@ const MovableRow = memo(function MovableRow(props: {
             accessibilityActions={[
               ...(props.canUp ? [{ name: "decrement", label: "Move up" }] : []),
               ...(props.canDown ? [{ name: "increment", label: "Move down" }] : []),
-              ...(movingGroup ? [] : [{ name: "pin", label: line.pinned ? "Unpin" : "Pin" }]),
+              ...(props.pinnable ? [{ name: "pin", label: line.pinned ? "Unpin" : "Pin" }] : []),
             ]}
-            accessibilityHint={
-              movingGroup
-                ? "Swipe up or down to move the whole group."
-                : "Swipe up or down to move it. Other actions pin or unpin it."
-            }
+            accessibilityHint={`Swipe up or down to move ${movingGroup ? "the whole group" : "it"}.${
+              props.pinnable ? " Other actions pin or unpin it." : ""
+            }`}
             accessibilityLabel={line.kind === "task" ? line.row.title : `${line.title}, group`}
             accessibilityRole="adjustable"
             accessibilityValue={{ text: props.words }}

@@ -149,11 +149,13 @@ export const browserSessionAccountGrantMigrationName = "0218_browser_session_acc
 import { applyUnifiedPhones, unifiedPhonesMigrationName } from "./unified-phones-migration.js";
 export { unifiedPhonesMigrationName } from "./unified-phones-migration.js";
 import { applyTaskGroupOrder, taskGroupOrderMigrationName } from "./task-group-order-migration.js";
+import { applyTaskGroupPins, taskGroupPinsMigrationName } from "./task-group-pins-migration.js";
 import { applyTaskGroups, taskGroupsMigrationName } from "./task-groups-migration.js";
 export { taskGroupOrderMigrationName } from "./task-group-order-migration.js";
+export { taskGroupPinsMigrationName } from "./task-group-pins-migration.js";
 export const usageLimitRecoveryMigrationName = "0221_usage_limit_recovery";
 export const messagePhaseMigrationName = "0222_message_phase";
-export const interruptedRunsNotNewsMigrationName = "0223_interrupted_runs_are_not_news";
+export const interruptedRunsNotNewsMigrationName = "0224_interrupted_runs_are_not_news";
 export { taskGroupsMigrationName } from "./task-groups-migration.js";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
@@ -1791,9 +1793,10 @@ export function migrationProvider(options?: {
                   `.execute(database);
                 },
               },
+              [taskGroupPinsMigrationName]: { up: applyTaskGroupPins },
               [interruptedRunsNotNewsMigrationName]: {
                 async up(database) {
-                  // Frozen at 0223: only completed Runs and genuine failures (not interrupted
+                  // Frozen at 0224: only completed Runs and genuine failures (not interrupted
                   // Runs or unproven stop holds) produce unread completion news.
                   const updated = await sql<{ readonly id: string }>`
                     update threads

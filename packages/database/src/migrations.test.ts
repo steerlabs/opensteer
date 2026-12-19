@@ -56,6 +56,7 @@ import {
   unifiedPhonesMigrationName,
   browserSessionAccountGrantMigrationName,
   taskGroupOrderMigrationName,
+  taskGroupPinsMigrationName,
   usageLimitRecoveryMigrationName,
   messagePhaseMigrationName,
   interruptedRunsNotNewsMigrationName,
@@ -258,6 +259,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     taskGroupOrderMigrationName,
     usageLimitRecoveryMigrationName,
     messagePhaseMigrationName,
+    taskGroupPinsMigrationName,
     interruptedRunsNotNewsMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).

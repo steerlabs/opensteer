@@ -334,12 +334,16 @@ export interface TaskEntry {
 }
 
 /**
- * Where a person puts a task in their list: Pinned, a group or neither, and what stands directly
- * above it there, an open task or, outside every group, a group; null for that section's top.
+ * Where a person puts a group in their list: Pinned or the rest, and what stands directly above it
+ * there, an open task or another group; null for that section's top.
  */
-export interface TaskPlacement {
+export interface TaskGroupPlacement {
   readonly pinned: boolean;
   readonly after: string | null;
+}
+
+/** Where a person puts a task: as a group, or inside one, where only its tasks stand. */
+export interface TaskPlacement extends TaskGroupPlacement {
   /** The group it goes in, or null for none; absent, it keeps its own. */
   readonly groupId?: string | null;
 }
@@ -1083,6 +1087,8 @@ export interface HostSnapshot {
    * alone) reads as one without them until it updates, its tasks in one list.
    */
   taskGroupsAvailable?: boolean;
+  /** The Home serves `task-group-pins-v1`: a group can stand in Pinned, as a task can. */
+  taskGroupPinsAvailable?: boolean;
   /** The Host accepts installed-engine update commands. */
   harnessUpdateAvailable?: boolean;
   /** The Host serves `agent-images-v1`: transcript images load from the hosting computer. */
@@ -1447,16 +1453,19 @@ export interface HostClient extends TabsClient {
   placeTask(threadId: string, place: TaskPlacement): Promise<void>;
   /**
    * Adds a group at the top of the person's list, or, made from one of its open tasks, where that
-   * task stands, holding it. Finds theirs when one already has this name. Returns its ID.
+   * task stands, in Pinned too, holding it. Finds theirs when one already has this name. Returns its ID.
    */
   createTaskGroup(name: string, threadId?: string): Promise<string>;
   renameTaskGroup(groupId: string, name: string): Promise<void>;
   /**
-   * Puts a group and its tasks directly below `after`, a task in no group or another group, or at
-   * the top of the list when `after` is null.
+   * Puts a group and its tasks into Pinned or out of it, directly below `after` in that section, or
+   * at its top when `after` is null. Into Pinned only while `taskGroupPinsAvailable`.
    */
-  moveTaskGroup(groupId: string, after: string | null): Promise<void>;
-  /** Deletes a group. Its open tasks stay in the list where it stood, in no group. */
+  moveTaskGroup(groupId: string, place: TaskGroupPlacement): Promise<void>;
+  /**
+   * Deletes a group. Its open tasks stay in the list where it stood, in no group; a pinned one's go
+   * to the top of the rest.
+   */
   deleteTaskGroup(groupId: string): Promise<void>;
   /**
    * Stops a connected agent: its work ends, its pending asks close, and every call it makes is

@@ -5,7 +5,7 @@ import {
   type TaskGroupView,
   type ThreadId,
 } from "@opensteer/core";
-import type { TaskRow } from "./task-list.js";
+import type { TaskGroupRows, TaskRow } from "./task-list.js";
 
 /** One of the person's groups, where it stands in their list (`TaskOrderKey`). */
 export interface TaskGroup extends TaskGroupView {
@@ -75,7 +75,11 @@ export class TaskGroupChanges {
 }
 
 /** What deleting a group does to its tasks, as the confirmation says it on every surface. */
-export const taskGroupDeletion = "Its tasks stay where they are in your list, in no group.";
+export function taskGroupDeletion({ pinned }: Pick<TaskGroupRows, "pinned">): string {
+  return pinned
+    ? "Its tasks stay in your list, below Pinned and in no group."
+    : "Its tasks stay where they are in your list, in no group.";
+}
 
 /** What a collapsed group says of the tasks it hides: the most pressing thing first. */
 export interface TaskGroupState {

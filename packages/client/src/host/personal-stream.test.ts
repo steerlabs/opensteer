@@ -6309,11 +6309,8 @@ test("a person's placement shows at once, never steps back as the Home answers, 
     webSocketFactory: host.connect,
   });
   const order = () => {
-    const { pinned, open } = taskList(client.getSnapshot());
-    return {
-      pinned: pinned.map(({ threadId }) => threadId),
-      open: open.map(({ threadId }) => threadId),
-    };
+    const { pinned, items } = taskList(client.getSnapshot());
+    return { pinned: pinned.map(({ id }) => id), open: items.map(({ id }) => id) };
   };
   try {
     await client.load();
@@ -6424,6 +6421,14 @@ test("a person's moves reach the Home one at a time, in the order they made them
   }
 });
 
+/** A Home whose person can arrange their tasks, group them, and pin the groups. */
+const groupCapabilities = [
+  "task-arrangement-v1",
+  "task-groups-v1",
+  "task-group-order-v1",
+  "task-group-pins-v1",
+] as const;
+
 test("a restart restores every root task and its group even after an app that dropped membership", async () => {
   const mock = new MockHostClient({ latencyMs: 0 });
   const [member, pinned] = taskList(mock.getSnapshot()).open.filter((row) => !row.done);
@@ -6454,21 +6459,20 @@ test("a restart restores every root task and its group even after an app that dr
   const start = () =>
     new HttpHostClient({
       baseUrl: "http://scoped-host",
-      capabilities: ["task-arrangement-v1", "task-groups-v1", "task-group-order-v1"],
+      capabilities: groupCapabilities,
       streamCache: cache,
       fetch: host.fetch,
       webSocketFactory: host.connect,
     });
   const placement = (source: HostClient) => {
-    const list = taskList(source.getSnapshot());
-    return {
-      pinned: list.pinned.map((row) => row.threadId),
-      recent: list.items.map((item) =>
+    const { pinned, items } = taskList(source.getSnapshot());
+    const drawn = (part: typeof items) =>
+      part.map((item) =>
         item.kind === "task"
           ? item.id
           : { group: item.id, tasks: item.group.rows.map((row) => row.threadId) },
-      ),
-    };
+      );
+    return { pinned: drawn(pinned), recent: drawn(items) };
   };
   const expected = placement(mock);
   expect(expected.recent).toContainEqual({ group: sales, tasks: [member!.threadId] });
@@ -6493,6 +6497,19 @@ test("a restart restores every root task and its group even after an app that dr
     await vi.waitFor(() => expect(placement(client)).toEqual(placement(mock)));
     await mock.createTaskGroup("Hiring", member!.threadId);
     await vi.waitFor(() => expect(placement(client)).toEqual(placement(mock)));
+    // Pinned there, a group and its tasks reach it too, and stay with it once it starts again.
+    await mock.moveTaskGroup(sales, { pinned: true, after: pinned!.threadId });
+    await mock.placeTask(member!.threadId, { pinned: false, groupId: sales, after: null });
+    expect(placement(mock).pinned).toEqual([
+      pinned!.threadId,
+      { group: sales, tasks: [member!.threadId] },
+    ]);
+    await vi.waitFor(() => expect(placement(client)).toEqual(placement(mock)));
+    client.flushSavedState();
+    client.dispose();
+    client = start();
+    await client.load();
+    await vi.waitFor(() => expect(placement(client)).toEqual(placement(mock)));
   } finally {
     client.dispose();
     host.dispose();
@@ -6505,6 +6522,7 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
   let refuse = false;
   let holding: PromiseWithResolvers<void> | null = null;
   const sent: string[] = [];
+  let lastBody = "";
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
     capabilities: ["task-arrangement-v1", "task-groups-v1", "task-group-order-v1"],
@@ -6516,6 +6534,7 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
           : null;
       if (command) {
         sent.push(command);
+        lastBody = init!.body as string;
         if (holding) await holding.promise;
         if (refuse)
           return Response.json(
@@ -6555,7 +6574,7 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
     holding = Promise.withResolvers<void>();
     const release = holding;
     const renamed = client.renameTaskGroup(sales, " Deals ");
-    const moved = client.moveTaskGroup(hiring, null);
+    const moved = client.moveTaskGroup(hiring, { pinned: false, after: null });
     expect(names()).toEqual(["Hiring", "Deals"]);
     await vi.waitFor(() => expect(sent).toEqual(["task.group.rename"]));
     holding = null;
@@ -6563,6 +6582,15 @@ test("a person's groups change at once, go to the Home in turn, and step back wh
     await Promise.all([renamed, moved]);
     expect(sent).toEqual(["task.group.rename", "task.group.move"]);
     expect(names()).toEqual(["Hiring", "Deals"]);
+
+    // This Home pins no group: it is never told of Pinned, and a pin is refused before it is sent.
+    expect(client.getSnapshot().taskGroupPinsAvailable).toBe(false);
+    expect(lastBody).not.toContain("pinned");
+    await expect(client.moveTaskGroup(hiring, { pinned: true, after: null })).rejects.toThrow(
+      "does not support pinning",
+    );
+    expect(sent).toHaveLength(2);
+    expect(taskList(client.getSnapshot()).pinned).toEqual([]);
 
     // Refused, the group is back, with its task still in it.
     refuse = true;
@@ -6591,7 +6619,7 @@ test("a group is made, moved and deleted in place, with nothing ever drawn out o
   let placing: Promise<void> | undefined;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
-    capabilities: ["task-arrangement-v1", "task-groups-v1", "task-group-order-v1"],
+    capabilities: groupCapabilities,
     fetch: async (input, init) => {
       const body = typeof init?.body === "string" ? init.body : "";
       if (refuse && body.includes('"task.group.'))
@@ -6604,34 +6632,45 @@ test("a group is made, moved and deleted in place, with nothing ever drawn out o
     },
     webSocketFactory: host.connect,
   });
-  /** The list as it is drawn, here or as the Home holds it: `a, [b, c], d`. */
-  const drawn = (from: Pick<HostClient, "getSnapshot"> = client) =>
-    taskList(from.getSnapshot()).items.map((item) =>
+  /** A part of the list as it is drawn, here or as the Home holds it: `a, [b, c], d`. */
+  const part = (name: "pinned" | "items", from: Pick<HostClient, "getSnapshot"> = client) =>
+    taskList(from.getSnapshot())[name].map((item) =>
       item.kind === "task" ? item.id : item.group.rows.map(({ threadId }) => threadId),
     );
-  const pinned = () => taskList(client.getSnapshot()).pinned.map(({ threadId }) => threadId);
-  /** Every different list drawn from when `act` starts until the Home has answered and published. */
-  const through = async (act: () => Promise<unknown>) => {
-    const seen = [drawn()];
+  const drawn = () => part("items");
+  const pinned = () => part("pinned");
+  const both = (from?: Pick<HostClient, "getSnapshot">) =>
+    [part("pinned", from), part("items", from)] as const;
+  /** Every different pair of parts drawn from when `act` starts until the Home has published. */
+  const throughBoth = async (act: () => Promise<unknown>) => {
+    const seen = [both()];
     const stop = client.subscribe(() => {
-      const now = drawn();
+      const now = both();
       if (JSON.stringify(now) !== JSON.stringify(seen.at(-1))) seen.push(now);
     });
     try {
       await act();
       await vi.waitFor(() => expect(client.getSnapshot().taskPlacements).toBeUndefined());
       // Until what the Home published has all arrived: the list is then the Home's.
-      await vi.waitFor(() => expect(drawn()).toEqual(drawn(mock)));
+      await vi.waitFor(() => expect(both()).toEqual(both(mock)));
     } finally {
       stop();
     }
     return seen;
+  };
+  /** The same of the list below Pinned, where Pinned stays as it is. */
+  const through = async (act: () => Promise<unknown>) => {
+    const before = pinned();
+    const seen = await throughBoth(act);
+    for (const [pins] of seen) expect(pins).toEqual(before);
+    return seen.map(([, rest]) => rest);
   };
   try {
     await client.load();
     await vi.waitFor(() => expect(client.getSnapshot().taskGroups).toEqual([]));
     const start = drawn() as string[];
     const [a, b, c, ...rest] = start as [string, string, string, ...string[]];
+    const below = (after: string | null) => ({ pinned: false, after });
     let sales = "";
     // From a task: it is in the group the moment the group is there, where it already was.
     expect(
@@ -6640,11 +6679,11 @@ test("a group is made, moved and deleted in place, with nothing ever drawn out o
       }),
     ).toEqual([start, [a, [b], c, ...rest]]);
     // Moved at once, with the task it holds, and not moved again by the Home's answer.
-    expect(await through(() => client.moveTaskGroup(sales, null))).toEqual([
+    expect(await through(() => client.moveTaskGroup(sales, below(null)))).toEqual([
       [a, [b], c, ...rest],
       [[b], a, c, ...rest],
     ]);
-    expect(await through(() => client.moveTaskGroup(sales, c))).toEqual([
+    expect(await through(() => client.moveTaskGroup(sales, below(c)))).toEqual([
       [[b], a, c, ...rest],
       [a, c, [b], ...rest],
     ]);
@@ -6662,9 +6701,9 @@ test("a group is made, moved and deleted in place, with nothing ever drawn out o
     expect(
       await through(() =>
         Promise.all([
-          client.moveTaskGroup(sales, null),
+          client.moveTaskGroup(sales, below(null)),
           client.placeTask(c, { pinned: false, groupId: sales, after: a }),
-          client.moveTaskGroup(sales, rest[0]!),
+          client.moveTaskGroup(sales, below(rest[0]!)),
         ]),
       ),
     ).toEqual([
@@ -6685,17 +6724,47 @@ test("a group is made, moved and deleted in place, with nothing ever drawn out o
     refuse = false;
     expect(await through(() => client.deleteTaskGroup(sales))).toEqual([held, left]);
 
-    // From a Pinned task: atop the list, out of Pinned. Its row may say so before the groups do,
-    // and stands where the group is about to.
+    // From a Pinned task: where it stands in Pinned, and never out of it on the way, though the
+    // task may say it is in the group before the groups do.
     await client.placeTask(a, { pinned: true, after: null });
+    await client.placeTask(b, { pinned: true, after: a });
     await vi.waitFor(() => expect(client.getSnapshot().taskPlacements).toBeUndefined());
-    expect(pinned()[0]).toBe(a);
-    const before = drawn();
-    const [first, ...later] = await through(() => client.createTaskGroup("Ops", a));
-    expect(first).toEqual(before);
-    expect(later.at(-1)).toEqual([[a], ...before]);
-    for (const list of later) expect(list.flat()).toEqual([a, ...before]);
-    expect(pinned()).not.toContain(a);
+    const [pins, before] = both();
+    expect(pins.slice(0, 2)).toEqual([a, b]);
+    let ops = "";
+    expect(
+      await throughBoth(async () => {
+        ops = await client.createTaskGroup("Ops", b);
+      }),
+    ).toEqual([
+      [pins, before],
+      [[a, [b], ...pins.slice(2)], before],
+    ]);
+    // Unpinned it goes atop the rest, and pinned again where it is put, its task always in it.
+    expect(await throughBoth(() => client.moveTaskGroup(ops, below(null)))).toEqual([
+      [[a, [b], ...pins.slice(2)], before],
+      [
+        [a, ...pins.slice(2)],
+        [[b], ...before],
+      ],
+    ]);
+    expect(
+      await throughBoth(() => client.moveTaskGroup(ops, { pinned: true, after: null })),
+    ).toEqual([
+      [
+        [a, ...pins.slice(2)],
+        [[b], ...before],
+      ],
+      [[[b], a, ...pins.slice(2)], before],
+    ]);
+    // Deleted there, its tasks go atop the rest: the person pinned the group, not them.
+    expect(await throughBoth(() => client.deleteTaskGroup(ops))).toEqual([
+      [[[b], a, ...pins.slice(2)], before],
+      [
+        [a, ...pins.slice(2)],
+        [b, ...before],
+      ],
+    ]);
 
     // Moved again before its group is made, the move reaching the Home after it: where it was put
     // last stands, never in the group, which stands empty where the task stood.

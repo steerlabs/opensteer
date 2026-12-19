@@ -1,13 +1,16 @@
 import {
+  listItemRows,
   taskGroupDeletion,
   taskGroupEmpty,
   taskGroupState,
   taskGroupStep,
   taskGroupWords,
   taskList,
+  taskOutOfGroup,
   type HostClient,
   type TaskGroupRows,
   type TaskList,
+  type TaskListItem,
   type TaskRow,
 } from "@opensteer/client/host";
 import * as Haptics from "expo-haptics";
@@ -51,7 +54,7 @@ import {
   TaskGroupStem,
 } from "./task-row.js";
 
-type GroupAction = "new" | "rename" | "up" | "down" | "delete";
+type GroupAction = "new" | "rename" | "pin" | "unpin" | "up" | "down" | "delete";
 
 /**
  * One row of a group, indented under its heading on a hairline that runs from the heading to the
@@ -67,8 +70,7 @@ type Panel =
 
 /** What a group's menu offers, in its sections. */
 function choices(
-  up: boolean,
-  down: boolean,
+  group: Pick<GroupSection["header"], "pinned" | "up" | "down"> & { readonly pinnable: boolean },
   choose: (action: GroupAction) => void,
   arrange?: (() => void) | undefined,
 ): readonly (readonly NativeMenuOption[])[] {
@@ -78,24 +80,32 @@ function choices(
     icon: NonNullable<NativeMenuOption["icon"]>,
   ): NativeMenuOption => ({ icon, id, label, onPress: () => choose(id) });
   return [
-    [option("new", "New task", "square.and.pencil"), option("rename", "Rename", "pencil")],
+    [
+      option("new", "New task", "square.and.pencil"),
+      option("rename", "Rename", "pencil"),
+      ...(!group.pinnable
+        ? []
+        : group.pinned
+          ? [option("unpin", "Unpin", "pin.slash")]
+          : [option("pin", "Pin", "pin")]),
+    ],
     [
       ...(arrange ? [arrangeOption(arrange)] : []),
-      ...(up ? [option("up", "Move up", "arrow.up")] : []),
-      ...(down ? [option("down", "Move down", "arrow.down")] : []),
+      ...(group.up ? [option("up", "Move up", "arrow.up")] : []),
+      ...(group.down ? [option("down", "Move down", "arrow.down")] : []),
     ],
     [{ ...option("delete", "Delete group…", "trash"), destructive: true }],
   ].filter((section) => section.length > 0);
 }
 
-/** One entry of the list below Pinned: a task in no group, or a group with its tasks. */
+/** One entry of Pinned or of the rest of the list: a task, or a group with its tasks. */
 export type TaskEntry =
   { readonly key: string; readonly kind: "task"; readonly row: TaskRow } | GroupSection;
 
 /**
  * Keep each task in exactly one section, including when a list is filtered: Pinned, then the
- * rest in the person's order, tasks and groups among each other. Without groups, every task is
- * in none.
+ * rest, each in the person's order, tasks and groups among each other. Without groups, every
+ * task is in none.
  */
 export function taskSections(
   list: TaskList,
@@ -103,17 +113,18 @@ export function taskSections(
   collapsed: ReadonlySet<string>,
   selected: string | null,
   matches?: (row: TaskRow) => boolean,
-): { readonly pinned: readonly TaskRow[]; readonly rest: readonly TaskEntry[] } {
+): { readonly pinned: readonly TaskEntry[]; readonly rest: readonly TaskEntry[] } {
   const kept = (rows: readonly TaskRow[]) => (matches ? rows.filter(matches) : rows);
   const task = (row: TaskRow): TaskEntry => ({ key: row.threadId, kind: "task", row });
-  const rest = available
-    ? list.items.flatMap((item): TaskEntry[] => {
-        if (item.kind === "task") return kept([item.row]).map(task);
-        const section = groupSection(item.group, list, collapsed, selected, matches);
-        return section ? [section] : [];
-      })
-    : kept(list.open).map(task);
-  return { pinned: kept(list.pinned), rest };
+  const part = (items: readonly TaskListItem[]) =>
+    available
+      ? items.flatMap((item): TaskEntry[] => {
+          if (item.kind === "task") return kept([item.row]).map(task);
+          const section = groupSection(item.group, list, collapsed, selected, matches);
+          return section ? [section] : [];
+        })
+      : kept(listItemRows(items)).map(task);
+  return { pinned: part(list.pinned), rest: part(list.items) };
 }
 
 export type GroupSection = NonNullable<ReturnType<typeof groupSection>>;
@@ -150,7 +161,7 @@ export function useTaskGroups(
       const group = current.groups.find((item) => item.id === id);
       if (!group) return;
       if (action === "delete") {
-        Alert.alert(`Delete “${group.name}”?`, taskGroupDeletion, [
+        Alert.alert(`Delete “${group.name}”?`, taskGroupDeletion(group), [
           { text: "Cancel", style: "cancel" },
           {
             text: "Delete group",
@@ -172,9 +183,14 @@ export function useTaskGroups(
         ]);
         return;
       }
-      const after = taskGroupStep(current, id, action === "up" ? -1 : 1);
-      if (after !== undefined)
-        reportMenuAction(placeGroup(host, id, after), action === "up" ? "Moved up" : "Moved down");
+      const [placement, words] =
+        action === "pin" || action === "unpin"
+          ? // To the top of Pinned, or of the rest, as a task is pinned and unpinned.
+            [{ pinned: action === "pin", after: null }, action === "pin" ? "Pinned" : "Unpinned"]
+          : action === "up"
+            ? [taskGroupStep(current, id, -1), "Moved up"]
+            : [taskGroupStep(current, id, 1), "Moved down"];
+      if (placement) reportMenuAction(placeGroup(host, id, placement), words);
     },
     [host, newTask],
   );
@@ -215,9 +231,10 @@ function groupSection(
       name: group.name,
       count: rows.length,
       more: list.hasMore,
-      // A step past one task or group of the list below Pinned.
-      up: taskGroupStep(list, group.id, -1) !== undefined,
-      down: taskGroupStep(list, group.id, 1) !== undefined,
+      pinned: group.pinned,
+      // A step past one task or group of the part of the list it stands in.
+      up: taskGroupStep(list, group.id, -1) !== null,
+      down: taskGroupStep(list, group.id, 1) !== null,
       closed,
       filtered: !!matches,
       current,
@@ -300,6 +317,8 @@ export const TaskGroupHeader = memo(function TaskGroupHeader(
       live: boolean;
       /** Match the plain task rows in the sidebar. */
       plain?: boolean;
+      /** The Home takes it into Pinned. */
+      pinnable: boolean;
       rowWidth?: number | undefined;
       onArrange?: (() => void) | undefined;
     },
@@ -307,7 +326,7 @@ export const TaskGroupHeader = memo(function TaskGroupHeader(
   const { id, name, count, more, asking, working, unread, closed, plain, select } = props;
   const inset = plain ? plainTaskTextInset : taskTextInset;
   const words = taskGroupWords(name, count, more, { asking, unread, working });
-  const menu = choices(props.up, props.down, (action) => select(id, action), props.onArrange);
+  const menu = choices(props, (action) => select(id, action), props.onArrange);
   const actions = menu.flat();
   const held = useHeldMenu(actions, false);
   const current = props.current && closed;
@@ -449,7 +468,7 @@ function GroupSheet({
   const group = "id" in panel ? list.groups.find(({ id }) => id === panel.id) : undefined;
   const threadId = "threadId" in panel ? panel.threadId : undefined;
   const task = threadId
-    ? [...list.pinned, ...list.open].find((row) => row.threadId === threadId && !row.done)
+    ? list.open.find((row) => row.threadId === threadId && !row.done)
     : undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -457,9 +476,13 @@ function GroupSheet({
   const put = async (groupId: string | null) => {
     if (!task) return close();
     setBusy(true);
-    // Into a group, it goes atop it; out of one, directly below the group it leaves.
-    const after = groupId === null ? task.groupId : null;
-    const result = await placeTask(host, task.threadId, { pinned: false, groupId, after });
+    const result = await placeTask(
+      host,
+      task.threadId,
+      groupId === null
+        ? taskOutOfGroup(list, task.groupId)
+        : { pinned: false, groupId, after: null },
+    );
     if (result.kind === "confirmed") {
       void Haptics.selectionAsync();
       return close();

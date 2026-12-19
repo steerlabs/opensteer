@@ -66,8 +66,8 @@ it.skipIf(!databaseUrl)(
       harnessInstanceId: stack.harnessInstanceId,
     };
     const tasks = () => {
-      const { pinned, open, done } = taskList(viewer.getSnapshot());
-      return [...pinned, ...open, ...done].map((row) => row.threadId);
+      const { open, done } = taskList(viewer.getSnapshot());
+      return [...open, ...done].map((row) => row.threadId);
     };
     await vi.waitFor(() => {
       const snapshot = viewer.getSnapshot();

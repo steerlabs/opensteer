@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { MockHostClient } from "@opensteer/client/mock";
-import { taskList, type HostSnapshot } from "@opensteer/client/host";
+import { listItemRows, taskList, type HostSnapshot } from "@opensteer/client/host";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -220,15 +220,18 @@ beforeEach(async () => {
   harness.selection = { deploymentId: "dep", hostClient: host };
   container = document.createElement("div");
   document.body.append(container);
+  await open();
+});
+const open = () => {
   root = createRoot(container);
-  await act(async () =>
+  return act(async () =>
     root.render(
       <ArrangeTasksScreen
         route={{ key: "arrange", name: "ArrangeTasks", params: { deploymentId: "dep" } } as never}
       />,
     ),
   );
-});
+};
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
@@ -244,15 +247,31 @@ afterEach(() => {
 /** The list's open tasks, as the client orders them: Pinned's, then the rest. */
 function order(): { readonly pinned: string[]; readonly open: string[] } {
   const list = taskList(host.getSnapshot());
-  return {
-    pinned: list.pinned.filter((row) => !row.done).map((row) => row.threadId),
-    open: list.open.filter((row) => !row.done).map((row) => row.threadId),
-  };
+  const open = (items: typeof list.items) =>
+    listItemRows(items).flatMap((row) => (row.done ? [] : [row.threadId]));
+  return { pinned: open(list.pinned), open: open(list.items) };
 }
 const titleOf = (threadId: string) =>
-  taskList(host.getSnapshot())
-    .open.concat(taskList(host.getSnapshot()).pinned)
-    .find((row) => row.threadId === threadId)!.title;
+  taskList(host.getSnapshot()).open.find((row) => row.threadId === threadId)!.title;
+/** Opens the sheet of another Home instead, one that takes no group into Pinned. */
+async function openWithoutGroupPins() {
+  act(() => root.unmount());
+  host.dispose();
+  host = new MockHostClient({ latencyMs: 0 });
+  await host.load();
+  const read = host.getSnapshot;
+  let last = read();
+  const unpinnable = (snapshot: typeof last) => ({ ...snapshot, taskGroupPinsAvailable: false });
+  let shown = unpinnable(last);
+  vi.spyOn(host, "getSnapshot").mockImplementation(() => {
+    const snapshot = read();
+    if (snapshot !== last) shown = unpinnable(snapshot);
+    last = snapshot;
+    return shown;
+  });
+  harness.selection = { deploymentId: "dep", hostClient: host };
+  await open();
+}
 
 /** Where a line stands, as the UI thread draws it now. */
 function standing(key: string): number {
@@ -350,7 +369,7 @@ describe("the arrange sheet", () => {
     expect(handle.getAttribute("data-value")).toBe(
       `In Recent, 1 of ${taskList(host.getSnapshot()).items.length}`,
     );
-    expect(handle.getAttribute("data-actions")).toBe("Move down");
+    expect(handle.getAttribute("data-actions")).toBe("Move down,Pin");
     const pan = harness.pans.get("Sales, group")!;
     const start = standing(key);
     act(() => pan.onActivate());
@@ -362,7 +381,9 @@ describe("the arrange sheet", () => {
     await act(async () => {
       pan.onDeactivate({ canceled: false });
       pan.onFinalize();
-      await vi.waitFor(() => expect(move).toHaveBeenCalledWith(sales, hiring));
+      await vi.waitFor(() =>
+        expect(move).toHaveBeenCalledWith(sales, { pinned: false, after: hiring }),
+      );
     });
     await settle();
     land();
@@ -381,7 +402,7 @@ describe("the arrange sheet", () => {
     await act(async () => harness.actions.get("Sales, group")!("decrement"));
     await settle();
     land();
-    expect(move).toHaveBeenLastCalledWith(sales, third);
+    expect(move).toHaveBeenLastCalledWith(sales, { pinned: false, after: third });
     expect(drawnOrder().slice(at + 1, at + 7)).toEqual([
       third,
       key,
@@ -392,13 +413,89 @@ describe("the arrange sheet", () => {
     ]);
   });
 
-  it("keeps a group out of Pinned and restores its members after cancellation or refusal", async () => {
+  it("pins a whole group dragged above Recent's heading, where tasks still go in and out of it", async () => {
+    const [first, second, third] = order().open;
+    const ops = await act(async () => host.createTaskGroup("Ops", first!));
+    await act(async () => host.placeTask(second!, { pinned: false, groupId: ops, after: first! }));
+    land();
+    const key = `arrange:group:${ops}`;
+    const move = vi.spyOn(host, "moveTaskGroup");
+    const place = vi.spyOn(host, "placeTask");
+    const drag = async (label: string, distance: number, sent: () => void) => {
+      const pan = harness.pans.get(label)!;
+      act(() => pan.onActivate());
+      land();
+      act(() => pan.onUpdate({ translationY: distance }));
+      await act(async () => {
+        pan.onDeactivate({ canceled: false });
+        await vi.waitFor(sent);
+      });
+      await settle();
+      land();
+    };
+    await drag("Ops, group", -500, () =>
+      expect(move).toHaveBeenLastCalledWith(ops, { pinned: true, after: null }),
+    );
+    expect(harness.announced.at(-1)).toBe("In Pinned, 1 of 1");
+    expect(drawnOrder().slice(0, 6)).toEqual([
+      "arrange:pinned",
+      key,
+      first,
+      second,
+      "arrange:recent",
+      third,
+    ]);
+    // Its tasks stay its own: in it, and not pinned themselves.
+    expect(inset(first!)).toBe(groupIndent);
+    const rows = () => taskList(host.getSnapshot()).groups[0]!;
+    expect(rows()).toMatchObject({ pinned: true, rows: [{ pinned: false }, { pinned: false }] });
+    const handle = () => container.querySelector('[aria-label="Ops, group"]')!;
+    expect(handle().getAttribute("data-value")).toBe("In Pinned, 1 of 1");
+    expect(handle().getAttribute("data-actions")).toBe("Unpin");
+
+    // Up past Recent's heading: the upper half of the group's foot is in it, the lower just after.
+    const heading = standing(third!) - standing("arrange:recent");
+    await drag(titleOf(third!), -heading - 10, () =>
+      expect(place).toHaveBeenLastCalledWith(third, {
+        pinned: false,
+        groupId: ops,
+        after: second,
+      }),
+    );
+    expect(harness.announced.at(-1)).toBe("In Ops, 3 of 3");
+    await drag(titleOf(third!), 13, () =>
+      expect(place).toHaveBeenLastCalledWith(third, { pinned: true, after: ops }),
+    );
+    expect(harness.announced.at(-1)).toBe("In Pinned, 2 of 2");
+    expect(order().pinned).toEqual([first, second, third]);
+
+    // Unpinned, it goes atop Recent, as a task does.
+    await act(async () => harness.actions.get("Ops, group")!("pin"));
+    await settle();
+    land();
+    expect(move).toHaveBeenLastCalledWith(ops, { pinned: false, after: null });
+    expect(harness.announced.at(-1)).toMatch(/^In Recent, 1 of /);
+    expect(drawnOrder().slice(0, 6)).toEqual([
+      "arrange:pinned",
+      third,
+      "arrange:recent",
+      key,
+      first,
+      second,
+    ]);
+  });
+
+  it("keeps a group out of Pinned on a Home that pins none, and restores its members after cancellation or refusal", async () => {
+    await openWithoutGroupPins();
     const task = order().open[0]!;
     await act(async () => host.createTaskGroup("Ops", task));
     land();
     const before = drawnOrder();
     const move = vi.spyOn(host, "moveTaskGroup");
     const pan = harness.pans.get("Ops, group")!;
+    expect(
+      container.querySelector('[aria-label="Ops, group"]')!.getAttribute("data-actions"),
+    ).not.toContain("Pin");
     for (const [distance, canceled] of [
       [-500, false],
       [108, true],

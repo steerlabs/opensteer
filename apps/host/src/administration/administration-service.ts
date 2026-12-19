@@ -409,6 +409,7 @@ export class AdministrationService {
             after: command.after,
             groupId: command.groupId,
             ownerId: userId,
+            pinned: command.pinned ?? false,
           })),
           type: command.type,
         };

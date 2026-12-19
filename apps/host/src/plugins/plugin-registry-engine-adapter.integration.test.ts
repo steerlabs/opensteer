@@ -44,6 +44,7 @@ import {
   unifiedPhonesMigrationName,
   browserSessionAccountGrantMigrationName,
   taskGroupOrderMigrationName,
+  taskGroupPinsMigrationName,
   taskGroupsMigrationName,
   usageLimitRecoveryMigrationName,
   messagePhaseMigrationName,
@@ -372,6 +373,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: taskGroupOrderMigrationName, direction: "Up", status: "Success" },
     { migrationName: usageLimitRecoveryMigrationName, direction: "Up", status: "Success" },
     { migrationName: messagePhaseMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
     { migrationName: interruptedRunsNotNewsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);

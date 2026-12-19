@@ -15,6 +15,7 @@ import { initializePluginHistory } from "./migration-replay.test-support.js";
 import {
   interruptedRunsNotNewsMigrationName,
   migrateToLatest,
+  taskGroupPinsMigrationName,
   usageLimitRecoveryMigrationName,
 } from "./migrations.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -844,6 +845,7 @@ describeStore(
 
       expect((await migrateToLatest(database)).results).toEqual([
         { migrationName: usageLimitRecoveryMigrationName, direction: "Up", status: "Success" },
+        { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
         {
           migrationName: interruptedRunsNotNewsMigrationName,
           direction: "Up",

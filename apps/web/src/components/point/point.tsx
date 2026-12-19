@@ -26,10 +26,12 @@ import {
   accessModeConflict,
   findRoute,
   heldThread,
+  listItemRows,
   sameTaskListSource,
   taskList,
   threadStartsRunForMessage,
   type HostSnapshot,
+  type TaskList,
   type TaskRow,
 } from "@opensteer/client/host";
 import { useClientConnection, useHostSelector } from "@opensteer/client/react";
@@ -257,7 +259,7 @@ export function PointProvider({ children }: { children: ReactNode }) {
 }
 
 const source = (snapshot: HostSnapshot) => snapshot;
-const ownTask = (row: TaskRow) => pointTasks({ pinned: [row], open: [] }).length > 0;
+const ownTask = (row: TaskRow) => pointTasks({ open: [row] }).length > 0;
 const emptyTrimmedIds: ReadonlySet<string> = new Set();
 
 /** The text a quote piece names itself by: its first line, briefly. */
@@ -977,8 +979,10 @@ function PointDestination({
     row.title.toLocaleLowerCase().includes(needle) ||
     row.line.toLocaleLowerCase().includes(needle);
   // The person's own order, Pinned first, as the sidebar lists it.
-  const pinned = list.pinned.filter((row) => ownTask(row) && matches(row));
-  const recent = list.open.filter((row) => ownTask(row) && matches(row));
+  const shown = (part: TaskList["items"]) =>
+    listItemRows(part).filter((row) => ownTask(row) && matches(row));
+  const pinned = shown(list.pinned);
+  const recent = shown(list.items);
   const dismiss = () => {
     setOpen(false);
     setQuery("");

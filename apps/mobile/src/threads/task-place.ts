@@ -6,6 +6,7 @@ import {
   type TaskList,
   type HostSnapshot,
   type HostClient,
+  type TaskGroupPlacement,
   type TaskPlacement,
   type TaskRow,
 } from "@opensteer/client/host";
@@ -17,7 +18,11 @@ import { arrangeable, arrangeLines } from "./task-arrangement.js";
 import type { TaskMenuItem } from "./task-row.js";
 
 export function sameMobileTaskList(left: HostSnapshot, right: HostSnapshot): boolean {
-  return left.taskGroupsAvailable === right.taskGroupsAvailable && sameTaskListSource(left, right);
+  return (
+    left.taskGroupsAvailable === right.taskGroupsAvailable &&
+    left.taskGroupPinsAvailable === right.taskGroupPinsAvailable &&
+    sameTaskListSource(left, right)
+  );
 }
 
 export function moveToGroupItem(threadId: string, move: (threadId: string) => void): TaskMenuItem {
@@ -38,11 +43,11 @@ export function placeTask(
   return actOnce(hostClient, placeWords, () => hostClient.placeTask(threadId, placement));
 }
 
-export function placeGroup(host: HostClient, groupId: string, after: string | null) {
+export function placeGroup(host: HostClient, groupId: string, placement: TaskGroupPlacement) {
   return actOnce(
     host,
     { label: "move this group", done: "moved", happened: "this group moved" },
-    () => host.moveTaskGroup(groupId, after),
+    () => host.moveTaskGroup(groupId, placement),
   );
 }
 

@@ -13,6 +13,7 @@ import {
   heldRequestStopCauseMigrationName,
   browserSessionAccountGrantMigrationName,
   taskGroupOrderMigrationName,
+  taskGroupPinsMigrationName,
   interruptedRunsNotNewsMigrationName,
   taskGroupsMigrationName,
   migrateToLatest,
@@ -81,6 +82,7 @@ describeStore(
         },
         { migrationName: taskGroupsMigrationName, direction: "Up", status: "Success" },
         { migrationName: taskGroupOrderMigrationName, direction: "Up", status: "Success" },
+        { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
         {
           migrationName: interruptedRunsNotNewsMigrationName,
           direction: "Up",
