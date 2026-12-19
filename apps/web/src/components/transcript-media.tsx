@@ -27,6 +27,24 @@ export function TranscriptMedia({
     retry,
     reload,
   } = useAssetImage(source, "media", { enabled: near });
+  const playback = useRef<{ revision: string; time: number; playing: boolean } | null>(null);
+  const playerEvents = {
+    onTimeUpdate: ({ currentTarget: player }: React.SyntheticEvent<HTMLMediaElement>) => {
+      if (!media || player.error || player.readyState === 0) return;
+      playback.current = {
+        revision: media.revision,
+        time: player.currentTime,
+        playing: !player.paused,
+      };
+    },
+    onLoadedMetadata: ({ currentTarget: player }: React.SyntheticEvent<HTMLMediaElement>) => {
+      const last = playback.current;
+      if (!last || last.revision !== media?.revision || !last.time) return;
+      player.currentTime = last.time;
+      if (last.playing) void player.play().catch(() => undefined);
+    },
+    onError,
+  };
   const [height, setHeight] = useState(320);
   const [expanded, setExpanded] = useState(false);
   const [link, setLink] = useState<string | null>(null);
@@ -71,7 +89,7 @@ export function TranscriptMedia({
           src={media.source}
           controls
           preload="metadata"
-          onError={onError}
+          {...playerEvents}
         />
       ) : media.mediaType.startsWith("video/") ? (
         <video
@@ -81,7 +99,7 @@ export function TranscriptMedia({
           controls
           playsInline
           preload="metadata"
-          onError={onError}
+          {...playerEvents}
         />
       ) : (
         <>

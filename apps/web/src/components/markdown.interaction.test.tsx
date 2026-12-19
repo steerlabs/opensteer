@@ -482,7 +482,23 @@ it("routes Markdown players to their run and keeps the visual frame isolated", a
       "media",
       expect.anything(),
     );
-    expect(container.querySelector("video")?.controls).toBe(true);
+    const video = container.querySelector("video")!;
+    expect(video.controls).toBe(true);
+    Object.defineProperty(video, "readyState", { value: 4 });
+    video.currentTime = 152;
+    act(() => {
+      video.dispatchEvent(new Event("timeupdate"));
+    });
+    vi.spyOn(client.assetUrls, "loadFailed").mockResolvedValue(true);
+    await act(async () => {
+      video.dispatchEvent(new Event("error"));
+    });
+    const renewed = container.querySelector("video")!;
+    expect(renewed).not.toBe(video);
+    act(() => {
+      renewed.dispatchEvent(new Event("loadedmetadata"));
+    });
+    expect(renewed.currentTime).toBe(152);
     expect(container.querySelector("img")).toBeNull();
     act(() => container.querySelector<HTMLButtonElement>(".external-image")?.click());
     expect(container.querySelector("img")?.getAttribute("referrerpolicy")).toBe("no-referrer");
