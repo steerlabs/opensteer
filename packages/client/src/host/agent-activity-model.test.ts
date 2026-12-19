@@ -1,6 +1,7 @@
 import { DeviceIdSchema, idleTaskWork } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import {
+  BrowserPageContentPartSchema,
   BrowserSurfaceIdSchema,
   createId,
   createToolArguments,
@@ -2886,6 +2887,115 @@ describe("task replies", () => {
     expect(expanded.items.at(-1)).toMatchObject({ row: { entry: answer } });
   });
 
+  it("keeps reports that ended the launch and an intermediate return, excluding progress replies", () => {
+    const report = message({ phase: "final_answer", body: "Finished the first report." });
+    const [first, firstReply] = wake(0);
+    const followup = { ...firstReply, phase: "final_answer" as const };
+    const [second, update] = wake(1);
+    const [last, answer] = wake(2);
+    const [turn] = readTurns([
+      run({ replyMessageId: report.id }),
+      ...tasks,
+      report,
+      first,
+      followup,
+      second,
+      { ...update, phase: "commentary" },
+      last,
+      ...updates(35).map((entry) => ({ ...entry, runId: last.runId })),
+      answer,
+    ]);
+    expect(turnWords(turn!)).toEqual([report, followup, answer]);
+    expect(turnReplyIds(turn!)).toEqual([report.id, followup.id, answer.id]);
+    expect(turn!.answerId).toBe(answer.id);
+    // A prior run may lack its reply pointer or have it on another page.
+    for (const replyMessageId of [null, "not-loaded"]) {
+      const [partial] = readTurns([run({ replyMessageId }), ...tasks, report, last, answer]);
+      expect(turnWords(partial!)).toEqual([report, answer]);
+      expect(partial!.answerId).toBe(answer.id);
+    }
+  });
+
+  it("retains an unphased report before a return sign-off only when no real work intervenes", () => {
+    const report = message({ body: "## Findings\n" + "Supporting evidence. ".repeat(20) });
+    const [returnRun, answer] = wake(0);
+    const launch = [run({ replyMessageId: report.id }), ...tasks, report];
+    const [signoff] = readTurns([...launch, returnRun, answer]);
+    expect(turnWords(signoff!)).toEqual([report, answer]);
+    const [interim] = readTurns([...launch, returnRun, answer, ...wake(1)]);
+    expect(turnWords(interim!)).toEqual([interim!.reply]);
+    for (const phase of ["commentary", "partial_answer"] as const) {
+      const update = { ...answer, phase };
+      const [progress] = readTurns([...launch, returnRun, update]);
+      expect(turnWords(progress!)).toEqual([update]);
+    }
+    const [newWork] = readTurns([...launch, command("build"), returnRun, answer]);
+    expect(turnWords(newWork!)).toEqual([answer]);
+    const [ordinary] = readTurns([
+      ...launch,
+      returnRun,
+      { ...answer, body: "What should I do next?" },
+    ]);
+    expect(turnWords(ordinary!)).toEqual([{ ...answer, body: "What should I do next?" }]);
+  });
+
+  it("pins file, page and place messages when opening long work, with the recorded reply last", () => {
+    const file = message({
+      body: "",
+      attachments: [
+        { type: "artifact", artifactId: "report", mediaType: "text/plain", name: "report.txt" },
+      ],
+    });
+    const page = message({
+      body: "",
+      pages: [
+        BrowserPageContentPartSchema.parse({
+          type: "browser-page",
+          sessionId: `bsn_${crypto.randomUUID()}`,
+          tabId: "tab-1",
+          title: "Docs",
+          url: "https://example.com",
+        }),
+      ],
+    });
+    const place = message({
+      body: "",
+      places: [
+        {
+          type: "phone",
+          machineId: DeviceIdSchema.parse(createId("device")),
+          name: "Pixel",
+          display: "main",
+        },
+      ],
+    });
+    const answer = message();
+    const [turn] = readTurns([
+      run({ replyMessageId: answer.id }),
+      file,
+      page,
+      place,
+      ...updates(35),
+      answer,
+    ]);
+    expect(turnWords(turn!)).toEqual([file, page, place, answer]);
+    const expanded = traceWindow(turnTrace(workRows(turn!.work, { active: false }), turn!), {
+      keep: null,
+      showAll: false,
+      replyIds: turnReplyIds(turn!),
+    });
+    expect(expanded.items.slice(0, 3).map((item) => item.kind === "row" && item.row.entry)).toEqual(
+      [file, page, place],
+    );
+    expect(expanded.items.at(-1)).toMatchObject({ row: { entry: answer } });
+    expect(expanded.hidden).toBe(35 - traceWindowItems);
+    expect(turnReplyIds(turn!)).toEqual([file.id, page.id, place.id, answer.id]);
+    expect(turn!.answerId).toBe(answer.id);
+
+    const [late] = readTurns([run({ replyMessageId: answer.id }), file, answer, page]);
+    expect(turnReplyIds(late!)).toEqual([file.id, page.id, answer.id]);
+  });
+
   it("does not cross another prompt, unrelated run, unknown task, failure or unfinished return", () => {
     expect(readTurns([...start, input({ runId: null }), ...wake(0)])).toHaveLength(2);
     expect(
@@ -2941,7 +3051,9 @@ describe("task replies", () => {
     expect(readTurns([run({ replyMessageId: "not-loaded" }), before])[0]!.answerId).toBeUndefined();
     for (const phase of ["commentary", "partial_answer"] as const) {
       const note = { ...before, phase };
-      expect(readTurns([run({ replyMessageId: null }), note])[0]!.answerId).toBeUndefined();
+      const [unanswered] = readTurns([run({ replyMessageId: null }), note, command("cleanup")]);
+      expect(unanswered!.answerId).toBeUndefined();
+      expect(turnReplyIds(unanswered!)).toBeUndefined();
       expect(readTurns([run({ replyMessageId: note.id }), note])[0]!.answerId).toBe(note.id);
     }
   });

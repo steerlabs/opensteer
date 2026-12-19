@@ -1,3 +1,4 @@
+import { isThinReply, retainedAnswerIds, type TurnReplyEntry } from "@opensteer/core";
 import type { TranscriptGroup, Turn, WorkEntry } from "./agent-activity-model.js";
 import type { MessageEntry } from "./client.js";
 
@@ -53,13 +54,29 @@ export function joinTaskReturns(groups: TranscriptGroup[]): TranscriptGroup[] {
     }
     result ??= groups.slice(0, start);
     const last = members.at(-1)!.turn;
+    const answers = members.flatMap(({ turn }, index) => {
+      const previous = turn.answers ?? [];
+      if (turn === last) return previous;
+      // Each run already retained the answers before its last message. Only
+      // that last message needs to be reconsidered when another run follows.
+      const reply = lastTurnMessage(turn);
+      if (!reply || reply.streaming) return previous;
+      const keep =
+        reply.phase === "final_answer"
+          ? reply.body.trim().length > 0 || carriesResult(reply)
+          : !reply.phase &&
+            reply.id === turn.answerId &&
+            members[index + 1]?.turn === last &&
+            beforeSignoff(turn, reply, last);
+      return keep ? [...previous, reply] : previous;
+    });
     result.push({
       kind: "turn",
       key: head.key,
       turn: {
         ...last,
         responseRuns: members.map(({ turn }) => turn.run!),
-        answers: members.flatMap(({ turn }) => turn.answers ?? []),
+        answers,
         work: members.flatMap(({ turn }) => turn.work),
         assignments: members.flatMap(({ turn }) => turn.assignments),
         nodes: members.flatMap(({ turn }) => turn.nodes ?? []),
@@ -70,18 +87,88 @@ export function joinTaskReturns(groups: TranscriptGroup[]): TranscriptGroup[] {
   return result ?? groups;
 }
 
+// Only the final return can be a sign-off. A short progress update between
+// tasks should never promote the preceding update to an answer.
+function beforeSignoff(turn: Turn, reply: MessageEntry, last: Turn): boolean {
+  const terminal = last.reply;
+  if (
+    !terminal ||
+    last.answers?.length ||
+    (terminal.phase && terminal.phase !== "final_answer") ||
+    !isThinReply(terminal.body, carriesResult(terminal))
+  )
+    return false;
+  // Include intervening steps so real work breaks the link. Each run has
+  // already handled rewrites within its own reports.
+  const boundary = [...turn.work.slice(turn.work.lastIndexOf(reply)), ...last.work];
+  return retainedAnswerIds(boundary.map(workEntryToTurnReplyEntry), terminal.id).includes(reply.id);
+}
+
+function lastTurnMessage(turn: Turn): MessageEntry | undefined {
+  return (
+    turn.reply ?? turn.work.findLast((entry): entry is MessageEntry => entry.kind === "message")
+  );
+}
+
 function carriesResult(message: MessageEntry): boolean {
   return Boolean(message.attachments?.length || message.pages?.length || message.places?.length);
 }
 
-/** The core model already identifies explicit final answers and substantive replies
- * before sign-offs. Keep those messages visible and anchored when opening long traces. */
+function workEntryToTurnReplyEntry(entry: WorkEntry): TurnReplyEntry {
+  switch (entry.kind) {
+    case "message":
+      return {
+        kind: "assistant",
+        id: entry.id,
+        text: entry.body,
+        phase: entry.phase,
+        hasRichParts: carriesResult(entry),
+      };
+    case "reasoning":
+      return entry.deferredWork ? { kind: "work" } : { kind: "reasoning" };
+    case "tool":
+      return {
+        kind: "tool",
+        namespace: entry.tool?.namespace,
+        name: entry.tool?.name,
+        stepKind: entry.step.kind,
+        deferredWork: entry.deferredWork !== undefined,
+      };
+    case "node":
+    case "place":
+    case "request":
+      return { kind: "work" };
+  }
+}
+
+export function retainedTurnAnswers(
+  work: readonly WorkEntry[],
+  terminalId: string,
+  options: { readonly allowThinHeuristic: boolean },
+): readonly MessageEntry[] {
+  const ids = new Set(retainedAnswerIds(work.map(workEntryToTurnReplyEntry), terminalId, options));
+  if (ids.size === 0) return [];
+  return work.filter(
+    (entry): entry is MessageEntry => entry.kind === "message" && ids.has(entry.id),
+  );
+}
+
+/** Opening a long trace keeps every folded message. Only the terminal reply
+ * moves to the end, even when another message arrived after it. */
 export function turnReplyIds(turn: Turn): readonly string[] | undefined {
-  const ids = (turn.answers ?? []).map((message) => message.id);
-  const terminal =
-    turn.answerId ??
-    turn.reply?.id ??
-    (ids.length ? turn.work.findLast((entry) => entry.kind === "message")?.id : undefined);
+  const terminal = turn.answerId ?? turn.reply?.id;
+  const visible = visibleTurnWords(turn);
+  // A progress note alone is not a reply, for example on a partial page.
+  if (
+    !terminal &&
+    !turn.answers?.length &&
+    !visible.some((entry) => entry.kind === "message" && carriesResult(entry))
+  )
+    return undefined;
+  const ids: string[] = [];
+  for (const entry of visible) {
+    if (entry.kind === "message" && entry.id !== terminal) ids.push(entry.id);
+  }
   if (terminal) ids.push(terminal);
   return ids.length ? ids : undefined;
 }
@@ -92,7 +179,7 @@ const foldedWords = new WeakMap<Turn, readonly WorkEntry[]>();
 export function visibleTurnWords(turn: Turn): readonly WorkEntry[] {
   const cached = foldedWords.get(turn);
   if (cached) return cached;
-  const last = turn.reply ?? turn.work.findLast((entry) => entry.kind === "message");
+  const last = lastTurnMessage(turn);
   const retained = turn.answers?.length ? new Set(turn.answers) : undefined;
   const words = turn.work.filter((entry) =>
     entry.kind === "message"

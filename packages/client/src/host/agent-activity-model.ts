@@ -1,15 +1,13 @@
-import { joinTaskReturns, visibleTurnWords } from "./task-responses.js";
+import { joinTaskReturns, retainedTurnAnswers, visibleTurnWords } from "./task-responses.js";
 import { foldedSubagentSummary, turnSubagentCount } from "./subagent-model.js";
 import { pageSiteLabel } from "./surfaces.js";
 import {
-  retainedAnswerIds,
   runTerminationUnprovenCode,
   type AnsweredQuestion,
   type AssignmentSummary,
   type WaitingRequest,
   type MessageAuthor,
   type IntegrationCallSubject,
-  type TurnReplyEntry,
 } from "@opensteer/core";
 import {
   commandFrom,
@@ -588,48 +586,6 @@ function turnFrom(
     work,
     nodes: all.filter((entry): entry is NodeEntry => entry.kind === "node"),
   };
-}
-
-function workEntryToTurnReplyEntry(entry: WorkEntry): TurnReplyEntry {
-  switch (entry.kind) {
-    case "message":
-      return {
-        kind: "assistant",
-        id: entry.id,
-        text: entry.body,
-        phase: entry.phase,
-        hasRichParts:
-          (entry.attachments?.length ?? 0) > 0 ||
-          (entry.pages?.length ?? 0) > 0 ||
-          (entry.places?.length ?? 0) > 0,
-      };
-    case "reasoning":
-      return entry.deferredWork ? { kind: "work" } : { kind: "reasoning" };
-    case "tool":
-      return {
-        kind: "tool",
-        namespace: entry.tool?.namespace,
-        name: entry.tool?.name,
-        stepKind: entry.step.kind,
-        deferredWork: entry.deferredWork !== undefined,
-      };
-    case "node":
-    case "place":
-    case "request":
-      return { kind: "work" };
-  }
-}
-
-function retainedTurnAnswers(
-  work: readonly WorkEntry[],
-  terminalId: string,
-  options: { readonly allowThinHeuristic?: boolean } = {},
-): readonly MessageEntry[] {
-  const ids = new Set(retainedAnswerIds(work.map(workEntryToTurnReplyEntry), terminalId, options));
-  if (ids.size === 0) return [];
-  return work.filter(
-    (entry): entry is MessageEntry => entry.kind === "message" && ids.has(entry.id),
-  );
 }
 
 function turnHasContent(turn: Turn): boolean {

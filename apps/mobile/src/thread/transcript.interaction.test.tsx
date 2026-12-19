@@ -531,6 +531,14 @@ describe("native transcript prose", () => {
       id: "update-" + index,
       body: "Agent " + index + " finished.",
     }));
+    const result: MessageEntry = {
+      ...note,
+      id: "result",
+      body: "The first file.",
+      attachments: [
+        { type: "artifact", artifactId: "summary", mediaType: "text/plain", name: "summary.txt" },
+      ],
+    };
     const answer = { ...note, id: "report", body: "The complete report." };
     const copied = () =>
       Array.from(container.querySelectorAll('[aria-label="Copy reply"]'), (element) =>
@@ -541,10 +549,14 @@ describe("native transcript prose", () => {
     const done = { ...run, status: "completed" as const, replyMessageId: answer.id };
     render([done, ...updates, { ...answer, streaming: true }]);
     expect(copied()).toEqual([]);
-    render([done, ...updates, answer]);
+    render([done, result, ...updates, answer]);
     expect(copied()).toEqual([answer.body]);
+    expect(container.textContent).toContain(result.body);
     expect(container.textContent).not.toContain(updates[0]!.body);
     act(() => statusLine(container).click());
+    expect(container.textContent).toContain(result.body);
+    expect(container.textContent).not.toContain(updates[0]!.body);
+    expect(copied()).toEqual([answer.body]);
     press(container, "Show earlier work");
     expect(container.textContent).toContain(updates[0]!.body);
     expect(copied()).toEqual([answer.body]);

@@ -607,6 +607,33 @@ describe("AgentTranscript work", () => {
     expect(container.textContent).toContain(reply.body);
   });
 
+  it("keeps a result above the latest work without adding a second Copy button", () => {
+    const result: MessageEntry = {
+      ...note,
+      body: "Earlier sources.",
+      pages: [
+        {
+          type: "browser-page",
+          sessionId: BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000802"),
+          tabId: BrowserSurfaceIdSchema.parse("tab-1"),
+          title: "Sources",
+          url: "https://example.com/",
+        },
+      ],
+    };
+    const notes = Array.from({ length: 35 }, (_, i) => ({ ...note, id: `step-${i}` }));
+    const answer = { ...note, id: "answer", body: "Final report." };
+    const container = mount([{ ...run, replyMessageId: answer.id }, result, ...notes, answer]);
+    expect(container.textContent).toContain(result.body);
+    click(status(container));
+    expect(button(container, "Show earlier work")).toBeDefined();
+    expect(container.textContent).toContain(result.body);
+    expect(container.querySelectorAll('[aria-label="Copy reply"]')).toHaveLength(1);
+    expect(
+      container.querySelector('[data-message-id="answer"] [aria-label="Copy reply"]'),
+    ).not.toBeNull();
+  });
+
   it("windows a long open trace and reveals its earlier rows", () => {
     const notes = Array.from({ length: 32 }, (_, i) => ({
       ...note,
