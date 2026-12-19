@@ -443,12 +443,13 @@ it("opens a thing from its Android row and changes its choice from a menu of its
     await act(async () => ask.click());
     expect(change).toHaveBeenCalledExactlyOnceWith("ask");
     expect(menu.dataset["expanded"]).toBe("false");
+    expect(open).not.toHaveBeenCalled();
     const name = [...element.querySelectorAll<HTMLElement>("*")].find(
       (node) => node.children.length === 0 && node.textContent === "Recipe Box",
     )!;
-    open.mockClear();
     await act(async () => name.click());
     expect(open).toHaveBeenCalledOnce();
+    expect(change).toHaveBeenCalledOnce();
   } finally {
     act(() => root.unmount());
   }

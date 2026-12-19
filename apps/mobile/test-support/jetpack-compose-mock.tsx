@@ -39,7 +39,11 @@ function laidOut(
       aria-label={label}
       aria-selected={clickable?.selected}
       disabled={enabled === false}
-      onClick={click}
+      onClick={(event) => {
+        // In Compose the innermost clickable takes the tap; what holds it never hears of it.
+        event.stopPropagation();
+        click();
+      }}
     >
       {children}
     </button>
