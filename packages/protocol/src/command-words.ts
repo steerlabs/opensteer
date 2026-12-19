@@ -172,6 +172,9 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "browser.session.sign-in": "Copy a Chrome sign-in into a browser",
   "browser.sign-in.respond": "Answer a Chrome sign-in Request",
   "browser.password-sign-in.respond": "Answer a saved login or card Request",
+  "device.exit.enable": "Add a computer for Cloud Browser traffic",
+  "device.exit.disable": "Stop carrying Cloud Browser traffic",
+  "browser.exit.set": "Change the Cloud Browser exit for all tabs and agents",
   "browser.pool.restart": "Restart a Cloud Computer's browser",
   "browser.pool.notice.seen": "Dismiss a browser notice",
   "tab.open": "Open a tab",
@@ -465,6 +468,10 @@ export function commandGives(
   if (!shape) return null;
   const input = command as unknown as Record<string, unknown>;
   switch (command.type) {
+    case "browser.exit.set":
+      return command.applyNow
+        ? "This restarts the Cloud Browser for all tabs and agents. Unsaved page changes will be lost."
+        : "All Cloud Browser tabs and agents will use this connection.";
     case "connection.update":
       return "It gives this connected agent more than it holds now: more of your things, or a higher access mode.";
     case "channel.chat.create":

@@ -1,6 +1,8 @@
 import { createHash, createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import Fastify from "fastify";
+import { withBrowserCookies } from "@opensteer/shared/browserCookies";
+import { homeCookiePolicy } from "../server/browser-cookies.js";
 import {
   createId,
   HostInstanceIdSchema,
@@ -54,6 +56,7 @@ async function createHomeHarness(options: {
   readonly routeOrigin: string;
   readonly secret: string;
   readonly enableRemote?: boolean;
+  readonly browserPolicy?: boolean;
   readonly accountGrantHolds?: () => Promise<boolean>;
 }) {
   const cloned = await cloneTestDatabase("host");
@@ -129,12 +132,26 @@ async function createHomeHarness(options: {
   });
 
   let midHandlerHook: (() => Promise<void>) | undefined;
-  const app = Fastify();
+  const app = options.browserPolicy
+    ? withBrowserCookies(
+        Fastify(),
+        homeCookiePolicy({
+          discovery: { document: { canonicalOrigin: options.origin } },
+          homeOrigins: () =>
+            activeRouteOrigin ? [options.origin, activeRouteOrigin] : [options.origin],
+          appRealOrigins: false,
+        }),
+      )
+    : Fastify();
   registerIdentityRoutes(app, authenticator, {
     assertOwner: (id) => requirePersonalOwner(database, id),
   });
   const handlers = {
     ...createIdentityRpcHandlers(authenticator),
+    "browser.hosted.open": (async () => {
+      await midHandlerHook?.();
+      return rpcSuccess({ url: "https://browser.example.test/unused-ticket" });
+    }) satisfies HostApiHandlers["browser.hosted.open"],
     "sessions.list": (async (_input, context) => {
       if (midHandlerHook) {
         const hook = midHandlerHook;
@@ -328,6 +345,39 @@ describe("session authentication and post-handler revalidation equivalence matri
     while (closers.length) await closers.pop()!();
   });
 
+  it.each([false, true])(
+    "withholds a pending browser address on sign-out (watch=%s)",
+    async (watch) => {
+      let holds = true;
+      const home = await createHomeHarness({
+        origin: httpsOrigin,
+        routeOrigin: httpsRoute,
+        secret: secretA,
+        browserPolicy: true,
+        accountGrantHolds: async () => holds,
+      });
+      closers.push(() => home.close());
+      const browser = await home.issueRemote("cookie", 1, httpsRoute, "website-grant");
+      const input = watch
+        ? { browserId: "cloud", watch: true as const, tabId: "hbt:cloud:one" }
+        : { browserId: "cloud", watch: false as const };
+      const open = () =>
+        injectRpcRequest(home.app, "browser.hosted.open", input, {
+          host: new URL(httpsRoute).host,
+          cookie: browser.cookie,
+          origin: httpsRoute,
+        });
+      expect((await open()).statusCode).toBe(200);
+      const held = vi.fn(async () => {
+        holds = false;
+      });
+      home.setMidHandlerHook(held);
+      const reply = await open();
+      expect(held).toHaveBeenCalledOnce();
+      expect(reply.statusCode, reply.body).toBe(401);
+      expect(reply.body).not.toContain("unused-ticket");
+    },
+  );
   it("produces identical outcomes across every auth family, cookie name, revocation, expiry, slow handler, and multi-Home case", async () => {
     const rows: EquivalenceRow[] = [];
     let tracing: string[] | undefined;

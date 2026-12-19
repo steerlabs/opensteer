@@ -211,8 +211,11 @@ describe("dispatchCommand", () => {
       expect(calls).toEqual([type]);
     }
     expect(presenceAsked.map((action) => action.name).sort()).toEqual([
+      "browser.exit.set",
       "channel.chat.create",
       "connection.token.create",
+      "device.exit.disable",
+      "device.exit.enable",
       "machine.revoke",
       "mainComputer.change.start",
       "runner.enrollment.createLocal",

@@ -238,7 +238,7 @@ export class PersonalResources {
             const machine = byId.get(id);
             if (!machine) return [];
             const { pinnedThreads: _placed, ...held } = machine;
-            return [held];
+            return [this.#dependencies.browser?.hosted?.exits?.project(held) ?? held];
           }),
           ...(notices !== undefined
             ? {
@@ -351,8 +351,14 @@ export class PersonalResources {
         const byId = new Map(placements.map((placement) => [placement.runnerId, placement]));
         return page(rows, (selected) => {
           const shown = poolReportsForPage(pools, selected);
+          const hosted = this.#dependencies.browser.hosted;
+          const exit =
+            hosted?.exits?.view && selected.some((s) => s.id === hosted.catalog.runnerId)
+              ? hosted.exits.view
+              : undefined;
           return {
             kind,
+            ...(exit ? { exit } : {}),
             placements: selected.flatMap(({ id }) => {
               const placement = byId.get(id);
               return placement ? [placement] : [];

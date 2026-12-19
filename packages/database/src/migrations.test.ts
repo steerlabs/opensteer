@@ -65,6 +65,7 @@ import {
   builtinToolsContractMigrationName,
   requestReceiptsMigrationName,
   taskGroupsMigrationName,
+  hostedBrowserTabsMigrationName,
   runsWithoutACountMigrationName,
   tasksOnEveryComputerMigrationName,
   temporaryComputersMigrationName,
@@ -269,6 +270,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     pluginInstallationsMigrationName,
     builtinToolsContractMigrationName,
     requestReceiptsMigrationName,
+    hostedBrowserTabsMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

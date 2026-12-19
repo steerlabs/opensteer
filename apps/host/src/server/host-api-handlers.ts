@@ -71,6 +71,8 @@ export function createHostApiHandlers(
     | "browser.contextCandidate.get"
     | "browser.tabIcon.get"
     | "browser.tabStill.get"
+    | "browser.hosted.open"
+    | "browser.hosted.hint"
     | "browser.history.get"
     | "browser.history.icons.get"
     | "thread.browserUsage.get"

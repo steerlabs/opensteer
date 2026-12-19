@@ -219,6 +219,7 @@ export const RunnerCapabilitySchema = z.enum([
   "run-placement-v1",
   // Reports persisted signed device facts (`runner.device.facts`) and accepts `host.device.ask`.
   "runner-device-facts-v1",
+  "browser-exit-v1",
   // Accepts `folder` on `run.execute` to run a task in a subfolder or directory.
   "thread-folders-v1",
   // Syncs pinned plugin packages off the Run path via `host.plugins.sync` / `runner.plugins.sync-request`.

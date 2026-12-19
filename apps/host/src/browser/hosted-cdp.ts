@@ -1,0 +1,606 @@
+import { isPageCloseCommand } from "@opensteer/browser-runtime-core";
+import { pinnedTabRefusal } from "../tabs/pinned-tabs.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
+import WebSocket from "ws";
+import { z } from "zod";
+import {
+  contextScopedCdpMethods,
+  SessionCdpRouter,
+  type CdpCommand,
+  type CdpEvent,
+  type CdpParameters,
+  type StandardCdpAttachment,
+  standardCdpMessageMaxBytes,
+  standardCdpMaxPending,
+  standardCdpBufferedMaxBytes,
+} from "@opensteer/browser-core/session-cdp-router";
+import { TabIdSchema, type TabId, type TabOpenedBy } from "@opensteer/core";
+import { HostedHintSchema } from "@opensteer/protocol";
+import type { HostedCatalog, GuestTarget } from "./hosted-catalog.js";
+import { RawCdpRequestSchema, type StandardCdpTransport } from "./standard-cdp-transport.js";
+
+type Options = {
+  grant(): Promise<string>;
+  authorize(): Promise<void>;
+  connect?: (url: string) => WebSocket;
+  onEvent: (event: CdpEvent) => void;
+  targets: (
+    tabs: GuestTarget[],
+    closed: string[],
+    owners: Map<string, TabOpenedBy>,
+  ) => Promise<void>;
+  openedBy?: TabOpenedBy;
+  connection?: boolean;
+  catalog?: HostedCatalog;
+  activity?: (tabId: TabId) => void;
+  seed?: TabId;
+  script?: TabId;
+  standard?: boolean;
+  isolated?: boolean;
+  abandonedContexts?: Set<string>;
+};
+const inventory = z.object({
+  tabs: z
+    .array(
+      HostedHintSchema.shape.tabs.element.extend({
+        contextId: z.string().default(""),
+        popup: z.boolean().optional(),
+        targetId: z.string().min(1).max(512),
+      }),
+    )
+    .max(500),
+});
+const downloads = z.object({
+  files: z.array(z.looseObject({ id: z.string(), tabId: z.string().nullable() })),
+});
+const lost = () => new Error("Browser connection lost. Reattach to the page before continuing.");
+const asSession = z.object({ sessionId: z.string() });
+const asTarget = z.object({ targetId: z.string() });
+type Budget = { maxBytes: number; maxDepth: number; maxEntries: number };
+type Listener = (method: string, params: CdpParameters) => void;
+const files = new Set(["Opensteer.stageFile", "Opensteer.downloads", "Opensteer.readDownload"]);
+
+/** One upstream per authorized attachment. Physical target and channel IDs last
+ * only for this socket. Reject unanswered commands on loss, never replay them. */
+export class HostedCdp {
+  readonly #command = new AsyncLocalStorage<{
+    signal: AbortSignal | undefined;
+    written: () => void;
+  }>();
+  #queued = Promise.resolve();
+
+  readonly #options: Options;
+  readonly #pending = new Map<number, PromiseWithResolvers<unknown>>();
+  readonly #events = new Map<string, Listener>();
+  readonly #staged = new Set<string>();
+  readonly #scriptId = randomUUID();
+  readonly #id = randomUUID();
+  readonly #owners = new Map<string, TabOpenedBy>();
+  readonly #abandoned: Set<string>;
+  #router: SessionCdpRouter | undefined;
+  #standard: StandardCdpAttachment | undefined;
+  #opening: Promise<void> | undefined;
+  #socket: WebSocket | undefined;
+  #inventory: z.infer<typeof inventory>["tabs"] = [];
+  #refreshing: Promise<void> = Promise.resolve();
+  #context: string | undefined;
+  #eventBudget = { maxBytes: 1024 * 1024 - 4096, maxEntries: 16384, maxDepth: 32 };
+  #closed = false;
+  #next = 0;
+  constructor(options: Options) {
+    this.#options = options;
+    this.#abandoned = options.abandonedContexts ?? new Set();
+  }
+  #disconnect(socket: WebSocket) {
+    if (socket !== this.#socket) return;
+    this.#socket = undefined;
+    if (this.#context) this.#abandoned.add(this.#context);
+    this.#context = undefined;
+    this.#opening = undefined;
+    for (const pending of this.#pending.values()) pending.reject(lost());
+    this.#pending.clear();
+    this.#staged.clear();
+    this.#events.clear();
+    this.#inventory = [];
+    this.#owners.clear();
+    this.#standard = undefined;
+    const router = this.#router;
+    this.#router = undefined;
+    void router?.close().catch(() => {});
+    socket.terminate();
+  }
+  close() {
+    this.#closed = true;
+    const socket = this.#socket;
+    if (!socket) return;
+    // The browser also disposes the context on transport loss.
+    if (this.#context && socket.readyState === WebSocket.OPEN) {
+      const timer = setTimeout(() => this.#disconnect(socket), 1000);
+      timer.unref();
+      void this.#wire("Target.disposeBrowserContext", { browserContextId: this.#context })
+        .then(() => {
+          if (this.#socket === socket) this.#context = undefined;
+        })
+        .catch(() => {})
+        .finally(() => {
+          clearTimeout(timer);
+          this.#disconnect(socket);
+        });
+    } else this.#disconnect(socket);
+  }
+  async #wire(method: string, params?: CdpParameters, sessionId?: string) {
+    const socket = this.#socket;
+    if (
+      !socket ||
+      socket.readyState !== WebSocket.OPEN ||
+      this.#pending.size >= standardCdpMaxPending
+    )
+      throw lost();
+    const id = ++this.#next;
+    const frame = JSON.stringify({ id, method, params, sessionId });
+    if (Buffer.byteLength(frame) + socket.bufferedAmount > standardCdpBufferedMaxBytes)
+      throw lost();
+    const pending = Promise.withResolvers<unknown>();
+    this.#pending.set(id, pending);
+    try {
+      socket.send(frame, (error) => {
+        if (error) this.#disconnect(socket);
+      });
+      return await pending.promise;
+    } finally {
+      this.#pending.delete(id);
+    }
+  }
+  #refresh(destroyed?: string) {
+    const socket = this.#socket;
+    const next = this.#refreshing.then(async () => {
+      if (!socket || socket !== this.#socket) throw lost();
+      const all = inventory.parse(await this.#wire("Opensteer.tabs"));
+      const tabs = all.tabs.filter((t) => t.contextId === "");
+      if (socket !== this.#socket) throw lost();
+      const previous = this.#inventory;
+      const closed = previous
+        .filter((p) => !p.popup && p.targetId === destroyed && !tabs.some((t) => t.id === p.id))
+        .map((t) => t.id);
+      const owners = new Map<string, TabOpenedBy>();
+      for (const t of tabs) {
+        const actor = this.#owners.get(t.targetId);
+        if (actor) owners.set(t.id, actor);
+      }
+      // A sheet is still a CDP target with its own downloads. It has no independently
+      // selectable Home tab. An ordinary child with an opener does.
+      await this.#options.targets(
+        tabs.filter((tab) => !tab.popup),
+        closed,
+        owners,
+      );
+      if (socket !== this.#socket) throw lost();
+      this.#inventory = tabs;
+      for (const p of previous)
+        if (!tabs.some((t) => t.targetId === p.targetId))
+          this.#router?.releaseTarget(this.#id, p.targetId);
+      this.#claim(previous);
+    });
+    this.#refreshing = next.catch(() => {});
+    return next;
+  }
+  #claim(previous = this.#inventory) {
+    const router = this.#router;
+    if (!router) return;
+    const owned = new Set(router.listOwnedTargets(this.#id));
+    if (!this.#options.seed && !this.#options.script) {
+      for (const tab of this.#inventory)
+        if (!owned.has(tab.targetId)) router.claimTarget(this.#id, tab.targetId);
+      return;
+    }
+    // Only the guest registry in this browser context can extend a seed. Its
+    // opener is a stable tab id, not a CDP target id. A sheet already open
+    // when the client attached stays outside its grant.
+    const known = new Set(previous.map((tab) => tab.id));
+    const children = new Map<string, typeof previous>();
+    const parents = [];
+    for (const tab of this.#inventory) {
+      if (owned.has(tab.targetId)) parents.push(tab);
+      else if (tab.openerId && !known.has(tab.id)) {
+        const siblings = children.get(tab.openerId) ?? [];
+        siblings.push(tab);
+        children.set(tab.openerId, siblings);
+      }
+    }
+    for (const parent of parents) {
+      for (const child of children.get(parent.id) ?? []) {
+        router.claimPopup(this.#id, child.targetId, parent.targetId);
+        parents.push(child);
+      }
+      children.delete(parent.id);
+    }
+  }
+  async #send(method: string, params?: CdpParameters, sessionId?: string, attachedTarget?: string) {
+    const socket = this.#socket;
+    const catalog = this.#options.catalog;
+    if (
+      catalog &&
+      !this.#context &&
+      (method === "Target.closeTarget" || isPageCloseCommand(method, params))
+    ) {
+      const target = method === "Target.closeTarget" ? params?.targetId : attachedTarget;
+      const tab = this.#inventory.find((row) => row.targetId === target);
+      if (tab && (await catalog.tabs.isPinned(catalog.ownerId, catalog.id(tab.id))))
+        throw pinnedTabRefusal("close");
+    }
+    await this.#options.authorize();
+    if (this.#closed || this.#socket !== socket) throw lost();
+    const command = this.#command.getStore();
+    command?.signal?.throwIfAborted();
+    if (method === "Target.getBrowserContexts") return { browserContextIds: [] };
+    if (this.#context && (method === "Target.createTarget" || contextScopedCdpMethods.has(method)))
+      params = { ...params, browserContextId: this.#context };
+    const reply = this.#wire(method, params, sessionId);
+    command?.written();
+    const value = await reply;
+    if (this.#socket !== socket) throw lost();
+    if (method === "Target.createTarget" && !this.#context) {
+      const { targetId } = asTarget.parse(value);
+      if (this.#options.openedBy) this.#owners.set(targetId, this.#options.openedBy);
+      await this.#refresh();
+    }
+    return value;
+  }
+  async #disposeAbandoned() {
+    const abandoned = [...this.#abandoned];
+    if (!abandoned.length) return;
+    const { browserContextIds } = z
+      .object({ browserContextIds: z.array(z.string()) })
+      .parse(await this.#wire("Target.getBrowserContexts"));
+    for (const browserContextId of abandoned) {
+      if (browserContextIds.includes(browserContextId))
+        await this.#wire("Target.disposeBrowserContext", { browserContextId });
+      this.#abandoned.delete(browserContextId);
+    }
+  }
+  // The guest shelf belongs to the browser. A link, script or isolated run
+  // must never list or read a download from a page it could not attach to.
+  async #downloads(router: SessionCdpRouter) {
+    const result = downloads.parse(await this.#wire("Opensteer.downloads"));
+    if (!result.files.length) return result;
+    const { tabs } = inventory.parse(await this.#wire("Opensteer.tabs"));
+    const owned = new Set(router.listOwnedTargets(this.#id));
+    const allowed = new Set(
+      tabs
+        .filter((t) => t.contextId === (this.#context ?? "") && owned.has(t.targetId))
+        .map((t) => t.id),
+    );
+    return { files: result.files.filter((file) => file.tabId !== null && allowed.has(file.tabId)) };
+  }
+  async #target(id: TabId, documentId?: string) {
+    const targetId = await this.#options.catalog!.target(id, documentId);
+    if (
+      !this.#inventory.some(
+        (t) =>
+          this.#options.catalog!.id(t.id) === id &&
+          t.targetId === targetId &&
+          (documentId === undefined || t.documentId === documentId),
+      )
+    )
+      throw lost();
+    return targetId;
+  }
+  async #open() {
+    const options = this.#options;
+    const url = await options.grant();
+    await options.authorize();
+    if (this.#closed) throw lost();
+    const socket = (this.#socket =
+      options.connect?.(url) ??
+      new WebSocket(url, {
+        origin: "https://" + new URL(url).host,
+        handshakeTimeout: 5000,
+        maxPayload: standardCdpMessageMaxBytes,
+        perMessageDeflate: false,
+      }));
+    socket.on("message", (data) => {
+      if (socket !== this.#socket) return;
+      try {
+        const msg = JSON.parse(data.toString());
+        if (msg.id !== undefined) {
+          const pending = this.#pending.get(msg.id);
+          if (msg.error)
+            pending?.reject(new Error(String(msg.error.message ?? "Browser command failed")));
+          else pending?.resolve(msg.result);
+          return;
+        }
+        if (
+          this.#context &&
+          msg.params?.targetInfo?.browserContextId !== this.#context &&
+          msg.params?.targetInfo
+        )
+          return;
+        if (
+          !options.isolated &&
+          !msg.sessionId &&
+          ["Target.targetCreated", "Target.targetDestroyed", "Target.targetInfoChanged"].includes(
+            msg.method,
+          )
+        )
+          void this.#refresh(
+            msg.method === "Target.targetDestroyed" ? msg.params?.targetId : undefined,
+          ).catch(() => this.#disconnect(socket));
+        this.#events.get(msg.sessionId ?? "")?.(msg.method, msg.params ?? {});
+      } catch {
+        this.#disconnect(socket);
+      }
+    });
+    await new Promise<void>((resolve, reject) => {
+      const end = () => {
+        this.#disconnect(socket);
+        reject(lost());
+      };
+      socket.once("error", end);
+      socket.once("close", end);
+      if (socket.readyState === WebSocket.OPEN) resolve();
+      else socket.once("open", () => resolve());
+    });
+    await this.#disposeAbandoned();
+    let isolatedTarget: string | undefined;
+    if (options.isolated) {
+      this.#context = z
+        .object({ browserContextId: z.string().min(1) })
+        .parse(
+          await this.#wire("Target.createBrowserContext", { disposeOnDetach: true }),
+        ).browserContextId;
+      isolatedTarget = asTarget.parse(
+        await this.#send("Target.createTarget", { url: "about:blank" }),
+      ).targetId;
+    }
+    await this.#wire("Target.setDiscoverTargets", { discover: true });
+    if (!options.isolated) await this.#refresh();
+    const listen = (key: string, listener: Listener) => {
+      this.#events.set(key, listener);
+      return () => {
+        this.#events.delete(key);
+      };
+    };
+    const root = options.seed ?? options.script;
+    const target =
+      isolatedTarget ??
+      (root ? await this.#target(root) : (this.#inventory[0]?.targetId ?? this.#id));
+    const router = (this.#router = new SessionCdpRouter(
+      {
+        dedicatedContext: !!this.#context,
+        assertScope: (method, params) => {
+          if (
+            params.browserContextId !== undefined ||
+            method === "Target.createBrowserContext" ||
+            method === "Target.disposeBrowserContext"
+          )
+            throw new Error("Browser context is managed by the Home.");
+        },
+        send: (method, params) => this.#send(method, params),
+        onEvent: (listener) => listen("", listener),
+        attach: async (targetId) => {
+          const { sessionId } = asSession.parse(
+            await this.#send("Target.attachToTarget", { targetId, flatten: true }),
+          );
+          return {
+            send: (method, params) => this.#send(method, params, sessionId, targetId),
+            onEvent: (listener) => listen(sessionId, listener),
+            close: async () => {
+              this.#events.delete(sessionId);
+              if (this.#socket === socket)
+                await this.#wire("Target.detachFromTarget", { sessionId });
+            },
+          };
+        },
+      },
+      {
+        uuid: randomUUID,
+        isNormalizedAbsolutePath: (value) => value === "/" || this.#staged.has(value),
+        containsFile: (_, value) => this.#staged.has(value),
+      },
+    ));
+    router.registerSession(
+      this.#id,
+      target,
+      async (id) =>
+        this.#context
+          ? router.listOwnedTargets(this.#id).includes(id)
+          : this.#inventory.some((t) => t.targetId === id),
+      "/",
+    );
+    this.#claim();
+    if (options.standard) {
+      this.#standard = router.openStandardClient(this.#id, {
+        wholeContext: false,
+        connection: !!options.connection,
+        ...(root ? { lineage: { attachmentId: this.#id, seedTargetId: target } } : {}),
+        adoptTarget: async (id) => this.#inventory.some((t) => t.targetId === id),
+      });
+      this.#standard.onEvent(options.onEvent);
+    } else if (options.script) {
+      router.openScriptAttachment(
+        this.#id,
+        this.#scriptId,
+        target,
+        this.#eventBudget,
+        options.onEvent,
+        { connection: !!options.connection },
+      );
+    } else router.onEvent(this.#id, options.onEvent);
+  }
+  async #ready() {
+    if (this.#closed) throw lost();
+    await this.#options.authorize();
+    if (!this.#opening) {
+      const opening = this.#open().catch((error) => {
+        if (this.#opening === opening) {
+          if (this.#socket) this.#disconnect(this.#socket);
+          this.#opening = undefined;
+        }
+        throw error;
+      });
+      this.#opening = opening;
+    }
+    await this.#opening;
+    if (!this.#router || this.#closed) throw lost();
+    await this.#options.authorize();
+    return this.#router;
+  }
+  /** Keep command order up to the physical write. A pending browser reply must
+   * not block later commands (for example, an answer to an open dialog). */
+  async dispatch(command: CdpCommand, signal?: AbortSignal, eventBudget?: Budget) {
+    const written = Promise.withResolvers<void>();
+    const result = this.#queued.then(() =>
+      this.#request(command, signal, eventBudget, written.resolve),
+    );
+    this.#queued = written.promise;
+    void result.then(
+      () => written.resolve(),
+      () => written.resolve(),
+    );
+    await written.promise;
+    return { result };
+  }
+  async request(command: CdpCommand, signal?: AbortSignal, eventBudget?: Budget) {
+    return (await this.dispatch(command, signal, eventBudget)).result;
+  }
+  async #request(
+    command: CdpCommand,
+    signal: AbortSignal | undefined,
+    eventBudget: Budget | undefined,
+    written: () => void,
+  ): Promise<unknown> {
+    if (eventBudget) this.#eventBudget = eventBudget;
+    signal?.throwIfAborted();
+    const router = await this.#ready();
+    signal?.throwIfAborted();
+    const { method, parameters } = command;
+    const { catalog, script, seed } = this.#options;
+    if (method === "Opensteer.fillCard" || method === "Opensteer.fillLogin")
+      return { status: "unavailable", reason: "no-passwords-in-this-browser" };
+    if (method === "Opensteer.resumeTab" && catalog) {
+      const id = TabIdSchema.parse(parameters?.surfaceId);
+      if ((script ?? seed) && id !== (script ?? seed)) throw lost();
+      await this.#refresh();
+      const targetId = await this.#target(
+        id,
+        typeof parameters?.documentId === "string" ? parameters.documentId : undefined,
+      );
+      const current = this.#inventory.find((t) => t.targetId === targetId);
+      if (!current) throw lost();
+      return {
+        surfaceId: id,
+        targetId,
+        documentId: current.documentId ?? null,
+        reloaded: false,
+        dialog: null,
+        userActivity: null,
+        pageResize: null,
+      };
+    }
+    if (files.has(method)) {
+      if (command.sessionId) throw new Error("Send browser file methods without a session id.");
+      if (method === "Opensteer.downloads") return this.#downloads(router);
+      if (method === "Opensteer.readDownload") {
+        if (!(await this.#downloads(router)).files.some((file) => file.id === parameters?.id))
+          throw new Error("Download unavailable in this browser attachment.");
+        signal?.throwIfAborted();
+        await this.#options.authorize();
+        if (this.#closed || router !== this.#router) throw lost();
+      }
+      const pending = this.#wire(method, parameters);
+      written();
+      const result = await pending;
+      if (method === "Opensteer.stageFile") {
+        const path = z.object({ path: z.string() }).safeParse(result);
+        if (path.success) this.#staged.add(path.data.path);
+      }
+      return result;
+    }
+    const activity = (targetId: string) => {
+      const t = this.#inventory.find((t) => t.targetId === targetId);
+      if (t && !t.popup && catalog) this.#options.activity?.(catalog.id(t.id));
+    };
+    return this.#command.run({ signal, written }, () => {
+      if (this.#standard) return this.#standard.send(command, activity);
+      return router.send(
+        this.#id,
+        {
+          ...command,
+          ...(script ? { scriptAttachmentId: this.#scriptId } : {}),
+          ...(this.#options.connection ? { connection: true } : {}),
+        },
+        activity,
+      );
+    });
+  }
+  async create(url: string) {
+    const { targetId } = asTarget.parse(
+      await this.request({ method: "Target.createTarget", parameters: { url } }),
+    );
+    const tab = this.#inventory.find((t) => t.targetId === targetId);
+    if (!tab) throw lost();
+    return tab.id;
+  }
+  async closeTab(id: TabId) {
+    await this.#ready();
+    const targetId = await this.#target(id);
+    const answer = await this.request({ method: "Target.closeTarget", parameters: { targetId } });
+    if (!z.object({ success: z.literal(true) }).safeParse(answer).success) throw lost();
+    await this.#refresh();
+    if (this.#inventory.some((tab) => this.#options.catalog!.id(tab.id) === id)) throw lost();
+  }
+}
+
+export function hostedStandard(
+  options: Omit<Options, "onEvent">,
+  life: AbortSignal,
+): StandardCdpTransport {
+  const ending = Promise.withResolvers<void>();
+  let receive: ((frame: Buffer) => void) | undefined;
+  const deliver = (value: unknown) => {
+    if (!life.aborted) receive?.(Buffer.from(JSON.stringify(value)));
+  };
+  const cdp = new HostedCdp({
+    ...options,
+    standard: true,
+    onEvent: ({ method, parameters, sessionId }) =>
+      deliver({ method, params: parameters, sessionId }),
+  });
+  const close = () => {
+    cdp.close();
+    ending.resolve();
+  };
+  life.addEventListener("abort", close, { once: true });
+  return {
+    mode: "session",
+    signal: life,
+    settled: ending.promise,
+    onFrame: (listener) => {
+      receive = listener;
+    },
+    close,
+    send: async (frame) => {
+      const { id, sessionId, method, params } = RawCdpRequestSchema.parse(
+        JSON.parse(frame.toString()),
+      );
+      const { result } = await cdp.dispatch(
+        {
+          method,
+          ...(params ? { parameters: params } : {}),
+          ...(sessionId ? { sessionId } : {}),
+        },
+        life,
+      );
+      void result.then(
+        (value) => deliver({ id, sessionId, result: value }),
+        () =>
+          deliver({
+            id,
+            sessionId,
+            error: { code: -32000, message: "Browser command refused or interrupted." },
+          }),
+      );
+    },
+  };
+}

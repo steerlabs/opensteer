@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "claim": {"query": "frontTab=1", "example": "/control?createStream=1&frontTab=1"},
+  "rules": [
+    "The guest says front-tab only on the person's own control links, and only while every one of them has made the claim.",
+    "Not every link has claimed: nothing is said, and the browser's front tab is put back at once.",
+    "Claimed: the app goes to id at once, if and only if from is the tab it has in front. It answers nothing: the tab it shows is the answer.",
+    "The word names a tab the app has been told of on the same link, by tabs or by tab-created. tab-created always comes first.",
+    "A tab that came in front of its opener is told by tab-created with front, as before, and never by front-tab too.",
+    "from is the front tab of the person's strip, and id a tab of it: never a pop-up, a window of its own.",
+    "why is notification or page. An app goes there whatever why says, a word it does not know as well."
+  ],
+  "tabs": [{"id": "tab-1", "url": "https://a.example/", "title": "A"}, {"id": "tab-2", "url": "https://a.example/mail", "title": "Mail"}],
+  "cases": [
+    {"what": "a notification's site focuses a tab it has", "front": "tab-1",
+     "hears": [{"t": "front-tab", "id": "tab-2", "from": "tab-1", "why": "notification"}], "then": "tab-2"},
+    {"what": "a notification's site opens a tab: the tab first, then the word", "front": "tab-1",
+     "hears": [{"t": "tab-created", "tab": {"id": "tab-3", "url": "https://a.example/new", "title": ""}},
+               {"t": "front-tab", "id": "tab-3", "from": "tab-1", "why": "notification"}], "then": "tab-3"},
+    {"what": "the person's click in the page names an open tab", "front": "tab-1",
+     "hears": [{"t": "front-tab", "id": "tab-2", "from": "tab-1", "why": "page"}], "then": "tab-2"},
+    {"what": "another of the person's apps had that tab in front, not this one", "front": "tab-2",
+     "hears": [{"t": "tab-created", "tab": {"id": "tab-3", "url": "https://a.example/new", "title": ""}},
+               {"t": "front-tab", "id": "tab-3", "from": "tab-1", "why": "notification"}], "then": "tab-2"},
+    {"what": "a tab this app does not have (it closed it meanwhile)", "front": "tab-1",
+     "hears": [{"t": "front-tab", "id": "tab-9", "from": "tab-1", "why": "page"}], "then": "tab-1"},
+    {"what": "a tab with no opener and no word joins the strip behind", "front": "tab-1",
+     "hears": [{"t": "tab-created", "tab": {"id": "tab-3", "url": "https://a.example/new", "title": ""}}], "then": "tab-1"},
+    {"what": "the front tab closed just before the word: the app is where its strip took it", "front": "tab-1",
+     "hears": [{"t": "tab-closed", "id": "tab-1"}, {"t": "front-tab", "id": "tab-3", "from": "tab-1", "why": "page"}], "then": "tab-2"},
+    {"what": "from is a pop-up in a window of its own", "front": "tab-1",
+     "hears": [{"t": "tab-created", "tab": {"id": "pop-1", "url": "https://a.example/pop", "title": "", "isPopup": true, "openerId": "tab-1"}},
+               {"t": "front-tab", "id": "tab-2", "from": "pop-1", "why": "notification"}], "then": "tab-1"},
+    {"what": "id is such a pop-up: it never joins the strip", "front": "tab-1",
+     "hears": [{"t": "tab-created", "tab": {"id": "pop-1", "url": "https://a.example/pop", "title": "", "isPopup": true, "openerId": "tab-1"}},
+               {"t": "front-tab", "id": "pop-1", "from": "tab-1", "why": "notification"}], "then": "tab-1"}
+  ]
+}

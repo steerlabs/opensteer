@@ -5,6 +5,8 @@ import { CdpClient, createBrowserHarness } from "./cdp.mjs";
 import { postJson } from "./http.mjs";
 import { ActionsClient, createActionsHarness } from "./actions.mjs";
 
+// Local IDs or Home catalog keys (hbt:<browser>:<guest>). The guest ID may contain colons.
+const tabIdPattern = /^(?:[A-Za-z0-9_-]{1,256}|hbt:[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_:-]{1,256})$/u;
 const VERSION = "0.5.0-opensteer";
 const USAGE = "usage: browser-harness [--tab <tabId>] < JavaScript on stdin";
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -68,7 +70,7 @@ export function createFacade(base, post = postJson) {
     return result;
   };
   const openPage = async (tabId) => {
-    if (typeof tabId !== "string" || !/^[A-Za-z0-9_-]{1,256}$/u.test(tabId))
+    if (typeof tabId !== "string" || !tabIdPattern.test(tabId))
       throw new TypeError("openPage requires a tabId from tab_list or tab_open");
     // Each handle owns its socket, subscriptions and helpers for its entire lifetime.
     if (connections.size >= 16)
@@ -170,10 +172,7 @@ async function main() {
     process.stdout.write(`${VERSION}\n`);
     return;
   }
-  if (
-    args.length &&
-    (args.length !== 2 || args[0] !== "--tab" || !/^[A-Za-z0-9_-]{1,256}$/u.test(args[1]))
-  )
+  if (args.length && (args.length !== 2 || args[0] !== "--tab" || !tabIdPattern.test(args[1])))
     throw new Error(USAGE);
   const url = process.env.OPENSTEER_BROWSER_CDP_WS;
   if (!url)

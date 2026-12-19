@@ -4349,6 +4349,75 @@
         "why": "trigger-service.ts:238: one store write; the notices after it are in memory",
         "ongoing": true
       }
+    },
+    {
+      "type": "device.exit.enable",
+      "family": "devices",
+      "governs": "a paired desktop",
+      "faces": [
+        {
+          "when": null,
+          "class": "identity",
+          "answers": {
+            "a": "ask",
+            "b": "ask",
+            "c": "ask",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "The person approves the exit change",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:2679 Account and desktop exit service",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "device.exit.disable",
+      "family": "devices",
+      "governs": "a paired desktop",
+      "faces": [
+        {
+          "when": null,
+          "class": "identity",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "Owner only",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:2679 Account and desktop exit service",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "browser.exit.set",
+      "family": "browser",
+      "governs": "Cloud Browser exit",
+      "faces": [
+        {
+          "when": null,
+          "class": "identity",
+          "answers": {
+            "a": "ask",
+            "b": "ask",
+            "c": "ask",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "The person approves the exit change",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:2679 Account and desktop exit service",
+        "ongoing": false
+      }
     }
   ],
   "inputs": {
@@ -4732,6 +4801,9 @@
     "ui.update expectedActiveBuildId": "Reject a stale update request.",
     "ui.activate expectedActiveBuildId": "Reject a stale switch.",
     "settings.usageLimitRecovery.set policy.autoResume": "same class (preference)",
-    "thread.limitRecovery.set autoResume": "same class (widen-self): both scheduling and cancelling operate on the task's usage-limit recovery schedule"
+    "thread.limitRecovery.set autoResume": "same class (widen-self): both scheduling and cancelling operate on the task's usage-limit recovery schedule",
+    "browser.exit.set applyNow": "same class (always asks the person). Only explicit approval of a restart permits losing unsaved page changes.",
+    "browser.exit.set setting.kind": "same class (asks for every exit)",
+    "browser.exit.set setting.source": "same class (asks for every exit)"
   }
 }

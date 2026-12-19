@@ -28,6 +28,7 @@ import {
   usageLimitRecoveryMigrationName,
   messagePhaseMigrationName,
   requestReceiptsMigrationName,
+  hostedBrowserTabsMigrationName,
 } from "./migrations.js";
 import type {
   AppKvTable,
@@ -210,6 +211,7 @@ const fixtureSchemaMigrations = new Set<string>([
   usageLimitRecoveryMigrationName,
   messagePhaseMigrationName,
   requestReceiptsMigrationName,
+  hostedBrowserTabsMigrationName,
 ]);
 
 export async function initializePluginHistory(

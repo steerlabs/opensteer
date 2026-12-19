@@ -1,4 +1,9 @@
 import {
+  BrowserExitTargetSchema,
+  ExitKey,
+  ExitRevision,
+} from "@opensteer/control-plane-protocol/browser-exit";
+import {
   HostAppRequestSchema,
   HostAppsSyncSchema,
   RunnerAppResultSchema,
@@ -1574,6 +1579,30 @@ export type RunnerAgentsStopped = z.infer<typeof RunnerAgentsStoppedSchema>;
  */
 export const runnerDeviceFactsCapability = "runner-device-facts-v1" as const;
 
+export const ExitReportSchema = z.discriminatedUnion("op", [
+  z.strictObject({ op: z.literal("revoked"), revision: ExitRevision }),
+  z.strictObject({ op: z.literal("enrol"), requestId: z.uuid(), publicKey: ExitKey }),
+  z.strictObject({ op: z.literal("declined"), requestId: z.uuid() }),
+  z.strictObject({
+    op: z.literal("beat"),
+    revision: ExitRevision,
+    up: z.boolean(),
+    sequence: z.int().positive(),
+  }),
+]);
+export type ExitReport = z.infer<typeof ExitReportSchema>;
+export const ExitControlSchema = z.discriminatedUnion("op", [
+  z.strictObject({ op: z.literal("enable"), requestId: z.uuid(), revision: ExitRevision }),
+  z.strictObject({ op: z.literal("remove"), revision: ExitRevision }),
+  z.strictObject({
+    op: z.literal("target"),
+    revision: ExitRevision,
+    sequence: z.int().positive(),
+    target: BrowserExitTargetSchema,
+  }),
+]);
+export type ExitControl = z.infer<typeof ExitControlSchema>;
+
 export const RunnerDeviceFactsSchema = z.strictObject({
   ...fencedMessageBase,
   facts: DeviceFactsSchema,
@@ -2626,6 +2655,11 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
   RunnerAgentsStoppedSchema,
   RunnerAgentsResumedSchema,
   RunnerDeviceFactsSchema,
+  z.strictObject({
+    ...fencedMessageBase,
+    type: z.literal("runner.browser-exit"),
+    report: ExitReportSchema,
+  }),
 ]);
 export type RunnerOperationalMessage = z.infer<typeof RunnerOperationalMessageSchema>;
 
@@ -2656,6 +2690,11 @@ export type RunnerToHostMessage = z.infer<typeof RunnerToHostMessageSchema>;
 
 export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({ ...fencedMessageBase, type: z.literal("host.shell.probe-full-disk-access") }),
+  z.strictObject({
+    ...fencedMessageBase,
+    type: z.literal("host.browser-exit"),
+    control: ExitControlSchema,
+  }),
   HostDeviceAskSchema,
   HostDeviceAskClearSchema,
   HostStoppingRecordedSchema,
@@ -2687,6 +2726,7 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     acceptsPowerState: z.literal(true).optional(),
     /** The Home records `runner.stopping` and answers `host.stopping.recorded`. */
     acceptsPlannedStop: z.literal(true).optional(),
+    acceptsBrowserExit: z.literal(true).optional(),
     /** The Home understands `runner.device.facts` and may send `host.device.ask`. */
     acceptsDeviceFacts: z.literal(true).optional(),
     /** The Home understands `runner.agents.stopped` and `runner.agents.resumed`. */

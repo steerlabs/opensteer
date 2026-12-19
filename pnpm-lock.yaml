@@ -750,6 +750,9 @@ importers:
       '@opensteer/agent-tools':
         specifier: workspace:*
         version: link:../../packages/agent-tools
+      '@opensteer/browser-core':
+        specifier: workspace:*
+        version: link:../../packages/browser-core
       '@opensteer/browser-profile':
         specifier: workspace:*
         version: link:../../packages/browser-profile

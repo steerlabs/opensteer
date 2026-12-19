@@ -28,6 +28,80 @@ import { injectRpcRequest, testRpcData } from "../server/test-host-api-request.j
 import { seedDeviceApproval } from "../mcp/device-approvals.test-support.js";
 import { commandHome } from "./command-home.test-support.js";
 
+it("keeps the unpooled Home's command list and refuses exit proposals like unknown commands", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  try {
+    const { host, runFor, connect, call } = await commandHome(close);
+    const run = await runFor("full-access", "no-browser-exit");
+    const connection = await connect({ scope: "everything" });
+    const requests = () =>
+      host.store.database.selectFrom("requests").select("id").orderBy("id").execute();
+    const before = await requests();
+    for (const client of [run, connection.client]) {
+      const list = async (family: string) => {
+        const result = await call(client, "opensteer_commands", { family });
+        const commands = result.structuredContent?.commands as { type: string }[] | undefined;
+        return commands?.map((row) => row.type);
+      };
+      // Same families and order as a Home before hosted browsers.
+      expect(await list("devices")).toEqual([
+        "access.set",
+        "machine.access.update",
+        "machine.rename",
+        "machine.revoke",
+        "machine.access.session.stop",
+        "iphone.screen.attach",
+        "iphone.screen.detach",
+        "phone.screen.attach",
+        "phone.screen.detach",
+        "runner.enrollment.retire",
+      ]);
+      expect(await list("browser")).toEqual([
+        "browser.session.start",
+        "browser.session.close",
+        "browser.profile.create",
+        "browser.profile.rename",
+        "browser.profile.delete",
+        "browser.history.remove",
+        "browser.history.clear",
+        "browser.site.remove",
+        "browser.source.pair",
+        "browser.source.rename",
+        "browser.source.revoke",
+        "browser.session.sign-in",
+        "browser.pool.restart",
+      ]);
+      const unknown = { type: "no.such.command" };
+      const missing = await call(client, "opensteer_commands", unknown);
+      const submit = (command: object) =>
+        call(client, "opensteer_command", { command, onPending: "return" });
+      const refused = await submit(unknown);
+      expect(missing.isError).toBe(true);
+      expect(refused.isError).toBe(true);
+      for (const type of ["device.exit.enable", "device.exit.disable", "browser.exit.set"]) {
+        expect((await call(client, "opensteer_commands", { type })).content).toEqual(
+          missing.content,
+        );
+        // Do not reveal the input schema of an unavailable command.
+        expect((await submit({ type })).content).toEqual(refused.content);
+      }
+      expect(
+        (
+          await submit({
+            type: "browser.exit.set",
+            browserId: randomUUID(),
+            expectedVersion: 1,
+            setting: { kind: "proxy", source: "managed" },
+          })
+        ).content,
+      ).toEqual(refused.content);
+    }
+    expect(await requests()).toEqual(before);
+  } finally {
+    for (const step of close) await step().catch(() => undefined);
+  }
+}, 75_000);
+
 it("wakes a direct connection on the outcome after approval removed the request from attention", async () => {
   const close: (() => Promise<unknown>)[] = [];
   const release = Promise.withResolvers<void>();
@@ -1311,6 +1385,20 @@ type DoorRoute =
   | { readonly kind: "not a Home command"; readonly why: string };
 const doorRoutes = new Map<string, DoorRoute>([
   ["POST /v1/rpc/commands.dispatch", { kind: "door" }],
+  [
+    "POST /v1/rpc/browser.hosted.open",
+    {
+      kind: "not a Home command",
+      why: "records the owner’s session for revocation and asks Account for a one-use person or Watch address",
+    },
+  ],
+  [
+    "POST /v1/rpc/browser.hosted.hint",
+    {
+      kind: "not a Home command",
+      why: "syncs the owner’s catalog with observed hosted tabs and visits without issuing actions to the browser",
+    },
+  ],
   [
     "POST /v1/rpc/machines.wakeWorkspace",
     {

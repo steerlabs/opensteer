@@ -1029,6 +1029,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         // Delivery follows the surface the Account signed, never anything the
         // caller asked for: the route already refused a request whose declared
         // delivery disagreed with this grant.
+        cloudBrowserGrantId: claims.jti,
         delivery: sessionExchangeDeliveryForClientSurface(claims.clientSurface),
         now,
         routeGeneration: state.generation,

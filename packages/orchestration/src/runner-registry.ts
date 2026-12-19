@@ -369,6 +369,7 @@ export interface RunnerRegistryHooks {
   onShellFullDiskAccess?(identity: RunnerIdentity, fullDiskAccess: boolean): Promise<void>;
   /** Signed device facts reported by a Runner on connect or whenever OS permissions/state change. */
   onDeviceFacts?(identity: RunnerIdentity, facts: DeviceFacts): Promise<void>;
+  onBrowserExit?(identity: RunnerIdentity, report: import("@opensteer/protocol").ExitReport): void;
   /** Recorded when a Runner announces sleep or clears an unrealized sleep announcement. */
   onSleepRecorded?(identity: RunnerIdentity, asleepSince: Date | null): Promise<void>;
   /**
@@ -939,6 +940,9 @@ export class RunnerRegistry {
           : {}),
         ...(identity.capabilities.includes(runnerPlannedStopCapability) && this.#hooks.onPlannedStop
           ? { acceptsPlannedStop: true as const }
+          : {}),
+        ...(this.#hooks.onBrowserExit && identity.capabilities.includes("browser-exit-v1")
+          ? { acceptsBrowserExit: true as const }
           : {}),
         ...(identity.capabilities.includes(runnerDeviceFactsCapability)
           ? { acceptsDeviceFacts: true as const }
@@ -2674,6 +2678,21 @@ export class RunnerRegistry {
     }
   }
 
+  async sendBrowserExit(
+    identity: RunnerIdentity,
+    control: import("@opensteer/protocol").ExitControl,
+  ) {
+    const connection = this.#byRunner.get(identity.runnerId);
+    if (
+      !connection?.attached ||
+      !this.isCurrentConnection(identity) ||
+      !identity.capabilities.includes("browser-exit-v1")
+    )
+      return false;
+    await connection.peer.send({ ...identity.fence, type: "host.browser-exit", control });
+    return true;
+  }
+
   /** Pushes an active device-bound ask to the target Runner so its Mac panel opens. */
   sendDeviceAsk(
     runnerId: RunnerId,
@@ -3293,6 +3312,10 @@ export class RunnerRegistry {
             type: "host.grants.credentials",
           });
         });
+        break;
+      case "runner.browser-exit":
+        if (connection.identity.capabilities.includes("browser-exit-v1"))
+          this.#hooks.onBrowserExit?.(connection.identity, message.report);
         break;
       case "runner.device.facts": {
         if (!connection.identity.capabilities.includes(runnerDeviceFactsCapability)) break;

@@ -521,6 +521,8 @@ export async function createBrowserSession(
     readonly profileId: BrowserProfileId | null;
     readonly runtimeId: string;
     readonly pooled?: true;
+    /** Only the matching hosted profile bypasses the local storage check. */
+    readonly hostedBrowserId?: string;
     /** The Home is a pooled computer's (W11): an unpooled create is refused on its runner. */
     readonly onPooledComputer?: true;
     /** The runner served by this Home's pool (W11): an unpooled create on it is refused before any SQL. */
@@ -559,14 +561,16 @@ export async function createBrowserSession(
       const profile = await transaction
         .selectFrom("browserProfiles")
         .select(["archivedAt", "storageState", "storageRunnerId", "homeRunnerId", "ownerId"])
+        .$if(!!input.hostedBrowserId, (q) => q.select("hostedBrowserId"))
         .where("id", "=", profileId)
         .executeTakeFirst(databaseOperationOptions());
       if (!profile || profile.archivedAt || profile.ownerId !== input.ownerId) {
         throw new OpensteerError({ code: "not_found", message: "Browser profile not found" });
       }
       if (
-        profile.storageState !== "local" ||
-        profile.storageRunnerId !== input.runnerId ||
+        (input.hostedBrowserId !== undefined
+          ? profile.hostedBrowserId !== input.hostedBrowserId
+          : profile.storageState !== "local" || profile.storageRunnerId !== input.runnerId) ||
         profile.homeRunnerId !== input.runnerId
       ) {
         throw new OpensteerError({
@@ -1648,12 +1652,14 @@ export async function listBrowserSessionViewers(
 export async function detachBrowserSessionAttachments(
   database: Kysely<DatabaseSchema>,
   agentBindingId: string,
+  sessionId?: BrowserSessionId,
 ): Promise<readonly BrowserSessionId[]> {
   return commitPersonalMutation(database, async (tx, mutation) => {
     await tx
       .selectFrom("browserSessionAttachments")
       .select("sessionId")
       .where("agentBindingId", "=", agentBindingId)
+      .$if(sessionId !== undefined, (q) => q.where("sessionId", "=", sessionId!))
       .orderBy("sessionId")
       .orderBy("agentBindingId")
       // FOR UPDATE: Deletes the attachments for this agent binding.
@@ -1662,6 +1668,7 @@ export async function detachBrowserSessionAttachments(
     const detached = await tx
       .deleteFrom("browserSessionAttachments")
       .where("agentBindingId", "=", agentBindingId)
+      .$if(sessionId !== undefined, (q) => q.where("sessionId", "=", sessionId!))
       .returning("sessionId")
       .execute(databaseOperationOptions());
     if (detached.length) mutation.bumpResource("browser-placement");
@@ -2118,6 +2125,7 @@ export async function failActiveBrowserSessions(
   database: Kysely<DatabaseSchema>,
   placementKey?: string,
   pooledRunner?: RunnerId,
+  hostedBrowserId?: string,
 ): Promise<{
   readonly failed: number;
 }> {
@@ -2136,6 +2144,9 @@ export async function failActiveBrowserSessions(
         "browserProfiles.archivedAt as profileArchivedAt",
       ])
       .where("browserSessions.state", "in", ["starting", "ready", "closing"])
+      .$if(!!hostedBrowserId, (q) =>
+        q.where("browserSessions.placementKey", "!=", "hosted:" + hostedBrowserId),
+      )
       .$if(placementKey !== undefined, (query) =>
         query.where("browserSessions.placementKey", "=", placementKey!),
       )

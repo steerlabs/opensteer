@@ -28,7 +28,9 @@ export const browserReplLimits = {
   eventBytes: 512 * 1024,
 } as const;
 
-const tabId = z.string().regex(/^[A-Za-z0-9_-]{1,256}$/u);
+// Local IDs or Home catalog keys (hbt:<browser>:<guest>). The guest ID may contain colons.
+const tabIdPattern = /^(?:[A-Za-z0-9_-]{1,256}|hbt:[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_:-]{1,256})$/u;
+const tabId = z.string().regex(tabIdPattern);
 const id = z.string().min(1).max(256);
 const mimeType = z.enum(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 export const browserImageSchema = z.object({

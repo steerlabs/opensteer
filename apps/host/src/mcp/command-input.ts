@@ -281,6 +281,26 @@ export function commandInputSources(
       from("input.expectedRevisionId", "opensteer_automation_read → revision.id");
   }
   if (scope !== "selected") {
+    if (type === "device.exit.enable" || type === "browser.exit.set") {
+      const exit = "opensteer_state devices → browserExit";
+      from("browserId", exit + ".browserId");
+      if (type === "device.exit.enable") {
+        from(
+          "deviceId",
+          "opensteer_state devices → machines[].id with the browser-exit capability",
+        );
+        from("expectedRevision", exit + ".devices[].revision for this device, or 0 if absent");
+      } else {
+        from("expectedVersion", exit + ".version");
+        from("setting.deviceId", exit + ".devices[].deviceId of an enabled device");
+        from("setting.revision", exit + ".devices[].revision of the same enabled device");
+        from(
+          "applyNow",
+          exit +
+            ".restartRequired. Omit unless asking to restart now and lose unsaved changes in all tabs.",
+        );
+      }
+    }
     from("harnessInstanceId", "opensteer_state engines → harnesses[].id");
     from(
       "environmentId",

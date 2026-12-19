@@ -1289,7 +1289,63 @@ export type BrowserProfile = z.infer<typeof BrowserProfileSchema>;
 
 export type BrowserPlacementSelector = z.infer<typeof BrowserPlacementSelectorSchema>;
 
+export const hostedBrowserIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const hostedTabId = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine((id) => !id.includes("\0"));
+const hostedLocation = { url: z.string().max(8192), title: z.string().max(4096) };
+export const HostedOpenSchema = z.discriminatedUnion("watch", [
+  z.strictObject({ browserId: hostedBrowserIdSchema, watch: z.literal(false) }),
+  z.strictObject({
+    browserId: hostedBrowserIdSchema,
+    watch: z.literal(true),
+    tabId: z.string().min(1).max(512),
+  }),
+]);
+export const HostedOpenResultSchema = z.union([
+  z.strictObject({ url: z.url({ protocol: /^https$/ }) }),
+  z.strictObject({ waiting: z.string().max(80) }),
+  z.strictObject({ asleep: z.literal(true) }),
+  z.strictObject({ signedOut: z.literal(true) }),
+  z.strictObject({ closed: z.literal(true) }),
+]);
+export const HostedHintSchema = z.strictObject({
+  browserId: hostedBrowserIdSchema,
+  tabs: z
+    .array(
+      z.strictObject({
+        ...hostedLocation,
+        id: hostedTabId,
+        openerId: hostedTabId.nullable(),
+        documentId: hostedTabId.optional(),
+      }),
+    )
+    .max(500),
+  closed: z.array(hostedTabId).max(500),
+  /** Closed by this person's confirmed command, rather than lost with the page. */
+  personClosed: z.array(hostedTabId).max(500).optional(),
+  visits: z
+    .array(
+      z.strictObject({
+        ...hostedLocation,
+        tabId: hostedTabId,
+        documentId: hostedTabId,
+        visitId: hostedTabId,
+        typed: z.boolean(),
+      }),
+    )
+    .max(500),
+  reopened: z.strictObject({ from: z.string().min(1).max(512), id: hostedTabId }).optional(),
+});
+export type HostedHint = z.infer<typeof HostedHintSchema>;
+export type HostedOpen = z.infer<typeof HostedOpenSchema>;
+export type HostedOpenResult = z.infer<typeof HostedOpenResultSchema>;
 export const BrowserPlacementSchema = z.object({
+  hosted: z
+    .object({ browserId: hostedBrowserIdSchema, computerId: z.string(), profileId: z.string() })
+    .optional(),
   available: z.boolean(),
   /**
    * The work locations this computer also runs agents on. Default placement

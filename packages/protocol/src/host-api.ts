@@ -1,3 +1,9 @@
+import {
+  BrowserExitViewSchema,
+  BrowserExitSettingSchema,
+  ExitRevision,
+} from "@opensteer/control-plane-protocol/browser-exit";
+import { TabLocalSyncResultSchema } from "./tabs.js";
 import type { HostCapability } from "@opensteer/deployment-authority";
 import { PersonalInputQueueViewSchema } from "./personal-input-queue.js";
 import {
@@ -232,6 +238,9 @@ import {
   BrowserContextCandidateSchema,
   BrowserHistoryIconsInputSchema,
   BrowserHistoryIconsSchema,
+  HostedHintSchema,
+  HostedOpenSchema,
+  HostedOpenResultSchema,
   BrowserHistoryInputSchema,
   BrowserHistorySchema,
   BrowserHistoryUrlSchema,
@@ -314,6 +323,10 @@ import {
 
 const emptyInputSchema = z.strictObject({});
 const emptyOutputSchema = z.object({});
+// Keep validation of the Account reply strict. An installed client accepts additive Home fields.
+const HostedOpenViewSchema = z.union(
+  HostedOpenResultSchema.options.map((result) => result.strip()),
+);
 /** Forward tolerant at every reachable object, as every Host response is. */
 const ComputerUseInstalledAppViewSchema = z.object({
   ...ComputerUseInstalledAppSchema.shape,
@@ -1592,6 +1605,28 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     sessionId: z.string().min(1),
     type: z.literal("browser.session.close"),
   }),
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    type: z.literal("device.exit.enable"),
+    browserId: z.string().min(1),
+    deviceId: DeviceIdSchema,
+    expectedRevision: ExitRevision,
+  }),
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    type: z.literal("device.exit.disable"),
+    browserId: z.string().min(1),
+    deviceId: DeviceIdSchema,
+    expectedRevision: ExitRevision,
+  }),
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    type: z.literal("browser.exit.set"),
+    applyNow: z.literal(true).optional(),
+    browserId: z.string().min(1),
+    expectedVersion: ExitRevision,
+    setting: BrowserExitSettingSchema,
+  }),
   /**
    * The owner's Restart browser on a Cloud Computer's pooled browser: its pages and saved state
    * are discarded and it starts fresh. Sent only to a Home that reports that pooled browser;
@@ -2030,6 +2065,9 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("browser.session.close") }),
   z.object({ type: z.literal("browser.session.dismiss") }),
+  z.object({ type: z.literal("device.exit.enable") }),
+  z.object({ type: z.literal("device.exit.disable") }),
+  z.object({ type: z.literal("browser.exit.set") }),
   z.object({ type: z.literal("browser.pool.restart") }),
   z.object({ type: z.literal("browser.pool.notice.seen") }),
   z.object({ type: z.literal("browser.history.remove") }),
@@ -2115,6 +2153,8 @@ const hostApiGroup2 = defineRpc({
     BrowserTabStillInputSchema,
     BrowserTabStillResultSchema,
   ),
+  "browser.hosted.open": declaration("POST", HostedOpenSchema, HostedOpenViewSchema),
+  "browser.hosted.hint": declaration("POST", HostedHintSchema, TabLocalSyncResultSchema),
   "browser.history.get": declaration("GET", BrowserHistoryInputSchema, BrowserHistorySchema),
   "browser.history.icons.get": declaration(
     "GET",
@@ -2848,7 +2888,10 @@ const workspaceHostApi = defineRpc({
   "machines.list": declaration(
     "GET",
     emptyInputSchema,
-    z.object({ machines: z.array(MachineListSummarySchema).max(400) }),
+    z.object({
+      machines: z.array(MachineListSummarySchema).max(400),
+      browserExit: BrowserExitViewSchema.optional(),
+    }),
   ),
   /** Only when the environment offers can.wakeWorkspace. The Runner reports readiness separately. */
   "machines.wakeWorkspace": declaration(
@@ -2900,6 +2943,11 @@ export const hostFeatureCapabilities: Readonly<
   // without this method never set that flag, including those already serving devices-v1.
   "rpc machines.wakeWorkspace": "devices-v1",
   "rpc browser.searchSuggestions.get": "browser-search-suggestions-v1",
+  "command device.exit.enable": "hosted-browser-exit-v1",
+  "command device.exit.disable": "hosted-browser-exit-v1",
+  "command browser.exit.set": "hosted-browser-exit-v1",
+  "rpc browser.hosted.open": "hosted-browser-v1",
+  "rpc browser.hosted.hint": "hosted-browser-v1",
   "rpc voice.open": "voice-run-v1",
   "rpc voice.start": "voice-run-v1",
   "rpc voice.renew": "voice-run-v1",

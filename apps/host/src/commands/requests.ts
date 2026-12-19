@@ -19,8 +19,10 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { commandAttempts, laterBy, runCommandEffect, type LaterWork } from "./command-effect.js";
+import { homeOffersCommand } from "./owner-commands.js";
 import {
   admitCommand,
+  commandNotFoundMessage,
   AgentConnectionStore,
   automationLineageStands,
   commandSubject,
@@ -37,6 +39,7 @@ import {
   type CommandRequestStore,
   type DatabaseSchema,
 } from "@opensteer/database";
+import { deviceAccess } from "@opensteer/protocol";
 import type { HostApiCommand, HostApiCommandOutput } from "@opensteer/protocol";
 import { PersonalActions, type ActionReaders } from "./personal-actions.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
@@ -217,6 +220,7 @@ export function proposedCommand(row: CommandRow, command: HostApiCommand): Recor
  * person's session, through the door; a secret is typed on the person's screen and never stored.
  */
 export class CommandRequestService {
+  readonly offersBrowserExits: () => boolean;
   readonly #store: CommandRequestStore;
   readonly #database: Kysely<DatabaseSchema>;
   readonly #requests: { get(id: RequestId): Promise<Request | null> };
@@ -246,6 +250,7 @@ export class CommandRequestService {
       readonly requests: { get(id: RequestId): Promise<Request | null> };
       /** What this Home's own computer is (its configuration): where its own work runs. */
       readonly homeKind?: HostRuntimeHomeKind | undefined;
+      readonly offersBrowserExits?: () => boolean;
       /** When a lost receipt is written once more (default: after 30 seconds). */
       readonly later?: LaterWork;
     },
@@ -256,6 +261,7 @@ export class CommandRequestService {
     this.actions = new PersonalActions(options);
     this.#onObservationError = options.onObservationError;
     this.#homeKind = options.homeKind;
+    this.offersBrowserExits = options.offersBrowserExits ?? (() => false);
     this.#later = options.later ?? laterBy(30_000);
   }
 
@@ -291,7 +297,28 @@ export class CommandRequestService {
     readonly onPending?: "hold" | "notify" | "return";
     readonly reason?: string | undefined;
   }): Promise<CommandProposed> {
+    if (!homeOffersCommand(input.command.type, this))
+      throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
     const row = commandRow(input.command.type) as CommandRow;
+    const exitDevice =
+      input.command.type === "device.exit.enable"
+        ? input.command.deviceId
+        : input.command.type === "browser.exit.set" && input.command.setting.kind === "device"
+          ? input.command.setting.deviceId
+          : null;
+    if (exitDevice) {
+      const d = await this.#database
+        .selectFrom("devices")
+        .select("accessPolicy")
+        .where("id", "=", exitDevice)
+        .where("removedAt", "is", null)
+        .executeTakeFirst();
+      if (!d || !deviceAccess(d.accessPolicy).use)
+        throw new OpensteerError({
+          code: "forbidden",
+          message: "Agents cannot ask to use that computer.",
+        });
+    }
     if (input.command.type === "trigger.secrets.set") {
       const hasNames = Array.isArray(input.command.names) && input.command.names.length > 0;
       const hasRemove = Array.isArray(input.command.remove) && input.command.remove.length > 0;

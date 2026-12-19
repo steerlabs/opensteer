@@ -187,6 +187,7 @@ it("makes an explicit stopped-mode decision for every primary work message", () 
     "host.stopping.recorded",
     "host.proxy-token.renewed",
     "host.shell.probe-full-disk-access",
+    "host.browser-exit",
     "host.device.ask",
     "host.device.ask.clear",
     "host.plugins.sync",

@@ -63,3 +63,7 @@ apps/mobile/modules/remote-text-input/ios/Tests/Cases/typing-sequences.json
 apps/mobile/modules/remote-text-input/ios/Tests/Cases/uikit-recordings.json
 # Written by the command table drift test (toMatchFileSnapshot), which compares it byte for byte.
 packages/protocol/src/command-table.md
+
+# Copied byte for byte from the hosted browser contracts.
+packages/protocol/fixtures/frame-v1/*.json
+packages/protocol/fixtures/control-v1/front-tab.json

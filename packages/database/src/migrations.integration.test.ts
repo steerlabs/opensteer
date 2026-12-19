@@ -39,6 +39,7 @@ import {
   onePluginPerOwnerNameMigrationName,
   pluginPackageFormatMigrationName,
   pluginFinalCutoverMigrationName,
+  hostedBrowserTabsMigrationName,
   MigrationLineageError,
   migrateToLatest,
   migrationProvider,
@@ -518,6 +519,38 @@ async function seedForkUpgradeData() {
 }
 
 describe("fresh personal/team lineage", () => {
+  it("keeps existing profiles local and refuses the old registry after adding hosted tabs", async () => {
+    const name = hostedBrowserTabsMigrationName;
+    await startBefore(name);
+    const { userId } = await seedPersonalFixture(database, "/tmp/opensteer-browser-upgrade");
+    const id = createId("browserProfile");
+    await sql`insert into browser_profiles (id, owner_id, name)
+      values (${id}, ${userId}, 'Personal')`.execute(database);
+
+    const upgrade = await migrateToLatest(database);
+    expect(upgrade.error).toBeUndefined();
+    expect(upgrade.results?.map((step) => step.migrationName)).toContain(name);
+    const profile = await database
+      .selectFrom("browserProfiles")
+      .select(["ownerId", "name", "hostedBrowserId"])
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+    expect(profile).toEqual({ ownerId: userId, name: "Personal", hostedBrowserId: null });
+    for (const table of [
+      "hostedBrowserTabs",
+      "hostedBrowserVisits",
+      "hostedBrowserSessions",
+    ] as const) {
+      expect(await database.selectFrom(table).selectAll().execute()).toEqual([]);
+    }
+
+    await expect(migrateToLatest(database, migrationsBefore(name))).rejects.toMatchObject({
+      name: "MigrationLineageError",
+      unknownMigrations: expect.arrayContaining([name]),
+    });
+    expect((await migrateToLatest(database)).results).toEqual([]);
+  });
+
   it("preserves existing background runs and commands when adding awaited work", async () => {
     await startBefore(taskWorkMigrationName);
     const owner = await seedPersonalFixture(database, "/tmp/opensteer-task-work-upgrade");

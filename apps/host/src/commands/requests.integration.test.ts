@@ -76,7 +76,10 @@ import { commandReviewFields, commandReviewText } from "@opensteer/protocol/comm
 const types = Object.keys(commandTable) as CommandType[];
 
 describeStore("command Requests at the Home", (it) => {
-  async function setup(storeFixture: StoreFixture, readers: ActionReaders = {}) {
+  async function setup(
+    storeFixture: StoreFixture,
+    readers: ActionReaders & { offersBrowserExits?: () => boolean } = {},
+  ) {
     const f = await storeFixture.startRunFixture(`asks-${randomUUID().slice(0, 8)}`);
     const { database, store } = storeFixture;
     // Below Full access the rule puts a Home-scope change to the person; at Full access the Run
@@ -142,7 +145,27 @@ describeStore("command Requests at the Home", (it) => {
       })
       .execute();
     const session = { id: sessionId, user: { id: f.userId } } as unknown as AuthenticatedSession;
-    const context = { session } as unknown as HostApiServerContext;
+    // A request with no presence proof in its headers.
+    const context = {
+      session,
+      headers: {},
+      requestId: randomUUID(),
+    } as HostApiServerContext;
+    const presence = createPresenceCheck(database);
+    const approveWithPresence = async (requestId: string) =>
+      service.approve(
+        personActor(context),
+        {
+          requestId: requestId as never,
+          expectedRevision: (await store.requests.revision(requestId as never))!,
+          idempotencyKey: randomUUID(),
+        },
+        (person, approved) => dispatchCommand(person, approved, { registry, presence }, context),
+        (proposal) => personActor(context, proposal),
+        (approved) =>
+          requirePresence({ registry, presence }, personActor(context), approved, context),
+      );
+
     const run = {
       kind: "run",
       key: `run:${f.run.id}`,
@@ -214,6 +237,7 @@ describeStore("command Requests at the Home", (it) => {
       door,
       rename,
       approve,
+      approveWithPresence,
       context,
       registry,
       later,
@@ -576,14 +600,7 @@ describeStore("command Requests at the Home", (it) => {
     storeFixture,
   }) => {
     const fixture = await setup(storeFixture);
-    const { database, store, ran, run, door, service, registry } = fixture;
-    // A request with no presence proof in its headers.
-    const context = {
-      ...fixture.context,
-      headers: {},
-      requestId: randomUUID(),
-    } as HostApiServerContext;
-    const presence = createPresenceCheck(database);
+    const { database, store, ran, run, door, context } = fixture;
     const accountId = "cha_" + randomUUID();
     const proposed = await dispatchCommand(
       run,
@@ -601,19 +618,7 @@ describeStore("command Requests at the Home", (it) => {
     // Whatever the agent's access, it is put to the person.
     expect(proposed).toMatchObject({ status: "pending", existing: false });
     const requestId = (proposed as { requestId: string }).requestId;
-    const approve = async () =>
-      service.approve(
-        personActor(context),
-        {
-          requestId: requestId as never,
-          expectedRevision: (await store.requests.revision(requestId as never))!,
-          idempotencyKey: randomUUID(),
-        },
-        (person, approved) => dispatchCommand(person, approved, { registry, presence }, context),
-        (proposal) => personActor(context, proposal),
-        (approved) =>
-          requirePresence({ registry, presence }, personActor(context), approved, context),
-      );
+    const approve = () => fixture.approveWithPresence(requestId);
     await expect(approve()).rejects.toMatchObject({ reason: "presence-required" });
     expect(ran).toEqual([]);
     expect((await store.requests.get(requestId as never))!.status).toBe("pending");
@@ -708,6 +713,92 @@ describeStore("command Requests at the Home", (it) => {
       .where("id", "=", runner.id)
       .execute();
     expect(await gives("server")).toBe("Its script runs on your Mac “Work laptop”, as you.");
+  });
+
+  it("rejects an exit proposal on an unpooled Home before writing a Request", async ({
+    storeFixture,
+  }) => {
+    const { run, door, database, service } = await setup(storeFixture);
+    const command = {
+      type: "browser.exit.set",
+      browserId: randomUUID(),
+      expectedVersion: 1,
+      setting: { kind: "proxy", source: "managed" },
+      idempotencyKey: randomUUID(),
+    } as const;
+    const propose = vi.spyOn(service, "propose");
+    await expect(dispatchCommand(run, command, door(run))).rejects.toMatchObject({
+      code: "not_found",
+      message: "That item is unavailable.",
+    });
+    expect(propose).toHaveBeenCalledOnce();
+    expect(await database.selectFrom("requests").select("id").execute()).toEqual([]);
+  });
+
+  it("keeps browser exit changes with the person even at Full access and honours the device use switch", async ({
+    storeFixture,
+  }) => {
+    const { database, f, run, door, ran, approveWithPresence, context, store } = await setup(
+      storeFixture,
+      { offersBrowserExits: () => true },
+    );
+    for (const [table, id] of [
+      ["threads", f.threadId],
+      ["runs", f.run.id],
+    ] as const)
+      await database
+        .updateTable(table)
+        .set({ accessMode: "full-access" })
+        .where("id", "=", id as never)
+        .execute();
+    const deviceId = await store.requireSelfDeviceId(
+      (
+        await database
+          .selectFrom("executionEnvironments")
+          .select("runnerId")
+          .where("id", "=", f.environmentId)
+          .executeTakeFirstOrThrow()
+      ).runnerId!,
+    );
+    const change = {
+      type: "browser.exit.set",
+      browserId: randomUUID(),
+      expectedVersion: 3,
+      setting: { kind: "device", deviceId, revision: 2 },
+      idempotencyKey: randomUUID(),
+    } as const;
+    expect(await door(run).admit(run, change)).toMatchObject({ answer: "ask" });
+    await database
+      .updateTable("devices")
+      .set({ accessPolicy: sql`access_policy || '{"use":false}'::jsonb` })
+      .where("id", "=", deviceId)
+      .execute();
+    await expect(dispatchCommand(run, change, door(run))).rejects.toThrow("Agents cannot ask");
+    await database
+      .updateTable("devices")
+      .set({ accessPolicy: sql`access_policy || '{"use":true}'::jsonb` })
+      .where("id", "=", deviceId)
+      .execute();
+    const requested = await dispatchCommand(run, change, door(run));
+    expect(requested).toMatchObject({ status: "pending" });
+    expect(ran).toHaveLength(0);
+    const requestId = (requested as { requestId: string }).requestId;
+    await expect(approveWithPresence(requestId)).rejects.toMatchObject({
+      reason: "presence-required",
+    });
+    expect(ran).toHaveLength(0);
+    await database
+      .updateTable("authSessions")
+      .set({ signedInAt: new Date() })
+      .where("id", "=", context.session!.id)
+      .execute();
+    expect(await approveWithPresence(requestId)).toMatchObject({ status: "done" });
+    expect(ran).toHaveLength(1);
+    expect(ran[0]?.command).toMatchObject({
+      type: change.type,
+      setting: change.setting,
+      expectedVersion: 3,
+    });
   });
 
   it("admits the same command now for a Run at Full access, opening no Request", async ({

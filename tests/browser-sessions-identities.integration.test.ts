@@ -93,6 +93,20 @@ run("Browser Sessions through a whole deployment", () => {
       ok: true,
       data: { sessionId, tabId: results[0]!.tabId, browserStarted: results[0]!.browserStarted },
     });
+    // A title can arrive between the first admission and a retry. Keep this
+    // deterministic even when Chromium has already delivered the first title.
+    const inventory = stack.host.browser.pageInventory(sessionId)!;
+    const firstTab = results[0]!.tabId;
+    const changed = new Map(inventory.records);
+    changed.set(firstTab, { ...changed.get(firstTab)!, title: "Title after commit" });
+    const metadata = vi
+      .spyOn(stack.host.browser, "pageInventory")
+      .mockReturnValueOnce({ ...inventory, records: changed });
+    try {
+      expect(await runtimeBrowserCommand(stack, commands[0]!)).toEqual(replay);
+    } finally {
+      metadata.mockRestore();
+    }
     const binding = await stack.host.store.getBrowserTabOpen(owner, commands[0]!.idempotencyKey);
     expect(binding).toMatchObject({
       chosenSessionId: sessionId,
