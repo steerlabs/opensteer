@@ -7,6 +7,7 @@ describe("signed Mac helper builds", () => {
     expect(signedMacHelpers.map((helper) => helper.script)).toEqual([
       "build-passwords-broker.ts",
       "build-dictation-helper.ts",
+      "build-apple-data-helper.ts",
     ]);
     const pkg = JSON.parse(await readFile("apps/desktop/package.json", "utf8")) as {
       scripts: Record<string, string>;

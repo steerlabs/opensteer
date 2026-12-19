@@ -89,6 +89,14 @@ import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { ComputerAppSetupGuide, dataGrantSettingsUrls } from "./computer-app-setup-guide.js";
 import { homedir, release } from "node:os";
+import { AppleDataHelper, appleDataShutdownStep } from "./apple-data/apple-data-helper.js";
+import {
+  askEarlierHelperGrants,
+  earlierDataGrantsToNotice,
+  markEarlierDataGrantsNoticed,
+  upgradeEarlierComputerUseHelper,
+} from "./apple-data/earlier-helper.js";
+import { appleDataHelperAppPath, bundledAppleDataHelperPath } from "./apple-data/paths.js";
 import { DictationService } from "./dictation/dictation-service.js";
 import { NativeDictationHelperClient } from "./dictation/helper-client.js";
 import { LocalWhisperDictationClient } from "./dictation/local-whisper-provider.js";
@@ -280,10 +288,8 @@ import {
 } from "./computer-use/computer-use-service.js";
 import { ComputerUsePermissionsPanel } from "./computer-use/computer-use-permissions-panel.js";
 import { ComputerAppSetupPanel } from "./computer-use/computer-app-setup-panel.js";
-import {
-  bundledComputerUseHelperPath,
-  computerUseHelperAppPath,
-} from "./computer-use/helper-paths.js";
+import { ensureHelperInstalled } from "./computer-use/helper-install.js";
+import { bundledComputerUseHelperPath } from "./computer-use/helper-paths.js";
 import {
   portableComputerUseHelperLocation,
   resolvePortableComputerUseHelper,
@@ -847,16 +853,56 @@ async function runDesktop(
   });
   void iphone.start().catch(() => reportEvent("desktop.iphone.unavailable"));
   const nativeHelpers = nativeHelpersEnabled(loaded.config);
-  const computerUse = new ComputerUseService({
-    ...(process.platform === "darwin" ? { macSession: localVisibility.macSession } : {}),
-    appBundleId: loaded.config.release.id,
-    appVersion: app.getVersion(),
-    bundledHelperPath: () =>
-      bundledComputerUseHelperPath({
+  const bundledComputerUseHelper = () =>
+    bundledComputerUseHelperPath({
+      developmentRoot: path.resolve(import.meta.dirname, "..", "..", ".."),
+      packaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+    });
+  // Once per Mac, whichever Opensteer updates first, and before either helper below starts:
+  // the Opensteer Computer Use from before Opensteer Apple Data is asked which data grants
+  // it held, every older copy still running is quit, and the screen-only one replaces it.
+  const upgradesEarlierHelper =
+    nativeHelpers && process.platform === "darwin" && loaded.config.mode !== "test";
+  const earlierHelperUpgrade = upgradeEarlierComputerUseHelper({
+    askGrants: (installed) =>
+      askEarlierHelperGrants({
+        bundledAppPath: bundledComputerUseHelper(),
+        clientVersion: app.getVersion(),
+        installed,
+        teamId: desktopComputerUseTeamId(app.isPackaged),
+      }),
+    enabled: upgradesEarlierHelper,
+    install: () =>
+      ensureHelperInstalled({
+        bundledAppPath: bundledComputerUseHelper(),
+        deadline: { at: Date.now() + 30_000 },
+        log: (event, fields) => reportEvent(event, fields),
+        teamId: desktopComputerUseTeamId(app.isPackaged),
+      }),
+    log: (event, fields) => reportEvent(event, fields),
+  });
+  // The Mac's own apps: Messages, Calendar, Contacts and Reminders.
+  const appleData = new AppleDataHelper({
+    beforeInstall: () => earlierHelperUpgrade,
+    bundledAppPath: () =>
+      bundledAppleDataHelperPath({
         developmentRoot: path.resolve(import.meta.dirname, "..", "..", ".."),
         packaged: app.isPackaged,
         resourcesPath: process.resourcesPath,
       }),
+    development: !app.isPackaged,
+    enabled: nativeHelpers && process.platform === "darwin",
+    log: (event, fields) => reportEvent(event, fields),
+  });
+  shutdown.add(appleDataShutdownStep(appleData));
+  const computerUse = new ComputerUseService({
+    ...(process.platform === "darwin" ? { appleData } : {}),
+    ...(process.platform === "darwin" ? { macSession: localVisibility.macSession } : {}),
+    appBundleId: loaded.config.release.id,
+    appVersion: app.getVersion(),
+    beforeInstall: () => earlierHelperUpgrade,
+    bundledHelperPath: bundledComputerUseHelper,
     // Windows and Linux launch the bundled `opensteer-computer-use` driver when none is
     // listening; a build without it reports computer use as unavailable, never a failed start.
     ...(process.platform === "win32" || process.platform === "linux"
@@ -2251,14 +2297,33 @@ async function runDesktop(
   const computerAppSetup = new ComputerAppSetupGuide({
     appIcon: (bundleId) => computerUse.appIcon(bundleId),
     appName: app.getName(),
-    dataGrants: () => computerUse.dataGrants(),
-    helperAppPath: computerUseHelperAppPath(),
+    dataGrants: () => appleData.dataGrants(),
+    helperAppPath: appleDataHelperAppPath(!app.isPackaged),
     log: (event, fields) => reportEvent(event, fields),
     openSettings: (grant) => shell.openExternal(dataGrantSettingsUrls[grant], { activate: true }),
     ownFullDiskAccess: () => probeFullDiskAccess(loaded.config.localExecution.nativeFsHelperBinary),
     panel: computerAppSetupPanel,
-    requestDataGrant: (grant) => computerUse.requestDataGrant(grant),
+    requestDataGrant: async (grant) => {
+      const grants = await appleData.requestDataGrant(grant);
+      computerUse.announceGrantsChanged();
+      return grants;
+    },
   });
+  // After the update: the grants the earlier helper held that Opensteer Apple Data does not
+  // yet, offered once. A Mac that never used Apple data recorded none and sees nothing.
+  if (upgradesEarlierHelper)
+    void earlierHelperUpgrade
+      .then(() => earlierDataGrantsToNotice({ dataGrants: () => appleData.dataGrants() }))
+      .then((grants) =>
+        computerAppSetup.offerMoved({
+          grants,
+          onSettled: () =>
+            void markEarlierDataGrantsNoticed().catch((error: unknown) =>
+              reportNonFatal("desktop.apple-data.earlier-notice-unsaved", error),
+            ),
+        }),
+      )
+      .catch((error: unknown) => reportNonFatal("desktop.apple-data.earlier-notice-failed", error));
   const detachSetupOffers = computerUse.supported
     ? computerUse.attachDataPermissionOffers((input) => computerAppSetup.offerForAgent(input))
     : () => undefined;

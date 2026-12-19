@@ -91,7 +91,11 @@ export function pluginSections(
           label: needs.title,
           ...(needs.detail ? { detail: needs.detail } : {}),
         });
-      if (source.target.source.kind === "device" && source.decision === "allow")
+      if (
+        source.target.source.kind === "device" &&
+        source.decision === "allow" &&
+        (!source.needs || source.needsPermission)
+      )
         rows.push(...(options.localRows?.(source.target.source.deviceId) ?? []));
     }
     sections.push({

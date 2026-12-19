@@ -1,5 +1,6 @@
 import {
   AgentConnectionIdSchema,
+  builtinPluginUpdate,
   DeviceFactsSchema,
   emptyDeviceFacts,
   toolScopeOf,
@@ -57,18 +58,15 @@ export async function accessView(
           ? []
           : (await new AgentConnectionStore(tx).list(owner)).slice(0, 200);
       // A Mac always has apps to control. Another computer has them once its Runner says so.
-      const computerUse = new Set(
-        (
-          await tx
-            .selectFrom("deviceDrivers")
-            .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
-            .select("deviceDrivers.deviceId")
-            .where("deviceDrivers.role", "=", "self")
-            .where("deviceDrivers.detachedAt", "is", null)
-            .where(sql<boolean>`runners.module_descriptors ? 'integrations'`)
-            .execute()
-        ).map((row) => row.deviceId),
-      );
+      const drivers = await tx
+        .selectFrom("deviceDrivers")
+        .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+        .select(["deviceDrivers.deviceId", "runners.capabilities"])
+        .where("deviceDrivers.role", "=", "self")
+        .where("deviceDrivers.detachedAt", "is", null)
+        .where(sql<boolean>`runners.module_descriptors ? 'integrations'`)
+        .execute();
+      const computerUse = new Map(drivers.map((row) => [row.deviceId, row.capabilities]));
       const reaches = (target: AccessTarget) => reachesAccessTarget(grant, target, rows);
       const also = (target: AccessTarget) =>
         agents
@@ -109,21 +107,33 @@ export async function accessView(
           const target = { kind: "plugin" as const, pluginId: def.id, source };
           if (!reaches(target)) continue;
           ids.push(def.id);
+          // The connection remains this built-in's installation. Grants and the Messages
+          // channel share its identity and the access compiler owns its rule.
           const row = local.find((r) => r.integrationDefinitionId === def.id);
           const own = row?.computerRule ?? null;
-          const plugin = plugins.get(def.id) ?? {
+          const plugin: AccessPluginView = plugins.get(def.id) ?? {
             pluginId: def.id,
             name: def.name,
             icon: null,
             fromDevice: true,
             revision,
             sources: [],
-            tools: def.config.operations.map((op) => ({
+            tools: [],
+          };
+          plugin.tools ??= [];
+          const capable = computerUse.get(deviceId)?.includes("builtin-plugins-v1");
+          for (const op of capable ? (row?.builtinOperations ?? []) : []) {
+            const existing = plugin.tools.find((tool) => tool.name === op.name);
+            if (existing) {
+              if (op.effect === "write") existing.readOnly = false;
+              continue;
+            }
+            plugin.tools.push({
               name: op.name,
               title: op.title,
               readOnly: op.effect === "read",
-            })),
-          };
+            });
+          }
           const permission =
             def.id === "apple-calendar"
               ? permissions.calendars
@@ -137,9 +147,10 @@ export async function accessView(
             own,
             decision: thingDecision(ruled, platform, def.id, own),
             tools: toolScopeOf(row?.computerAccess ?? "read-write", row?.computerTools),
-            needs:
-              permission && permission !== "granted"
-                ? { title: `Allow ${def.name} on ${name}`, detail: null }
+            needs: !capable
+              ? { kind: "update", title: builtinPluginUpdate(platform), detail: null }
+              : permission && permission !== "granted"
+                ? { kind: "permission", title: `Allow ${def.name} on ${name}`, detail: null }
                 : null,
             agents: also(target),
           });

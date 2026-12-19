@@ -211,47 +211,6 @@ enum Wire {
     let cleanupConfirmed: Bool
   }
 
-  /// `data.status` and `data.request`: every grant, as it stands now.
-  struct DataStatusResult: Encodable {
-    let grants: DataGrants
-  }
-
-  /// `data.request` names the one grant the person at this Mac is allowing.
-  struct DataRequestParams: Decodable {
-    let grant: DataGrant
-  }
-
-  /// `data.invoke`: one operation of an app the helper serves, with the
-  /// access the Host resolved and the contract it expects this build to have.
-  struct IMessagePollParams: Decodable, Sendable {
-    let accountId: String
-    let after: IMessagePosition
-    let limit: Int
-    let owner: String
-  }
-
-  struct IMessageSendParams: Decodable, Sendable {
-    let accountId: String
-    let key: String
-    let owner: String
-    let text: String
-    let to: String
-  }
-
-  struct DataInvokeParams: Codable, Sendable, Equatable {
-    var scratchDirectory: String? = nil
-    let access: DataAccess
-    let arguments: [String: JSONValue]
-    let contract: String
-    let definitionId: String
-    let effect: DataEffect
-    let operation: String
-  }
-
-  struct DataInvokeResult: Encodable {
-    let value: JSONValue
-  }
-
   /// `session.close` answers with an empty object, which the schema is strict
   /// about: there is nothing to say beyond the absence of an error.
   struct EmptyResult: Encodable {

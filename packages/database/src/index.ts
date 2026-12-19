@@ -4,6 +4,7 @@ export { directDriverSlot } from "./device-driver-routing.js";
 export * from "./access-rule-store.js";
 export {
   prepareDeviceDefinition,
+  saveBuiltinOperations,
   devicePlugins,
   deviceRules,
   ruledDevice,

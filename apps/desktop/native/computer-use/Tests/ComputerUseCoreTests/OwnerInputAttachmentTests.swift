@@ -649,7 +649,7 @@ final class OwnerInputAttachmentTests: XCTestCase {
         connection.close()
         Darwin.close(pair[1])
       }
-      var params: [String: Any] = ["protocolVersion": 11, "ownerViewVersion": 3]
+      var params: [String: Any] = ["protocolVersion": 13, "ownerViewVersion": 3]
       if let offer {
         params["ownerInputVersion"] = offer
         params["videoProfile"] = offer

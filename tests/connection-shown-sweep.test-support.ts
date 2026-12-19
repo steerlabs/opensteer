@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
 import { stateAreas } from "../packages/agent-tools/src/tools/index.js";
 import type { AgentGrant } from "../packages/core/src/index.js";
-import { createHelperAppProvider } from "../apps/runner/src/index.js";
 import { localNamespace } from "../apps/host/src/plugins/provider-names.js";
 import { connectAgent } from "../apps/host/src/runtime/connected-agent.test-support.js";
 import { seedDeviceApproval } from "../apps/host/src/mcp/device-approvals.test-support.js";
@@ -202,10 +201,7 @@ export function createConnectionShownHarness(
         host,
         // Reminders is on the Mac too, never approved, its macOS permission not given: what an
         // agent holding something else there must learn nothing of.
-        [
-          createHelperAppProvider("apple-calendar", helper.port),
-          createHelperAppProvider("apple-reminders", helper.port),
-        ],
+        [helper.provider("apple-calendar"), helper.provider("apple-reminders")],
         { statusIntervalMs: 200 },
       ),
     );

@@ -38,6 +38,7 @@ export type MachineAccessView = NonNullable<MachineSummary["access"]>;
 
 /** The Runner registry row this projection needs. */
 export interface MachineRunnerInput {
+  readonly capabilities?: readonly string[];
   readonly deviceProfile: RunnerDeviceProfile | null;
   readonly phoneUpdate?: "downloading" | "installing" | "awaiting-user" | "failed" | null;
   readonly updateRequired?: "agent-phone-outdated" | "runner-outdated" | null;
@@ -889,6 +890,12 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
       drivers: [...drivers],
       phoneDisplay,
       capabilities: deviceCapabilities({
+        builtinUpdate:
+          selfRunnerId &&
+          !runners.get(selfRunnerId)?.capabilities?.includes("builtin-plugins-v1") &&
+          (device.platform === "macos" || device.platform === "ios")
+            ? device.platform
+            : null,
         main: device.kind === "home",
         phoneDisplay: phoneDisplay ? { control: phoneDisplay.control, access: phoneAccess } : null,
         policy: device.accessPolicy,

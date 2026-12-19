@@ -70,5 +70,5 @@ const { Client } = require("pg");
 export OPENSTEER_TEST_DATABASE_URL="postgres://opensteer@127.0.0.1:$port/opensteer"
 export OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL="postgres://opensteer@127.0.0.1:$port/opensteer_control_plane"
 cd "$root"
-pnpm exec tsx scripts/generate-apple-data-contracts.ts
+pnpm exec tsx scripts/generate-apple-data-tools.ts
 pnpm test:integration -- --config apps/mobile/modules/iphone-apps/journey/vitest.config.ts

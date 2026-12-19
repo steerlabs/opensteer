@@ -406,7 +406,7 @@ final class BackgroundInputLiveTests: XCTestCase {
     let executable = output.appendingPathComponent("OwnerViewHelper")
     let source = package.appendingPathComponent("Tests/Fixtures/OwnerViewHelper/OwnerViewHelper.swift")
     // SwiftPM's automatic libraries expose modules and target objects, not standalone archives.
-    let objects = try ["ComputerUseCore", "OpensteerAppleData"].flatMap { target in
+    let objects = try ["ComputerUseCore", "OpensteerHelperWire"].flatMap { target in
       try FileManager.default.contentsOfDirectory(
         at: products.appendingPathComponent("\(target).build"), includingPropertiesForKeys: nil
       ).filter { $0.pathExtension == "o" }.map(\.path).sorted()

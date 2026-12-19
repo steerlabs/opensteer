@@ -18,9 +18,10 @@ import {
   type HostToRunnerMessage,
   type RunFileTransfer,
 } from "@opensteer/protocol";
-import { ComputerAppError, RunFiles, type ComputerAppProvider } from "@opensteer/runner";
+import { ComputerAppError, RunFiles } from "@opensteer/runner";
 import type WebSocket from "ws";
 import {
+  type TestAppProvider,
   connectComputerAppMachine,
   integrationGateway,
   pluginCall,
@@ -43,7 +44,7 @@ let database: Awaited<ReturnType<typeof createMachineAccessDatabase>> | undefine
 let databaseUrl = "postgres://unconfigured";
 const photo = Buffer.from("the exact bytes of a photo");
 
-function messagesProvider(received: Buffer[]): ComputerAppProvider {
+function messagesProvider(received: Buffer[]): TestAppProvider {
   return {
     definitionId: "apple-messages",
     async inspect() {
@@ -54,8 +55,7 @@ function messagesProvider(received: Buffer[]): ComputerAppProvider {
         state: "ready" as const,
       }));
     },
-    async invoke(name, args, _signal, invocation) {
-      const directory = invocation.scratchDirectory;
+    async call(name, args, _signal, directory) {
       if (!directory) throw new Error("The Runner gave this call no scratch directory");
       if (name === "export_attachment") {
         await writeFile(join(directory, "IMG_1.HEIC"), photo);

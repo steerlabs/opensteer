@@ -584,7 +584,7 @@ describe("what the iPhone app is built from", () => {
     const readers = [
       "apps/mobile/app.config.ts",
       "apps/mobile/fingerprint.config.cjs",
-      "scripts/generate-apple-data-contracts.ts",
+      "scripts/generate-apple-data-tools.ts",
       ...plugins,
     ];
     const referenced = new Set<string>();
@@ -598,7 +598,7 @@ describe("what the iPhone app is built from", () => {
     expect(referenced).toContain("packages/apple-dictation");
     for (const dir of referenced) expect(inputs).toContain(dir);
     for (const dir of BUILD_INPUT_PACKAGES) expect(inputs).toContain(dir);
-    expect(inputs).toContain("scripts/generate-apple-data-contracts.ts");
+    expect(inputs).toContain("scripts/generate-apple-data-tools.ts");
   });
 });
 

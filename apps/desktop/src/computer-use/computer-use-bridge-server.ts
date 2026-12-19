@@ -18,8 +18,11 @@ import { createConnection } from "node:net";
 import { once } from "node:events";
 import { closeHttpServerNow, refuseConnection } from "@opensteer/shared/httpServer";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
+import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
 import type { IntegrationAccess } from "@opensteer/integration-core/access";
+import { parseComputerAppConfig } from "@opensteer/integration-core/computer-app";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
+import { z } from "zod";
 import {
   DisplayAckSchema,
   displayMaxEnvelopeBytes,
@@ -37,14 +40,18 @@ import {
   type ComputerViewNativeRequest,
   type DesktopUseComputerViewInput,
   ComputerUseBridgeFrameSchema,
+  AppleDataBridgeMethodSchema,
+  AppleDataHelperRequestSchema,
   ComputerUseDataAppIdSchema,
-  ComputerUseDataInvokeParamsSchema,
+  type AppleDataBridgeMethod,
+  type AppleDataPluginsMcpParams,
   ComputerUseHelperRequestSchema,
   ComputerUseSessionIdSchema,
   computerUseBridgeMaxFrameBytes,
   computerUseBridgeDriverHeader,
   computerUseBridgeMacSessionHeader,
   computerUseBridgeOwnerInputHeader,
+  computerUseBridgePluginsHeader,
   macSessionProblem,
   computerUseBridgeVideoProfileHeader,
   computerUseRequestMayHaveEffect,
@@ -124,13 +131,40 @@ export interface ComputerUseBridgeHelperPort {
    * that was never set up, and from what it last said while it is asleep.
    */
   readinessPermissions(options: ComputerUseHelperRequestOptions): Promise<ComputerUsePermissions>;
-  /** The data grants, read the same way as `readinessPermissions`. */
-  readinessDataGrants(options: ComputerUseHelperRequestOptions): Promise<ComputerUseDataGrants>;
   request<Method extends ComputerUseHelperMethod>(
     method: Method,
     params: unknown,
     options?: ComputerUseHelperRequestOptions,
   ): Promise<ComputerUseHelperResult<Method>>;
+}
+
+/** One `plugins.mcp` call, which can be stopped before it starts a change. */
+export interface AppleDataPluginCall {
+  readonly answer: Promise<unknown>;
+  /**
+   * Makes sure the call starts no change from now on. True when nothing of it can still change
+   * anything: it never reached the helper, the helper stopped it before a change, or it ended.
+   * False when a change is under way, or when that cannot be known.
+   */
+  stop(): Promise<boolean>;
+}
+
+/** The Mac's app data, held by `Opensteer Apple Data` and reached beside computer use. */
+export interface AppleDataBridgePort {
+  /** The grants, read the same way as `readinessPermissions`. */
+  readinessDataGrants(options: { readonly deadline: number }): Promise<ComputerUseDataGrants>;
+  /** Whether `plugins.mcp` has a helper here to answer it; absent where there is none. */
+  servesPlugins?(): Promise<boolean>;
+  /** One `plugins.mcp` call that can be stopped; absent where there is no helper to stop it. */
+  pluginCall?(
+    params: unknown,
+    options: { readonly deadline: number; readonly signal?: AbortSignal },
+  ): AppleDataPluginCall;
+  request(
+    method: AppleDataBridgeMethod,
+    params: unknown,
+    options: { readonly deadline: number },
+  ): Promise<unknown>;
 }
 
 /**
@@ -656,6 +690,7 @@ export interface ComputerUseBridgeServerOptions {
   readonly passwords?: PasswordsAuthorityPort;
   /** How long past a deadline to wait; `computerUseBridgeGraceMs` unless a test shortens it. */
   readonly graceMs?: number;
+  readonly appleData: AppleDataBridgePort;
   readonly helper: ComputerUseBridgeHelperPort;
   readonly log?: (event: string, fields?: Readonly<Record<string, string>>) => void;
   readonly now?: () => number;
@@ -711,6 +746,8 @@ interface BridgeOwner {
   readonly videoProfile: 1 | undefined;
   /** The Runner opted in to the v12 driver description on `permissions.get`. */
   readonly reportDriver: boolean;
+  /** The Runner opted in to `pluginsMcp` on `data.status`. */
+  readonly reportPlugins: boolean;
   /** The newest in-flight open epoch for each public session ID. */
   readonly opening: Map<ComputerUseSessionId, number>;
   /** A non-user stop received before its repeat-open response. */
@@ -721,6 +758,8 @@ interface BridgeOwner {
   sessionEpoch: number;
   readonly pendingActs: Map<ComputerUseSessionId, Set<Promise<unknown>>>;
   readonly passwords: Set<string>;
+  /** This connection's `plugins.mcp` calls under way, by request id: what `plugins.cancel` stops. */
+  readonly pluginCalls: Map<number, AppleDataPluginCall>;
   iphone?: DesktopIphoneRunnerConnection | undefined;
 }
 
@@ -765,6 +804,7 @@ export class ComputerUseBridgeServer {
   readonly #helper: ComputerUseBridgeHelperPort;
   readonly #httpServer: HttpServer;
   readonly #log: NonNullable<ComputerUseBridgeServerOptions["log"]>;
+  readonly #appleData: AppleDataBridgePort;
   readonly #onDataPermissionRequired: ComputerUseBridgeServerOptions["onDataPermissionRequired"];
   #closing: Promise<void> | null = null;
   #listening: Promise<unknown> | null = null;
@@ -1122,6 +1162,7 @@ export class ComputerUseBridgeServer {
     this.#graceMs = options.graceMs ?? computerUseBridgeGraceMs;
     this.#helper = options.helper;
     this.#log = options.log ?? (() => undefined);
+    this.#appleData = options.appleData;
     this.#onDataPermissionRequired = options.onDataPermissionRequired;
     this.#now = options.now ?? Date.now;
     this.#leaseNow = options.now ?? (() => performance.now());
@@ -1213,6 +1254,7 @@ export class ComputerUseBridgeServer {
           request.headers[iphoneRunnerBridgeHeader] === "1",
           request.headers[computerUseBridgeMacSessionHeader] === "1",
           request.headers[computerUseBridgeDriverHeader] === "12",
+          request.headers[computerUseBridgePluginsHeader] === "1",
         );
       });
     });
@@ -1286,6 +1328,7 @@ export class ComputerUseBridgeServer {
     iphoneScreen: boolean,
     reportMacSession: boolean,
     reportDriver = false,
+    reportPlugins = false,
   ): void {
     // The owner is the connection's identity for ownership and its liveness
     // fence in one object: `alive` is what tells an answer that arrived after
@@ -1300,11 +1343,13 @@ export class ComputerUseBridgeServer {
       ownerInputVersion,
       videoProfile,
       reportDriver,
+      reportPlugins,
       opening: new Map(),
       openingStops: new Map(),
       sessionEpoch: 0,
       pendingActs: new Map(),
       passwords: new Set(),
+      pluginCalls: new Map(),
     };
     if (iphoneScreen)
       owner.iphone = this.#iphone?.connect((event) => {
@@ -1732,6 +1777,19 @@ export class ComputerUseBridgeServer {
       );
       return;
     }
+    const appleDataMethod = AppleDataBridgeMethodSchema.safeParse(method);
+    if (appleDataMethod.success) {
+      await this.#handleAppleData(
+        owner,
+        id,
+        appleDataMethod.data,
+        params,
+        deadline,
+        answer,
+        refuse,
+      );
+      return;
+    }
     if (this.#secureCleanupFences(method) && this.#ownership.hasSecureCleanup()) {
       refuse("busy", "Secure Locked Use cleanup is still in progress on this Mac.");
       return;
@@ -2035,12 +2093,6 @@ export class ComputerUseBridgeServer {
       } else this.#refuseWith(refuse, method, params, outcome);
       return;
     }
-    if (method === "data.status") {
-      const outcome = await this.#within(this.#helper.readinessDataGrants({ deadline }), deadline);
-      if (outcome.kind === "answer") answer({ grants: outcome.value });
-      else this.#refuseWith(refuse, method, params, outcome);
-      return;
-    }
     if (
       request.data.method === "session.act" &&
       request.data.params.actions.some(
@@ -2317,13 +2369,6 @@ export class ComputerUseBridgeServer {
     }
     const code = late ? "late" : asFailure(outcome.kind === "refused" ? outcome.error : null).code;
     this.#log("desktop.computer-use.bridge-request-failed", { code, method });
-    if (method === "data.invoke" && code === "permission-required") {
-      const invoked = ComputerUseDataInvokeParamsSchema.safeParse(params);
-      const app = ComputerUseDataAppIdSchema.safeParse(invoked.data?.definitionId);
-      if (invoked.success && app.success) {
-        this.#onDataPermissionRequired?.({ access: invoked.data.access, definitionId: app.data });
-      }
-    }
     this.#refuseWith(refuse, method, params, outcome);
     deliverStoppedOpen();
     // Fence the binding after the Runner reads the refusal. The helper has
@@ -2335,6 +2380,70 @@ export class ComputerUseBridgeServer {
         params: { reason: "app-quit", sessionId, unconfirmed: true },
       });
     }
+  }
+
+  /** One request of `Opensteer Apple Data`, which no computer use session or epoch concerns. */
+  async #handleAppleData(
+    owner: BridgeOwner,
+    id: number,
+    method: AppleDataBridgeMethod,
+    params: unknown,
+    deadline: number,
+    answer: (result: unknown) => void,
+    refuse: (code: ComputerUseErrorCode, message: string) => void,
+  ): Promise<void> {
+    const request = AppleDataHelperRequestSchema.safeParse({ id: 0, method, params });
+    if (!request.success) {
+      refuse("failed", "Opensteer could not read that request.");
+      return;
+    }
+    if (request.data.method === "plugins.cancel") {
+      // The id is this connection's, never the helper's: only a call this connection sent is
+      // stopped, and one no longer held here can no longer be vouched for.
+      const call = owner.pluginCalls.get(request.data.params.requestId);
+      answer({ stopped: call ? await call.stop() : false });
+      return;
+    }
+    const work = async (): Promise<unknown> => {
+      this.#assertAdmitted(owner, method);
+      if (method === "plugins.mcp") {
+        // Held from the frame's arrival, so a `plugins.cancel` read after it always finds it.
+        // The connection going stops it too.
+        const call = this.#appleData.pluginCall?.(request.data.params, {
+          deadline,
+          signal: owner.lifetime.signal,
+        }) ?? {
+          answer: this.#appleData.request(method, request.data.params, { deadline }),
+          stop: async () => false,
+        };
+        owner.pluginCalls.set(id, call);
+        try {
+          return await call.answer;
+        } finally {
+          if (owner.pluginCalls.get(id) === call) owner.pluginCalls.delete(id);
+        }
+      }
+      if (method !== "data.status")
+        return await this.#appleData.request(method, request.data.params, { deadline });
+      const [grants, plugins] = await Promise.all([
+        this.#appleData.readinessDataGrants({ deadline }),
+        owner.reportPlugins ? this.#appleData.servesPlugins?.() : false,
+      ]);
+      return { grants, ...(plugins ? { pluginsMcp: 1 } : {}) };
+    };
+    const outcome = await this.#within(work(), deadline);
+    if (outcome.kind === "answer") {
+      const missing =
+        request.data.method === "plugins.mcp"
+          ? pluginCallMissingGrant(request.data.params, outcome.value)
+          : null;
+      if (missing) this.#onDataPermissionRequired?.(missing);
+      answer(outcome.value);
+      return;
+    }
+    const code = outcome.kind === "late" ? "late" : asFailure(outcome.error).code;
+    this.#log("desktop.computer-use.bridge-request-failed", { code, method });
+    this.#refuseWith(refuse, method, params, outcome);
   }
 
   #refuseWith(
@@ -2511,6 +2620,44 @@ function iphoneFailureDetail(code: string): {
     default:
       return { code: "failed", message: `iPhone: ${code}.` };
   }
+}
+
+const PermissionRequiredReplySchema = z.object({
+  message: z.object({
+    result: z.object({
+      isError: z.literal(true),
+      structuredContent: z.object({
+        error: z.object({ code: z.literal("permission-required") }),
+      }),
+    }),
+  }),
+});
+const PluginToolCallSchema = z.object({
+  method: z.literal("tools/call"),
+  params: z.object({ name: z.string() }),
+});
+
+/**
+ * The app and access a plugin call needed and macOS does not allow yet. The
+ * refusal is an ordinary tool result, so it is found by looking; which access
+ * it was follows from the tool, whose effect the catalog names.
+ */
+function pluginCallMissingGrant(
+  request: AppleDataPluginsMcpParams,
+  reply: unknown,
+): { readonly access: IntegrationAccess; readonly definitionId: ComputerUseDataAppId } | null {
+  if (!PermissionRequiredReplySchema.safeParse(reply).success) return null;
+  const app = ComputerUseDataAppIdSchema.safeParse(request.pluginId);
+  const call = PluginToolCallSchema.safeParse(request.message);
+  const definition = app.success ? getDeviceDefinition(app.data) : undefined;
+  if (!app.success || !call.success || !definition) return null;
+  const operation = parseComputerAppConfig(definition).operations.find(
+    ({ name }) => name === call.data.params.name,
+  );
+  return {
+    access: operation?.effect === "read" ? "read" : "read-write",
+    definitionId: app.data,
+  };
 }
 
 function asFailure(error: unknown): {

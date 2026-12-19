@@ -5,8 +5,9 @@ import { IphoneAppsController } from "../iphone-apps/controller.js";
 import { createFakeIphoneApps } from "../iphone-apps/fake-bridge.js";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import { DeviceIdSchema } from "@opensteer/core";
 import { MockHostClient } from "@opensteer/client/mock";
-import type { HostClient } from "@opensteer/client/host";
+import { HostClientRequestError, type HostClient } from "@opensteer/client/host";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
 
 /*
@@ -631,4 +632,207 @@ it("offers iOS permission and limited pickers only on this phone’s own source"
   } finally {
     controller.dispose();
   }
+});
+
+it("shows a built-in update need as plain text without OS permission buttons on mobile", async () => {
+  const home = await host(true);
+  const phone = (await home.getAccess()).devices[2]!;
+  const get = home.getAccess.bind(home);
+  vi.spyOn(home, "getAccess").mockImplementation(async (signal) => {
+    const view = await get(signal);
+    return {
+      ...view,
+      plugins: view.plugins.map((plugin) =>
+        plugin.pluginId !== "apple-contacts"
+          ? plugin
+          : {
+              ...plugin,
+              tools: [],
+              sources: plugin.sources.map((source) =>
+                source.source.kind === "device" && source.source.deviceId === phone.deviceId
+                  ? {
+                      ...source,
+                      needs: {
+                        kind: "update" as const,
+                        title: "Update Opensteer on this iPhone",
+                        detail: null,
+                      },
+                    }
+                  : source,
+              ),
+            },
+      ),
+    };
+  });
+  const { bridge, device } = createFakeIphoneApps({ runnerId: phone.deviceId });
+  device.enrolledTo({ deploymentId: "dep_fixture", name: phone.name });
+  const controller = new IphoneAppsController({
+    bridge,
+    shownApprovals: { read: async () => [], write: async () => undefined },
+  });
+  await controller.load();
+  try {
+    await render(
+      <IphoneAppsProvider controller={controller}>{detail("apple-contacts")}</IphoneAppsProvider>,
+    );
+    await until(() => has(undefined, phone.name), "phone source");
+    await press(undefined, phone.name);
+    await until(() => has(undefined, "Update Opensteer on this iPhone"), "update need shown");
+    expect(row(page(), (r) => r.label === "Update Opensteer on this iPhone")).toMatchObject({
+      kind: "status",
+      tone: "attention",
+    });
+    expect(has(undefined, "Set up")).toBe(false);
+    expect(has(undefined, "Allow on this iPhone")).toBe(false);
+  } finally {
+    controller.dispose();
+  }
+});
+
+const studioMac = DeviceIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111");
+const macBookPro = DeviceIdSchema.parse("rnr_33333333-3333-4333-8333-333333333333");
+
+it("manages server installations per computer on mobile: add, start/stop, secrets, remove, and refusal", async () => {
+  const home = await host();
+  // Set the secret on Mac mini first so we can confirm the second computer's sheet lists its own unset state.
+  await home.dispatch({
+    type: "plugins.server.secrets.set",
+    pluginId: "plg_notes_search",
+    deviceId: studioMac,
+    secrets: { NOTES_TOKEN: "sk-studio-only" },
+    idempotencyKey: "seed-studio-secret",
+  });
+  const dispatch = vi.spyOn(home, "dispatch");
+  const secretsList = vi.fn(home.rpc["plugins.server.secrets.list"]);
+  Object.defineProperty(home.rpc, "plugins.server.secrets.list", {
+    configurable: true,
+    value: secretsList,
+  });
+  await render(detail("plg_notes_search"));
+  await until(() => has(undefined, "Add to another computer"), "server section loaded");
+
+  // Add to Alex's MacBook Pro via the picker sheet.
+  await press(undefined, "Add to another computer");
+  await until(() => has("Add to a computer", "Alex's MacBook Pro"), "computer picker opened");
+  await press("Add to a computer", "Alex's MacBook Pro");
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "plugins.server.install",
+      pluginId: "plg_notes_search",
+      deviceId: macBookPro,
+    }),
+  );
+
+  // Two server sections now exist, one per computer, each with its own Stop and Change secrets.
+  await until(
+    () => page().sections.some((section) => section.key === `server:${macBookPro}`),
+    "second computer section appeared",
+  );
+  const second = () => page().sections.find((section) => section.key === `server:${macBookPro}`)!;
+  const secondStop = second().rows.find((candidate) => candidate.label === "Stop");
+  if (secondStop?.kind !== "button") throw new Error("Missing Stop on second computer");
+  await act(async () => secondStop.onPress());
+  expect(dispatch).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      type: "plugins.server.stop",
+      pluginId: "plg_notes_search",
+      deviceId: macBookPro,
+    }),
+  );
+
+  // Change secrets for the second computer passes its deviceId on both list and set, and shows its own unset state.
+  const secondSecrets = second().rows.find((candidate) => candidate.label === "Change secrets");
+  if (secondSecrets?.kind !== "button")
+    throw new Error("Missing Change secrets on second computer");
+  await act(async () => secondSecrets.onPress());
+  const secretSheet = "Notes search’s secrets · Alex's MacBook Pro";
+  await until(() => has(secretSheet, "Save"), "per-computer secrets sheet opened");
+  expect(secretsList).toHaveBeenCalledWith({
+    pluginId: "plg_notes_search",
+    deviceId: macBookPro,
+  });
+  expect(has(secretSheet, "Notes API token · not set")).toBe(true);
+  await enter(secretSheet, "Notes API token · not set", "sk-mobile-macbook");
+  await press(secretSheet, "Save");
+  expect(dispatch).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      type: "plugins.server.secrets.set",
+      pluginId: "plg_notes_search",
+      deviceId: macBookPro,
+      secrets: { NOTES_TOKEN: "sk-mobile-macbook" },
+    }),
+  );
+
+  // Opening Mac mini's secrets passes Mac mini's deviceId and shows its stored state without "· not set".
+  const first = () => page().sections.find((section) => section.key === `server:${studioMac}`)!;
+  const firstSecrets = first().rows.find((candidate) => candidate.label === "Change secrets");
+  if (firstSecrets?.kind !== "button") throw new Error("Missing Change secrets on first computer");
+  await act(async () => firstSecrets.onPress());
+  const firstSecretSheet = "Notes search’s secrets · Mac mini";
+  await until(() => has(firstSecretSheet, "Notes API token"), "first computer secrets loaded");
+  expect(secretsList).toHaveBeenLastCalledWith({
+    pluginId: "plg_notes_search",
+    deviceId: studioMac,
+  });
+  expect(has(firstSecretSheet, "Notes API token · not set")).toBe(false);
+  await act(async () => page(firstSecretSheet).sheet!.onClose());
+
+  // Remove from the second computer dispatches uninstall with deviceId.
+  const secondRemove = second().rows.find((candidate) => candidate.label === "Remove");
+  if (secondRemove?.kind !== "button") throw new Error("Missing Remove on second computer");
+  await act(async () => secondRemove.onPress());
+  expect(dispatch).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      type: "plugins.server.uninstall",
+      pluginId: "plg_notes_search",
+      deviceId: macBookPro,
+    }),
+  );
+  await until(
+    () => !page().sections.some((section) => section.key === `server:${macBookPro}`),
+    "second computer removed",
+  );
+
+  // Home refusal is shown in the sheet footer with the Home's own words.
+  const refusalReason = "This plugin runs on linux. Choose a compatible computer.";
+  dispatch.mockRejectedValueOnce(
+    new HostClientRequestError({
+      code: "conflict",
+      message: refusalReason,
+      provenance: "host",
+      status: 409,
+    }),
+  );
+  await press(undefined, "Add to another computer");
+  await until(() => has("Add to a computer", "Alex's MacBook Pro"), "computer picker reopened");
+  await press("Add to a computer", "Alex's MacBook Pro");
+  await until(
+    () =>
+      page("Add to a computer").sections.some((section) => section.footer?.text === refusalReason),
+    "Home refusal shown in picker footer",
+  );
+  expect(studioMac).toBeTruthy();
+});
+
+it("omits Add and Remove for a launch server with multiple: false on mobile", async () => {
+  const home = await host();
+  const originalGet = home.rpc["plugins.get"];
+  Object.defineProperty(home.rpc, "plugins.get", {
+    configurable: true,
+    value: async (input: Parameters<typeof originalGet>[0]) => {
+      const result = await originalGet(input);
+      if (!result.ok || !result.data.server) return result;
+      return {
+        ...result,
+        data: {
+          ...result.data,
+          server: { ...result.data.server, kind: "launch", multiple: false },
+        },
+      };
+    },
+  });
+  await render(detail("plg_notes_search"));
+  await until(() => has(undefined, "Stop"), "single-computer server loaded");
+  expect(has(undefined, "Add to another computer")).toBe(false);
+  expect(has(undefined, "Remove from Mac mini")).toBe(false);
 });

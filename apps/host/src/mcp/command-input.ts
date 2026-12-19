@@ -145,6 +145,13 @@ export function commandInputSources(
       ? "discover → plugin detail item.requirements"
       : "opensteer_plugin_list → plugins[].requirements";
     from("pluginId", plugin);
+    if (type.startsWith("plugins.server.") && type !== "plugins.server.install")
+      from(
+        "deviceId",
+        connected
+          ? "discover → plugin detail item.server.installations[].deviceId"
+          : "opensteer_plugin_list → plugins[].server.installations[].deviceId",
+      );
     if (type === "plugin.oauthApp.save")
       from(
         "input.clientId",

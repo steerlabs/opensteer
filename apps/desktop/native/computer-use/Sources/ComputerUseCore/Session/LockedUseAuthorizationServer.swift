@@ -28,9 +28,10 @@ final class LockedUseAuthorizationServer: @unchecked Sendable {
   }
 
   private let coordinator: LockedUseCoordinator
+  // macOS runs its authorization hosts as a user of their own.
   private let verifier = MacOSSigning.PeerVerifier(
     rule: .codeRequirement(authorizationHostRequirement),
-    subsystem: "com.opensteer.computer-use.locked-use.authorization")
+    subsystem: "com.opensteer.computer-use.locked-use.authorization", user: nil)
   private let queue = DispatchQueue(
     label: "com.opensteer.computer-use.locked-use.authorization", qos: .userInitiated)
   private let lock = NSLock()

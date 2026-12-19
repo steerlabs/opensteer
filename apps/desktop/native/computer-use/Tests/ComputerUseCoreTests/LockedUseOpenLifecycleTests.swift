@@ -37,7 +37,7 @@ final class LockedUseOpenLifecycleTests: XCTestCase {
     runtime.receive(
       connection: pair.connection,
       frame: Data(
-        #"{"id":1,"method":"hello","params":{"clientVersion":"test","protocolVersion":11,"lockedUseVersion":1}}"#
+        #"{"id":1,"method":"hello","params":{"clientVersion":"test","protocolVersion":13,"lockedUseVersion":1}}"#
           .utf8))
     _ = try await readFrame(pair.client)
     await Task.yield()
@@ -77,7 +77,7 @@ final class LockedUseOpenLifecycleTests: XCTestCase {
     runtime.receive(
       connection: pair.connection,
       frame: Data(
-        #"{"id":1,"method":"hello","params":{"clientVersion":"test","protocolVersion":11,"lockedUseVersion":1}}"#
+        #"{"id":1,"method":"hello","params":{"clientVersion":"test","protocolVersion":13,"lockedUseVersion":1}}"#
           .utf8))
     _ = try await readFrame(pair.client)
     await Task.yield()
@@ -133,7 +133,7 @@ final class LockedUseOpenLifecycleTests: XCTestCase {
     runtime.receive(
       connection: pair.connection,
       frame: Data(
-        #"{"id":1,"method":"hello","params":{"clientVersion":"test","protocolVersion":11,"lockedUseVersion":1}}"#
+        #"{"id":1,"method":"hello","params":{"clientVersion":"test","protocolVersion":13,"lockedUseVersion":1}}"#
           .utf8))
     _ = try await readFrame(pair.client)
     await Task.yield()
@@ -183,7 +183,7 @@ final class LockedUseOpenLifecycleTests: XCTestCase {
     runtime.receive(
       connection: pair.connection,
       frame: Data(
-        #"{"id":1,"method":"hello","params":{"clientVersion":"test","protocolVersion":11,"lockedUseVersion":1}}"#
+        #"{"id":1,"method":"hello","params":{"clientVersion":"test","protocolVersion":13,"lockedUseVersion":1}}"#
           .utf8))
     _ = try await readFrame(pair.client)
     runtime.receive(
@@ -634,7 +634,7 @@ final class LockedUseOpenLifecycleTests: XCTestCase {
     runtime.receive(
       connection: pair.connection,
       frame: Data(
-        #"{"id":1,"method":"hello","params":{"clientVersion":"test","protocolVersion":11,"lockedUseVersion":1}}"#
+        #"{"id":1,"method":"hello","params":{"clientVersion":"test","protocolVersion":13,"lockedUseVersion":1}}"#
           .utf8))
     let helloFrame = try await readFrame(pair.client)
     let hello = try XCTUnwrap(JSONSerialization.jsonObject(with: helloFrame) as? [String: Any])
@@ -676,7 +676,7 @@ final class LockedUseOpenLifecycleTests: XCTestCase {
     runtime.receive(
       connection: pair.connection,
       frame: Data(
-        #"{"id":1,"method":"hello","params":{"clientVersion":"test","protocolVersion":11,"lockedUseVersion":1}}"#
+        #"{"id":1,"method":"hello","params":{"clientVersion":"test","protocolVersion":13,"lockedUseVersion":1}}"#
           .utf8))
     let frame = try await readFrame(pair.client)
     let hello = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: Any])

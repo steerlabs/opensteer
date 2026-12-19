@@ -470,7 +470,7 @@ test("release native proof and release builds share a toolchain; release caches 
     "${{ steps.postgres-prepare.outputs.ready }}",
   );
   const caches = release.jobs.build.steps.filter((step) => step.uses?.startsWith("actions/cache@"));
-  assert.equal(caches.length, 4);
+  assert.equal(caches.length, 5);
   const fingerprint = release.jobs.build.steps.find((step) => step.id === "native-cache");
   assert.equal(fingerprint?.env?.OPENSTEER_APPLE_TEAM_ID, "${{ vars.APPLE_TEAM_ID }}");
   const builderBase = parse(readFileSync("apps/desktop/electron-builder.base.yml", "utf8"));
@@ -484,7 +484,10 @@ test("release native proof and release builds share a toolchain; release caches 
     assert.match(cache.with.key, /^release-only-/u);
     if (cache.with.key.startsWith("release-only-native-")) {
       assert.match(cache.with.key, /steps.native-cache.outputs/u);
-      assert.match(cache.with.path, /native-products\/(computer-use|passwords|dictation)\//u);
+      assert.match(
+        cache.with.path,
+        /native-products\/(computer-use|passwords|dictation|apple-data-helper)\//u,
+      );
       assert.match(cache.if, /steps.native-cache.outputs/u);
     } else {
       assert.match(cache.with.key, /java/u);
@@ -501,6 +504,9 @@ test("release native proof and release builds share a toolchain; release caches 
       ],
       ["${{ runner.temp }}/native-products/passwords/${{ steps.native-cache.outputs.passwords }}"],
       ["${{ runner.temp }}/native-products/dictation/${{ steps.native-cache.outputs.dictation }}"],
+      [
+        "${{ runner.temp }}/native-products/apple-data-helper/${{ steps.native-cache.outputs.apple-data-helper }}",
+      ],
       ["~/.gradle/caches/modules-2", "~/.gradle/wrapper/dists"],
     ],
   );

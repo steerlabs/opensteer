@@ -1,3 +1,4 @@
+import { isComputerAppDefinition } from "@opensteer/integration-core";
 import { createId } from "@opensteer/core";
 import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
@@ -23,12 +24,15 @@ it.each(["start", "launch", "attach"] as const)(
       descriptor: { kind, transportId },
     };
     const placer = {
+      installationId: pluginId,
+      version: generation.version,
       computerId,
       generation: generation.generation,
       desiredState: "running",
       lastError: null,
     };
     const read = {
+      installationId: pluginId,
       pluginId,
       version: generation.version,
       generation: generation.generation,
@@ -49,6 +53,9 @@ it.each(["start", "launch", "attach"] as const)(
       structuredContent: { rows: 2 },
     };
     const call = vi.fn(async () => reply);
+    const otherId = "srv_33333333-3333-4333-8333-333333333333";
+    const other = { ...placer, installationId: otherId, computerId: "other" };
+    let onlyOther = false;
     const inventory = vi.fn(async () => ({
       items: [
         {
@@ -57,10 +64,11 @@ it.each(["start", "launch", "attach"] as const)(
           namespace: "runner-report",
           version: 2,
           access: "all",
-          sandbox: true,
+          sandbox: kind === "start",
           server: true,
           transportId,
-          placement: placer,
+          placement: onlyOther ? other : placer,
+          installations: onlyOther ? [other] : kind === "start" ? [placer] : [placer, other],
         },
       ],
     }));
@@ -77,14 +85,21 @@ it.each(["start", "launch", "attach"] as const)(
       },
       authority: { caller: () => ({ kind: "run", userId: owner, key: context.caller }) },
       plugins: { inventoryPage: inventory },
-      serverStore: { tools: async () => [read], toolDefinitions: definitions },
-      servers: { generation: async () => generation, availability: async () => {}, mcp: { call } },
+      serverStore: {
+        tools: async () => [read, { ...read, installationId: otherId }],
+        toolDefinitions: definitions,
+      },
+      servers: {
+        generation: async (_owner: string, id: string) =>
+          id === pluginId ? generation : { ...generation, installationId: id, runnerId: "other" },
+        availability: async () => {},
+        mcp: { call },
+      },
     } as unknown as HostProvidersOptions);
     const [provider] = await providers.providers(context);
     expect(provider).toMatchObject({
       id: `app_server_${transportId}`,
-      componentOf: pluginId,
-      slug: "runner-report",
+      ...(kind === "start" ? { componentOf: pluginId, slug: "runner-report" } : {}),
       tools: [{ name: "read", readOnly: true }],
     });
     expect(inventory).toHaveBeenCalledOnce();
@@ -108,11 +123,44 @@ it.each(["start", "launch", "attach"] as const)(
     expect(call).toHaveBeenCalledWith(
       expect.objectContaining({ server: generation, name: "read", effect: "read" }),
     );
+    if (kind !== "start") {
+      await providers.providerCall(
+        {
+          ...context,
+          execution: "other",
+          plugin: `app_server_${otherId}`,
+          tool: "read",
+          input: {},
+        },
+        AbortSignal.timeout(5000),
+        async () => ({ action: "decline" }),
+      );
+      expect(call).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          server: expect.objectContaining({ installationId: otherId, runnerId: "other" }),
+        }),
+      );
+      onlyOther = true;
+      expect((await providers.providers(context)).map((p) => p.id)).toEqual([
+        `app_server_${transportId}`,
+      ]);
+      await providers.providerCall(
+        { ...context, execution: "sole", plugin: provider!.id, tool: "read", input: {} },
+        AbortSignal.timeout(5000),
+        async () => ({ action: "decline" }),
+      );
+      expect(call).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          server: expect.objectContaining({ installationId: otherId, runnerId: "other" }),
+        }),
+      );
+    }
   },
 );
 
 it("returns an outcome_unknown blocker to sandbox code after an unconfirmed device-app write", async () => {
   const definition = deviceDefinitions.find(({ id }) => id === "apple-calendar")!;
+  if (!isComputerAppDefinition(definition)) throw new Error("Expected a computer app");
   const callable = computerCallable("write", definition);
   const error = new OperationOutcomeUnknown("The computer did not confirm this write.");
   const write = vi.fn(async () => {
@@ -142,6 +190,7 @@ it("returns an outcome_unknown blocker to sandbox code after an unconfirmed devi
       localDeviceAccessBlocked: async () => undefined,
       localDiscoveryFacts: () => ({
         connectionFor: async () => ({
+          builtinOperations: definition.config.operations,
           deviceId: "dev_mac",
           runnerName: "Studio Mac",
           access: "read-write",

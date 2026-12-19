@@ -62,7 +62,7 @@ import {
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import type { EngineProcess } from "./engine-process.js";
 import type { PluginService } from "./plugin-service.js";
-import { localToolPath, pluginNamespace } from "./provider-names.js";
+import { isLocalProviderId, localToolPath, pluginNamespace } from "./provider-names.js";
 import { workspaceMcpServers } from "apps/contracts";
 import { sql, type Transaction } from "kysely";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
@@ -681,8 +681,12 @@ export class PluginExecutions {
       });
       if (ended) this.#changes.emit(row.id);
     }
+    // Recovery also runs when only the sandbox restarts. Device calls and their
+    // pending questions still belong to this Home.
+    const devices = this.options.service.deviceExecutions().map(({ id }) => id);
     await database
       .updateTable("pluginExecutions")
+      .$if(devices.length > 0, (q) => q.where("id", "not in", devices))
       .set({ contactLostAt: new Date() })
       .where((eb) =>
         eb.or([
@@ -696,7 +700,7 @@ export class PluginExecutions {
       .where("contactLostAt", "is", null)
       .execute();
     for (const row of await this.options.records.unfinished()) {
-      if (this.#submissions.has(row.id) || row.scheduledRunId) continue;
+      if (this.#submissions.has(row.id) || row.scheduledRunId || devices.includes(row.id)) continue;
       if (pendingWrite(row)) {
         const request = await this.options.store.requests.get(row.requestId!);
         if (request && ["pending", "fulfilled", "declined"].includes(request.status)) {
@@ -907,19 +911,17 @@ export class PluginExecutions {
       const pluginId = z.string().parse(invocation.app);
       const tool = z.string().parse(invocation.tool);
       // A local provider (device app or local server) is not an engine plugin; the Host names it.
-      const local = await this.options.localName?.(this.#context(row), pluginId);
-      const name =
-        local ??
-        (
-          await this.options.service.list(
-            {},
-            {
-              caller: "personal",
-              mode: "automatic",
-            },
-          )
-        ).find(({ id }) => id === pluginId)?.name ??
-        "Plugin";
+      const name = isLocalProviderId(pluginId)
+        ? ((await this.options.localName?.(this.#context(row), pluginId)) ?? "Local tool")
+        : ((
+            await this.options.service.list(
+              {},
+              {
+                caller: "personal",
+                mode: "automatic",
+              },
+            )
+          ).find(({ id }) => id === pluginId)?.name ?? "Plugin");
       const version = String(invocation.version);
       const [settings, authors] = await Promise.all([
         this.options.records.settings(caller.userId),

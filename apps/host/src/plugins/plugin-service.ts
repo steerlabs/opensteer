@@ -1,3 +1,4 @@
+import { deviceDispatch } from "./device-dispatch.js";
 import type { PersonalCommit } from "@opensteer/database/personal-mutation";
 import {
   pluginEngineEntry,
@@ -189,6 +190,7 @@ interface Pending {
 export class PluginService {
   readonly skillCache: PluginSkillCache;
   readonly #config: EngineInit;
+  readonly #devices: ReturnType<typeof deviceDispatch>;
   readonly #options: PluginServiceOptions;
   readonly #pending = new Map<string, Pending>();
   readonly #callbacks = new Map<string, AbortController>();
@@ -273,6 +275,7 @@ export class PluginService {
       ...(options.npmRegistry === undefined ? {} : { npmRegistry: options.npmRegistry }),
       ...(options.selfOrigin === undefined ? {} : { selfOrigin: options.selfOrigin }),
     };
+    this.#devices = deviceDispatch(options, this.#config.limits);
   }
   webhookOrigin(): Promise<string | undefined> {
     return this.#options.webhookOrigin?.() ?? Promise.resolve(undefined);
@@ -763,6 +766,13 @@ export class PluginService {
     submitting: boolean,
     scheduledProcess?: EngineProcess,
   ): Promise<PluginExecution | undefined> {
+    if (this.#devices.owns(id)) {
+      const timeout = AbortSignal.timeout(3000);
+      return this.cancel({ execution: id }, context, timeout).catch((error: unknown) => {
+        if (timeout.aborted) return undefined;
+        throw error;
+      });
+    }
     const generation =
       scheduledProcess && scheduledProcess.launchId === this.#engine?.launchId
         ? this.#state.generation
@@ -879,19 +889,10 @@ export class PluginService {
           controller.signal,
         );
       } else if (message.operation === "authorize") {
-        result = this.#options.authorize
-          ? await this.#options.authorize(
-              callbackOperations.authorize.input.parse(message.input),
-              controller.signal,
-            )
-          : {
-              allowed:
-                callbackOperations.authorize.input.parse(message.input).caller ===
-                  this.#options.owner ||
-                callbackOperations.authorize.input
-                  .parse(message.input)
-                  .caller.startsWith(this.#options.owner + ":"),
-            };
+        result = await this.#devices.authorize(
+          callbackOperations.authorize.input.parse(message.input),
+          controller.signal,
+        );
       } else if (message.operation === "webhookOrigin")
         result = (await this.webhookOrigin()) ?? null;
       else if (message.operation === "purgeAccountData") {
@@ -928,15 +929,12 @@ export class PluginService {
         await this.#options.dataChanged?.(plugin);
         result = null;
       } else if (message.operation === "providers")
-        result =
-          (await this.#options.providers?.(
-            callbackOperations.providers.input.parse(message.input),
-            controller.signal,
-          )) ?? [];
+        result = await this.#devices.providers(
+          callbackOperations.providers.input.parse(message.input),
+          controller.signal,
+        );
       else {
-        if (!this.#options.providerCall)
-          throw new PluginServiceError("unavailable", "Host provider is unavailable");
-        result = await this.#options.providerCall(
+        result = await this.#devices.call(
           callbackOperations.providerCall.input.parse(message.input),
           controller.signal,
           (request, signal) => this.#elicit(child, message.id, request, signal),
@@ -975,7 +973,30 @@ export class PluginService {
     signal?: AbortSignal,
     beforeSend?: BeforeSend,
   ): Promise<PluginOutput<K>> {
+    signal?.throwIfAborted();
+    if (this.#closed) throw new PluginServiceError("unavailable", "Plugin service is closed");
+    const lifetime = signal ?? new AbortController().signal;
+    const local = await this.#devices.route(
+      operation,
+      input,
+      context,
+      lifetime,
+      async () =>
+        this.#state.status === "unavailable" ||
+        this.#state.status === "restarting" ||
+        (this.#state.status !== "ready" && (await this.installedInventoryEmpty())),
+    );
+    if (local) {
+      await beforeSend?.(null);
+      lifetime.throwIfAborted();
+      return (await this.#devices.request(local, input, context, lifetime)) as PluginOutput<K>;
+    }
     const result = await this.#request(operation, input, context, signal, beforeSend);
+    if (operation === "executions")
+      return [
+        ...(result as PluginExecution[]),
+        ...this.#devices.active().filter((view) => view.caller === context.caller),
+      ] as PluginOutput<K>;
     // A change of which version is active, an install replayed from its receipt included, is
     // answered once the skill record follows it.
     const plugin =
@@ -1191,7 +1212,7 @@ export class PluginService {
     };
   }
   executionWasSent(id: string): boolean {
-    return this.#executionChildren.has(id);
+    return this.#executionChildren.has(id) || this.#devices.owns(id);
   }
   readonly health = this.#method("health");
   readonly catalogList = this.#method("catalogList");
@@ -1256,13 +1277,17 @@ export class PluginService {
   readonly agentWork = this.#method("agentWork");
   readonly webhook = this.#method("webhook");
   readonly page = this.#method("page");
+  deviceExecutions() {
+    return this.#devices.active();
+  }
   listExecutions(): PluginExecution[] {
-    return [...this.#executions.values()];
+    return [...this.#executions.values(), ...this.#devices.active()];
   }
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
     this.#resourceAbort.abort();
+    await this.#devices.close();
     await this.#resourceCheck;
     if (this.#restart) clearTimeout(this.#restart);
     if (this.#wakeTimer) clearTimeout(this.#wakeTimer);

@@ -64,11 +64,15 @@ export function pluginAccessView(
     const device = view.devices.find((d) => d.deviceId === id);
     const disabled = device?.access === "none";
     const decision = disabled ? "refuse" : item.decision;
-    // Choosing what the device already answers follows it again, as for an app.
+    // A built-in plugin follows its device's preset when set to the same decision.
+    // An installed plugin's computer follows the plugin's own rule instead, so keep its choice explicit.
     const change = (rule: AccessDecision | null): AccessChange => ({
       ...target,
-      rule: device && rule === device.access ? null : rule,
+      rule: plugin.fromDevice && device && rule === device.access ? null : rule,
     });
+    const needs = decision === "refuse" ? null : item.needs;
+    // Only a permission the device's own setup grants leads there; an update need is just said.
+    const needsPermission = needs?.kind === "permission";
     return [
       {
         key: accessTargetKey(target),
@@ -84,7 +88,8 @@ export function pluginAccessView(
               destination: { page: "device", deviceId: device.deviceId } as const,
             }
           : null,
-        needs: decision === "refuse" ? null : item.needs,
+        needs,
+        needsPermission,
         choices: disabled
           ? []
           : words.decisions.map((choice) => ({
@@ -139,17 +144,25 @@ export function pluginAccessView(
           } as const,
         })),
       ];
+  const hasAccounts = sources.some((s) => s.target.source.kind === "account");
+  const hasDevices = sources.some((s) => s.target.source.kind === "device");
   return {
     title: plugin.name,
     icon: plugin.icon,
     detail: plugin.fromDevice ? words.comesWith(sources.length) : words.installed,
     heading: plugin.fromDevice
       ? words.devices
-      : sources.some((s) => s.target.source.kind === "account")
-        ? sources.length === 1
-          ? words.account
-          : words.accounts
-        : null,
+      : hasAccounts && hasDevices
+        ? words.deviceHeading
+        : hasAccounts
+          ? sources.length === 1
+            ? words.account
+            : words.accounts
+          : hasDevices
+            ? sources.length === 1
+              ? words.computerHeading
+              : words.computersHeading
+            : null,
     sources,
     who,
   };

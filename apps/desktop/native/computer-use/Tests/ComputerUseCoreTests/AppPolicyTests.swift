@@ -30,7 +30,8 @@ final class AppPolicyTests: XCTestCase {
 
   func testOpensteerAndSecuritySurfacesAreRefused() {
     for bundleIdentifier in [
-      "com.opensteer.opensteer", "com.opensteer.computer-use",
+      "com.opensteer.opensteer", "com.opensteer.computer-use", "com.opensteer.data",
+      "com.opensteer.data.dev",
       "com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent",
       "com.apple.LocalAuthenticationRemoteService", "com.apple.UserNotificationCenter",
     ] {

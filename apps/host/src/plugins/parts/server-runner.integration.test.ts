@@ -1097,10 +1097,9 @@ it("publishes and disconnects all server variants and preserves data until remov
   });
   expect(restarted.ok, JSON.stringify(restarted)).toBe(true);
   const placed = await host.api["commands.dispatch"]({
-    type: "plugins.server.place",
+    type: "plugins.server.install",
     pluginId: held,
-    version: 1,
-    targetDeviceId: second.id,
+    deviceId: second.id,
     idempotencyKey: "move-server",
   });
   expect(placed.ok, JSON.stringify(placed)).toBe(true);

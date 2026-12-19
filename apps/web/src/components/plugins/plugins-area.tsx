@@ -14,6 +14,7 @@ import {
   subscribePluginCatalogInvalidation,
   pluginEngineNotice,
   pluginInstalledGroups,
+  pluginServerCountLabel,
   pluginStatusView,
   type PluginCatalogEntryView,
   type PluginEngineStateView,
@@ -150,7 +151,17 @@ function InstalledPlugins() {
             options={[
               { label: "All devices and accounts", value: "" },
               ...access.data.devices
-                .filter((d) => d.plugins.length)
+                .filter(
+                  (d) =>
+                    d.plugins.length > 0 ||
+                    access.data!.plugins.some(
+                      (p) =>
+                        !p.fromDevice &&
+                        p.sources.some(
+                          (s) => s.source.kind === "device" && s.source.deviceId === d.deviceId,
+                        ),
+                    ),
+                )
                 .map((d) => ({ value: d.deviceId, label: d.name })),
             ]}
             onChange={(id) => void nav(pluginsPath + "?device=" + encodeURIComponent(id))}
@@ -284,6 +295,7 @@ function InstalledPlugins() {
 
 function InstalledRow({ plugin }: { readonly plugin: PluginSummaryView }) {
   const status = pluginStatusView(plugin);
+  const computers = pluginServerCountLabel(plugin.server);
   return (
     <Link className="card__row plugins-row" to={pluginPath(plugin.id)}>
       <PluginIcon iconRef={plugin.iconRef} id={plugin.slug} name={plugin.name} />
@@ -291,6 +303,7 @@ function InstalledRow({ plugin }: { readonly plugin: PluginSummaryView }) {
         <span className="card__row-title">{plugin.name}</span>
         <span className="card__row-detail">
           <span className={`plugins-status plugins-status--${status.tone}`}>{status.label}</span>
+          {computers ? <span className="plugins-author"> · {computers}</span> : null}
           {plugin.author === "agent" ? (
             <span className="plugins-author"> · Written by an agent</span>
           ) : null}

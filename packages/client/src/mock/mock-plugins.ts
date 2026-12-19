@@ -1,5 +1,7 @@
 import {
   AppHostedDeploymentIdSchema,
+  DeviceIdSchema,
+  RunnerIdSchema,
   type AppAccessView,
   type AppHostedView,
   type RunnerId,
@@ -324,12 +326,14 @@ interface MockRequirement {
   readonly cardinality: "one" | "many";
 }
 interface MockPluginServer {
+  installations?: NonNullable<PluginServerSummaryView["installations"]>;
   computerId: RunnerId | null;
   kind: "start" | "launch" | "attach";
-  state: PluginServerSummaryView["state"];
+  state: NonNullable<PluginServerSummaryView["installations"]>[number]["state"];
   desiredState: "running" | "stopped";
   lastError: string | null;
   secrets: PluginServerSecretView[];
+  secretsByDevice?: Record<string, PluginServerSecretView[]>;
 }
 type MockPluginReadKey =
   | "devices.data-tools.get"
@@ -1210,7 +1214,9 @@ export class MockPlugins {
         updatedAt: at,
       };
     };
-    const httpServer = (state: PluginServerSummaryView["state"]): MockPluginServer => ({
+    const httpServer = (
+      state: NonNullable<PluginServerSummaryView["installations"]>[number]["state"],
+    ): MockPluginServer => ({
       computerId: input.computerId,
       kind: "start",
       state,
@@ -1368,7 +1374,12 @@ export class MockPlugins {
       hasPage: plugin.hasPage === true,
       taskId: plugin.taskId ?? null,
       server: plugin.server
-        ? { computerId: plugin.server.computerId, state: plugin.server.state }
+        ? {
+            multiple: plugin.sandbox === false && plugin.server.kind !== "start",
+            installations: this.#installations(plugin),
+            computerId: plugin.server.computerId,
+            state: plugin.server.state,
+          }
         : null,
       shared: Boolean(plugin.share?.entries.length),
       updatedAt:
@@ -1437,6 +1448,8 @@ export class MockPlugins {
         : null,
       server: plugin.server
         ? {
+            multiple: plugin.sandbox === false && plugin.server.kind !== "start",
+            installations: this.#installations(plugin),
             computerId: plugin.server.computerId,
             state: plugin.server.state,
             kind: plugin.server.kind,
@@ -1448,6 +1461,33 @@ export class MockPlugins {
       share: plugin.hasPage ? (plugin.share ?? { available: true, entries: [] }) : null,
       hosted: plugin.hosted ?? null,
     };
+  }
+
+  #installations(plugin: MockPlugin) {
+    const server = plugin.server;
+    return (
+      server?.installations ??
+      (server?.computerId
+        ? [
+            {
+              deviceId: DeviceIdSchema.parse(server.computerId),
+              state: server.state,
+              desiredState: server.desiredState,
+              lastError: server.lastError,
+              version: this.versions(plugin).find((row) => row.active)?.version ?? 1,
+            },
+          ]
+        : [])
+    );
+  }
+
+  #serverInstallation(plugin: MockPlugin, deviceId?: string) {
+    const rows = this.#installations(plugin);
+    if (!deviceId && rows.length > 1)
+      throw refusal("bad_request", "Choose a device for this plugin server.");
+    const row = deviceId ? rows.find((entry) => entry.deviceId === deviceId) : rows[0];
+    if (!row) throw refusal("not_found", "That item is unavailable.");
+    return { rows, row };
   }
 
   versions(plugin: MockPlugin) {
@@ -1939,12 +1979,33 @@ export class MockPlugins {
           truncated: false,
         });
       },
-      "plugins.server.secrets.list": async ({ pluginId }) => {
+      "plugins.server.secrets.list": async ({ pluginId, deviceId }) => {
         const plugin = this.find(pluginId);
         if (!plugin || plugin.sandbox !== false) await this.#ready();
         const found = this.#plugin(pluginId);
         if (!found.server) throw refusal("not_found", "This plugin has no server.");
-        return rpcSuccess({ secrets: found.server.secrets.map((secret) => ({ ...secret })) });
+        const rows = this.#installations(found);
+        if (!deviceId && rows.length > 1)
+          return {
+            ok: false as const,
+            error: {
+              code: "bad_request" as const,
+              message: "Choose a device for this plugin server.",
+              retryable: false,
+            },
+          };
+        const selected = deviceId ? rows.find((entry) => entry.deviceId === deviceId) : rows[0];
+        if (!selected)
+          return {
+            ok: false as const,
+            error: {
+              code: "not_found" as const,
+              message: "That item is unavailable.",
+              retryable: false,
+            },
+          };
+        const secrets = found.server.secretsByDevice?.[selected.deviceId] ?? found.server.secrets;
+        return rpcSuccess({ secrets: secrets.map((secret) => ({ ...secret })) });
       },
       "plugins.get": async ({ pluginId }) => {
         const plugin = this.find(pluginId);
@@ -2141,8 +2202,56 @@ export class MockPlugins {
     switch (command.type) {
       case "plugins.publish":
       case "plugins.connection.set":
-      case "plugins.server.place":
         throw refusal("not_found", "That item is unavailable.");
+      case "plugins.server.install":
+      case "plugins.server.uninstall": {
+        const plugin = this.#plugin(command.pluginId);
+        const server = plugin.server;
+        if (!server) throw refusal("not_found", "This plugin has no server.");
+        const deviceId = command.deviceId;
+        const version = this.versions(plugin).find((row) => row.active)?.version ?? 1;
+        const rows = this.#installations(plugin);
+        if (
+          command.type === "plugins.server.uninstall" &&
+          !rows.some((row) => row.deviceId === deviceId)
+        )
+          throw refusal("not_found", "That item is unavailable.");
+        const allowsMultiple = plugin.sandbox === false && server.kind !== "start";
+        const installations = rows.filter(
+          (row) =>
+            row.deviceId !== deviceId &&
+            (command.type === "plugins.server.uninstall" || allowsMultiple),
+        );
+        if (command.type === "plugins.server.install")
+          installations.push(
+            rows.find((row) => row.deviceId === deviceId) ?? {
+              deviceId,
+              version,
+              state: "running",
+              desiredState: "running",
+              lastError: null,
+            },
+          );
+        const secretsByDevice = server.secretsByDevice ? { ...server.secretsByDevice } : undefined;
+        if (secretsByDevice)
+          for (const row of rows)
+            if (!installations.some((kept) => kept.deviceId === row.deviceId))
+              delete secretsByDevice[row.deviceId];
+        const first = installations[0];
+        plugin.server = {
+          ...server,
+          installations,
+          ...(secretsByDevice ? { secretsByDevice } : {}),
+          computerId: RunnerIdSchema.safeParse(first?.deviceId).data ?? null,
+          state: first?.state ?? "stopped",
+          desiredState: first?.desiredState ?? "stopped",
+          lastError: first?.lastError ?? null,
+        };
+        this.#changed({ pluginIds: [plugin.id], viewPluginIds: [plugin.id] });
+        return command.type === "plugins.server.uninstall"
+          ? { type: command.type }
+          : { type: command.type, version };
+      }
       case "plugins.rename": {
         const plugin = this.#plugin(command.pluginId);
         plugin.name = command.name.trim() || "Plugin";
@@ -2155,12 +2264,20 @@ export class MockPlugins {
         const plugin = this.#plugin(command.pluginId);
         if (!plugin.server)
           throw refusal("bad_request", "This plugin has no server to start or stop.");
-        const state = command.type === "plugins.server.start" ? "running" : "stopped";
+        const state: "running" | "stopped" =
+          command.type === "plugins.server.start" ? "running" : "stopped";
+        const { rows, row: target } = this.#serverInstallation(plugin, command.deviceId);
+        const installations = rows.map((row) =>
+          row.deviceId === target.deviceId
+            ? { ...row, state, desiredState: state as "running" | "stopped", lastError: null }
+            : row,
+        );
         plugin.server = {
           ...plugin.server,
-          state,
-          desiredState: state,
-          lastError: null,
+          installations,
+          state: installations[0]!.state,
+          desiredState: installations[0]!.desiredState,
+          lastError: installations[0]!.lastError,
         };
         plugin.updatedAt = nowIso;
         this.#changed({ pluginIds: [plugin.id], viewPluginIds: [plugin.id] });
@@ -2169,13 +2286,19 @@ export class MockPlugins {
       case "plugins.server.secrets.set": {
         const plugin = this.#plugin(command.pluginId);
         if (!plugin.server) throw refusal("not_found", "This plugin has no server.");
+        const { row: target } = this.#serverInstallation(plugin, command.deviceId);
         const names = new Set(Object.keys(command.secrets));
-        plugin.server = {
-          ...plugin.server,
-          secrets: plugin.server.secrets.map((secret) =>
-            names.has(secret.name) ? { ...secret, stored: true } : secret,
-          ),
+        const existing =
+          plugin.server.secretsByDevice?.[target.deviceId] ??
+          plugin.server.secrets.map((secret) => ({ ...secret }));
+        const updatedSecrets = existing.map((secret) =>
+          names.has(secret.name) ? { ...secret, stored: true } : secret,
+        );
+        const secretsByDevice = {
+          ...plugin.server.secretsByDevice,
+          [target.deviceId]: updatedSecrets,
         };
+        plugin.server = { ...plugin.server, secretsByDevice };
         plugin.updatedAt = nowIso;
         this.#changed({ pluginIds: [plugin.id], viewPluginIds: [] });
         return { type: command.type };
@@ -2565,6 +2688,8 @@ export class MockPlugins {
         this.#changed({ pluginIds: [command.pluginId], categories: ["webhooks"] });
         return { type: command.type };
       }
+      default:
+        throw refusal("not_found", "That item is unavailable.");
     }
   }
 

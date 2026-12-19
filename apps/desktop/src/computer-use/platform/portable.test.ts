@@ -19,6 +19,7 @@ import {
 import {
   computerUseDriverMaxFrameBytes,
   computerUseDriverMaxMediaRecordBytes,
+  computerUseHelperProtocolVersion,
   decodeMacVideoAttachmentRecord,
   encodeDriverFrame,
 } from "@opensteer/protocol";
@@ -76,7 +77,7 @@ describe("computer use platform strategies", () => {
   it("keeps the Swift helper on a Mac and has no strategy without a graphical session", () => {
     expect(selectComputerUsePlatform("darwin", { homeDirectory: "/Users/ada" })).toMatchObject({
       kind: "macos-helper",
-      protocolVersion: 11,
+      protocolVersion: computerUseHelperProtocolVersion,
     });
     expect(selectComputerUsePlatform("win32")).toMatchObject({
       kind: "v12-driver",
@@ -106,7 +107,7 @@ describe("the v11 ↔ v12 adapter in front of the Swift helper", () => {
     expect(macHelperRefusal("seat.acquire", {})?.code).toBe("unsupported");
   });
 
-  it("sends every protocol-11 request unchanged and folds a tagged Mac identity", () => {
+  it("sends every Mac request unchanged and folds a tagged Mac identity", () => {
     const params = { sessionId: "s", app: { access: "read", identity: mac } };
     expect(macHelperRefusal("session.observe", params)).toBeNull();
     expect(macHelperParams(params)).toBe(params);
@@ -120,32 +121,17 @@ describe("the v11 ↔ v12 adapter in front of the Swift helper", () => {
     expect(macHelperRefusal("display.start", { target })).toBeNull();
   });
 
-  it("reads only the schema's identity positions and passes an opaque payload verbatim", () => {
-    // A data.invoke input is the caller's own JSON: whatever it happens to hold — a
-    // native-window target, a Windows identity, a tagged Mac identity — is never inspected.
-    const opaque = {
-      kind: "native-window",
-      platform: "linux",
-      nested: {
-        app: { platform: "macos", ...mac },
-        target: { kind: "native-display", platform: "windows", bindingId: "b" },
-        windows: v12WireIdentities.windowsDesktop,
-      },
-    };
-    const invoke = { connectionId: "c", operation: "notes.create", input: opaque };
-    expect(macHelperRefusal("data.invoke", invoke)).toBeNull();
-    const sent = macHelperParams(invoke, "data.invoke");
-    expect(sent).toBe(invoke);
-    expect(JSON.stringify(sent)).toBe(JSON.stringify(invoke));
-
-    // Beside the schema positions, other fields of a request are not read either.
+  it("reads only the schema's identity positions", () => {
     const deep = {
       sessionId: "s",
       app: { access: "read", identity: mac },
-      note: { app: { identity: { platform: "macos", ...mac } }, target: opaque },
+      note: {
+        app: { identity: { platform: "macos", ...mac } },
+        target: { kind: "native-window", platform: "linux" },
+      },
     };
     expect(macHelperRefusal("session.observe", deep)).toBeNull();
-    expect(macHelperParams(deep, "session.observe")).toBe(deep);
+    expect(macHelperParams(deep)).toBe(deep);
 
     // The four positions themselves are still read.
     expect(macHelperRefusal("window.resolve", { app: v12WireIdentities.linux })?.code).toBe(
@@ -156,12 +142,12 @@ describe("the v11 ↔ v12 adapter in front of the Swift helper", () => {
         target: { app: v12WireIdentities.windowsDesktop },
       })?.code,
     ).toBe("unsupported");
-    expect(macHelperParams({ app: { platform: "macos", ...mac } }, "view.windows")).toEqual({
+    expect(macHelperParams({ app: { platform: "macos", ...mac } })).toEqual({
       app: mac,
     });
-    expect(
-      macHelperParams({ target: { kind: "x", app: { platform: "macos", ...mac } } }, "y"),
-    ).toEqual({ target: { kind: "x", app: mac } });
+    expect(macHelperParams({ target: { kind: "x", app: { platform: "macos", ...mac } } })).toEqual({
+      target: { kind: "x", app: mac },
+    });
   });
 });
 
@@ -687,9 +673,11 @@ describe("a Windows or Linux driver behind the bridge", () => {
   it("refuses what only a Mac offers, and a driver of another protocol", async () => {
     const { driver } = await fakeDriver();
     await expect(driver.request("point.pick", {})).rejects.toMatchObject({ code: "unsupported" });
-    await expect(driver.request("data.status", {})).rejects.toMatchObject({
-      code: "unsupported",
-    });
+    for (const method of ["data.status", "imessage.account", "plugins.mcp"] as const)
+      await expect(driver.request(method, {})).rejects.toMatchObject({
+        code: "unsupported",
+        message: "This is only available on a Mac.",
+      });
     const old = await fakeDriver({ ...v12WireResults.hello, protocolVersion: 11 });
     await expect(old.driver.request("permissions.get", {})).rejects.toMatchObject({
       code: "incompatible-version",

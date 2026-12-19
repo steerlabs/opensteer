@@ -1,3 +1,4 @@
+import type { BuiltinToolOutcome } from "../plugins/parts/builtin-mcp-wire.js";
 import { DeviceIntegrationConnectionReaderSchema } from "@opensteer/integration-core";
 const deviceConnection = DeviceIntegrationConnectionReaderSchema.parse;
 import { DeviceIdSchema, RunnerIdSchema } from "@opensteer/core";
@@ -45,10 +46,7 @@ import {
 
 import { describe, expect, it, vi } from "vitest";
 import { IntegrationAuthorizationRequiredError } from "./integration-authorization-required.js";
-import type {
-  ComputerAppHub,
-  ComputerAppInvokeOutcome,
-} from "../computer-apps/computer-app-hub.js";
+import type { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { validateJsonSchema } from "@opensteer/shared/jsonSchemaValidation";
 import {
@@ -104,7 +102,6 @@ describe("DeviceService computer connections", () => {
       computerApps: {
         appStatus: vi.fn(() => null),
         attached: vi.fn(() => false),
-        send: vi.fn(),
         withRunnerAdmission: vi.fn(async (_runnerId, task) => task()),
       },
       definitions: [computerDefinition],
@@ -154,7 +151,6 @@ describe("DeviceService computer connections", () => {
       computerApps: {
         appStatus: vi.fn(),
         attached: vi.fn(),
-        send: vi.fn(),
         withRunnerAdmission: vi.fn(async (_runnerId, task) => {
           admitted = true;
           try {
@@ -192,10 +188,9 @@ describe("DeviceService computer invocation", () => {
     readonly connectionAccess?: "read" | "read-write";
     readonly grantAccess?: "read" | "read-write";
     readonly moduleAttached?: boolean;
-    readonly outcome: ComputerAppInvokeOutcome | Promise<ComputerAppInvokeOutcome>;
+    readonly outcome: BuiltinToolOutcome | Promise<BuiltinToolOutcome>;
     readonly revoked?: boolean;
     readonly runnerConnected?: boolean;
-    readonly stale?: boolean;
   }) {
     const baseCallable = computerCallable("write");
     const callable: CallableIntegrationTool = {
@@ -204,15 +199,6 @@ describe("DeviceService computer invocation", () => {
         ...baseCallable.grant,
         access: input.grantAccess ?? "read-write",
       } as IntegrationGrant,
-      installation: input.stale
-        ? {
-            ...baseCallable.installation,
-            provenance: {
-              ...baseCallable.installation.provenance,
-              definitionDigest: "x".repeat(43),
-            },
-          }
-        : baseCallable.installation,
     };
     const runnerId = createId("runner");
     const connection = {
@@ -229,14 +215,18 @@ describe("DeviceService computer invocation", () => {
     let admitted = false;
     const send = vi.fn(async () => {
       expect(admitted).toBe(true);
-      return { outcome: Promise.resolve(input.outcome) };
     });
     const listCallableTools = vi.fn(async () => [callable]);
     const service = platform({
+      builtins: {
+        call: async ({ handoff }) => {
+          await handoff(send);
+          return input.outcome;
+        },
+      },
       computerApps: {
         appStatus: vi.fn(() => null),
         attached: vi.fn(() => input.moduleAttached ?? false),
-        send,
         withRunnerAdmission: vi.fn(async (_runnerId, task) => {
           admitted = true;
           try {
@@ -250,6 +240,7 @@ describe("DeviceService computer invocation", () => {
       isRunnerConnected: vi.fn(() => input.runnerConnected ?? false),
       store: {
         getComputerConnectionForCall: vi.fn(async () => ({
+          builtinOperations: computerDefinition.config.operations,
           access: input.connectionAccess ?? "read-write",
           connection,
           runnerId,
@@ -285,7 +276,6 @@ describe("DeviceService computer invocation", () => {
             : code === "invalid-arguments" || code === "failed"
               ? expected
               : "runner detail",
-        retryable: code === "busy" || code === "lost" || code === "offline",
       },
     });
     const result = await service.callTool(
@@ -305,7 +295,6 @@ describe("DeviceService computer invocation", () => {
         code: "outcome-unknown",
         kind: "error",
         message: "runner detail",
-        retryable: false,
       },
     });
     const call = service.callTool(
@@ -325,7 +314,6 @@ describe("DeviceService computer invocation", () => {
         code: "offline",
         kind: "error",
         message: "The integrations stream is not attached.",
-        retryable: true,
       },
       runnerConnected: true,
     });
@@ -377,7 +365,7 @@ describe("DeviceService computer invocation", () => {
                   grant: { ...callable.grant, access: "read" } as IntegrationGrant,
                 },
               ]
-            : [{ ...callable, tool: { ...callable.tool, schemaDigest: "z".repeat(43) } }];
+            : [{ ...callable, tool: { ...callable.tool, annotations: { readOnlyHint: true } } }];
       listCallableTools.mockResolvedValue(authority);
 
       await expect(
@@ -387,7 +375,7 @@ describe("DeviceService computer invocation", () => {
     },
   );
 
-  it("refuses a revoked Runner and a stale installed definition before sending", async () => {
+  it("refuses a revoked Runner before sending", async () => {
     const revoked = invocationFixture({ outcome: { kind: "ok", value: {} }, revoked: true });
     await expect(
       revoked.service.callTool(
@@ -400,27 +388,11 @@ describe("DeviceService computer invocation", () => {
       ),
     ).rejects.toBeInstanceOf(IntegrationAuthorizationRequiredError);
     expect(revoked.send).not.toHaveBeenCalled();
-
-    const stale = invocationFixture({ outcome: { kind: "ok", value: {} }, stale: true });
-    await expect(
-      stale.service.callTool(
-        stale.callable,
-        {
-          text: "hello",
-          to: { address: "a@example.test" },
-        },
-        caller,
-      ),
-    ).rejects.toMatchObject({
-      code: "conflict",
-      message: expect.stringContaining("being updated"),
-    });
-    expect(stale.send).not.toHaveBeenCalled();
   });
 
   it("releases admission before awaiting the computer's answer", async () => {
-    let resolve!: (outcome: ComputerAppInvokeOutcome) => void;
-    const outcome = new Promise<ComputerAppInvokeOutcome>((settle) => {
+    let resolve!: (outcome: BuiltinToolOutcome) => void;
+    const outcome = new Promise<BuiltinToolOutcome>((settle) => {
       resolve = settle;
     });
     const { callable, service } = invocationFixture({ outcome });
@@ -469,6 +441,7 @@ describe("DeviceService computer invocation", () => {
         connectionReads += 1;
         const result = connected
           ? {
+              builtinOperations: computerDefinition.config.operations,
               access: connectionAccess,
               connection: {
                 ...connection,
@@ -553,10 +526,15 @@ describe("DeviceService computer invocation", () => {
         }),
       };
       const service = platform({
+        builtins: {
+          call: async ({ handoff }) => {
+            await handoff(send);
+            return { kind: "ok", value: {} };
+          },
+        },
         computerApps: {
           appStatus: vi.fn(() => computerStatus()),
           attached: vi.fn(() => true),
-          send,
           withRunnerAdmission,
         },
         definitions: [computerDefinition],
@@ -677,7 +655,6 @@ describe("DeviceService computer discovery", () => {
         computerApps: {
           appStatus: vi.fn(() => status),
           attached: vi.fn(() => attached),
-          send: vi.fn(),
           withRunnerAdmission: vi.fn(),
         },
         store: {
@@ -761,7 +738,6 @@ describe("DeviceService computer discovery", () => {
         computerApps: {
           appStatus: vi.fn(() => status),
           attached: vi.fn(() => attached),
-          send: vi.fn(),
           withRunnerAdmission: vi.fn(),
         },
         store: {
@@ -838,7 +814,6 @@ describe("DeviceService computer discovery", () => {
         computerApps: {
           appStatus: vi.fn(() => (attached ? ready : null)),
           attached: vi.fn(() => attached),
-          send: vi.fn(),
           withRunnerAdmission: vi.fn(),
         },
         store: {
@@ -920,7 +895,6 @@ describe("DeviceService computer discovery", () => {
       computerApps: {
         appStatus: vi.fn(() => mixedStatus),
         attached: vi.fn(() => true),
-        send: vi.fn(),
         withRunnerAdmission: vi.fn(),
       },
       definitions: [computerDefinition],
@@ -1001,7 +975,6 @@ describe("DeviceService computer discovery", () => {
       computerApps: {
         appStatus: vi.fn(() => null),
         attached: vi.fn(() => true),
-        send: vi.fn(),
         withRunnerAdmission: vi.fn(),
       },
       definitions: [computerDefinition],
@@ -1082,7 +1055,6 @@ describe("DeviceService computer discovery", () => {
       computerApps: {
         appStatus: vi.fn(() => null),
         attached: vi.fn(() => false),
-        send: vi.fn(),
         withRunnerAdmission: vi.fn(),
       },
       store: {
@@ -1134,7 +1106,6 @@ describe("DeviceService computer discovery", () => {
       computerApps: {
         appStatus: vi.fn(() => computerStatus(undefined, ["query_messages", "export_attachment"])),
         attached: vi.fn(() => true),
-        send: vi.fn(),
         withRunnerAdmission: vi.fn(),
       },
       definitions: [computerDefinition],
@@ -1209,7 +1180,6 @@ describe("DeviceService computer discovery", () => {
           }),
         ),
         attached: vi.fn(() => true),
-        send: vi.fn(),
         withRunnerAdmission: vi.fn(),
       },
       definitions: [computerDefinition],
@@ -1285,7 +1255,6 @@ describe("DeviceService computer app setup expiry", () => {
           appStatus: () => null,
           attached: () => availability !== "offline",
           reportsApp,
-          send: vi.fn(),
           withRunnerAdmission: async (_runnerId, task) => {
             insideAdmission = true;
             try {
@@ -1593,9 +1562,6 @@ describe("DeviceService computer use gateway", () => {
     const computerApps = {
       appStatus: vi.fn(() => null),
       attached: vi.fn(() => input.attached ?? true),
-      send: vi.fn(async () => {
-        throw new Error("A gui tool never reaches the invoke path.");
-      }),
       withRunnerAdmission: async <Result>(
         _runnerId: Parameters<ComputerAppHub["withRunnerAdmission"]>[0],
         task: () => Promise<Result> | Result,
@@ -1681,6 +1647,7 @@ describe("DeviceService computer use gateway", () => {
           input.revoked?.()
             ? null
             : {
+                builtinOperations: computerDefinition.config.operations,
                 access: input.connectionAccess ?? "read-write",
                 connection,
                 runnerId,
@@ -1748,6 +1715,7 @@ describe("DeviceService computer use gateway", () => {
                       bundleId: notes.bundleId,
                       teamId: notes.teamId,
                       connectionId: connection.id,
+                      builtinOperations: computerDefinition.config.operations,
                       access: input.connectionAccess ?? "read-write",
                       status: "approved",
                     },
@@ -1767,6 +1735,7 @@ describe("DeviceService computer use gateway", () => {
                   blockedByOwner: false,
                   connection: {
                     connectionId: connection.id,
+                    builtinOperations: computerDefinition.config.operations,
                     access: input.connectionAccess ?? "read-write",
                   },
                 },

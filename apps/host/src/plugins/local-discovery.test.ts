@@ -160,9 +160,7 @@ function fixture(input: {
   } as unknown as ReturnType<typeof engineAccounts>;
   const calls: { plugin: string; tool: string }[] = [];
   const backend = compositeBackend(
-    engine,
-    accounts,
-    OwnerId.make("owner"),
+    { engine, accounts, owner: OwnerId.make("owner") },
     { caller: "fixture", mode: "automatic" },
     {
       authorize: () => Effect.succeed({ allowed: true, grants: { ...input.grants } }),

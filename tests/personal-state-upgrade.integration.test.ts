@@ -24,6 +24,9 @@ import {
   browserSessionAccountGrantMigrationName,
   taskGroupOrderMigrationName,
   taskGroupPinsMigrationName,
+  builtinPluginToolsMigrationName,
+  pluginInstallationsMigrationName,
+  builtinToolsContractMigrationName,
   taskGroupsMigrationName,
   usageLimitRecoveryMigrationName,
   messagePhaseMigrationName,
@@ -399,6 +402,9 @@ test("carries a person's work from a database the released Home last migrated th
       messagePhaseMigrationName,
       taskGroupPinsMigrationName,
       interruptedRunsNotNewsMigrationName,
+      builtinPluginToolsMigrationName,
+      pluginInstallationsMigrationName,
+      builtinToolsContractMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

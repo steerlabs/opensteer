@@ -18,7 +18,8 @@ import {
   resolveCatalogTools,
 } from "@opensteer/plugin-engine-mcp";
 import { compositeBackend } from "./engine-backend.js";
-import { scopedAccountLinks, type engineAccounts } from "./engine-accounts.js";
+import type { engineAccounts } from "./engine-accounts.js";
+import { scopedAccountLinks } from "./plugin-permission.js";
 
 test("a same-named local provider cannot hide either plugin or an unrelated tool", async () => {
   const apps = ["github", "unrelated"].map((slug) => ({
@@ -55,9 +56,7 @@ test("a same-named local provider cannot hide either plugin or an unrelated tool
   } as unknown as ReturnType<typeof engineAccounts>;
   const localProviderReads = vi.fn();
   const backend = compositeBackend(
-    engine,
-    accounts,
-    OwnerId.make("owner"),
+    { engine, accounts, owner: OwnerId.make("owner") },
     { caller: "fixture", mode: "automatic" },
     {
       authorize: () => Effect.succeed({ allowed: true, grants: {} }),
@@ -149,9 +148,7 @@ test("a listing kept while a plugin was Off marks its writes once the plugin is 
   } as unknown as ReturnType<typeof engineAccounts>;
   let access: "off" | "read-only" = "off";
   const backend = compositeBackend(
-    engine,
-    accounts,
-    OwnerId.make("owner"),
+    { engine, accounts, owner: OwnerId.make("owner") },
     { caller: "fixture", mode: "automatic" },
     {
       authorize: () => Effect.sync(() => ({ allowed: true, grants: { [app]: access } })),
@@ -185,11 +182,7 @@ test("resolves each path to the tool the engine's own escaping names, a blocked 
   const write = { code: "unavailable", message: "The write cannot run now.", next: "Continue." };
   const read = { code: "unavailable", message: "The read cannot run now.", next: "Continue." };
   const backend = compositeBackend(
-    { apps: { list: () => Effect.succeed([]) } } as unknown as PluginEngine,
-    { accounts: () => Effect.succeed({ app: {}, user: {} }) } as unknown as ReturnType<
-      typeof engineAccounts
-    >,
-    OwnerId.make("owner"),
+    undefined,
     { caller: "fixture", mode: "automatic" },
     {
       authorize: () => Effect.succeed({ allowed: true, grants: {} }),

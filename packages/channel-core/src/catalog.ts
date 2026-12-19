@@ -84,7 +84,7 @@ export const slackChannelProviderManifest = {
 
 /**
  * iMessage through one Mac signed into an Apple account kept for the bot: the
- * Opensteer Computer Use helper on that Mac reads its Messages and sends
+ * Opensteer Apple Data helper on that Mac reads its Messages and sends
  * through it, so the connection is pinned to that Mac and has no secret. v1
  * is text in one-to-one iMessage conversations: no groups, no SMS, no
  * attachments.

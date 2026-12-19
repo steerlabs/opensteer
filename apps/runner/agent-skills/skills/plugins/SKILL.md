@@ -1,19 +1,21 @@
 ---
 name: plugins
-description: Find and call plugin tools, combine calls in JavaScript, install catalog plugins, or build and publish your own plugin, including an app (a plugin with a page) and a server on one of the person's computers.
+description: Find and call plugin tools, combine calls in JavaScript, install catalog plugins, or build and publish your own plugin, including an app (a plugin with a page) and a server on one or more of the person's computers.
 ---
 
 # Opensteer Plugins
 
-A plugin is the one thing Opensteer installs: sandboxed tools, a page, a server on one of the person's computers, or a combination. An app is a plugin with a page: the Apps page lists plugins with a page, and Settings › Plugins lists them all. "Build me an app" means publishing a plugin with a page.
+A plugin is the one thing Opensteer installs: sandboxed tools, a page, a server on one or more of the person's computers, or a combination. An app is a plugin with a page: the Apps page lists plugins with a page, and Settings › Plugins lists them all. "Build me an app" means publishing a plugin with a page.
 
 ## Use plugin tools
 
 Use `plugin_search` to find exact paths and input types. Search by the task ("send email"), not only the service's name, and read a plugin's own instructions with `plugin_skills` before first use. Call one or a few independent tools with `plugin_call`; use `plugin_describe` for full signatures. When results feed other calls, or a large result needs filtering, read [Code mode](references/code-mode.md) and use `plugin_execute`.
 
-`opensteer_plugin_list` pages installed plugins (follow `cursor`) with their active `version`, `hasPage`, server state, account links and status; pass `hasPage: true` for apps, `query` to filter by name, or `pluginId` for every kept version of one plugin. Its `local` field lists device data apps with tool counts. A server shows its computer and state; a page server also shows the `localUrl` to call from that computer. Find a catalog entry by service or purpose with `opensteer_plugin_catalog` (page with its cursor); install it with `opensteer_plugin_install`, `source:"catalog"` and its `catalogId`. URLs use `source:"mcp"`, `"openapi"` or `"graphql"`, plus `url` and `name`.
+`opensteer_plugin_list` pages installed plugins (follow `cursor`) with their active `version`, `hasPage`, server state, account links and status; pass `hasPage: true` for apps, `query` to filter by name, or `pluginId` for every kept version of one plugin. Its `local` field lists device data apps with tool counts. Check `server.installations` for each computer's `deviceId`, `providerId`, version and state. Use the provider for the chosen computer. `plugins.server.install` adds a copy when `server.multiple` is true and moves the server otherwise. If it is offline, tell the person. A page server also shows the `localUrl` to call from that computer. Find a catalog entry by service or purpose with `opensteer_plugin_catalog` (page with its cursor); install it with `opensteer_plugin_install`, `source:"catalog"` and its `catalogId`. URLs use `source:"mcp"`, `"openapi"` or `"graphql"`, plus `url` and `name`.
 
 Accounts and input belong to the person in Needs you. Follow the result's `next`. Blocked namespaces and individual tools carry `code`, `message` and `next`; readable tools remain usable when a write needs more access. Follow the blocked tool's next step before calling it; a stopped server starts with `opensteer_plugin_start`. A task ceiling cannot be raised by another grant, and an offline device needs its owner rather than another request. After the person answers, use `plugin_resume` with the executionId; never rerun the source to continue it. Earlier effects survive errors and cancellation. See [Accounts and approvals](references/accounts-and-approvals.md).
+
+When a plugin runs on several computers, use `opensteer_command` with `plugins.server.start` or `plugins.server.stop`, the `pluginId` and the chosen `deviceId`.
 
 ## Build and publish
 

@@ -1,13 +1,13 @@
 import { useId, useState } from "react";
-import {
-  appServerControls,
-  appStatus,
-  mutationIdempotencyKey,
-  unwrapRpcResult,
-} from "@opensteer/client/host";
+import { mutationIdempotencyKey, unwrapRpcResult } from "@opensteer/client/host";
 import { fixDeviceDraftText } from "@opensteer/client/settings";
-import { DeviceIdSchema } from "@opensteer/core";
-import { pluginServerSecretsToSend } from "@opensteer/client/plugins";
+import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
+import {
+  pluginServerRefusalText,
+  pluginServerSecretsToSend,
+  pluginServerView,
+  type PluginServerRow,
+} from "@opensteer/client/plugins";
 import type { PluginServerView, PluginSummaryView } from "@opensteer/protocol";
 import { Link } from "react-router";
 import { useShell } from "../app-shell.js";
@@ -17,7 +17,20 @@ import { LoadingRows } from "../loading-rows.js";
 import { SettingsError, SettingsRow } from "../settings/primitives.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
 import { useStartTaskFor } from "../start-task-draft.js";
-import { act, failureWords } from "../use-action.js";
+import { act, failureWords, Refusal } from "../use-action.js";
+
+function withHomeRefusal<T>(work: () => Promise<T>): Promise<T> {
+  return work().catch((reason: unknown) => {
+    const refusal = pluginServerRefusalText(reason);
+    if (refusal) throw new Refusal(refusal);
+    throw reason;
+  });
+}
+
+function computerLink(row: PluginServerRow) {
+  if (row.computer) return <Link to={deviceRoute(row.computer.id)}>{row.computer.name}</Link>;
+  return row.computerName ?? undefined;
+}
 
 export function PluginServer({
   plugin,
@@ -30,76 +43,161 @@ export function PluginServer({
 }) {
   const { hostClient, snapshot } = useShell();
   const startTask = useStartTaskFor(hostClient);
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<{
+    readonly deviceId: DeviceId;
+    readonly computerName: string | null;
+  } | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [target, setTarget] = useState("");
-  const computer = snapshot.machines.find(
-    (machine) =>
-      server.computerId !== null &&
-      (machine.id === server.computerId || machine.selfRunnerId === server.computerId),
-  );
-  const controls = appServerControls({ server });
-  const targets = snapshot.machines.filter(
-    (machine) =>
-      machine.id !== computer?.id &&
-      machine.status === "online" &&
-      machine.allowedModules.includes("shell") &&
-      DeviceIdSchema.safeParse(machine.id).success,
-  );
+  // Removing deletes what the plugin stored on that computer, so the row asks first.
+  const [removing, setRemoving] = useState<DeviceId | null>(null);
+  const view = pluginServerView({
+    server,
+    machines: snapshot.machines,
+    removedDevices: snapshot.removedDevices,
+    version: plugin.version,
+  });
   const placementId = useId();
-  const run = (label: string, work: () => Promise<unknown>) => {
+  const run = (label: string, work: () => Promise<unknown>, onSuccess?: () => void) => {
     if (pending) return;
     setPending(true);
     setError(null);
-    void act(hostClient, { label, done: "changed" }, work)
-      .then(() => reload())
+    void act(hostClient, { label, done: "changed" }, () => withHomeRefusal(work))
+      .then(() => {
+        onSuccess?.();
+        reload();
+      })
       .catch((reason: unknown) => setError(failureWords(reason)))
       .finally(() => setPending(false));
   };
-  const changeState = (type: "plugins.server.start" | "plugins.server.stop") =>
+  const changeState = (type: "plugins.server.start" | "plugins.server.stop", deviceId: DeviceId) =>
     run(type === "plugins.server.start" ? "start the server" : "stop the server", () =>
       hostClient.dispatch({
         type,
-        idempotencyKey: mutationIdempotencyKey(`${type}:${plugin.id}`),
+        idempotencyKey: mutationIdempotencyKey(`${type}:${plugin.id}:${deviceId}`),
         pluginId: plugin.id,
+        deviceId,
       }),
     );
+  const removeFrom = (deviceId: DeviceId) =>
+    run("remove the server from this computer", () =>
+      hostClient.dispatch({
+        type: "plugins.server.uninstall",
+        idempotencyKey: mutationIdempotencyKey(`plugin-server-uninstall:${plugin.id}:${deviceId}`),
+        pluginId: plugin.id,
+        deviceId,
+      }),
+    );
+  const multiple = view.rows.length > 1;
   return (
     <section className="settings-group" aria-label="Server">
       <h2 className="settings-group__title">Server</h2>
       <div className="card">
-        <SettingsRow
-          title={appStatus({ server }, null)?.label}
-          detail={computer ? <Link to={deviceRoute(computer.id)}>{computer.name}</Link> : undefined}
-          action={
-            <span className="form-actions">
-              {controls.start ? (
-                <button
-                  className="btn btn--small"
-                  disabled={pending}
-                  onClick={() => changeState("plugins.server.start")}
-                  type="button"
-                >
-                  Start server
-                </button>
-              ) : null}
-              {controls.stop ? (
-                <button
-                  className="btn btn--small"
-                  disabled={pending}
-                  onClick={() => changeState("plugins.server.stop")}
-                  type="button"
-                >
-                  Stop server
-                </button>
-              ) : null}
-            </span>
-          }
-        />
-        {targets.length && plugin.version ? (
+        {view.rows.length === 0 ? (
+          <SettingsRow title="No computer chosen" />
+        ) : (
+          view.rows.map((row) => {
+            const name = row.computerName ?? "this computer";
+            if (removing === row.deviceId)
+              return (
+                <SettingsRow
+                  key={row.key}
+                  title={`Remove from ${name}?`}
+                  detail="Its stored data on that computer goes with it."
+                  action={
+                    <span className="form-actions">
+                      <button
+                        className="btn btn--danger btn--small"
+                        disabled={pending}
+                        onClick={() => {
+                          setRemoving(null);
+                          removeFrom(row.deviceId);
+                        }}
+                        type="button"
+                      >
+                        Remove
+                      </button>
+                      <button
+                        className="btn btn--ghost btn--small"
+                        disabled={pending}
+                        onClick={() => setRemoving(null)}
+                        type="button"
+                      >
+                        Cancel
+                      </button>
+                    </span>
+                  }
+                />
+              );
+            return (
+              <SettingsRow
+                key={row.key}
+                title={multiple ? (computerLink(row) ?? "Removed computer") : row.status.label}
+                detail={
+                  multiple
+                    ? row.lastError
+                      ? `${row.status.label} · ${row.lastError}`
+                      : row.status.label
+                    : computerLink(row)
+                }
+                action={
+                  <span className="form-actions">
+                    {row.controls.start ? (
+                      <button
+                        aria-label={multiple ? `Start server on ${name}` : undefined}
+                        className="btn btn--small"
+                        disabled={pending}
+                        onClick={() => changeState("plugins.server.start", row.deviceId)}
+                        type="button"
+                      >
+                        Start server
+                      </button>
+                    ) : null}
+                    {row.controls.stop ? (
+                      <button
+                        aria-label={multiple ? `Stop server on ${name}` : undefined}
+                        className="btn btn--small"
+                        disabled={pending}
+                        onClick={() => changeState("plugins.server.stop", row.deviceId)}
+                        type="button"
+                      >
+                        Stop server
+                      </button>
+                    ) : null}
+                    {view.secretsMode === "per-row" ? (
+                      <button
+                        aria-label={`Edit secrets on ${name}`}
+                        className="btn btn--small"
+                        disabled={pending}
+                        onClick={() =>
+                          setEditing({ deviceId: row.deviceId, computerName: row.computerName })
+                        }
+                        type="button"
+                      >
+                        Edit secrets
+                      </button>
+                    ) : null}
+                    {row.canRemove ? (
+                      <button
+                        aria-label={multiple ? `Remove from ${name}` : undefined}
+                        className="btn btn--small btn--ghost"
+                        disabled={pending}
+                        onClick={() => setRemoving(row.deviceId)}
+                        type="button"
+                      >
+                        Remove
+                      </button>
+                    ) : null}
+                  </span>
+                }
+              />
+            );
+          })
+        )}
+        {view.placement ? (
           <SettingsRow
-            title={<label htmlFor={placementId}>Run on another computer</label>}
+            title={<label htmlFor={placementId}>{view.placement.label}</label>}
             action={
               <span className="form-actions">
                 <select
@@ -110,7 +208,7 @@ export function PluginServer({
                   value={target}
                 >
                   <option value="">Choose a computer</option>
-                  {targets.map((machine) => (
+                  {view.placement.targets.map((machine) => (
                     <option key={machine.id} value={machine.id}>
                       {machine.name}
                     </option>
@@ -118,29 +216,38 @@ export function PluginServer({
                 </select>
                 <button
                   className="btn btn--small"
-                  disabled={pending || !targets.some((machine) => machine.id === target)}
+                  disabled={
+                    pending || !view.placement.targets.some((machine) => machine.id === target)
+                  }
                   onClick={() => {
-                    const version = plugin.version;
-                    if (version === null) return;
-                    run("move the server", () =>
-                      hostClient.dispatch({
-                        type: "plugins.server.place",
-                        idempotencyKey: mutationIdempotencyKey(`plugin-server-place:${plugin.id}`),
-                        pluginId: plugin.id,
-                        targetDeviceId: DeviceIdSchema.parse(target),
-                        version,
-                      }),
+                    const placement = view.placement;
+                    if (!placement) return;
+                    const deviceId = DeviceIdSchema.parse(target);
+                    run(
+                      placement.mode === "move"
+                        ? "move the server"
+                        : "add the server to this computer",
+                      () =>
+                        hostClient.dispatch({
+                          type: "plugins.server.install",
+                          idempotencyKey: mutationIdempotencyKey(
+                            `plugin-server-install:${plugin.id}:${deviceId}`,
+                          ),
+                          pluginId: plugin.id,
+                          deviceId,
+                        }),
+                      () => setTarget(""),
                     );
                   }}
                   type="button"
                 >
-                  Move
+                  {view.placement.buttonLabel}
                 </button>
               </span>
             }
           />
         ) : null}
-        {server.state === "failed" ? (
+        {view.hasFailure ? (
           <SettingsRow
             title="Ask an agent to check this server"
             action={
@@ -156,25 +263,33 @@ export function PluginServer({
             }
           />
         ) : null}
-        {server.secretCount ? (
+        {view.secretsMode === "single" && view.singleSecretsDeviceId ? (
           <SettingsRow
             title="Secrets"
             detail={`${server.secretCount} declared`}
             action={
-              <button className="btn btn--small" onClick={() => setEditing(true)} type="button">
+              <button
+                className="btn btn--small"
+                onClick={() =>
+                  setEditing({ deviceId: view.singleSecretsDeviceId!, computerName: null })
+                }
+                type="button"
+              >
                 Edit secrets
               </button>
             }
           />
         ) : null}
       </div>
-      <SettingsError message={error ?? server.lastError} />
+      <SettingsError message={error ?? view.singleError} />
       {editing ? (
         <EditSecrets
+          computerName={editing.computerName}
+          deviceId={editing.deviceId}
           pluginId={plugin.id}
-          onClose={() => setEditing(false)}
+          onClose={() => setEditing(null)}
           onSaved={() => {
-            setEditing(false);
+            setEditing(null);
             reload();
           }}
         />
@@ -184,18 +299,26 @@ export function PluginServer({
 }
 
 function EditSecrets({
+  computerName,
+  deviceId,
   pluginId,
   onClose,
   onSaved,
 }: {
+  readonly computerName: string | null;
+  readonly deviceId: DeviceId;
   readonly pluginId: string;
   readonly onClose: () => void;
   readonly onSaved: () => void;
 }) {
   const { hostClient } = useShell();
   const read = useSettingsRead(
-    () => hostClient.rpc["plugins.server.secrets.list"]({ pluginId }).then(unwrapRpcResult),
-    `plugin-server-secrets:${pluginId}`,
+    () =>
+      hostClient.rpc["plugins.server.secrets.list"]({
+        pluginId,
+        deviceId,
+      }).then(unwrapRpcResult),
+    `plugin-server-secrets:${pluginId}:${deviceId}`,
     false,
     { pluginId },
   );
@@ -226,7 +349,7 @@ function EditSecrets({
       onClose={() => {
         if (!pending) onClose();
       }}
-      title="Edit server secrets"
+      title={computerName ? `Edit server secrets — ${computerName}` : "Edit server secrets"}
     >
       <form
         id={formId}
@@ -241,12 +364,17 @@ function EditSecrets({
           setPending(true);
           setError(null);
           void act(hostClient, { label: "save the server secrets", done: "saved" }, () =>
-            hostClient.dispatch({
-              type: "plugins.server.secrets.set",
-              idempotencyKey: mutationIdempotencyKey(`plugin-server-secrets:${pluginId}`),
-              pluginId,
-              secrets: { ...entered.secrets },
-            }),
+            withHomeRefusal(() =>
+              hostClient.dispatch({
+                type: "plugins.server.secrets.set",
+                idempotencyKey: mutationIdempotencyKey(
+                  `plugin-server-secrets:${pluginId}:${deviceId}`,
+                ),
+                pluginId,
+                deviceId,
+                secrets: { ...entered.secrets },
+              }),
+            ),
           )
             .then(onSaved)
             .catch((reason: unknown) => setError(failureWords(reason)))

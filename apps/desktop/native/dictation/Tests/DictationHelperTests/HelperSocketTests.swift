@@ -83,9 +83,9 @@ final class HelperSocketTests: XCTestCase {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let lockURL = root.appendingPathComponent("helper.lock")
-    let old = try Helper.acquireLock(at: lockURL, wait: 0)
+    let old = try HelperInstanceLock.acquire(at: lockURL, wait: 0)
     DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { Darwin.close(old) }
-    let replacement = try Helper.acquireLock(at: lockURL, wait: 1)
+    let replacement = try HelperInstanceLock.acquire(at: lockURL, wait: 1)
     defer { Darwin.close(replacement) }
     let helper = Helper { emit in FakeEngine(emit: emit) }
     let server = IPCServer(socketURL: root.appendingPathComponent("ipc"), verifier: PeerVerifier(rule: .sameUser), delegate: helper)
@@ -103,10 +103,10 @@ final class HelperSocketTests: XCTestCase {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let lockURL = root.appendingPathComponent("helper.lock")
-    let old = try Helper.acquireLock(at: lockURL, wait: 0)
+    let old = try HelperInstanceLock.acquire(at: lockURL, wait: 0)
     defer { Darwin.close(old) }
     let start = ContinuousClock.now
-    XCTAssertThrowsError(try Helper.acquireLock(at: lockURL, wait: 0.3))
+    XCTAssertThrowsError(try HelperInstanceLock.acquire(at: lockURL, wait: 0.3))
     let elapsed = start.duration(to: .now)
     XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(250))
     XCTAssertLessThan(elapsed, .seconds(2))

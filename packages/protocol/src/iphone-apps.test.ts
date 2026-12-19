@@ -81,6 +81,13 @@ describe("immutable iPhone profile admission", () => {
       "runner-device-profile-mismatch",
     );
   });
+  it("admits built-in plugins on an iPhone", () => {
+    const descriptor = RunnerDescriptorSchema.parse({
+      ...raw,
+      capabilities: ["builtin-plugins-v1"],
+    });
+    expect(runnerDescriptorProfileRefusal("iphone", descriptor)).toBeNull();
+  });
   it.each([
     { runnerKind: "managed" },
     { capabilities: ["browser-page-input-v1"] },

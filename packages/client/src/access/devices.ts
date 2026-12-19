@@ -90,9 +90,18 @@ export function deviceAccessView(
       summary: files.summary,
       destination: device.files?.alwaysOn ? null : { page: "files", deviceId },
     });
-  const plugins = device.plugins.flatMap(
+  const builtIns = device.plugins.flatMap(
     (id) => view.plugins.find((plugin) => plugin.pluginId === id)?.name ?? [],
   );
+  const installed = view.plugins.flatMap((plugin) =>
+    !plugin.fromDevice &&
+    plugin.sources.some(
+      (source) => source.source.kind === "device" && source.source.deviceId === deviceId,
+    )
+      ? [plugin.name]
+      : [],
+  );
+  const plugins = [...builtIns, ...installed];
   if (plugins.length)
     rows.push({
       title: words.plugins,

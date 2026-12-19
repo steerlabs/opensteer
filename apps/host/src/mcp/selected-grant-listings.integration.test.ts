@@ -1032,7 +1032,22 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       sandbox: false,
       version: 1,
       hasPage: row.id === shownPlugin,
-      server: { computerId: f.runnerId, state: "running" },
+      server: {
+        computerId: f.runnerId,
+        state: "running",
+        multiple: true,
+        installations: [
+          {
+            deviceId: DeviceIdSchema.parse(createId("device")),
+            installationId: row.id,
+            providerId: row.provider,
+            state: "running",
+            desiredState: "running",
+            lastError: null,
+            version: 1,
+          },
+        ],
+      },
     }));
     const owner = {
       agentInventory: async (_userId: string, visible: (pluginId: string) => boolean) =>
@@ -1211,10 +1226,12 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       const context = authority.admit(caller);
       const backend = compositeBackend(
         {
-          apps: { list: () => Effect.succeed([app("shown"), app("hidden")]) },
-        } as never as PluginEngine,
-        {} as ReturnType<typeof engineAccounts>,
-        OwnerId.make(f.userId),
+          engine: {
+            apps: { list: () => Effect.succeed([app("shown"), app("hidden")]) },
+          } as never as PluginEngine,
+          accounts: {} as ReturnType<typeof engineAccounts>,
+          owner: OwnerId.make(f.userId),
+        },
         context,
         {
           authorize: (input) => Effect.promise(() => authority.authorize({ ...context, ...input })),

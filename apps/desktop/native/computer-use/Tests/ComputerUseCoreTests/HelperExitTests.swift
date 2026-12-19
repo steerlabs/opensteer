@@ -20,7 +20,7 @@ final class HelperExitTests: XCTestCase {
     let connection = IPCConnection(
       id: id, fileDescriptor: pair[0], onFrame: { _, _ in }, onClose: { _ in },
       peerProcessIdentifier: process)
-    connection.markGreeted(protocolVersion: 11)
+    connection.markGreeted(protocolVersion: HelperRuntime.protocolVersion)
     return Peer(connection: connection, remote: pair[1])
   }
 
@@ -233,34 +233,6 @@ final class HelperExitTests: XCTestCase {
     XCTAssertEqual(exits, 0, "A desktop that came back keeps the helper.")
   }
 
-  /// A call answered outside the serial lane, such as reading the data grants,
-  /// still finishes before the process goes.
-  @MainActor
-  func testAnOutOfBandCallUnderWayFinishesBeforeTheHelperExits() async throws {
-    var exits = 0
-    let grants = HeldGrants()
-    let runtime = hostRuntime(
-      helperVersion: "test", peerRequirement: .sameUser,
-      dataPlane: DataPlane(contracts: [:], grants: [:], providers: [:], grantReader: grants),
-      terminate: { exits += 1 })
-    defer { runtime.stop() }
-    let quitting = peer(1)
-    defer { close(quitting) }
-    let reading = Task { @MainActor in
-      await runtime.handle(
-        connection: quitting.connection,
-        frame: Data(#"{"id":2,"method":"data.status","params":{}}"#.utf8))
-    }
-    await grants.entered()
-    await runtime.handle(connection: quitting.connection, frame: Self.exitFrame)
-    await settle(runtime)
-    XCTAssertEqual(exits, 0, "The exit waits for the call under way.")
-    grants.release()
-    await reading.value
-    await settle(runtime)
-    XCTAssertEqual(exits, 1)
-  }
-
   /// A quit is not a lost connection: the pill says the work ended.
   @MainActor
   func testAQuitEndsSessionsAsEndedNotAsALostConnection() async throws {
@@ -317,36 +289,4 @@ final class HelperExitTests: XCTestCase {
   func testExitIsAnsweredOutsideTheSerialLane() {
     XCTAssertTrue(HelperRuntime.outOfBandMethods.contains("helper.exit"))
   }
-}
-
-/// Grants whose first read waits until the test lets it answer.
-private final class HeldGrants: DataGrantReading, @unchecked Sendable {
-  private let held = Locked<CheckedContinuation<Void, Never>?>(nil)
-  private let arrived = Locked<CheckedContinuation<Void, Never>?>(nil)
-  private let hasArrived = Locked(false)
-
-  func entered() async {
-    if hasArrived.current { return }
-    await withCheckedContinuation { continuation in
-      arrived.withLock { $0 = continuation }
-      if hasArrived.current { arrived.withLock { $0?.resume(); $0 = nil } }
-    }
-  }
-
-  func release() { held.withLock { $0?.resume(); $0 = nil } }
-
-  func current() async -> DataGrants {
-    await withCheckedContinuation { continuation in
-      held.withLock { $0 = continuation }
-      hasArrived.withLock { $0 = true }
-      arrived.withLock { $0?.resume(); $0 = nil }
-    }
-    return DataGrants(
-      automation: .denied, calendars: .denied, contacts: .denied, fullDiskAccess: .denied,
-      reminders: .denied)
-  }
-
-  func state(of grant: DataGrant) async -> DataGrantState { .denied }
-  func request(_ grant: DataGrant) async -> DataGrants { await current() }
-  func awaitingRestart(_ grant: DataGrant) async -> Bool { false }
 }

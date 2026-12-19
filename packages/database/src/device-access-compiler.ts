@@ -55,7 +55,7 @@ import {
   finishComputerConnectionChangeInTransaction,
   storedComputerApp,
 } from "./computer-connection-writes.js";
-import { getDeviceSelfRunnerId } from "./device-inventory-store.js";
+import { getDeviceSelfRunnerId, getSelfDeviceId } from "./device-inventory-store.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import { jsonValue } from "./store-primitives.js";
@@ -185,8 +185,14 @@ export function prepareDeviceDefinition(input: {
   const summary = integrationDefinitionSummary(definition);
   const digest = integrationDefinitionDigest(definition);
   return {
-    computerConnectionTools: (connectionId: IntegrationConnectionId, access: IntegrationAccess) =>
-      computerAppTools(definition, access, connectionId),
+    ...(definition.config.kind
+      ? {
+          computerConnectionTools: (
+            connectionId: IntegrationConnectionId,
+            access: IntegrationAccess,
+          ) => computerAppTools(definition, access, connectionId),
+        }
+      : {}),
     installation: {
       description: definition.description,
       id: input.current?.id ?? createIntegrationId("installation"),
@@ -261,7 +267,7 @@ export async function compileComputerConnection(
     readonly ownerUserId: UserId;
     readonly preservePolicyRevision?: boolean;
     readonly rule?: AccessDecision | null;
-    readonly tools: SetComputerConnectionInput["tools"] | null;
+    readonly tools: SetComputerConnectionInput["tools"];
     readonly names?: string[] | null;
     readonly runner: LockedComputer;
     readonly target: ComputerConnectionTarget;
@@ -354,7 +360,10 @@ export async function compileComputerConnection(
     .where("id", "=", installed.serverId)
     .executeTakeFirstOrThrow();
   // First use under Automatic preserves any tool limit already attached to the app.
-  if (!allowed || input.tools) {
+  if (
+    (definition.id === "macos-app" || isPhoneDisplayDefinitionId(definition.id)) &&
+    (!allowed || input.tools)
+  ) {
     const tools =
       allowed && input.tools
         ? input
@@ -371,6 +380,47 @@ export async function compileComputerConnection(
     );
   }
   return row;
+}
+
+/** Discovery changes the tools, never the person's choice or the grants that name it. */
+export async function saveBuiltinOperations(
+  tx: Tx,
+  runnerId: import("@opensteer/core").RunnerId,
+  operations: ReadonlyMap<string, NonNullable<ComputerRow["builtinOperations"]>>,
+  current: () => boolean,
+) {
+  const deviceId = await getSelfDeviceId(tx, runnerId);
+  if (!deviceId) return;
+  await lockDeviceAccess(tx, [deviceId]);
+  if (!current() || (await getDeviceSelfRunnerId(tx, deviceId)) !== runnerId) return;
+  const rows = await computerRows(tx, deviceId);
+  const now = new Date();
+  for (const row of rows) {
+    const id = row.integrationDefinitionId;
+    const definition = computerDefinitions.find((d) => d.id === id && !d.config.kind);
+    const list = id ? operations.get(id) : undefined;
+    if (
+      !definition ||
+      list === undefined ||
+      !row.integrationServerId ||
+      !row.computerAccess ||
+      isDeepStrictEqual(list, row.builtinOperations)
+    )
+      continue;
+    await tx
+      .updateTable("integrationConnections")
+      .set({
+        builtinOperations: jsonValue(list),
+        updatedAt: now,
+      })
+      .where("id", "=", row.id)
+      .execute();
+    await tx
+      .updateTable("integrationServers")
+      .set({ toolGeneration: sql`tool_generation + 1`, updatedAt: now })
+      .where("id", "=", row.integrationServerId)
+      .execute();
+  }
 }
 
 export interface ThingEdit {
@@ -500,7 +550,7 @@ export async function compileDeviceAccess(
     const current = target.current;
     const now = new Date();
     const row = await compileComputerConnection(tx, {
-      tools: (id) => computerAppTools(definition, access, id),
+      tools: definition.config.kind ? (id) => computerAppTools(definition, access, id) : null,
       target,
       app,
       access,

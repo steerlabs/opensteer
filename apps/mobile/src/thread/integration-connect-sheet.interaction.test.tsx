@@ -290,7 +290,7 @@ describe("IntegrationConnectCard", () => {
     expect(text()).toContain("Agent access");
     expect(text()).toContain("Reading Apple Messages needs macOS Full Disk Access");
     expect(text()).toContain(
-      "Reading Apple Messages requires macOS permission. Switching on Opensteer Computer Use in Full Disk Access lets it read Apple Messages on Mac mini for the agents you approve. It does not change the agent access selected for this app. Complete setup on Mac mini.",
+      "Reading Apple Messages requires macOS permission. Switching on Opensteer Apple Data in Full Disk Access lets it read Apple Messages on Mac mini for the agents you approve. It does not change the agent access selected for this app. Complete setup on Mac mini.",
     );
     expect(text()).not.toContain("the app that runs Opensteer");
     expect(text()).not.toContain("Open System Settings");
@@ -338,7 +338,7 @@ describe("IntegrationConnectCard", () => {
       `${detail} Allow it in iPhone Settings on Alex's iPhone. It does not change the agent access selected for this app.`,
     );
     expect(text()).not.toContain("macOS Calendars access");
-    expect(text()).not.toContain("Opensteer Computer Use");
+    expect(text()).not.toContain("Opensteer Apple Data");
     // The computer's row names the iPhone's own setting, never a macOS one.
     expect(text()).not.toContain("macOS");
     expect(text()).toContain(`${detail} · chosen`);

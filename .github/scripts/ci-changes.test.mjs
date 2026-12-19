@@ -384,14 +384,27 @@ test("real native selection: PRs for their own sources, main for everything they
     // The helper build scripts import this release cache module.
     [
       "apps/desktop/scripts/native-build-cache.ts",
-      ["computer-helper", "passwords-helper", "dictation-helper", "release-native"],
-      ["computer-helper", "passwords-helper", "dictation-helper", "release-native"],
+      [
+        "computer-helper",
+        "passwords-helper",
+        "dictation-helper",
+        "apple-data-helper",
+        "release-native",
+      ],
+      [
+        "computer-helper",
+        "passwords-helper",
+        "dictation-helper",
+        "apple-data-helper",
+        "release-native",
+      ],
     ],
     ["tests/kernel-lock.test.ts", ["iphone"], ["iphone"]],
     [
       "packages/protocol/src/browser.ts",
       [],
       [
+        "apple-data-helper",
         "computer-helper",
         "computer-tests",
         "dictation-helper",

@@ -1,3 +1,5 @@
+import { serverProvider } from "./server-provider.js";
+import { pluginDecision } from "./plugin-permission.js";
 import {
   devicePlugins,
   reachesAccessTarget,
@@ -60,7 +62,7 @@ import type { PluginElicit } from "./plugin-service.js";
 
 /**
  * Device data apps and local MCP servers as providers in the plugin tool namespace. Every listing
- * and call is read live from the device stack for the caller behind the engine's caller string;
+ * and call is read live from the device stack for the current caller;
  * nothing is cached, and a call goes only to the computer its provider names. A provider's tools
  * are always listed, from Opensteer's definitions or the list its last approved launch saved:
  * what keeps an agent from them now is one blocked marker, and an unreachable device is said by
@@ -208,6 +210,8 @@ export class HostProviders {
       );
       if (
         !permission.allowed ||
+        pluginDecision(permission, input.plugin, { name: input.tool, readOnly: !!tool.readOnly })
+          .answer !== "allow" ||
         permission.grants?.[input.plugin] === "off" ||
         (permission.grants?.[input.plugin] === "read-only" && !tool.readOnly)
       ) {
@@ -230,10 +234,7 @@ export class HostProviders {
           current.blocked ||
           current.version !== provider.version ||
           !live.callables.some(
-            (entry) =>
-              entry.grant.id === callable.grant.id &&
-              entry.tool.id === callable.tool.id &&
-              entry.tool.schemaDigest === callable.tool.schemaDigest,
+            (entry) => entry.grant.id === callable.grant.id && entry.tool.id === callable.tool.id,
           )
         )
           throw failure(
@@ -277,25 +278,37 @@ export class HostProviders {
       limit: pluginListLimit,
       ...(serverProviderId !== undefined ? { serverProviderId } : {}),
     });
-    const entries = items.filter(
-      (item) =>
-        item.server &&
-        item.placement &&
-        item.access !== "off" &&
-        (!id || id === `app_server_${item.transportId ?? item.id}`),
+    const entries = items.flatMap((item) =>
+      item.server && (item.access !== "off" || item.decision === "ask")
+        ? item.installations.flatMap((placement) => {
+            if (
+              placement.accessRule === "refuse" ||
+              (item.access === "off" && placement.accessRule !== "allow")
+            )
+              return [];
+            const providerId = serverProvider(item, placement.installationId);
+            return (!id || id === providerId) && placement.version === item.version
+              ? [{ ...item, placement, providerId }]
+              : [];
+          })
+        : [],
     );
     if (!entries.length) return [];
-    const rows = await serverStore.tools(caller.userId, id ? entries[0]!.id : undefined);
-    const byPlugin = Map.groupBy(rows, (tool) => tool.pluginId);
+    const rows = await serverStore.tools(
+      caller.userId,
+      id ? entries[0]!.placement.installationId : undefined,
+    );
+    const byPlugin = Map.groupBy(rows, (tool) => tool.installationId);
     const lineage = callerLineage(caller);
     const availability = new Map<string, Promise<Blocked | null | undefined>>();
     return (
       await Promise.all(
         entries.map(async (plugin) => {
           const pluginId = plugin.id;
-          const providerId = `app_server_${plugin.transportId ?? pluginId}`;
+          const { providerId } = plugin;
+          const { installationId } = plugin.placement;
           const { generation, computerId, desiredState, lastError } = plugin.placement!;
-          const visible = (byPlugin.get(pluginId) ?? []).filter(
+          const visible = (byPlugin.get(installationId) ?? []).filter(
             (row) =>
               row.version === plugin.version &&
               row.generation === generation &&
@@ -323,7 +336,12 @@ export class HostProviders {
           const device = await ready;
           if (device === null) return [];
           const definitions = visible.some(({ definitionNames }) => definitionNames.length)
-            ? await serverStore.toolDefinitions(caller.userId, pluginId, plugin.version, generation)
+            ? await serverStore.toolDefinitions(
+                caller.userId,
+                installationId,
+                plugin.version,
+                generation,
+              )
             : null;
           const tools = visible.map((tool) =>
             HostToolSchema.parse({
@@ -369,7 +387,7 @@ export class HostProviders {
             ...(blocked ? { blocked } : {}),
             tools,
           };
-          return [{ provider, pluginId, version: plugin.version }];
+          return [{ provider, pluginId, installationId, version: plugin.version }];
         }),
       )
     ).flat();
@@ -388,7 +406,7 @@ export class HostProviders {
     if (!entry || !tool) throw missing();
     const server = await this.#options.servers.generation(
       caller.userId,
-      entry.pluginId,
+      entry.installationId,
       entry.version,
     );
     if (!server) throw missing();
@@ -408,6 +426,8 @@ export class HostProviders {
       );
       if (
         !permission.allowed ||
+        pluginDecision(permission, input.plugin, { name: input.tool, readOnly: !!tool.readOnly })
+          .answer !== "allow" ||
         permission.grants?.[input.plugin] === "off" ||
         (permission.grants?.[input.plugin] === "read-only" && !tool.readOnly)
       )
@@ -665,9 +685,8 @@ export class HostProviders {
             // whole app) is its most basic reason; a call is about one operation and says that
             // operation's own (`#withToolBlockers`).
             const state = appReason(states);
-            if (!ready && !state) continue;
             const connection = await facts.connectionFor(account.connectionId);
-            if (!connection) continue;
+            if (!connection || (!ready && !state && !connection.builtinUpdate)) continue;
             readOnlyConnections.set(account.connectionId, connection.access === "read");
             located.push(
               provider({
@@ -684,30 +703,42 @@ export class HostProviders {
                 connectionId: account.connectionId,
                 requestName: dataAppName(definition),
                 title: entry.installation.title,
-                blocked: ready
-                  ? undefined
-                  : state?.code === "INTEGRATION_UNAVAILABLE" && state.detail
-                    ? // What the device reports, as discover and the device's state read it.
-                      deviceAppUnavailable({
-                        detail: state.detail,
-                        app: entry.installation.title,
-                        device: connection.runnerName,
-                      })
-                    : localTargetBlocked(
-                        state,
-                        `${entry.installation.title} on ${connection.runnerName}`,
-                        {
-                          dataApp: dataAppName(definition),
-                          computerId: connection.deviceId,
-                        },
-                      ),
-                unavailable: ready
-                  ? undefined
-                  : (state?.detail ??
-                    (state?.code === "ACCESS_GRANT_REQUIRED"
-                      ? "This device needs an access grant."
-                      : `${entry.installation.title} is unavailable on ${connection.runnerName}.`)),
-                tools: deviceTools(definition, metadataOnly, connection.tools),
+                blocked: connection.builtinUpdate
+                  ? {
+                      code: "unavailable",
+                      message: connection.builtinUpdate,
+                      next: "Ask the person to update Opensteer.",
+                    }
+                  : ready
+                    ? undefined
+                    : state?.code === "INTEGRATION_UNAVAILABLE" && state.detail
+                      ? // What the device reports, as discover and the device's state read it.
+                        deviceAppUnavailable({
+                          detail: state.detail,
+                          app: entry.installation.title,
+                          device: connection.runnerName,
+                        })
+                      : localTargetBlocked(
+                          state,
+                          `${entry.installation.title} on ${connection.runnerName}`,
+                          {
+                            dataApp: dataAppName(definition),
+                            computerId: connection.deviceId,
+                          },
+                        ),
+                unavailable:
+                  connection.builtinUpdate ??
+                  (ready
+                    ? undefined
+                    : (state?.detail ??
+                      (state?.code === "ACCESS_GRANT_REQUIRED"
+                        ? "This device needs an access grant."
+                        : `${entry.installation.title} is unavailable on ${connection.runnerName}.`))),
+                tools: deviceTools(
+                  connection.builtinOperations ?? [],
+                  metadataOnly,
+                  connection.tools,
+                ),
               }),
             );
           }
@@ -832,7 +863,7 @@ export class HostProviders {
                     message: name + " is off for agents.",
                     next: "Continue without it.",
                   },
-            tools: deviceTools(definition, false, row.computerTools),
+            tools: deviceTools(row.builtinOperations ?? [], false, row.computerTools),
           }),
         );
       }
@@ -914,11 +945,11 @@ function providerTarget(id: string) {
 }
 
 function deviceTools(
-  definition: ReturnType<typeof devicePlugins>[number],
+  operations: readonly import("@opensteer/integration-core").ComputerAppOperation[],
   metadataOnly: boolean,
   names?: readonly string[] | null,
 ) {
-  return definition.config.operations
+  return operations
     .filter((operation) => !names || names.includes(operation.name))
     .map((operation) => ({
       name: operation.name,

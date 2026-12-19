@@ -113,8 +113,9 @@ export function platform(input: {
   readonly listConnections?: (
     ownerUserId: ReturnType<typeof createId<"user">>,
   ) => Promise<readonly IntegrationConnectionSummary[]>;
+  readonly builtins?: DeviceServicesTestOptions["builtins"];
   readonly computerApps?: Partial<Pick<ComputerAppHub, ApprovalHubMember>> &
-    Pick<ComputerAppHub, "appStatus" | "attached" | "send" | "withRunnerAdmission">;
+    Pick<ComputerAppHub, "appStatus" | "attached" | "withRunnerAdmission">;
   readonly computerUse?: ComputerUseGateway;
   readonly nativeTabs?: DeviceServicesTestOptions["nativeTabs"];
   readonly definitions?: readonly ReturnType<typeof IntegrationDefinitionSchema.parse>[];
@@ -125,6 +126,7 @@ export function platform(input: {
   readonly store?: Partial<IntegrationPlatformStore>;
 }): DeviceServicesTestHarness {
   const service = createDeviceServices({
+    ...(input.builtins ? { builtins: input.builtins } : {}),
     listConnections: input.listConnections ?? (async () => []),
     computerApps: {
       requireAgentAccess: async () => {},
@@ -153,16 +155,8 @@ export function platform(input: {
         ({
           appStatus: vi.fn(() => null),
           attached: vi.fn(() => false),
-          send: vi.fn(async () => ({
-            outcome: Promise.resolve({
-              code: "offline",
-              kind: "error",
-              message: "Computer is offline",
-              retryable: true,
-            }),
-          })),
           withRunnerAdmission: vi.fn(async (_runnerId, task) => task()),
-        } as Pick<ComputerAppHub, "appStatus" | "attached" | "send" | "withRunnerAdmission">)),
+        } as Pick<ComputerAppHub, "appStatus" | "attached" | "withRunnerAdmission">)),
     },
     ...(input.computerUse
       ? {

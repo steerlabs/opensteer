@@ -501,6 +501,7 @@ export interface RunnerRefusal {
 export async function connectTargetMachine(
   host: MachineAccessOwner,
   input: {
+    readonly builtinPlugins?: boolean;
     readonly environmentId?: EnvironmentId;
     readonly fullDiskAccess?: boolean;
     readonly idleTimeoutMs?: number;
@@ -530,7 +531,9 @@ export async function connectTargetMachine(
   ) =>
     RunnerDescriptorSchema.parse({
       bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
-      capabilities: input.integrations ? [agentSessionGuardsCapability] : [],
+      capabilities: input.integrations
+        ? [agentSessionGuardsCapability, ...(input.builtinPlugins ? ["builtin-plugins-v1"] : [])]
+        : [],
       modules: {
         ...(input.integrations ? { integrations: input.integrations } : {}),
         ...(runsAgents
@@ -786,6 +789,7 @@ export interface CallerMachine {
 export async function connectCallerMachine(
   host: MachineAccessHost,
   input: {
+    readonly builtinPlugins?: boolean;
     readonly environmentId?: EnvironmentId;
     /** Synthetic Personal desktop authority shares its real primary identity. */
     readonly integrations?: RunnerDescriptor["modules"]["integrations"];
@@ -838,6 +842,7 @@ export async function connectCallerMachine(
       "browser-page-input-v1",
       "run-events-v2",
       ...(input.voice ? ["voice-run-v1"] : []),
+      ...(input.builtinPlugins ? ["builtin-plugins-v1"] : []),
       ...(input.restartsRuns ? ["attempts-v1"] : []),
       ...(input.runFileProof || input.holdAgentHomeReport ? [agentHomeFilesCapability] : []),
       ...(input.triggerPrograms ? ["automation-script-v1"] : []),

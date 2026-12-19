@@ -51,8 +51,8 @@ describe("deviceCapabilities", () => {
       ["apple-calendar", "Calendar", true],
     ]);
     expect(list.at(-1)).toMatchObject({ level: "read", approvalId: "icn_calendar" });
-    // Calendar on a Mac goes through Screen & apps, which is not allowed.
-    expect(list.at(-1)).toMatchObject({ state: "disabled", reason: { kind: "access-off" } });
+    expect(list[1]).toMatchObject({ state: "disabled", reason: { kind: "access-off" } });
+    expect(list.at(-1)).toMatchObject({ state: "ready", reason: null });
   });
 
   it("gives a Cloud Computer no Screen & apps and an iPhone no Files", () => {
@@ -85,6 +85,15 @@ describe("deviceCapabilities", () => {
       input({
         policy: policy({ use: false, browser: true, reach: "owner", commands: true }),
         modules: { browser: ready, shell: ready },
+        apps: [{ definitionId: "apple-calendar", operations: [op("ready")] }],
+        approvals: [
+          {
+            approvalId: "icn_calendar",
+            definitionId: "apple-calendar",
+            displayName: "Calendar",
+            access: "read",
+          },
+        ],
       }),
     );
     expect(list.every(({ allowed }) => allowed)).toBe(true);

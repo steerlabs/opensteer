@@ -12,6 +12,7 @@ import {
   physicalInputSeatMaxLeaseMs,
   type ComputerUseBridgeDriver,
   type ComputerUseHelperEvent,
+  type AppleDataBridgeMethod,
   type ComputerUseHelperMethod,
   type DisplayStreamId,
   type DriverEvent,
@@ -86,19 +87,26 @@ function preparatory(options: RequestOptions): RequestOptions {
 }
 
 /** What only a Mac has; a Windows or Linux computer refuses it in these words. */
-const appleOnly = new Set<ComputerUseHelperMethod>([
+const appleOnly = new Set<ComputerUseHelperMethod | AppleDataBridgeMethod>([
   "data.status",
   "data.request",
-  "data.invoke",
   "imessage.account",
   "imessage.poll",
   "imessage.send",
+  "plugins.mcp",
+  "plugins.cancel",
   "point.pick",
   "view.open",
   "view.renew",
   "view.close",
   "view.activate",
 ]);
+
+function isAppleOnly(
+  method: ComputerUseHelperMethod | AppleDataBridgeMethod,
+): method is AppleDataBridgeMethod {
+  return appleOnly.has(method);
+}
 
 /**
  * A Windows or Linux computer's driver, behind the same bridge a Mac's helper
@@ -367,11 +375,11 @@ export class PortableComputerUseDriver {
 
   /** One bridge request, said in protocol 12. */
   async request(
-    method: ComputerUseHelperMethod,
+    method: ComputerUseHelperMethod | AppleDataBridgeMethod,
     params: unknown,
     options: RequestOptions = {},
   ): Promise<unknown> {
-    if (appleOnly.has(method))
+    if (isAppleOnly(method))
       throw new ComputerUseHelperFailure("unsupported", "This is only available on a Mac.");
     if (method !== "permissions.get" && method !== "permissions.request")
       return await this.#request(method, params, options);

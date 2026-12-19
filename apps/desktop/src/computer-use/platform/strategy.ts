@@ -1,9 +1,9 @@
-import type { DriverBackend } from "@opensteer/protocol";
+import type { DriverBackend, computerUseHelperProtocolVersion } from "@opensteer/protocol";
 
 /**
  * How this desktop reaches its computer-use driver.
  *
- * - macOS runs the Swift helper, which speaks protocol 11 and is never changed:
+ * - macOS runs the Swift helper, which keeps the protocol it had before drivers:
  *   Desktop adapts it (`helper-client.ts`), installs it, and owns its grants and
  *   Locked Use exactly as before.
  * - Windows and Linux run a native driver that speaks protocol 12 directly over
@@ -21,7 +21,7 @@ export interface MacComputerUseStrategy {
   readonly platform: "darwin";
   readonly backend: "macos";
   /** The protocol the installed helper speaks, which the adapter translates. */
-  readonly protocolVersion: 11;
+  readonly protocolVersion: typeof computerUseHelperProtocolVersion;
   /** The helper's Unix socket. */
   readonly endpoint: string;
 }

@@ -43,7 +43,7 @@ interface Root {
   readonly name: string;
   readonly path: string;
 }
-export type NativeHelperKind = "computer-use" | "passwords" | "dictation";
+export type NativeHelperKind = "computer-use" | "passwords" | "dictation" | "apple-data-helper";
 
 /** Hash actual bytes, modes and link targets; absolute checkout names and mtimes
  * are not compilation inputs. Generated Swift/plist inputs must already exist. */
@@ -351,6 +351,7 @@ export function nativeBuildRecipeInputs(root: string, kind: NativeHelperKind): R
     "computer-use": "build-computer-use-helper.ts",
     passwords: "build-passwords-broker.ts",
     dictation: "build-dictation-helper.ts",
+    "apple-data-helper": "build-apple-data-helper.ts",
   }[kind];
   return [
     {

@@ -69,11 +69,9 @@ import {
   computerAppMaxTimeoutMs,
   runnerIntegrationsCompatibilityReason,
   RunnerAuxiliaryRequestIdSchema,
-  type ComputerAppErrorCode,
   type ComputerUseErrorCode,
   type ComputerUseHelperEvent,
   type HostIntegrationsComputerUse,
-  type HostIntegrationsInvoke,
   type HostIntegrationsMcpMessage,
   type HostIntegrationsOperation,
   type IntegrationsModuleEvent,
@@ -85,7 +83,6 @@ import {
   type RunnerAuxiliaryRequestId,
   sameRunnerAuxiliaryFence,
   type RunnerIntegrationsComputerUseResult,
-  type RunnerIntegrationsResult,
 } from "@opensteer/protocol";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 
@@ -148,6 +145,7 @@ export interface ComputerMcpSession {
 }
 
 interface McpSessionEntry {
+  readonly builtin?: boolean;
   exitUnconfirmed?: true;
   readonly serverId: IntegrationServerId;
   readonly onclose: (error: ComputerMcpSessionError | null) => void;
@@ -157,14 +155,8 @@ interface McpSessionEntry {
   closing?: PromiseWithResolvers<void>;
 }
 
-/** The value a computer app returns, as the result frame carries it. */
-export type ComputerAppValue = Extract<
-  RunnerIntegrationsResult["result"],
-  { readonly kind: "ok" }
->["value"];
-
 /**
- * What the `integrations` module's stream can do, as whatever routes invokes
+ * What the `integrations` module's stream can do, as whatever routes operations
  * over it sees. The fence, the lease and the Runner's identity all come from
  * the registry that admitted the socket.
  */
@@ -174,7 +166,7 @@ export interface ComputerAppControlPeer {
   send(message: HostIntegrationsOperation): Promise<void>;
 }
 
-/** A transport refusal made before the invoke frame was handed to its socket. */
+/** A transport refusal made before the frame was handed to its socket. */
 export class ComputerAppSubmissionNotStartedError extends Error {
   readonly close: { readonly code: number; readonly reason: string } | null;
 
@@ -188,46 +180,6 @@ export class ComputerAppSubmissionNotStartedError extends Error {
   }
 }
 
-/**
- * How one invoke ended.
- *
- * Every expected condition is a value rather than a thrown error, because each
- * one becomes a sentence in a tool result: a computer that is asleep, an app
- * that needs a grant and an operation the computer's build does not know are
- * all ordinary answers, not faults of the Host.
- */
-export type ComputerAppInvokeOutcome =
-  | { readonly kind: "ok"; readonly value: ComputerAppValue }
-  | {
-      readonly code: ComputerAppErrorCode | "lost" | "offline";
-      readonly kind: "error";
-      readonly message: string;
-      /** Whether trying again could plausibly give a different answer. */
-      readonly retryable: boolean;
-    };
-
-export interface ComputerAppInvokeInput {
-  readonly authorize?: () => Promise<void>;
-  /** The lesser of the connection's ceiling and the calling grant's access. */
-  readonly access: HostIntegrationsInvoke["access"];
-  readonly arguments: HostIntegrationsInvoke["arguments"];
-  /** The Host's `computerAppOperationContract`, which the Runner must match. */
-  readonly contract: HostIntegrationsInvoke["contract"];
-  readonly definitionId: HostIntegrationsInvoke["definitionId"];
-  readonly files?: HostIntegrationsInvoke["files"];
-  /** What the operation does, which decides what losing the answer means. */
-  readonly effect: IntegrationToolEffect;
-  readonly operation: HostIntegrationsInvoke["operation"];
-  readonly runnerId: RunnerId;
-  readonly signal?: AbortSignal;
-  readonly timeoutMs?: number;
-}
-
-/** One invoke whose frame has left the Host, or failed to. */
-export interface ComputerAppInvokeSend {
-  readonly outcome: Promise<ComputerAppInvokeOutcome>;
-}
-
 /** The value one computer-use operation answers with, as the frame carries it. */
 export type ComputerUseValue = Extract<
   RunnerIntegrationsComputerUseResult["result"],
@@ -237,7 +189,7 @@ export type ComputerUseValue = Extract<
 /**
  * How one computer-use operation ended.
  *
- * The codes are computer use's own vocabulary rather than the invoke codes,
+ * The codes are computer use's own vocabulary,
  * plus `offline` for a Mac this Host cannot reach at all — which the helper
  * cannot say about itself, and which reads as a different sentence than any
  * refusal the helper makes.
@@ -438,27 +390,18 @@ export interface ComputerAppHubOptions {
    * away reaches it.
    */
   readonly onPluginDataRemoved?: (runnerId: RunnerId, pluginId: string) => Promise<void>;
+  readonly onBuiltinPluginsChanged?: (runnerId: RunnerId) => void;
   readonly onRunnerAttached?: (runnerId: RunnerId) => void;
   /** The person's answer to one approval, from the Mac it waits on. */
 
   /** That Mac asked for its whole approval list again. */
 }
 
-interface PendingInvoke {
-  readonly effect: IntegrationToolEffect;
-  readonly kind: "invoke";
-  /** Idempotent: the first answer to arrive is the one the caller gets. */
-  readonly settle: (outcome: ComputerAppInvokeOutcome) => void;
-}
-
 interface PendingComputerUse {
   readonly route?: DeviceDriverRoute | undefined;
   readonly effect: IntegrationToolEffect;
-  readonly kind: "computer-use";
   readonly settle: (outcome: ComputerUseOutcome, terminal?: boolean) => void;
 }
-
-type PendingCall = PendingInvoke | PendingComputerUse;
 
 export type PasswordSignInHubEvent =
   PasswordSignInAuthorityEvent | { readonly type: "authority-lost" };
@@ -512,7 +455,7 @@ interface AttachedIntegrations {
   >;
   readonly mcpSessions: Map<string, McpSessionEntry>;
   readonly peer: ComputerAppControlPeer;
-  readonly pending: Map<RunnerAuxiliaryRequestId, PendingCall>;
+  readonly pending: Map<RunnerAuxiliaryRequestId, PendingComputerUse>;
 
   stream: RunnerAuxiliaryStream;
 }
@@ -526,14 +469,7 @@ export interface ComputerAppMachine {
 
 /**
  * The Host's end of every `integrations` stream: the last status each computer
- * reported, and the invokes in flight on it.
- *
- * Admission and the wait for an answer are deliberately separate calls. An
- * invoke is decided under `withRunnerAdmission` — is the connection still
- * there, does its access still cover this operation — and `send` returns as
- * soon as the frame has left, so the turn a disconnect or an access change
- * needs is not held for the seconds an app takes to answer. `invoke` is the
- * whole thing for a caller with nothing to serialise against.
+ * reported, its MCP sessions and pending screen control calls.
  *
  * Losing the answer to a `write` is not the same as the write not happening.
  * A deadline, an abort and a dropped stream all end a call without knowing
@@ -1544,7 +1480,6 @@ export class ComputerAppHub {
         entry.deviceStatuses.delete(binding.deviceId);
       for (const [requestId, pending] of entry.pending)
         if (
-          pending.kind === "computer-use" &&
           pending.route?.deviceId === binding.deviceId &&
           pending.route.generation === binding.generation
         ) {
@@ -1617,12 +1552,20 @@ export class ComputerAppHub {
       })
       .catch(() => undefined);
     this.#options.onRunnerAttached?.(runnerId);
+    this.#options.onBuiltinPluginsChanged?.(runnerId);
   }
 
   renew(peer: ComputerAppControlPeer, stream: RunnerAuxiliaryStream): void {
     const entry = this.#byPeer.get(peer.id);
     if (!entry || entry.peer !== peer) return;
+    const previous = entry.stream.identity;
     entry.stream = stream;
+    if (
+      previous.runtimeVersion !== stream.identity.runtimeVersion ||
+      previous.capabilities?.includes("builtin-plugins-v1") !==
+        stream.identity.capabilities?.includes("builtin-plugins-v1")
+    )
+      this.#options.onBuiltinPluginsChanged?.(stream.identity.runnerId);
   }
 
   detach(peer: ComputerAppControlPeer, reason: RunnerStreamLossReason): void {
@@ -1891,16 +1834,11 @@ export class ComputerAppHub {
     // request this stream no longer holds is the answer to a call that is
     // over. Refusing the frame would close a healthy stream over a lost race.
     if (!pending) return;
-    // Computer use rides the same stream but answers in its own vocabulary, so
-    // a frame whose kind does not match the call waiting on that request id is
-    // not an answer to it and settles nothing.
-    if (message.type === "runner.integrations.computer-use-result") {
-      if (pending.kind !== "computer-use" || !sameRoute(pending.route, route)) return;
+    if (
+      message.type === "runner.integrations.computer-use-result" &&
+      sameRoute(pending.route, route)
+    )
       pending.settle(computerUseOutcomeForResult(message.result));
-      return;
-    }
-    if (pending.kind !== "invoke") return;
-    pending.settle(outcomeForResult(message.result));
   }
 
   // ---- MCP servers a computer runs ----------------------------------------
@@ -1938,6 +1876,16 @@ export class ComputerAppHub {
     };
   }
 
+  builtinPeer(runnerId: RunnerId) {
+    const stream = this.#byRunner.get(runnerId)?.stream;
+    if (!stream) return;
+    return {
+      capable: stream.identity.capabilities?.includes("builtin-plugins-v1") === true,
+      connection: stream.fence.auxiliaryStreamId,
+      build: stream.identity.runtimeVersion,
+    };
+  }
+
   async openMcpSession(input: {
     /** The installed launch, which its package is fetched for. */
     readonly launch: LocalMcpLaunch;
@@ -1958,8 +1906,8 @@ export class ComputerAppHub {
     if (input.owner && entry.stream.fence.auxiliaryStreamId !== input.owner.runnerConnectionId)
       throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
     const platform = entry.stream.identity.modules?.integrations?.platform;
-    // A phone runs no plugin server: it would only answer the open with a close.
-    if (platform === "ios" || platform === "android")
+    const builtin = input.launch.type === "builtin";
+    if (!builtin && (platform === "ios" || platform === "android"))
       throw new ComputerMcpSessionError("failed", pluginServersPhoneReason);
     const incompatibility = runnerIntegrationsCompatibilityReason(
       entry.stream.identity.modules.integrations,
@@ -1968,17 +1916,22 @@ export class ComputerAppHub {
     // Kept for 0.1.808: a Runner without `plugin-servers-v1` never confirms a session's close (its
     // `close` emits nothing), so a session opened there could only ever end unknown. Nothing is
     // opened there, a server migrated from it included, until it updates.
-    if (!entry.stream.identity.capabilities.includes(pluginServersCapability))
+    const capability = builtin ? "builtin-plugins-v1" : pluginServersCapability;
+    if (!entry.stream.identity.capabilities.includes(capability))
       throw new ComputerMcpSessionError("failed", pluginServersUpdateReason);
     if (input.signal.aborted) throw abandonedMcpSession();
     if (input.beforeHandoff) {
       await input.beforeHandoff();
       if (input.signal.aborted) throw abandonedMcpSession();
-      if (this.#byRunner.get(input.runnerId) !== entry)
+      if (
+        this.#byRunner.get(input.runnerId) !== entry ||
+        !entry.stream.identity.capabilities.includes(capability)
+      )
         throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
     }
     const sessionId = input.owner?.id ?? randomUUID();
     const session: McpSessionEntry = {
+      builtin,
       serverId: input.serverId,
       onclose: input.onclose,
       onmessage: input.onmessage,
@@ -1998,8 +1951,16 @@ export class ComputerAppHub {
     try {
       const submission = await this.#submit(entry, {
         ...fence,
-        packageSource: this.#options.packageSource?.(input.serverId, input.runnerId, input.launch),
-        launch: localMcpLaunchWithSecrets(input.launch, input.secrets),
+        ...(builtin
+          ? { launch: input.launch }
+          : {
+              packageSource: this.#options.packageSource?.(
+                input.serverId,
+                input.runnerId,
+                input.launch,
+              ),
+              launch: localMcpLaunchWithSecrets(input.launch, input.secrets),
+            }),
         serverId: input.serverId,
         sessionId,
         type: "host.integrations.mcp.open",
@@ -2045,7 +2006,11 @@ export class ComputerAppHub {
     return {
       close: () => this.#closeMcpSession(entry, sessionId, session),
       send: async (message) => {
-        if (session.closing || !entry.mcpSessions.has(sessionId)) {
+        if (
+          session.closing ||
+          !entry.mcpSessions.has(sessionId) ||
+          (builtin && !this.builtinPeer(input.runnerId)?.capable)
+        ) {
           throw new ComputerMcpSessionError("offline", "That MCP session has ended.");
         }
         const sent = await this.#submit(entry, {
@@ -2121,7 +2086,11 @@ export class ComputerAppHub {
     // Kept for 0.1.808: a Runner without `plugin-servers-v1` never confirms a session's close, so
     // sending `host.integrations.mcp.close` would wait for a frame that never comes. Settle at
     // once as unconfirmed without sending anything.
-    if (!entry.stream.identity.capabilities.includes(pluginServersCapability)) {
+    if (
+      !entry.stream.identity.capabilities.includes(
+        session.builtin ? "builtin-plugins-v1" : pluginServersCapability,
+      )
+    ) {
       session.exitUnconfirmed = true;
       const error = new ComputerMcpSessionError(
         "outcome-unknown",
@@ -2924,139 +2893,7 @@ export class ComputerAppHub {
     }));
   }
 
-  // ---- invoking --------------------------------------------------------
-
-  /**
-   * Sends one invoke, returning once the frame has left the Host or failed to.
-   *
-   * Call this inside `withRunnerAdmission` and await the returned `outcome`
-   * outside it, so slow computers do not queue behind each other.
-   */
-  async send(input: ComputerAppInvokeInput): Promise<ComputerAppInvokeSend> {
-    if (this.#closed) return settled(offline("Opensteer is shutting down."));
-    await this.#options.requireAgentAccess?.(input.runnerId, undefined, false, input.definitionId);
-    const entry = this.#byRunner.get(input.runnerId);
-    if (!entry) return settled(offline("That computer is offline."));
-    // No queue: a caller waiting behind three other calls would spend its whole
-    // deadline waiting, and report a timeout the computer never caused.
-    if (agentPendingCount(entry) >= computerAppMaxConcurrentInvokes) {
-      return settled({
-        code: "busy",
-        kind: "error",
-        message: "That computer is already running as many requests as it accepts.",
-        retryable: true,
-      });
-    }
-    // Nothing has been sent, so even a write is simply undone rather than
-    // unknown.
-    const isAborted = () => input.signal?.aborted === true;
-    if (isAborted()) {
-      return settled({
-        code: "lost",
-        kind: "error",
-        message: "The request was cancelled before it was sent.",
-        retryable: true,
-      });
-    }
-    const requestId = RunnerAuxiliaryRequestIdSchema.parse(`cai:${randomUUID()}`);
-    const timeoutMs = Math.min(input.timeoutMs ?? computerAppMaxTimeoutMs, computerAppMaxTimeoutMs);
-    let resolve!: (outcome: ComputerAppInvokeOutcome) => void;
-    const outcome = new Promise<ComputerAppInvokeOutcome>((settle) => {
-      resolve = settle;
-    });
-    let done = false;
-    let timer: NodeJS.Timeout | undefined;
-    // The listener is attached only after the invoke has been handed to the
-    // socket, so an abort here always means a frame the computer may already
-    // be acting on: it is told to stop, and the caller is told nothing is known.
-    const onAbort = () => {
-      finish(lossOutcome(input.effect, "The request was cancelled."));
-      void this.#cancel(entry, requestId);
-    };
-    const finish = (result: ComputerAppInvokeOutcome) => {
-      if (done) return;
-      done = true;
-      entry.pending.delete(requestId);
-      if (timer) clearTimeout(timer);
-      input.signal?.removeEventListener("abort", onAbort);
-      resolve(result);
-    };
-    // In memory before anything is awaited: the slot this call holds has to be
-    // visible to the next caller, and a result that arrives while the send is
-    // still completing has to find its request.
-    entry.pending.set(requestId, { effect: input.effect, kind: "invoke", settle: finish });
-    try {
-      await input.authorize?.();
-      input.signal?.throwIfAborted();
-    } catch (error) {
-      entry.pending.delete(requestId);
-      throw error;
-    }
-    const submission = await this.#submit(entry, {
-      // The fence names the exact stream; the module is restated because
-      // only an `integrations` stream ever reaches this hub.
-      ...entry.stream.fence,
-      module: "integrations",
-      access: input.access,
-      arguments: input.arguments,
-      contract: input.contract,
-      definitionId: input.definitionId,
-      ...(input.files ? { files: input.files } : {}),
-      operation: input.operation,
-      requestId,
-      timeoutMs,
-      type: "host.integrations.invoke",
-    });
-    if (submission === "failed") {
-      // `peer.send` has already handed the frame to the WebSocket when its
-      // completion callback rejects. That callback cannot prove whether the
-      // Runner received and acted on a complete frame, so a write has the same
-      // uncertainty as any other lost answer. Reads remain safely retryable.
-      finish(
-        submissionLoss(
-          input.effect,
-          "That computer's connection ended while the request was being sent.",
-        ),
-      );
-      return { outcome };
-    }
-    if (submission instanceof ComputerAppSubmissionNotStartedError) {
-      finish(offline("That computer's connection ended before the request was sent."));
-      if (submission.close) entry.peer.close(submission.close.code, submission.close.reason);
-      return { outcome };
-    }
-    if (submission === "timed-out") {
-      this.#dropForSubmissionTimeout(entry, requestId);
-      return { outcome };
-    }
-    if (done) return { outcome };
-    // Submission has its own shorter bound. The operation deadline starts only
-    // after the socket confirms that it accepted the frame for delivery.
-    timer = setTimeout(() => {
-      finish(lossOutcome(input.effect, "That computer did not answer in time."));
-      void this.#cancel(entry, requestId);
-    }, timeoutMs);
-    timer.unref();
-    input.signal?.addEventListener("abort", onAbort, { once: true });
-    if (isAborted()) onAbort();
-    return { outcome };
-  }
-
-  /** The whole call, for a caller that holds no admission turn of its own. */
-  async invoke(input: ComputerAppInvokeInput): Promise<ComputerAppInvokeOutcome> {
-    const sent = await this.withRunnerAdmission(input.runnerId, () => this.send(input));
-    return sent.outcome;
-  }
-
-  /**
-   * Sends one computer-use operation, returning once the frame has left.
-   *
-   * It is `send` with the other frame of the pair: the same stream, the same
-   * fence, the same concurrency cap, the same cancellation, and the same rule
-   * about a lost answer — an `act` may already have happened in the app, so it
-   * is `outcome-unknown` and nothing retries it, while an `observe` changed
-   * nothing and is an ordinary `failed` the caller may try again.
-   */
+  /** Await the answer outside the admission turn so a disconnect can end the call. */
   async sendComputerUse(input: ComputerUseSendInput): Promise<ComputerUseSend> {
     const route = input.route ?? (await this.captureRoute(input.runnerId, input.definitionId));
     if (
@@ -3165,7 +3002,6 @@ export class ComputerAppHub {
     };
     entry.pending.set(requestId, {
       effect,
-      kind: "computer-use",
       route,
       settle: finish,
     });
@@ -3280,14 +3116,9 @@ export class ComputerAppHub {
   ): Promise<void> {
     const message = "Agent access to apps was turned off.";
     for (const [requestId, pending] of entry.pending) {
-      if (pending.kind === "computer-use") {
-        if (screen ? pending.route?.deviceId !== target : pending.route?.relayed) continue;
-        pending.settle(computerUseLoss(pending.effect, message), true);
-        void this.#cancel(entry, requestId, pending.route);
-      } else if (!screen && !computerUseOnly) {
-        pending.settle(lossOutcome(pending.effect, message));
-        void this.#cancel(entry, requestId);
-      }
+      if (screen ? pending.route?.deviceId !== target : pending.route?.relayed) continue;
+      pending.settle(computerUseLoss(pending.effect, message), true);
+      void this.#cancel(entry, requestId, pending.route);
     }
     if (!screen && !computerUseOnly) this.#endServerSessions(entry, message);
   }
@@ -3295,15 +3126,19 @@ export class ComputerAppHub {
   /** Run tasks was turned off: a plugin's server is a program there, and ends with the tasks. */
   endServerSessions(runnerId: RunnerId): void {
     const entry = this.#byRunner.get(runnerId);
-    if (entry) this.#endServerSessions(entry, "Tasks and plugin servers were turned off there.");
+    if (entry)
+      this.#endServerSessions(entry, "Tasks and plugin servers were turned off there.", true);
   }
-  #endServerSessions(entry: AttachedIntegrations, message: string): void {
+  #endServerSessions(entry: AttachedIntegrations, message: string, packagedOnly = false): void {
     for (const [sessionId, session] of entry.mcpSessions) {
+      if (packagedOnly && session.builtin) continue;
       entry.mcpSessions.delete(sessionId);
       const error = new ComputerMcpSessionError("offline", message);
       session.closing?.reject(error);
       if (session.opening) session.opening.reject(error);
       else session.onclose(error);
+      if (session.builtin && !entry.stream.identity.capabilities.includes("builtin-plugins-v1"))
+        continue;
       void this.#sendControl(entry, {
         ...entry.stream.fence,
         module: "integrations",
@@ -3373,10 +3208,12 @@ export class ComputerAppHub {
         )
       )
         return [];
-      const declared = new Set(definition.config.operations.map(({ name }) => name));
+      const declared =
+        definition.config.kind && new Set(definition.config.operations.map(({ name }) => name));
       const reported = new Set<string>();
       for (const operation of app.operations) {
-        if (!declared.has(operation.operation) || reported.has(operation.operation)) return [];
+        if (reported.has(operation.operation) || (declared && !declared.has(operation.operation)))
+          return [];
         reported.add(operation.operation);
       }
       return [app];
@@ -3467,11 +3304,7 @@ export class ComputerAppHub {
       else session.onclose(lost);
     }
     for (const pending of entry.pending.values()) {
-      if (pending.kind === "computer-use") {
-        pending.settle(computerUseLoss(pending.effect, message), true);
-        continue;
-      }
-      pending.settle(lossOutcome(pending.effect, message));
+      pending.settle(computerUseLoss(pending.effect, message), true);
     }
   }
 
@@ -3572,56 +3405,13 @@ export class ComputerAppHub {
       // the Runner, and a graceful close does not retract them.
       const stalled = "That computer's connection stalled while the request was being sent.";
       const pending = entry.pending.get(requestId);
-      if (pending?.kind === "computer-use") {
-        pending.settle(computerUseSubmissionLoss(pending.effect, stalled), true);
-      } else if (pending) {
-        pending.settle(submissionLoss(pending.effect, stalled));
-      }
+      pending?.settle(computerUseSubmissionLoss(pending.effect, stalled), true);
     }
     this.#settleAll(entry, "That computer went offline.");
     this.#options.onRunnerDetached?.(runnerId, "transport-disconnected", entry.stream.fence);
     void this.#rebalanceAfterRunnerLoss(runnerId).catch(() => undefined);
     this.#options.onChanged(runnerId);
   }
-}
-
-function offline(message: string): ComputerAppInvokeOutcome {
-  return { code: "offline", kind: "error", message, retryable: true };
-}
-
-/**
- * What ending a call without an answer means.
- *
- * Cancelling a write is not undoing it: the message may already have been
- * sent, so the only truthful answer is that nobody knows, and nothing may
- * retry on the agent's behalf. A read changed nothing on that computer, so it
- * is an ordinary failure the caller may try again.
- */
-function lossOutcome(effect: IntegrationToolEffect, message: string): ComputerAppInvokeOutcome {
-  return effect === "write"
-    ? { code: "outcome-unknown", kind: "error", message, retryable: false }
-    : { code: "lost", kind: "error", message, retryable: true };
-}
-
-/** A socket submission was attempted but never confirmed. */
-function submissionLoss(effect: IntegrationToolEffect, message: string): ComputerAppInvokeOutcome {
-  return effect === "write" ? lossOutcome(effect, message) : offline(message);
-}
-
-function outcomeForResult(result: RunnerIntegrationsResult["result"]): ComputerAppInvokeOutcome {
-  if (result.kind === "ok") return { kind: "ok", value: result.value };
-  return {
-    code: result.code,
-    kind: "error",
-    message: result.message,
-    // Only a computer that was too busy to start says the same call could
-    // succeed unchanged; every other refusal needs something to change first.
-    retryable: result.code === "busy",
-  };
-}
-
-function settled(outcome: ComputerAppInvokeOutcome): ComputerAppInvokeSend {
-  return { outcome: Promise.resolve(outcome) };
 }
 
 function computerUseOffline(message: string): ComputerUseOutcome {

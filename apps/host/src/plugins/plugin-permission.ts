@@ -1,10 +1,11 @@
+import { serverProvider } from "./server-provider.js";
 import { accessUnavailable, type AccessAsk } from "../access/access-ask.js";
 import { IntegrationConnectionIdSchema } from "@opensteer/integration-core";
 import { PluginAccountIdSchema, OpensteerError, type RuledTool } from "@opensteer/core";
 import type { AccessTarget } from "@opensteer/protocol";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { PluginStore } from "@opensteer/database";
-export { pluginAskMessage, pluginDecision } from "./plugin-decision.js";
+export { pluginAskMessage, pluginDecision, scopedAccountLinks } from "./plugin-decision.js";
 
 /** Match one resolved engine path to the device, plugin or linked account it uses. */
 export async function pluginAccessTarget(
@@ -32,14 +33,20 @@ export async function pluginAccessTarget(
         }
       : null;
   }
-  const pluginId = plugin.startsWith("app_server_")
-    ? (
-        await new PluginStore(access.database).inventoryPage(caller.userId, {
-          serverProviderId: plugin.slice("app_server_".length),
-          limit: 1,
-        })
-      ).items[0]?.id
-    : plugin;
+  if (plugin.startsWith("app_server_")) {
+    const id = plugin.slice("app_server_".length);
+    const item = (
+      await new PluginStore(access.database).inventoryPage(caller.userId, {
+        serverProviderId: id,
+        limit: 1,
+      })
+    ).items[0];
+    const row = item?.installations.find((i) => serverProvider(item, i.installationId) === plugin);
+    return item && row?.deviceId
+      ? { kind: "plugin", pluginId: item.id, source: { kind: "device", deviceId: row.deviceId } }
+      : null;
+  }
+  const pluginId = plugin;
   if (!pluginId) return null;
   const whole = { kind: "plugin", pluginId, source: { kind: "plugin" } } as const;
   const account = (accountId: string) => ({

@@ -133,112 +133,6 @@ final class CancellationTests: XCTestCase {
     XCTAssertEqual(try Self.responseID(observe), 4)
   }
 
-  /// macOS holds a grant question while it asks the person about Messages.
-  /// A status read waiting on that answer must hold up nothing else: the
-  /// person's Stop, computer use and every other call keep answering.
-  @MainActor
-  func testAGrantReadMacOSIsHoldingHoldsUpNothingElse() async throws {
-    let pair = try Self.pair(id: 13)
-    defer { pair.close() }
-    let reader = GatedGrants()
-    let runtime = hostRuntime(
-      helperVersion: "test",
-      peerRequirement: .sameUser,
-      dataPlane: DataPlane(contracts: [:], grants: [:], providers: [:], grantReader: reader)
-    )
-    defer { runtime.stop() }
-    runtime.receive(connection: pair.connection, frame: Self.hello(1, protocolVersion: 11))
-    _ = try await Self.readFrameAsync(pair.client)
-
-    runtime.receive(
-      connection: pair.connection,
-      frame: Data(#"{"id":2,"method":"data.status","params":{}}"#.utf8))
-    await reader.gate.waitUntilHeld()
-
-    runtime.receive(
-      connection: pair.connection,
-      frame: Data(#"{"id":3,"method":"permissions.get","params":{}}"#.utf8))
-    let permissions = try await Self.readFrameAsync(pair.client)
-    XCTAssertEqual(try Self.responseID(permissions), 3)
-
-    await reader.gate.open()
-    let status = try await Self.readFrameAsync(pair.client)
-    XCTAssertEqual(try Self.responseID(status), 2)
-  }
-
-  /// An app the helper serves never waits behind computer use's serial lane,
-  /// nor behind another app: a contact search still running holds its own
-  /// app only, while grants and a second app answer.
-  @MainActor
-  func testAppsTheHelperServesAnswerWhileTheLaneAndAnotherAppAreHeld() async throws {
-    let pair = try Self.pair(id: 12)
-    defer { pair.close() }
-    let slow = GatedDataProvider(value: .object(["slow": .bool(true)]))
-    let quick = GatedDataProvider(value: .object(["quick": .bool(true)]))
-    await quick.gate.open()
-    let contract = String(repeating: "c", count: 43)
-    let read = DataOperationContract(contract: contract, effect: .read)
-    let runtime = hostRuntime(
-      helperVersion: "test",
-      peerRequirement: .sameUser,
-      dataPlane: DataPlane(
-        contracts: ["slow-app": ["look": read], "quick-app": ["look": read]],
-        grants: [
-          "slow-app": DataAppGrants(read: [.contacts], write: [.contacts]),
-          "quick-app": DataAppGrants(read: [.calendars], write: [.calendars]),
-        ],
-        providers: ["slow-app": slow, "quick-app": quick],
-        grantReader: FakeGrants([
-          .automation: .unknown, .calendars: .granted, .contacts: .granted,
-          .fullDiskAccess: .denied, .reminders: .requestable,
-        ])
-      )
-    )
-    defer { runtime.stop() }
-
-    let lane = AsyncTestGate()
-    runtime.executor.enqueue { await lane.hold() }
-    await lane.waitUntilHeld()
-    defer { Task { await lane.open() } }
-
-    runtime.receive(connection: pair.connection, frame: Self.hello(1, protocolVersion: 11))
-    _ = try await Self.readFrameAsync(pair.client)
-
-    func invoke(_ id: Int, _ app: String) -> Data {
-      Data(
-        #"{"id":\#(id),"method":"data.invoke","timeoutMs":5000,"params":{"access":"read","arguments":{},"contract":"\#(contract)","definitionId":"\#(app)","effect":"read","operation":"look"}}"#
-          .utf8)
-    }
-    runtime.receive(connection: pair.connection, frame: invoke(2, "slow-app"))
-    await slow.gate.waitUntilHeld()
-
-    runtime.receive(
-      connection: pair.connection,
-      frame: Data(#"{"id":3,"method":"data.status","params":{}}"#.utf8))
-    let status = try Self.object(try await Self.readFrameAsync(pair.client))
-    XCTAssertEqual(status["id"] as? Int, 3)
-    let grants = try XCTUnwrap(
-      (status["result"] as? [String: Any])?["grants"] as? [String: String])
-    XCTAssertEqual(
-      grants,
-      [
-        "automation": "unknown", "calendars": "granted", "contacts": "granted",
-        "full-disk-access": "denied", "reminders": "requestable",
-      ])
-
-    runtime.receive(connection: pair.connection, frame: invoke(4, "quick-app"))
-    let answered = try Self.object(try await Self.readFrameAsync(pair.client))
-    XCTAssertEqual(answered["id"] as? Int, 4)
-    XCTAssertEqual(
-      (answered["result"] as? [String: Any])?["value"] as? [String: Bool], ["quick": true])
-
-    await slow.gate.open()
-    let finished = try Self.object(try await Self.readFrameAsync(pair.client))
-    XCTAssertEqual(finished["id"] as? Int, 2)
-    XCTAssertEqual(
-      (finished["result"] as? [String: Any])?["value"] as? [String: Bool], ["slow": true])
-  }
-
   /// Work still waiting when its deadline passes is answered there and then,
   /// as not done, and is skipped when its turn comes: it never started, so it
   /// is never `outcome-unknown`.
@@ -461,7 +355,7 @@ final class CancellationTests: XCTestCase {
     return Pair(connection: connection, client: descriptors[1])
   }
 
-  private static func hello(_ id: Int, protocolVersion: Int = 11) -> Data {
+  private static func hello(_ id: Int, protocolVersion: Int = HelperRuntime.protocolVersion) -> Data {
     Data(
       #"{"id":\#(id),"method":"hello","params":{"clientVersion":"test","protocolVersion":\#(protocolVersion)}}"#
         .utf8)
@@ -546,38 +440,4 @@ private actor AsyncTestGate {
     openWaiters.removeAll()
     for waiter in waiting { waiter.resume() }
   }
-}
-
-/// An app whose calls wait until its gate opens.
-private actor GatedDataProvider: DataProvider {
-  let gate = AsyncTestGate()
-  private let value: JSONValue
-
-  init(value: JSONValue) {
-    self.value = value
-  }
-
-  func invoke(
-    operation: String, arguments: [String: JSONValue], budget: WorkBudget
-  ) async throws -> JSONValue {
-    await gate.hold()
-    return value
-  }
-}
-
-/// Grants whose read waits until the test lets it through, as macOS's answer
-/// waits while it asks the person.
-private final class GatedGrants: DataGrantReading, @unchecked Sendable {
-  let gate = AsyncTestGate()
-
-  func current() async -> DataGrants {
-    await gate.hold()
-    return DataGrants(
-      automation: .unknown, calendars: .denied, contacts: .denied, fullDiskAccess: .denied,
-      reminders: .denied)
-  }
-
-  func state(of grant: DataGrant) async -> DataGrantState { .denied }
-  func request(_ grant: DataGrant) async -> DataGrants { await current() }
-  func awaitingRestart(_ grant: DataGrant) async -> Bool { false }
 }

@@ -518,11 +518,15 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
       },
       "plugins.server.start": { type: "plugins.server.start", pluginId: reservation.appId },
       "plugins.server.stop": { type: "plugins.server.stop", pluginId: reservation.appId },
-      "plugins.server.place": {
-        type: "plugins.server.place",
+      "plugins.server.install": {
+        type: "plugins.server.install",
         pluginId: reservation.appId,
-        targetDeviceId: deviceId,
-        version: 1,
+        deviceId,
+      },
+      "plugins.server.uninstall": {
+        type: "plugins.server.uninstall",
+        pluginId: reservation.appId,
+        deviceId,
       },
       "plugins.hosted.exec": {
         type: "plugins.hosted.exec",
