@@ -6,7 +6,7 @@ import {
 } from "./provider-names.js";
 import { createHash, randomUUID } from "node:crypto";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import { pluginDecision, pluginAskMessage } from "./plugin-permission.js";
+import { pluginDecision, pluginAskMessage } from "./plugin-decision.js";
 import { intersectToolNames, type Blocked, type RuledTool } from "@opensteer/core";
 import { Effect, Schema } from "effect";
 import {

@@ -22,48 +22,22 @@ import {
   BrowserProfileHomesViewSchema,
   BrowserProfilesViewSchema,
 } from "./browser.js";
-import { PluginEngineStateViewSchema, type PluginResourceCategory } from "./plugins.js";
+import { PluginEngineStateViewSchema } from "./plugins.js";
 import { DeviceConnectedNoticeSchema, RemovedDeviceSummarySchema } from "./machines.js";
 import { TabBootstrapSchema } from "./tabs.js";
 
-export const pluginCategoryResources = {
-  scheduledRuns: "plugin-scheduled-runs",
-  workflowRuns: "plugin-workflow-runs",
-  webhooks: "plugin-webhooks",
-  webhookSources: "plugin-webhook-sources",
-  schedules: "plugin-schedules",
-} as const satisfies Record<PluginResourceCategory, string>;
-
-export const pluginChangeResources = ["plugin", ...Object.values(pluginCategoryResources)] as const;
-
-export const personalResourceKinds = [
-  "settings",
-  "identity",
-  "owner-profile",
-  "environment",
-  "machine",
-  "harness",
-  "harness-catalog",
-  "tab",
-  "tab-layout",
-  "browser-profile",
-  "browser-placement",
-  "browser-home",
-  "browser-availability",
-  ...pluginChangeResources,
-  "plugin-engine",
-] as const;
+import {
+  personalResourceKinds,
+  pluginChangeResources,
+  type DurablePersonalResourceKind,
+} from "./resource-kinds.js";
+export * from "./resource-kinds.js";
 
 export const PersonalRevisionSchema = z
   .string()
   .regex(/^(0|[1-9][0-9]{0,18})$/u)
   .refine((value) => value.length < 19 || value <= "9223372036854775807");
 export const PersonalResourceKindSchema = z.enum(personalResourceKinds);
-/** Kinds whose revision a personal commit bumps; the rest change only at runtime. */
-export const durablePersonalResourceKinds = personalResourceKinds.filter(
-  (kind) => kind === "plugin" || !kind.startsWith("plugin-"),
-);
-export type DurablePersonalResourceKind = (typeof durablePersonalResourceKinds)[number];
 export type DurablePersonalResourceRevisions = Record<DurablePersonalResourceKind, string>;
 
 /**
