@@ -4039,6 +4039,49 @@ describe("Claude Agent SDK harness", () => {
     await adapter.close();
   });
 
+  it("accepts hook and command updates before init without publishing hook output", async () => {
+    const sdk = new FakeSdk((parameters) => {
+      const session_id = providerSessionId(parameters.options);
+      const hook = {
+        type: "system",
+        session_id,
+        hook_id: "start",
+        hook_name: "SessionStart",
+        hook_event: "SessionStart",
+      };
+      return scriptedQuery([
+        message({ ...hook, subtype: "hook_started" }),
+        message({ type: "system", subtype: "commands_changed", commands: [], session_id }),
+        message({
+          ...hook,
+          subtype: "hook_progress",
+          stdout: "private hook text",
+          stderr: "",
+          output: "private hook text",
+        }),
+        message({
+          ...hook,
+          subtype: "hook_response",
+          stdout: "private hook text",
+          stderr: "",
+          output: "private hook text",
+          outcome: "success",
+          exit_code: 0,
+        }),
+        initMessage(session_id),
+        successMessage(session_id, "Done."),
+      ]);
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+    await send(session, "Hello");
+    await observer.waitFor("run.completed");
+    expect(JSON.stringify(observer.events)).not.toContain("private hook text");
+    await session.stop();
+    await observer.done;
+    await adapter.close();
+  });
+
   it("runs the turn when Claude Code announces the session title before init", async () => {
     const sdk = new FakeSdk((parameters) =>
       scriptedQuery([

@@ -397,15 +397,27 @@ describe("tasks one turn handed out together, on a phone", () => {
     ]);
   });
 
-  it("start closed once all are settled, and open on a tap", async () => {
+  it("keeps a failed task visible until the reader closes the group", async () => {
     const { node } = await linesFor((seeded) => [
       variant(seeded, 0, settled("completed")),
       variant(seeded, 1, settled("failed")),
     ]);
     const head = node.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
     expect(head.getAttribute("aria-label")).toBe(
-      "2 tasks: 1 finished, 1 couldn't finish. Show tasks",
+      "2 tasks: 1 finished, 1 couldn't finish. Hide tasks",
     );
+    expect(node.querySelectorAll('button[aria-label$="Open the task"]')).toHaveLength(2);
+    await act(async () => head.click());
+    expect(node.querySelectorAll('button[aria-label$="Open the task"]')).toHaveLength(0);
+  });
+
+  it("start closed once all finish successfully, and open on a tap", async () => {
+    const { node } = await linesFor((seeded) => [
+      variant(seeded, 0, settled("completed")),
+      variant(seeded, 1, settled("completed")),
+    ]);
+    const head = node.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(head.getAttribute("aria-label")).toBe("2 tasks: 2 finished. Show tasks");
     expect(node.querySelectorAll('button[aria-label$="Open the task"]')).toHaveLength(0);
     await act(async () => head.click());
     expect(node.querySelectorAll('button[aria-label$="Open the task"]')).toHaveLength(2);

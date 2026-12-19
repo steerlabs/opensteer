@@ -669,17 +669,32 @@ describeStore("PostgreSQL store", (it) => {
     ).resolves.toEqual({
       runId: null,
     });
-    await expect(
-      database
-        .selectFrom("runs")
-        .select(["seedInputId", "status"])
-        .where("threadId", "=", fixture.thread.id)
-        .where("status", "=", "queued")
-        .executeTakeFirstOrThrow(),
-    ).resolves.toEqual({
-      seedInputId: steered.messageId,
-      status: "queued",
-    });
+    const queued = await database
+      .selectFrom("runs")
+      .select(["id", "seedInputId"])
+      .where("threadId", "=", fixture.thread.id)
+      .where("status", "=", "queued")
+      .executeTakeFirstOrThrow();
+    expect(queued.seedInputId).toBe(steered.messageId);
+    const readReturn = async () => {
+      const page = await readTranscriptPage(database, {
+        viewerId: fixture.userId,
+        scope: { kind: "thread", threadId: fixture.thread.id },
+      });
+      if (page.kind !== "page") throw new Error("Expected transcript page");
+      return page.items.find((item) => item.kind === "run" && item.runId === queued.id);
+    };
+    const card = await readReturn();
+    expect(card).toMatchObject({ returnForAssignmentId: delegated.assignment.id });
+    expect(card).not.toHaveProperty("authoritySource");
+    // A transcript written before return IDs were cached must fold identically.
+    await database
+      .updateTable("transcriptItems")
+      .set({ view: sql`view - 'returnForAssignmentId'` })
+      .where("kind", "=", "run")
+      .where("runId", "=", queued.id)
+      .executeTakeFirstOrThrow();
+    expect(await readReturn()).toEqual(card);
     await expect(
       database
         .selectFrom("delegations")

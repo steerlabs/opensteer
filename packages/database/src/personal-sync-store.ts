@@ -6,6 +6,7 @@ import {
   OpensteerError,
   runStopCauseFields,
   utf8Prefix,
+  type DelegationId,
   type DeploymentId,
   type ExecutionNode,
   type ExecutionNodeId,
@@ -35,7 +36,11 @@ import type {
   TranscriptItemTable,
 } from "./personal-state-schema.js";
 import type { ExecutionNodeTable } from "./schema.js";
-import { nodeItemsPredicate, taskItemsPredicate } from "./personal-state-schema.js";
+import {
+  nodeItemsPredicate,
+  taskItemsPredicate,
+  transcriptReturnId,
+} from "./personal-state-schema.js";
 
 type Database = Kysely<DatabaseSchema>;
 type Read = Transaction<DatabaseSchema>;
@@ -342,6 +347,7 @@ export type NodeFacts = Omit<
 /** A settled agent question's facts, read beside its card like a node's. */
 export type QuestionFacts = Pick<Request, "kind" | "presentation" | "response" | "status">;
 type Item = Pick<Selectable<TranscriptItemTable>, (typeof itemColumns)[number]> & {
+  readonly legacyReturnId?: DelegationId | null;
   readonly place?: PlaceView | null;
   readonly body?: Selectable<TranscriptItemTable>["body"];
   readonly node?: NodeFacts | null;
@@ -451,6 +457,7 @@ export function itemView(row: Item): TranscriptItem {
     waitedSince,
     endedAt,
     replyMessageId,
+    returnForAssignmentId = row.legacyReturnId,
     failure,
     harnessInstanceId,
     interruptedCause,
@@ -537,6 +544,7 @@ export function itemView(row: Item): TranscriptItem {
         ...(attempt !== undefined ? { attempt } : {}),
         endedAt,
         replyMessageId,
+        ...(returnForAssignmentId ? { returnForAssignmentId } : {}),
         failure,
         ...(harnessInstanceId ? { harnessInstanceId } : {}),
         ...(interruptedCause ? runStopCauseFields(interruptedCause) : {}),
@@ -616,6 +624,13 @@ export function drawableItems(tx: Read, scope: DetailScope, includeProse = true)
   const query = tx
     .selectFrom("transcriptItems")
     .select(itemColumns)
+    // Pre-existing run cards predate the return ID. Only these need the indexed lookup.
+    .select(
+      sql<DelegationId | null>`case when kind = 'run' and not (view ? 'returnForAssignmentId')
+      then (select ${transcriptReturnId} from runs where runs.id = transcript_items.run_id) end`.as(
+        "legacyReturnId",
+      ),
+    )
     .select(sql<PlaceView | null>`case when kind = 'place' then body end`.as("place"))
     .select(nodeFacts.as("node"))
     .select(questionFacts.as("question"))

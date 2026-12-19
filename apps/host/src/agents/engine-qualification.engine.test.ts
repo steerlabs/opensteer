@@ -1,3 +1,4 @@
+import { groupTranscriptEntries, turnWords } from "@opensteer/client/host";
 import { openVerticalViewer } from "./vertical-stack.test-support.js";
 import { readTestResource } from "../server/test-host-api-request.js";
 import { randomInt, randomUUID } from "node:crypto";
@@ -865,6 +866,31 @@ describe("engine qualification", () => {
         threadId,
       });
       expect(reused.assistantText).toContain(remembered);
+      // Exercise the same task transcript clients receive, including after a model
+      // option change and a warm resume. An engine may produce many progress notes.
+      const viewer = await openVerticalViewer(stack, threadId);
+      try {
+        await vi.waitFor(
+          () => {
+            const entries = viewer.getThreadTranscript(threadId)?.getSnapshot().entries ?? [];
+            const groups = groupTranscriptEntries(entries, { task: true });
+            for (const { runId } of [first, second, third, reused]) {
+              const answers = groups.flatMap((group) =>
+                group.kind === "turn" && group.turn.runId === runId && group.turn.answerId
+                  ? [group.turn]
+                  : [],
+              );
+              expect(answers).toHaveLength(1);
+              const answer = answers[0]!;
+              expect(answer.answerId).toBe(answer.reply?.id);
+              expect(turnWords(answer)).toContain(answer.reply);
+            }
+          },
+          { timeout: 10_000 },
+        );
+      } finally {
+        viewer.dispose();
+      }
       // How each Run's engine started, and how long from dispatch until it
       // accepted the work: the part a warm engine saves.
       const engineStarts = [];

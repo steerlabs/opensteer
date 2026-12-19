@@ -113,6 +113,9 @@ export function transcriptCard(
         kind: "run",
         error: item.failure ?? null,
         replyMessageId: item.replyMessageId ?? null,
+        ...(item.returnForAssignmentId
+          ? { returnForAssignmentId: item.returnForAssignmentId }
+          : {}),
         ...(item.endedAt ? { endedAt: item.endedAt } : {}),
         ...(interruptedCause ? { interruptedCause } : {}),
         ...(item.stopConfirmedAt ? { stopConfirmedAt: item.stopConfirmedAt } : {}),

@@ -98,6 +98,7 @@ import {
   conversationTurn,
   formatClockTime,
   groupTranscriptEntries,
+  sameTranscriptGroup,
   hasRunOutcome,
   isRunEngineRetired,
   isRunRestarting,
@@ -120,6 +121,7 @@ import {
   turnTrace,
   workRows,
   traceWindow,
+  turnReplyIds,
   workSummary,
   folderMonogram,
   messageAuthorName,
@@ -481,8 +483,14 @@ export const AgentTranscript = memo(function AgentTranscript({
   rowItemsRef?: { current: ReadonlyMap<string, string | undefined> };
 }) {
   const groups = useMemo(
-    () => groupTranscriptEntries(entries, { inputQueuePaused, startHold, assignments }),
-    [entries, inputQueuePaused, startHold, assignments],
+    () =>
+      groupTranscriptEntries(entries, {
+        task: !conversation,
+        inputQueuePaused,
+        startHold,
+        assignments,
+      }),
+    [conversation, entries, inputQueuePaused, startHold, assignments],
   );
   const shownDelivery = useRef<ReadonlySet<string>>(new Set());
   const deliveryStatus = useMemo(() => {
@@ -869,6 +877,7 @@ const TranscriptRow = memo(
             renderTask?.([group.entry])
           ) : (
             <TranscriptMessage
+              answer={group.answer === true}
               joinedRun={group.joinedRun === true}
               reveal={reveal?.id === group.entry.id ? reveal : null}
               message={group.entry}
@@ -887,41 +896,9 @@ const TranscriptRow = memo(
     previous.reveal === next.reveal &&
     previous.rowKey === next.rowKey &&
     previous.viewerUserId === next.viewerUserId &&
-    sameGroup(previous.group, next.group),
+    sameTranscriptGroup(previous.group, next.group),
 );
 
-/** Two groupings of the same row that hold the very same entries. */
-function sameGroup(left: TranscriptGroup, right: TranscriptGroup): boolean {
-  if (left === right) return true;
-  if (left.kind !== right.kind || left.key !== right.key) return false;
-  if (left.kind !== "turn" || right.kind !== "turn")
-    return (
-      "entry" in left &&
-      "entry" in right &&
-      left.entry === right.entry &&
-      (left.kind !== "message" || right.kind !== "message" || left.joinedRun === right.joinedRun)
-    );
-  const [a, b] = [left.turn, right.turn];
-  const same = <T,>(x: readonly T[] | undefined, y: readonly T[] | undefined) =>
-    x === y || (!!x && !!y && x.length === y.length && x.every((item, i) => item === y[i]));
-  return (
-    a.run === b.run &&
-    a.reply === b.reply &&
-    same(a.answers, b.answers) &&
-    a.runId === b.runId &&
-    a.continued === b.continued &&
-    a.since === b.since &&
-    a.inputQueuePaused === b.inputQueuePaused &&
-    a.startHold === b.startHold &&
-    a.personWaiting === b.personWaiting &&
-    a.startedBy === b.startedBy &&
-    a.source === b.source &&
-    same(a.work, b.work) &&
-    same(a.assignments, b.assignments) &&
-    same(a.nodes, b.nodes) &&
-    same(a.deferredWork, b.deferredWork)
-  );
-}
 function AccessLines({ turn }: { turn: Turn }) {
   const client = useContext(TranscriptHostClientContext);
   const { threadId } = useContext(Speakers);
@@ -1043,9 +1020,7 @@ function WorkStatus({
   );
   const now = useComputerUseNow(turn);
   const kept = useKeptComputerStop(turn, now);
-  // Only an agent at work shimmers ("Working"): waiting on the person, stopping, queued, starting
-  // or running on in the background is said, not animated.
-  const live = connected && summary.working === true;
+  // The timer stays steady. Only the current activity row animates.
   // On the reader's Mac the line says where the agent is, and still opens its steps.
   const toggle = onToggle ? { onToggle, open: open === true } : null;
   if (now) return <ComputerUseLine key={now.session.sessionId} now={now} toggle={toggle} />;
@@ -1071,9 +1046,7 @@ function WorkStatus({
       {ticking ? <span className="visually-hidden">{label}</span> : null}
     </>
   );
-  const className = ["work", live ? "work--live" : "", onToggle && open ? "work--open" : ""]
-    .filter(Boolean)
-    .join(" ");
+  const className = onToggle && open ? "work work--open" : "work";
   return (
     <div aria-label="Agent status" className={className}>
       {onToggle ? (
@@ -1966,31 +1939,15 @@ function TurnContent({
     return turnTrace(workRows(entries ?? turn.work, { active }), turn);
   }, [active, entries, folded, turn]);
   const agents = useTurnAgents(turn, folded);
-  const answerIds = useMemo(
-    () => new Set((turn.answers ?? []).map((answer) => answer.id)),
-    [turn.answers],
+  const replyIds = useMemo(
+    () => (status && !active ? turnReplyIds(turn) : undefined),
+    [active, status, turn],
   );
-  const replyIds = useMemo(() => {
-    if (!status || active) return undefined;
-    const anchorId =
-      turn.reply?.id ??
-      (turn.answers && turn.answers.length > 0
-        ? turn.work.findLast((entry) => entry.kind === "message")?.id
-        : undefined);
-    const ids = [
-      ...(turn.answers ?? []).map((answer) => answer.id),
-      ...(anchorId ? [anchorId] : []),
-    ];
-    return ids.length > 0 ? ids : undefined;
-  }, [active, status, turn.answers, turn.reply, turn.work]);
   const trace = traceWindow(items, {
     showAll: folded || showAll,
     keep: reveal,
     replyIds,
   });
-  const lastWord = active
-    ? null
-    : trace.items.findLast((item) => item.kind === "row" && item.row.kind === "note");
   const line =
     summary === null ? null : (
       <WorkStatus
@@ -2034,7 +1991,7 @@ function TurnContent({
         if (row.kind === "note") {
           return (
             <Reply
-              copyable={item === lastWord || (!active && answerIds.has(row.entry.id))}
+              copyable={status && !active && row.entry.id === turn.answerId}
               key={row.key}
               message={row.entry}
               streaming={live && row.entry.streaming === true}
@@ -2247,7 +2204,7 @@ function Reply({
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
         <MessageAttachments attachments={message.attachments ?? []} />
-        {copyable && !streaming && message.body ? (
+        {copyable && !streaming && message.body.trim() ? (
           <div className="msg--assistant__marks">
             <CopyMark label="Copy reply" text={message.body} />
           </div>
@@ -2270,6 +2227,7 @@ const callMarkTime = (at: string) =>
   });
 
 export function TranscriptMessage({
+  answer,
   message,
   reveal,
   joinedRun = false,
@@ -2279,6 +2237,7 @@ export function TranscriptMessage({
 }: {
   message: MessageEntry;
   reveal: { readonly id: string } | null;
+  answer?: boolean;
   /** Hears whether another's message is unfolded on screen, whole. */
   onOpenChange?: ((open: boolean) => void) | undefined;
   /** It joined the turn under way, which a task says because the person chose to. */
@@ -2298,7 +2257,7 @@ export function TranscriptMessage({
       <div className="turn">
         {agent ? <AgentByline agent={agent} /> : null}
         <Reply
-          copyable={message.streaming !== true}
+          copyable={answer ?? !message.direct}
           message={message}
           streaming={message.streaming === true}
         />

@@ -16,7 +16,11 @@ import type {
 import { itemColumns, itemView, type NodeFacts } from "./personal-sync-store.js";
 import { runUsageFromRow } from "./thread-row-mappers.js";
 import type { DatabaseSchema } from "./schema.js";
-import type { TranscriptPreview, TranscriptItemTable } from "./personal-state-schema.js";
+import {
+  transcriptReturnId,
+  type TranscriptPreview,
+  type TranscriptItemTable,
+} from "./personal-state-schema.js";
 import type { MessageTextFacts } from "./transcript-store.js";
 import type { TranscriptMessageRefs } from "@opensteer/protocol/transcript";
 
@@ -39,6 +43,7 @@ export const transcriptRunColumns = [
   "createdAt",
   "completedAt",
   "terminalReplyMessageId",
+  transcriptReturnId.as("returnForAssignmentId"),
   "failure",
   "interruptedCause",
   "stopConfirmedAt",
@@ -86,6 +91,8 @@ export function describeTranscriptRun(
     ...(run.completedAt ? { endedAt: run.completedAt.toISOString() } : {}),
     ...(run.stopConfirmedAt ? { stopConfirmedAt: run.stopConfirmedAt.toISOString() } : {}),
     ...(run.interruptedCause ? { interruptedCause: run.interruptedCause } : {}),
+    // A known null saves a lookup when paging older transcripts.
+    returnForAssignmentId: run.returnForAssignmentId,
     ...(run.terminalReplyMessageId ? { replyMessageId: run.terminalReplyMessageId } : {}),
     ...(usage ? { usage } : {}),
     ...(run.failure

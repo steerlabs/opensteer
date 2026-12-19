@@ -24,7 +24,7 @@ export function drawnTranscriptRowKeys(
   const conversation = thread.purpose === "voice";
   const groups = groupTranscriptEntries(
     withoutOwnAssignment(visibleTranscript(entries, inputQueue, { conversation }), thread.id),
-    { assignments, inputQueuePaused: thread.inputQueuePaused },
+    { task: !conversation, assignments, inputQueuePaused: thread.inputQueuePaused },
   );
   // Earlier history is settled; composing, at-computer and picture-only rows
   // cannot reveal older content, so both surfaces' live-only options are off.

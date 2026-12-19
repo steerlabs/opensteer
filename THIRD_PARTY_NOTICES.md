@@ -15,6 +15,9 @@ Portions of the engine drivers in `packages/harness-claude`, `packages/harness-c
 `apps/mobile/src/ui/composer-editor-revision.ts`, and the live Markdown scanner in
 `apps/host/src/runtime/markdown-live-boundary.ts` are adapted from T3 Code.
 
+Task reply selection, transcript folding and inline subagent presentation in
+`packages/client` adapt [T3 Code’s transcript logic](https://github.com/pingdotgg/t3code/tree/684f367df303ab8c052ce84b312934009aecbf70).
+
 The registry, Copilot event handling, and Kiro and fx conventions in
 `packages/harness-acp` adapt the corresponding T3 Code providers at
 [68239d8](https://github.com/pingdotgg/t3code/tree/68239d8575aff2d26c44fd49f0011aba7d4661b7/packages).

@@ -429,6 +429,8 @@ async function turnState(turn: Locator) {
         [toggle, ...steps].every((item) => item.getBoundingClientRect().bottom <= answerTop),
       steps: steps.length,
       reply: answer?.textContent?.trim() ?? null,
+      copies: node.querySelectorAll('[aria-label="Copy reply"]').length,
+      copiesAnswer: !!answer?.querySelector('[aria-label="Copy reply"]'),
       byline: node.querySelector(".msg--assistant__author") !== null,
       // How the turn ended: the failed Run's notice, or the one that says it stopped. A restart or
       // a provider retry is a notice too, and is neither.
@@ -596,6 +598,11 @@ try {
         folded.reply?.startsWith("Yes: West 14th") === true,
         "the answer is hidden",
       );
+      expectThat(
+        folded,
+        folded.copies === 1 && folded.copiesAnswer,
+        "the answer needs one copy action",
+      );
       expectThat(folded, !folded.byline, "the task's own turn repeats the task's mark");
       await shot(page, `${viewport.name}-turn-folded`, turn);
       await turn.locator("button.work__toggle").click();
@@ -607,6 +614,25 @@ try {
         opened.answerLast && opened.reply === folded.reply,
         "the expanded steps obscure the answer or appear below it",
       );
+      expectThat(
+        opened,
+        opened.copies === 1 && opened.copiesAnswer,
+        "opening the trace added copy actions",
+      );
+      const action = turn.getByRole("button", { name: "Copy reply", exact: true });
+      const opacity = () => action.evaluate((node) => getComputedStyle(node).opacity);
+      if (await page.evaluate(() => matchMedia("(hover: hover)").matches)) {
+        await turn.locator(".msg--assistant__body").first().hover();
+        await action.evaluate((node) => Promise.all(node.getAnimations().map((a) => a.finished)));
+        expectThat(
+          opened,
+          (await opacity()) === "0",
+          "hovering a progress note reveals reply actions",
+        );
+        await action.focus();
+        await action.evaluate((node) => Promise.all(node.getAnimations().map((a) => a.finished)));
+      }
+      expectThat(opened, (await opacity()) === "1", "copy is invisible on focus or touch");
       await shot(page, `${viewport.name}-turn-opened`, turn);
       await turn.locator("button.work__toggle").click();
       const closed = await turnState(turn);
