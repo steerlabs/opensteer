@@ -1,5 +1,6 @@
 import {
   createId,
+  heldToolCallTimeoutMs,
   OpensteerError,
   RequestFormAnswersSchema,
   type ExecutionNodeId,
@@ -9,6 +10,7 @@ import {
 } from "@opensteer/core";
 import {
   boundedDenialNote,
+  createProviderProtocolLogger,
   formatRetryBudgetMessage,
   HarnessSteerDeliveryUnknownError,
   initialContinuationContextPrompt,
@@ -23,14 +25,16 @@ import {
   type HarnessSession,
   type HarnessSessionContext,
   type HarnessSteerInput,
+  type ProviderProtocolLogger,
 } from "@opensteer/harness";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
-import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { isRecord } from "@opensteer/shared/isRecord";
+import { nodeErrorCode } from "@opensteer/shared/nodeError";
+import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { debuglog, isDeepStrictEqual } from "node:util";
-import type { OpencodeApi, OpencodeFormAnswer, Prompt } from "./api.js";
+import type { OpencodeApi, OpencodeFormAnswer, OpencodeRemoteMcpConfig, Prompt } from "./api.js";
 import type { OpencodeHarnessConfig } from "./config.js";
 import {
   materializeOpencodeSkills,
@@ -45,26 +49,29 @@ import {
   opencodeOpensteerToolIds,
   opencodeRunInstructionKey,
   opencodeRunSystemPrompt,
-  opencodeSessionConfigHome,
-  opencodeSessionConfiguration,
-  writeOpencodeConfigurationFile,
+  opencodeSessionInstructionKey,
+  opencodeSessionMcpServerName,
   writeOpencodeInstructionsFile,
+  type OpencodeCompatibleModelDefinition,
   type OpencodePermissionRule,
 } from "./configuration.js";
 import {
+  migrateOpencodeAuthFile,
   opencodeCacheHome,
   opencodeDataHome,
+  opencodeProfileConfigHome,
   opencodeStateHome,
-  migrateOpencodeAuthFile,
   readOpencodeAuthKey,
   syncCredentials,
+  validateOpencodeModelVariant,
   waitForCatalog,
 } from "./credentials.js";
-import { OpencodeEventFollower } from "./event-follower.js";
+import { OpencodeEventFollower, type OpencodeReconcileContext } from "./event-follower.js";
 import {
   harnessFailure,
   OpencodeHttpError,
   OpencodeProtocolError,
+  permanentOpencodeFailure,
   providerFailure,
   redactOpencode,
 } from "./failures.js";
@@ -72,18 +79,30 @@ import { opencodePromptInput } from "./input.js";
 import type { OpencodeHarnessDependencies } from "./opencode-driver.js";
 import {
   historyClockSkewGraceMs,
+  type ModelInfo,
+  type ModelRef,
   type OpencodeEvent,
   type OpencodeForm,
   type OpencodeJob,
   type PermissionRequest,
 } from "./protocol.js";
 import { reconcileTurn } from "./reconcile.js";
-import { OpencodeServer, opencodeShellEnvironment, type RunningOpencodeServer } from "./server.js";
+import {
+  opencodeShellEnvironment,
+  type OpencodeServerOptions,
+  type RunningOpencodeServer,
+} from "./server.js";
+import {
+  OpencodeServerOwner,
+  type OpencodeServerLease,
+  type OpencodeServerPool,
+} from "./server-owner.js";
 import { opencodeCompatibleProviderId, opencodeCompatibleSourceId } from "./sources.js";
 import { opencodeApprovalDescriptor } from "./tools.js";
 import { OpencodeTurn, type TurnOutcome } from "./turn.js";
 
 interface SessionDependencies extends OpencodeHarnessDependencies {
+  readonly serverPool?: OpencodeServerPool;
   readonly compatibleModels: (
     config: OpencodeHarnessConfig,
     key: string | undefined,
@@ -99,6 +118,13 @@ type Pending = {
   sessionId: string;
 } & ({ type: "approval" } | { type: "form"; fields: OpencodeForm["fields"] });
 
+interface RegisteredDynamicMcp {
+  readonly server: string;
+  readonly directory: string;
+  readonly url: string;
+  readonly token: string;
+}
+
 const debug = debuglog("opensteer:opencode");
 const unavailable = "OpenCode session is closed";
 const denialMessage = "The user declined this tool call. Continue without running it.";
@@ -112,16 +138,32 @@ export class OpencodeHarnessSession implements HarnessSession {
   readonly #requests = new Map<RequestId, Pending>();
   readonly #answering = new Set<string>();
   readonly #settledRequests = new Set<string>();
+  readonly #modelCatalog = new Map<string, ModelInfo>();
+  readonly #sessionKey = randomUUID();
+  readonly #protocolLogger: ProviderProtocolLogger;
+  readonly #owner: OpencodeServerOwner;
+  readonly #ownsServerOwner: boolean;
   readonly #stopForAbort = () => {
     void this.stop().catch(() => undefined);
   };
+
+  #lease: OpencodeServerLease | undefined;
   #server: RunningOpencodeServer | undefined;
+  #detachStderrLogger: (() => void) | undefined;
   #connection: AbortController | undefined;
   #follower: OpencodeEventFollower | undefined;
   #reference = "";
   #turn: OpencodeTurn | undefined;
   #stopPromise: Promise<void> | undefined;
-  #writtenConfiguration: Record<string, unknown> | undefined;
+  #writtenProfileConfig: Record<string, unknown> | undefined;
+  #mcpServerName: string;
+  #registeredMcp: RegisteredDynamicMcp | undefined;
+  #useStaticMcpFallback = false;
+  #fallbackInstructionsFile: string | undefined;
+  #skillsDirectory: string | undefined;
+  #compatibleModel: OpencodeCompatibleModelDefinition | undefined;
+  #renderedSessionInstructions = "";
+  #recoveringPromise: Promise<RunningOpencodeServer> | undefined;
 
   private readonly config: OpencodeHarnessConfig;
   private readonly sourceId: string;
@@ -144,6 +186,32 @@ export class OpencodeHarnessSession implements HarnessSession {
     this.context = context;
     this.onClose = onClose;
     this.log = log;
+    this.#mcpServerName = opencodeSessionMcpServerName(context.threadId);
+    this.#protocolLogger = createProviderProtocolLogger({
+      directory: context.protocolLogDirectory,
+      driver: "opencode",
+      sessionKey: context.threadId,
+      secrets: [context.agentTools.token],
+    });
+    const dataHome = opencodeDataHome(context.providerState);
+    const stateHome = opencodeStateHome(context.providerState);
+    if (dependencies.serverPool) {
+      this.#owner = dependencies.serverPool.ownerFor({
+        dataHome,
+        stateHome,
+        ...(dependencies.transport?.idleShutdownMs !== undefined
+          ? { idleShutdownMs: dependencies.transport.idleShutdownMs }
+          : {}),
+      });
+      this.#ownsServerOwner = false;
+    } else {
+      this.#owner = new OpencodeServerOwner({
+        dataHome,
+        stateHome,
+        idleShutdownMs: 0,
+      });
+      this.#ownsServerOwner = true;
+    }
 
     context.signal.addEventListener("abort", this.#stopForAbort, { once: true });
   }
@@ -170,11 +238,14 @@ export class OpencodeHarnessSession implements HarnessSession {
       log,
     );
     try {
-      await session.#writeConfiguration();
+      await session.#prepareSessionArtifacts();
       await session.#openServer(mode);
       return session;
     } catch (error) {
       const failure = session.#failure(error, "OpenCode session could not open");
+      if (permanentOpencodeFailure(error)) {
+        await session.#lease?.retire().catch(() => undefined);
+      }
       await session.#stop(false).catch(() => undefined);
       throw failure;
     }
@@ -183,13 +254,20 @@ export class OpencodeHarnessSession implements HarnessSession {
   get providerSessionReference(): string {
     return this.#reference;
   }
+
   get usable(): boolean {
-    return (
-      !this.#life.signal.aborted && !this.#publisher.unusable && !this.#server?.exitSignal.aborted
-    );
+    return !this.#life.signal.aborted && !this.#publisher.unusable;
   }
 
-  async #writeConfiguration(): Promise<boolean> {
+  get engineProcess(): "own" | "shared" {
+    return this.#lease?.shared ? "shared" : "own";
+  }
+
+  async retireEngine(_reason: string): Promise<void> {
+    await this.#lease?.retire();
+  }
+
+  async #prepareSessionArtifacts(): Promise<boolean> {
     const context = this.context;
     const selected = opencodeModel(this.sourceId, context.modelSelection);
     const compatible =
@@ -216,31 +294,241 @@ export class OpencodeHarnessSession implements HarnessSession {
             : `The endpoint no longer lists ${selected.id}`),
       });
     }
-    const toolIds = opencodeOpensteerToolIds(context.agentTools.tools);
-    const directory = await materializeOpencodeSkills(context);
-    const instructions = opencodeInstructionsFile(context);
-    await writeOpencodeInstructionsFile(instructions, context, toolIds);
-    const configuration = opencodeSessionConfiguration({
-      accessMode: context.accessMode,
+    this.#compatibleModel = compatible
+      ? {
+          modelId: selected.id,
+          ...(compatible.contextWindow !== undefined
+            ? { modelContextWindow: compatible.contextWindow }
+            : {}),
+          ...(compatible.maxOutputTokens !== undefined
+            ? { modelMaxOutputTokens: compatible.maxOutputTokens }
+            : {}),
+          ...(compatible.acceptsImages !== undefined
+            ? { modelAcceptsImages: compatible.acceptsImages }
+            : {}),
+        }
+      : undefined;
+
+    this.#skillsDirectory = await materializeOpencodeSkills(context);
+    const toolIds = opencodeOpensteerToolIds(context.agentTools.tools, this.#mcpServerName);
+    this.#renderedSessionInstructions = await writeOpencodeInstructionsFile(
+      opencodeInstructionsFile(context),
+      context,
+      toolIds,
+      this.#mcpServerName,
+    );
+
+    const { changed, document } = await this.#syncProfileConfig();
+    const previous = this.#writtenProfileConfig;
+    this.#writtenProfileConfig = document;
+    return changed && previous !== undefined;
+  }
+
+  async #syncProfileConfig(): Promise<{
+    readonly changed: boolean;
+    readonly document: Record<string, unknown>;
+  }> {
+    const context = this.context;
+    const selected = opencodeModel(this.sourceId, context.modelSelection);
+    const configHome = opencodeProfileConfigHome(context.providerState);
+    return this.#owner.syncProfileConfig(configHome, this.#sessionKey, {
       baseUrl: this.config.baseUrl,
-      modelId: selected.id,
-      instructionsFile: instructions,
       providerId: selected.providerID,
-      skillsDirectory: directory,
-      openSteerToolIds: toolIds,
       sourceId: this.sourceId,
-      ...(compatible
-        ? {
-            modelContextWindow: compatible.contextWindow,
-            modelMaxOutputTokens: compatible.maxOutputTokens,
-            modelAcceptsImages: compatible.acceptsImages,
-          }
+      ...(this.#skillsDirectory ? { skillsDirectory: this.#skillsDirectory } : {}),
+      ...(this.#fallbackInstructionsFile
+        ? { fallbackInstructionsFile: this.#fallbackInstructionsFile }
         : {}),
+      ...(this.#compatibleModel ? { compatibleModel: this.#compatibleModel } : {}),
     });
-    if (isDeepStrictEqual(configuration, this.#writtenConfiguration)) return false;
-    await writeOpencodeConfigurationFile(opencodeSessionConfigHome(context), configuration);
-    this.#writtenConfiguration = configuration;
-    return true;
+  }
+
+  #buildServerOptions(staticRunConfiguration?: string): OpencodeServerOptions {
+    const context = this.context;
+    const shared = context.sharedEngine;
+    const environment = Object.fromEntries(
+      Object.entries(context.environment)
+        .filter(([name]) => !Object.hasOwn(context.commandEnvironment, name) || name === "PATH")
+        .map(([name, value]) => [
+          name,
+          name === "PATH" ? (shared?.environment.PATH ?? value) : value,
+        ]),
+    );
+    return {
+      ...(this.dependencies.arguments ? { args: this.dependencies.arguments } : {}),
+      cacheHome: opencodeCacheHome(context.providerState),
+      configHome: opencodeProfileConfigHome(context.providerState),
+      dataHome: opencodeDataHome(context.providerState),
+      disableModelsFetch: this.sourceId === opencodeCompatibleSourceId,
+      environment,
+      diagnosticSecrets: [context.agentTools.token],
+      executable: this.dependencies.executable,
+      mode: "run",
+      ...(staticRunConfiguration !== undefined ? { runConfiguration: staticRunConfiguration } : {}),
+      stateHome: opencodeStateHome(context.providerState),
+      transport: this.dependencies.transport,
+      workingDirectory: shared?.workingDirectory ?? context.workspacePath,
+      wrapProcessLaunch: shared?.wrapProcessLaunch ?? context.wrapProcessLaunch,
+      protocolLogger: this.#protocolLogger,
+    };
+  }
+
+  async #acquireServer(
+    signal: AbortSignal,
+    staticRunConfiguration?: string,
+  ): Promise<OpencodeServerLease> {
+    const shared = Boolean(this.context.sharedEngine) && !this.#useStaticMcpFallback;
+    const lease = await this.#owner.acquire({
+      mode: "run",
+      shared,
+      signal,
+      immediateCloseOnRelease: !shared,
+      buildOptions: () => this.#buildServerOptions(staticRunConfiguration),
+    });
+    this.#attachLease(lease);
+    return lease;
+  }
+
+  #attachLease(lease: OpencodeServerLease): void {
+    this.#detachStderrLogger?.();
+    this.#lease = lease;
+    this.#server = lease.server;
+    this.#detachStderrLogger = lease.server.attachProtocolLogger(this.#protocolLogger);
+    this.#addSecret(this.context.agentTools.token);
+  }
+
+  async #configureDynamicMcp(
+    api: OpencodeApi,
+    server: RunningOpencodeServer,
+    signal: AbortSignal,
+  ): Promise<"dynamic" | "fallback-required"> {
+    const serverName = opencodeSessionMcpServerName(this.context.threadId);
+    const previous = this.#registeredMcp;
+    if (
+      previous &&
+      previous.server === serverName &&
+      previous.directory === this.context.workspacePath &&
+      previous.url === this.context.agentTools.url &&
+      previous.token === this.context.agentTools.token
+    ) {
+      return "dynamic";
+    }
+    if (
+      previous &&
+      (previous.directory !== this.context.workspacePath || previous.server !== serverName)
+    ) {
+      await server
+        .api(previous.directory, this.#protocolLogger)
+        .withSignal(AbortSignal.any([signal, AbortSignal.timeout(5_000)]))
+        .removeMcp(previous.server)
+        .catch(ignoreMcpNotFound);
+      this.#registeredMcp = undefined;
+    }
+    const config: OpencodeRemoteMcpConfig = {
+      type: "remote",
+      url: this.context.agentTools.url,
+      headers: { Authorization: `Bearer ${this.context.agentTools.token}` },
+      oauth: false,
+      codemode: false,
+      timeout: { execution: heldToolCallTimeoutMs },
+    };
+    try {
+      await api.addMcp(serverName, config);
+    } catch (error) {
+      if (isDynamicMcpUnsupportedError(error)) {
+        this.#protocolLogger.logMeta("mcp.dynamic_unsupported_fallback", {
+          status: error.status,
+          tag: error.tag ?? null,
+        });
+        return "fallback-required";
+      }
+      throw error;
+    }
+    if (!server.capabilities.dynamicMcpImmediateConnect) {
+      await delay(250, undefined, { signal });
+    }
+    await this.#waitForMcpReady(api, serverName, signal);
+    this.#mcpServerName = serverName;
+    this.#registeredMcp = {
+      server: serverName,
+      directory: this.context.workspacePath,
+      url: this.context.agentTools.url,
+      token: this.context.agentTools.token,
+    };
+    return "dynamic";
+  }
+
+  async #waitForMcpReady(api: OpencodeApi, serverName: string, signal: AbortSignal): Promise<void> {
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+    const bounded = api.withSignal(deadline);
+    while (true) {
+      const entries = await bounded.mcp();
+      const entry = entries.find((candidate) => candidate.name === serverName);
+      if (!entry || entry.status.status !== "pending") return;
+      await delay(100, undefined, { signal: deadline });
+    }
+  }
+
+  async #switchToStaticMcpFallback(signal: AbortSignal): Promise<RunningOpencodeServer> {
+    this.#useStaticMcpFallback = true;
+    this.#mcpServerName = opencodeAgentToolsServer;
+    this.#registeredMcp = undefined;
+    // Re-render session instructions with the static `opensteer` server name.
+    const toolIds = opencodeOpensteerToolIds(this.context.agentTools.tools, this.#mcpServerName);
+    this.#renderedSessionInstructions = await writeOpencodeInstructionsFile(
+      opencodeInstructionsFile(this.context),
+      this.context,
+      toolIds,
+      this.#mcpServerName,
+    );
+    const authorization = opencodeAgentToolsAuthorizationFile(this.context);
+    await replacePrivateFileAtomically(authorization, `Bearer ${this.context.agentTools.token}`);
+    const staticConfig = opencodeAgentToolsConfiguration(
+      this.context.agentTools.url,
+      authorization,
+    );
+    // Retire the current server so the replacement starts with OPENCODE_CONFIG_CONTENT.
+    await this.#lease?.retire();
+    this.#lease = undefined;
+    this.#server = undefined;
+    const lease = await this.#acquireServer(signal, staticConfig);
+    const api = lease.server
+      .api(this.context.workspacePath, this.#protocolLogger)
+      .withSignal(signal);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+    const bounded = api.withSignal(deadline);
+    while (
+      !(await bounded.mcp()).some(
+        (entry) => entry.name === opencodeAgentToolsServer && entry.status.status === "connected",
+      )
+    ) {
+      await delay(250, undefined, { signal: deadline });
+    }
+    return lease.server;
+  }
+
+  async #validatedModel(api: OpencodeApi, signal: AbortSignal): Promise<ModelRef> {
+    const raw = opencodeModel(this.sourceId, this.context.modelSelection);
+    const matched = await waitForCatalog(api, raw, signal);
+    this.#modelCatalog.set(`${matched.providerID}/${matched.id}`, matched);
+    return validateOpencodeModelVariant(raw, matched, (dropped) => {
+      this.#protocolLogger.logMeta("model.variant_dropped", dropped);
+      debug("Dropped unsupported OpenCode variant %o", dropped);
+    });
+  }
+
+  async #validatedModelForExecute(api: OpencodeApi, signal: AbortSignal): Promise<ModelRef> {
+    const raw = opencodeModel(this.sourceId, this.context.modelSelection);
+    const key = `${raw.providerID}/${raw.id}`;
+    let matched = this.#modelCatalog.get(key);
+    if (!matched) {
+      matched = await waitForCatalog(api, raw, signal);
+      this.#modelCatalog.set(key, matched);
+    }
+    return validateOpencodeModelVariant(raw, matched, (dropped) => {
+      this.#protocolLogger.logMeta("model.variant_dropped", dropped);
+      debug("Dropped unsupported OpenCode variant %o", dropped);
+    });
   }
 
   async #openServer(mode: OpencodeSessionMode): Promise<void> {
@@ -249,37 +537,31 @@ export class OpencodeHarnessSession implements HarnessSession {
     this.#connection = controller;
     const signal = AbortSignal.any([this.#life.signal, controller.signal]);
     await migrateOpencodeAuthFile(context.providerState);
-    const authorization = opencodeAgentToolsAuthorizationFile(context);
-    await replacePrivateFileAtomically(authorization, `Bearer ${context.agentTools.token}`);
-    const server = await OpencodeServer.start({
-      ...(this.dependencies.arguments ? { args: this.dependencies.arguments } : {}),
-      cacheHome: opencodeCacheHome(context.providerState),
-      configHome: opencodeSessionConfigHome(context),
-      dataHome: opencodeDataHome(context.providerState),
-      disableModelsFetch: this.sourceId === opencodeCompatibleSourceId,
-      environment: Object.fromEntries(
-        Object.entries(context.environment)
-          .filter(([name]) => !Object.hasOwn(context.commandEnvironment, name) || name === "PATH")
-          .map(([name, value]) => [
-            name,
-            name === "PATH" ? (context.sharedEngine?.environment.PATH ?? value) : value,
-          ]),
-      ),
-      diagnosticSecrets: [context.agentTools.token],
-      executable: this.dependencies.executable,
-      runConfiguration: opencodeAgentToolsConfiguration(context.agentTools.url, authorization),
-      signal,
-      stateHome: opencodeStateHome(context.providerState),
-      transport: this.dependencies.transport,
-      workingDirectory: context.workspacePath,
-      wrapProcessLaunch: context.wrapProcessLaunch,
-    });
-    this.#server = server;
-    this.#addSecret(context.agentTools.token);
-    const api = server.api(context.workspacePath).withSignal(signal);
+    let server: RunningOpencodeServer;
+    if (this.#useStaticMcpFallback) {
+      const authorization = opencodeAgentToolsAuthorizationFile(context);
+      await replacePrivateFileAtomically(authorization, `Bearer ${context.agentTools.token}`);
+      const lease = await this.#acquireServer(
+        signal,
+        opencodeAgentToolsConfiguration(context.agentTools.url, authorization),
+      );
+      server = lease.server;
+    } else {
+      const lease = await this.#acquireServer(signal);
+      server = lease.server;
+    }
+
+    let api = server.api(context.workspacePath, this.#protocolLogger).withSignal(signal);
+    if (!this.#useStaticMcpFallback) {
+      const mcpMode = await this.#configureDynamicMcp(api, server, signal);
+      if (mcpMode === "fallback-required") {
+        server = await this.#switchToStaticMcpFallback(signal);
+        api = server.api(context.workspacePath, this.#protocolLogger).withSignal(signal);
+      }
+    }
+
     await syncCredentials(api, context.providerState, (secret) => this.#addSecret(secret));
-    const model = opencodeModel(this.sourceId, context.modelSelection);
-    await waitForCatalog(api, model, signal);
+    const model = await this.#validatedModel(api, signal);
     for (const saved of await api.savedPermissions()) await api.deleteSavedPermission(saved.id);
     const session =
       mode.type === "resume"
@@ -300,22 +582,107 @@ export class OpencodeHarnessSession implements HarnessSession {
       }
     }
     this.#reference = session.id;
+    await this.#setSessionInstructions(api, session.id);
     await api.environment(session.id, this.#shellEnvironment());
     this.#follower = new OpencodeEventFollower({
       server,
+      recoverServer: (recoverSignal, cause) => this.#recoverServer(recoverSignal, cause),
       signal,
       handle: (event) => this.#event(event),
+      onBeforeReplay: (events) => this.#turn?.preparePendingReplay(events),
       isRelevant: (id) => this.#owns(id),
-      reconcile: (recovery) => this.#reconcile(recovery),
+      reconcile: (recovery, reconcileContext) => this.#reconcile(recovery, reconcileContext),
       afterFlush: () => this.#maybeFinish(),
       onSkip: (type, issue) =>
         debug("Skipped an OpenCode event %o", {
-          type: redactOpencode(type, server.secrets),
+          type: redactOpencode(type, this.#secrets()),
           issue,
         }),
+      protocolLogger: this.#protocolLogger,
       onFatal: (error) => this.#fatal(error, "OpenCode event stream failed"),
     });
     await this.#follower.ready();
+  }
+
+  #recoverServer(signal: AbortSignal, _cause: unknown): Promise<RunningOpencodeServer> {
+    this.#recoveringPromise ??= this.#doRecoverServer(signal).finally(() => {
+      this.#recoveringPromise = undefined;
+    });
+    return this.#recoveringPromise;
+  }
+
+  async #doRecoverServer(signal: AbortSignal): Promise<RunningOpencodeServer> {
+    this.#detachStderrLogger?.();
+    this.#detachStderrLogger = undefined;
+    await this.#lease?.release().catch(() => undefined);
+    this.#lease = undefined;
+    this.#server = undefined;
+    this.#registeredMcp = undefined;
+    this.#modelCatalog.clear();
+
+    let server: RunningOpencodeServer;
+    if (this.#useStaticMcpFallback) {
+      const authorization = opencodeAgentToolsAuthorizationFile(this.context);
+      await replacePrivateFileAtomically(authorization, `Bearer ${this.context.agentTools.token}`);
+      const lease = await this.#acquireServer(
+        signal,
+        opencodeAgentToolsConfiguration(this.context.agentTools.url, authorization),
+      );
+      server = lease.server;
+    } else {
+      const lease = await this.#acquireServer(signal);
+      server = lease.server;
+    }
+
+    let api = server.api(this.context.workspacePath, this.#protocolLogger).withSignal(signal);
+    if (!this.#useStaticMcpFallback) {
+      const mcpMode = await this.#configureDynamicMcp(api, server, signal);
+      if (mcpMode === "fallback-required") {
+        server = await this.#switchToStaticMcpFallback(signal);
+        api = server.api(this.context.workspacePath, this.#protocolLogger).withSignal(signal);
+      }
+    }
+
+    await syncCredentials(api, this.context.providerState, (secret) => this.#addSecret(secret));
+    await this.#validatedModel(api, signal);
+    if (this.#reference) {
+      await api.environment(this.#reference, this.#shellEnvironment()).catch(ignoreSettledError);
+      await this.#setSessionInstructions(api, this.#reference).catch(ignoreSettledError);
+      await api
+        .setInstructions(
+          this.#reference,
+          opencodeRunInstructionKey,
+          opencodeRunSystemPrompt(this.context),
+        )
+        .catch(ignoreSettledError);
+    }
+    return server;
+  }
+
+  async #setSessionInstructions(api: OpencodeApi, id: string): Promise<void> {
+    if (!this.#renderedSessionInstructions) return;
+    try {
+      await api.setInstructions(
+        id,
+        opencodeSessionInstructionKey,
+        this.#renderedSessionInstructions,
+      );
+      if (this.#fallbackInstructionsFile !== undefined) {
+        this.#fallbackInstructionsFile = undefined;
+        await this.#syncProfileConfig();
+      }
+    } catch (error) {
+      if (
+        error instanceof OpencodeHttpError &&
+        (error.status === 413 || error.status === 404 || error.status === 405)
+      ) {
+        // Entry exceeded size limit or server doesn't accept this entry: fall back to file config.
+        this.#fallbackInstructionsFile = opencodeInstructionsFile(this.context);
+        await this.#syncProfileConfig();
+        return;
+      }
+      throw error;
+    }
   }
 
   // oxlint-disable-next-line typescript/no-misused-promises -- The Runner awaits rebinding, including drivers that return void.
@@ -327,35 +694,57 @@ export class OpencodeHarnessSession implements HarnessSession {
         message: "OpenCode already has an active turn",
       });
     context.signal.throwIfAborted();
+    if (this.#recoveringPromise) {
+      await this.#recoveringPromise;
+    }
     const previous = this.context;
     previous.signal.removeEventListener("abort", this.#stopForAbort);
     this.context = context;
     context.signal.addEventListener("abort", this.#stopForAbort, { once: true });
     this.#addSecret(context.agentTools.token);
+
     const toolsChanged =
       previous.agentTools.url !== context.agentTools.url ||
-      previous.agentTools.token !== context.agentTools.token;
-    const previousConfig = this.#writtenConfiguration;
+      previous.agentTools.token !== context.agentTools.token ||
+      previous.workspacePath !== context.workspacePath;
+    const modelChanged =
+      previous.modelSelection.modelId !== context.modelSelection.modelId ||
+      previous.modelSelection.nativeModelId !== context.modelSelection.nativeModelId ||
+      previous.modelSelection.providerId !== context.modelSelection.providerId ||
+      previous.modelSelection.options.effort !== context.modelSelection.options.effort;
+    const instructionsChanged =
+      previous.instructions !== context.instructions ||
+      previous.platformGuide !== context.platformGuide ||
+      previous.runInstructionsDirectory !== context.runInstructionsDirectory ||
+      !isDeepStrictEqual(previous.agentTools.tools, context.agentTools.tools) ||
+      !isDeepStrictEqual(previous.skills, context.skills);
+    const previousConfig = this.#writtenProfileConfig;
+
     try {
+      const profileConfigChanged = await this.#prepareSessionArtifacts();
+
       if (toolsChanged) {
-        // The connected status carries no URL or credential identity. End the old
-        // connection before writing its replacement, then resume the same session.
-        await this.#closeServer();
-        await this.#writeConfiguration();
-        await this.#openServer({ type: "resume", reference: this.#reference });
-        const deadline = AbortSignal.any([this.#life.signal, AbortSignal.timeout(10_000)]);
-        const api = this.#api().withSignal(deadline);
-        while (
-          !(await api.mcp()).some(
-            (entry) =>
-              entry.name === opencodeAgentToolsServer && entry.status.status === "connected",
-          )
-        ) {
-          await delay(250, undefined, { signal: deadline });
+        if (this.#useStaticMcpFallback) {
+          await this.#retireAndReopen();
+        } else {
+          const server = this.#server;
+          if (!server || !server.isRunning) {
+            await this.#retireAndReopen();
+          } else {
+            const api = this.#api();
+            const mode = await this.#configureDynamicMcp(api, server, this.#life.signal);
+            if (mode === "fallback-required") {
+              await this.#closeFollowerOnly();
+              await this.#switchToStaticMcpFallback(this.#life.signal);
+              await this.#openServer({ type: "resume", reference: this.#reference });
+            }
+          }
         }
-      } else if (await this.#writeConfiguration()) {
+      }
+
+      if (profileConfigChanged) {
         try {
-          const config = this.#writtenConfiguration!;
+          const config = this.#writtenProfileConfig!;
           const deadline = AbortSignal.any([this.#life.signal, AbortSignal.timeout(10_000)]);
           const api = this.#api().withSignal(deadline);
           const expected = opencodeReloadableConfiguration(config);
@@ -367,42 +756,69 @@ export class OpencodeHarnessSession implements HarnessSession {
           ) {
             await delay(250, undefined, { signal: deadline });
           }
-          if (
-            !isDeepStrictEqual(previousConfig?.model, config.model) ||
-            !isDeepStrictEqual(previousConfig?.providers, config.providers)
-          ) {
-            await waitForCatalog(
-              api,
-              opencodeModel(this.sourceId, context.modelSelection),
-              deadline,
-            );
+          if (!isDeepStrictEqual(previousConfig?.providers, config.providers)) {
+            this.#modelCatalog.clear();
+            await this.#validatedModel(api, deadline);
           }
         } catch {
-          await this.#closeServer();
-          this.#life.signal.throwIfAborted();
-          await this.#openServer({ type: "resume", reference: this.#reference });
+          await this.#retireAndReopen();
         }
+      } else if (modelChanged) {
+        // Warm model / variant switch: validate against the live catalog on the
+        // existing server without restarting it.
+        const deadline = AbortSignal.any([this.#life.signal, AbortSignal.timeout(10_000)]);
+        await this.#validatedModel(this.#api().withSignal(deadline), deadline);
       }
+
       const api = this.#api();
+      if (instructionsChanged || toolsChanged) {
+        await this.#setSessionInstructions(api, this.#reference);
+      }
       const current = await api.session(this.#reference);
       await this.#setRunContext(api, this.#reference);
       await this.#prepareChildren(api, this.#reference, this.#rules(), current.permissions ?? []);
     } catch (error) {
       const failure = this.#failure(error, "OpenCode could not rebind the session");
       this.#publisher.latchUnusable(failure);
+      // Ensure any broken replacement process started during a failed restart is stopped.
+      await this.#lease?.retire().catch(() => undefined);
       await this.stop().catch(() => undefined);
       throw failure;
     }
   }
 
-  async #closeServer(): Promise<void> {
+  async #closeFollowerOnly(): Promise<void> {
     this.#connection?.abort();
     await this.#follower?.done;
-    await this.#server?.stop();
+    this.#follower = undefined;
+  }
+
+  async #retireAndReopen(): Promise<void> {
+    await this.#closeFollowerOnly();
+    await this.#removeRegisteredMcp();
+    await this.#lease?.retire();
+    this.#detachStderrLogger?.();
+    this.#detachStderrLogger = undefined;
+    this.#lease = undefined;
+    this.#server = undefined;
+    this.#modelCatalog.clear();
+    this.#life.signal.throwIfAborted();
+    await this.#openServer({ type: "resume", reference: this.#reference });
+  }
+
+  async #removeRegisteredMcp(): Promise<void> {
+    const registered = this.#registeredMcp;
+    this.#registeredMcp = undefined;
+    if (!registered || !this.#server?.isRunning) return;
+    await this.#server
+      .api(registered.directory, this.#protocolLogger)
+      .withSignal(AbortSignal.timeout(5_000))
+      .removeMcp(registered.server)
+      .catch(ignoreMcpNotFound);
   }
 
   async releaseForReuse(): Promise<boolean> {
-    if (!this.usable || this.#turn || this.#requests.size) return false;
+    if (!this.usable || this.#turn || this.#requests.size || !this.#server?.isRunning) return false;
     try {
       const api = this.#api();
       if (!(await this.#rootIsIdle(api))) return false;
@@ -458,6 +874,9 @@ export class OpencodeHarnessSession implements HarnessSession {
         code: "conflict",
         message: "OpenCode already has an active turn",
       });
+    if (this.#recoveringPromise) {
+      await this.#recoveringPromise;
+    }
     const turn = new OpencodeTurn(
       this.#reference,
       run,
@@ -499,7 +918,7 @@ export class OpencodeHarnessSession implements HarnessSession {
       const current = await api.session(turn.root);
       await api.updateSession(turn.root, { permissions: rules });
       await this.#prepareChildren(api, turn.root, rules, current.permissions ?? []);
-      const model = opencodeModel(this.sourceId, this.context.modelSelection);
+      const model = await this.#validatedModelForExecute(api, run.signal);
       if (
         current.model?.id !== model.id ||
         current.model.providerID !== model.providerID ||
@@ -696,7 +1115,7 @@ export class OpencodeHarnessSession implements HarnessSession {
     while (!turn.terminal) {
       const active = await bounded.activeSessions();
       if (![turn.root, ...children].some((id) => active[id])) {
-        await this.#reconcile(deadline);
+        await this.#reconcile(deadline, { serverRestarted: false });
         const reconciled = await bounded.activeSessions();
         if (![turn.root, ...children].some((id) => reconciled[id])) {
           turn.closeOpenBlocks();
@@ -907,6 +1326,25 @@ export class OpencodeHarnessSession implements HarnessSession {
       case "session.retry.scheduled":
         turn.noteRetry(data.sessionID, event.data.assistantMessageID, event.data);
         return;
+      case "session.compaction.started":
+        if (root) this.#started(turn);
+        turn.noteCompactionStarted(data.sessionID, event.data.reason);
+        return;
+      case "session.compaction.delta":
+        turn.noteCompactionDelta(data.sessionID);
+        return;
+      case "session.compaction.ended":
+        turn.noteCompactionEnded(
+          data.sessionID,
+          event.data.reason,
+          event.id,
+          event.data.tokens,
+          event.data.cost,
+        );
+        return;
+      case "session.compaction.failed":
+        turn.noteCompactionFailed(data.sessionID, event.data.reason);
+        return;
       case "session.text.delta":
         turn.textDelta("text", event.data, event.data.delta);
         return;
@@ -925,6 +1363,11 @@ export class OpencodeHarnessSession implements HarnessSession {
       case "session.tool.called":
         turn.startTool(event.data.id, event.data.input);
         return;
+      case "session.tool.progress": {
+        const child = turn.noteToolProgress(event.data.id, event.data.metadata);
+        if (child) this.#addChild(turn, child, data.sessionID);
+        return;
+      }
       case "session.tool.success":
         turn.finishTool(event.data.id, event.data.content, event.data.metadata);
         return;
@@ -976,18 +1419,24 @@ export class OpencodeHarnessSession implements HarnessSession {
     this.#started(turn);
   }
 
-  async #reconcile(signal: AbortSignal): Promise<void> {
+  async #reconcile(signal: AbortSignal, context: OpencodeReconcileContext): Promise<void> {
     const turn = this.#turn;
     if (!turn || turn.terminal || (!turn.sending && !turn.admitted)) {
       await this.#api().withSignal(signal).activeSessions();
       return;
     }
+    this.#protocolLogger.logMeta("reconcile.started", {
+      sessionId: turn.root,
+      serverRestarted: context.serverRestarted,
+    });
     await reconcileTurn({
       api: this.#api(),
       turn,
       signal,
       secrets: this.#secrets(),
       settleMs: this.dependencies.transport?.settleMs ?? 5_000,
+      serverRestarted: context.serverRestarted,
+      serverExitCause: context.serverExitCause,
       promptDelivered: (at) => this.#promptDelivered(turn, at),
       registerJob: (job) => this.#job(turn, job, false),
       permission: (request) => this.#openPermission(request),
@@ -998,6 +1447,11 @@ export class OpencodeHarnessSession implements HarnessSession {
             this.#closeRequest(pending.providerId);
         }
       },
+    });
+    this.#protocolLogger.logMeta("reconcile.completed", {
+      sessionId: turn.root,
+      executionOpen: turn.executionOpen,
+      outcome: turn.outcome?.status ?? null,
     });
   }
 
@@ -1055,6 +1509,7 @@ export class OpencodeHarnessSession implements HarnessSession {
           this.#life.signal,
           AbortSignal.timeout(this.dependencies.interruptTimeoutMs ?? interruptTimeoutMs),
         ]),
+        { serverRestarted: false },
       );
     } catch {
       // Publish the text already received even if the final read is unavailable.
@@ -1094,22 +1549,22 @@ export class OpencodeHarnessSession implements HarnessSession {
       {
         kind: "form",
         title: form.title || "More information needed",
-        fields: form.fields.map((field, index) => ({
-          id: `question-${index}`,
-          prompt: field.description || field.title || field.key,
-          custom: field.custom !== false,
-          multiSelect: field.type === "multiselect",
-          secret: false,
-          ...(field.options?.length
-            ? {
-                choices: field.options.map((option) => ({
-                  label: option.label,
-                  value: option.value,
-                  ...(option.description ? { description: option.description } : {}),
-                })),
-              }
-            : {}),
-        })),
+        fields: form.fields.map((field, index) => {
+          const choices = (field.options ?? []).map((option) => ({
+            label: option.label,
+            value: option.value,
+            ...(option.description ? { description: option.description } : {}),
+          }));
+          return {
+            id: `question-${index}`,
+            prompt: field.description || field.title || field.key,
+            // Force custom answer when no selectable choices exist so the form is never unanswerable.
+            custom: field.custom !== false || choices.length === 0,
+            multiSelect: field.type === "multiselect",
+            secret: false,
+            ...(choices.length > 0 ? { choices } : {}),
+          };
+        }),
       },
     );
   }
@@ -1267,7 +1722,10 @@ export class OpencodeHarnessSession implements HarnessSession {
       clearTimeout(turn.settleTimer);
       turn.retry.dispose();
       turn.cancelImages();
-      const api = this.#server?.api(this.context.workspacePath);
+      turn.endOpenCompaction(outcome.status === "failed" ? "failed" : "stopped");
+      const api = this.#server?.isRunning
+        ? this.#server.api(this.context.workspacePath, this.#protocolLogger)
+        : undefined;
       for (const [requestId, pending] of this.#requests) {
         this.#publish({ type: "request.cancelled", data: { requestId, reason: "run-ended" } });
         if (api && !this.#life.signal.aborted) {
@@ -1313,7 +1771,7 @@ export class OpencodeHarnessSession implements HarnessSession {
     this.#publisher.latchUnusable(failure);
     const turn = this.#turn;
     const removeQueued =
-      turn?.steers.size && !this.#server?.exitSignal.aborted
+      turn?.steers.size && this.#server?.isRunning
         ? this.#cancelSteers(turn).catch(() => undefined)
         : Promise.resolve();
     if (turn) this.#finish(turn, { status: "failed", error: failure });
@@ -1330,10 +1788,21 @@ export class OpencodeHarnessSession implements HarnessSession {
     this.context.signal.removeEventListener("abort", this.#stopForAbort);
     if (this.#turn) this.#finish(this.#turn, { status: "interrupted" });
     try {
-      await this.#server?.stop();
+      await this.#removeRegisteredMcp();
       await this.#follower?.done;
+      await this.#lease?.release();
+      if (this.#ownsServerOwner) await this.#owner.close();
     } finally {
+      this.#detachStderrLogger?.();
+      this.#detachStderrLogger = undefined;
       this.#publisher.closeStream(this.#publisher.unusable);
+      await this.#owner
+        .unregisterProfileConfig(
+          opencodeProfileConfigHome(this.context.providerState),
+          this.#sessionKey,
+        )
+        .catch(() => undefined);
+      await this.#protocolLogger.close().catch(() => undefined);
       await Promise.all(
         [
           opencodeInstructionsFile(this.context),
@@ -1347,13 +1816,16 @@ export class OpencodeHarnessSession implements HarnessSession {
   #rules(): OpencodePermissionRule[] {
     return opencodeAccessModeConfiguration(
       this.context.accessMode,
-      opencodeOpensteerToolIds(this.context.agentTools.tools),
+      opencodeOpensteerToolIds(this.context.agentTools.tools, this.#mcpServerName),
+      this.#mcpServerName,
     );
   }
 
   #api(): OpencodeApi {
     if (!this.#server) throw new OpensteerError({ code: "harness_error", message: unavailable });
-    return this.#server.api(this.context.workspacePath).withSignal(this.#life.signal);
+    return this.#server
+      .api(this.context.workspacePath, this.#protocolLogger)
+      .withSignal(this.#life.signal);
   }
 
   #secrets(): readonly string[] {
@@ -1373,8 +1845,21 @@ export class OpencodeHarnessSession implements HarnessSession {
 }
 
 function opencodeReloadableConfiguration(config: Record<string, unknown>) {
-  const { instructions, skills, model, providers, permissions } = config;
-  return { instructions, skills, model, providers, permissions };
+  const { instructions, skills, providers } = config;
+  return { instructions, skills, providers };
+}
+
+function isDynamicMcpUnsupportedError(error: unknown): error is OpencodeHttpError {
+  return (
+    error instanceof OpencodeHttpError &&
+    (error.status === 404 || error.status === 405) &&
+    error.tag !== "LocationNotFoundError"
+  );
+}
+
+function ignoreMcpNotFound(error: unknown): void {
+  if (error instanceof OpencodeHttpError && error.status === 404) return;
+  debug("Failed to remove dynamic OpenCode MCP server: %o", error);
 }
 
 function formAnswer(type: string, values: readonly string[]): OpencodeFormAnswer {

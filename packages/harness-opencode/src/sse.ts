@@ -1,6 +1,5 @@
 import { request } from "node:http";
 import {
-  OpencodeHttpError,
   OpencodeProtocolError,
   OpencodeStreamClosedError,
   OpencodeStreamOpenTimeoutError,
@@ -98,6 +97,11 @@ export function openEventStream(options: OpencodeStreamOptions): Promise<never> 
   const { signal } = options;
   const silenceMs = options.silenceTimeoutMs ?? 45_000;
   const openMs = options.headerTimeoutMs ?? opencodeHeaderTimeoutMs;
+  const secrets = [
+    ...(options.secrets ?? []),
+    options.password,
+    opencodeBasicToken(options.password),
+  ];
   return new Promise((_, reject) => {
     signal.throwIfAborted();
     let silence: ReturnType<typeof setTimeout> | undefined;
@@ -137,17 +141,15 @@ export function openEventStream(options: OpencodeStreamOptions): Promise<never> 
       response.on("error", transportError);
       if (response.statusCode !== 200) {
         const status = response.statusCode ?? 0;
-        if (status < 500 && mediaType(response) === "application/json") {
-          let bytes = 0;
-          const chunks: Buffer[] = [];
-          silence = setTimeout(() => fail(new OpencodeHttpError(status)), openMs);
-          response.on("data", (chunk: Buffer) => {
-            bytes += chunk.length;
-            if (bytes > 64 * 1024) fail(new OpencodeHttpError(status));
-            else chunks.push(chunk);
-          });
-          response.on("end", () => fail(httpError(status, chunks)));
-        } else fail(new OpencodeHttpError(status));
+        let bytes = 0;
+        const chunks: Buffer[] = [];
+        silence = setTimeout(() => fail(httpError(status, chunks, secrets)), openMs);
+        response.on("data", (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (bytes > 64 * 1024) fail(httpError(status, chunks, secrets));
+          else chunks.push(chunk);
+        });
+        response.on("end", () => fail(httpError(status, chunks, secrets)));
         return;
       }
       if (mediaType(response) !== "text/event-stream") {

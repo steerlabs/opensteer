@@ -1,23 +1,28 @@
 import {
   backgroundTextResult,
-  withBackgroundTextDirectory,
   Deferred,
+  withBackgroundTextDirectory,
   type HarnessGenerateTextInput,
   type HarnessGenerateTextResult,
 } from "@opensteer/harness";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import type { OpencodeApi } from "./api.js";
 import type { OpencodeHarnessConfig } from "./config.js";
 import {
   opencodeInspectionConfiguration,
   opencodeModel,
   writeOpencodeConfigurationFile,
 } from "./configuration.js";
-import { opencodeCacheHome, syncCredentials, waitForCatalog } from "./credentials.js";
+import {
+  opencodeCacheHome,
+  syncCredentials,
+  validateOpencodeModelVariant,
+  waitForCatalog,
+} from "./credentials.js";
 import { OpencodeEventFollower } from "./event-follower.js";
 import { harnessFailure, OpencodeHttpError, providerFailure } from "./failures.js";
 import type { OpencodeHarnessDependencies } from "./opencode-driver.js";
-import type { OpencodeApi } from "./api.js";
 import type { ModelRef } from "./protocol.js";
 import { OpencodeServer, whileAlive, type RunningOpencodeServer } from "./server.js";
 import { opencodeCompatibleSourceId } from "./sources.js";
@@ -30,19 +35,19 @@ export function generateOpencodeText(
 ): Promise<HarnessGenerateTextResult> {
   return backgroundTextResult(signal, () =>
     withBackgroundTextDirectory(context, signal, async (directory) => {
-      const model = opencodeModel(sourceId, modelSelection);
-      const settings = config.models[model.id];
+      const requestedModel = opencodeModel(sourceId, modelSelection);
+      const settings = config.models[requestedModel.id];
       const configHome = join(directory, "config");
       await writeOpencodeConfigurationFile(configHome, {
         ...opencodeInspectionConfiguration({
-          providerId: model.providerID,
-          modelId: model.id,
+          providerId: requestedModel.providerID,
+          modelId: requestedModel.id,
           baseUrl: config.baseUrl,
           sourceId,
           ...(settings?.contextWindow ? { modelContextWindow: settings.contextWindow } : {}),
           ...(settings?.maxOutputTokens ? { modelMaxOutputTokens: settings.maxOutputTokens } : {}),
         }),
-        model: `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}`,
+        model: `${requestedModel.providerID}/${requestedModel.id}${requestedModel.variant ? `#${requestedModel.variant}` : ""}`,
         permissions: [{ action: "*", resource: "*", effect: "deny" }],
       });
       const server = await OpencodeServer.start({
@@ -53,6 +58,7 @@ export function generateOpencodeText(
         disableModelsFetch: sourceId === opencodeCompatibleSourceId,
         environment: context.environment,
         executable: dependencies.executable,
+        mode: "inspect",
         signal,
         stateHome: join(directory, "state"),
         transport: dependencies.transport,
@@ -62,9 +68,10 @@ export function generateOpencodeText(
       const api = server.api(directory).withSignal(signal);
       try {
         await syncCredentials(api, context.providerState, (secret) => server.secrets.push(secret));
-        await waitForCatalog(api, model, signal);
+        const catalogEntry = await waitForCatalog(api, requestedModel, signal);
+        const model = validateOpencodeModelVariant(requestedModel, catalogEntry);
         try {
-          // 2.4.5 resolves explicit overrides in its global catalog. A configured
+          // 2.4.5+ resolves explicit overrides in its global catalog. A configured
           // compatible model is resolved through the disposable server's default.
           const override = sourceId === opencodeCompatibleSourceId ? undefined : model;
           return (await api.generateText(prompt, override)).text;

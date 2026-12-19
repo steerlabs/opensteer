@@ -1,16 +1,27 @@
 import { OpensteerError, harnessUsageLimitFailureCode } from "@opensteer/core";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { redactNetworkCredentials } from "@opensteer/shared/safeMessage";
+import { isRecord } from "@opensteer/shared/isRecord";
 import type { StructuredError } from "./protocol.js";
+
+const secretValuePattern =
+  /\b(?:sk-(?:ant|proj|live|test)-[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{8,})\b/gu;
+
+const databaseLockedPattern = /SQLITE_BUSY|database is locked/iu;
+const anthropicUsageLimitPattern = /^You've hit your [^\n\u00B7]*\blimit\b/iu;
+const anthropicResetAtPattern = /\bResets at (\d{4}-\d\d-\d\dT[\d:.]+Z)\.?\s*$/iu;
 
 export class OpencodeHttpError extends Error {
   readonly status: number;
   readonly tag: string | undefined;
+  readonly body: string | undefined;
 
-  constructor(status: number, tag?: string) {
-    super(`OpenCode returned HTTP ${status}${tag ? ` (${tag})` : ""}`);
+  constructor(status: number, tag?: string, body?: string) {
+    const suffix = body ? `: ${body}` : "";
+    super(`OpenCode returned HTTP ${status}${tag ? ` (${tag})` : ""}${suffix}`);
     this.status = status;
     this.tag = tag;
+    this.body = body;
   }
 }
 
@@ -31,15 +42,38 @@ export class OpencodeServerExitedError extends Error {
   readonly code: number | null;
   readonly signal: NodeJS.Signals | null;
   readonly stderrTail: string;
+  readonly databaseLocked: boolean;
 
-  constructor(code: number | null, signal: NodeJS.Signals | null, stderrTail: string) {
+  constructor(
+    code: number | null,
+    signal: NodeJS.Signals | null,
+    stderrTail: string,
+    fullStderr = stderrTail,
+  ) {
     super(
       `OpenCode server exited (${signal ?? code ?? "unknown status"})${stderrTail ? `: ${stderrTail}` : ""}`,
     );
     this.code = code;
     this.signal = signal;
     this.stderrTail = stderrTail;
+    this.databaseLocked =
+      isDatabaseLockedMessage(fullStderr) || isDatabaseLockedMessage(stderrTail);
   }
+}
+
+export function isDatabaseLockedMessage(text: string): boolean {
+  return databaseLockedPattern.test(text);
+}
+
+export function isDatabaseLockedError(error: unknown): boolean {
+  if (error instanceof OpencodeServerExitedError) return error.databaseLocked;
+  if (error instanceof Error) {
+    if (isDatabaseLockedMessage(error.message)) return true;
+    if (error.cause !== undefined && error.cause !== error) {
+      return isDatabaseLockedError(error.cause);
+    }
+  }
+  return false;
 }
 
 export function permanentOpencodeFailure(error: unknown): boolean {
@@ -64,10 +98,16 @@ export function describeCause(error: unknown): string {
 }
 
 export function redactOpencode(message: string, secrets: readonly string[]): string {
-  return redactNetworkCredentials(message, secrets).replace(
-    /authorization\s*["']?\s*[:=]\s*["']?(?:basic|bearer)\s+[^\s"',;]+/giu,
-    "Authorization: [redacted]",
-  );
+  return redactNetworkCredentials(message, secrets)
+    .replace(
+      /authorization\s*["']?\s*[:=]\s*["']?(?:basic|bearer)\s+[^\s"',;]+/giu,
+      "Authorization: [redacted]",
+    )
+    .replace(/\b(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]{8,}/giu, (match) => {
+      const scheme = match.slice(0, match.indexOf(" "));
+      return `${scheme} [redacted]`;
+    })
+    .replace(secretValuePattern, "[redacted]");
 }
 
 export function harnessFailure(
@@ -90,19 +130,53 @@ export function harnessFailure(
   });
 }
 
+export function parseAnthropicUsageLimit(
+  message: string | undefined,
+): { readonly resetAt: string | null } | undefined {
+  if (!message || !anthropicUsageLimitPattern.test(message.trim())) return undefined;
+  return {
+    resetAt: anthropicResetAtPattern.exec(message)?.[1] ?? null,
+  };
+}
+
+export function parseUsageLimitResetAt(responseBody: string | undefined): string | undefined {
+  if (!responseBody) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(responseBody);
+    if (!isRecord(parsed) || !isRecord(parsed.error)) return undefined;
+    const resetsAt = parsed.error.resets_at;
+    if (typeof resetsAt !== "number" || !Number.isFinite(resetsAt)) return undefined;
+    const date = new Date(resetsAt * 1_000);
+    return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+  } catch {
+    return undefined;
+  }
+}
+
 export function providerFailure(
   error: StructuredError | undefined,
   secrets: readonly string[],
 ): OpensteerError {
-  const limited =
+  const anthropicLimit = parseAnthropicUsageLimit(error?.message);
+  const limited = Boolean(
     error &&
     (error.status === 429 ||
       error.type === "provider.rate-limit" ||
-      (error.type === "provider.quota" && error.status !== 402));
+      (error.type === "provider.quota" && error.status !== 402) ||
+      anthropicLimit !== undefined),
+  );
+  const resetAt = anthropicLimit?.resetAt ?? parseUsageLimitResetAt(error?.response?.body);
   return new OpensteerError({
     code: "harness_error",
     message: redactOpencode(error?.message ?? "OpenCode execution failed", secrets),
-    ...(limited ? { details: { failureCode: harnessUsageLimitFailureCode } } : {}),
+    ...(limited
+      ? {
+          details: {
+            failureCode: harnessUsageLimitFailureCode,
+            ...(resetAt ? { resetAt } : {}),
+          },
+        }
+      : {}),
     retryable: !limited && (error?.status ?? 0) >= 500,
   });
 }

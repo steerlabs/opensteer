@@ -283,6 +283,8 @@ export type HarnessAgentTools = RunAgentToolsPlan & {
 export interface HarnessSessionContext {
   /** Optional Runner timing of engine startup. Step names only, never request data. */
   readonly onStartupStep?: (step: string) => void;
+  /** Optional Runner directory for per-session rotating redacted protocol event logs. */
+  readonly protocolLogDirectory?: string;
   /** The Runner has prepared a private engine home and selected the worker credential. */
   readonly worker?: HarnessWorkerCommand;
   readonly imageStore?: import("./output-images.js").ToolImageStore;

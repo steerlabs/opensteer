@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { claudeUpdateChannel, resolveInstalledEngineInstall } from "./installed-engine-updates.js";
 
 describe("resolveInstalledEngineInstall", () => {
-  it("resolves official native installers for claude, codex, and cursor on macOS and Linux", () => {
+  it("resolves official native installers for claude and codex on macOS and Linux", () => {
     const claude = resolveInstalledEngineInstall("claude", {
       environment: { HOME: "/Users/test", PATH: "/usr/bin", SECRET_TOKEN: "must-not-leak" },
       platform: "darwin",
@@ -31,13 +31,9 @@ describe("resolveInstalledEngineInstall", () => {
     expect(codex.plan?.executable).toBe("/bin/sh");
     expect(codex.plan?.args[1]).toContain("https://chatgpt.com/codex/install.sh");
     expect(codex.plan?.environment.CODEX_NON_INTERACTIVE).toBe("1");
-
-    const cursor = resolveInstalledEngineInstall("cursor", { platform: "darwin" });
-    expect(cursor.descriptor.status).toBe("available");
-    expect(cursor.plan?.args[1]).toContain("https://cursor.com/install");
   });
 
-  it("resolves PowerShell installers on Windows for claude and codex, and manual for cursor", () => {
+  it("resolves PowerShell installers on Windows for claude and codex", () => {
     const claude = resolveInstalledEngineInstall("claude", { platform: "win32" });
     expect(claude.descriptor.status).toBe("available");
     expect(claude.plan?.executable).toBe("powershell.exe");
@@ -45,10 +41,6 @@ describe("resolveInstalledEngineInstall", () => {
     const codex = resolveInstalledEngineInstall("codex", { platform: "win32" });
     expect(codex.descriptor.status).toBe("available");
     expect(codex.plan?.executable).toBe("powershell.exe");
-
-    const cursor = resolveInstalledEngineInstall("cursor", { platform: "win32" });
-    expect(cursor.descriptor.status).toBe("manual");
-    expect(cursor.plan).toBeUndefined();
   });
 
   it("returns manual for engines without an official non-interactive installer", () => {

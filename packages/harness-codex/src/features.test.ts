@@ -2,21 +2,23 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { initializeCodexClient } from "./app-server.js";
 import { packagedCodexExecutable } from "./executable.js";
 import {
-  assertCodexFeatureBoundary,
-  codexFeatureBoundaryArgs,
-  codexTitleFeatureBoundary,
+  codexThreadRuntimeDefaults,
+  codexTitleFeatureArgs,
+  codexTitleFeatureArgument,
+  codexTitleFeatureOverrides,
 } from "./features.js";
-import { CodexStdioClient, codexTransportDefaults } from "./process.js";
+import { CodexStdioClient } from "./process.js";
 
 /**
- * Drives the packaged Codex itself, because every way a background-text
- * thread's boundary fails is a fact about a real release: the person's own
- * configuration turns a tool back on, another feature keeps one on, or a
- * release refuses a listed feature through `-c`.
+ * Verifies the targeted feature override strategy against the packaged Codex
+ * CLI without global `codex features list` / `experimentalFeature/list`
+ * enumeration: new default-on or locked flags like `daemon_updates` never break
+ * background-text or normal threads, while tool-exposing features stay off.
  */
-describe("packaged Codex background-text feature boundary", () => {
+describe("packaged Codex targeted feature overrides", () => {
   const directories: string[] = [];
   const launch = { arguments: [], executable: packagedCodexExecutable() };
 
@@ -27,7 +29,7 @@ describe("packaged Codex background-text feature boundary", () => {
   });
 
   async function startCodex(appServerArgs: readonly string[]): Promise<CodexStdioClient> {
-    const home = await mkdtemp(join(tmpdir(), "opensteer-codex-boundary-"));
+    const home = await mkdtemp(join(tmpdir(), "opensteer-codex-features-"));
     directories.push(home);
     await writeFile(
       join(home, "config.toml"),
@@ -35,7 +37,6 @@ describe("packaged Codex background-text feature boundary", () => {
     );
     const client = await CodexStdioClient.start({
       appServerArgs,
-
       cwd: home,
       environment: { CODEX_HOME: home, HOME: home, PATH: process.env.PATH ?? "" },
       launch,
@@ -43,85 +44,64 @@ describe("packaged Codex background-text feature boundary", () => {
       onMethodMessage: () => undefined,
       signal: new AbortController().signal,
     });
-    await client.request("initialize", {
+    await initializeCodexClient(client, {
       capabilities: { experimentalApi: true },
       clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
     });
-    await client.notify("initialized", {});
     return client;
   }
 
-  it("runs a shipped title thread with its shell tools off and the exact boundary held", async () => {
-    const boundary = await codexTitleFeatureBoundary(launch);
-    const client = await startCodex(codexFeatureBoundaryArgs(boundary, "exact"));
+  it("starts a background-text Codex process with targeted overrides without failing on default-on features like daemon_updates", async () => {
+    const client = await startCodex(codexTitleFeatureArgs());
     try {
-      await assertCodexFeatureBoundary(client, boundary, codexTransportDefaults.requestTimeoutMs);
-      expect(boundary.shell_tool).toBe(false);
-      expect(boundary.plugins).toBe(false);
+      const started = (await client.request("thread/start", {
+        approvalPolicy: "never",
+        baseInstructions: "Follow the prompt. Never use tools.",
+        config: {
+          developer_instructions: "",
+          features: codexTitleFeatureOverrides,
+          project_doc_max_bytes: 0,
+          suppress_unstable_features_warning: true,
+          "tools.update_plan.enabled": false,
+          web_search: "disabled",
+        },
+        cwd: directories.at(-1)!,
+        developerInstructions: "",
+        dynamicTools: [],
+        ephemeral: true,
+        sandbox: "read-only",
+      })) as { sandbox?: { type?: string }; thread?: { id?: string } };
+      expect(started.sandbox?.type).toBe("readOnly");
+      expect(started.thread?.id).toEqual(expect.any(String));
+      expect(codexTitleFeatureOverrides.shell_tool).toBe(false);
+      expect(codexTitleFeatureOverrides.plugins).toBe(false);
+      expect("daemon_updates" in codexTitleFeatureOverrides).toBe(false);
     } finally {
       await client.close();
     }
   });
 
-  it("reports a missing executable instead of starting without a boundary", async () => {
-    await expect(
-      codexTitleFeatureBoundary({ arguments: [], executable: join(tmpdir(), "missing-codex") }),
-    ).rejects.toMatchObject({ code: "not_found" });
-  });
-
-  it("refuses a title thread whose tools the person's configuration keeps on", async () => {
-    const boundary = await codexTitleFeatureBoundary(launch, "invariants");
-    const client = await startCodex([]);
-    try {
-      await expect(
-        assertCodexFeatureBoundary(
-          client,
-          boundary,
-          codexTransportDefaults.requestTimeoutMs,
-          "invariants",
-        ),
-      ).rejects.toMatchObject({ code: "forbidden", message: expect.stringContaining("plugins") });
-    } finally {
-      await client.close();
-    }
-  });
-
-  it("disables shell and blocked tools in ambient title mode", async () => {
-    const boundary = await codexTitleFeatureBoundary(launch, "invariants");
-    const client = await startCodex(codexFeatureBoundaryArgs(boundary, "invariants"));
-    try {
-      await assertCodexFeatureBoundary(
-        client,
-        boundary,
-        codexTransportDefaults.requestTimeoutMs,
-        "invariants",
-      );
-      expect(boundary.shell_tool).toBe(false);
-      expect(boundary.plugins).toBe(false);
-    } finally {
-      await client.close();
-    }
+  it("applies targeted thread runtime defaults including MCP startup grace and update_plan", () => {
+    expect(codexThreadRuntimeDefaults).toEqual({
+      "features.concurrent_reasoning_summaries": true,
+      mcp_optional_startup_grace_ms: 10_000,
+      suppress_unstable_features_warning: true,
+      "tools.update_plan.enabled": true,
+    });
   });
 });
 
-describe("Codex feature boundary arguments", () => {
-  const boundary = { "guardianv3.shadow_enabled": false, plugins: false, shell_tool: true };
-
-  it("names each feature of a shipped release with its own flag", () => {
-    expect(codexFeatureBoundaryArgs(boundary, "exact")).toEqual([
-      "--disable",
-      "guardianv3.shadow_enabled",
-      "--disable",
-      "plugins",
-      "--enable",
-      "shell_tool",
-    ]);
-  });
-
-  it("bounds a person's own CLI with one table its older releases read without validating", () => {
-    expect(codexFeatureBoundaryArgs(boundary, "invariants")).toEqual([
+describe("Codex title feature override arguments", () => {
+  it("encodes targeted overrides as one inline features table plus unstable-warning suppression", () => {
+    const overrides = { "guardianv3.shadow_enabled": false, plugins: false, shell_tool: false };
+    expect(codexTitleFeatureArgument(overrides)).toBe(
+      'features={"guardianv3.shadow_enabled"=false,"plugins"=false,"shell_tool"=false}',
+    );
+    expect(codexTitleFeatureArgs(overrides)).toEqual([
       "-c",
-      'features={"guardianv3.shadow_enabled"=false,"plugins"=false,"shell_tool"=true}',
+      'features={"guardianv3.shadow_enabled"=false,"plugins"=false,"shell_tool"=false}',
+      "-c",
+      "suppress_unstable_features_warning=true",
     ]);
   });
 });

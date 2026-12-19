@@ -130,11 +130,17 @@ const extensionTools = extensionPath
 
 // A session_start handler that throws means the handshake never happens; Pi
 // reports only `extension_error` and carries on ungated (measured).
+if (scenario === "non-json-stdout") {
+  process.stdout.write("Extension debug banner: hello from console.log\n");
+  process.stdout.write('{"notATypeField":true}\n');
+  send({ command: "get_state", id: "unknown-stale-id", success: true, type: "response" });
+}
 if (scenario !== "no-handshake" && scenario !== "extension-error") {
   send({
     id: "ui-handshake",
     message: `opensteer-extension-ready:${JSON.stringify({
       hasUi: scenario !== "no-ui",
+      ...(scenario === "handshake-mcp-error" ? { mcpError: "connection refused" } : {}),
       nonce: scenario === "stale-extension" ? "stale-nonce" : handshakeNonce,
       tools: extensionTools,
     })}`,
@@ -181,6 +187,8 @@ if (scenario === "person-extensions") {
 let buffered = Buffer.alloc(0);
 let queue = [];
 let streaming = false;
+let compacting = false;
+let rotatedSessionPath;
 let pendingUi = new Map();
 // `late-steer`: a steer the driver sent during the turn reaches Pi only after
 // Pi has made its last queue check and settled.
@@ -193,6 +201,11 @@ let lateCommandArrived;
 const lateCommandSeen = new Promise((resolveSeen) => {
   lateCommandArrived = resolveSeen;
 });
+let compactionRelease;
+const compactionWait = new Promise((resolveCompaction) => {
+  compactionRelease = resolveCompaction;
+});
+let racingSteerSeen = false;
 
 process.stdin.on("data", (chunk) => {
   buffered = Buffer.concat([buffered, chunk]);
@@ -226,7 +239,7 @@ function dispatch(message) {
       respond(message, {
         data: {
           autoCompactionEnabled: true,
-          isCompacting: false,
+          isCompacting: compacting,
           isStreaming: streaming,
           messageCount: sessionArgument ? 2 : 0,
           model: {
@@ -241,8 +254,11 @@ function dispatch(message) {
             provider: model.provider,
             reasoning: false,
           },
-          pendingMessageCount: 0,
-          sessionFile: scenario === "wrong-session" ? `${sessionPath}.other` : sessionPath,
+          pendingMessageCount: queue.length,
+          sessionFile:
+            scenario === "wrong-session"
+              ? `${sessionPath}.other`
+              : (rotatedSessionPath ?? sessionPath),
           sessionId:
             scenario === "wrong-session-id" ? "01a0ae00-0000-7000-8000-000000000000" : sessionId,
           thinkingLevel,
@@ -282,6 +298,20 @@ function dispatch(message) {
       });
       break;
     case "prompt":
+      if (typeof message.message === "string" && message.message.startsWith("/opensteer-sync ")) {
+        const decoded = JSON.parse(
+          Buffer.from(message.message.slice("/opensteer-sync ".length).trim(), "base64").toString(
+            "utf8",
+          ),
+        );
+        capture({ fakePiSync: decoded });
+        respond(message, { data: { disposition: "handled" } });
+        break;
+      }
+      if (scenario === "handled-prompt" && !message.streamingBehavior) {
+        respond(message, { data: { disposition: "handled" } });
+        break;
+      }
       if (scenario === "prompt-refused") {
         send({
           command: "prompt",
@@ -290,6 +320,35 @@ function dispatch(message) {
           success: false,
           type: "response",
         });
+        break;
+      }
+      if (message.streamingBehavior && scenario === "handled-steer") {
+        respond(message, { data: { disposition: "handled" } });
+        lateAnswerSteerArrived();
+        break;
+      }
+      if (message.streamingBehavior && scenario === "compaction-race" && !racingSteerSeen) {
+        racingSteerSeen = true;
+        compacting = true;
+        send({ reason: "threshold", type: "compaction_start" });
+        send({
+          command: "prompt",
+          error: "Cannot submit a prompt while compaction is in progress. Try again shortly.",
+          id: message.id,
+          success: false,
+          type: "response",
+        });
+        setTimeout(() => {
+          compacting = false;
+          send({
+            aborted: false,
+            reason: "threshold",
+            result: { summary: "compacted" },
+            type: "compaction_end",
+            willRetry: false,
+          });
+          compactionRelease();
+        }, 40);
         break;
       }
       if (message.streamingBehavior && scenario === "late-steer" && lateCommand === undefined) {
@@ -312,13 +371,18 @@ function dispatch(message) {
           });
           break;
         }
+        if (scenario === "swallowed-steer") {
+          respond(message, { data: { disposition: "queued" } });
+          lateAnswerSteerArrived();
+          break;
+        }
         queue.push(message.message);
         send({ followUp: [], steering: queue, type: "queue_update" });
-        respond(message);
+        respond(message, { data: { disposition: "queued" } });
         lateAnswerSteerArrived();
         break;
       }
-      respond(message);
+      respond(message, { data: { disposition: "started" } });
       void runTurn(message.message);
       break;
     case "steer":
@@ -462,6 +526,83 @@ async function runTurn(prompt) {
     message: { content: [{ text: prompt, type: "text" }], role: "user", timestamp: 1 },
     type: "message_start",
   });
+
+  if (scenario === "non-json-stdout") {
+    process.stdout.write("non-json stdout line mid-turn\n");
+  }
+
+  if (scenario === "thinking-field") {
+    send({
+      assistantMessageEvent: { contentIndex: 0, type: "thinking_start" },
+      type: "message_update",
+    });
+    send({
+      assistantMessageEvent: {
+        contentIndex: 0,
+        thinking: "final thought from delta.thinking",
+        type: "thinking_end",
+      },
+      type: "message_update",
+    });
+  }
+
+  if (scenario === "compaction-steer") {
+    compacting = true;
+    send({ reason: "threshold", type: "compaction_start" });
+    await delay(120);
+    compacting = false;
+    send({
+      aborted: false,
+      reason: "threshold",
+      result: { summary: "compacted context" },
+      type: "compaction_end",
+      willRetry: false,
+    });
+    await lateAnswerSteer;
+  }
+
+  if (scenario === "compaction-race") {
+    await compactionWait;
+    await lateAnswerSteer;
+  }
+
+  if (scenario === "compaction-interrupt") {
+    compacting = true;
+    send({ reason: "manual", type: "compaction_start" });
+    // Hang forever during compaction, simulating Pi ignoring abort during compaction.
+    await new Promise(() => undefined);
+  }
+
+  if (scenario === "auto-compaction-overflow") {
+    send({
+      message: {
+        api: "openai-completions",
+        content: [],
+        errorMessage: "context_length_exceeded: prompt is too long",
+        model: model.id,
+        provider: model.provider,
+        role: "assistant",
+        stopReason: "error",
+        timestamp: 2,
+      },
+      type: "message_end",
+    });
+    compacting = true;
+    send({ reason: "overflow", type: "auto_compaction_start" });
+    await delay(20);
+    compacting = false;
+    send({
+      aborted: false,
+      reason: "overflow",
+      result: { summary: "overflow compacted" },
+      type: "auto_compaction_end",
+      willRetry: true,
+    });
+  }
+
+  if (scenario === "rotate-session-file") {
+    rotatedSessionPath = sessionPath.replace(/\.jsonl$/u, ".rotated.jsonl");
+  }
 
   if (scenario === "thinking") {
     send({
@@ -748,8 +889,15 @@ async function runTurn(prompt) {
       });
     }
   }
-  // `late-answer`: the model is writing its final answer when the steer arrives.
-  if (scenario === "late-answer") await lateAnswerSteer;
+  // `late-answer` / `transformed-steer` / `handled-steer` / `swallowed-steer`: wait for steer to arrive.
+  if (
+    scenario === "late-answer" ||
+    scenario === "transformed-steer" ||
+    scenario === "handled-steer" ||
+    scenario === "swallowed-steer"
+  ) {
+    await lateAnswerSteer;
+  }
 
   if (scenario === "retry") {
     // Real Pi emits the failed assistant `message_end` before `auto_retry_start`.
@@ -827,10 +975,12 @@ async function runTurn(prompt) {
   // Pi drains the queue after an abort unless it was cleared first (pi-facts §2).
   if (queue.length > 0) {
     const next = queue.shift();
+    const deliveredText =
+      scenario === "transformed-steer" ? `[expanded by extension] ${next}` : next;
     send({ followUp: [], steering: queue, type: "queue_update" });
     send({ type: "agent_start" });
     send({
-      message: { content: [{ text: next, type: "text" }], role: "user", timestamp: 3 },
+      message: { content: [{ text: deliveredText, type: "text" }], role: "user", timestamp: 3 },
       type: "message_start",
     });
     send({

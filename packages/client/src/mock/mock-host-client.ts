@@ -1471,13 +1471,13 @@ const mockPiSources: HarnessSourceDescriptor[] = [
  */
 const mockCursorSources: HarnessSourceDescriptor[] = [
   {
-    detail: "Your Cursor plan, signed in with the Cursor CLI on this computer.",
+    detail: "Your Cursor account via the bundled Cursor Agent SDK.",
     fields: [],
     kind: "gateway",
     label: "Cursor",
-    quota: "none",
+    quota: "windows",
     sourceId: "cursor",
-    stateKinds: ["ambient"],
+    stateKinds: ["isolated", "ambient"],
   },
 ];
 const mockHarnessSourcesByDriver: Readonly<Record<string, readonly HarnessSourceDescriptor[]>> = {
@@ -17703,17 +17703,10 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
             readiness: "runtime-check",
             sources: [...mockPiSources],
           },
-          // Cursor's own installer keeps it current and publishes no release to compare with.
           {
-            accessModes: [...mockThreeAccessModes],
+            accessModes: [...mockEveryAccessMode],
             driverKind: "cursor",
-            installation: {
-              latestVersion: null,
-              manualCommand: "agent update",
-              scope: "all",
-              update: "unknown",
-              version: "2026.09.15-d2fe57e",
-            },
+            managedRuntime: { kind: "bundled", version: "1.6.1" },
             readiness: "runtime-check",
             sources: [...mockCursorSources],
           },

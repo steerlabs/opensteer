@@ -152,6 +152,7 @@ export async function configureAgent(
   context: HarnessSessionContext,
   signal: AbortSignal,
   kiro?: KiroSession,
+  onWarning?: (message: string) => void,
 ) {
   const { sessionId } = snapshot;
   const selection = context.modelSelection;
@@ -241,8 +242,11 @@ export async function configureAgent(
     await write({ id: "model", name: "Model", type: "select", currentValue: "" }, model, true);
   else if (model !== "default" && (copilot || model !== snapshot.legacyModels?.currentModelId))
     await client.setModel(sessionId, model, undefined, signal);
-  if (kiro && typeof selection.options.effort === "string")
+  let kiroEffortTimedOut = false;
+  if (kiro && typeof selection.options.effort === "string") {
     options = await kiro.forModel(model, options, signal);
+    kiroEffortTimedOut = kiro.effortTimedOut;
+  }
   // A model or setting change may invalidate options from discovery. Resolve
   // each explicit choice against the most recent response, including after a
   // previous write in this loop, so the UI never confirms an ignored choice.
@@ -251,6 +255,14 @@ export async function configureAgent(
     const entry = options.find(
       (o) => !managedByDriver(agent, o) && !isMode(o) && optionKey(o) === id,
     );
+    // Kiro advertises effort options asynchronously after model switch; a 2s
+    // timeout is a soft warning rather than killing an otherwise healthy session.
+    if (agent === "kiro" && id === "effort" && kiroEffortTimedOut && !entry) {
+      onWarning?.(
+        `Kiro did not advertise reasoning effort options for model ${model} within 2s; continuing with Kiro default.`,
+      );
+      continue;
+    }
     // fx's CLI catalog includes "auto" effort and "standard" speed defaults
     // even when an ACP session only enumerates concrete overrides.
     if (agent === "fx" && id === "effort" && value === "auto") {
@@ -272,6 +284,17 @@ export async function configureAgent(
         code: "harness_error",
         message: `This model does not offer the selected ${id} setting. Refresh the account and choose a supported value.`,
       });
+    }
+    if (agent === "kiro" && isEffort(entry)) {
+      try {
+        await write(entry, value);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        onWarning?.(
+          `Kiro rejected reasoning effort ${String(value)}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      continue;
     }
     await write(entry, value, copilot && isEffort(entry));
   }

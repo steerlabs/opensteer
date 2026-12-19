@@ -123,6 +123,11 @@ function serve() {
     if (!("method" in message)) return;
     const { id, method, params = {} } = message;
     if (method === "initialize") {
+      if (scenario === "startup-crash-stderr") {
+        process.stderr.write("startup fatal via http://alice:startup-secret@proxy.invalid:8080\n");
+        process.exit(2);
+        return;
+      }
       response(id, {
         experimentalApi: !legacy && params.capabilities?.experimentalApi === true,
         grantedCapabilities:
@@ -201,6 +206,10 @@ function serve() {
       return;
     }
     if (method === "model/list") {
+      if (scenario === "hang-model-list") {
+        setInterval(() => undefined, 1_000);
+        return;
+      }
       if (signedOut() || scenario === "refresh-rate-limited-no-models") {
         // Recorded from Muse Code 1.5.0 with no stored login.
         response(id, {
@@ -254,6 +263,21 @@ function serve() {
         });
         return;
       }
+      if (scenario === "projection-unavailable-resume") {
+        sessionId = params.sessionId;
+        response(id, {
+          history: {
+            items: null,
+            mode: "none",
+            noneReason: "projectionUnavailable",
+            snapshot: null,
+          },
+          pendingRequests: [],
+          session: session(sessionId),
+          viewCursor: "v2",
+        });
+        return;
+      }
       sessionId = params.sessionId;
       response(id, {
         history: { items: [], mode: "none", snapshot: null },
@@ -277,6 +301,10 @@ function serve() {
       return;
     }
     if (method === "session/setModel") {
+      if (scenario === "hang-set-model") {
+        setInterval(() => undefined, 1_000);
+        return;
+      }
       response(id, { commandId: params.commandId, status: "accepted" });
       return;
     }
@@ -447,7 +475,262 @@ function serve() {
           process.exit(7);
           return;
         }
-        if (scenario === "steer") return;
+        if (scenario === "host-death-stderr") {
+          process.stderr.write("fatal crash via http://alice:top-secret@proxy.invalid:8080\n");
+          process.exit(7);
+          return;
+        }
+        if (scenario === "stdout-eof-hang") {
+          process.stderr.write("transport pipe severed\n");
+          setInterval(() => undefined, 1_000);
+          return;
+        }
+        if (scenario === "malformed-notification") {
+          notification("turn/completed", { bad: true });
+          notification("item/completed", { item: null });
+          notification("item/delta", { delta: 123 });
+          notification("approval/updated", { bad: true });
+          notification("future/unknownEvent", { hello: "world" });
+          finishTurn("Recovered after malformed notifications");
+          return;
+        }
+        if (scenario === "view-gap") {
+          // A gap for another session must be ignored.
+          notification("view/gap", {
+            after: "v0",
+            next: "v1",
+            sessionId: "019a0000-0000-7000-8000-000000000000",
+          });
+          notification("view/gap", {
+            after: "v1",
+            next: "v5",
+            sessionId,
+          });
+          return;
+        }
+        if (scenario === "projection-unavailable-push") {
+          notification("session/viewHealthChanged", {
+            health: "unavailable",
+            noneReason: "projectionUnavailable",
+            sessionId,
+          });
+          return;
+        }
+        if (scenario === "approval-updated-same-stage") {
+          send({
+            jsonrpc: "2.0",
+            id: 201,
+            method: "approval/request",
+            params: {
+              approvalId: "upd-1",
+              availableChoices: [
+                {
+                  acceptsFeedback: false,
+                  choiceId: "old-choice",
+                  decision: "approved",
+                  label: "Old choice",
+                  scope: "once",
+                },
+              ],
+              currentRequirementId: { approvalId: "upd-1", sourceIndex: 0 },
+              itemId: "tool-item-upd",
+              rawArgs: "ls",
+              sessionId,
+              subject: { command: "ls", kind: "shell" },
+              toolCallId: "tool-call-upd",
+              toolName: "shell",
+              turnId,
+            },
+          });
+          // Untracked approval/updated must be ignored.
+          notification("approval/updated", {
+            approvalId: "unknown-apr",
+            availableChoices: [
+              {
+                acceptsFeedback: false,
+                choiceId: "noop",
+                decision: "approved",
+                label: "Noop",
+                scope: "once",
+              },
+            ],
+            change: { kind: "reviewCompleted" },
+            currentRequirementId: { approvalId: "unknown-apr", sourceIndex: 0 },
+            sessionId,
+            subject: { command: "echo hi", kind: "shell" },
+          });
+          notification("approval/updated", {
+            approvalId: "upd-1",
+            availableChoices: [
+              {
+                acceptsFeedback: false,
+                choiceId: "refreshed-choice",
+                decision: "approved",
+                label: "Allow refreshed",
+                scope: "once",
+              },
+            ],
+            change: { kind: "reviewCompleted" },
+            currentRequirementId: { approvalId: "upd-1", sourceIndex: 0 },
+            sessionId,
+            subject: { command: "ls -la", kind: "shell" },
+          });
+          notification("item/completed", {
+            item: {
+              itemId: "upd-marker",
+              kind: "reasoning",
+              revision: 1,
+              status: "completed",
+              text: "Approval refreshed",
+              turnId,
+            },
+          });
+          return;
+        }
+        if (scenario === "approval-resolved-external") {
+          send({
+            jsonrpc: "2.0",
+            id: 202,
+            method: "approval/request",
+            params: {
+              approvalId: "ext-1",
+              availableChoices: [
+                {
+                  acceptsFeedback: false,
+                  choiceId: "approve-once",
+                  decision: "approved",
+                  label: "Allow once",
+                  scope: "once",
+                },
+              ],
+              currentRequirementId: { approvalId: "ext-1", sourceIndex: 0 },
+              itemId: "tool-item-ext",
+              rawArgs: "pwd",
+              sessionId,
+              subject: { command: "pwd", kind: "shell" },
+              toolCallId: "tool-call-ext",
+              toolName: "shell",
+              turnId,
+            },
+          });
+          setTimeout(() => {
+            notification("approval/resolved", {
+              approvalId: "ext-1",
+              decision: "approved",
+              policyResult: "allow",
+              resolvedBy: "llmJudge",
+              sessionId,
+              turnId,
+            });
+            finishTurn("Externally approved");
+          }, 25);
+          return;
+        }
+        if (scenario === "user-input-settled-external") {
+          send({
+            jsonrpc: "2.0",
+            id: 203,
+            method: "userInput/request",
+            params: {
+              itemId: "input-item-ext",
+              questions: [
+                {
+                  header: "Choice",
+                  id: "q1",
+                  options: [{ label: "Yes" }, { label: "No" }],
+                  question: "Continue?",
+                  selection: { mode: "single" },
+                },
+              ],
+              sessionId,
+              toolCallId: "input-call-ext",
+              toolName: "request_user_input",
+              turnId,
+              userInputId: "inp-ext-1",
+            },
+          });
+          setTimeout(() => {
+            notification("userInput/settled", {
+              outcome: "timedOut",
+              sessionId,
+              userInputId: "inp-ext-1",
+            });
+            finishTurn("Input timed out");
+          }, 25);
+          return;
+        }
+        if (
+          scenario === "multi-stage-approval" ||
+          scenario === "multi-stage-approval-resolved-midway"
+        ) {
+          const approvalId = scenario === "multi-stage-approval" ? "multi-1" : "multi-mid-1";
+          send({
+            jsonrpc: "2.0",
+            id: 204,
+            method: "approval/request",
+            params: {
+              approvalId,
+              availableChoices: [
+                {
+                  acceptsFeedback: false,
+                  choiceId: "approve-stage-0",
+                  decision: "approved",
+                  label: "Allow stage 1",
+                  scope: "once",
+                },
+              ],
+              currentRequirementId: { approvalId, sourceIndex: 0 },
+              itemId: "tool-item-multi",
+              rawArgs: "cat a | grep b",
+              sessionId,
+              subject: { command: "cat a | grep b", kind: "shell" },
+              toolCallId: "tool-call-multi",
+              toolName: "shell",
+              turnId,
+            },
+          });
+          return;
+        }
+        if (scenario === "user-input-mixed") {
+          send({
+            jsonrpc: "2.0",
+            id: 205,
+            method: "userInput/request",
+            params: {
+              itemId: "input-item-mix",
+              questions: [
+                {
+                  header: "Mode",
+                  id: "q1",
+                  options: [{ label: "Alpha" }, { label: "Beta" }],
+                  question: "Pick a mode",
+                  selection: { mode: "single" },
+                },
+                {
+                  header: "Flags",
+                  id: "q2",
+                  options: [{ label: "One" }, { label: "Two" }, { label: "Three" }],
+                  question: "Pick flags",
+                  selection: { maxSelections: 2, minSelections: 1, mode: "multiple" },
+                },
+              ],
+              sessionId,
+              toolCallId: "input-call-mix",
+              toolName: "request_user_input",
+              turnId,
+              userInputId: "inp-mix-1",
+            },
+          });
+          return;
+        }
+        if (
+          scenario === "steer" ||
+          scenario === "hang-interrupt" ||
+          scenario === "hang-interrupt-unconfirmed"
+        ) {
+          if (scenario.startsWith("hang-interrupt")) setInterval(() => undefined, 1_000);
+          return;
+        }
         if (scenario === "compaction") {
           notification("item/started", {
             item: {
@@ -848,11 +1131,17 @@ function serve() {
       return;
     }
     if (method === "turn/interrupt") {
+      if (scenario === "hang-interrupt") {
+        return;
+      }
       response(id, {
         commandId: params.commandId,
         status: "accepted",
         turnId: params.turnId ?? turnId,
       });
+      if (scenario === "hang-interrupt-unconfirmed") {
+        return;
+      }
       queueMicrotask(() =>
         notification("turn/completed", {
           sessionId,
@@ -865,6 +1154,103 @@ function serve() {
       return;
     }
     if (method === "approval/decide") {
+      if (scenario === "multi-stage-approval") {
+        const stage = params.requirementId?.sourceIndex ?? 0;
+        if (stage === 0) {
+          response(id, {
+            approvalId: params.approvalId,
+            commandId: params.commandId,
+            status: "accepted",
+            terminal: false,
+          });
+          setTimeout(() => {
+            const stage1Choices = [
+              {
+                acceptsFeedback: false,
+                choiceId: "approve-stage-1",
+                decision: "approved",
+                label: "Allow stage 2",
+                scope: "once",
+              },
+            ];
+            notification("approval/updated", {
+              approvalId: params.approvalId,
+              availableChoices: stage1Choices,
+              change: { kind: "stageResolved", requirementId: params.requirementId },
+              currentRequirementId: { approvalId: params.approvalId, sourceIndex: 1 },
+              sessionId,
+              subject: { command: "cat a | grep b", kind: "shell" },
+            });
+            // Also re-send approval/request for stage 1 to verify deduplication.
+            send({
+              jsonrpc: "2.0",
+              id: 206,
+              method: "approval/request",
+              params: {
+                approvalId: params.approvalId,
+                availableChoices: stage1Choices,
+                currentRequirementId: { approvalId: params.approvalId, sourceIndex: 1 },
+                itemId: "tool-item-multi",
+                rawArgs: "cat a | grep b",
+                sessionId,
+                subject: { command: "cat a | grep b", kind: "shell" },
+                toolCallId: "tool-call-multi",
+                toolName: "shell",
+                turnId,
+              },
+            });
+            notification("item/completed", {
+              item: {
+                itemId: "stage-2-marker",
+                kind: "reasoning",
+                revision: 1,
+                status: "completed",
+                text: "Stage 2 sent",
+                turnId,
+              },
+            });
+          }, 20);
+          return;
+        }
+        response(id, {
+          approvalId: params.approvalId,
+          commandId: params.commandId,
+          status: "accepted",
+          terminal: true,
+        });
+        queueMicrotask(() => finishTurn("Both stages approved"));
+        return;
+      }
+      if (scenario === "multi-stage-approval-resolved-midway") {
+        response(id, {
+          approvalId: params.approvalId,
+          commandId: params.commandId,
+          status: "accepted",
+          terminal: false,
+        });
+        setTimeout(() => {
+          notification("approval/resolved", {
+            approvalId: params.approvalId,
+            decision: "abort",
+            policyResult: "deny",
+            resolvedBy: "policy",
+            sessionId,
+            turnId,
+          });
+          finishTurn("Resolved midway");
+        }, 25);
+        return;
+      }
+      if (scenario === "approval-updated-same-stage") {
+        response(id, {
+          approvalId: params.approvalId,
+          commandId: params.commandId,
+          status: "accepted",
+          terminal: true,
+        });
+        queueMicrotask(() => finishTurn("Refreshed choice approved"));
+        return;
+      }
       const accepted = () =>
         response(id, {
           approvalId: params.approvalId,
@@ -966,6 +1352,9 @@ function serve() {
         status: "accepted",
         userInputId: params.userInputId,
       });
+      if (scenario === "user-input-mixed") {
+        queueMicrotask(() => finishTurn("Answered mixed input"));
+      }
       return;
     }
     response(id, { commandId: params.commandId, status: "accepted" });

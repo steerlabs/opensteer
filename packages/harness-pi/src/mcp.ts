@@ -106,42 +106,66 @@ export async function connectPiMcpServer(
           timeout: piToolCallTimeoutMs,
         },
       );
-      return { content: piToolContent(result.content), isError: result.isError === true };
+      const rawContent = piToolContent(result.content);
+      const structuredContent =
+        "structuredContent" in result ? result.structuredContent : undefined;
+      const content =
+        rawContent.length > 0
+          ? rawContent
+          : structuredContent !== undefined
+            ? [{ text: JSON.stringify(structuredContent), type: "text" as const }]
+            : [];
+      return {
+        content,
+        isError: result.isError === true,
+        ...(structuredContent === undefined ? {} : { structuredContent }),
+      };
     },
     close: async () => {
       await closePiMcpClient(client);
     },
     listTools: async (listOptions) => {
-      let listed: Awaited<ReturnType<Client["listTools"]>>;
+      const collected: PiExtensionToolDefinition[] = [];
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
       try {
-        listed = await raceStartupDeadline(
-          client.listTools(undefined, {
-            maxTotalTimeout: listOptions.timeoutMs,
-            signal: listOptions.signal,
-            timeout: listOptions.timeoutMs,
-          }),
-          listOptions,
-          `Opensteer's ${plan.name} tools did not finish listing`,
-        );
+        do {
+          const listed = await raceStartupDeadline(
+            client.listTools(cursor === undefined ? undefined : { cursor }, {
+              maxTotalTimeout: listOptions.timeoutMs,
+              signal: listOptions.signal,
+              timeout: listOptions.timeoutMs,
+            }),
+            listOptions,
+            `Opensteer's ${plan.name} tools did not finish listing`,
+          );
+          for (const tool of listed.tools) {
+            // Only the tools the Host's Run plan declared are registered; a
+            // server that offered another one is not this driver's to hand to
+            // the model.
+            if (!declared.has(tool.name)) continue;
+            const outputSchema = "outputSchema" in tool ? tool.outputSchema : undefined;
+            collected.push({
+              description: tool.description ?? tool.name,
+              inputSchema: tool.inputSchema,
+              name: tool.name,
+              ...(outputSchema === undefined ? {} : { outputSchema }),
+              server: plan.name,
+            });
+          }
+          const nextCursor =
+            typeof listed.nextCursor === "string" && listed.nextCursor.length > 0
+              ? listed.nextCursor
+              : undefined;
+          if (nextCursor !== undefined && seenCursors.has(nextCursor)) break;
+          if (nextCursor !== undefined) seenCursors.add(nextCursor);
+          cursor = nextCursor;
+        } while (cursor !== undefined);
       } catch (error) {
         await closePiMcpClient(client);
         throw toPiMcpError(error, `Opensteer's ${plan.name} tools could not be listed`);
       }
-      return listed.tools.flatMap((tool) =>
-        // Only the tools the Host's Run plan declared are
-        // registered; a server that offered another one is not this driver's to
-        // hand to the model.
-        declared.has(tool.name)
-          ? [
-              {
-                description: tool.description ?? tool.name,
-                inputSchema: tool.inputSchema,
-                name: tool.name,
-                server: plan.name,
-              },
-            ]
-          : [],
-      );
+      return collected;
     },
   };
 }

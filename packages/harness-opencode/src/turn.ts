@@ -20,6 +20,7 @@ import { isRecord } from "@opensteer/shared/isRecord";
 import { randomUUID } from "node:crypto";
 import type {
   HistoryMessage,
+  OpencodeEvent,
   OpencodeJob,
   StructuredError,
   Tokens,
@@ -37,8 +38,10 @@ interface TextBlock {
   data: BlockEvent;
   text: string;
   complete: boolean;
-  // A recovery snapshot has no delta offset. The next full block resolves any overlap.
-  recovered: boolean;
+  /** Suffix added by the most recent mid-stream reconcile snapshot (for pending-replay overlap detection only). */
+  snapshotTail: string;
+  /** Overlapping pending-replay deltas to skip before resuming live delta emission. */
+  skipReplayDeltas: number;
 }
 
 interface ToolCall {
@@ -88,6 +91,7 @@ export class OpencodeTurn {
   readonly #imageReports = new Map<string, { text: string; state: unknown }>();
   readonly #retryAttempts = new Map<string, number>();
   readonly #publish: (event: HarnessEvent) => void;
+  #compactionReason: "manual" | "automatic" | undefined;
   started = false;
   admitted = false;
   delivered = false;
@@ -301,9 +305,107 @@ export class OpencodeTurn {
     this.#imageJobs.clear();
   }
 
+  noteCompactionStarted(sessionId: string, reason?: string): void {
+    if (sessionId !== this.root) return;
+    const normalized: "manual" | "automatic" = reason === "manual" ? "manual" : "automatic";
+    this.#compactionReason = normalized;
+    this.retry.recover(sessionId);
+    this.#publish({
+      type: "run.compaction",
+      data: { status: "running", reason: normalized },
+    });
+  }
+
+  noteCompactionDelta(sessionId: string): void {
+    this.retry.recover(sessionId);
+  }
+
+  noteCompactionEnded(
+    sessionId: string,
+    reason?: string,
+    messageId?: string,
+    tokens?: Tokens,
+    cost?: number,
+  ): void {
+    if (messageId && tokens) this.noteUsage(sessionId, messageId, tokens, cost);
+    if (sessionId !== this.root) return;
+    const normalized: "manual" | "automatic" =
+      reason === "manual" ? "manual" : (this.#compactionReason ?? "automatic");
+    this.#compactionReason = undefined;
+    this.retry.recover(sessionId);
+    this.#publish({
+      type: "run.compaction",
+      data: { status: "created", reason: normalized },
+    });
+  }
+
+  noteCompactionFailed(sessionId: string, reason?: string): void {
+    if (sessionId !== this.root) return;
+    const normalized: "manual" | "automatic" =
+      reason === "manual" ? "manual" : (this.#compactionReason ?? "automatic");
+    this.#compactionReason = undefined;
+    this.#publish({
+      type: "run.compaction",
+      data: { status: "failed", reason: normalized },
+    });
+  }
+
+  endOpenCompaction(status: "failed" | "stopped"): void {
+    if (!this.#compactionReason) return;
+    const reason = this.#compactionReason;
+    this.#compactionReason = undefined;
+    this.#publish({
+      type: "run.compaction",
+      data: { status, reason },
+    });
+  }
+
+  /**
+   * Computes prefix overlap between buffered SSE deltas collected while
+   * `reconcile()` was in flight and any mid-stream snapshot just applied, so
+   * already-included deltas are not duplicated while all subsequent deltas
+   * continue streaming live without freezing.
+   */
+  preparePendingReplay(events: readonly OpencodeEvent[]): void {
+    const deltasByKey = new Map<string, string[]>();
+    for (const event of events) {
+      if (event.type !== "session.text.delta" && event.type !== "session.reasoning.delta") {
+        continue;
+      }
+      const kind: BlockKind = event.type === "session.text.delta" ? "text" : "reasoning";
+      const key = this.#blockKey(kind, event.data);
+      const list = deltasByKey.get(key) ?? [];
+      list.push(event.data.delta);
+      deltasByKey.set(key, list);
+    }
+    for (const [key, deltas] of deltasByKey) {
+      const block = this.#blocks.get(key);
+      if (!block || block.complete || !block.snapshotTail) continue;
+      let bestSkip = 0;
+      let combined = "";
+      for (let index = 0; index < deltas.length; index += 1) {
+        combined += deltas[index]!;
+        if (combined.length > block.snapshotTail.length) break;
+        if (block.text.endsWith(combined)) {
+          bestSkip = index + 1;
+        }
+      }
+      block.skipReplayDeltas = bestSkip;
+      block.snapshotTail = "";
+    }
+    for (const block of this.#blocks.values()) {
+      block.snapshotTail = "";
+    }
+  }
+
   textDelta(kind: BlockKind, data: BlockEvent, delta: string): void {
     const block = this.#block(kind, data);
-    if (block.complete || block.recovered) return;
+    if (block.complete) return;
+    if (block.skipReplayDeltas > 0) {
+      block.skipReplayDeltas -= 1;
+      return;
+    }
+    block.snapshotTail = "";
     this.#emitDelta(kind, data, delta);
     block.text += delta;
   }
@@ -311,11 +413,35 @@ export class OpencodeTurn {
   textSnapshot(kind: BlockKind, data: BlockEvent, text: string, done: boolean): void {
     const block = this.#block(kind, data);
     if (block.complete) return;
-    this.#emitDelta(kind, data, text.slice(block.text.length));
-    if (text.length >= block.text.length) block.text = text;
-    block.recovered = !done;
+    if (text.startsWith(block.text)) {
+      const added = text.slice(block.text.length);
+      if (added) {
+        this.#emitDelta(kind, data, added);
+        block.text = text;
+        block.snapshotTail = done ? "" : block.snapshotTail + added;
+      }
+    } else if (block.text.startsWith(text)) {
+      // Stale snapshot behind already-streamed live deltas; preserve streamed text.
+      if (done) block.snapshotTail = "";
+    } else if (done) {
+      let common = 0;
+      while (
+        common < block.text.length &&
+        common < text.length &&
+        block.text[common] === text[common]
+      ) {
+        common += 1;
+      }
+      if (common === block.text.length) {
+        this.#emitDelta(kind, data, text.slice(common));
+      }
+      block.text = text;
+      block.snapshotTail = "";
+    }
     if (!done) return;
     block.complete = true;
+    block.snapshotTail = "";
+    block.skipReplayDeltas = 0;
     if (!block.text) return;
     const completeText = block.text;
     block.text = "";
@@ -356,7 +482,14 @@ export class OpencodeTurn {
     const key = this.#blockKey(kind, data);
     let block = this.#blocks.get(key);
     if (!block) {
-      block = { kind, data, text: "", complete: false, recovered: false };
+      block = {
+        kind,
+        data,
+        text: "",
+        complete: false,
+        snapshotTail: "",
+        skipReplayDeltas: 0,
+      };
       this.#blocks.set(key, block);
     }
     return block;
@@ -393,6 +526,23 @@ export class OpencodeTurn {
         tool: opencodeToolIdentity(call.name),
       },
     });
+  }
+
+  noteToolProgress(id: string, metadata?: Record<string, unknown>): string | undefined {
+    const call = this.calls.get(id);
+    if (!call) return undefined;
+    this.retry.recover(call.sessionId);
+    if (call.name === "subagent" && typeof metadata?.sessionID === "string") {
+      const child = metadata.sessionID;
+      this.nodes.update(child, {
+        parentKey: call.sessionId,
+        originCallId: id,
+        title: typeof call.input?.description === "string" ? call.input.description : null,
+        prompt: typeof call.input?.prompt === "string" ? call.input.prompt : null,
+      });
+      return child;
+    }
+    return undefined;
   }
 
   finishTool(
@@ -530,6 +680,22 @@ export class OpencodeTurn {
   backfillMessage(sessionID: string, message: HistoryMessage): void {
     if (message.type === "synthetic")
       this.noteSynthetic(sessionID, message.id, message.metadata, message.text);
+    if (message.type === "compaction" && sessionID === this.root) {
+      if (message.status === "running" && this.#compactionReason === undefined) {
+        this.noteCompactionStarted(sessionID, message.reason);
+      } else if (message.status === "completed" && this.#compactionReason !== undefined) {
+        this.noteCompactionEnded(
+          sessionID,
+          message.reason,
+          message.id,
+          message.tokens,
+          message.cost,
+        );
+      } else if (message.status === "failed" && this.#compactionReason !== undefined) {
+        this.noteCompactionFailed(sessionID, message.reason);
+      }
+      return;
+    }
     if (message.type !== "assistant") return;
     if (message.retry) this.noteRetry(sessionID, message.id, message.retry);
     if (message.time.completed !== undefined)

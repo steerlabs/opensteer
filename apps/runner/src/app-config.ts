@@ -135,7 +135,8 @@ const AgentExecutionEnvironmentSchema = z.object({
  */
 const harnessExecutableSchemas = harnessKindRecord((kind) => {
   const variable = harnessExecutableEnvironmentVariable(kind);
-  if (shippedHarnessCatalogEntry(kind).runtime.shape === "downloaded") {
+  const shape = shippedHarnessCatalogEntry(kind).runtime.shape;
+  if (shape === "downloaded" || shape === "sdk") {
     return z.literal("").default("");
   }
   return z
@@ -158,8 +159,9 @@ export function parseAgentExecutionConfig(environment: NodeJS.ProcessEnv): Agent
     agentSkillsDirectory: parsed.OPENSTEER_AGENT_SKILLS_DIRECTORY,
     browserHarnessExecutable: parsed.OPENSTEER_BROWSER_HARNESS,
     harnessExecutables: harnessKindRecord((kind) => {
+      const shape = shippedHarnessCatalogEntry(kind).runtime.shape;
       const value =
-        shippedHarnessCatalogEntry(kind).runtime.shape === "downloaded"
+        shape === "downloaded" || shape === "sdk"
           ? undefined
           : environment[harnessExecutableEnvironmentVariable(kind)];
       return harnessExecutableSchemas[kind].parse(value);

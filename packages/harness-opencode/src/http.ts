@@ -1,7 +1,14 @@
+import { isRecord } from "@opensteer/shared/isRecord";
 import { request, type IncomingMessage } from "node:http";
-import { OpencodeHttpError, OpencodeProtocolError, OpencodeTransportError } from "./failures.js";
+import {
+  OpencodeHttpError,
+  OpencodeProtocolError,
+  OpencodeTransportError,
+  redactOpencode,
+} from "./failures.js";
 
 export const opencodeHeaderTimeoutMs = 10_000;
+const maxHttpErrorBodyChars = 1_024;
 
 export function opencodeBasicToken(password: string): string {
   return Buffer.from(`opencode:${password}`, "utf8").toString("base64");
@@ -11,22 +18,79 @@ export interface OpencodeHttpOptions {
   readonly baseUrl: URL;
   readonly password: string;
   readonly signal?: AbortSignal | undefined;
+  readonly secrets?: readonly string[] | undefined;
 }
 
 export function mediaType(response: IncomingMessage): string | undefined {
   return response.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase();
 }
 
-export function httpError(status: number, chunks: Buffer[]): OpencodeHttpError {
-  let tag: string | undefined;
-  try {
-    const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { _tag?: unknown };
-    if (typeof parsed?._tag === "string" && /^[\w.:-]{1,128}$/u.test(parsed._tag))
-      tag = parsed._tag;
-  } catch {
-    // Error text can contain credentials. Only the structured tag is retained.
+function summarizeErrorBody(
+  raw: string,
+  tag: string | undefined,
+  parsed: unknown,
+  secrets: readonly string[],
+): string | undefined {
+  let detail: string | undefined;
+  if (isRecord(parsed)) {
+    const candidates = [parsed.message, parsed.detail, parsed.error];
+    for (const candidate of candidates) {
+      if (typeof candidate === "string" && candidate.trim()) {
+        detail = candidate.trim();
+        break;
+      }
+      if (
+        isRecord(candidate) &&
+        typeof candidate.message === "string" &&
+        candidate.message.trim()
+      ) {
+        detail = candidate.message.trim();
+        break;
+      }
+    }
+    if (detail === undefined) {
+      const remainingKeys = Object.keys(parsed).filter((key) => key !== "_tag");
+      if (remainingKeys.length > 0) {
+        detail = raw.trim();
+      }
+    }
+  } else {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0) detail = trimmed;
   }
-  return new OpencodeHttpError(status, tag);
+  if (!detail) return undefined;
+  if (tag && detail === tag) return undefined;
+  const redacted = redactOpencode(detail.replace(/\s+/gu, " ").trim(), secrets);
+  if (!redacted) return undefined;
+  return redacted.length > maxHttpErrorBodyChars
+    ? `${redacted.slice(0, maxHttpErrorBodyChars)}…`
+    : redacted;
+}
+
+export function httpError(
+  status: number,
+  chunks: Buffer[],
+  secrets: readonly string[] = [],
+): OpencodeHttpError {
+  const raw = chunks.length > 0 ? Buffer.concat(chunks).toString("utf8") : "";
+  let tag: string | undefined;
+  let parsed: unknown;
+  if (raw.trim().length > 0) {
+    try {
+      parsed = JSON.parse(raw) as unknown;
+      if (
+        isRecord(parsed) &&
+        typeof parsed._tag === "string" &&
+        /^[\w.:-]{1,128}$/u.test(parsed._tag)
+      ) {
+        tag = parsed._tag;
+      }
+    } catch {
+      // Plain text or truncated error body; retain redacted text below.
+    }
+  }
+  const body = summarizeErrorBody(raw, tag, parsed, secrets);
+  return new OpencodeHttpError(status, tag, body);
 }
 
 export function requestJson(
@@ -43,6 +107,11 @@ export function requestJson(
   const body = options.body === undefined ? undefined : JSON.stringify(options.body);
   const signal = connection.signal;
   const timeoutMs = options.timeoutMs ?? 30_000;
+  const secrets = [
+    ...(connection.secrets ?? []),
+    connection.password,
+    opencodeBasicToken(connection.password),
+  ];
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const req = request(new URL(path, connection.baseUrl), {
@@ -109,7 +178,7 @@ export function requestJson(
           fail(
             success
               ? new OpencodeProtocolError("OpenCode response exceeded the size limit")
-              : httpError(status, []),
+              : httpError(status, chunks, secrets),
           );
           return;
         }
@@ -118,7 +187,7 @@ export function requestJson(
       response.on("end", () => {
         if (settled) return;
         if (!success) {
-          fail(httpError(status, json ? chunks : []));
+          fail(httpError(status, chunks, secrets));
           return;
         }
         try {

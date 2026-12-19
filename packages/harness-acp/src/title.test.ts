@@ -54,7 +54,6 @@ describe("contained ACP title generation", () => {
     expect(rows[2]).toEqual({
       session: {
         _meta: { antigravity: { enabledTools: [] } },
-        additionalDirectories: [],
         cwd: directory,
         mcpServers: [],
       },

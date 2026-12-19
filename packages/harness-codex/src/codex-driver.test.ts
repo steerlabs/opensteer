@@ -594,7 +594,15 @@ describe("Codex app-server harness", () => {
       },
     });
     expect(codexAccessModeConfiguration("full-access", [workspacePath])).toEqual({
-      approvalPolicy: "never",
+      approvalPolicy: {
+        granular: {
+          mcp_elicitations: true,
+          request_permissions: false,
+          rules: false,
+          sandbox_approval: false,
+          skill_approval: false,
+        },
+      },
       approvalsReviewer: "user",
       sandboxPolicy: { type: "dangerFullAccess" },
     });
@@ -1744,9 +1752,18 @@ describe("Codex app-server harness", () => {
     // Skill discovery is the whole process's; the Run's skills are Opensteer's catalog.
     expect(captured.some((message) => message.method === "skills/extraRoots/set")).toBe(false);
     const threadStart = captured.find((message) => message.method === "thread/start");
+    const fullAccessApprovalPolicy = {
+      granular: {
+        mcp_elicitations: true,
+        request_permissions: false,
+        rules: false,
+        sandbox_approval: false,
+        skill_approval: false,
+      },
+    };
     expect(threadStart).toMatchObject({
       params: {
-        approvalPolicy: "never",
+        approvalPolicy: fullAccessApprovalPolicy,
         approvalsReviewer: "user",
         cwd: fixture.context.workspacePath,
 
@@ -1780,7 +1797,7 @@ describe("Codex app-server harness", () => {
         additionalContext: {
           opensteer_computers_000001: { kind: "application", value: "Other computers: build-box." },
         },
-        approvalPolicy: "never",
+        approvalPolicy: fullAccessApprovalPolicy,
         approvalsReviewer: "user",
         sandboxPolicy: { type: "dangerFullAccess" },
       },
@@ -2750,7 +2767,14 @@ describe("Codex app-server harness", () => {
         Object.keys(config)
           .filter((key) => !key.startsWith("mcp_servers.opensteer"))
           .sort(),
-      ).toEqual(["allow_login_shell", "shell_environment_policy.set"]);
+      ).toEqual([
+        "allow_login_shell",
+        "features.concurrent_reasoning_summaries",
+        "mcp_optional_startup_grace_ms",
+        "shell_environment_policy.set",
+        "suppress_unstable_features_warning",
+        "tools.update_plan.enabled",
+      ]);
       expect(config).toMatchObject({
         "mcp_servers.opensteer.enabled": true,
         "mcp_servers.opensteer.http_headers": {
@@ -3245,7 +3269,6 @@ describe("Codex app-server harness", () => {
   );
 
   it.each([
-    ["invalid-json", undefined],
     ["exit", "code 17"],
     ["oversized-line", "line exceeded"],
   ] as const)(

@@ -12,6 +12,7 @@
     "clean": "node ../../scripts/clean.mjs dist *.tsbuildinfo"
   },
   "dependencies": {
+    "@cursor/sdk": "catalog:",
     "@opensteer/agent-tools": "workspace:*",
     "@opensteer/core": "workspace:*",
     "@opensteer/harness": "workspace:*",

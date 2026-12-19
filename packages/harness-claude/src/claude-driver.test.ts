@@ -568,10 +568,14 @@ describe("Claude Agent SDK harness", () => {
     expect(sdk.calls[0]?.options).toMatchObject({
       effort: "xhigh",
       model: "claude-opus-5[1m]",
-      settings: { fastMode: true },
+      settings: { fastMode: true, precomputeCompactionEnabled: false, showThinkingSummaries: true },
+      thinking: { type: "adaptive", display: "summarized" },
     });
     expect(sdk.calls[1]?.options.effort).toBeUndefined();
-    expect(sdk.calls[1]?.options.settings).toEqual({});
+    expect(sdk.calls[1]?.options.settings).toEqual({
+      precomputeCompactionEnabled: false,
+      showThinkingSummaries: true,
+    });
   });
 
   it("leaves runtime resolution to the SDK and enables no Claude sandbox for a private profile", async () => {
@@ -1858,7 +1862,10 @@ describe("Claude Agent SDK harness", () => {
       expect(options?.canUseTool).toBeTypeOf("function");
       // The person's own allow rules and hooks decide alongside the access mode.
       expect(options?.hooks).toBeUndefined();
-      expect(options?.settings).toEqual({});
+      expect(options?.settings).toEqual({
+        precomputeCompactionEnabled: false,
+        showThinkingSummaries: true,
+      });
       await session.stop();
       await adapter.close();
     },
@@ -7111,7 +7118,11 @@ describe("whose configuration Claude Code starts with", () => {
     const f = await openSession(sdk, { worker: { executable: fakeClaudeExecutable } });
     try {
       await send(f.session, "Hello");
-      expect(sdk.calls[0]?.options.settings).toEqual({ disableAllHooks: true });
+      expect(sdk.calls[0]?.options.settings).toEqual({
+        disableAllHooks: true,
+        precomputeCompactionEnabled: false,
+        showThinkingSummaries: true,
+      });
       expect(sdk.calls[0]?.options.settingSources).toEqual(["user", "project", "local"]);
     } finally {
       await f.adapter.close();
@@ -7156,7 +7167,10 @@ describe("whose configuration Claude Code starts with", () => {
         signal: new AbortController().signal,
       });
       expect(sdk.calls).toHaveLength(1);
-      expect(sdk.calls[0]?.options.settings).toEqual({});
+      expect(sdk.calls[0]?.options.settings).toEqual({
+        precomputeCompactionEnabled: false,
+        showThinkingSummaries: true,
+      });
       expect(received.at(-1)).toEqual(userInput("/compact"));
     } finally {
       await session.stop();
@@ -7223,7 +7237,11 @@ describe("whose configuration Claude Code starts with", () => {
       expect(options.skills).toBeUndefined();
       expect(options.projectConfigRoot).toBeUndefined();
       expect(options.hooks).toBeUndefined();
-      expect(options.settings).toEqual({});
+      expect(options.settings).toEqual({
+        precomputeCompactionEnabled: false,
+        showThinkingSummaries: true,
+      });
+      expect(options.thinking).toEqual({ type: "adaptive", display: "summarized" });
       expect(options.env).not.toHaveProperty("CLAUDE_CODE_DISABLE_AUTO_MEMORY");
       expect(options.env).not.toHaveProperty("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS");
       expect(options.env).not.toHaveProperty("CLAUDE_CODE_DISABLE_WORKFLOWS");

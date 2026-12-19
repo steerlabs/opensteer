@@ -1,16 +1,14 @@
-import { workerEligibility } from "@opensteer/harness";
-import { setTimeout as delay } from "node:timers/promises";
 import {
-  attachmentMaxBytes,
   attachmentImageMaxPixels,
+  attachmentMaxBytes,
   attachmentNativeImageMediaTypes,
   canonicalModelReference,
   HarnessIdSchema,
+  modelDisplayName,
   ModelIdSchema,
   ModelProviderIdSchema,
-  modelDisplayName,
-  OpensteerError,
   opencodeLightModelFamilies,
+  OpensteerError,
   type HarnessInstanceId,
   type ThreadAccessMode,
 } from "@opensteer/core";
@@ -18,17 +16,19 @@ import {
   assertFreshProviderSessionContext,
   attachLabSubProviders,
   compatibleEndpointFailureDetail,
-  CompatibleEndpointHttpError,
   compatibleEndpointHost,
+  CompatibleEndpointHttpError,
   discoverCompatibleEndpointModels,
   HarnessSessionRegistry,
   importModelServerSettingsKey,
   modelServerSettingsKey,
   modelServerSettingsMethod,
   modelServerSettingsMethodId,
+  normalizeReadyCatalogPayload,
   reasoningEffortLabel,
   resolveLightModel,
   secretInputAuthentication,
+  workerEligibility,
   type HarnessAdapter,
   type HarnessAuthenticationContext,
   type HarnessAuthenticationSelection,
@@ -47,7 +47,8 @@ import {
   type HarnessSession,
   type HarnessSessionContext,
 } from "@opensteer/harness";
-import { maxHarnessModelsPerCatalog } from "@opensteer/protocol";
+import { mkdir } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { OpencodeHarnessConfigSchema, type OpencodeHarnessConfig } from "./config.js";
 import {
   opencodeInspectionConfiguration,
@@ -65,14 +66,11 @@ import {
   syncCredentials,
   writeOpencodeAuthEntry,
 } from "./credentials.js";
-import { harnessFailure, OpencodeProtocolError } from "./failures.js";
+import { harnessFailure } from "./failures.js";
 import { OpencodeHarnessSession, type OpencodeSessionMode } from "./opencode-session.js";
 import type { ModelInfo } from "./protocol.js";
-import {
-  OpencodeServer,
-  type OpencodeTransportSettings,
-  type RunningOpencodeServer,
-} from "./server.js";
+import type { OpencodeTransportSettings } from "./server.js";
+import { OpencodeServerPool, type OpencodeServerLease } from "./server-owner.js";
 import {
   opencodeApiKeySetupMethodId,
   opencodeCompatibleSourceId,
@@ -104,15 +102,21 @@ const opencodeHarnessCapabilities: HarnessCapabilities = Object.freeze({
   // A Run's server reads `AGENTS.md` (or `CLAUDE.md`) from the Workspace up to its project root.
   readsWorkingFolderInstructions: true,
   resume: true,
+  sharedEngineProcess: true,
   steering: true,
   toolCalls: true,
   userInput: true,
-  // One server serves a session's Runs; its tokens are the Runner proxy's,
-  // which the Runner points at each Run.
+  // One shared ref-counted server serves a profile's sessions and inspections,
+  // and sessions switch models/variants warmly without spawning a new server.
   warmReuse: true,
+  warmSelection: {
+    model: true,
+    options: ["effort"],
+  },
 });
 
 const opencodeCompatibleModelsTimeoutMs = 5_000;
+
 export interface OpencodeHarnessDependencies {
   readonly transport?: OpencodeTransportSettings;
   readonly interruptTimeoutMs?: number;
@@ -148,9 +152,20 @@ export class OpencodeHarnessDriver implements HarnessDriver {
    */
   readonly providerStoreScope: HarnessProviderStoreScope = { kind: "profile" };
   readonly #dependencies: OpencodeHarnessDependencies;
+  readonly #serverPool = new OpencodeServerPool();
 
   constructor(dependencies: OpencodeHarnessDependencies) {
     this.#dependencies = dependencies;
+  }
+
+  /** Immediately stops all idle shared OpenCode servers held by this driver. */
+  async closeIdle(): Promise<void> {
+    await this.#serverPool.closeIdle();
+  }
+
+  /** Immediately stops all shared OpenCode servers held by this driver. */
+  async close(): Promise<void> {
+    await this.#serverPool.close();
   }
 
   // No `modelCommandLaunch`: OpenCode has no command sandbox to replay, so the
@@ -220,6 +235,14 @@ export class OpencodeHarnessDriver implements HarnessDriver {
     // Only an isolated profile has provider files of its own; nothing else is
     // this driver's to delete.
     if (context.providerState.kind !== "isolated") return;
+    const owner = this.#serverPool.ownerFor({
+      dataHome: opencodeDataHome(context.providerState),
+      stateHome: opencodeStateHome(context.providerState),
+      ...(this.#dependencies.transport?.idleShutdownMs !== undefined
+        ? { idleShutdownMs: this.#dependencies.transport.idleShutdownMs }
+        : {}),
+    });
+    await owner.closeIdle();
     await removeOpencodeProfileCredentials(context.providerState);
   }
 
@@ -268,13 +291,13 @@ export class OpencodeHarnessDriver implements HarnessDriver {
     }
     if (context.sourceId === opencodeCompatibleSourceId) {
       try {
-        const models = await opencodeCompatibleModels(
+        const discovered = await opencodeCompatibleModels(
           config,
           apiKey,
           context.signal,
           this.#dependencies,
         );
-        if (models.length === 0) {
+        if (discovered.models.length === 0) {
           return {
             detail: `${opencodeConnectionLabel(source.label, config.baseUrl)} reported no models`,
             setupMethods: opencodeSetupMethods(context.sourceId),
@@ -282,6 +305,7 @@ export class OpencodeHarnessDriver implements HarnessDriver {
           };
         }
         return {
+          completeness: discovered.completeness,
           connections: [
             {
               authKind: apiKey === undefined ? "none" : "api-key",
@@ -292,7 +316,7 @@ export class OpencodeHarnessDriver implements HarnessDriver {
             },
           ],
           detail: `${opencodeConnectionLabel(source.label, config.baseUrl)} is ready`,
-          models,
+          models: discovered.models,
           setupMethods: opencodeSetupMethods(context.sourceId),
           workerEligibility: workerEligibility(apiKey === undefined ? "none" : "api-key"),
           status: "ready",
@@ -339,30 +363,52 @@ export class OpencodeHarnessDriver implements HarnessDriver {
         };
       }
     }
-    let server: RunningOpencodeServer | undefined;
+
+    const dataHome = opencodeDataHome(context.providerState);
+    const stateHome = opencodeStateHome(context.providerState);
+    const inspectConfigHome = opencodeInspectionConfigHome(context.providerState);
+    const owner = this.#serverPool.ownerFor({
+      dataHome,
+      stateHome,
+      ...(this.#dependencies.transport?.idleShutdownMs !== undefined
+        ? { idleShutdownMs: this.#dependencies.transport.idleShutdownMs }
+        : {}),
+    });
+    let lease: OpencodeServerLease | undefined;
     try {
+      await mkdir(inspectConfigHome, { mode: 0o700, recursive: true });
       await writeOpencodeConfigurationFile(
-        opencodeInspectionConfigHome(context.providerState),
+        inspectConfigHome,
         opencodeInspectionConfiguration({
           baseUrl: config.baseUrl,
           providerId,
           sourceId: context.sourceId,
         }),
       );
-      server = await OpencodeServer.start({
-        ...(this.#dependencies.arguments ? { args: this.#dependencies.arguments } : {}),
-        cacheHome: opencodeCacheHome(context.providerState),
-        transport: this.#dependencies.transport,
-        configHome: opencodeInspectionConfigHome(context.providerState),
-        dataHome: opencodeDataHome(context.providerState),
-        environment: context.environment,
-        executable: this.#dependencies.executable,
+      lease = await owner.acquire({
+        mode: "inspect",
+        shared: true,
         signal: context.signal,
-        stateHome: opencodeStateHome(context.providerState),
-        workingDirectory: context.workingDirectory,
+        buildOptions: () => ({
+          ...(this.#dependencies.arguments ? { args: this.#dependencies.arguments } : {}),
+          cacheHome: opencodeCacheHome(context.providerState),
+          transport: this.#dependencies.transport,
+          configHome: inspectConfigHome,
+          dataHome,
+          environment: context.environment,
+          executable: this.#dependencies.executable,
+          mode: "inspect",
+          signal: context.signal,
+          stateHome,
+          workingDirectory: inspectConfigHome,
+        }),
       });
-      const api = server.api(context.workingDirectory).withSignal(context.signal);
-      await syncCredentials(api, context.providerState, (secret) => server?.secrets.push(secret));
+      // Query using `inspectConfigHome` as location[directory] so even when reusing a
+      // running "run" server, no Workspace `opencode.json` or `AGENTS.md` leaks into inspect.
+      const api = lease.server.api(inspectConfigHome).withSignal(context.signal);
+      await syncCredentials(api, context.providerState, (secret) =>
+        lease?.server.secrets.push(secret),
+      );
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(15_000)]);
       const bounded = api.withSignal(signal);
       let available: ModelInfo[] = [];
@@ -399,16 +445,16 @@ export class OpencodeHarnessDriver implements HarnessDriver {
           status: "authentication-required",
         };
       }
-      const models = opencodeCatalogModels(enabled, defaultModel?.id, context.sourceId);
-      if (models.length === 0) {
+      const catalog = opencodeCatalogModels(enabled, defaultModel?.id, context.sourceId);
+      if (catalog.models.length === 0) {
         return {
           detail: `OpenCode reported no models for ${opencodeConnectionLabel(source.label, config.baseUrl)}`,
           setupMethods: opencodeSetupMethods(context.sourceId),
           status: "unavailable",
         };
       }
-      const grouped = attachLabSubProviders(models);
       return {
+        completeness: catalog.completeness,
         connections: [
           {
             authKind: "api-key",
@@ -419,8 +465,8 @@ export class OpencodeHarnessDriver implements HarnessDriver {
           },
         ],
         detail: `${opencodeConnectionLabel(source.label, config.baseUrl)} is ready`,
-        models: grouped.models,
-        ...(grouped.subProviders.length > 0 ? { subProviders: grouped.subProviders } : {}),
+        models: catalog.models,
+        ...(catalog.subProviders.length > 0 ? { subProviders: catalog.subProviders } : {}),
         lightModel: opencodeLightModel(enabled, providerId, context.sourceId),
         setupMethods: opencodeSetupMethods(context.sourceId),
         workerEligibility: workerEligibility(apiKey === undefined ? "none" : "api-key"),
@@ -432,12 +478,15 @@ export class OpencodeHarnessDriver implements HarnessDriver {
       }
       if (context.signal.aborted) throw error;
       return {
-        detail: harnessFailure(error, "OpenCode account inspection failed", server?.secrets ?? [])
-          .message,
+        detail: harnessFailure(
+          error,
+          "OpenCode account inspection failed",
+          lease?.server.secrets ?? [],
+        ).message,
         status: "unavailable",
       };
     } finally {
-      await server?.stop().catch(() => undefined);
+      await lease?.release().catch(() => undefined);
     }
   }
 
@@ -451,6 +500,7 @@ export class OpencodeHarnessDriver implements HarnessDriver {
       config,
       context.sourceId,
       this.#dependencies,
+      this.#serverPool,
       context.log,
     );
   }
@@ -462,6 +512,7 @@ class OpencodeHarnessAdapter implements HarnessAdapter {
   readonly #config: OpencodeHarnessConfig;
   readonly #sourceId: string;
   readonly #dependencies: OpencodeHarnessDependencies;
+  readonly #serverPool: OpencodeServerPool;
   readonly #log: HarnessLog | undefined;
   readonly #sessions = new HarnessSessionRegistry<OpencodeHarnessSession>("OpenCode");
 
@@ -470,12 +521,14 @@ class OpencodeHarnessAdapter implements HarnessAdapter {
     config: OpencodeHarnessConfig,
     sourceId: string,
     dependencies: OpencodeHarnessDependencies,
+    serverPool: OpencodeServerPool,
     log?: HarnessLog,
   ) {
     this.instanceId = instanceId;
     this.#config = config;
     this.#sourceId = sourceId;
     this.#dependencies = dependencies;
+    this.#serverPool = serverPool;
     this.#log = log;
   }
 
@@ -510,8 +563,13 @@ class OpencodeHarnessAdapter implements HarnessAdapter {
     return this.#sessions.open(reference, () => this.#open(context, { reference, type: "resume" }));
   }
 
+  recycle(): void {
+    void this.#serverPool.closeIdle().catch(() => undefined);
+  }
+
   async close(): Promise<void> {
     await this.#sessions.close();
+    await this.#serverPool.closeIdle();
   }
 
   #open(
@@ -523,8 +581,10 @@ class OpencodeHarnessAdapter implements HarnessAdapter {
       this.#sourceId,
       {
         ...this.#dependencies,
-        compatibleModels: (config, key, signal, nativeModelId) =>
-          opencodeCompatibleModels(config, key, signal, this.#dependencies, nativeModelId),
+        serverPool: this.#serverPool,
+        compatibleModels: async (config, key, signal, nativeModelId) =>
+          (await opencodeCompatibleModels(config, key, signal, this.#dependencies, nativeModelId))
+            .models,
       },
       context,
       mode,
@@ -545,14 +605,14 @@ function opencodeLightModel(models: readonly ModelInfo[], providerId: string, so
         options: { effort: "low" },
       })),
   );
-  return resolveLightModel(opencodeCatalogModels(models, undefined, sourceId), ranking);
+  return resolveLightModel(opencodeCatalogModels(models, undefined, sourceId).models, ranking);
 }
 
 function opencodeCatalogModels(
   models: readonly ModelInfo[],
   defaultModelId: string | undefined,
   sourceId: string,
-): readonly HarnessModelDescriptor[] {
+) {
   const descriptors: HarnessModelDescriptor[] = [];
   const canonicalIndexes = new Map<string, number>();
   for (const model of models) {
@@ -604,16 +664,16 @@ function opencodeCatalogModels(
       descriptors[existingIndex] = descriptor;
     }
   }
-  return withOpencodeDefault(assertOpencodeCatalogSize(descriptors));
-}
-
-function assertOpencodeCatalogSize(
-  descriptors: readonly HarnessModelDescriptor[],
-): readonly HarnessModelDescriptor[] {
-  if (descriptors.length <= maxHarnessModelsPerCatalog) return descriptors;
-  throw new OpencodeProtocolError(
-    `OpenCode reported ${descriptors.length} models, exceeding Opensteer's complete-catalog limit of ${maxHarnessModelsPerCatalog}`,
-  );
+  const withDefault = withOpencodeDefault(descriptors);
+  const grouped = attachLabSubProviders(withDefault);
+  const normalized = normalizeReadyCatalogPayload({
+    models: grouped.models,
+    subProviders: grouped.subProviders,
+  });
+  return {
+    ...normalized,
+    models: withOpencodeDefault(normalized.models),
+  };
 }
 
 /**
@@ -646,8 +706,8 @@ async function opencodeCompatibleModels(
   signal: AbortSignal,
   dependencies: OpencodeHarnessDependencies,
   nativeModelId?: string,
-): Promise<readonly HarnessModelDescriptor[]> {
-  const models = await discoverCompatibleEndpointModels(
+) {
+  const discovered = await discoverCompatibleEndpointModels(
     config,
     apiKey === undefined ? { kind: "none" } : { kind: "api-key", apiKey },
     {
@@ -657,7 +717,13 @@ async function opencodeCompatibleModels(
       timeoutMs: opencodeCompatibleModelsTimeoutMs,
     },
   );
-  return withOpencodeDefault(assertOpencodeCatalogSize(models));
+  const normalized = normalizeReadyCatalogPayload({
+    models: withOpencodeDefault(discovered),
+  });
+  return {
+    ...normalized,
+    models: withOpencodeDefault(normalized.models),
+  };
 }
 
 function opencodeConnectionLabel(sourceLabel: string, baseUrl: string | undefined): string {

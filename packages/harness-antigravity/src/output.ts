@@ -1,4 +1,9 @@
 import { OpensteerError } from "@opensteer/core";
+import {
+  createStderrTailCollector,
+  waitForStderrTail,
+  type ProviderProtocolLogger,
+} from "@opensteer/harness";
 import { antigravityAuthStdoutPrefix, antigravityBrowserMarker } from "./environment.js";
 import { parseAntigravityAuthorizationUrl } from "./oauth.js";
 
@@ -51,23 +56,41 @@ async function captureStdoutAuthorization(
   return true;
 }
 
-/** Captures only a validated OAuth URL and deliberately discards every stderr byte. */
-export async function consumeAntigravityStderr(
-  stderr: AsyncIterable<Buffer>,
-  onAuthorizationUrl?: AuthorizationListener,
-): Promise<void> {
-  let pending = "";
-  for await (const chunk of stderr) {
-    pending += chunk.toString("utf8");
-    const lines = pending.split("\n");
-    pending = lines.pop() ?? "";
-    if (pending.length > maximumAuthLineCharacters) pending = "";
-    for (const line of lines) await captureStderrAuthorization(line.replace(/\r$/u, ""));
-  }
-  if (pending) await captureStderrAuthorization(pending);
+export interface AntigravityStderrConsumer {
+  /** Resolves once stderr reaches EOF (or rejects if an auth line fails validation/handling). */
+  readonly done: Promise<void>;
+  /** Returns the current bounded, redacted stderr tail immediately without waiting. */
+  tail(maxChars?: number): string;
+  /** Waits briefly for stderr EOF flush and returns the bounded, redacted tail. */
+  waitForTail(timeoutMs?: number, maxChars?: number): Promise<string>;
+}
 
-  async function captureStderrAuthorization(line: string): Promise<void> {
-    if (line.length > maximumAuthLineCharacters) return;
+/**
+ * Drains Antigravity stderr through a bounded, redacted tail collector while
+ * intercepting validated OAuth browser/stdout authorization URLs.
+ */
+export function createAntigravityStderrConsumer(
+  stderr: AsyncIterable<Buffer | Uint8Array | string>,
+  options: {
+    readonly onAuthorizationUrl?: AuthorizationListener;
+    readonly onError?: (error: unknown) => void;
+    readonly protocolLogger?: ProviderProtocolLogger;
+    readonly secrets?: readonly string[];
+  } = {},
+): AntigravityStderrConsumer {
+  let firstError: unknown;
+  let hasError = false;
+  let authChain: Promise<void> = Promise.resolve();
+
+  const recordError = (error: unknown): void => {
+    if (hasError) return;
+    hasError = true;
+    firstError = error;
+    options.onError?.(error);
+  };
+
+  const inspectLine = (line: string): void => {
+    if (hasError || line.length > maximumAuthLineCharacters) return;
     let value: string | undefined;
     if (line.startsWith(antigravityAuthStdoutPrefix)) {
       value = line.slice(antigravityAuthStdoutPrefix.length);
@@ -76,17 +99,81 @@ export async function consumeAntigravityStderr(
         const parsed: unknown = JSON.parse(line.slice(antigravityBrowserMarker.length));
         if (typeof parsed === "string") value = parsed;
       } catch {
-        throw new OpensteerError({
-          code: "harness_error",
-          message: "Antigravity returned an invalid browser sign-in request",
-        });
+        recordError(
+          new OpensteerError({
+            code: "harness_error",
+            message: "Antigravity returned an invalid browser sign-in request",
+          }),
+        );
+        return;
       }
     }
     if (!value) return;
-    const authorization = parseAntigravityAuthorizationUrl(value);
-    if (!onAuthorizationUrl) throw authenticationRequired();
-    await onAuthorizationUrl(authorization.authorizationUrl);
-  }
+    let authorizationUrl: string;
+    try {
+      authorizationUrl = parseAntigravityAuthorizationUrl(value).authorizationUrl;
+    } catch (error) {
+      recordError(error);
+      return;
+    }
+    if (!options.onAuthorizationUrl) {
+      recordError(authenticationRequired());
+      return;
+    }
+    const listener = options.onAuthorizationUrl;
+    authChain = authChain.then(async () => {
+      if (hasError) return;
+      try {
+        await listener(authorizationUrl);
+      } catch (error) {
+        recordError(error);
+      }
+    });
+  };
+
+  const collector = createStderrTailCollector(stderr, {
+    onLine: inspectLine,
+    ...(options.protocolLogger ? { protocolLogger: options.protocolLogger } : {}),
+    ...(options.secrets ? { secrets: options.secrets } : {}),
+  });
+
+  const done = (async () => {
+    // Wait until the underlying collector drains all chunks, then settle auth callbacks.
+    while (!collector.ended) {
+      await collector.waitForFlush(60_000);
+    }
+    await authChain;
+    if (hasError) throw firstError;
+  })();
+
+  return {
+    done,
+    tail: (maxChars = 2_000) => collector.tail(maxChars),
+    waitForTail: (timeoutMs = 250, maxChars = 2_000) =>
+      waitForStderrTail(collector, timeoutMs, maxChars),
+  };
+}
+
+/** Captures validated OAuth URLs from stderr and returns the bounded redacted tail. */
+export async function consumeAntigravityStderr(
+  stderr: AsyncIterable<Buffer>,
+  onAuthorizationUrl?: AuthorizationListener,
+): Promise<string> {
+  const consumer = createAntigravityStderrConsumer(
+    stderr,
+    onAuthorizationUrl ? { onAuthorizationUrl } : {},
+  );
+  await consumer.done;
+  return consumer.tail();
+}
+
+/** Strips internal supervisor exit boilerplate while preserving real Antigravity stderr lines. */
+export function filterAntigravityStderrTail(tail: string): string {
+  return tail
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("opensteer-process-supervisor:"))
+    .join("\n")
+    .trim();
 }
 
 export function authenticationRequired(): OpensteerError {

@@ -63,6 +63,12 @@ export type HarnessRuntimeDescriptor =
       readonly treeRoot: string;
     }
   | { readonly shape: "downloaded" }
+  | {
+      /** Bundled npm SDK run via the Runner's isolated Node worker (no external CLI required). */
+      readonly npmPackage: string;
+      readonly shape: "sdk";
+      readonly version: string;
+    }
   | (HarnessInstalledRuntimeDescriptor & { readonly shape: "installed" });
 
 /** An engine as the person installed it, found on their own PATH. */
@@ -198,7 +204,7 @@ export const harnessCatalog = [
       shape: "installed",
     },
     userEnvironmentVariables: ["GROK_HOME"],
-    installDirectories: [".local/bin"],
+    installDirectories: [".grok/bin", ".local/bin"],
     credentialPaths: [".grok/auth.json", ".grok/config.json"],
   },
   {
@@ -254,14 +260,18 @@ export const harnessCatalog = [
     label: "Cursor",
     brandProviderId: "cursor",
     runtime: {
-      command: "agent",
-      installUrl: "https://cursor.com/install",
-      minimumVersion: "2026.09.10",
-      shape: "installed",
+      npmPackage: "@cursor/sdk",
+      shape: "sdk",
+      version: "1.6.1",
     },
-    userEnvironmentVariables: ["CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR"],
-    installDirectories: [".local/bin"],
-    credentialPaths: [".cursor/cli-config.json", ".config/cursor/auth.json"],
+    userEnvironmentVariables: [
+      "CURSOR_CONFIG_DIR",
+      "CURSOR_DATA_DIR",
+      "CURSOR_BACKEND_URL",
+      "CURSOR_WEBSITE_URL",
+    ],
+    secretEnvironmentVariables: ["CURSOR_API_KEY", "GROK_BUILD_API_KEY"],
+    credentialPaths: [".cursor/sdk/auth.json", ".cursor/cli-config.json"],
   },
   {
     kind: "kiro",
@@ -419,6 +429,7 @@ export function harnessMinimumVersion(kind: HarnessKind): string {
   const entry = shippedHarnessCatalogEntry(kind);
   if (entry.installed) return entry.installed.minimumVersion;
   if (entry.runtime.shape === "installed") return entry.runtime.minimumVersion;
+  if (entry.runtime.shape === "sdk") return entry.runtime.version;
   if (entry.runtime.shape === "downloaded") {
     throw new Error(`Harness ${kind} keeps its release version in its driver manifest`);
   }

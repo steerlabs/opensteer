@@ -2179,7 +2179,7 @@ describe("RunnerRuntime", () => {
     "drops the old version and update controls when a CLI disappears (%s)",
     async (scope) => {
       let present = true;
-      const kind = HarnessIdSchema.parse(scope === "ambient" ? "codex" : "cursor");
+      const kind = HarnessIdSchema.parse(scope === "ambient" ? "codex" : "grok");
       const driver = catalogDriver(kind);
       const registry = new HarnessRegistry();
       registry.registerDriver(

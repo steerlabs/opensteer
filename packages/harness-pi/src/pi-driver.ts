@@ -1,4 +1,10 @@
-import { workerEligibility, toolOutputWithImages, type HarnessLog } from "@opensteer/harness";
+import {
+  createProviderProtocolLogger,
+  workerEligibility,
+  toolOutputWithImages,
+  type HarnessLog,
+  type ProviderProtocolLogger,
+} from "@opensteer/harness";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { isRecord } from "@opensteer/shared/isRecord";
@@ -97,13 +103,26 @@ import {
   type ResolvedAttachment,
 } from "@opensteer/harness";
 import { z } from "zod";
-import { PiHarnessConfigSchema, TESTED_PI_VERSION, type PiHarnessConfig } from "./config.js";
 import {
+  PI_SUPPORTED_VERSION_RANGE,
+  PiHarnessConfigSchema,
+  TESTED_PI_VERSION,
+  isSupportedPiVersion,
+  type PiHarnessConfig,
+} from "./config.js";
+import {
+  encodePiExtensionSyncPayload,
+  piAccessModeEnv,
   piExtensionFileName,
+  piExtensionPathEnv,
   piExtensionProtocolVersion,
   piExtensionSource,
   piHandshakePrefix,
+  piMcpTokenEnv,
+  piMcpUrlEnv,
+  piSyncCommandName,
   type PiExtensionRequest,
+  type PiExtensionSyncPayload,
   type PiExtensionToolDefinition,
   type PiToolAnswer,
 } from "./extension.js";
@@ -150,6 +169,7 @@ import {
   piSetupMethods,
   piSourceRow,
   piSources,
+  type PiEffectiveAccessMode,
   type PiSourceRow,
 } from "./sources.js";
 
@@ -167,14 +187,22 @@ export {
   piSources,
   type PiAccessModeGate,
   type PiCredentialKind,
+  type PiEffectiveAccessMode,
   type PiSourceRow,
 } from "./sources.js";
 export {
+  encodePiExtensionSyncPayload,
+  piAccessModeEnv,
   piExtensionFileName,
+  piExtensionPathEnv,
   piExtensionProtocolVersion,
   piExtensionSource,
   piHandshakePrefix,
+  piMcpTokenEnv,
+  piMcpUrlEnv,
+  piSyncCommandName,
   type PiExtensionRequest,
+  type PiExtensionSyncPayload,
   type PiExtensionToolDefinition,
   type PiToolAnswer,
   type PiToolContent,
@@ -195,7 +223,16 @@ export {
   type PiMcpConnection,
   type PiMcpServerPlan,
 } from "./mcp.js";
-export { PiHarnessConfigSchema, TESTED_PI_VERSION, type PiHarnessConfig } from "./config.js";
+export {
+  PI_MIN_SUPPORTED_VERSION,
+  PI_SUPPORTED_VERSION_RANGE,
+  PiHarnessConfigSchema,
+  TESTED_PI_VERSION,
+  isSupportedPiVersion,
+  parsePiSemver,
+  type PiHarnessConfig,
+  type PiSemver,
+} from "./config.js";
 export type { PiLaunch } from "./process.js";
 
 type SessionMode =
@@ -231,6 +268,7 @@ const piHarnessCapabilities: HarnessCapabilities = Object.freeze({
   toolCalls: true,
   userInput: false,
   warmReuse: true,
+  warmSelection: { model: true, options: ["thinking"] },
 });
 
 /** Every built-in tool this driver was written against, used to fail closed on a new one. */
@@ -617,7 +655,19 @@ class PiHarnessAdapter implements HarnessAdapter {
   }
 }
 
+interface BufferedSteer {
+  readonly images: readonly {
+    readonly data: string;
+    readonly mimeType: string;
+    readonly type: "image";
+  }[];
+  readonly message: string;
+  readonly steerId: string;
+}
+
 interface ActiveTurn {
+  /** Number of `agent_start` events observed in this turn. */
+  agentStartCount: number;
   /**
    * Assistant messages Pi has ended in this Run. A thought's block id names
    * the message it belongs to, because Pi counts content from zero in each.
@@ -630,29 +680,46 @@ interface ActiveTurn {
   answered: boolean;
   /** Pi settled while a steered message was still to open a turn of its own. */
   awaitingSteeredTurn: boolean;
+  /** Steers buffered while compaction was active, replayed FIFO on compaction_end. */
+  readonly bufferedSteers: BufferedSteer[];
+  /** Whether a compaction episode is currently active during this turn. */
+  compacting: boolean;
+  compactionCancelled: boolean;
+  compactionReason: "automatic" | "manual";
   readonly completion: Deferred<void>;
+  /** Number of steer `prompt` RPC commands currently awaiting Pi's response. */
+  inFlightSteers: number;
   interruptPromise?: Promise<void>;
   interruptRequested: boolean;
+  manualCompactInFlight: boolean;
   /**
-   * Pi emits a failed assistant `message_end` before `auto_retry_start` when
-   * retrying, so hold the error until Pi either begins retrying or settles.
+   * Pi emits a failed assistant `message_end` before `auto_retry_start` or
+   * overflow compaction recovery, so hold the error until Pi either recovers
+   * or settles.
    */
   pendingError?: OpensteerError;
+  promptInFlight: boolean;
+  promptMayBeCommandOnly: boolean;
+  replayingBufferedSteers: boolean;
   readonly requestedBy: UserId;
   readonly retry: ProviderRetryTracker;
   stalledCleanup?: Promise<void>;
   readonly runId: HarnessRunInput["runId"];
+  sawAgentActivity: boolean;
+  sawInitialUserMessage: boolean;
+  settleProbeGeneration: number;
+  settleWhenIdle: boolean;
   started: boolean;
   terminal: boolean;
   /** Thinking Pi has streamed in its current assistant message, by content index. */
   readonly thinking: Map<number, string>;
   readonly toolLifetime: AbortController;
   /**
-   * Prompts of messages steered into the Run that Pi has not yet started on.
-   * Each opens Pi's next user message, between tool rounds or as a turn of
-   * its own, so the Run is not over while any is outstanding.
+   * FIFO queue of steer ids accepted with `disposition === "queued"` (or legacy
+   * responders omitting `disposition`). Popped in order on subsequent user
+   * `message_start` events rather than matching raw text strings.
    */
-  readonly unansweredSteers: string[];
+  readonly unreadSteers: string[];
   readonly usage: MutableUsage;
   usageReported: boolean;
 }
@@ -672,6 +739,11 @@ interface PendingApproval {
   readonly kind: "command" | "file-change";
 }
 
+const piSettleProbeTimeoutMs = 2_000;
+const piSettleProbeRetryDelayMs = 100;
+const piSettleProbeMaxAttempts = 3;
+const piFastInterruptStateTimeoutMs = 500;
+
 class PiHarnessSession implements HarnessSession {
   readonly events: AsyncIterable<HarnessEvent>;
   readonly #config: PiHarnessConfig;
@@ -681,6 +753,7 @@ class PiHarnessSession implements HarnessSession {
   readonly #onClose: (session: PiHarnessSession) => void;
   readonly #pendingRequests = new Map<RequestId, PendingApproval>();
   readonly #processLifetime = new AbortController();
+  readonly #protocolLogger: ProviderProtocolLogger;
   readonly #publisher: TurnPublisher;
   readonly #row: PiSourceRow;
   readonly #abortListener: () => void;
@@ -688,15 +761,24 @@ class PiHarnessSession implements HarnessSession {
   readonly #connections = new Map<string, PiMcpConnection>();
   readonly #toolServers = new Map<string, string>();
   #activeTurn: ActiveTurn | undefined;
+  #appliedAccessMode: PiEffectiveAccessMode | undefined;
+  #appliedMcpToken: string | undefined;
+  #appliedMcpToolsKey: string | undefined;
+  #appliedMcpUrl: string | undefined;
+  #appliedModelId: string | undefined;
+  #appliedThinkingLevel: string | undefined;
   #client: PiRpcClient | undefined;
   #closed = false;
   #extensionPath = "";
   #handshakeFailure: OpensteerError | undefined;
   #handshakeSeen = false;
   #handshakeNonce = "";
+  #isCompacting = false;
   #providerSessionReference: string | undefined;
+  #reusable = true;
   #settled: Deferred<void> | undefined;
   #stopPromise: Promise<void> | undefined;
+  #terminatingForInterrupt = false;
   #toolDefinitions: readonly PiExtensionToolDefinition[] = [];
 
   private constructor(
@@ -713,6 +795,14 @@ class PiHarnessSession implements HarnessSession {
     this.#log = log;
     this.#context = context;
     this.#onClose = onClose;
+    this.#protocolLogger = createProviderProtocolLogger({
+      directory: context.protocolLogDirectory,
+      driver: "pi",
+      secrets: [...engineDiagnosticSecrets(context.environment), context.agentTools.token].filter(
+        Boolean,
+      ),
+      sessionKey: context.threadId,
+    });
     this.#publisher = new TurnPublisher();
     this.events = this.#publisher.events;
     this.#abortListener = () => void this.stop();
@@ -771,11 +861,21 @@ class PiHarnessSession implements HarnessSession {
       .join("\n\n");
     const images = await piImages("prompt", run.inputs, message, run.attachments);
     const active: ActiveTurn = {
+      agentStartCount: 0,
       answered: false,
       assistantMessages: 0,
       awaitingSteeredTurn: false,
+      bufferedSteers: [],
+      compacting: this.#isCompacting,
+      compactionCancelled: false,
+      compactionReason: "automatic",
       completion: new Deferred<void>(),
+      inFlightSteers: 0,
       interruptRequested: run.signal.aborted,
+      manualCompactInFlight: false,
+      promptInFlight: false,
+      promptMayBeCommandOnly: message.trimStart().startsWith("/"),
+      replayingBufferedSteers: false,
       requestedBy: run.requestedBy,
       retry: new ProviderRetryTracker({
         publish: (event) => this.#publish(event),
@@ -806,11 +906,15 @@ class PiHarnessSession implements HarnessSession {
         logContext: { harness: "pi", runId: run.runId },
       }),
       runId: run.runId,
+      sawAgentActivity: false,
+      sawInitialUserMessage: false,
+      settleProbeGeneration: 0,
+      settleWhenIdle: false,
       started: false,
       terminal: false,
       thinking: new Map(),
       toolLifetime: new AbortController(),
-      unansweredSteers: [],
+      unreadSteers: [],
       usage: emptyUsage(),
       usageReported: false,
     };
@@ -827,7 +931,18 @@ class PiHarnessSession implements HarnessSession {
         this.#publishTerminal(active, "interrupted");
         return;
       }
-      const response = await this.#requireClient().command("prompt", { message, images });
+      await this.#syncReboundState();
+      if (run.signal.aborted || active.interruptRequested) {
+        this.#publishTerminal(active, "interrupted");
+        return;
+      }
+      active.promptInFlight = true;
+      let response: PiMessage;
+      try {
+        response = await this.#requireClient().command("prompt", { message, images });
+      } finally {
+        active.promptInFlight = false;
+      }
       if (response.success !== true) {
         // Pi refuses a prompt before the model is ever reached when no
         // credential resolves; that is the Run's failure, not a protocol fault.
@@ -837,12 +952,36 @@ class PiHarnessSession implements HarnessSession {
         });
       }
       this.#ensureRunStarted(active);
+      const disposition = isRecord(response.data)
+        ? optionalString(response.data.disposition)
+        : undefined;
+      if (disposition === "handled") {
+        active.promptMayBeCommandOnly = true;
+        if (
+          !active.sawAgentActivity &&
+          !active.compacting &&
+          active.bufferedSteers.length === 0 &&
+          active.inFlightSteers === 0
+        ) {
+          this.#scheduleSettleProbe(active, false);
+        }
+      } else if (
+        active.settleWhenIdle &&
+        !active.compacting &&
+        active.bufferedSteers.length === 0 &&
+        active.inFlightSteers === 0
+      ) {
+        this.#scheduleSettleProbe(active, true);
+      }
       if (active.interruptRequested) void this.#interruptActive(active);
       await active.completion.promise;
     } catch (error) {
       if (!active.terminal) {
-        if (run.signal.aborted || this.#closed) this.#publishTerminal(active, "interrupted");
-        else this.#publishFailure(active, toHarnessError(error, "Pi turn failed"));
+        if (run.signal.aborted || this.#closed || this.#terminatingForInterrupt) {
+          this.#publishTerminal(active, "interrupted");
+        } else {
+          this.#publishFailure(active, toHarnessError(error, "Pi turn failed"));
+        }
       }
     } finally {
       active.retry.dispose();
@@ -864,37 +1003,163 @@ class PiHarnessSession implements HarnessSession {
     this.#assertUsable();
     const active = this.#activeTurn;
     if (!active || active.terminal || active.interruptRequested) throw steerConflict();
-    const client = this.#requireClient();
     const message = inputsToPiPrompt([input.input], null, input.attachments);
     // Preparing images sends nothing, so a failure here is a definite refusal.
     const images = await piImages("steer", [input.input], message, input.attachments);
-    // Pi's `steer` queues even when nothing is running, where nothing would
-    // ever take it. A prompt that steers is queued between tool rounds while
-    // Pi runs and opens a turn of its own once Pi has settled.
-    active.unansweredSteers.push(message);
-    let response;
+    if (active.terminal || active.interruptRequested) throw steerConflict();
+    const entry: BufferedSteer = { images, message, steerId: input.input.messageId };
+    active.settleProbeGeneration += 1;
+    if (this.#isCompacting || active.compacting) {
+      active.bufferedSteers.push(entry);
+      this.#protocolLogger.logMeta("steer_buffered_during_compaction", {
+        bufferedCount: active.bufferedSteers.length,
+        steerId: entry.steerId,
+      });
+      return;
+    }
+    await this.#submitSteer(active, entry, true);
+  }
+
+  async #submitSteer(
+    active: ActiveTurn,
+    entry: BufferedSteer,
+    throwOnFailure: boolean,
+  ): Promise<void> {
+    const client = this.#requireClient();
+    const settledBeforeSend = active.settleWhenIdle || active.awaitingSteeredTurn;
+    const agentStartsBeforeSend = active.agentStartCount;
+    active.inFlightSteers += 1;
+    let response: PiMessage;
     try {
-      response = await client.command("prompt", { images, message, streamingBehavior: "steer" });
+      response = await client.command("prompt", {
+        images: entry.images,
+        message: entry.message,
+        streamingBehavior: "steer",
+      });
     } catch (error) {
-      this.#forgetSteer(active, message);
+      active.inFlightSteers -= 1;
+      if (
+        active.settleWhenIdle &&
+        active.inFlightSteers === 0 &&
+        active.bufferedSteers.length === 0 &&
+        !active.compacting
+      ) {
+        this.#scheduleSettleProbe(active, true);
+      }
+      if (!throwOnFailure) return;
       const failure = toHarnessError(error, "Failed to steer the Pi turn");
       throw new HarnessSteerDeliveryUnknownError(failure.message, { cause: failure });
     }
+    active.inFlightSteers -= 1;
     if (response.success !== true) {
-      this.#forgetSteer(active, message);
+      const errorText = optionalString(response.error) ?? "";
+      // Race condition: compaction started right as the steer crossed the wire.
+      if (
+        (this.#isCompacting || active.compacting) &&
+        errorText.startsWith("Cannot submit a prompt while compaction is in progress")
+      ) {
+        active.bufferedSteers.unshift(entry);
+        this.#protocolLogger.logMeta("steer_rebuffered_during_compaction", {
+          steerId: entry.steerId,
+        });
+        return;
+      }
+      if (
+        active.settleWhenIdle &&
+        active.inFlightSteers === 0 &&
+        active.bufferedSteers.length === 0 &&
+        !active.compacting
+      ) {
+        this.#scheduleSettleProbe(active, true);
+      }
+      if (!throwOnFailure) {
+        this.#protocolLogger.logMeta("replayed_steer_rejected", {
+          error: errorText,
+          steerId: entry.steerId,
+        });
+        return;
+      }
       throw new OpensteerError({
         code: "conflict",
-        message: optionalString(response.error) ?? "Pi has no steerable active turn",
+        message: errorText || "Pi has no steerable active turn",
       });
+    }
+    const disposition = isRecord(response.data)
+      ? optionalString(response.data.disposition)
+      : undefined;
+    if (disposition === "queued") {
+      active.unreadSteers.push(entry.steerId);
+    } else if (disposition === "handled") {
+      // Slash command or extension handled the steer immediately; no user message_start will follow.
+      if (
+        active.settleWhenIdle &&
+        active.inFlightSteers === 0 &&
+        active.bufferedSteers.length === 0 &&
+        !active.compacting
+      ) {
+        this.#scheduleSettleProbe(active, true);
+      }
+      return;
+    } else if (
+      disposition === undefined &&
+      !settledBeforeSend &&
+      !active.settleWhenIdle &&
+      active.agentStartCount === agentStartsBeforeSend
+    ) {
+      // Compatibility with older/fake Pi responders that omit `disposition`:
+      // only treat as queued if the steer didn't already open a fresh turn.
+      active.unreadSteers.push(entry.steerId);
+    }
+    if (
+      active.settleWhenIdle &&
+      active.inFlightSteers === 0 &&
+      active.bufferedSteers.length === 0 &&
+      !active.compacting &&
+      disposition !== "started"
+    ) {
+      this.#scheduleSettleProbe(active, true);
     }
   }
 
-  /** A steer Pi will not run: the Run ends once Pi has settled and nothing else is owed. */
-  #forgetSteer(active: ActiveTurn, message: string): void {
-    const index = active.unansweredSteers.indexOf(message);
-    if (index !== -1) active.unansweredSteers.splice(index, 1);
-    if (active.awaitingSteeredTurn && active.unansweredSteers.length === 0)
-      this.#publishTerminal(active, active.interruptRequested ? "interrupted" : "completed");
+  async #replayBufferedSteers(active: ActiveTurn): Promise<void> {
+    if (
+      active.terminal ||
+      active.interruptRequested ||
+      this.#closed ||
+      this.#isCompacting ||
+      active.compacting ||
+      active.bufferedSteers.length === 0
+    ) {
+      return;
+    }
+    active.replayingBufferedSteers = true;
+    try {
+      while (active.bufferedSteers.length > 0) {
+        if (
+          active.terminal ||
+          active.interruptRequested ||
+          this.#closed ||
+          this.#isCompacting ||
+          active.compacting
+        ) {
+          break;
+        }
+        const next = active.bufferedSteers.shift();
+        if (!next) break;
+        await this.#submitSteer(active, next, false);
+      }
+    } finally {
+      active.replayingBufferedSteers = false;
+      if (
+        !active.terminal &&
+        !active.compacting &&
+        active.bufferedSteers.length === 0 &&
+        active.inFlightSteers === 0 &&
+        (active.settleWhenIdle || (active.promptMayBeCommandOnly && !active.sawAgentActivity))
+      ) {
+        this.#scheduleSettleProbe(active, active.settleWhenIdle);
+      }
+    }
   }
 
   async resolveRequest(requestId: RequestId, response: RequestResponse): Promise<void> {
@@ -927,8 +1192,11 @@ class PiHarnessSession implements HarnessSession {
   async releaseForReuse(): Promise<boolean> {
     return (
       !this.#closed &&
+      this.#reusable &&
+      !this.#terminatingForInterrupt &&
       !this.#publisher.unusable &&
       !this.#activeTurn &&
+      !this.#isCompacting &&
       !!this.#client &&
       !this.#client.failed &&
       this.#pendingRequests.size === 0
@@ -983,7 +1251,26 @@ class PiHarnessSession implements HarnessSession {
     }
     const resumed =
       mode.type === "resume" ? await this.#verifyResumeTarget(mode.reference) : undefined;
-    await this.#connectToolServers();
+    const useRpcFallback = this.#dependencies.connectMcpServer !== undefined;
+    const mcpTransport: "http" | "rpc" | "none" = useRpcFallback
+      ? "rpc"
+      : context.agentTools.tools.length > 0
+        ? "http"
+        : "none";
+    if (mcpTransport === "rpc") {
+      await this.#connectToolServers();
+    } else {
+      this.#toolServers.clear();
+      for (const toolName of context.agentTools.tools) {
+        this.#toolServers.set(toolName, piAgentToolsServer);
+      }
+      this.#toolDefinitions = context.agentTools.tools.map((name) => ({
+        description: name,
+        inputSchema: { properties: {}, type: "object" },
+        name,
+        server: piAgentToolsServer,
+      }));
+    }
     await mkdir(resolve(context.threadStateDirectory), { mode: 0o700, recursive: true });
     const instructionsPath = piInstructionsPath(context);
     await mkdir(dirname(instructionsPath), { mode: 0o700, recursive: true });
@@ -992,18 +1279,36 @@ class PiHarnessSession implements HarnessSession {
       instructionsPath,
       piInstructions(context, this.#toolDefinitions, skillCatalog),
     );
+    const gate = piAccessModeGate(context.accessMode);
     this.#handshakeNonce = createId("request");
     this.#extensionPath = join(resolve(context.threadStateDirectory), piExtensionFileName);
     await replacePrivateFileAtomically(
       this.#extensionPath,
       piExtensionSource({
-        gate: piAccessModeGate(context.accessMode),
+        allowedTools: context.agentTools.tools,
+        extensionPath: this.#extensionPath,
+        gate,
         handshakeNonce: this.#handshakeNonce,
         instructionsPath,
         knownTools: piKnownTools,
-        tools: this.#toolDefinitions,
+        mcpStartupTimeoutMs: this.#dependencies.startupTimeoutMs ?? piStartupTimeoutMs,
+        mcpTransport,
+        tools: mcpTransport === "rpc" ? this.#toolDefinitions : [],
+        workspaceRoot: context.workspacePath,
       }),
     );
+
+    const launchEnvironment: Record<string, string> = {
+      ...environment,
+      [piAccessModeEnv]: gate.mode,
+      [piExtensionPathEnv]: this.#extensionPath,
+      ...(mcpTransport === "http"
+        ? {
+            [piMcpTokenEnv]: context.agentTools.token,
+            [piMcpUrlEnv]: context.agentTools.url,
+          }
+        : {}),
+    };
 
     this.#client = PiRpcClient.start({
       args: piProcessArguments({
@@ -1011,23 +1316,34 @@ class PiHarnessSession implements HarnessSession {
         extensionPath: this.#extensionPath,
         ...(mode.type === "resume" ? { sessionPath: mode.reference } : {}),
       }),
-      shutdownGraceMs: this.#dependencies.shutdownGraceMs,
       cwd: context.workspacePath,
-      environment,
+      environment: launchEnvironment,
+      extraSecrets: [context.agentTools.token],
       launch: piLaunch(this.#dependencies),
       onEvent: (event) => this.#handleEvent(event),
       onFailure: (error) => this.#handleConnectionFailure(error),
+      onNonProtocolLine: (preview) => {
+        this.#log?.("warn", "Pi emitted non-protocol stdout line", {
+          harness: "pi",
+          preview: preview.slice(0, 200),
+        });
+      },
+      protocolLogger: this.#protocolLogger,
+      shutdownGraceMs: this.#dependencies.shutdownGraceMs,
       signal: this.#processLifetime.signal,
       wrapProcessLaunch: context.wrapProcessLaunch,
     });
 
     await this.#awaitHandshake();
-    await this.#selectModel();
+    await this.#selectModel({ force: true });
     const state = requireObject(
       (await this.#requireClient().requireOk("get_state")).data,
       "Pi get_state result",
     );
-    const sessionFile = resolve(requireString(state.sessionFile, "Pi get_state sessionFile"));
+    const sessionFile = resolve(
+      context.workspacePath,
+      requireString(state.sessionFile, "Pi get_state sessionFile"),
+    );
     const sessionId = requireString(state.sessionId, "Pi get_state sessionId");
     if (mode.type === "resume" && resumed) {
       // A resume attaches to exactly the recorded conversation or fails: Pi
@@ -1045,6 +1361,79 @@ class PiHarnessSession implements HarnessSession {
       }
     }
     this.#providerSessionReference = sessionFile;
+    this.#appliedAccessMode = gate.mode;
+    this.#appliedMcpUrl = context.agentTools.url;
+    this.#appliedMcpToken = context.agentTools.token;
+    this.#appliedMcpToolsKey = JSON.stringify(context.agentTools.tools);
+  }
+
+  /**
+   * Synchronizes any live state that changed across a warm `rebind()`:
+   * model selection, thinking level, access mode, and MCP endpoint/token.
+   */
+  async #syncReboundState(): Promise<void> {
+    await this.#selectModel({ force: false });
+
+    const nextMode = piAccessModeGate(this.#context.accessMode).mode;
+    const nextUrl = this.#context.agentTools.url;
+    const nextToken = this.#context.agentTools.token;
+    const nextTools = this.#context.agentTools.tools;
+    const nextToolsKey = JSON.stringify(nextTools);
+    const accessModeChanged = nextMode !== this.#appliedAccessMode;
+    const mcpChanged =
+      nextUrl !== this.#appliedMcpUrl ||
+      nextToken !== this.#appliedMcpToken ||
+      nextToolsKey !== this.#appliedMcpToolsKey;
+    if (!accessModeChanged && !mcpChanged) return;
+
+    const useRpcFallback = this.#dependencies.connectMcpServer !== undefined;
+    if (useRpcFallback) {
+      if (mcpChanged) {
+        await Promise.allSettled(
+          [...this.#connections.values()].map((connection) => connection.close()),
+        );
+        this.#connections.clear();
+        this.#toolServers.clear();
+        await this.#connectToolServers();
+      }
+      if (accessModeChanged) {
+        await this.#sendExtensionSync({ accessMode: nextMode });
+      }
+    } else {
+      this.#toolServers.clear();
+      for (const toolName of nextTools) {
+        this.#toolServers.set(toolName, piAgentToolsServer);
+      }
+      await this.#sendExtensionSync({
+        ...(accessModeChanged ? { accessMode: nextMode } : {}),
+        ...(mcpChanged && nextTools.length > 0
+          ? { allowedTools: nextTools, mcpToken: nextToken, mcpUrl: nextUrl }
+          : {}),
+      });
+    }
+
+    this.#appliedAccessMode = nextMode;
+    this.#appliedMcpUrl = nextUrl;
+    this.#appliedMcpToken = nextToken;
+    this.#appliedMcpToolsKey = nextToolsKey;
+  }
+
+  async #sendExtensionSync(payload: PiExtensionSyncPayload): Promise<void> {
+    const encoded = encodePiExtensionSyncPayload(payload);
+    const response = await this.#requireClient().command("prompt", {
+      message: `/${piSyncCommandName} ${encoded}`,
+    });
+    if (response.success !== true) {
+      throw protocolError(
+        `Pi extension refused runtime sync: ${optionalString(response.error) ?? "no reason"}`,
+      );
+    }
+    const disposition = isRecord(response.data)
+      ? optionalString(response.data.disposition)
+      : undefined;
+    if (disposition !== undefined && disposition !== "handled") {
+      throw protocolError("Opensteer Pi extension did not handle runtime sync");
+    }
   }
 
   /**
@@ -1081,16 +1470,13 @@ class PiHarnessSession implements HarnessSession {
   }
 
   /**
-   * Opens the Opensteer MCP server from inside the Runner and reads their
-   * tool shapes. The connections stay here for the life of the session: the
-   * extension calls back through the RPC stream rather than holding a token.
+   * Opens the Opensteer MCP server from inside the Runner (used when a test
+   * injects `connectMcpServer`; production sessions connect directly from the
+   * extension over local HTTP `fetch()`).
    */
   async #connectToolServers(): Promise<void> {
     const context = this.#context;
     const connect = this.#dependencies.connectMcpServer ?? connectPiMcpServer;
-    // The waits belong to session startup, so both carry its deadline and its
-    // lifetime: a Host that accepts the socket and never answers would
-    // otherwise hold the Run open with nothing to cancel it.
     const connectOptions = {
       signal: this.#processLifetime.signal,
       timeoutMs: this.#dependencies.startupTimeoutMs ?? piStartupTimeoutMs,
@@ -1144,38 +1530,78 @@ class PiHarnessSession implements HarnessSession {
     this.#requireClient();
   }
 
-  async #selectModel(): Promise<void> {
+  async #selectModel(options: { readonly force?: boolean } = {}): Promise<void> {
     const client = this.#requireClient();
     const selection = this.#context.modelSelection;
     const provider = this.#row.provider;
     const modelId = piModelSelectionId(selection);
-    const setModel = await client.command("set_model", { modelId, provider });
-    if (setModel.success !== true) {
-      throw new OpensteerError({
-        code: "harness_error",
-        message: `Pi could not select ${provider}/${modelId}: ${optionalString(setModel.error) ?? "no reason"}`,
-      });
+    const requestedThinking = piThinkingOption(selection);
+    const modelChanged = options.force === true || modelId !== this.#appliedModelId;
+    const thinkingChanged =
+      options.force === true
+        ? requestedThinking !== undefined
+        : requestedThinking !== this.#appliedThinkingLevel;
+    if (!modelChanged && !thinkingChanged) return;
+
+    if (modelChanged) {
+      const setModel = await client.command("set_model", { modelId, provider });
+      if (setModel.success !== true) {
+        throw new OpensteerError({
+          code: "harness_error",
+          message: `Pi could not select ${provider}/${modelId}: ${optionalString(setModel.error) ?? "no reason"}`,
+        });
+      }
     }
-    const thinking = piThinkingOption(selection);
-    if (thinking) await client.requireOk("set_thinking_level", { level: thinking });
+    if (thinkingChanged || (modelChanged && requestedThinking !== undefined)) {
+      await client.requireOk("set_thinking_level", { level: requestedThinking ?? "off" });
+    }
     const state = requireObject((await client.requireOk("get_state")).data, "Pi get_state result");
     const model = requireObject(state.model, "Pi get_state model");
-    // `--model` fuzzy-matches and `--thinking` silently clamps, so what Pi
-    // actually selected is read back rather than assumed (pi-facts §5).
     if (model.provider !== provider || model.id !== modelId) {
       throw protocolError(
         `Pi selected ${String(model.provider)}/${String(model.id)} instead of ${provider}/${modelId}`,
       );
     }
-    if (thinking && state.thinkingLevel !== thinking) {
-      throw protocolError(
-        `Pi selected thinking level ${String(state.thinkingLevel)} instead of ${thinking}`,
-      );
+    const actualThinking = optionalString(state.thinkingLevel);
+    if (requestedThinking && actualThinking && actualThinking !== requestedThinking) {
+      // Pi clamps thinking levels to what the model supports; adopt Pi's actual
+      // level rather than killing the session.
+      this.#protocolLogger.logMeta("thinking_level_clamped", {
+        actual: actualThinking,
+        requested: requestedThinking,
+      });
+      this.#log?.("warn", "Pi clamped thinking level to model limit", {
+        actual: actualThinking,
+        harness: "pi",
+        requested: requestedThinking,
+      });
+    }
+    this.#appliedModelId = modelId;
+    this.#appliedThinkingLevel =
+      requestedThinking === undefined && actualThinking === "off"
+        ? undefined
+        : (actualThinking ?? requestedThinking);
+    this.#adoptLiveSessionFile(state);
+  }
+
+  #adoptLiveSessionFile(state: unknown): void {
+    if (!isRecord(state)) return;
+    const raw = optionalString(state.sessionFile);
+    if (!raw) return;
+    const resolved = resolve(this.#context.workspacePath, raw);
+    if (
+      this.#providerSessionReference !== undefined &&
+      resolved !== this.#providerSessionReference
+    ) {
+      this.#protocolLogger.logMeta("session_file_adopted", {
+        next: resolved,
+        previous: this.#providerSessionReference,
+      });
+      this.#providerSessionReference = resolved;
     }
   }
 
   #handleEvent(event: PiMessage): void {
-    const active = this.#activeTurn;
     switch (event.type) {
       case "extension_ui_request":
         this.#handleExtensionUiRequest(event);
@@ -1183,15 +1609,25 @@ class PiHarnessSession implements HarnessSession {
       case "extension_error":
         this.#handleExtensionError(event);
         return;
+      case "compaction_start":
+      case "auto_compaction_start":
+        this.#handleCompactionStart(event);
+        return;
+      case "compaction_end":
+      case "auto_compaction_end":
+        this.#handleCompactionEnd(event);
+        return;
       default:
         break;
     }
+    const active = this.#activeTurn;
     if (!active || active.terminal) return;
     // Turn events can beat the prompt command response under load. Extension
     // handshake notifications and startup errors are session events, so they
     // are deliberately excluded from this delivery receipt.
     if (
       [
+        "agent_start",
         "message_update",
         "message_end",
         "tool_execution_start",
@@ -1204,6 +1640,23 @@ class PiHarnessSession implements HarnessSession {
       this.#ensureRunStarted(active);
     }
     switch (event.type) {
+      case "agent_start":
+        active.agentStartCount += 1;
+        active.sawAgentActivity = true;
+        active.settleWhenIdle = false;
+        active.settleProbeGeneration += 1;
+        if (active.awaitingSteeredTurn) {
+          active.awaitingSteeredTurn = false;
+          active.answered = false;
+          this.#settled = new Deferred<void>();
+          this.#publish({ data: { phase: "turn" }, type: "run.phase" });
+        }
+        break;
+      case "agent_end":
+        if (event.willRetry === true) {
+          delete active.pendingError;
+        }
+        break;
       case "auto_retry_start":
         delete active.pendingError;
         active.retry.noteRetry({
@@ -1230,12 +1683,14 @@ class PiHarnessSession implements HarnessSession {
         this.#startSteeredMessage(active, event);
         break;
       case "message_update":
+        active.sawAgentActivity = true;
         this.#publishMessageUpdate(active, event);
         break;
       case "message_end":
         this.#publishMessageEnd(active, event);
         break;
       case "tool_execution_start":
+        active.sawAgentActivity = true;
         delete active.pendingError;
         active.retry.recover();
         this.#publishToolStarted(event);
@@ -1247,62 +1702,228 @@ class PiHarnessSession implements HarnessSession {
         // `agent_end` repeats for every queued continuation and every retry;
         // only `agent_settled` means this prompt's work is over (pi-facts §2).
         this.#settled?.resolve();
-        if (active.pendingError && !active.interruptRequested) {
-          const failure = active.pendingError;
-          delete active.pendingError;
-          this.#publishFailure(active, failure);
+        if (active.interruptRequested) {
+          if (!active.interruptPromise) {
+            this.#publishTerminal(active, "interrupted");
+          }
           break;
         }
-        // A steer still on its way opens the next turn: this one has answered.
-        if (active.unansweredSteers.length > 0 && !active.interruptRequested) {
-          if (!active.awaitingSteeredTurn) {
+        active.settleWhenIdle = true;
+        active.settleProbeGeneration += 1;
+        if (
+          active.compacting ||
+          active.replayingBufferedSteers ||
+          active.bufferedSteers.length > 0 ||
+          active.inFlightSteers > 0
+        ) {
+          if (
+            !active.compacting &&
+            (active.bufferedSteers.length > 0 || active.inFlightSteers > 0) &&
+            !active.awaitingSteeredTurn
+          ) {
             active.awaitingSteeredTurn = true;
             this.#publish({ data: { phase: "background" }, type: "run.phase" });
           }
           break;
         }
-        this.#publishTerminal(active, active.interruptRequested ? "interrupted" : "completed");
+        if (active.unreadSteers.length > 0 && !active.awaitingSteeredTurn) {
+          active.awaitingSteeredTurn = true;
+          this.#publish({ data: { phase: "background" }, type: "run.phase" });
+        }
+        this.#scheduleSettleProbe(active, true);
+        break;
+      case "response":
+        if (optionalString(event.command) === "parse" && event.success === false) {
+          this.#publishFailure(
+            active,
+            piTurnError(optionalString(event.error) ?? "Pi failed to parse command"),
+          );
+        }
         break;
       default:
         break;
     }
   }
 
+  #handleCompactionStart(event: PiMessage): void {
+    this.#isCompacting = true;
+    const active = this.#activeTurn;
+    if (!active || active.terminal) return;
+    this.#ensureRunStarted(active);
+    active.compacting = true;
+    active.compactionCancelled = false;
+    active.settleProbeGeneration += 1;
+    const reason = piCompactionReason(optionalString(event.reason));
+    active.compactionReason = reason;
+    this.#publish({
+      data: { reason, status: "running" },
+      type: "run.compaction",
+    });
+  }
+
+  #handleCompactionEnd(event: PiMessage): void {
+    this.#isCompacting = false;
+    const active = this.#activeTurn;
+    if (!active || active.terminal) return;
+    const reason = optionalString(event.reason)
+      ? piCompactionReason(optionalString(event.reason))
+      : active.compactionReason;
+    active.compacting = false;
+    active.compactionCancelled = event.aborted === true;
+    const hasResult = event.result !== undefined && event.result !== null;
+    if (event.aborted === true) {
+      this.#publish({ data: { reason, status: "stopped" }, type: "run.compaction" });
+    } else if (!hasResult) {
+      this.#publish({ data: { reason, status: "failed" }, type: "run.compaction" });
+    } else {
+      // Clear any pending overflow/turn error when Pi indicates retry or
+      // completed overflow compaction recovery.
+      if (event.willRetry === true || optionalString(event.reason) === "overflow") {
+        delete active.pendingError;
+        active.retry.recover();
+      }
+      this.#publish({ data: { reason, status: "created" }, type: "run.compaction" });
+    }
+    if (active.bufferedSteers.length > 0 && !active.interruptRequested && !this.#closed) {
+      void this.#replayBufferedSteers(active);
+      return;
+    }
+    if (
+      (active.settleWhenIdle || (active.promptMayBeCommandOnly && !active.sawAgentActivity)) &&
+      !active.interruptRequested &&
+      active.inFlightSteers === 0
+    ) {
+      this.#scheduleSettleProbe(active, active.settleWhenIdle);
+    }
+  }
+
+  #scheduleSettleProbe(active: ActiveTurn, settleAfterAgentActivity: boolean, attempt = 1): void {
+    const client = this.#client;
+    if (!client || client.failed || this.#closed || active.terminal) return;
+    const generation = active.settleProbeGeneration;
+    void client
+      .command("get_state", {}, piSettleProbeTimeoutMs, { failOnTimeout: false })
+      .then(
+        (response) => ({
+          data: response.success === true ? response.data : undefined,
+          ok: response.success === true,
+        }),
+        () => ({ data: undefined, ok: false }),
+      )
+      .then(({ data, ok }) => {
+        if (
+          this.#activeTurn !== active ||
+          active.terminal ||
+          active.settleProbeGeneration !== generation ||
+          active.compacting ||
+          active.replayingBufferedSteers ||
+          active.bufferedSteers.length > 0 ||
+          active.inFlightSteers > 0 ||
+          active.promptInFlight ||
+          (!settleAfterAgentActivity && active.sawAgentActivity)
+        ) {
+          return;
+        }
+        if (!ok || !isRecord(data)) {
+          if (!settleAfterAgentActivity) {
+            this.#finishSettledTurn(active);
+            return;
+          }
+          if (attempt < piSettleProbeMaxAttempts && !this.#closed && !client.failed) {
+            const timer = setTimeout(() => {
+              if (
+                this.#activeTurn === active &&
+                !active.terminal &&
+                active.settleProbeGeneration === generation
+              ) {
+                this.#scheduleSettleProbe(active, settleAfterAgentActivity, attempt + 1);
+              }
+            }, piSettleProbeRetryDelayMs);
+            timer.unref?.();
+            return;
+          }
+          if (!this.#closed) {
+            this.#handleConnectionFailure(
+              protocolError("Pi did not respond to get_state while settling the turn"),
+            );
+          }
+          return;
+        }
+        const isStreaming = data.isStreaming === true;
+        const isCompacting = data.isCompacting === true;
+        const pendingMessageCount = optionalNumber(data.pendingMessageCount) ?? 0;
+        if (!isStreaming && !isCompacting && pendingMessageCount === 0) {
+          active.settleWhenIdle = false;
+          active.unreadSteers.length = 0;
+          this.#adoptLiveSessionFile(data);
+          this.#finishSettledTurn(active);
+        }
+      });
+  }
+
+  #finishSettledTurn(active: ActiveTurn): void {
+    if (active.terminal) return;
+    if (active.pendingError && !active.interruptRequested) {
+      const failure = active.pendingError;
+      delete active.pendingError;
+      this.#publishFailure(active, failure);
+      return;
+    }
+    this.#publishTerminal(active, active.interruptRequested ? "interrupted" : "completed");
+  }
+
   /** Pi starts on a steered message: between tool rounds, or as the turn it opens. */
   #startSteeredMessage(active: ActiveTurn, event: PiMessage): void {
     const message = isRecord(event.message) ? event.message : undefined;
     if (message?.role !== "user") return;
-    const content = message.content;
-    const text =
-      typeof content === "string"
-        ? content
-        : Array.isArray(content)
-          ? content
-              .filter(
-                (block): block is { readonly text: string; readonly type: "text" } =>
-                  isRecord(block) && block.type === "text" && typeof block.text === "string",
-              )
-              .map((block) => block.text)
-              .join("")
-          : "";
-    const index = active.unansweredSteers.indexOf(text);
-    if (index === -1) return;
-    active.unansweredSteers.splice(index, 1);
+    if (!active.sawInitialUserMessage) {
+      active.sawInitialUserMessage = true;
+      return;
+    }
+    // Pop FIFO rather than matching raw text strings (extension input hooks may
+    // transform the text before Pi emits `message_start`).
+    const hadQueuedSteer = active.unreadSteers.length > 0;
+    if (hadQueuedSteer) active.unreadSteers.shift();
     if (active.awaitingSteeredTurn) {
       active.awaitingSteeredTurn = false;
+      active.answered = false;
       this.#settled = new Deferred<void>();
-    } else if (active.answered) {
+      this.#publish({ data: { phase: "turn" }, type: "run.phase" });
+      return;
+    }
+    if (active.answered) {
+      active.answered = false;
       this.#publish({ data: { phase: "background" }, type: "run.phase" });
-    } else return;
-    active.answered = false;
-    this.#publish({ data: { phase: "turn" }, type: "run.phase" });
+      this.#publish({ data: { phase: "turn" }, type: "run.phase" });
+    }
   }
 
   #handleExtensionUiRequest(event: PiMessage): void {
     const id = requireString(event.id, "Pi extension_ui_request id");
     const method = optionalString(event.method);
     if (method === "notify") {
-      this.#handleHandshake(optionalString(event.message) ?? "");
+      const message = optionalString(event.message) ?? "";
+      if (message.startsWith(piHandshakePrefix)) {
+        this.#handleHandshake(message);
+        return;
+      }
+      const trimmed = message.trim();
+      if (trimmed.length > 0) {
+        const notifyType = optionalString(event.notifyType) ?? "info";
+        const redacted = redactNetworkCredentials(
+          trimmed,
+          engineDiagnosticSecrets(this.#context.environment),
+        ).slice(0, 2_000);
+        this.#protocolLogger.logMeta("extension_notify", {
+          message: redacted,
+          notifyType,
+        });
+        this.#log?.(
+          notifyType === "error" || notifyType === "warning" ? "warn" : "info",
+          redacted,
+          { harness: "pi", notifyType },
+        );
+      }
       return;
     }
     // The person's own extensions share this channel. Their status, widget,
@@ -1320,6 +1941,10 @@ class PiHarnessSession implements HarnessSession {
       request = undefined;
     }
     if (!request) {
+      this.#protocolLogger.logMeta("user_extension_dialog_cancelled", {
+        method,
+        title: optionalString(event.title)?.slice(0, 200) ?? null,
+      });
       void this.#cancelExtensionRequest(id);
       return;
     }
@@ -1348,9 +1973,8 @@ class PiHarnessSession implements HarnessSession {
   }
 
   /**
-   * One Opensteer tool call, performed by the Runner on the model's behalf. The
-   * call is bound to the turn: an interrupt cancels it and the extension turns
-   * the refusal into a failed tool result, which is what the model sees.
+   * Fallback RPC Opensteer tool call (used only when a test injects `connectMcpServer`;
+   * production runs execute tools directly over local HTTP from the extension).
    */
   async #runOpensteerTool(
     id: string,
@@ -1389,7 +2013,11 @@ class PiHarnessSession implements HarnessSession {
 
   #handleHandshake(message: string): void {
     if (!message.startsWith(piHandshakePrefix)) return;
-    let payload: { readonly nonce?: unknown; readonly hasUi?: unknown };
+    let payload: {
+      readonly hasUi?: unknown;
+      readonly mcpError?: unknown;
+      readonly nonce?: unknown;
+    };
     try {
       payload = JSON.parse(message.slice(piHandshakePrefix.length)) as typeof payload;
     } catch (error) {
@@ -1406,19 +2034,46 @@ class PiHarnessSession implements HarnessSession {
       this.#failHandshake(protocolError("Pi cannot forward Opensteer approvals in this mode"));
       return;
     }
+    if (typeof payload.mcpError === "string" && payload.mcpError.length > 0) {
+      this.#failHandshake(
+        new OpensteerError({
+          code: "harness_error",
+          message: `Opensteer MCP failed to initialize in Pi: ${payload.mcpError}`,
+        }),
+      );
+      return;
+    }
     this.#handshakeSeen = true;
     this.#handshake.resolve();
   }
 
   #handleExtensionError(event: PiMessage): void {
-    // Another extension's failure is Pi's to report and the person's to fix.
     const path = optionalString(event.extensionPath);
-    if (path !== undefined && resolve(path) !== this.#extensionPath) return;
+    const errorMessage = optionalString(event.error) ?? "unknown error";
+    const extEvent = optionalString(event.event);
+    if (path !== undefined && resolve(path) !== this.#extensionPath) {
+      // Surface user extension errors to logs & protocol trace rather than silently swallowing them.
+      const displayName = piExtensionDisplayName(path);
+      const redactedError = redactNetworkCredentials(
+        errorMessage,
+        engineDiagnosticSecrets(this.#context.environment),
+      ).slice(0, 2_000);
+      const summary = `${displayName} failed${extEvent ? ` during ${extEvent}` : ""}: ${redactedError}`;
+      this.#protocolLogger.logMeta("user_extension_error", {
+        error: redactedError,
+        event: extEvent ?? null,
+        extension: displayName,
+      });
+      this.#log?.("warn", summary, {
+        event: extEvent ?? null,
+        extension: displayName,
+        harness: "pi",
+      });
+      return;
+    }
     // Pi reports an extension that threw and then carries on with no gate and
-    // none of Opensteer's tools, so this is never survivable.
-    const failure = protocolError(
-      `The Opensteer extension failed in Pi: ${optionalString(event.error) ?? "unknown error"}`,
-    );
+    // none of Opensteer's tools, so our own extension failing is never survivable.
+    const failure = protocolError(`The Opensteer extension failed in Pi: ${errorMessage}`);
     if (!this.#handshakeSeen) {
       this.#failHandshake(failure);
       return;
@@ -1472,6 +2127,10 @@ class PiHarnessSession implements HarnessSession {
       return;
     }
     const blockId = piThinkingBlockId(active, contentIndex);
+    if (type === "thinking_start") {
+      if (!active.thinking.has(contentIndex)) active.thinking.set(contentIndex, "");
+      return;
+    }
     if (type === "thinking_delta") {
       const text = optionalString(delta.delta) ?? "";
       if (text.length > 0) {
@@ -1483,8 +2142,12 @@ class PiHarnessSession implements HarnessSession {
       return;
     }
     if (type === "thinking_end") {
-      // The streamed text completes a thought Pi ends without restating it.
-      const content = optionalString(delta.content) || (active.thinking.get(contentIndex) ?? "");
+      // Pi may supply the final thinking text in `delta.content`, `delta.thinking`,
+      // or omit it after streaming `thinking_delta` chunks.
+      const content =
+        optionalString(delta.content) ||
+        optionalString(delta.thinking) ||
+        (active.thinking.get(contentIndex) ?? "");
       active.thinking.delete(contentIndex);
       if (!content) return;
       delete active.pendingError;
@@ -1514,7 +2177,7 @@ class PiHarnessSession implements HarnessSession {
     accumulateUsage(active.usage, message.usage);
     if (message.stopReason === "error") {
       // Pi emits the failed assistant `message_end` before `auto_retry_start`
-      // when retrying, so hold this error until Pi either starts retrying or
+      // or overflow compaction, so hold this error until Pi either recovers or
       // settles with `agent_settled` (pi-facts §10).
       active.pendingError = piTurnError(optionalString(message.errorMessage));
       return;
@@ -1566,8 +2229,8 @@ class PiHarnessSession implements HarnessSession {
 
   /**
    * Opensteer's tools are registered under their own names, so the flat tool
-   * name is all Pi reports; which server a name belongs to is what the driver
-   * read from that server at session start.
+   * name is all Pi reports; which server a name belongs to is recorded from the
+   * Host's tool plan at startup/rebind.
    */
   #toolIdentity(toolName: string): ToolIdentity {
     const server = this.#toolServers.get(toolName);
@@ -1585,14 +2248,43 @@ class PiHarnessSession implements HarnessSession {
    * abort on its own lets a queued follow-up start a whole new agent run
    * (measured; pi-facts §2). `clear_queue` first is what makes an interrupt an
    * interrupt, and `agent_settled` is the only event that means the work is
-   * over.
+   * over. During compaction or idle settle, Pi's `abort` can hang until
+   * compaction completes, so we fast-terminate cleanly instead of hanging 60s.
    */
   async #performInterrupt(active: ActiveTurn): Promise<void> {
     active.toolLifetime.abort(new Error("Pi turn interrupted"));
+    active.bufferedSteers.length = 0;
+    active.settleProbeGeneration += 1;
     const client = this.#client;
     if (!client || client.failed) {
       await this.#cancelPendingRequests("run-ended");
       this.#publishTerminal(active, "interrupted");
+      return;
+    }
+    if (
+      this.#isCompacting ||
+      active.compacting ||
+      active.manualCompactInFlight ||
+      active.settleWhenIdle
+    ) {
+      await this.#cancelPendingRequests("run-ended");
+      if (active.compacting) {
+        active.compacting = false;
+        this.#isCompacting = false;
+        this.#publish({
+          data: { reason: active.compactionReason, status: "stopped" },
+          type: "run.compaction",
+        });
+      }
+      const state = await client
+        .command("get_state", {}, piFastInterruptStateTimeoutMs, { failOnTimeout: false })
+        .then((response) => (response.success === true ? response.data : undefined))
+        .catch(() => undefined);
+      this.#adoptLiveSessionFile(state);
+      this.#reusable = false;
+      this.#terminatingForInterrupt = true;
+      this.#publishTerminal(active, "interrupted");
+      await client.close(0).catch(() => undefined);
       return;
     }
     try {
@@ -1615,6 +2307,11 @@ class PiHarnessSession implements HarnessSession {
             }),
         });
       }
+      const state = await client
+        .command("get_state", {}, piSettleProbeTimeoutMs, { failOnTimeout: false })
+        .then((response) => (response.success === true ? response.data : undefined))
+        .catch(() => undefined);
+      this.#adoptLiveSessionFile(state);
       this.#publishTerminal(active, "interrupted");
     } catch (error) {
       const failure = toHarnessError(error, "Failed to interrupt the Pi turn");
@@ -1649,6 +2346,7 @@ class PiHarnessSession implements HarnessSession {
       this.#connections.clear();
       // The person's instructions do not outlive the session on this computer's disk.
       await rm(piInstructionsPath(this.#context), { force: true }).catch(() => undefined);
+      await this.#protocolLogger.close().catch(() => undefined);
       this.#closeEventStream();
       if (notifyOwner && this.#providerSessionReference) this.#onClose(this);
     }
@@ -1718,7 +2416,10 @@ class PiHarnessSession implements HarnessSession {
     void this.#cancelPendingRequests("run-ended");
     try {
       this.#publishUsage(active);
-      const secrets = engineDiagnosticSecrets(this.#context.environment);
+      const secrets = [
+        ...engineDiagnosticSecrets(this.#context.environment),
+        this.#context.agentTools.token,
+      ].filter(Boolean);
       const message = redactNetworkCredentials(error.message, secrets);
       const providerCode = message.includes(CHATGPT_WORKSPACE_USAGE_LIMIT_CODE)
         ? CHATGPT_WORKSPACE_USAGE_LIMIT_CODE
@@ -1764,7 +2465,7 @@ class PiHarnessSession implements HarnessSession {
   }
 
   #handleConnectionFailure(error: OpensteerError): void {
-    if (this.#publisher.unusable || this.#closed) return;
+    if (this.#publisher.unusable || this.#closed || this.#terminatingForInterrupt) return;
     this.#publisher.latchUnusable(error);
     this.#handshakeFailure ??= error;
     this.#handshake.resolve();
@@ -1818,11 +2519,23 @@ class PiHarnessSession implements HarnessSession {
   }
 
   #assertUsable(): void {
-    if (this.#closed) {
+    if (this.#closed || !this.#reusable) {
       throw new OpensteerError({ code: "harness_error", message: "Pi session is closed" });
     }
     if (this.#publisher.unusable) throw this.#publisher.unusable;
   }
+}
+
+function piCompactionReason(reason: string | undefined): "automatic" | "manual" {
+  return reason === "manual" ? "manual" : "automatic";
+}
+
+function piExtensionDisplayName(extensionPath: string | undefined): string {
+  if (!extensionPath) return "Pi extension";
+  const segments = extensionPath.replaceAll("\\", "/").split("/").filter(Boolean);
+  const file = segments.at(-1)?.replace(/\.[^.]+$/u, "") ?? "";
+  const label = file === "index" ? (segments.at(-2) ?? file) : file;
+  return label.length > 0 ? label : "Pi extension";
 }
 
 const piApprovalOptionIds: ReadonlySet<string> = new Set(["allow-once", "reject"]);
@@ -2272,29 +2985,60 @@ async function readPiCredential(
   return (await readPiAuthFile(providerState))[authKey];
 }
 
+const piFileLocks = new Map<string, Promise<void>>();
+
+/**
+ * Serializes read-modify-write updates on Pi JSON state files (`auth.json`,
+ * `settings.json`) within this process so concurrent credential writes or
+ * compatible-endpoint startups never clobber each other's updates.
+ */
+async function withPiFileLock<T>(filePath: string, task: () => Promise<T>): Promise<T> {
+  const key = resolve(filePath);
+  const previous = piFileLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolveLock) => {
+    release = resolveLock;
+  });
+  const tail = previous.then(() => current);
+  piFileLocks.set(key, tail);
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (piFileLocks.get(key) === tail) piFileLocks.delete(key);
+  }
+}
+
 async function writePiCredential(
   providerState: HarnessProviderState,
   authKey: string,
   credential: PiCredential,
 ): Promise<void> {
-  const file = await readPiAuthFile(providerState);
-  await piAuthStore(providerState).write(JSON.stringify({ ...file, [authKey]: credential }));
+  const authPath = join(isolatedPiProviderHome(providerState), piAuthFileName);
+  await withPiFileLock(authPath, async () => {
+    const file = await readPiAuthFile(providerState);
+    await piAuthStore(providerState).write(JSON.stringify({ ...file, [authKey]: credential }));
+  });
 }
 
 async function removePiCredential(
   providerState: HarnessProviderState,
   authKey: string,
 ): Promise<void> {
-  const file = await readPiAuthFile(providerState);
-  if (!(authKey in file)) return;
-  const remaining = Object.fromEntries(
-    Object.entries(file).filter(([candidate]) => candidate !== authKey),
-  );
-  if (Object.keys(remaining).length === 0) {
-    await piAuthStore(providerState).remove();
-    return;
-  }
-  await piAuthStore(providerState).write(JSON.stringify(remaining));
+  const authPath = join(isolatedPiProviderHome(providerState), piAuthFileName);
+  await withPiFileLock(authPath, async () => {
+    const file = await readPiAuthFile(providerState);
+    if (!(authKey in file)) return;
+    const remaining = Object.fromEntries(
+      Object.entries(file).filter(([candidate]) => candidate !== authKey),
+    );
+    if (Object.keys(remaining).length === 0) {
+      await piAuthStore(providerState).remove();
+      return;
+    }
+    await piAuthStore(providerState).write(JSON.stringify(remaining));
+  });
 }
 
 /**
@@ -2362,53 +3106,57 @@ async function writePiModelsFile(
       },
     },
   };
-  await replacePrivateFileAtomically(path, `${JSON.stringify(document, undefined, 2)}\n`);
+  await withPiFileLock(path, async () => {
+    await replacePrivateFileAtomically(path, `${JSON.stringify(document, undefined, 2)}\n`);
+  });
   if (nativeModels.length) {
     const settingsPath = join(home, "settings.json");
-    const invalidSettings = () =>
-      new OpensteerError({
-        code: "harness_error",
-        message: "The stored Pi settings file could not be read",
+    await withPiFileLock(settingsPath, async () => {
+      const invalidSettings = () =>
+        new OpensteerError({
+          code: "harness_error",
+          message: "The stored Pi settings file could not be read",
+        });
+      const storedSettings = await readBoundedRegularFile(settingsPath, 256 * 1_024, {
+        changedError: invalidSettings,
+        invalidFileError: invalidSettings,
+        missing: "null",
+        sizeError: invalidSettings,
       });
-    const storedSettings = await readBoundedRegularFile(settingsPath, 256 * 1_024, {
-      changedError: invalidSettings,
-      invalidFileError: invalidSettings,
-      missing: "null",
-      sizeError: invalidSettings,
-    });
-    const parsedSettings = storedSettings ? safeJson(storedSettings.toString("utf8")) : {};
-    if (!isRecord(parsedSettings)) throw invalidSettings();
-    const compaction = isRecord(parsedSettings.compaction) ? parsedSettings.compaction : {};
-    const modelOverrides = isRecord(compaction.modelOverrides) ? compaction.modelOverrides : {};
-    const nextOverrides: Record<string, unknown> = { ...modelOverrides };
-    for (const model of nativeModels) {
-      const overhead = Math.min(2_048, Math.max(256, Math.floor(model.contextWindow / 20)));
-      const reserveTokens = Math.min(model.contextWindow - 256, model.maxTokens + overhead);
-      const keepRecentTokens = Math.min(
-        20_000,
-        Math.max(1, Math.floor((model.contextWindow - reserveTokens) / 2)),
-      );
-      const modelKey = `${piCompatibleProviderId}/${model.id}`;
-      nextOverrides[modelKey] = {
-        ...(isRecord(modelOverrides[modelKey]) ? modelOverrides[modelKey] : {}),
-        reserveTokens,
-        keepRecentTokens,
-      };
-    }
-    await replacePrivateFileAtomically(
-      settingsPath,
-      `${JSON.stringify(
-        {
-          ...parsedSettings,
-          compaction: {
-            ...compaction,
-            modelOverrides: nextOverrides,
+      const parsedSettings = storedSettings ? safeJson(storedSettings.toString("utf8")) : {};
+      if (!isRecord(parsedSettings)) throw invalidSettings();
+      const compaction = isRecord(parsedSettings.compaction) ? parsedSettings.compaction : {};
+      const modelOverrides = isRecord(compaction.modelOverrides) ? compaction.modelOverrides : {};
+      const nextOverrides: Record<string, unknown> = { ...modelOverrides };
+      for (const model of nativeModels) {
+        const overhead = Math.min(2_048, Math.max(256, Math.floor(model.contextWindow / 20)));
+        const reserveTokens = Math.min(model.contextWindow - 256, model.maxTokens + overhead);
+        const keepRecentTokens = Math.min(
+          20_000,
+          Math.max(1, Math.floor((model.contextWindow - reserveTokens) / 2)),
+        );
+        const modelKey = `${piCompatibleProviderId}/${model.id}`;
+        nextOverrides[modelKey] = {
+          ...(isRecord(modelOverrides[modelKey]) ? modelOverrides[modelKey] : {}),
+          reserveTokens,
+          keepRecentTokens,
+        };
+      }
+      await replacePrivateFileAtomically(
+        settingsPath,
+        `${JSON.stringify(
+          {
+            ...parsedSettings,
+            compaction: {
+              ...compaction,
+              modelOverrides: nextOverrides,
+            },
           },
-        },
-        undefined,
-        2,
-      )}\n`,
-    );
+          undefined,
+          2,
+        )}\n`,
+      );
+    });
   }
 }
 
@@ -2489,11 +3237,10 @@ async function readPiVersion(
     }
     throw failure;
   }
-  // Pi prints exactly `0.85.1\n` — no "v", no banner (pi-facts §1).
   const version = result.stdout.trim();
-  if (result.code !== 0 || version !== TESTED_PI_VERSION) {
+  if (result.code !== 0 || !isSupportedPiVersion(version)) {
     return {
-      detail: `Unsupported Pi version ${version || "unknown"}; this adapter is pinned to ${TESTED_PI_VERSION}`,
+      detail: `Unsupported Pi version ${version || "unknown"}; supported range is ${PI_SUPPORTED_VERSION_RANGE} (tested with ${TESTED_PI_VERSION})`,
       status: "unavailable",
     };
   }

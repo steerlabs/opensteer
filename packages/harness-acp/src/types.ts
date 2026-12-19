@@ -12,7 +12,7 @@ import type {
   ToolIdentity,
 } from "@opensteer/core";
 
-import type { AcpPromptResult, AcpProtocolClient } from "./protocol.js";
+import type { AcpMcpServer, AcpPromptResult, AcpProtocolClient } from "./protocol.js";
 
 export type AcpElicitationContentValue = string | number | boolean | string[];
 
@@ -58,7 +58,7 @@ export interface AcpClientCapabilities {
   readonly urlElicitation?: boolean;
   readonly metadata?: Readonly<Record<string, unknown>>;
   readonly fileSystem: "none" | "read-only";
-  readonly terminal: false;
+  readonly terminal: boolean;
 }
 
 export type AcpResumePolicy =
@@ -73,14 +73,30 @@ export type AcpCancelPolicy =
   | {
       readonly behavior: "wait-for-prompt";
       readonly metadata?: Readonly<Record<string, unknown>>;
+      /** Maximum time to wait for a post-cancel prompt settlement before retiring the process. Defaults to 15s. */
+      readonly timeoutMs?: number;
     };
 
 /** Protocol behavior that is stable for one concrete engine integration. */
 export interface AcpSessionPolicy {
   readonly protocolVersion: AcpProtocolVersion;
+  /** When true, negotiates v1/v2 in-place on a single connection instead of enforcing an exact version match. */
+  readonly negotiateProtocol?: boolean;
+  /** When true, allows HTTP MCP servers even if the agent omits `mcpCapabilities.http`. */
+  readonly acceptsUnadvertisedHttpMcp?: boolean;
   readonly clientInfo: AcpClientInfo;
   readonly clientCapabilities: AcpClientCapabilities;
   readonly initializeDeadlineMs: number;
+  /** Default RPC timeout for session lifecycle & configuration calls (ms). */
+  readonly rpcTimeoutMs?: number;
+  /** Maximum duration for `session/load` before timing out (ms). Defaults to 90s. */
+  readonly sessionLoadTimeoutMs?: number;
+  /** Idle gap after replay notifications stop before `session/load` becomes provisionally ready (ms). Defaults to 2s. */
+  readonly sessionLoadReplayIdleGapMs?: number;
+  /** Enables provisional `session/load` readiness once replay activity goes idle. */
+  readonly sessionLoadReplayIdleReadiness?: boolean;
+  /** Inactivity watchdog timeout for silent prompts (ms). Defaults to 15m; 0 disables. */
+  readonly inactivityTimeoutMs?: number;
   readonly eagerAuthentication: boolean;
   /** Registry commands choose load or resume from the current initialize response. */
   readonly resume: AcpResumePolicy | "discover";
@@ -281,6 +297,26 @@ export interface AcpNativeHooks {
   watchPromptOutcome?(
     context: AcpPromptOutcomeWatchContext,
   ): Promise<AcpPromptOutcomeCheck | undefined> | AcpPromptOutcomeCheck | undefined;
+  /** Engine-specific `_meta` attached to `session/new`, `session/load`, and `session/resume`. */
+  sessionMetadata?(
+    inspection: AcpInspectionSnapshot,
+    servers: readonly AcpMcpServer[],
+    context: HarnessSessionContext,
+  ): Readonly<Record<string, unknown>> | undefined;
+  /** Returns true when a settled tool call actually represents a cancelled execution. */
+  isCancelledToolCall?(call: AcpToolCall): boolean;
+  /**
+   * Checks engine-owned state when a silent prompt trips the inactivity watchdog.
+   * Returning `"completed"` finishes the turn cleanly (e.g., Antigravity SQLite `plannerFinal`);
+   * returning a failure surfaces it; returning `undefined` times out the silent turn.
+   */
+  checkInactivityCompletion?(
+    context: AcpPromptOutcomeWatchContext & { readonly assistantText: string },
+  ):
+    | Promise<"completed" | AcpPromptOutcomeFailure | undefined>
+    | "completed"
+    | AcpPromptOutcomeFailure
+    | undefined;
   authenticationMethod?(
     context: HarnessSessionContext,
     inspection: AcpInspectionSnapshot,

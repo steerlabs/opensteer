@@ -1224,6 +1224,9 @@ export class RunnerRuntime {
       const version = this.#harnesses.downloadedVersion(kind);
       return version ? ({ kind: "downloaded", version } as const) : undefined;
     }
+    if (entry.runtime.shape === "sdk") {
+      return { kind: "bundled", version: entry.runtime.version } as const;
+    }
     return { kind: "bundled", version: harnessRuntimeVersion(entry.kind) } as const;
   }
 
@@ -5393,6 +5396,7 @@ export class RunnerRuntime {
         initialContext: context.initialContext,
         harnessInstanceId: context.harnessInstanceId,
         instructions: instructions ?? undefined,
+        protocolLogDirectory: join(this.#dataDirectory, "protocol-logs"),
         // Setup that was skipped or failed leaves nothing reachable, and the
         // model is told so, with the reason, rather than left with an earlier
         // Run's inventory.
@@ -6815,23 +6819,60 @@ export function harnessProcessEnvironment(
     selectEnvironment(
       source,
       [
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
         "APPDATA",
+        "ASDF_DATA_DIR",
+        "ASDF_DIR",
+        "AZURE_CONFIG_DIR",
+        "BUN_INSTALL",
+        "CARGO_HOME",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "DISPLAY",
+        "FNM_DIR",
+        "FNM_MULTISHELL_PATH",
+        "GH_CONFIG_DIR",
+        "GIT_CONFIG_GLOBAL",
+        "GLAB_CONFIG_DIR",
+        "GOPATH",
+        "GOROOT",
         "HOME",
+        "HOMEBREW_CELLAR",
+        "HOMEBREW_PREFIX",
+        "HOMEBREW_REPOSITORY",
+        "JAVA_HOME",
         "LANG",
         "LC_ALL",
+        "LC_CTYPE",
         "LOCALAPPDATA",
         "LOGNAME",
+        "MISE_DATA_DIR",
+        "__MISE_DIFF",
+        "NVM_DIR",
         // How the engine reaches the network, for every task: it is transport,
         // not the person's configuration.
         ...networkEnvironmentNames,
         "PATH",
+        "PNPM_HOME",
+        "PYENV_ROOT",
+        "RUSTUP_HOME",
         "SHELL",
+        "SSH_AUTH_SOCK",
+        "TEMP",
         "TERM",
+        "TMP",
         "TMPDIR",
         "USER",
         "USERPROFILE",
+        "VOLTA_HOME",
+        "WAYLAND_DISPLAY",
         "XDG_CONFIG_HOME",
+        "XDG_CURRENT_DESKTOP",
         "XDG_DATA_HOME",
+        "XDG_RUNTIME_DIR",
+        "XDG_SESSION_DESKTOP",
+        "XDG_SESSION_TYPE",
+        "XDG_STATE_HOME",
         ...engineVariables,
       ],
       platform,

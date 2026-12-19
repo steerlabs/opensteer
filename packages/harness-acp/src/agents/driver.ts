@@ -34,7 +34,7 @@ import {
 } from "@opensteer/harness";
 import { AcpHarnessAdapter } from "../adapter.js";
 import type { AgentIntegration } from "./models.js";
-import { agentHooks, agentPolicy } from "./compatibility.js";
+import { agentHooks, agentPolicy, integrationFromExecutable } from "./compatibility.js";
 import { fxCatalog, fxLaunch } from "./fx.js";
 import type { AcpProtocolVersion } from "../types.js";
 import { KiroSession, kiroCatalog } from "./kiro.js";
@@ -395,6 +395,13 @@ export class AcpAgentDriver implements HarnessDriver {
 
   async inspect(context: HarnessInspectionContext): Promise<HarnessInspectionResult> {
     const config = this.#config(context);
+    const localCommand =
+      context.sourceId === "acp-local"
+        ? await this.#command(config.agent, context.sourceId).catch(() => undefined)
+        : undefined;
+    const integration = localCommand
+      ? integrationFromExecutable(localCommand.executable)
+      : config.integration;
     const { agent: id } = config;
     const { providerState: state } = context;
     const label = this.kind === "acp" ? id : harnessDriverLabel(this.kind);
@@ -430,7 +437,7 @@ export class AcpAgentDriver implements HarnessDriver {
       });
       if (!key) return signIn();
     }
-    if (config.integration === "github-copilot-cli")
+    if (integration === "github-copilot-cli")
       setupMethods.push({
         kind: "device-code",
         label: "Sign in with GitHub",
@@ -444,6 +451,7 @@ export class AcpAgentDriver implements HarnessDriver {
         state,
         context.environment,
         context.workingDirectory,
+        localCommand,
       );
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(25_000)]);
       if (this.#options.kind === "fx") {
@@ -523,9 +531,9 @@ export class AcpAgentDriver implements HarnessDriver {
         launch,
         id,
         signal,
-        this.#versions.get(state.continuationKey) ?? preferredProtocol(config.integration),
+        this.#versions.get(state.continuationKey) ?? preferredProtocol(integration),
         config.models?.split(",").map((entry) => entry.trim()) ?? [],
-        config.integration,
+        integration,
       );
       this.#versions.set(state.continuationKey, info.version);
       if (this.kind === "fx" && info.models) this.capabilities.steering = info.steering;
@@ -624,13 +632,16 @@ export class AcpAgentDriver implements HarnessDriver {
       context.environment,
       context.workingDirectory,
     );
-    if (config.integration === "github-copilot-cli" && selection.methodId === "github-device")
+    const integration =
+      context.sourceId === "acp-local"
+        ? integrationFromExecutable(launch.executable)
+        : config.integration;
+    if (integration === "github-copilot-cli" && selection.methodId === "github-device")
       return copilotSignIn(launch, context.signal);
     return agentSignIn(
       launch,
       context.signal,
-      this.#versions.get(context.providerState.continuationKey) ??
-        preferredProtocol(config.integration),
+      this.#versions.get(context.providerState.continuationKey) ?? preferredProtocol(integration),
       selection.methodId,
     );
   }
@@ -649,12 +660,15 @@ export class AcpAgentDriver implements HarnessDriver {
       context.environment,
       context.workingDirectory,
     );
+    const integration =
+      context.sourceId === "acp-local"
+        ? integrationFromExecutable(launch.executable)
+        : config.integration;
     const signal = AbortSignal.any([context.signal, AbortSignal.timeout(25_000)]);
     await withAgent(
       launch,
       signal,
-      this.#versions.get(context.providerState.continuationKey) ??
-        preferredProtocol(config.integration),
+      this.#versions.get(context.providerState.continuationKey) ?? preferredProtocol(integration),
       async (client, info, version) => {
         if (!canLogout(info, version))
           throw new Error("This agent does not support signing out through ACP.");
@@ -664,6 +678,11 @@ export class AcpAgentDriver implements HarnessDriver {
   }
   async create(context: HarnessDriverCreateContext) {
     const config = this.#config(context);
+    const resolveIntegration = async (): Promise<AgentIntegration> => {
+      if (context.sourceId !== "acp-local") return config.integration;
+      const command = await this.#command(config.agent, context.sourceId).catch(() => undefined);
+      return command ? integrationFromExecutable(command.executable) : config.integration;
+    };
     const launchForRun = async (run: HarnessSessionContext) => {
       const launch = await this.#launch(
         config,
@@ -674,19 +693,24 @@ export class AcpAgentDriver implements HarnessDriver {
       );
       if (this.#options.kind !== "acp")
         await checkInstalledVersion(launch, this.#options.kind, run.signal);
-      return this.kind === "fx" ? fxLaunch(launch, run.modelSelection) : launch;
+      const integration =
+        context.sourceId === "acp-local"
+          ? integrationFromExecutable(launch.executable)
+          : config.integration;
+      return integration === "fx" ? fxLaunch(launch, run.modelSelection) : launch;
     };
     return new AcpHarnessAdapter(context.instanceId, {
       engineLabel: config.agent,
       capabilities: this.capabilities,
-      forSession: (run) => {
+      forSession: async (run) => {
+        const integration = await resolveIntegration();
         const key = run.providerState.continuationKey;
-        const preferred = this.#versions.get(key) ?? preferredProtocol(config.integration);
+        const preferred = this.#versions.get(key) ?? preferredProtocol(integration);
         const configure = (version: AcpProtocolVersion) => {
-          const kiro = config.integration === "kiro" ? new KiroSession() : undefined;
+          const kiro = integration === "kiro" ? new KiroSession() : undefined;
           return {
-            policy: agentPolicy(config.integration, version, kiro),
-            hooks: agentHooks(config.integration, config.agent, kiro),
+            policy: agentPolicy(integration, version, kiro),
+            hooks: agentHooks(integration, config.agent, kiro),
           };
         };
         if (this.kind !== "acp") return configure(preferred);

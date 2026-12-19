@@ -14,7 +14,177 @@ import type {
   HarnessSubProvider,
 } from "@opensteer/harness";
 import { isRecord } from "@opensteer/shared/isRecord";
+import type { AcpNormalizedUpdate, AcpToolCall } from "../types.js";
 import type { CliJsonProbeResult } from "./probe.js";
+
+/** Session `_meta` enabling fx's profile-configured MCP servers. */
+export const fxSessionMetadata = { fx: { profileMcpServers: true } } as const;
+
+/**
+ * Parses an fx subagent tool result payload (`{"ok":true|false,"result":"..."}`),
+ * recovering truncated JSON strings cleanly just like T3 Code's `fxSubagentOutcome`.
+ */
+export function fxSubagentOutcome(
+  text: string,
+): { readonly ok: boolean; readonly result: string | null } | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (
+      isRecord(parsed) &&
+      typeof parsed.ok === "boolean" &&
+      (typeof parsed.result === "string" || parsed.result === null)
+    ) {
+      return { ok: parsed.ok, result: parsed.result };
+    }
+  } catch {
+    // Fall through to truncated-JSON prefix recovery.
+  }
+  const match = /^\{"ok":(true|false),"result":"((?:[^"\\]|\\.)*)/u.exec(text);
+  if (!match) return undefined;
+  const raw = match[2] ?? "";
+  let decoded: string | null = null;
+  for (const candidate of [`"${raw}"`, `"${raw.replace(/\\u[0-9a-fA-F]{0,3}$/u, "")}"`]) {
+    try {
+      const value: unknown = JSON.parse(candidate);
+      if (typeof value === "string") {
+        decoded = value;
+        break;
+      }
+    } catch {
+      // Try next truncated-escape candidate.
+    }
+  }
+  const truncated = text[match[0].length] !== '"';
+  return {
+    ok: match[1] === "true",
+    result: decoded !== null ? `${decoded}${truncated ? "…" : ""}` : null,
+  };
+}
+
+function fxToolContentTexts(call: AcpToolCall): readonly (string | undefined)[] {
+  if (!Array.isArray(call.content)) return [];
+  return call.content.map((entry) =>
+    isRecord(entry) && isRecord(entry.content) && typeof entry.content.text === "string"
+      ? entry.content.text
+      : undefined,
+  );
+}
+
+/**
+ * Detects fx tool calls whose execution was cancelled (matching T3 Code's
+ * `fxToolCallWasCancelled`: `"Cancelled"` text, structured `Cancelled` error
+ * JSON, or an indeterminate `command_result` without an error payload).
+ */
+export function fxToolCallWasCancelled(call: AcpToolCall): boolean {
+  const texts = fxToolContentTexts(call);
+  const first = texts[0];
+  if (first !== undefined) {
+    if (/^Cancelled\.?$/u.test(first)) return true;
+    try {
+      const parsed: unknown = JSON.parse(first);
+      if (
+        isRecord(parsed) &&
+        isRecord(parsed.error) &&
+        (parsed.error.code === "Cancelled" ||
+          (isRecord(parsed.error.details) && parsed.error.details.error === "Cancelled"))
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore non-JSON text.
+    }
+  }
+  const cmd = isRecord(call.meta?.command_result)
+    ? call.meta.command_result
+    : isRecord(call.rawOutput) && isRecord(call.rawOutput.command_result)
+      ? call.rawOutput.command_result
+      : undefined;
+  if (
+    cmd &&
+    cmd.exit_code == null &&
+    cmd.signal == null &&
+    cmd.timed_out === false &&
+    cmd.termination_indeterminate === true &&
+    texts.every((text) => text === undefined || !/^\s*\{\s*"error"\s*:/u.test(text))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function parseFxErrorText(text: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!isRecord(parsed) || !isRecord(parsed.error)) return undefined;
+    const err = parsed.error;
+    if (isRecord(err.details) && typeof err.details.error === "string") return err.details.error;
+    if (typeof err.message === "string") return err.message;
+    if (typeof err.code === "string") return err.code;
+  } catch {
+    // Non-JSON payload.
+  }
+  return undefined;
+}
+
+/**
+ * Projects fx subagent tool calls (`action: "run"` and `action: "message"`),
+ * detecting `{ ok: false }` outcomes and error envelopes even when fx reports
+ * tool `status: "completed"`.
+ */
+export function extractFxSubagentUpdate(call: AcpToolCall): AcpNormalizedUpdate[] {
+  const raw = call.rawInput;
+  if (!isRecord(raw)) return [];
+  const input = isRecord(raw.request) ? raw.request : raw;
+  let prompt: string | undefined;
+  let title: string | undefined;
+  if (input.action === "run" && typeof input.task === "string") {
+    prompt = input.task;
+    if (typeof input.description === "string") title = input.description;
+  } else if (
+    input.action === "message" &&
+    typeof input.agent === "string" &&
+    typeof input.message === "string"
+  ) {
+    prompt = input.message;
+    title = input.agent;
+  } else {
+    return [];
+  }
+
+  const contentText = fxToolContentTexts(call)[0];
+  const rawOutputText =
+    typeof call.rawOutput === "string"
+      ? call.rawOutput
+      : isRecord(call.rawOutput) && typeof call.rawOutput.content === "string"
+        ? call.rawOutput.content
+        : undefined;
+  const outputText = contentText ?? rawOutputText;
+  const outcome = outputText !== undefined ? fxSubagentOutcome(outputText) : undefined;
+  const parsedError = outputText !== undefined ? parseFxErrorText(outputText) : undefined;
+  const state =
+    call.status === "cancelled" || fxToolCallWasCancelled(call)
+      ? ("interrupted" as const)
+      : call.status === "failed"
+        ? ("failed" as const)
+        : call.status === "completed" && input.mode !== "background"
+          ? outcome?.ok === false
+            ? ("failed" as const)
+            : ("completed" as const)
+          : ("started" as const);
+  const result = state === "started" ? undefined : (outcome?.result ?? parsedError ?? outputText);
+  return [
+    {
+      key: call.id,
+      kind: "subagent",
+      originCallId: call.id,
+      prompt,
+      state,
+      ...(title ? { title } : {}),
+      ...(typeof input.model === "string" ? { model: input.model } : {}),
+      ...(result !== undefined && result !== null ? { result } : {}),
+    },
+  ];
+}
 
 interface BuiltInFxBackend {
   readonly id: string;

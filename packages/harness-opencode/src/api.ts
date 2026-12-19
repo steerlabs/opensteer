@@ -1,21 +1,28 @@
+import type { ProviderProtocolLogger } from "@opensteer/harness";
+import { debuglog } from "node:util";
 import { z } from "zod";
 import { OpencodeProtocolError } from "./failures.js";
 import { requestJson, type OpencodeHttpOptions } from "./http.js";
 import {
   credential,
   dictionary,
+  fillCompactionRecent,
   form,
-  historyPage,
+  historyMessage,
   inbox,
   job,
   modelInfo,
+  parseHistoryPage,
   parseOpencode,
   permissionRequest,
   sessionInfo,
   type HistoryMessage,
   type ModelRef,
+  type SkippedHistoryItem,
 } from "./protocol.js";
 import type { OpencodePermissionRule } from "./configuration.js";
+
+const debug = debuglog("opensteer:opencode");
 
 const data = <T extends z.ZodType>(value: T) =>
   z.looseObject({ data: value }).transform((result): z.output<T> => result.data as z.output<T>);
@@ -30,27 +37,36 @@ export interface Prompt {
   readonly files?: readonly { readonly uri: string; readonly name?: string }[];
   readonly delivery?: "steer" | "queue";
 }
+
+export interface OpencodeRemoteMcpConfig {
+  readonly type: "remote";
+  readonly url: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly oauth?: false;
+  readonly codemode?: false;
+  readonly timeout?: {
+    readonly startup?: number;
+    readonly catalog?: number;
+    readonly execution?: number;
+  };
+}
+
 export type OpencodeFormAnswer = string | string[] | number | boolean;
 type Query = Record<string, string | number | boolean | undefined>;
+
+export interface OpencodeApiLimits {
+  readonly requestTimeoutMs?: number;
+  readonly maxResponseBytes?: number;
+  readonly protocolLogger?: ProviderProtocolLogger;
+  readonly onSkippedHistoryItem?: (item: SkippedHistoryItem) => void;
+}
 
 export class OpencodeApi {
   private readonly connection: OpencodeHttpOptions;
   readonly directory: string | undefined;
-  private readonly limits:
-    | {
-        readonly requestTimeoutMs?: number;
-        readonly maxResponseBytes?: number;
-      }
-    | undefined;
+  private readonly limits: OpencodeApiLimits | undefined;
 
-  constructor(
-    connection: OpencodeHttpOptions,
-    directory?: string,
-    limits?: {
-      readonly requestTimeoutMs?: number;
-      readonly maxResponseBytes?: number;
-    },
-  ) {
+  constructor(connection: OpencodeHttpOptions, directory?: string, limits?: OpencodeApiLimits) {
     this.connection = connection;
     this.directory = directory;
     this.limits = limits;
@@ -67,6 +83,40 @@ export class OpencodeApi {
     );
   }
 
+  withProtocolLogger(protocolLogger: ProviderProtocolLogger): OpencodeApi {
+    return new OpencodeApi(this.connection, this.directory, {
+      ...this.limits,
+      protocolLogger,
+    });
+  }
+
+  async #requestRaw(
+    method: string,
+    route: string,
+    body?: unknown,
+    query?: Query,
+    timeoutMs?: number,
+    headerTimeoutMs?: number,
+  ): Promise<unknown> {
+    const url = new URL(`/api${route}`, this.connection.baseUrl);
+    if (this.directory) url.searchParams.set("location[directory]", this.directory);
+    for (const [key, value] of Object.entries(query ?? {})) {
+      if (value !== undefined) url.searchParams.set(key, String(value));
+    }
+    if (method !== "GET") {
+      this.limits?.protocolLogger?.logOutgoing(`${method} ${route}`, {
+        ...(query ? { query } : {}),
+        ...(body !== undefined ? { body } : {}),
+      });
+    }
+    return requestJson(this.connection, method, url.href, {
+      body,
+      timeoutMs: timeoutMs ?? this.limits?.requestTimeoutMs,
+      headerTimeoutMs,
+      maxBytes: this.limits?.maxResponseBytes,
+    });
+  }
+
   async #call<T>(
     method: string,
     route: string,
@@ -76,17 +126,7 @@ export class OpencodeApi {
     timeoutMs?: number,
     headerTimeoutMs?: number,
   ): Promise<T> {
-    const url = new URL(`/api${route}`, this.connection.baseUrl);
-    if (this.directory) url.searchParams.set("location[directory]", this.directory);
-    for (const [key, value] of Object.entries(query ?? {})) {
-      if (value !== undefined) url.searchParams.set(key, String(value));
-    }
-    const response = await requestJson(this.connection, method, url.href, {
-      body,
-      timeoutMs: timeoutMs ?? this.limits?.requestTimeoutMs,
-      headerTimeoutMs,
-      maxBytes: this.limits?.maxResponseBytes,
-    });
+    const response = await this.#requestRaw(method, route, body, query, timeoutMs, headerTimeoutMs);
     return parseOpencode(schema, response, `${method} ${route}`);
   }
 
@@ -127,6 +167,26 @@ export class OpencodeApi {
           }),
         ),
       ),
+    );
+  }
+  addMcp(server: string, config: OpencodeRemoteMcpConfig) {
+    return this.#call(
+      "PUT",
+      `/experimental/mcp/${encodeURIComponent(server)}`,
+      success,
+      { config },
+      undefined,
+      requestReplyTimeoutMs,
+    );
+  }
+  removeMcp(server: string) {
+    return this.#call(
+      "DELETE",
+      `/experimental/mcp/${encodeURIComponent(server)}`,
+      success,
+      undefined,
+      undefined,
+      requestReplyTimeoutMs,
     );
   }
 
@@ -242,11 +302,31 @@ export class OpencodeApi {
     );
   }
 
-  messages(id: string, cursor?: string, limit = 50) {
-    return this.#call("GET", `${path(id)}/message`, historyPage, undefined, {
+  async messages(id: string, cursor?: string, limit = 50) {
+    const raw = await this.#requestRaw("GET", `${path(id)}/message`, undefined, {
       limit,
       ...(cursor === undefined ? { order: "desc" } : { cursor }),
     });
+    return parseHistoryPage(raw, (skipped) => {
+      this.limits?.onSkippedHistoryItem?.(skipped);
+      this.limits?.protocolLogger?.logMeta("history.item_skipped", {
+        sessionId: id,
+        ...skipped,
+      });
+      debug("Skipped unparseable OpenCode history item %o", { sessionId: id, ...skipped });
+    });
+  }
+  async message(id: string, messageId: string): Promise<HistoryMessage> {
+    const raw = await this.#requestRaw(
+      "GET",
+      `${path(id)}/message/${encodeURIComponent(messageId)}`,
+    );
+    const wrapped = parseOpencode(data(z.unknown()), raw, `GET ${path(id)}/message/${messageId}`);
+    return parseOpencode(
+      historyMessage,
+      fillCompactionRecent(wrapped),
+      `GET ${path(id)}/message/${messageId}`,
+    );
   }
   async *paginateMessages(id: string): AsyncIterable<HistoryMessage> {
     let cursor: string | undefined;

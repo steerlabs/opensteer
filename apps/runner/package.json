@@ -26,6 +26,7 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "catalog:",
     "@anthropic-ai/sdk": "0.116.0",
+    "@cursor/sdk": "catalog:",
     "@earendil-works/pi-coding-agent": "catalog:",
     "@modelcontextprotocol/sdk": "1.32.0",
     "@openai/codex": "catalog:",

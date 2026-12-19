@@ -1,41 +1,170 @@
 import { Connection, MspError, ProtocolError, type DuplexTransport } from "@muse-code/sdk";
-import type { HarnessProcessLaunchWrapper, SupervisedProcess } from "@opensteer/harness";
-import { spawnSupervised } from "@opensteer/harness";
+import {
+  createStderrTailCollector,
+  noopProtocolLogger,
+  spawnSupervised,
+  waitForStderrTail,
+  type HarnessProcessLaunchWrapper,
+  type ProviderProtocolLogger,
+  type StderrTailCollector,
+  type SupervisedProcess,
+} from "@opensteer/harness";
+import { engineDiagnosticSecrets } from "@opensteer/shared/safeMessage";
 import { z } from "zod";
 import type {
+  ApprovalDecideParams,
   ApprovalDecideResult,
+  ApprovalListPendingParams,
   ApprovalRequestParams,
+  ApprovalUpdatedParams,
+  InitializeParams,
   InitializeResult,
   Item,
+  ItemReadOutputParams,
+  ModelListParams,
   ModelListResult,
+  SessionCompactParams,
+  SessionForkParams,
+  SessionLeaveParams,
+  SessionListParams,
+  SessionReadParams,
+  SessionRenameParams,
+  SessionResumeParams,
   SessionResumeResult,
+  SessionSetApprovalModeParams,
   SessionSetApprovalModeResult,
+  SessionSetModelParams,
+  SessionSetReasoningEffortParams,
+  SessionStartParams,
   SessionStartResult,
+  SubagentOwnerReasonParams,
   SubscriptionUsage,
+  TurnCancelParams,
   TurnCompletedParams,
+  TurnInterruptParams,
   TurnStartParams,
   TurnStartResult,
+  TurnSteerParams,
   TurnSteerResult,
   TurnUnqueueParams,
+  UserInputAnswerParams,
+  UserInputCancelParams,
+  UserInputClarifyParams,
+  UserInputInterruptParams,
   UserInputRequestParams,
+  ViewPageParams,
+  ViewSubscribeParams,
+  ViewUnsubscribeParams,
+  WorkflowCancelParams,
+  WorkflowPauseParams,
+  WorkflowResumeParams,
 } from "./generated/msp.js";
 
 export type {
   ApprovalChoice,
+  ApprovalDecideParams,
+  ApprovalDecideResult,
   ApprovalRequestParams,
+  ApprovalResolvedParams,
+  ApprovalUpdatedParams,
+  InitializeParams,
+  InitializeResult,
   Item,
+  ItemReadOutputParams,
   ModelCatalogEntry,
+  ModelListParams,
   ModelListResult,
   ReasoningEffort,
+  SessionConfig,
   SessionMcpServerConfig,
+  SessionResumeParams,
+  SessionResumeResult,
+  SessionSetApprovalModeParams,
+  SessionSetModelParams,
+  SessionStartParams,
+  SessionStartResult,
   SubscriptionUsage,
   TokenUsage,
   TurnCompletedParams,
   TurnInputPart,
+  TurnInterruptParams,
+  TurnStartParams,
+  TurnStartResult,
+  TurnSteerParams,
+  TurnSteerResult,
+  TurnUnqueueParams,
+  UserInputAnswer,
+  UserInputAnswerParams,
   UserInputQuestion,
   UserInputRequestParams,
+  UserInputSettledParams,
+  ViewGapParams,
+  WorkflowCancelParams,
   WorkflowChild,
 } from "./generated/msp.js";
+
+export const defaultMuseRequestTimeoutMs = 30_000;
+export const defaultMuseInterruptTimeoutMs = 3_000;
+
+/** Strictly typed MSP query/request methods (no `commandId`). */
+export interface MuseRequestParamsMap {
+  readonly initialize: InitializeParams;
+  readonly "approval/listPending": ApprovalListPendingParams;
+  readonly "item/readOutput": ItemReadOutputParams;
+  readonly "model/list": ModelListParams;
+  readonly "session/list": SessionListParams;
+  readonly "session/read": SessionReadParams;
+  readonly "usage/read": Record<string, never>;
+  /** Experimental MSP method (ADR 32563 D6); takes empty params. */
+  readonly "usage/refresh": Record<string, never>;
+  readonly "view/page": ViewPageParams;
+  readonly "view/subscribe": ViewSubscribeParams;
+  readonly "view/unsubscribe": ViewUnsubscribeParams;
+}
+
+export type MuseRequestMethod = keyof MuseRequestParamsMap;
+
+/** Strictly typed MSP command methods (auto-supplied `commandId`). */
+export interface MuseCommandParamsMap {
+  readonly "approval/decide": Omit<ApprovalDecideParams, "commandId">;
+  readonly "session/compact": Omit<SessionCompactParams, "commandId">;
+  readonly "session/fork": Omit<SessionForkParams, "commandId">;
+  readonly "session/leave": Omit<SessionLeaveParams, "commandId">;
+  readonly "session/rename": Omit<SessionRenameParams, "commandId">;
+  readonly "session/resume": Omit<SessionResumeParams, "commandId">;
+  readonly "session/setApprovalMode": Omit<SessionSetApprovalModeParams, "commandId">;
+  readonly "session/setModel": Omit<SessionSetModelParams, "commandId">;
+  readonly "session/setReasoningEffort": Omit<SessionSetReasoningEffortParams, "commandId">;
+  readonly "session/start": Omit<SessionStartParams, "commandId">;
+  readonly "subagent/interrupt": Omit<SubagentOwnerReasonParams, "commandId">;
+  readonly "subagent/stop": Omit<SubagentOwnerReasonParams, "commandId">;
+  readonly "turn/cancel": Omit<TurnCancelParams, "commandId">;
+  readonly "turn/interrupt": Omit<TurnInterruptParams, "commandId">;
+  readonly "turn/start": Omit<TurnStartParams, "commandId">;
+  readonly "turn/steer": Omit<TurnSteerParams, "commandId">;
+  readonly "turn/unqueue": Omit<TurnUnqueueParams, "commandId">;
+  readonly "userInput/answer": Omit<UserInputAnswerParams, "commandId">;
+  readonly "userInput/cancel": Omit<UserInputCancelParams, "commandId">;
+  readonly "userInput/clarify": Omit<UserInputClarifyParams, "commandId">;
+  readonly "userInput/interrupt": Omit<UserInputInterruptParams, "commandId">;
+  readonly "workflow/cancel": Omit<WorkflowCancelParams, "commandId">;
+  readonly "workflow/pause": Omit<WorkflowPauseParams, "commandId">;
+  readonly "workflow/resume": Omit<WorkflowResumeParams, "commandId">;
+}
+
+export type MuseCommandMethod = keyof MuseCommandParamsMap;
+
+export class MuseRequestTimeoutError extends Error {
+  readonly method: string;
+  readonly timeoutMs: number;
+
+  constructor(method: string, timeoutMs: number, message = `Muse Code ${method} timed out`) {
+    super(message);
+    this.name = "MuseRequestTimeoutError";
+    this.method = method;
+    this.timeoutMs = timeoutMs;
+  }
+}
 
 const nonEmptyString = z.string().min(1);
 const nonnegativeInteger = z.number().int().nonnegative();
@@ -84,7 +213,10 @@ export const MuseSessionStartResultSchema = z.looseObject({
 });
 
 export const MuseSessionResumeResultSchema = z.looseObject({
-  history: z.looseObject({}),
+  history: z.looseObject({
+    mode: z.string().optional(),
+    noneReason: z.string().optional(),
+  }),
   pendingRequests: z.array(z.unknown()),
   session: museSessionSchema,
   viewCursor: z.string(),
@@ -209,42 +341,63 @@ export const MuseTurnCompletedSchema = z.looseObject({
   usage: museTokenUsageSchema.optional(),
 });
 
+const museApprovalChoiceSchema = z.looseObject({
+  acceptsFeedback: z.boolean().optional(),
+  choiceId: nonEmptyString,
+  decision: nonEmptyString,
+  label: z.string(),
+  scope: z.string(),
+});
+
+const museApprovalRequirementRefSchema = z.looseObject({
+  approvalId: nonEmptyString,
+  sourceIndex: nonnegativeInteger,
+});
+
+const museApprovalSubagentOriginSchema = z.looseObject({
+  childRunId: nonEmptyString,
+  childSessionId: nonEmptyString,
+  subagentId: nonEmptyString,
+});
+
+const museApprovalSubjectSchema = z.looseObject({
+  access: z.string().optional(),
+  command: z.string().optional(),
+  host: z.string().optional(),
+  kind: z.string(),
+  path: z.string().optional(),
+  target: z.string().optional(),
+});
+
 export const MuseApprovalRequestSchema = z.looseObject({
   approvalId: nonEmptyString,
-  availableChoices: z.array(
-    z.looseObject({
-      acceptsFeedback: z.boolean().optional(),
-      choiceId: nonEmptyString,
-      decision: nonEmptyString,
-      label: z.string(),
-      scope: z.string(),
-    }),
-  ),
-  currentRequirementId: z.looseObject({
-    approvalId: nonEmptyString,
-    sourceIndex: z.number().int().nonnegative(),
-  }),
+  availableChoices: z.array(museApprovalChoiceSchema),
+  currentRequirementId: museApprovalRequirementRefSchema,
   itemId: nonEmptyString,
   rawArgs: z.string(),
   sessionId: nonEmptyString,
-  subagentOrigin: z
-    .looseObject({
-      childRunId: nonEmptyString,
-      childSessionId: nonEmptyString,
-      subagentId: nonEmptyString,
-    })
-    .optional(),
-  subject: z.looseObject({
-    access: z.string().optional(),
-    command: z.string().optional(),
-    host: z.string().optional(),
-    kind: z.string(),
-    path: z.string().optional(),
-    target: z.string().optional(),
-  }),
+  subagentOrigin: museApprovalSubagentOriginSchema.optional(),
+  subject: museApprovalSubjectSchema,
   toolCallId: nonEmptyString,
   toolName: nonEmptyString,
   turnId: nonEmptyString,
+});
+
+export const MuseApprovalUpdatedSchema = z.looseObject({
+  approvalId: nonEmptyString,
+  availableChoices: z.array(museApprovalChoiceSchema),
+  change: z.looseObject({ kind: z.string() }).optional(),
+  currentRequirementId: museApprovalRequirementRefSchema,
+  sessionId: nonEmptyString,
+  subagentOrigin: museApprovalSubagentOriginSchema.optional(),
+  subject: museApprovalSubjectSchema,
+});
+
+export const MuseApprovalResolvedSchema = z.looseObject({
+  approvalId: nonEmptyString,
+  decision: z.string().optional(),
+  sessionId: nonEmptyString.optional(),
+  turnId: z.string().optional(),
 });
 
 export const MuseUserInputRequestSchema = z.looseObject({
@@ -269,6 +422,24 @@ export const MuseUserInputRequestSchema = z.looseObject({
   toolName: nonEmptyString,
   turnId: nonEmptyString,
   userInputId: nonEmptyString,
+});
+
+export const MuseUserInputSettledSchema = z.looseObject({
+  outcome: z.string().optional(),
+  sessionId: nonEmptyString.optional(),
+  userInputId: nonEmptyString,
+});
+
+export const MuseViewGapSchema = z.looseObject({
+  after: z.string(),
+  next: z.string(),
+  sessionId: nonEmptyString,
+});
+
+export const MuseSessionViewHealthChangedSchema = z.looseObject({
+  health: nonEmptyString,
+  noneReason: z.string().optional(),
+  sessionId: nonEmptyString,
 });
 
 export const MuseSubscriptionUsageSchema = z.looseObject({
@@ -302,7 +473,10 @@ export interface MuseHostOptions {
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
   readonly executable: string;
+  readonly interruptTimeoutMs?: number;
+  readonly protocolLogger?: ProviderProtocolLogger;
   readonly requestedCapabilities?: readonly string[];
+  readonly requestTimeoutMs?: number;
   /** Opts this connection into experimental MSP methods (`usage/refresh`). */
   readonly experimentalApi?: boolean;
   readonly signal?: AbortSignal;
@@ -313,72 +487,162 @@ export interface MuseHostOptions {
   readonly wrapProcessLaunch: HarnessProcessLaunchWrapper;
 }
 
-/** A supervised Muse host using the SDK's unpatched transport-only connection. */
+/** A supervised Muse host using the SDK's transport-only connection with typed, bounded RPCs. */
 export class MuseHost {
   readonly connection: Connection;
   readonly exited: SupervisedProcess["exited"];
   readonly initializeResult: InitializeResult;
+  readonly stderrTail: StderrTailCollector;
   readonly #process: SupervisedProcess;
+  readonly #requestTimeoutMs: number;
+  readonly #interruptTimeoutMs: number;
+  readonly #protocolLogger: ProviderProtocolLogger;
+  readonly #markForceClose: () => void;
   #closePromise: Promise<void> | undefined;
 
   private constructor(
     process: SupervisedProcess,
     connection: Connection,
     initializeResult: InitializeResult,
+    stderrTail: StderrTailCollector,
+    options: {
+      readonly interruptTimeoutMs: number;
+      readonly markForceClose: () => void;
+      readonly protocolLogger: ProviderProtocolLogger;
+      readonly requestTimeoutMs: number;
+    },
   ) {
     this.#process = process;
     this.connection = connection;
     this.initializeResult = initializeResult;
+    this.stderrTail = stderrTail;
     this.exited = process.exited;
+    this.#requestTimeoutMs = options.requestTimeoutMs;
+    this.#interruptTimeoutMs = options.interruptTimeoutMs;
+    this.#protocolLogger = options.protocolLogger;
+    this.#markForceClose = options.markForceClose;
   }
 
   static async open(options: MuseHostOptions): Promise<MuseHost> {
+    const protocolLogger = options.protocolLogger ?? noopProtocolLogger;
+    const requestTimeoutMs = options.requestTimeoutMs ?? defaultMuseRequestTimeoutMs;
+    const interruptTimeoutMs = options.interruptTimeoutMs ?? defaultMuseInterruptTimeoutMs;
     const launch = options.wrapProcessLaunch({
       args: options.args,
       cwd: options.cwd,
       environment: options.environment,
       executable: options.executable,
     });
-    const process = spawnSupervised({
-      ...launch,
-      ...(options.maxOutputBytes === undefined
-        ? { output: "raw" }
-        : { maxOutputBytes: options.maxOutputBytes }),
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
+    const process =
+      launch.start?.(options.signal) ??
+      spawnSupervised({
+        ...launch,
+        ...(options.maxOutputBytes === undefined
+          ? { output: "raw" }
+          : { maxOutputBytes: options.maxOutputBytes }),
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
     process.child.stdin.on("error", () => undefined);
-    void drain(process.stderr);
-    const transport = supervisedTransport(process);
+    const stderrTail = createStderrTailCollector(process.stderr, {
+      protocolLogger,
+      secrets: engineDiagnosticSecrets(launch.environment),
+    });
+    let forceClose = false;
+    const transport = supervisedTransport(process, () => forceClose);
     const connection = new Connection(transport);
-    connection.onNotification((notification) =>
-      options.onNotification(notification.method, notification.params),
-    );
-    connection.onServerRequest((request) =>
-      options.onServerRequest(request.method, request.params),
-    );
-    connection.onProtocolError(options.onProtocolError);
+    connection.onNotification((notification) => {
+      if (notification.method !== "item/delta") {
+        protocolLogger.logIncoming(notification.method, notification.params);
+      }
+      try {
+        options.onNotification(notification.method, notification.params);
+      } catch (error) {
+        protocolLogger.logMeta("notification.handler_error", {
+          error: error instanceof Error ? error.message : String(error),
+          method: notification.method,
+          params: notification.params,
+        });
+      }
+    });
+    connection.onServerRequest(async (request) => {
+      protocolLogger.logIncoming(request.method, request.params);
+      return options.onServerRequest(request.method, request.params);
+    });
+    connection.onProtocolError((error) => {
+      protocolLogger.logMeta("protocol.error", {
+        ...(error.line === undefined ? {} : { line: error.line }),
+        message: error.message,
+      });
+      options.onProtocolError(error);
+    });
     try {
+      const initParams: InitializeParams = {
+        capabilities: {
+          ...(options.experimentalApi ? { experimentalApi: true } : {}),
+          requestedCapabilities: [...(options.requestedCapabilities ?? ["sessionMcp"])],
+        },
+        clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
+      };
+      protocolLogger.logOutgoing("initialize", initParams);
       const raw = await deadline(
-        connection.request("initialize", {
-          capabilities: {
-            ...(options.experimentalApi ? { experimentalApi: true } : {}),
-            requestedCapabilities: [...(options.requestedCapabilities ?? ["sessionMcp"])],
-          },
-          clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
-        }),
+        connection.request("initialize", toWireRecord(initParams)),
         options.startupTimeoutMs,
-        "Muse Code initialization timed out",
+        () =>
+          new MuseRequestTimeoutError(
+            "initialize",
+            options.startupTimeoutMs,
+            "Muse Code initialization timed out",
+          ),
       );
       const initializeResult = MuseInitializeResultSchema.parse(raw) as unknown as InitializeResult;
       if (initializeResult.schema.version !== 1) {
         throw new ProtocolError("Muse Code returned an unsupported MSP schema version");
       }
+      protocolLogger.logOutgoing("initialized");
       connection.notify("initialized");
-      await connection.flush();
-      return new MuseHost(process, connection, initializeResult);
+      await deadline(
+        connection.flush(),
+        options.startupTimeoutMs,
+        () =>
+          new MuseRequestTimeoutError(
+            "initialized",
+            options.startupTimeoutMs,
+            "Muse Code initialization flush timed out",
+          ),
+      );
+      return new MuseHost(process, connection, initializeResult, stderrTail, {
+        interruptTimeoutMs,
+        markForceClose: () => {
+          forceClose = true;
+        },
+        protocolLogger,
+        requestTimeoutMs,
+      });
     } catch (error) {
+      forceClose = true;
       await connection.close().catch(() => undefined);
       await process.terminate(0).catch(() => undefined);
+      const stderr = await waitForStderrTail(stderrTail, 250);
+      const detail = collapseStderrTail(stderr);
+      if (detail && error instanceof Error && !(error instanceof MspError)) {
+        protocolLogger.logMeta("startup.failed", {
+          error: error.message,
+          stderr: detail,
+        });
+        if (!error.message.includes(detail)) {
+          if (error instanceof MuseRequestTimeoutError) {
+            throw new MuseRequestTimeoutError(
+              error.method,
+              error.timeoutMs,
+              `${error.message}: ${detail}`,
+            );
+          }
+          if (error instanceof ProtocolError) {
+            throw new ProtocolError(`${error.message}: ${detail}`, error.line);
+          }
+          throw new Error(`${error.message}: ${detail}`, { cause: error });
+        }
+      }
       throw error;
     }
   }
@@ -387,33 +651,84 @@ export class MuseHost {
     return this.connection.mintCommandId();
   }
 
-  async request(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
-    return this.connection.request(method, params);
-  }
-
-  async command(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const commandId = this.mintCommandId();
-    return this.connection.request(method, { ...params, commandId });
-  }
-
-  async startTurn(params: Omit<TurnStartParams, "commandId">): Promise<Record<string, unknown>> {
-    const commandId = this.mintCommandId();
-    return this.connection.command("turn/start", params, {
-      commandId,
-      maxAttempts: 3,
-      retryDelay: async () => undefined,
+  async request<M extends MuseRequestMethod>(
+    method: M,
+    params: MuseRequestParamsMap[M],
+    options?: { readonly timeoutMs?: number },
+  ): Promise<Record<string, unknown>> {
+    const timeoutMs = options?.timeoutMs ?? this.#requestTimeoutMs;
+    this.#protocolLogger.logOutgoing(method, params);
+    return deadline(this.connection.request(method, toWireRecord(params)), timeoutMs, () => {
+      this.#protocolLogger.logMeta("rpc.timeout", { method, timeoutMs });
+      return new MuseRequestTimeoutError(method, timeoutMs);
     });
   }
 
-  unqueueTurn(params: Omit<TurnUnqueueParams, "commandId">): Promise<Record<string, unknown>> {
-    return deadline(this.command("turn/unqueue", params), 2_000, "Muse Code unqueue timed out");
+  async command<M extends MuseCommandMethod>(
+    method: M,
+    params: MuseCommandParamsMap[M],
+    options?: { readonly commandId?: string; readonly timeoutMs?: number },
+  ): Promise<Record<string, unknown>> {
+    const commandId = options?.commandId ?? this.mintCommandId();
+    const timeoutMs = options?.timeoutMs ?? this.#requestTimeoutMs;
+    this.#protocolLogger.logOutgoing(method, { ...params, commandId });
+    return deadline(
+      this.connection.command(method, toWireRecord(params), {
+        commandId,
+        maxAttempts: 1,
+      }),
+      timeoutMs,
+      () => {
+        this.#protocolLogger.logMeta("rpc.timeout", { method, timeoutMs });
+        return new MuseRequestTimeoutError(method, timeoutMs);
+      },
+    );
   }
 
-  interruptTurn(params: { readonly sessionId: string; readonly turnId: string }): Promise<unknown> {
-    return deadline(this.command("turn/interrupt", params), 2_000, "Muse Code interrupt timed out");
+  async startTurn(
+    params: Omit<TurnStartParams, "commandId">,
+    options?: { readonly commandId?: string; readonly timeoutMs?: number },
+  ): Promise<Record<string, unknown>> {
+    const commandId = options?.commandId ?? this.mintCommandId();
+    const timeoutMs = options?.timeoutMs ?? this.#requestTimeoutMs;
+    this.#protocolLogger.logOutgoing("turn/start", { ...params, commandId });
+    return deadline(
+      this.connection.command("turn/start", toWireRecord(params), {
+        commandId,
+        maxAttempts: 3,
+        retryDelay: async () => undefined,
+      }),
+      timeoutMs,
+      () => {
+        this.#protocolLogger.logMeta("rpc.timeout", { method: "turn/start", timeoutMs });
+        return new MuseRequestTimeoutError("turn/start", timeoutMs);
+      },
+    );
   }
 
-  close(): Promise<void> {
+  unqueueTurn(
+    params: Omit<TurnUnqueueParams, "commandId">,
+    options?: { readonly timeoutMs?: number },
+  ): Promise<Record<string, unknown>> {
+    return this.command("turn/unqueue", params, {
+      timeoutMs: options?.timeoutMs ?? this.#interruptTimeoutMs,
+    });
+  }
+
+  interruptTurn(
+    params: Omit<TurnInterruptParams, "commandId">,
+    options?: { readonly timeoutMs?: number },
+  ): Promise<Record<string, unknown>> {
+    return this.command("turn/interrupt", params, {
+      timeoutMs: options?.timeoutMs ?? this.#interruptTimeoutMs,
+    });
+  }
+
+  close(options?: { readonly force?: boolean }): Promise<void> {
+    if (options?.force) {
+      this.#markForceClose();
+      void this.#process.terminate(0).catch(() => undefined);
+    }
     this.#closePromise ??= this.connection
       .close()
       .catch(() => undefined)
@@ -422,7 +737,14 @@ export class MuseHost {
   }
 }
 
-function supervisedTransport(process: SupervisedProcess): DuplexTransport {
+function toWireRecord<T extends object>(value: T): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value));
+}
+
+function supervisedTransport(
+  process: SupervisedProcess,
+  isForceClose: () => boolean,
+): DuplexTransport {
   return {
     incoming: decodeUtf8(process.stdout),
     write: async (chunk) => {
@@ -432,17 +754,27 @@ function supervisedTransport(process: SupervisedProcess): DuplexTransport {
       });
     },
     close: async (flushed) => {
-      await deadline(flushed ?? Promise.resolve(), 10_000, "Muse Code output did not flush").catch(
-        () => undefined,
-      );
+      if (!isForceClose()) {
+        await deadline(
+          flushed ?? Promise.resolve(),
+          2_000,
+          () => new Error("Muse Code output did not flush"),
+        ).catch(() => undefined);
+      }
       if (!process.child.stdin.destroyed && !process.child.stdin.writableEnded) {
         await new Promise<void>((resolve) => {
           process.child.stdin.end(() => resolve());
         }).catch(() => undefined);
       }
-      await deadline(process.exited, 10_000, "Muse Code did not exit").catch(async () => {
+      if (isForceClose()) {
         await process.terminate(0);
-      });
+        return;
+      }
+      await deadline(process.exited, 2_000, () => new Error("Muse Code did not exit")).catch(
+        async () => {
+          await process.terminate(0);
+        },
+      );
     },
   };
 }
@@ -457,16 +789,14 @@ async function* decodeUtf8(output: AsyncIterable<Buffer>): AsyncIterable<string>
   if (trailing) yield trailing;
 }
 
-async function drain(output: AsyncIterable<Buffer>): Promise<void> {
-  for await (const _chunk of output) {
-    // Muse stderr can contain authentication material and is never retained.
-  }
-}
-
-async function deadline<T>(task: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+async function deadline<T>(
+  task: Promise<T>,
+  timeoutMs: number,
+  createError: () => Error,
+): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    timer = setTimeout(() => reject(createError()), timeoutMs);
     timer.unref?.();
   });
   try {
@@ -474,6 +804,12 @@ async function deadline<T>(task: Promise<T>, timeoutMs: number, message: string)
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+export function collapseStderrTail(stderr: string, maxChars = 1_000): string {
+  const collapsed = stderr.replace(/[\r\n]+/gu, " ").trim();
+  if (!collapsed) return "";
+  return collapsed.length > maxChars ? collapsed.slice(-maxChars) : collapsed;
 }
 
 export function parseMuseModelList(value: unknown): ModelListResult {
@@ -514,6 +850,10 @@ export function parseMuseTurnCompleted(value: unknown): TurnCompletedParams {
 
 export function parseMuseApprovalRequest(value: unknown): ApprovalRequestParams {
   return MuseApprovalRequestSchema.parse(value) as unknown as ApprovalRequestParams;
+}
+
+export function parseMuseApprovalUpdated(value: unknown): ApprovalUpdatedParams {
+  return MuseApprovalUpdatedSchema.parse(value) as unknown as ApprovalUpdatedParams;
 }
 
 export function parseMuseUserInputRequest(value: unknown): UserInputRequestParams {

@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { OpensteerError } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
-import { CodexStdioClient } from "./process.js";
+import { initializeCodexClient } from "./app-server.js";
+import { CodexStdioClient, codexTransportDefaults } from "./process.js";
 
 const fakeServer = fileURLToPath(
   new URL("./test-fixtures/fake-codex-app-server.mjs", import.meta.url),
@@ -331,6 +332,126 @@ describe("Codex stdio process", () => {
       });
     } finally {
       await fixture.close();
+    }
+  });
+
+  it("uses T3-parity RPC and initialize timeout defaults", () => {
+    expect(codexTransportDefaults.requestTimeoutMs).toBe(120_000);
+    expect(codexTransportDefaults.initializeTimeoutMs).toBe(30_000);
+  });
+
+  it("logs and ignores stray non-JSON stdout and unknown response IDs without killing the client", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-stray-"));
+    const failure = deferred<OpensteerError>();
+    const lifetime = new AbortController();
+    const warnings: string[] = [];
+    const client = await CodexStdioClient.start({
+      cwd: directory,
+      environment: stringEnvironment({
+        ...process.env,
+        FAKE_CODEX_SCENARIO: "stray-stdout-and-unknown-id",
+      }),
+      launch: { arguments: [fakeServer], executable: process.execPath },
+      log: (_level, event) => {
+        warnings.push(event);
+      },
+      onFailure: failure.resolve,
+      onMethodMessage: () => undefined,
+      signal: lifetime.signal,
+    });
+    try {
+      await initializeCodexClient(client, {
+        capabilities: { experimentalApi: true, requestAttestation: false },
+        clientInfo: { name: "opensteer_test", title: "Opensteer Test", version: "0.0.0" },
+      });
+      await client.request("thread/start", { cwd: directory });
+      await client.request("turn/start", {
+        input: [{ text: "Trigger stray frames", text_elements: [], type: "text" }],
+        threadId: "codex-thread-1",
+      });
+      // Subsequent RPC still succeeds on the same live client.
+      await expect(client.request("config/read", { cwd: directory })).resolves.toBeDefined();
+      expect(client.failed).toBe(false);
+      expect(warnings).toContain("codex.process.stray-stdout");
+      expect(warnings).toContain("codex.process.unknown-response-id");
+    } finally {
+      lifetime.abort();
+      await client.close(0);
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("bounds initialize RPC with initializeTimeoutMs", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-init-timeout-"));
+    const failure = deferred<OpensteerError>();
+    const lifetime = new AbortController();
+    const client = await CodexStdioClient.start({
+      cwd: directory,
+      environment: stringEnvironment({
+        ...process.env,
+        FAKE_CODEX_SCENARIO: "handshake-timeout",
+      }),
+      launch: { arguments: [fakeServer], executable: process.execPath },
+      onFailure: failure.resolve,
+      onMethodMessage: () => undefined,
+      signal: lifetime.signal,
+      transport: { initializeTimeoutMs: 100 },
+    });
+    try {
+      await expect(
+        initializeCodexClient(client, {
+          capabilities: { experimentalApi: true, requestAttestation: false },
+          clientInfo: { name: "opensteer_test", title: "Opensteer Test", version: "0.0.0" },
+        }),
+      ).rejects.toMatchObject({
+        code: "timeout",
+        details: { method: "initialize", timeoutMs: 100 },
+      });
+    } finally {
+      lifetime.abort();
+      await client.close(0);
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("tolerates -32600 Already initialized in initializeCodexClient", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-already-init-"));
+    const failure = deferred<OpensteerError>();
+    const lifetime = new AbortController();
+    const logs: string[] = [];
+    const client = await CodexStdioClient.start({
+      cwd: directory,
+      environment: stringEnvironment({
+        ...process.env,
+        FAKE_CODEX_SCENARIO: "already-initialized",
+      }),
+      launch: { arguments: [fakeServer], executable: process.execPath },
+      onFailure: failure.resolve,
+      onMethodMessage: () => undefined,
+      signal: lifetime.signal,
+    });
+    try {
+      const version = await initializeCodexClient(
+        client,
+        {
+          capabilities: { experimentalApi: true, requestAttestation: false },
+          clientInfo: { name: "opensteer_test", title: "Opensteer Test", version: "0.0.0" },
+        },
+        {
+          log: (_level, event) => {
+            logs.push(event);
+          },
+        },
+      );
+      expect(version).toBeUndefined();
+      expect(logs).toContain("codex.app-server.already-initialized");
+      // Server remains completely usable after tolerating Already initialized.
+      await expect(client.request("config/read", { cwd: directory })).resolves.toBeDefined();
+      expect(client.failed).toBe(false);
+    } finally {
+      lifetime.abort();
+      await client.close(0);
+      await rm(directory, { force: true, recursive: true });
     }
   });
 });

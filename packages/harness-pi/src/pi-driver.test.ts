@@ -31,14 +31,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PiHarnessDriver,
   connectPiMcpServer,
+  isSupportedPiVersion,
   piToolCallTimeoutMs,
   piAccessModeGate,
+  piAccessModeEnv,
   piCommandTools,
   piCompatibleSourceId,
   piExtensionFileName,
+  piExtensionPathEnv,
   piFileChangeTools,
   piInstructions,
   piLoginScriptSource,
+  piMcpTokenEnv,
+  piMcpUrlEnv,
   piNonRetryableLimitPattern,
   piPackageEntryUrl,
   piRetryablePattern,
@@ -77,16 +82,17 @@ afterEach(async () => {
 
 describe("Pi access modes", () => {
   it.each([
-    ["approval-required", piCommandTools, piFileChangeTools],
-    ["auto-accept-edits", piCommandTools, []],
-    ["full-access", [], []],
+    ["approval-required", "approval-required", piCommandTools, piFileChangeTools],
+    ["auto-accept-edits", "auto-accept-edits", piCommandTools, piFileChangeTools],
+    ["full-access", "full-access", [], []],
     // Never declared, because Pi cannot judge "routine"; answered with the
     // strictest gate so a mode that somehow arrived fails closed.
-    ["auto", piCommandTools, piFileChangeTools],
-  ] as const)("gates %s", (accessMode, commandTools, fileChangeTools) => {
+    ["auto", "approval-required", piCommandTools, piFileChangeTools],
+  ] as const)("gates %s", (accessMode, mode, commandTools, fileChangeTools) => {
     expect(piAccessModeGate(accessMode)).toEqual({
       commandTools: [...commandTools],
       fileChangeTools: [...fileChangeTools],
+      mode,
     });
   });
 });
@@ -765,8 +771,11 @@ describe("Pi sessions", () => {
     await fixture.adapter.close();
   });
 
-  it("fails the session when Pi clamps the thinking level it was given", async () => {
+  it("adopts a clamped thinking level returned by Pi instead of failing the session", async () => {
+    const logs: { level: string; message: string; fields?: Record<string, unknown> | undefined }[] =
+      [];
     const fixture = await setup({
+      log: (level, message, fields) => logs.push({ fields, level, message }),
       modelSelection: {
         modelId: "claude-opus-4-8",
         options: { thinking: "low" },
@@ -774,9 +783,20 @@ describe("Pi sessions", () => {
       },
       scenario: "thinking-clamped",
     });
-    await expect(fixture.adapter.startSession(fixture.context)).rejects.toThrow(
-      /selected thinking level high instead of low/u,
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    await session.execute(fixture.turn("Go"));
+    await observer.waitFor("run.completed");
+    expect(logs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          fields: expect.objectContaining({ actual: "high", requested: "low" }),
+          level: "warn",
+          message: expect.stringContaining("clamped thinking level"),
+        }),
+      ]),
     );
+    await session.stop();
     await fixture.adapter.close();
   });
 
@@ -1847,15 +1867,18 @@ describe("Pi configuration", () => {
 // ---------------------------------------------------------------------------
 
 interface SetupOptions {
-  readonly connectMcpServer?: PiMcpConnect;
+  /** Pass `null` to omit injected connectMcpServer and exercise direct HTTP MCP mode. */
+  readonly connectMcpServer?: PiMcpConnect | null;
   readonly executable?: string;
   readonly history?: readonly Message[];
+  readonly log?: import("@opensteer/harness").HarnessLog;
   readonly modelSelection?: {
     readonly modelId: string;
     readonly nativeModelId?: string;
     readonly options: Record<string, string>;
     readonly providerId: string;
   };
+  readonly protocolLogDirectory?: string;
   readonly scenario?: string;
   readonly shutdownGraceMs?: number;
   readonly skills?: readonly { readonly description: string; readonly name: string }[];
@@ -1936,10 +1959,17 @@ async function setup(options: SetupOptions = {}): Promise<Fixture> {
   });
   // A box, so a test can swap the connector after the fixture knows its tokens.
   const connectMcpServer: { value: PiMcpConnect } = {
-    value: options.connectMcpServer ?? fakeMcp(() => ({ content: [], isError: false })),
+    value:
+      options.connectMcpServer === null
+        ? fakeMcp(() => ({ content: [], isError: false }))
+        : (options.connectMcpServer ?? fakeMcp(() => ({ content: [], isError: false }))),
   };
   const driver = testDriver({
-    connectMcpServer: (plan, connectOptions) => connectMcpServer.value(plan, connectOptions),
+    ...(options.connectMcpServer === null
+      ? {}
+      : {
+          connectMcpServer: (plan, connectOptions) => connectMcpServer.value(plan, connectOptions),
+        }),
     ...(options.shutdownGraceMs === undefined ? {} : { shutdownGraceMs: options.shutdownGraceMs }),
     ...(options.startupTimeoutMs ? { startupTimeoutMs: options.startupTimeoutMs } : {}),
     ...(options.executable ? { executable: options.executable } : {}),
@@ -1948,6 +1978,7 @@ async function setup(options: SetupOptions = {}): Promise<Fixture> {
   const adapter = await driver.create({
     config: {},
     instanceId: harnessInstanceId,
+    ...(options.log ? { log: options.log } : {}),
     sourceId: options.sourceId ?? "anthropic",
   });
   const workspacePath = join(directory, "workspace");
@@ -1995,6 +2026,7 @@ async function setup(options: SetupOptions = {}): Promise<Fixture> {
       },
     ),
     platformGuide: "Opensteer platform guide.",
+    ...(options.protocolLogDirectory ? { protocolLogDirectory: options.protocolLogDirectory } : {}),
     providerState: testProviderState(directory, "isolated"),
     signal: new AbortController().signal,
     skills: skills.length > 0 ? { skills } : undefined,
@@ -2073,6 +2105,7 @@ async function startFakeMcpServer(
   token: string,
   tools: readonly string[],
   stall?: "initialize" | "notifications/initialized" | "tools/list",
+  pageSize?: number,
 ): Promise<string> {
   const localRequire = createRequire(import.meta.url);
   const server = spawnSupervised({
@@ -2085,6 +2118,7 @@ async function startFakeMcpServer(
       ),
       OPENSTEER_MCP_TOKEN: token,
       OPENSTEER_MCP_TOOLS: JSON.stringify(tools),
+      ...(pageSize ? { OPENSTEER_MCP_PAGE_SIZE: String(pageSize) } : {}),
       ...(stall ? { OPENSTEER_MCP_STALL: stall } : {}),
       OPENSTEER_MCP_TRANSPORT_MODULE: localRequire.resolve(
         "@modelcontextprotocol/sdk/server/streamableHttp.js",
@@ -2428,4 +2462,468 @@ it("retains tool-result image files without provider base64", async () => {
     await session.stop();
     await fixture.adapter.close();
   }
+});
+
+describe("Pi parity overhaul", () => {
+  it("validates Pi versions with semver ranges instead of exact version equality", async () => {
+    for (const version of ["1.5.0", "1.10.0", "1.10.1", "1.12.3", "v1.11.0", "1.11.0-beta.1"]) {
+      expect(isSupportedPiVersion(version), version).toBe(true);
+    }
+    for (const version of ["0.84.0", "0.85.1", "1.4.9", "1.5.0-alpha.1", "2.0.0", "", "unknown"]) {
+      expect(isSupportedPiVersion(version), version).toBe(false);
+    }
+
+    const newerMinor = await inspectSource("openai", {
+      environment: { FAKE_PI_VERSION: "1.11.2" },
+    });
+    expect(newerMinor?.status).toBe("ready");
+
+    const nextMajor = await inspectSource("openai", {
+      environment: { FAKE_PI_VERSION: "2.0.0" },
+    });
+    expect(nextMajor).toMatchObject({
+      detail: expect.stringContaining(TESTED_PI_VERSION),
+      status: "unavailable",
+    });
+  });
+
+  it("uses direct local HTTP MCP config in the extension when connectMcpServer is not injected, and surfaces handshake mcpError", async () => {
+    const fixture = await setup({ connectMcpServer: null });
+    const session = await fixture.adapter.startSession(fixture.context);
+    await session.stop();
+
+    const captured = await fixture.capture();
+    const launch = captured.find((entry) => entry.fakePiProcess)?.fakePiProcess as JsonRecord;
+    const env = (launch.environment ?? {}) as Record<string, string>;
+    expect(env[piMcpUrlEnv]).toBe(fixture.context.agentTools.url);
+    expect(env[piMcpTokenEnv]).toBe(fixture.context.agentTools.token);
+    expect(env[piAccessModeEnv]).toBe("approval-required");
+    expect(env[piExtensionPathEnv]).toBe(
+      join(fixture.context.threadStateDirectory, piExtensionFileName),
+    );
+    // Extension file on disk still never contains the Bearer token.
+    expect(String(launch.extension)).not.toContain(fixture.context.agentTools.token);
+    expect(String(launch.extension)).toContain('"mcpTransport": "http"');
+    await fixture.adapter.close();
+
+    // Handshake mcpError fails session open cleanly.
+    const failed = await setup({ connectMcpServer: null, scenario: "handshake-mcp-error" });
+    await expect(failed.adapter.startSession(failed.context)).rejects.toThrow(
+      /connection refused/u,
+    );
+    await failed.adapter.close();
+  });
+
+  it("paginates nextCursor, preserves outputSchema, and supports structuredContent fallback and >5 MiB payloads in connectPiMcpServer", async () => {
+    const directory = await temporaryDirectory();
+    const token = "os_secret_paginated";
+    const url = await startFakeMcpServer(
+      directory,
+      token,
+      ["opensteer_a", "opensteer_b", "opensteer_c"],
+      undefined,
+      1,
+    );
+    const connectOptions = { signal: new AbortController().signal, timeoutMs: 10_000 };
+    const connection = await connectPiMcpServer(
+      { name: "opensteer", token, toolNames: ["opensteer_a", "opensteer_b", "opensteer_c"], url },
+      connectOptions,
+    );
+    try {
+      const tools = await connection.listTools(connectOptions);
+      expect(tools.map((tool) => tool.name)).toEqual(["opensteer_a", "opensteer_b", "opensteer_c"]);
+      expect(tools[0]?.outputSchema).toMatchObject({
+        properties: { summary: { type: "string" } },
+        type: "object",
+      });
+
+      const structured = await connection.callTool(
+        "opensteer_a",
+        { query: "structured-only" },
+        new AbortController().signal,
+      );
+      expect(structured).toEqual({
+        content: [
+          {
+            text: JSON.stringify({ ok: true, summary: "opensteer_a:structured" }),
+            type: "text",
+          },
+        ],
+        isError: false,
+        structuredContent: { ok: true, summary: "opensteer_a:structured" },
+      });
+
+      const large = await connection.callTool(
+        "opensteer_b",
+        { query: "large-image" },
+        new AbortController().signal,
+      );
+      expect(large.isError).toBe(false);
+      expect(large.content[1]).toMatchObject({
+        mimeType: "image/png",
+        type: "image",
+      });
+      expect((large.content[1] as { readonly data: string }).data.length).toBe(5 * 1_024 * 1_024);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("buffers steers during compaction and replays them cleanly on compaction_end", async () => {
+    const fixture = await setup({ scenario: "compaction-steer" });
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    const running = session.execute(fixture.turn("Long conversation"));
+    await observer.waitFor("run.compaction");
+
+    // Steer arrives while compaction is active: must buffer and resolve, not reject with conflict.
+    await expect(
+      session.steer!({ input: humanInput("after compaction steer") }),
+    ).resolves.toBeUndefined();
+    await running;
+
+    const compactions = observer.events.filter((event) => event.type === "run.compaction");
+    expect(compactions.map((event) => event.data)).toEqual([
+      { reason: "automatic", status: "running" },
+      { reason: "automatic", status: "created" },
+    ]);
+    expect(assistantTexts(observer.events)).toEqual([
+      "All done.",
+      expect.stringContaining("after compaction steer"),
+    ]);
+    await session.stop();
+    await fixture.adapter.close();
+  });
+
+  it("re-buffers a racing steer rejected by compaction-in-progress and replays it on compaction_end", async () => {
+    const fixture = await setup({ scenario: "compaction-race" });
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    const running = session.execute(fixture.turn("Start"));
+    await observer.waitFor("run.started");
+
+    await expect(session.steer!({ input: humanInput("racing steer") })).resolves.toBeUndefined();
+    await running;
+
+    expect(assistantTexts(observer.events)).toEqual([
+      "All done.",
+      expect.stringContaining("racing steer"),
+    ]);
+    await session.stop();
+    await fixture.adapter.close();
+  });
+
+  it("clears pendingError on auto_compaction_end with willRetry / overflow recovery", async () => {
+    const fixture = await setup({ scenario: "auto-compaction-overflow" });
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    await session.execute(fixture.turn("Huge prompt"));
+    await observer.waitFor("run.completed");
+
+    expect(normalizedTypes(observer.events)).not.toContain("run.failed");
+    const compactions = observer.events.filter((event) => event.type === "run.compaction");
+    expect(compactions.map((event) => event.data)).toEqual([
+      { reason: "automatic", status: "running" },
+      { reason: "automatic", status: "created" },
+    ]);
+    await session.stop();
+    await fixture.adapter.close();
+  });
+
+  it("fast-terminates cleanly on interrupt during compaction instead of hanging 60s", async () => {
+    const fixture = await setup({ scenario: "compaction-interrupt" });
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    const running = session.execute(fixture.turn("Compact me"));
+    await observer.waitFor("run.compaction");
+
+    const startedAt = Date.now();
+    await session.interrupt();
+    await running;
+    const elapsedMs = Date.now() - startedAt;
+    expect(elapsedMs).toBeLessThan(3_000);
+
+    const compactions = observer.events.filter((event) => event.type === "run.compaction");
+    expect(compactions.map((event) => event.data)).toEqual([
+      { reason: "manual", status: "running" },
+      { reason: "manual", status: "stopped" },
+    ]);
+    expect(normalizedTypes(observer.events)).toContain("run.interrupted");
+    expect(normalizedTypes(observer.events)).not.toContain("run.failed");
+    expect(await session.releaseForReuse?.()).toBe(false);
+    await session.stop();
+    await fixture.adapter.close();
+  });
+
+  it("tracks steers FIFO via disposition so extension-transformed steer text never hangs", async () => {
+    const fixture = await setup({ scenario: "transformed-steer" });
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    const running = session.execute(fixture.turn("Initial"));
+    await observer.waitFor("run.started");
+    await session.steer!({ input: humanInput("expand $skill") });
+    await running;
+    expect(normalizedTypes(observer.events).at(-1)).toBe("run.completed");
+    await session.stop();
+    await fixture.adapter.close();
+  });
+
+  it("handles disposition === 'handled' prompts and steers, and settles swallowed steers via get_state probe", async () => {
+    // 1. Slash command prompt returning disposition: "handled" with no agent_settled
+    const handledPrompt = await setup({ scenario: "handled-prompt" });
+    const session1 = await handledPrompt.adapter.startSession(handledPrompt.context);
+    const observer1 = observe(session1.events);
+    await session1.execute(handledPrompt.turn("/status"));
+    await observer1.waitFor("run.completed");
+    await session1.stop();
+    await handledPrompt.adapter.close();
+
+    // 2. Slash command steer returning disposition: "handled"
+    const handledSteer = await setup({ scenario: "handled-steer" });
+    const session2 = await handledSteer.adapter.startSession(handledSteer.context);
+    const observer2 = observe(session2.events);
+    const run2 = session2.execute(handledSteer.turn("Initial"));
+    await observer2.waitFor("run.started");
+    await session2.steer!({ input: humanInput("/clear") });
+    await run2;
+    expect(normalizedTypes(observer2.events).at(-1)).toBe("run.completed");
+    await session2.stop();
+    await handledSteer.adapter.close();
+
+    // 3. Queued steer swallowed by an extension: get_state settle probe finishes cleanly.
+    const swallowed = await setup({ scenario: "swallowed-steer" });
+    const session3 = await swallowed.adapter.startSession(swallowed.context);
+    const observer3 = observe(session3.events);
+    const run3 = session3.execute(swallowed.turn("Initial"));
+    await observer3.waitFor("run.started");
+    await session3.steer!({ input: humanInput("swallowed by extension") });
+    await run3;
+    expect(normalizedTypes(observer3.events).at(-1)).toBe("run.completed");
+    await session3.stop();
+    await swallowed.adapter.close();
+  });
+
+  it("tolerates non-JSON stdout lines and unknown response IDs from user extensions", async () => {
+    const logs: { level: string; message: string }[] = [];
+    const fixture = await setup({
+      log: (level, message) => logs.push({ level, message }),
+      scenario: "non-json-stdout",
+    });
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    await session.execute(fixture.turn("Say hello"));
+    await observer.waitFor("run.completed");
+    expect(logs.some((entry) => entry.message.includes("non-protocol stdout"))).toBe(true);
+    await session.stop();
+    await fixture.adapter.close();
+  });
+
+  it("advertises warmSelection and synchronizes model, thinking, accessMode, and MCP URL/token live across rebind()", async () => {
+    const fixture = await setup({ connectMcpServer: null });
+    expect(fixture.adapter.capabilities.warmSelection).toEqual({
+      model: true,
+      options: ["thinking"],
+    });
+    const session = await fixture.adapter.startSession(fixture.context);
+    try {
+      await session.execute(fixture.turn("Turn 1"));
+      expect(await session.releaseForReuse?.()).toBe(true);
+
+      session.rebind?.({
+        ...fixture.context,
+        accessMode: "full-access",
+        agentTools: {
+          ...fixture.context.agentTools,
+          token: "os_secret_rotated_token",
+          url: "http://127.0.0.1:43210/internal/v1/mcp",
+        },
+        modelSelection: ModelSelectionSchema.parse({
+          modelId: "claude-haiku-4-5",
+          options: { thinking: "medium" },
+          providerId: "anthropic",
+        }),
+      });
+      await session.execute(fixture.turn("Turn 2"));
+
+      const captured = await fixture.capture();
+      expect(captured.filter((entry) => entry.type === "set_model").at(-1)).toMatchObject({
+        modelId: "claude-haiku-4-5",
+        provider: "anthropic",
+      });
+      expect(captured.filter((entry) => entry.type === "set_thinking_level").at(-1)).toMatchObject({
+        level: "medium",
+      });
+      expect(captured.find((entry) => entry.fakePiSync)?.fakePiSync).toEqual({
+        accessMode: "full-access",
+        allowedTools: fixture.context.agentTools.tools,
+        mcpToken: "os_secret_rotated_token",
+        mcpUrl: "http://127.0.0.1:43210/internal/v1/mcp",
+      });
+    } finally {
+      await session.stop();
+      await fixture.adapter.close();
+    }
+  });
+
+  it("serializes concurrent read-modify-write updates to auth.json and settings.json", async () => {
+    const directory = await temporaryDirectory();
+    const providerState = testProviderState(directory, "isolated");
+    const driver = testDriver();
+    const sources = ["anthropic", "openai", "google", "groq", "xai"] as const;
+
+    // 5 concurrent API-key writes to the same auth.json must not clobber each other.
+    await Promise.all(
+      sources.map(async (sourceId) => {
+        const start = await driver.authenticate!(
+          authenticationContext(directory, providerState, sourceId),
+          { methodId: "pi-api-key" },
+        );
+        if (start.status !== "pending") throw new Error("Expected pending");
+        await start.submit?.(`sk-${sourceId}-secret`);
+        expect(await start.result).toEqual({ status: "ready" });
+      }),
+    );
+
+    const authPath = join(providerState.providerHomeDirectory!, "auth.json");
+    const storedAuth = JSON.parse(await readFile(authPath, "utf8")) as Record<string, unknown>;
+    expect(Object.keys(storedAuth).sort()).toEqual([...sources].sort());
+
+    // Concurrent compatible-endpoint startups updating settings.json preserve existing settings & all overrides.
+    const settingsPath = join(providerState.providerHomeDirectory!, "settings.json");
+    await writeFile(settingsPath, JSON.stringify({ theme: "dark" }));
+    const compatDriver = testDriver({
+      connectMcpServer: fakeMcp(() => ({ content: [], isError: false })),
+      fetchModels: async () =>
+        Response.json({
+          data: [
+            { context_length: 32_768, id: "local-a" },
+            { context_length: 65_536, id: "local-b" },
+          ],
+        }),
+    });
+    const baseContext = await setup({ sourceId: "anthropic" });
+    const adapterA = await compatDriver.create({
+      config: {
+        baseUrl: "http://127.0.0.1:11434/v1",
+        models: {
+          "local-a": { contextWindow: 32_768 },
+          "local-b": { contextWindow: 65_536 },
+        },
+        runtime: "generic",
+      },
+      instanceId: createId("harnessInstance") as HarnessInstanceId,
+      sourceId: piCompatibleSourceId,
+    });
+    const adapterB = await compatDriver.create({
+      config: {
+        baseUrl: "http://127.0.0.1:11434/v1",
+        models: {
+          "local-a": { contextWindow: 32_768 },
+          "local-b": { contextWindow: 65_536 },
+        },
+        runtime: "generic",
+      },
+      instanceId: createId("harnessInstance") as HarnessInstanceId,
+      sourceId: piCompatibleSourceId,
+    });
+    const dirA = await temporaryDirectory();
+    const dirB = await temporaryDirectory();
+    const [sessionA, sessionB] = await Promise.all([
+      adapterA.startSession({
+        ...baseContext.context,
+        modelSelection: ModelSelectionSchema.parse({
+          modelId: "local-a",
+          nativeModelId: "local-a",
+          options: {},
+          providerId: "opensteer",
+        }),
+        providerState,
+        threadStateDirectory: join(dirA, "thread-a"),
+      }),
+      adapterB.startSession({
+        ...baseContext.context,
+        modelSelection: ModelSelectionSchema.parse({
+          modelId: "local-b",
+          nativeModelId: "local-b",
+          options: {},
+          providerId: "opensteer",
+        }),
+        providerState,
+        threadStateDirectory: join(dirB, "thread-b"),
+      }),
+    ]);
+    await Promise.all([
+      sessionA.stop(),
+      sessionB.stop(),
+      adapterA.close(),
+      adapterB.close(),
+      baseContext.adapter.close(),
+    ]);
+    const storedSettings = JSON.parse(await readFile(settingsPath, "utf8")) as {
+      theme?: string;
+      compaction?: { modelOverrides?: Record<string, unknown> };
+    };
+    expect(storedSettings.theme).toBe("dark");
+    expect(storedSettings.compaction?.modelOverrides).toHaveProperty("opensteer/local-a");
+    expect(storedSettings.compaction?.modelOverrides).toHaveProperty("opensteer/local-b");
+  });
+
+  it("surfaces user extension errors, reads delta.thinking on thinking_end, adopts rotated sessionFile, and writes redacted protocol logs", async () => {
+    const protocolLogDirectory = await temporaryDirectory();
+    const logs: { level: string; message: string; fields?: Record<string, unknown> | undefined }[] =
+      [];
+
+    // 1. User extension errors are logged & traced rather than silently swallowed.
+    const extFixture = await setup({
+      log: (level, message, fields) => logs.push({ fields, level, message }),
+      protocolLogDirectory,
+      scenario: "person-extensions",
+    });
+    const extSession = await extFixture.adapter.startSession(extFixture.context);
+    await extSession.execute(extFixture.turn("Say hello"));
+    await extSession.stop();
+    await extFixture.adapter.close();
+
+    expect(logs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          fields: expect.objectContaining({ event: "session_start", extension: "theirs" }),
+          level: "warn",
+          message: expect.stringContaining("the person's extension broke"),
+        }),
+      ]),
+    );
+    const logFiles = await readdir(protocolLogDirectory);
+    expect(logFiles.some((name) => name.startsWith("events.pi.") && name.endsWith(".log"))).toBe(
+      true,
+    );
+    const protocolContent = await readFile(join(protocolLogDirectory, logFiles[0]!), "utf8");
+    expect(protocolContent).toContain("user_extension_error");
+    expect(protocolContent).not.toContain(extFixture.context.agentTools.token);
+
+    // 2. thinking_end reads delta.thinking when delta.content is absent.
+    const thinkFixture = await setup({ scenario: "thinking-field" });
+    const thinkSession = await thinkFixture.adapter.startSession(thinkFixture.context);
+    const thinkObserver = observe(thinkSession.events);
+    await thinkSession.execute(thinkFixture.turn("Think"));
+    await thinkObserver.waitFor("run.completed");
+    expect(
+      thinkObserver.events.find((event) => event.type === "reasoning.completed"),
+    ).toMatchObject({
+      data: { text: "final thought from delta.thinking" },
+    });
+    await thinkSession.stop();
+    await thinkFixture.adapter.close();
+
+    // 3. Rotated sessionFile returned by get_state is adopted onto providerSessionReference.
+    const rotateFixture = await setup({ scenario: "rotate-session-file" });
+    const rotateSession = await rotateFixture.adapter.startSession(rotateFixture.context);
+    const initialRef = rotateSession.providerSessionReference;
+    await rotateSession.execute(rotateFixture.turn("Rotate"));
+    expect(rotateSession.providerSessionReference).toBe(
+      initialRef.replace(/\.jsonl$/u, ".rotated.jsonl"),
+    );
+    await rotateSession.stop();
+    await rotateFixture.adapter.close();
+  });
 });

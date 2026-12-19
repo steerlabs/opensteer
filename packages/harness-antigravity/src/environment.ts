@@ -52,11 +52,8 @@ export function antigravityBrowserCommand(
   const command = [helper, "-e", browserHelperSource, "--", "%s"]
     .map(quoteBrowserArgument)
     .join(" ");
-  if (
-    /[\r\n\0]/u.test(helper) ||
-    helper.includes("%s") ||
-    (platform === "win32" && helper.includes(";"))
-  ) {
+  const pathListSeparator = platform === "win32" ? ";" : ":";
+  if (/[\r\n\0]/u.test(helper) || helper.includes("%s") || command.includes(pathListSeparator)) {
     throw new Error(
       "The Opensteer runtime path cannot be used to suppress Antigravity browser launches",
     );
@@ -146,6 +143,8 @@ export async function prepareAntigravityLaunch(input: {
   readonly baseEnvironment: Readonly<Record<string, string>>;
   readonly config: AntigravityHarnessConfig;
   readonly isolateHome?: boolean;
+  /** Optional ACP server log path passed via `--log-file` (used for profile MCP readiness checks). */
+  readonly logFile?: string;
   readonly nodeExecutable: string;
   /** Defaults to this computer; tests name another to check its environment. */
   readonly platform?: NodeJS.Platform;
@@ -214,12 +213,20 @@ export async function prepareAntigravityLaunch(input: {
   set("BROWSER", browserCommand);
   set("ELECTRON_RUN_AS_NODE", "1");
   set("GEMINI_HOME", geminiHome);
+  set("PYTHONUNBUFFERED", "1");
   if (platform === "linux" && !environment.SSL_CERT_FILE && !environment.SSL_CERT_DIR) {
     const caBundle = await systemCaBundle(input.baseEnvironment);
     if (caBundle) set("SSL_CERT_FILE", caBundle);
   }
   return {
-    args: ["acp", "--gemini-dir", geminiHome, "--app-data-dir", "antigravity-acp"],
+    args: [
+      "acp",
+      "--gemini-dir",
+      geminiHome,
+      "--app-data-dir",
+      "antigravity-acp",
+      ...(input.logFile ? ["--log-file", input.logFile] : []),
+    ],
     environment,
     executable: input.runtime.executable,
     profile: {

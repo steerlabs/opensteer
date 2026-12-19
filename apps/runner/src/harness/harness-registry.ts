@@ -69,7 +69,9 @@ export function createHarnessRegistry(
           : undefined;
     // The copy this Runner ships, verified at startup to print exactly this version.
     const shippedVersion =
-      entry.runtime.shape === "installed" || entry.runtime.shape === "downloaded"
+      entry.runtime.shape === "installed" ||
+      entry.runtime.shape === "downloaded" ||
+      entry.runtime.shape === "sdk"
         ? undefined
         : /\d+\.\d+\.\d+/u.exec(entry.runtime.expectedVersion)?.[0];
     // How to update or install the person's copy, and how to read any copy's version.

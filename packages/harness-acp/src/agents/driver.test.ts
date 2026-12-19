@@ -186,9 +186,8 @@ const configOptions=[option("model","first",["first","other"]),option("effortLev
 if(native)configOptions.push(option("mode","ask",["ask","auto","full-access"]));
 createInterface({input:process.stdin}).on("line",line=>{
  const {method,id,params,result}=JSON.parse(line);
- if(id==="permission"&&steerId)send({id:steerId,result:{stopReason:"end_turn"}});
  if(id==="permission")return result?.outcome?.optionId==="once"
-  ?send({id:promptId,result:{stopReason:"end_turn"}})
+  ?update({sessionUpdate:"agent_message_chunk",messageId:"msg-approved",content:{type:"text",text:"approved"}})
   :send({id:promptId,error:{code:-32603,message:"unexpected permission response"}});
  if (id==="challenge") return result.action==="accept"?send({id:loginId,result:{}}):send({id:loginId,error:{code:-32000,message:"cancelled"}});
  const reply=result=>send({id,result});
@@ -219,12 +218,16 @@ createInterface({input:process.stdin}).on("line",line=>{
  if(method==="_session/steer"){
     if(typeof params.message!=="string"||!params.message.includes("adjust"))return reply({queued:false});
     update({sessionUpdate:"session_info_update",_meta:{kiro:{kind:"steering_injected",messageId:"followup"}}});
-    return reply({queued:true,messageId:"followup"});
+    reply({queued:true,messageId:"followup"});
+    if(promptId){const p=promptId;promptId=undefined;setTimeout(()=>send({id:p,result:{stopReason:"end_turn"}}),10);}
+    return;
  }
  if(method==="session/prompt"){
     if(native&&params._meta?.fx?.steer===true){
       appendFileSync("steer.jsonl",JSON.stringify(params)+"\\n");
       steerId=id;
+      if(promptId){const p=promptId;promptId=undefined;send({id:p,result:{stopReason:"cancelled"}});}
+      setTimeout(()=>send({id:steerId,result:{stopReason:"end_turn"}}),10);
       return;
     }
     appendFileSync("prompts.jsonl",JSON.stringify(params)+"\\n");
@@ -375,20 +378,30 @@ console.log(JSON.stringify({modes:process.env.FX_HOME && ${full}?[{id:"full-acce
         expect(adapter).not.toHaveProperty("workerEngine");
         const session = await adapter.startSession(sessionContext);
         const events: HarnessEvent[] = [];
+        let steered = false;
         const observe = (async () => {
           for await (const event of session.events) {
             events.push(event);
             if (event.type === "request.opened") {
-              try {
-                await session.steer!({
-                  input: { ...turn().inputs[0]!, content: [{ type: "text", text: "adjust" }] },
-                });
-              } finally {
-                await session.resolveRequest(event.data.request.id, {
-                  kind: "choice",
-                  optionId: "once",
-                });
-              }
+              // Steering is disallowed while an approval request is pending.
+              await expect(
+                session.steer!({
+                  input: { ...turn().inputs[0]!, content: [{ type: "text", text: "blocked" }] },
+                }),
+              ).rejects.toMatchObject({ code: "conflict" });
+              await session.resolveRequest(event.data.request.id, {
+                kind: "choice",
+                optionId: "once",
+              });
+            } else if (
+              !steered &&
+              event.type === "assistant.delta" &&
+              event.data.text === "approved"
+            ) {
+              steered = true;
+              await session.steer!({
+                input: { ...turn().inputs[0]!, content: [{ type: "text", text: "adjust" }] },
+              });
             }
           }
         })();

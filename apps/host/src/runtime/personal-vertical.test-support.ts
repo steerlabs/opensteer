@@ -6,6 +6,7 @@ import { vi } from "vitest";
 import WebSocket from "ws";
 import { createId, type NotificationView } from "@opensteer/core";
 import { hostApiVersion } from "@opensteer/deployment-authority";
+import { findPersonalSettings } from "@opensteer/database";
 import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
@@ -137,7 +138,12 @@ export async function startPersonalVertical(options: VerticalStackOptions): Prom
     const ready = await observe(
       async () => {
         const held = await catalog();
-        return held?.status === "ready" ? held : undefined;
+        if (held?.status !== "ready") return undefined;
+        // Fast in-memory or SDK engines can commit a ready catalog before the Host
+        // finishes initializing `personal_settings` on the main Runner's connect.
+        // Wait for `personal_settings` too so authenticated resource reads admit the environment.
+        const settings = await findPersonalSettings(current.host.store.database);
+        return settings ? held : undefined;
       },
       "Personal account never became ready",
       options.catalogTimeoutMs,

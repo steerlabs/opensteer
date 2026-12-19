@@ -5,6 +5,8 @@ import { embedSource } from "./embed-source.js";
 export const runnerExternals = [
   // Retain SDK JavaScript; distributions exclude its optional Claude executables.
   "@anthropic-ai/claude-agent-sdk",
+  // Cursor SDK runs inside an isolated Node worker and resolves `@cursor/sdk` and `@cursor/sdk/sqlite` at runtime.
+  "@cursor/sdk",
   // Peer of that SDK; both must see the same module instance.
   "@modelcontextprotocol/sdk",
   // Native image decoder selects platform binaries at runtime.

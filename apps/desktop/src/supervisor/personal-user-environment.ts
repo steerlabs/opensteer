@@ -4,7 +4,7 @@ import { networkEnvironmentNames } from "@opensteer/shared/safeMessage";
 import { selectEnvironment } from "@opensteer/shared/userEnvironment";
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
-import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo, type UserInfo } from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -13,7 +13,16 @@ const environmentSentinel = "__OPENSTEER_LOGIN_ENV_V1__";
 const maximumProbeBytes = 1 * 1_024 * 1_024;
 const defaultProbeTimeoutMs = 4_000;
 const maximumProbeTimeoutMs = 5_000;
+const launchctlTimeoutMs = 2_000;
 const maximumWindowsVariableLength = 32_767;
+const interactiveLoginShellNames = new Set(["bash", "zsh", "sh", "ksh", "ksh93"]);
+const shellCacheSchema = z.strictObject({
+  version: z.literal(1),
+  platform: z.string(),
+  homedir: z.string(),
+  shell: z.string(),
+  environment: z.record(z.string(), z.string()),
+});
 /**
  * A registry export runs in tens of milliseconds; this bound only ends a reg.exe that hangs, and
  * no slow or cold PC plausibly reaches it.
@@ -37,29 +46,63 @@ const maximumExpansionDepth = 32;
  * does not mean remembering this list.
  */
 const allowedEnvironmentNames = new Set([
+  "ANDROID_HOME",
+  "ANDROID_SDK_ROOT",
   "APPDATA",
+  "ASDF_DATA_DIR",
+  "ASDF_DIR",
+  "AZURE_CONFIG_DIR",
+  "BUN_INSTALL",
+  "CARGO_HOME",
+  "DBUS_SESSION_BUS_ADDRESS",
+  "DISPLAY",
   "DO_NOT_TRACK",
+  "FNM_DIR",
+  "FNM_MULTISHELL_PATH",
   ...harnessCatalog.flatMap((entry) => entry.userEnvironmentVariables),
   "GH_CONFIG_DIR",
   "GIT_CONFIG_GLOBAL",
+  "GLAB_CONFIG_DIR",
+  "GOPATH",
+  "GOROOT",
   "HOME",
+  "HOMEBREW_CELLAR",
+  "HOMEBREW_PREFIX",
+  "HOMEBREW_REPOSITORY",
+  "JAVA_HOME",
   "LANG",
   "LC_ALL",
+  "LC_CTYPE",
   "LOCALAPPDATA",
   "LOGNAME",
+  "MISE_DATA_DIR",
+  "__MISE_DIFF",
+  "NODE_EXTRA_CA_CERTS",
+  "NVM_DIR",
   "OPENSTEER_TELEMETRY",
   "OPENSTEER_TELEMETRY_ENABLED",
   "PATH",
   "PATHEXT",
+  "PNPM_HOME",
+  "PYENV_ROOT",
+  "RUSTUP_HOME",
   "SHELL",
   "SSH_AUTH_SOCK",
+  "SSL_CERT_DIR",
+  "SSL_CERT_FILE",
   "TEMP",
   "TMP",
   "TMPDIR",
   "USER",
   "USERPROFILE",
+  "VOLTA_HOME",
+  "WAYLAND_DISPLAY",
   "XDG_CONFIG_HOME",
+  "XDG_CURRENT_DESKTOP",
   "XDG_DATA_HOME",
+  "XDG_RUNTIME_DIR",
+  "XDG_SESSION_DESKTOP",
+  "XDG_SESSION_TYPE",
   "XDG_STATE_HOME",
   // How an engine reaches the network, so it works behind a company proxy as
   // it does in the person's own terminal. A proxy address can carry a
@@ -128,11 +171,14 @@ export class PersonalUserEnvironmentError extends Error {
  * later reach local agents after Opensteer restarts.
  */
 export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPort {
+  readonly #cachePath: string | undefined;
   readonly #environment: NodeJS.ProcessEnv;
   readonly #isDirectory: (directory: string) => boolean;
   readonly #log: (event: string, fields: Readonly<Record<string, unknown>>) => void;
+  readonly #onUpdated: ((environment: Readonly<Record<string, string>>) => void) | undefined;
   readonly #platform: NodeJS.Platform;
   readonly #probe: LoginShellProbe;
+  readonly #readLaunchctlPath: (() => Promise<string | undefined>) | undefined;
   readonly #registryProbe: WindowsRegistryProbe;
   readonly #timeoutMs: number;
   readonly #userInfo: () => UserInfo<string>;
@@ -140,22 +186,32 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
 
   constructor(
     options: {
+      readonly cachePath?: string;
       readonly environment?: NodeJS.ProcessEnv;
       readonly isDirectory?: (directory: string) => boolean;
       readonly log?: (event: string, fields: Readonly<Record<string, unknown>>) => void;
+      readonly onUpdated?: (environment: Readonly<Record<string, string>>) => void;
       readonly platform?: NodeJS.Platform;
       readonly probe?: LoginShellProbe;
+      readonly readLaunchctlPath?: () => Promise<string | undefined>;
       readonly registryProbe?: WindowsRegistryProbe;
       readonly timeoutMs?: number;
       readonly userInfo?: () => UserInfo<string>;
     } = {},
   ) {
+    this.#cachePath = options.cachePath;
     this.#environment = options.environment ?? process.env;
     this.#isDirectory = options.isDirectory ?? isDirectory;
     this.#log =
       options.log ?? ((event, fields) => console.warn(JSON.stringify({ event, ...fields })));
+    this.#onUpdated = options.onUpdated;
     this.#platform = options.platform ?? process.platform;
     this.#probe = options.probe ?? probeLoginShell;
+    this.#readLaunchctlPath =
+      options.readLaunchctlPath ??
+      (options.probe === undefined && this.#platform === "darwin"
+        ? readMacosLaunchctlPath
+        : undefined);
     this.#registryProbe = options.registryProbe ?? probeWindowsRegistryEnvironment;
     this.#timeoutMs = options.timeoutMs ?? defaultProbeTimeoutMs;
     if (
@@ -171,16 +227,18 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
   }
 
   resolve(): Promise<Readonly<Record<string, string>>> {
-    this.#resolved ??= this.#resolve();
+    this.#resolved ??= this.#resolve({ allowCache: true });
     return this.#resolved;
   }
 
   refresh(): Promise<Readonly<Record<string, string>>> {
-    this.#resolved = this.#resolve();
+    this.#resolved = this.#resolve({ allowCache: false });
     return this.#resolved;
   }
 
-  async #resolve(): Promise<Readonly<Record<string, string>>> {
+  async #resolve(options: {
+    readonly allowCache: boolean;
+  }): Promise<Readonly<Record<string, string>>> {
     if (this.#platform === "win32") return this.#resolveWindows();
     const account = this.#userInfo();
     const shell = account.shell?.trim();
@@ -189,28 +247,60 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
         "Opensteer could not determine this account's login shell for local agents.",
       );
     }
-    const startEnvironment = filterUserEnvironment(this.#environment);
+    if (options.allowCache && this.#cachePath) {
+      const cached = await this.#readCache(account.homedir, shell);
+      if (cached) {
+        // Return cached shell environment immediately for instant boot, then refresh in background.
+        void this.#probePosixLive(account, shell)
+          .then((fresh) => {
+            this.#resolved = Promise.resolve(fresh);
+            this.#onUpdated?.(fresh);
+          })
+          .catch(() => undefined);
+        return cached;
+      }
+    }
+    const fresh = await this.#probePosixLive(account, shell);
+    if (!options.allowCache) {
+      this.#onUpdated?.(fresh);
+    }
+    return fresh;
+  }
+
+  async #probePosixLive(
+    account: UserInfo<string>,
+    shell: string,
+  ): Promise<Readonly<Record<string, string>>> {
+    const startEnvironment = filterUserEnvironment(this.#environment, this.#platform);
     startEnvironment.HOME = account.homedir;
     startEnvironment.LOGNAME = account.username;
     startEnvironment.USER = account.username;
     startEnvironment.SHELL = shell;
     startEnvironment.PATH = "/usr/bin:/bin";
-    let output: Buffer;
+    let resolved: Record<string, string>;
     try {
-      output = await this.#probe({
+      const output = await this.#probe({
         environment: startEnvironment,
         maximumOutputBytes: maximumProbeBytes,
         shell,
         timeoutMs: this.#timeoutMs,
       });
+      resolved = parseLoginShellEnvironment(output);
     } catch (error) {
-      if (error instanceof PersonalUserEnvironmentError) throw error;
-      throw new PersonalUserEnvironmentError(
-        "Opensteer could not read the login-shell environment for local agents.",
-        { cause: error },
-      );
+      const fallbackPath = await this.#fallbackPosixPath(account.homedir);
+      if (!fallbackPath) {
+        if (error instanceof PersonalUserEnvironmentError) throw error;
+        throw new PersonalUserEnvironmentError(
+          "Opensteer could not read the login-shell environment for local agents.",
+          { cause: error },
+        );
+      }
+      this.#log("personal.user_environment.login_shell_fallback", {
+        error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300),
+        shell,
+      });
+      resolved = { ...startEnvironment, PATH: fallbackPath };
     }
-    const resolved = parseLoginShellEnvironment(output);
     resolved.HOME = account.homedir;
     resolved.LOGNAME = account.username;
     resolved.USER = account.username;
@@ -235,7 +325,80 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
       }
       resolved.PATH = entries.join(":");
     }
-    return requireUsablePath(resolved, "login shell");
+    const usable = requireUsablePath(resolved, "login shell");
+    if (this.#cachePath) {
+      await this.#writeCache(account.homedir, shell, usable);
+    }
+    return usable;
+  }
+
+  async #fallbackPosixPath(homedir: string): Promise<string | undefined> {
+    if (!this.#readLaunchctlPath) return undefined;
+    const launchctlPath = await this.#readLaunchctlPath().catch(() => undefined);
+    if (!launchctlPath) return undefined;
+    const entries: string[] = [];
+    const add = (dir: string) => {
+      if (dir && !entries.includes(dir)) entries.push(dir);
+    };
+    const homebrew =
+      this.#platform === "darwin" ? "/opt/homebrew/bin" : "/home/linuxbrew/.linuxbrew/bin";
+    if (this.#isDirectory(homebrew)) add(homebrew);
+    if (this.#isDirectory("/usr/local/bin")) add("/usr/local/bin");
+    for (const part of launchctlPath.split(":")) add(part.trim());
+    if (path.posix.isAbsolute(homedir)) {
+      const localBin = path.posix.join(homedir, ".local", "bin");
+      if (this.#isDirectory(localBin)) add(localBin);
+    }
+    return entries.length > 0 ? entries.join(":") : undefined;
+  }
+
+  async #readCache(
+    homedir: string,
+    shell: string,
+  ): Promise<Readonly<Record<string, string>> | undefined> {
+    if (!this.#cachePath) return undefined;
+    try {
+      const parsed = shellCacheSchema.safeParse(
+        JSON.parse(await readFile(this.#cachePath, "utf8")),
+      );
+      if (
+        !parsed.success ||
+        parsed.data.platform !== this.#platform ||
+        parsed.data.homedir !== homedir ||
+        parsed.data.shell !== shell
+      ) {
+        return undefined;
+      }
+      const filtered = filterUserEnvironment(parsed.data.environment, this.#platform);
+      filtered.HOME = homedir;
+      filtered.SHELL = shell;
+      return requireUsablePath(filtered, "cached login shell");
+    } catch {
+      return undefined;
+    }
+  }
+
+  async #writeCache(
+    homedir: string,
+    shell: string,
+    environment: Readonly<Record<string, string>>,
+  ): Promise<void> {
+    if (!this.#cachePath) return;
+    try {
+      await mkdir(path.dirname(this.#cachePath), { recursive: true });
+      const payload = JSON.stringify({
+        version: 1,
+        platform: this.#platform,
+        homedir,
+        shell,
+        environment,
+      });
+      const tempPath = `${this.#cachePath}.${process.pid}.${Date.now()}.tmp`;
+      await writeFile(tempPath, payload, { encoding: "utf8", mode: 0o600 });
+      await rename(tempPath, this.#cachePath);
+    } catch {
+      // Cache persistence is best-effort and must never fail environment resolution.
+    }
   }
 
   async #resolveWindows(): Promise<Readonly<Record<string, string>>> {
@@ -281,15 +444,54 @@ export class FixedPersonalUserEnvironment implements PersonalUserEnvironmentPort
 }
 
 export async function probeLoginShell(spec: LoginShellProbeSpec): Promise<Buffer> {
-  return runBoundedProbe(
-    spec.shell,
-    ["-l", "-c", `printf '${environmentSentinel}\\0'; /usr/bin/env -0`],
-    spec,
-    {
-      description: "login-shell environment",
-      failure: "The login shell could not prepare local agents",
-    },
-  );
+  const command = `printf '${environmentSentinel}\\0'; /usr/bin/env -0`;
+  const shellName = path.posix.basename(spec.shell).toLowerCase();
+  const messages = {
+    description: "login-shell environment",
+    failure: "The login shell could not prepare local agents",
+  };
+  if (interactiveLoginShellNames.has(shellName)) {
+    const startedAt = Date.now();
+    try {
+      // Interactive login shell (`-ilc`) loads ~/.zshrc / ~/.bashrc so version
+      // managers (fnm, nvm, mise, volta, pyenv, bun) appear on PATH just like
+      // in the person's terminal.
+      return await runBoundedProbe(spec.shell, ["-i", "-l", "-c", command], spec, messages);
+    } catch (interactiveError) {
+      const remainingMs = spec.timeoutMs - (Date.now() - startedAt);
+      if (remainingMs < 250) throw interactiveError;
+      // Fall back to non-interactive login shell if interactive rc files fail.
+      return runBoundedProbe(
+        spec.shell,
+        ["-l", "-c", command],
+        { ...spec, timeoutMs: remainingMs },
+        messages,
+      );
+    }
+  }
+  return runBoundedProbe(spec.shell, ["-l", "-c", command], spec, messages);
+}
+
+export async function readMacosLaunchctlPath(): Promise<string | undefined> {
+  try {
+    const output = await runBoundedProbe(
+      "/bin/launchctl",
+      ["getenv", "PATH"],
+      {
+        environment: { PATH: "/usr/bin:/bin" },
+        maximumOutputBytes: 64 * 1_024,
+        timeoutMs: launchctlTimeoutMs,
+      },
+      {
+        description: "macOS launchctl PATH",
+        failure: "launchctl could not read PATH",
+      },
+    );
+    const value = output.toString("utf8").trim();
+    return value.length > 0 ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -453,12 +655,25 @@ function runBoundedProbe(
   messages: { readonly description: string; readonly failure: string },
 ): Promise<Buffer> {
   return new Promise<Buffer>((resolvePromise, rejectPromise) => {
+    const detached = process.platform !== "win32";
     const child = spawn(executable, [...args], {
+      detached,
       env: { ...spec.environment },
       shell: false,
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
     });
+    const killTree = () => {
+      if (detached && child.pid) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+          return;
+        } catch {
+          // Fall back to direct child kill if the group already exited.
+        }
+      }
+      child.kill("SIGKILL");
+    };
     const chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
@@ -470,14 +685,14 @@ function runBoundedProbe(
       else resolvePromise(Buffer.concat(chunks, total));
     };
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
+      killTree();
       finish(new PersonalUserEnvironmentError(`The ${messages.description} probe timed out.`));
     }, spec.timeoutMs);
     timer.unref?.();
     child.stdout.on("data", (chunk: Buffer) => {
       total += chunk.byteLength;
       if (total > spec.maximumOutputBytes) {
-        child.kill("SIGKILL");
+        killTree();
         finish(
           new PersonalUserEnvironmentError(`The ${messages.description} response is too large.`),
         );

@@ -8,7 +8,7 @@ import {
   inspectClaudeExecutable,
 } from "@opensteer/harness-claude";
 import { CodexHarnessDriver, packagedCodexExecutable } from "@opensteer/harness-codex";
-import { CursorHarnessDriver, installedCursorExecutable } from "@opensteer/harness-cursor";
+import { CursorHarnessDriver } from "@opensteer/harness-cursor";
 import { GrokHarnessDriver, installedGrokExecutable } from "@opensteer/harness-grok";
 import { MuseHarnessDriver, installedMuseExecutable } from "@opensteer/harness-muse";
 import { OpencodeHarnessDriver, packagedOpencodeExecutable } from "@opensteer/harness-opencode";
@@ -105,10 +105,12 @@ export const harnessDriverFactories: Record<HarnessKind, HarnessDriverFactory> =
     defaultExecutable: packagedCodexExecutable,
   },
   cursor: {
-    // The hook program the plugin directory points at is a Node script.
-    create: (executable, runtime) =>
-      new CursorHarnessDriver({ executable, nodeExecutable: runtime.nodeExecutable }),
-    defaultExecutable: installedCursorExecutable,
+    // Cursor runs via `@cursor/sdk` inside an isolated Node worker subprocess.
+    create: (_executable, runtime) =>
+      new CursorHarnessDriver({
+        nodeExecutable: runtime.nodeExecutable,
+        runtimeCacheDirectory: runtime.runtimeCacheDirectory,
+      }),
   },
   grok: {
     create: (executable) => new GrokHarnessDriver({ executable }),
