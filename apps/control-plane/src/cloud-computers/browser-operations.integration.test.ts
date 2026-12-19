@@ -127,6 +127,6 @@ integration("Cloud browser operations", () => {
       .executeTakeFirstOrThrow();
     expect(stop.endOrder).toBe("2");
     expect(await issue()).toEqual(first.answer);
-    expect(calls[1]?.body.order).toBe("3");
+    expect(calls[1]).toMatchObject({ path: "/first", body: { order: "3" } });
   });
 });

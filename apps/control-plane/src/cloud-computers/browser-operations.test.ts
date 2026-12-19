@@ -13,7 +13,10 @@ it("bounds a slow checkout without releasing capacity or dispatching after the d
     const opens = Array.from({ length: 4 }, () =>
       operations.open(async (operation) => {
         await checkedOut.promise;
-        return operation.call({ path: "/open", body: {} });
+        return operation.call({
+          path: "/open",
+          body: { browser: "b1", who: "session-1", order: "1" },
+        });
       }),
     );
     await vi.advanceTimersByTimeAsync(9001);

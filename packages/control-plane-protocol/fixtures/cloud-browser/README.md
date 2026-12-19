@@ -1,6 +1,8 @@
 # Cloud browser controller and door v1
 
-Replay the controller and door examples against the corresponding adapter before changing this contract. The legacy controller examples cover the transition to ordered calls.
+These examples and the v1 rules below define the wire contract. Account's types follow them. Replay the examples against the corresponding adapter before changing this contract. The legacy controller examples cover the transition to ordered calls.
+
+Run `pnpm exec vitest run apps/control-plane/src/cloud-computers/cloud-browser.test.ts` from the repository root. It checks requests against the schemas that define `ControllerRequest`, expects the HTTP 400 examples to fail validation, and checks the replies and door exchanges. Each request field needs an example on its own route. The fixture checks are strict so additions get reviewed. Live replies still enter Account as `unknown`.
 
 [controller.json](controller.json) contains examples for Account over mutual TLS, CN `account`. Each row is an independent request and response example. [door.json](door.json) follows the public HTTPS and WebSocket exchanges. The names, keys, passwords, tickets, tokens and durations are illustrative. Never save real ones as fixtures. The session path stays between the viewer and the door. The web parent navigates the frame once using `location.replace`, leaves `src` unset and checks the exact message origin and source.
 
