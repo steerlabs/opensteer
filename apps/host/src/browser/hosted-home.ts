@@ -174,6 +174,7 @@ export class HostedHome {
     if (!result.success)
       throw new OpensteerError({
         code: "runner_offline",
+        reason: "incompatible-browser-reply",
         message: "Account sent an incompatible browser reply. Check for updates and try again.",
       });
     return result.data;

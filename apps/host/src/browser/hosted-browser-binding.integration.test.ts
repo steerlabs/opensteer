@@ -534,9 +534,11 @@ it("keeps a real wait distinct from unavailable or incompatible Account replies"
       .mockRejectedValueOnce(new Error("transport failed"));
     expect(await f.open()).toEqual({ waiting: "opening" });
     await expect(f.open()).rejects.toMatchObject({
+      code: "runner_offline",
+      reason: "incompatible-browser-reply",
       message: expect.stringMatching(/reply|response|incompatible/i),
     });
-    await expect(f.open()).rejects.toMatchObject({ code: "runner_offline" });
+    await expect(f.open()).rejects.toMatchObject({ code: "runner_offline", reason: undefined });
     expect(f.call).toHaveBeenCalledTimes(3);
   } finally {
     await f.close();
