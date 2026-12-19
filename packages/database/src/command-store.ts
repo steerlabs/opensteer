@@ -1687,6 +1687,23 @@ export async function listPendingCommands(
   database: Kysely<DatabaseSchema>,
   limit = 500,
 ): Promise<readonly PendingCommandRow[]> {
+  // The predicates on a chat's state and on an automation tick are most of the listing's text,
+  // and PostgreSQL plans that text again on every call, for far longer than it takes to run. Ask
+  // first which of them any pending command needs: a kind absent here is excluded below, never
+  // listed unchecked, and one committed after this read is listed by the pass its commit wakes.
+  const present = await database
+    .selectFrom("commands")
+    .leftJoin("runs", "runs.id", "commands.runId")
+    .select([
+      sql<boolean | null>`bool_or(commands.type = 'trigger.execute')`.as("ticks"),
+      sql<boolean | null>`bool_or(${chatLinkedRun()})`.as("chatRuns"),
+    ])
+    .where("commands.status", "=", "pending")
+    .executeTakeFirstOrThrow();
+  // No pending command at all.
+  if (present.ticks === null) return [];
+  const ticks = present.ticks;
+  const chatRuns = present.chatRuns === true;
   return (
     database
       .selectFrom("commands")
@@ -1720,36 +1737,40 @@ export async function listPendingCommands(
           ]),
         ]),
       )
-      .where((expression) =>
-        expression.or([
-          expression("commands.type", "!=", "trigger.execute"),
-          expression("threads.unconfirmedStopRunId", "is", null),
-          expression.exists(
-            expression
-              .selectFrom("triggerOccurrences as ended_occurrence")
-              .innerJoin(
-                "triggers as ended_trigger",
-                "ended_trigger.id",
-                "ended_occurrence.triggerId",
-              )
-              .innerJoin("agentConnections", (join) =>
-                join.on(
-                  sql<boolean>`agent_connections.id = coalesce(ended_occurrence.connection_id, ended_trigger.origin_connection_id)`,
-                ),
-              )
-              .select("ended_occurrence.id")
-              .whereRef("ended_occurrence.commandId", "=", "commands.id")
-              .where(sql<boolean>`${connectionState()} = 'ended'`),
+      .$if(!ticks, (query) => query.where("commands.type", "!=", "trigger.execute"))
+      .$if(ticks, (query) =>
+        query
+          .where((expression) =>
+            expression.or([
+              expression("commands.type", "!=", "trigger.execute"),
+              expression("threads.unconfirmedStopRunId", "is", null),
+              expression.exists(
+                expression
+                  .selectFrom("triggerOccurrences as ended_occurrence")
+                  .innerJoin(
+                    "triggers as ended_trigger",
+                    "ended_trigger.id",
+                    "ended_occurrence.triggerId",
+                  )
+                  .innerJoin("agentConnections", (join) =>
+                    join.on(
+                      sql<boolean>`agent_connections.id = coalesce(ended_occurrence.connection_id, ended_trigger.origin_connection_id)`,
+                    ),
+                  )
+                  .select("ended_occurrence.id")
+                  .whereRef("ended_occurrence.commandId", "=", "commands.id")
+                  .where(sql<boolean>`${connectionState()} = 'ended'`),
+              ),
+            ]),
+          )
+          // An automation's program on a computer whose Agents switch is off is held there too,
+          // queued, not failed, until the person turns it on again.
+          .where((expression) =>
+            expression.or([
+              expression("commands.type", "!=", "trigger.execute"),
+              sql<boolean>`not ${environmentAgentsOff(sql.ref("commands.environmentId"))}`,
+            ]),
           ),
-        ]),
-      )
-      // An automation's program on a computer whose Agents switch is off is held there too,
-      // queued, not failed, until the person turns it on again.
-      .where((expression) =>
-        expression.or([
-          expression("commands.type", "!=", "trigger.execute"),
-          sql<boolean>`not ${environmentAgentsOff(sql.ref("commands.environmentId"))}`,
-        ]),
       )
       .where((expression) =>
         expression.or([
@@ -1768,7 +1789,8 @@ export async function listPendingCommands(
         ]),
       )
       // A paused chat's work waits for the chat, not for time: it is not listed until it is back.
-      .where((expression) => expression.not(chatWorkHeld()))
+      .where(sql<boolean>`not ${chatRuns ? chatRunHeld() : sql`(${chatLinkedRun()})`}`)
+      .$if(ticks, (query) => query.where(sql<boolean>`not ${chatTriggerHeld()}`))
       // Work this Home may not start now (lease, seal, moved) waits until it may; controls go on.
       .where((expression) =>
         expression.or([
@@ -1796,13 +1818,25 @@ const homeHeldCommandTypes: readonly CommandRow["type"][] = [
  * and the left-joined `runs`.
  */
 function chatWorkHeld() {
-  return sql<boolean>`((commands.type in ('run.execute', 'run.steer') and runs.connection_id is not null
+  return sql<boolean>`(${chatRunHeld()}
+    or ${chatTriggerHeld()})`;
+}
+/** A Run in a chat's lineage, or a message steered into one. */
+function chatLinkedRun() {
+  return sql<boolean>`commands.type in ('run.execute', 'run.steer') and runs.connection_id is not null`;
+}
+/** The Run side of `chatWorkHeld`. */
+function chatRunHeld() {
+  return sql<boolean>`(${chatLinkedRun()}
       and exists (
         select 1 from agent_connections
         where agent_connections.id = runs.connection_id
           and agent_connections.bridge_account_id is not null
-          and ${connectionState()} = 'waiting'))
-    or (commands.type = 'trigger.execute' and exists (
+          and ${connectionState()} = 'waiting'))`;
+}
+/** The automation side of `chatWorkHeld`. */
+function chatTriggerHeld() {
+  return sql<boolean>`(commands.type = 'trigger.execute' and exists (
         select 1 from trigger_occurrences held_occurrence
         join triggers held_trigger on held_trigger.id = held_occurrence.trigger_id
         join agent_connections
@@ -1810,7 +1844,7 @@ function chatWorkHeld() {
             held_trigger.origin_connection_id)
         where held_occurrence.command_id = commands.id
           and agent_connections.bridge_account_id is not null
-          and ${connectionState()} = 'waiting')))`;
+          and ${connectionState()} = 'waiting'))`;
 }
 /** The automation tick belongs to a chat (its own lineage) that is paused. */
 async function triggerCommandHeld(
