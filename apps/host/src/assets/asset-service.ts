@@ -1,4 +1,5 @@
 import { Readable } from "node:stream";
+import { visualFrame } from "../visuals/frame.js";
 import { isPlayableMedia, visualMediaType, visualCsp } from "@opensteer/shared/transcriptMedia";
 import type { FastifyReply } from "fastify";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
@@ -52,6 +53,9 @@ const Claims = z.strictObject({
 });
 type Claims = z.infer<typeof Claims>;
 const bucket = 5 * 60 * 1000;
+// Native players reuse one URL for later seeks. Each range still checks the
+// session, access to the originating task and the pinned file revision.
+const playbackLifetime = 8 * 60 * 60 * 1000;
 const previewMaxBytes = 512 * 1024;
 const unavailable = (): AssetUrl => ({ status: "unavailable", reason: "missing" });
 const updateRequiredAsset = (): AssetUrl => ({
@@ -181,7 +185,9 @@ export class AssetService {
               return this.#metadata(result.bytes, result.mediaType, variant);
             }, signal);
       if (!metadata) return { status: "unavailable", reason: "unsupported" };
-      const exp = Math.floor(this.#now() / bucket) * bucket + 2 * bucket;
+      const playback = variant === "media" && /^(audio|video)\//u.test(metadata.type);
+      const exp =
+        Math.floor(this.#now() / bucket) * bucket + (playback ? playbackLifetime : 2 * bucket);
       const claims: Claims = {
         v: 2,
         deploymentId: this.options.deploymentId,
@@ -226,7 +232,7 @@ export class AssetService {
       const c = Claims.parse(JSON.parse(Buffer.from(payload, "base64url").toString()));
       return c.deploymentId === this.options.deploymentId &&
         c.exp > this.#now() &&
-        c.exp <= this.#now() + 2 * bucket
+        c.exp <= this.#now() + (c.variant === "media" ? playbackLifetime : 2 * bucket)
         ? c
         : null;
     } catch {
@@ -382,18 +388,26 @@ export class AssetService {
     const first = await read(start);
     const visual = attachment && first.mediaType === visualMediaType;
     if (!visual && !isPlayableMedia(first.mediaType)) throw fileUnavailable();
-    reply.code(range ? 206 : 200).headers({
+    // An arbitrary byte slice must never become an executable HTML response.
+    const document = visual ? visualFrame(first.bytes) : null;
+    const partial = range && !document;
+    const policy = visual ? visualCsp : "default-src 'none'";
+    reply.code(partial ? 206 : 200).headers({
       "content-type": visual ? "text/html; charset=utf-8" : first.mediaType,
-      "accept-ranges": "bytes",
-      "content-length": end - start + 1,
-      ...(range ? { "content-range": "bytes " + start + "-" + end + "/" + size } : {}),
-      "content-security-policy": visual ? visualCsp : "default-src 'none'",
+      "accept-ranges": document ? "none" : "bytes",
+      "content-length": document?.length ?? end - start + 1,
+      ...(partial ? { "content-range": "bytes " + start + "-" + end + "/" + size } : {}),
+      "content-security-policy":
+        visual || first.mediaType === "application/pdf"
+          ? policy + "; frame-ancestors 'self'"
+          : policy,
       "content-disposition": "inline",
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
       "cache-control": "private, no-store",
       "cross-origin-resource-policy": "cross-origin",
     });
+    if (document) return reply.send(document);
     if (attachment) return reply.send(first.bytes.subarray(start, end + 1));
     async function* chunks() {
       let chunk = first;

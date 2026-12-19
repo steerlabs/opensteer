@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import Fastify from "fastify";
+import { installHostHttpBoundary } from "../server/host-http-boundary.js";
 import sharp from "sharp";
 import { createId, ThreadIdSchema, UserIdSchema } from "@opensteer/core";
 import { createHash, createHmac, randomBytes } from "node:crypto";
@@ -74,6 +75,7 @@ beforeEach(async () => {
     now: () => now,
   });
   app = Fastify({ routerOptions: { maxParamLength: 8192 } });
+  installHostHttpBoundary(app);
   service.register(app);
   await sharp({ create: { width: 20, height: 10, channels: 3, background: "red" } })
     .png()
@@ -280,6 +282,7 @@ it("keeps media capabilities out of request and error log output", async () => {
       },
     },
   });
+  installHostHttpBoundary(app);
   service.register(app);
   const result = await mint();
   if (result.status !== "ok") throw Error("Expected asset");
@@ -361,6 +364,20 @@ it("preserves JPEG, WebP and AVIF originals and converts their previews to WebP"
   }
 });
 
+it("allows only the Home to frame a signed PDF", async () => {
+  const file = path.join(root, "home", "paper.pdf");
+  await writeFile(file, "%PDF-1.4");
+  const {
+    assets: [pdf],
+  } = await service.urls({ threadId, assets: [{ path: file, variant: "media" }] }, actor);
+  if (pdf?.status !== "ok") throw Error("Expected PDF");
+  const response = await app.inject(pdf.url);
+  expect(response.headers["content-security-policy"]).toContain("frame-ancestors 'self'");
+  expect(response.headers["x-frame-options"]).toBeUndefined();
+  expect(response.headers["content-type"]).toBe("application/pdf");
+  expect(response.headers["content-disposition"]).toBe("inline");
+});
+
 it("streams only the requested media bytes and pins them to one revision", async () => {
   const media = Buffer.alloc(1024 * 1024 + 13, 37);
   media.write("a-range-crossing", 512 * 1024 - 4);
@@ -390,6 +407,11 @@ it("streams only the requested media bytes and pins them to one revision", async
   expect((await get("bytes=9999999-")).statusCode).toBe(416);
   expect((await get("bytes=0-10,20-40")).statusCode).toBe(416);
   expect((await app.inject(video.url)).rawPayload.equals(media)).toBe(true);
+  now += 90 * 60 * 1000;
+  expect((await get("bytes=40-50")).statusCode).toBe(206);
+  sessionLive = false;
+  expect((await get("bytes=40-50")).statusCode).toBe(404);
+  sessionLive = true;
   await writeFile(file, "changed");
   expect((await get("bytes=0-1")).statusCode).toBe(404);
 });

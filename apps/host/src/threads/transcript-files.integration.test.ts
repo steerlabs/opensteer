@@ -22,6 +22,7 @@ import {
 import { sql } from "kysely";
 import sharp from "sharp";
 import { expect, it, vi } from "vitest";
+import { installHostHttpBoundary } from "../server/host-http-boundary.js";
 import { AttachmentService } from "../attachments/attachment-service.js";
 import { AgentHomeFiles } from "./agent-home-files.js";
 import { HostOutputImageStore } from "./host-output-images.js";
@@ -550,12 +551,19 @@ it("renders from a live task path once, then serves the immutable sandboxed atta
       f.actor,
     );
     if (asset?.status !== "ok") throw Error("Missing asset URL");
+    installHostHttpBoundary(app);
     f.assets.register(app);
     const served = await app.inject(asset.url);
     expect(served.statusCode).toBe(200);
     expect(served.headers["content-security-policy"]).toContain("sandbox allow-scripts;");
     expect(served.headers["content-security-policy"]).toContain("connect-src 'none'");
-    expect(served.body).toContain("<h1>original</h1>");
+    expect(served.headers["content-security-policy"]).toContain("frame-ancestors 'self'");
+    expect(served.headers["x-frame-options"]).toBeUndefined();
+    expect(served.body).toContain('sandbox="allow-scripts"');
+    expect(served.body).toContain("original");
+    const partial = await app.inject({ url: asset.url, headers: { range: "bytes=0-12" } });
+    expect(partial.statusCode).toBe(200);
+    expect(partial.body).toBe(served.body);
     expect(served.body).not.toContain("replacement");
   } finally {
     await app.close();
