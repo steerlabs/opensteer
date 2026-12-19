@@ -300,7 +300,7 @@ export function useWorkspaceShortcuts({
           onNewTab();
           return;
         case "reopen-closed-tab": {
-          const show = nav.beginPlaceOperation();
+          const show = nav.beginPlaceOperation({ byPerson: true });
           void act(
             hostClient,
             { label: "reopen the tab", done: "reopened", happened: "the tab reopened" },
@@ -315,12 +315,12 @@ export function useWorkspaceShortcuts({
         case "next-tab":
         case "previous-tab": {
           const next = tabBeside(tabs.strip, shownKey, command.type === "previous-tab" ? -1 : 1);
-          if (next) nav.showPlace({ kind: "tab", tabId: next });
+          if (next) nav.showPlace({ kind: "tab", tabId: next }, { byPerson: true });
           return;
         }
         case "select-tab": {
           const tabId = tabAtShortcut(tabs.strip, command.index);
-          if (tabId) nav.showPlace({ kind: "tab", tabId });
+          if (tabId) nav.showPlace({ kind: "tab", tabId }, { byPerson: true });
         }
       }
     };
@@ -357,6 +357,15 @@ export function useWorkspaceShortcuts({
           const tabId = destinationPlaceKey(selection.destination);
           if (hostClient.getSnapshot().tabs.get(tabId)?.kind !== "page") return false;
           const controller = workspaceBrowsers(hostClient).forTab(tabId);
+          if (controller.hosted) {
+            const page = controller.hosted
+              .getSnapshot()
+              .tabs.find((tab) => tab.id === controller.hosted?.guest(tabId));
+            const url = page?.committedUrl || page?.url;
+            if (!url || !/^https?:\/\//iu.test(url)) return false;
+            void copyLink(url, toast);
+            return true;
+          }
           const viewer = controller.tabViewer(tabId);
           if (viewer?.kind !== "page") return false;
           const url = controller.getSnapshot(viewer.sessionId, tabId)?.url;

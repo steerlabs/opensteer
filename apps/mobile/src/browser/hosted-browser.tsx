@@ -1,0 +1,373 @@
+import {
+  exitOptions,
+  hostedRetryMessage,
+  type HostedBrowser,
+  type HostedFrameHost,
+  type HostClient,
+} from "@opensteer/client/host";
+import {
+  useBrowserExit,
+  useHostedLaunch,
+  useHostedState,
+  useHostedRestore,
+  useHostedWatch,
+} from "@opensteer/client/react";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import type { NativeMenuOption } from "../thread/composer-menu.js";
+import { Button, Image, Modal, StyleSheet, View, TextInput } from "react-native";
+import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
+import { WebView } from "react-native-webview";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { useAppForeground } from "../ui/foreground.js";
+import { AppText } from "../ui/primitives.js";
+import { color } from "../theme.js";
+import { usePageChrome } from "./floating-page.js";
+import { BrowserPage } from "./browser-page.js";
+
+// A delayed release must never cancel another frame, voice, or a later playback.
+let nextVideo = 0;
+function holdScreen() {
+  const tag = "opensteer-browser-video-" + ++nextVideo;
+  const activation = activateKeepAwakeAsync(tag).catch(() => undefined);
+  return () => {
+    void activation.then(() => deactivateKeepAwake(tag)).catch(() => undefined);
+  };
+}
+
+interface Load {
+  source: { uri: string };
+  origin: string;
+  receive: (message: unknown) => void;
+}
+function matches(load: Load, url: string) {
+  try {
+    return new URL(url).origin === load.origin;
+  } catch {
+    return false;
+  }
+}
+
+/** A native carrier has no parent window or transferable ports. One native view per load. */
+export function NativeFrame({
+  browser,
+  shown,
+  focused,
+  tabId,
+  frontTab = false,
+}: {
+  browser: HostedBrowser;
+  shown: boolean;
+  focused: boolean;
+  tabId?: string;
+  frontTab?: boolean;
+}) {
+  const view = useRef<WebView<object>>(null);
+  const active = useRef<Load | null>(null);
+  const [version, setVersion] = useState(0);
+  const foreground = useAppForeground();
+  const { phase } = useHostedState(browser);
+  const retryMessage = hostedRetryMessage(phase);
+  const mismatch = !browser.frame.watch && !!tabId && browser.inputTab() !== browser.guest(tabId);
+  useLayoutEffect(() => {
+    const host: HostedFrameHost = {
+      keys: [],
+      frontTab,
+      holdScreen,
+      load(uri, receive) {
+        active.current = { source: { uri }, origin: new URL(uri).origin, receive };
+        setVersion((n) => n + 1);
+      },
+      post(message) {
+        view.current?.injectJavaScript(
+          "window.__opensteerBrowser?.receive(" + JSON.stringify(message) + ");true;",
+        );
+      },
+      clear() {
+        active.current = null;
+        setVersion((n) => n + 1);
+      },
+    };
+    return browser.mount(host);
+  }, [browser, frontTab]);
+  useLayoutEffect(() => {
+    browser.visibility(shown && foreground, focused && foreground, tabId);
+    const id = browser.guest(tabId);
+    if (shown && foreground && id && !browser.frame.watch) browser.select(id);
+  }, [browser, shown, foreground, focused, tabId]);
+  const load = active.current;
+  const surface = browser.frame.watch ? styles.watch : styles.fill;
+  return (
+    <View style={surface}>
+      {load ? (
+        <WebView
+          key={version}
+          pointerEvents={mismatch ? "none" : "auto"}
+          ref={view}
+          source={load.source}
+          incognito
+          cacheEnabled={false}
+          sharedCookiesEnabled={false}
+          allowsInlineMediaPlayback
+          mediaPlaybackRequiresUserAction={false}
+          setSupportMultipleWindows={false}
+          originWhitelist={["*"]}
+          onShouldStartLoadWithRequest={(request) =>
+            active.current === load && matches(load, request.url)
+          }
+          onMessage={({ nativeEvent }) => {
+            if (active.current !== load || !matches(load, nativeEvent.url)) return;
+            let value: unknown;
+            try {
+              value = JSON.parse(nativeEvent.data);
+            } catch {
+              return;
+            }
+            load.receive(value);
+          }}
+          onError={() => {
+            if (active.current === load) load.receive({ t: "open", reason: "startup" });
+          }}
+          onContentProcessDidTerminate={() => {
+            if (active.current === load) browser.frame.retry();
+          }}
+          onRenderProcessGone={() => {
+            if (active.current === load) browser.frame.retry();
+          }}
+          renderError={() => <View />}
+          style={surface}
+        />
+      ) : null}
+      {!browser.frame.watch && (mismatch || retryMessage || !load) ? (
+        <View style={styles.message}>
+          <AppText>
+            {phase === "closed"
+              ? "This browser has closed."
+              : phase === "signedOut"
+                ? "Sign in to use this browser."
+                : (retryMessage ?? "Opening your browser…")}
+          </AppText>
+          {retryMessage ? <Button title="Try again" onPress={() => browser.frame.retry()} /> : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function PageContent({
+  browser,
+  tabId,
+  shown,
+  focused,
+}: {
+  browser: HostedBrowser;
+  tabId: string;
+  shown: boolean;
+  focused: boolean;
+}) {
+  const insets = usePageChrome()?.barInsets;
+  return (
+    <View style={[styles.fill, { paddingTop: insets?.top, paddingBottom: insets?.bottom }]}>
+      {shown ? (
+        <NativeFrame browser={browser} tabId={tabId} shown focused={focused} frontTab />
+      ) : null}
+    </View>
+  );
+}
+
+/** Keep the mobile address editor, tab switcher and menus. Only the content owns a WebView. */
+export function HostedMobilePage({
+  browser,
+  ...props
+}: Omit<ComponentProps<typeof BrowserPage>, "session" | "sessionId"> & { browser: HostedBrowser }) {
+  const state = useHostedState(browser);
+  const { tabId, presence, onSwitchTab } = props;
+  const { asleep, restore, opening } = useHostedRestore(
+    props.hostClient,
+    tabId,
+    presence.interactive,
+    onSwitchTab,
+  );
+  const id = browser.guest(tabId);
+  const tab = asleep ? undefined : state.tabs.find((t) => t.id === id);
+  useEffect(() => {
+    if (presence.shown && state.phase === "live" && state.caps.history && id) browser.history(id);
+  }, [browser, id, presence.shown, state.phase, state.caps.history, tab?.url, tab?.documentId]);
+  useEffect(
+    () => browser.onTabSwitch(presence.shown ? id : undefined, onSwitchTab),
+    [browser, id, presence.shown, onSwitchTab],
+  );
+  const [query, setQuery] = useState<string | null>(null);
+  useEffect(() => setQuery(null), [id]);
+  const { caps } = state;
+  const menu: NativeMenuOption[] = [];
+  if (id && caps.hardReload)
+    menu.push({
+      id: "hard-reload",
+      label: "Reload without cache",
+      onPress: () => {
+        browser.send({ t: "reload", tabId: id, hard: true });
+      },
+    });
+  if (caps.print)
+    menu.push({
+      id: "print",
+      label: "Print",
+      onPress: () => {
+        browser.send({ t: "print" });
+      },
+    });
+  if (caps.find) menu.push({ id: "find", label: "Find in page", onPress: () => setQuery("") });
+  if (id && caps.zoom) {
+    const factor = tab?.zoom ?? 1;
+    for (const [key, label, next] of [
+      ["in", "Zoom in", factor + 0.1],
+      ["out", "Zoom out", factor - 0.1],
+      ["reset", "Actual size", 1],
+    ] as const) {
+      menu.push({
+        id: "zoom-" + key,
+        label,
+        onPress: () => {
+          browser.zoom(id, Math.max(0.25, Math.min(5, next)));
+        },
+      });
+    }
+  }
+  const exitView = useBrowserExit(props.hostClient);
+  const exit = exitView && exitOptions(exitView, props.hostClient.getSnapshot().machines);
+  const waiting = exit?.notice ? exit.description : undefined;
+  const notice = state.error ?? tab?.loadError?.name ?? waiting;
+  const notices =
+    query !== null && caps.find ? (
+      <View style={styles.search}>
+        <TextInput
+          accessibilityLabel="Find in page"
+          autoFocus
+          style={styles.input}
+          value={query}
+          onChangeText={(text) => {
+            setQuery(text);
+            browser.send({ t: "find", text, forward: true });
+          }}
+        />
+        <AppText>
+          {state.find?.active ?? 0}/{state.find?.matches ?? 0}
+        </AppText>
+        <Button
+          title="Next"
+          onPress={() => browser.send({ t: "find", text: query, forward: true })}
+        />
+        <Button
+          title="Done"
+          onPress={() => {
+            setQuery(null);
+            browser.send({ t: "find-stop", action: "clear" });
+          }}
+        />
+      </View>
+    ) : notice ? (
+      <AppText>{notice}</AppText>
+    ) : (
+      props.notices
+    );
+  return (
+    <BrowserPage
+      {...props}
+      session={null}
+      sessionId={undefined}
+      notices={notices}
+      hosted={{ state, tab, menu }}
+      nativeContent={
+        asleep ? (
+          <View style={styles.message}>
+            <AppText>{opening ? "Opening…" : "This page has closed."}</AppText>
+            {!opening ? <Button title="Open page" onPress={restore} /> : null}
+          </View>
+        ) : (
+          <PageContent
+            browser={browser}
+            tabId={tabId}
+            shown={presence.shown}
+            focused={presence.interactive}
+          />
+        )
+      }
+    />
+  );
+}
+
+export function HostedLaunch({ client }: { client: HostClient }) {
+  const browser = useHostedLaunch(client);
+  if (!browser) return null;
+  return (
+    <Modal visible onRequestClose={() => browser.cancel()}>
+      <SafeAreaView style={styles.fill}>
+        <Button title="Cancel" onPress={() => browser.cancel()} />
+        <NativeFrame key={browser.placement.browserId} browser={browser} shown focused />
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+export function HostedMobileWatch({
+  person,
+  hostClient,
+  tabId,
+  threadId,
+  active,
+  onPainted,
+  onWords,
+}: {
+  person: HostedBrowser;
+  hostClient: HostClient;
+  tabId: string;
+  threadId: string;
+  active: boolean;
+  onPainted: (value: boolean) => void;
+  onWords: (value: string | null) => void;
+}) {
+  const foreground = useAppForeground();
+  const shown = active && foreground;
+  const { watch, live, painted, picture, phase } = useHostedWatch(
+    hostClient,
+    person,
+    tabId,
+    threadId,
+    shown,
+    onPainted,
+  );
+  useEffect(
+    () =>
+      onWords(
+        live
+          ? null
+          : painted
+            ? "Earlier picture"
+            : phase === "sleeping"
+              ? "This tab is asleep."
+              : "Connecting…",
+      ),
+    [live, painted, phase, onWords],
+  );
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      <NativeFrame browser={watch} tabId={tabId} shown={shown} focused={false} />
+      {!live && picture ? (
+        <Image source={{ uri: picture.uri }} resizeMode="contain" style={StyleSheet.absoluteFill} />
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  fill: { flex: 1, backgroundColor: color.background },
+  watch: { flex: 1, backgroundColor: "transparent" },
+  input: { flex: 1, color: color.text },
+  search: { flexDirection: "row", alignItems: "center", backgroundColor: color.surface },
+  message: {
+    ...StyleSheet.absoluteFill,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: color.background,
+  },
+});

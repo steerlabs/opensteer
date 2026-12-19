@@ -1,3 +1,4 @@
+import { hostedIdentity } from "./hosted-browser-home.js";
 import {
   computerDisplayAuthorityKey,
   computerDisplayScope,
@@ -213,6 +214,16 @@ class PictureOwner {
         return;
       }
       const controller = workspaceBrowsers(this.client).forTab(tabId);
+      if (controller.hosted || hostedIdentity(tabId)) {
+        const streamKey = JSON.stringify(["hosted", tabId]);
+        if (streamKey !== this.#streamKey) {
+          this.#stopStream();
+          this.#streamKey = streamKey;
+          this.#view = { awake: true, drawn: null };
+        }
+        this.#picturePublished();
+        return;
+      }
       const viewer = controller.tabViewer(tabId);
       if (viewer?.kind !== "page") {
         if (tab.state === "open" && this.#activating !== tabId) {

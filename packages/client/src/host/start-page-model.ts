@@ -204,6 +204,17 @@ export const startPageResultLimit = 8;
  * (an agent's Guest has none to give), then the person's last explicit choice,
  * then Guest.
  */
+/** A browser offering only a persistent profile cannot open a Guest tab. */
+export function availableBrowserChoice(
+  choice: BrowserIdentityChoice,
+  placements: HostSnapshot["browserPlacements"],
+): BrowserIdentityChoice {
+  const first = placements[0]?.hosted;
+  return choice.kind === "guest" && first && !placements.some((p) => browserCapabilities(p).guest)
+    ? { kind: "profile", profileId: first.profileId }
+    : choice;
+}
+
 export function startPageChoice(input: {
   readonly sourcePlace?: PlaceItem | null;
   readonly lastChoice?: BrowserIdentityChoice | null;
@@ -309,7 +320,12 @@ export function startPageIndex(
       homeId === null
         ? undefined
         : snapshot.machines.find((machine) => machineSelfRunnerId(machine) === homeId);
-    const away = home && home.status !== "online" ? home.name : null;
+    // The hosted browser runs independently of its Linux computer.
+    const hosted =
+      identity.kind === "profile"
+        ? snapshot.browserPlacements.find((p) => p.hosted?.profileId === identity.profileId)
+        : undefined;
+    const away = !hosted && home && home.status !== "online" ? home.name : null;
     return {
       identity,
       presentation,
@@ -320,7 +336,7 @@ export function startPageIndex(
       available:
         connected &&
         (presentation.kind === "guest" || presentation.available) &&
-        (home ? away === null : anyBrowser),
+        (hosted ? hosted.available : home ? away === null : anyBrowser),
     };
   });
   const groups: StartPageGroup[] = [];

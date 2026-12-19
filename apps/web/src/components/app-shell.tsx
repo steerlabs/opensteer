@@ -26,6 +26,7 @@ import { useNativeBrowserOverlay } from "./native-browser-overlays.js";
 import {
   createContext,
   useCallback,
+  useDeferredValue,
   useContext,
   useEffect,
   useMemo,
@@ -87,7 +88,12 @@ import {
 } from "@opensteer/client/host";
 import { agentsHomeOf } from "./agents-home.js";
 import { Dialog } from "./dialog.js";
-import { useActionReview, useClientConnection, useHostSelector } from "@opensteer/client/react";
+import {
+  useHostedLaunch,
+  useActionReview,
+  useClientConnection,
+  useHostSelector,
+} from "@opensteer/client/react";
 import {
   sendMessageCommand,
   storageUnavailable,
@@ -340,6 +346,8 @@ export function AppShell({
 }) {
   const snapshot = useHostSelector(hostClient, selectHostSnapshot, sameStableHostSnapshot);
   const attention = useHostSelector(hostClient, selectAttentionCount);
+  // Let the router switch from the launcher to the new tab before withdrawing its dock.
+  const launchingBrowser = useDeferredValue(!!useHostedLaunch(hostClient));
   const toast = useToast();
   // The address beneath Settings while it is open: the workspace stays exactly where it was.
   const location = useLocation();
@@ -1311,6 +1319,7 @@ export function AppShell({
                       routes
                     ) : (
                       <WorkspaceLayout
+                        launchingBrowser={launchingBrowser}
                         middle={
                           <PlaceStage
                             chromeSignIn={chromeSignIn}

@@ -7,7 +7,14 @@ import type {
   HostClient,
   HostSnapshot,
 } from "./client.js";
+import { HostClientRequestError } from "./client.js";
 import { hostSnapshotStore, rawSnapshot } from "./host-snapshot-store.js";
+import { HostedBrowser, hostedCapabilities } from "./hosted-browser.js";
+import {
+  hostedIdentity,
+  hostedBrowserHome,
+  type HostedBrowserHome,
+} from "./hosted-browser-home.js";
 import type { TabsClient } from "./tabs-contract.js";
 
 export interface BrowserCapabilities {
@@ -24,6 +31,7 @@ const localCapabilities: BrowserCapabilities = Object.freeze({
 
 /** Consult the destination, including for pickers shown before a tab exists. */
 export function browserCapabilities(placement?: BrowserPlacementSummary): BrowserCapabilities {
+  if (placement?.hosted) return hostedCapabilities;
   switch (placement?.kind) {
     case "runner":
     case undefined:
@@ -60,6 +68,7 @@ export interface BrowserController
       | "browserWatchState"
     > {
   readonly capabilities: BrowserCapabilities;
+  readonly hosted?: HostedBrowser;
   readonly subscribe: (listener: () => void) => () => void;
   readonly getSnapshot: HostClient["browserViewerSurface"];
   openLocal<T>(
@@ -141,13 +150,22 @@ function localBrowser(client: HostClient): BrowserController {
 /** Mixed batches, order and "last closed" belong to the workspace catalog. */
 export interface WorkspaceBrowsers extends Pick<
   TabsClient,
-  "closeTabs" | "reopenTab" | "organizeTabs"
+  "closeTabs" | "reopenTab" | "organizeTabs" | "closeTabGroup"
 > {
+  /** An explicit create, restore or strip command can need a person frame before selection. */
+  readonly launching: () => HostedBrowser | null;
+  readonly subscribe: (listener: () => void) => () => void;
+  signOut(): void;
   forTab(tabId: string | undefined): BrowserController;
   forTarget(target: TabTarget): BrowserController;
 }
 
 const workspaces = new WeakMap<HostClient, WorkspaceBrowsers>();
+
+export function releaseWorkspaceBrowsers(client: HostClient) {
+  workspaces.get(client)?.signOut();
+  workspaces.delete(client);
+}
 
 function computerRunner(snapshot: HostSnapshot, computerId: string | undefined) {
   if (!computerId) return undefined;
@@ -164,27 +182,123 @@ function computerRunner(snapshot: HostSnapshot, computerId: string | undefined) 
 export function workspaceBrowsers(client: HostClient): WorkspaceBrowsers {
   const held = workspaces.get(client);
   if (held) return held;
+  const workspace = createWorkspaceBrowsers(client, hostedBrowserHome(client));
+  workspaces.set(client, workspace);
+  return workspace;
+}
+
+export function createWorkspaceBrowsers(
+  client: HostClient,
+  home: HostedBrowserHome,
+): WorkspaceBrowsers {
   const controllers = new Map<string | undefined, BrowserController>();
-  function forRunner(snapshot: HostSnapshot, runnerId?: string) {
-    const placement = runnerId
-      ? snapshot.browserPlacements?.find((p) => p.runnerId === runnerId)
-      : undefined;
-    // Existing runners (including the current pool) and provisional local
-    // tabs without a listed placement all use the original viewer path.
-    switch (placement?.kind) {
-      case "runner":
-      case undefined: {
-        const existing = controllers.get(runnerId);
-        if (existing) return existing;
-        const controller = localBrowser(client);
-        controllers.set(runnerId, controller);
-        return controller;
-      }
+  const hosted = new Map<string, BrowserController>();
+  const listeners = new Set<() => void>();
+  let launching: HostedBrowser | null = null;
+  let holds = 0;
+  function launch(browser: HostedBrowser) {
+    if (browser.frame.mounted && browser.frame.visible && !launching) return () => undefined;
+    if (launching && launching !== browser) throw new Error("Another browser is opening.");
+    launching = browser;
+    holds++;
+    for (const listener of listeners) listener();
+    return () => {
+      if (--holds !== 0) return;
+      launching = null;
+      for (const listener of listeners) listener();
+    };
+  }
+  function forRunner(
+    snapshot: HostSnapshot,
+    runnerId?: string,
+    placement = snapshot.browserPlacements?.find((p) => p.runnerId === runnerId),
+  ) {
+    const destination = placement?.hosted;
+    if (destination) {
+      const held = hosted.get(destination.browserId);
+      if (held) return held;
+      const browser = new HostedBrowser(client, destination, home, launch);
+      const controller: BrowserController = {
+        hosted: browser,
+        capabilities: hostedCapabilities,
+        subscribe: browser.subscribe,
+        getSnapshot: () => undefined,
+        tabViewer: () => null,
+        openLocal: () => null,
+        openTab: async (target, options) => {
+          if (
+            target.kind !== "page" ||
+            !("profileId" in target) ||
+            target.profileId !== destination.profileId
+          )
+            throw new Error("Choose the browser’s profile.");
+          return browser.create(target.url, options?.typed);
+        },
+        sendBrowserCommand: (_session, command) => browser.navigate(command),
+        // Hosted frames never manufacture a legacy session or acquire runtime media.
+        activateTab: async () => {
+          throw new Error("Open this page in its browser.");
+        },
+        retainBrowserViewer: () => () => undefined,
+        retainBrowserWatch: () => () => undefined,
+        browserWatchState: () => ({ status: "unavailable", error: null }),
+        subscribeBrowserWatch: () => () => undefined,
+      };
+      hosted.set(destination.browserId, controller);
+      return controller;
     }
+    const cached = controllers.get(runnerId);
+    if (cached) return cached;
+    const local = localBrowser(client);
+    controllers.set(runnerId, local);
+    return local;
+  }
+  function unconfirmed(tabId: TabId) {
+    return {
+      tabId,
+      error: { code: "close-refused", message: "Couldn’t confirm the tab was closed.", next: null },
+    };
+  }
+  async function closeHosted(ids: TabId[], waitForHome = false) {
+    // Only one background placement can occupy the launcher at a time.
+    const groups = new Map<HostedBrowser | undefined, TabId[]>();
+    for (const id of ids) {
+      const browser = workspace.forTab(id).hosted;
+      const group = groups.get(browser);
+      if (group) group.push(id);
+      else groups.set(browser, [id]);
+    }
+    const closed = new Set<TabId>();
+    for (const [browser, group] of groups) {
+      if (!browser) continue;
+      const results = await Promise.allSettled(group.map((id) => browser.close(id, waitForHome)));
+      results.forEach((result, i) => {
+        if (result.status === "fulfilled") closed.add(group[i]!);
+      });
+    }
+    return closed;
   }
   const workspace: WorkspaceBrowsers = {
+    launching: () => launching,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    signOut() {
+      for (const controller of hosted.values()) controller.hosted?.signOut();
+      hosted.clear();
+    },
     forTab(tabId) {
       const snapshot = rawSnapshot(client.getSnapshot());
+      const binding = hostedIdentity(tabId);
+      if (binding) {
+        const placement = snapshot.browserPlacements?.find(
+          (p) => p.hosted?.browserId === binding.browserId,
+        );
+        if (placement) return forRunner(snapshot, placement.runnerId, placement);
+      }
       const row = tabId === undefined ? undefined : snapshot.tabs?.get(tabId as TabId);
       return forRunner(
         snapshot,
@@ -194,6 +308,14 @@ export function workspaceBrowsers(client: HostClient): WorkspaceBrowsers {
     forTarget(target) {
       const snapshot = rawSnapshot(client.getSnapshot());
       if (target.kind !== "page") return forRunner(snapshot);
+      const placement = snapshot.browserPlacements?.find(
+        (p) =>
+          p.hosted &&
+          ("profileId" in target
+            ? p.hosted.profileId === target.profileId
+            : p.hosted.computerId === target.computerId),
+      );
+      if (placement) return forRunner(snapshot, placement.runnerId, placement);
       return forRunner(
         snapshot,
         "profileId" in target
@@ -202,10 +324,80 @@ export function workspaceBrowsers(client: HostClient): WorkspaceBrowsers {
           : computerRunner(snapshot, target.computerId),
       );
     },
-    closeTabs: (...args) => client.closeTabs(...args),
-    reopenTab: (...args) => client.reopenTab(...args),
-    organizeTabs: (...args) => client.organizeTabs(...args),
+    closeTabs(ids) {
+      if (!ids.some((id) => hostedIdentity(id))) return client.closeTabs(ids);
+      // Once the guest has gone there is no unload to confirm. The Home
+      // checks that the tab still has no binding before accepting this close.
+      const rows = client.getSnapshot().tabs;
+      const local = ids.filter((id) => !hostedIdentity(id) || rows.get(id)?.state === "asleep");
+      const result = local.length
+        ? client.closeTabs(local)
+        : Promise.resolve({ closed: [] as TabId[], failed: [] });
+      const live = ids.filter((id) => !local.includes(id));
+      return Promise.all([result, closeHosted(live)]).then(([normal, remote]) => ({
+        closed: ids.filter((id) => normal.closed.includes(id) || remote.has(id)),
+        failed: [...normal.failed, ...live.filter((id) => !remote.has(id)).map(unconfirmed)],
+      }));
+    },
+    async closeTabGroup(groupId) {
+      const tabs = client.getSnapshot().tabs;
+      const group = tabs.layout.items.find(
+        (item) => item.kind === "group" && item.group.groupId === groupId,
+      );
+      if (group?.kind !== "group" || !group.group.tabIds.some((id) => hostedIdentity(id)))
+        return client.closeTabGroup(groupId);
+      const members = group.group.tabIds;
+      const live = members.filter((id) => hostedIdentity(id) && tabs.get(id)?.state !== "asleep");
+      const closed = await closeHosted(live, true);
+      // Even an empty group survives an individual close for Undo. Let Home
+      // finish the group, without authorizing any tabs that joined meanwhile.
+      const remaining = members.filter((id) => !closed.has(id));
+      try {
+        const result = await client.closeTabGroup(groupId, remaining);
+        for (const id of result.closed) closed.add(id);
+        return {
+          groupClosed: result.groupClosed,
+          closed: members.filter((id) => closed.has(id)),
+          failed: result.failed.map((failure) =>
+            live.includes(failure.tabId) ? unconfirmed(failure.tabId) : failure,
+          ),
+        };
+      } catch (error) {
+        if (!(error instanceof HostClientRequestError && error.code === "conflict")) throw error;
+        return {
+          groupClosed: false,
+          closed: [...closed],
+          failed: remaining.map((tabId) => ({
+            tabId,
+            error: {
+              code: "conflict",
+              message: "The group changed. Check its tabs and try again.",
+              next: null,
+            },
+          })),
+        };
+      }
+    },
+    async reopenTab(...args) {
+      const tab = await client.reopenTab(...args);
+      if (!hostedIdentity(tab.tabId)) return tab;
+      const browser = workspace.forTab(tab.tabId).hosted;
+      if (!browser || !tab.url) throw new Error("This browser isn’t available.");
+      return browser.create(tab.url, false, tab);
+    },
+    organizeTabs(input) {
+      const result = client.organizeTabs(input);
+      if (!input.tabIds.some((id) => hostedIdentity(id))) return result;
+      return result.then((answer) => {
+        const affected = new Set<HostedBrowser>();
+        for (const tabId of input.tabIds) {
+          const browser = hostedIdentity(tabId) && workspace.forTab(tabId).hosted;
+          if (browser) affected.add(browser);
+        }
+        for (const browser of affected) browser.reorder(input.tabIds);
+        return answer;
+      });
+    },
   };
-  workspaces.set(client, workspace);
   return workspace;
 }

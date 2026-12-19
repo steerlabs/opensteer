@@ -1161,7 +1161,10 @@ describe("page rail", () => {
       }
       expect(f.show).not.toHaveBeenCalled();
       click(link);
-      expect(f.show).toHaveBeenCalledExactlyOnceWith({ kind: "tab", tabId: f.stop.tabId });
+      expect(f.show).toHaveBeenCalledExactlyOnceWith(
+        { kind: "tab", tabId: f.stop.tabId },
+        { byPerson: true },
+      );
       f.draw([{ ...run, status: "running" }, f.stop], f.closed);
       expect(f.container.querySelector("a.trace-line__head")).toBeNull();
       expect(f.container.querySelector('.trace-line--ended [role="img"]')).not.toBeNull();

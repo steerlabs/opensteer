@@ -1,4 +1,4 @@
-import { machineSelfRunnerId, type HostClient } from "@opensteer/client/host";
+import { workspaceBrowsers, machineSelfRunnerId, type HostClient } from "@opensteer/client/host";
 import type { TabTarget } from "@opensteer/core";
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import { preconnectNativeMediaLink } from "../../modules/phone-display/src/preconnect.js";
@@ -45,7 +45,7 @@ export function preconnectRemotePageMedia(
   },
 ): void {
   const foreground = options?.foreground ?? getNativeLifecyclePhase() !== "background";
-  if (!foreground) return;
+  if (!foreground || workspaceBrowsers(hostClient).forTarget(target).hosted) return;
   const snapshot = hostClient.getSnapshot();
   if (
     snapshot.session !== "authenticated" ||

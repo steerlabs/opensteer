@@ -2,7 +2,9 @@ import {
   tabGroupOf,
   tabLayoutIds,
   withTab,
+  withoutTabs,
   withTabAfter,
+  type ClosedPosition,
   type Tab,
   type TabId,
   type TabLayout,
@@ -23,6 +25,9 @@ export interface TabCommandEffect {
 }
 
 export interface LocalTabInsertOptions {
+  /** A confirmed restore replaces its sleeping pin in the same publication. */
+  readonly replaces?: TabId | undefined;
+  readonly reopenAt?: ClosedPosition | undefined;
   readonly afterTabId?: TabId | undefined;
 }
 
@@ -45,9 +50,9 @@ export type LocalTabPatch = Partial<
   >
 >;
 
-interface LocalTabEntry {
+interface LocalTabEntry extends LocalTabInsertOptions {
+  readonly restoreRevision?: number;
   readonly tab: Tab;
-  readonly afterTabId?: TabId | undefined;
 }
 
 export function sameValue(a: unknown, b: unknown): boolean {
@@ -130,6 +135,7 @@ export class TabStore implements TabsReadModel {
   readonly #localPatches = new Map<TabId, LocalTabPatch>();
   /** A missing row only confirms a local close after the layout advances or the RPC acknowledges it. */
   readonly #localClosed = new Map<TabId, number>();
+  readonly #replacements = new Map<TabId, TabId>();
   /** A descriptor can change without a new layout. Keep it until that row's next stream update. */
   readonly #syncedRows = new Map<TabId, { base: Tab | undefined; tab: Tab }>();
 
@@ -164,7 +170,11 @@ export class TabStore implements TabsReadModel {
   /** The layout as drawn: stable while only tab fields change. */
   get strip(): TabStrip {
     if (this.#strip && this.#stripVersion === this.#structureVersion) return this.#strip;
-    this.#strip = tabStrip(this.#layout, this.#rows, this.#strip ?? undefined);
+    const strip = tabStrip(this.#layout, this.#rows, this.#strip ?? undefined);
+    this.#strip =
+      strip !== this.#strip && this.#replacements.size
+        ? { ...strip, replacements: new Map(this.#replacements) }
+        : strip;
     this.#stripVersion = this.#structureVersion;
     return this.#strip;
   }
@@ -199,8 +209,22 @@ export class TabStore implements TabsReadModel {
    * the Host stream or command response confirms `tab.tabId`.
    */
   upsertLocalTab(tab: Tab, options?: LocalTabInsertOptions): void {
+    const from = options?.replaces;
+    if (from && from !== tab.tabId && options?.reopenAt && this.get(from)?.state === "asleep") {
+      // A separate close would pick the neighbouring tab before the new ID was visible.
+      this.#removeLocal(from);
+      this.#replacements.set(from, tab.tabId);
+    }
     const wasClosed = this.#localClosed.delete(tab.tabId);
-    if (this.#authoritativeRows.has(tab.tabId)) {
+    if (this.#authoritativeRows.has(tab.tabId) && options?.reopenAt) {
+      // A split receipt can restore a tab already known to Home. Project
+      // its position only until Home publishes its next layout revision.
+      this.#localTabs.set(tab.tabId, {
+        tab,
+        reopenAt: options.reopenAt,
+        restoreRevision: this.#layout.revision,
+      });
+    } else if (this.#authoritativeRows.has(tab.tabId)) {
       this.#localTabs.delete(tab.tabId);
       const patch: LocalTabPatch = {
         title: tab.title,
@@ -224,10 +248,13 @@ export class TabStore implements TabsReadModel {
       const previous = this.#localTabs.get(tab.tabId);
       const afterTabId =
         options?.afterTabId !== undefined ? options.afterTabId : previous?.afterTabId;
+      const reopenAt = options?.reopenAt ?? previous?.reopenAt;
       if (
+        !from &&
         !wasClosed &&
         previous &&
         previous.afterTabId === afterTabId &&
+        previous.reopenAt === reopenAt &&
         sameTabFields(previous.tab, tab)
       ) {
         return;
@@ -235,6 +262,7 @@ export class TabStore implements TabsReadModel {
       this.#localTabs.set(tab.tabId, {
         tab,
         ...(afterTabId !== undefined ? { afterTabId } : {}),
+        ...(reopenAt ? { reopenAt } : {}),
       });
     }
     this.#publish();
@@ -323,11 +351,14 @@ export class TabStore implements TabsReadModel {
    * Host close/sync finishes.
    */
   markLocalClosed(tabId: TabId): void {
+    if (this.#removeLocal(tabId)) this.#publish();
+  }
+  #removeLocal(tabId: TabId): boolean {
     const hadLocal = this.#localTabs.delete(tabId);
     const hadPatch = this.#localPatches.delete(tabId);
-    if (this.#localClosed.has(tabId) && !hadLocal && !hadPatch) return;
+    if (this.#localClosed.has(tabId) && !hadLocal && !hadPatch) return false;
     this.#localClosed.set(tabId, this.#layout.revision);
-    this.#publish();
+    return true;
   }
 
   /** Apply a partial sync atomically, preserving every untouched row and newer stream layout. */
@@ -511,8 +542,13 @@ export class TabStore implements TabsReadModel {
     this.#authoritativeRows = authoritativeRows;
 
     // Reconcile local provisional overlay against authoritative Host state.
-    for (const tabId of this.#localTabs.keys()) {
-      if (authoritativeRows.has(tabId)) this.#localTabs.delete(tabId);
+    for (const [tabId, entry] of this.#localTabs) {
+      if (
+        entry.restoreRevision !== undefined
+          ? entry.restoreRevision !== authoritativeLayout.revision
+          : authoritativeRows.has(tabId)
+      )
+        this.#localTabs.delete(tabId);
     }
     if (this.#complete && this.#localClosed.size) {
       const members = new Set(tabLayoutIds(authoritativeLayout));
@@ -567,10 +603,16 @@ export class TabStore implements TabsReadModel {
         }
         const present = new Set(tabLayoutIds({ items }));
         for (const [tabId, entry] of this.#localTabs) {
-          if (this.#localClosed.has(tabId) || present.has(tabId)) continue;
-          items = entry.afterTabId
-            ? withTabAfter(items, tabId, entry.afterTabId)
-            : withTab(items, tabId);
+          if (this.#localClosed.has(tabId)) continue;
+          if (present.has(tabId)) {
+            if (entry.restoreRevision === undefined) continue;
+            items = withoutTabs(items, new Set([tabId]));
+          }
+          items = entry.reopenAt
+            ? withTab(items, tabId, entry.reopenAt)
+            : entry.afterTabId
+              ? withTabAfter(items, tabId, entry.afterTabId)
+              : withTab(items, tabId);
           provisionalGroups.set(tabId, tabGroupOf({ items }, tabId));
           present.add(tabId);
         }
@@ -610,7 +652,11 @@ export class TabStore implements TabsReadModel {
     }
     if (!sameLayout) this.#layout = layout;
     const structural = !sameLayout || touched.some((id) => previous.has(id) !== this.#rows.has(id));
-    if (structural) this.#structureVersion++;
+    if (structural) {
+      for (const [from, to] of this.#replacements)
+        if (this.#rows.has(from) || !this.#rows.has(to)) this.#replacements.delete(from);
+      this.#structureVersion++;
+    }
     const status =
       this.#complete !== this.#status.complete || this.#syncing !== this.#status.syncing;
     this.#status = { complete: this.#complete, syncing: this.#syncing };

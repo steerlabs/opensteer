@@ -1,0 +1,589 @@
+import {
+  HostedBrowserEventSchema,
+  type HostedBrowserCommand,
+  type HostedBrowserEvent,
+  type HostedBrowserShortcut,
+} from "@opensteer/protocol/hosted-browser";
+import { HostClientRequestError } from "./client.js";
+import { hostedIdentity, type HostedBrowserHome, type HostedOpen } from "./hosted-browser-home.js";
+
+export type HostedPhase =
+  | "idle"
+  | "opening"
+  | "waiting"
+  | "connecting"
+  | "live"
+  | "waking"
+  | "reconnecting"
+  | "sleeping"
+  | "capacity"
+  | "offline"
+  | "updateRequired"
+  | "startFailed"
+  | "signedOut"
+  | "closed"
+  | "ended";
+
+export function hostedRetryMessage(phase: HostedPhase) {
+  if (phase === "updateRequired") return "Check for updates and try again.";
+  if (phase === "offline") return "Can’t reach your browser.";
+  if (phase === "startFailed") return "Your browser couldn't start.";
+  return null;
+}
+
+interface FramePermit {
+  release(): void;
+  readonly holdScreen?: () => () => void;
+}
+export interface HostedFrameHost {
+  /** Absent for the phone's native carrier. */
+  readonly parent?: string;
+  readonly permit?: (origin: string) => Promise<FramePermit>;
+  readonly keys: HostedBrowserShortcut[];
+  /** Only an app with a strip that follows browser-initiated selection. */
+  readonly frontTab?: boolean;
+  readonly presence?: () => Promise<boolean>;
+  /** Native hosts return the release for this video only. Independent of presence. */
+  readonly holdScreen?: () => () => void;
+  /** The only place a one-use address goes. Never a value in the store. */
+  load(address: string, receive: (message: unknown) => void, recovered: () => void): void;
+  post(command: HostedBrowserCommand): void;
+  clear(): void;
+}
+
+type Reason = Extract<HostedBrowserEvent, { t: "open" }>["reason"] | "initial";
+const minute = 60_000;
+const handshakeMs = 10_000;
+const admissionMs = 90_000;
+
+/** One visible presentation. A pinned Watch cannot be promoted to an interactive open. */
+export class HostedBrowserFrame {
+  readonly #input: HostedOpen;
+  readonly #home: HostedBrowserHome;
+  readonly #phase: (phase: HostedPhase) => void;
+  readonly #event: (event: HostedBrowserEvent) => void;
+  readonly #reset: (startFailed: boolean) => void;
+  #host: HostedFrameHost | undefined;
+  #request: AbortController | undefined;
+  #retry: ReturnType<typeof setTimeout> | undefined;
+  #heartbeat: ReturnType<typeof setInterval> | undefined;
+  #admission: ReturnType<typeof setTimeout> | undefined;
+  #startup: ReturnType<typeof setTimeout> | undefined;
+  #remaining: number | undefined;
+  #startedAt = 0;
+  #refreshed = false;
+  #lastHere = -Infinity;
+  #origin: string | undefined;
+  #permit: FramePermit | undefined;
+  #screenAwake = false;
+  #frontTab = false;
+  #active: string | undefined;
+  #playing: string | undefined;
+  #releaseScreen: (() => void) | undefined;
+  #generation = 0;
+  #reason: Reason | undefined = "initial";
+  #ready = false;
+  #connected = false;
+  #visible = false;
+  #visibilityChanged = false;
+  #focused = false;
+  #terminal = false;
+  #needsRetry = false;
+  #resume: string | undefined;
+  constructor(
+    input: HostedOpen,
+    home: HostedBrowserHome,
+    phase: (phase: HostedPhase) => void,
+    event: (message: HostedBrowserEvent) => void,
+    reset: (startFailed: boolean) => void,
+  ) {
+    this.#input = input;
+    this.#home = home;
+    this.#phase = phase;
+    this.#event = event;
+    this.#reset = reset;
+    if (input.watch) this.#resume = hostedIdentity(input.tabId)?.id;
+  }
+  get watch() {
+    return this.#input.watch;
+  }
+  get mounted() {
+    return this.#host !== undefined;
+  }
+  get visible() {
+    return this.#visible;
+  }
+  mount(host: HostedFrameHost) {
+    this.detach();
+    this.#host = host;
+    return () => {
+      if (this.#host === host) this.detach();
+    };
+  }
+  private cancel() {
+    clearTimeout(this.#retry);
+    this.#retry = undefined;
+    this.#request?.abort();
+    this.#request = undefined;
+  }
+  private stopVideo() {
+    this.#playing = undefined;
+    this.#releaseScreen?.();
+    this.#releaseScreen = undefined;
+  }
+  private get screenHold() {
+    return this.#permit?.holdScreen ?? this.#host?.holdScreen;
+  }
+  private video(message: HostedBrowserEvent) {
+    if (!this.#screenAwake || this.#reason) return;
+    if (message.t === "tabs") {
+      if (this.#playing !== this.#active) this.stopVideo();
+    } else if (message.t === "video-playing" && this.#visible) {
+      // The shell can report a new video just before publishing the new active tab.
+      if (message.on) {
+        if (this.#playing !== message.tabId) this.stopVideo();
+        this.#playing = message.tabId;
+      } else if (message.tabId === this.#playing) this.stopVideo();
+    } else if (
+      message.t === "status" &&
+      message.state !== "live" &&
+      (!message.tabId || message.tabId === this.#playing)
+    ) {
+      this.stopVideo();
+    }
+    if (this.#playing && this.#playing === this.#active)
+      this.#releaseScreen ??= this.screenHold?.();
+  }
+  private unload() {
+    this.stopVideo();
+    this.#active = undefined;
+    this.#screenAwake = false;
+    this.#generation++;
+    this.stopDeadline();
+    clearInterval(this.#heartbeat);
+    this.#connected = false;
+    this.#ready = false;
+    this.#origin = undefined;
+    this.#host?.clear();
+    this.#permit?.release();
+    this.#permit = undefined;
+    this.#reset(this.#needsRetry);
+  }
+  private detach() {
+    if (!this.#host) return;
+    this.stopAdmission();
+    this.cancel();
+    this.unload();
+    this.#host = undefined;
+    this.#refreshed = false;
+    this.#visible = false;
+    if (!this.#needsRetry) {
+      this.#reason = "initial";
+      if (!this.#terminal) this.#phase("idle");
+    }
+  }
+  visibility(visible: boolean, focused: boolean, resume?: string) {
+    if (this.#terminal || !this.#host) return;
+    if (!this.watch && resume) this.#resume = resume;
+    focused = visible && focused && !this.watch;
+    const changed = this.#visible !== visible || this.#focused !== focused;
+    this.#visible = visible;
+    this.#focused = focused;
+    if (changed && this.#connected) this.#host.post({ t: "visibility", visible, focused });
+    else if (changed && this.#ready) this.#visibilityChanged = true;
+    if (!visible) {
+      this.stopAdmission();
+      if (this.#startup !== undefined && this.#remaining !== undefined) {
+        this.#remaining = Math.max(0, this.#remaining - (performance.now() - this.#startedAt));
+        clearTimeout(this.#startup);
+        this.#startup = undefined;
+      }
+      this.stopVideo();
+      this.cancel();
+      // Before ready the sleeping document polls independently. It cannot
+      // observe a panel hidden by its parent or receive a visibility message.
+      if (this.watch && this.#origin && !this.#ready) {
+        this.unload();
+        this.#reason = "initial";
+        this.#refreshed = false;
+      }
+      return;
+    }
+    if (this.#remaining !== undefined && this.#startup === undefined)
+      this.startDeadline(this.#remaining);
+    if (changed) this.presence();
+    if (this.#reason && !this.#request && !this.#retry) void this.open();
+  }
+  private presence() {
+    const host = this.#host;
+    if (
+      !this.#visible ||
+      !this.#connected ||
+      !host?.presence ||
+      Date.now() - this.#lastHere < minute
+    )
+      return;
+    const generation = this.#generation;
+    void host
+      .presence()
+      .then((here) => {
+        if (
+          !here ||
+          !this.#visible ||
+          !this.#connected ||
+          generation !== this.#generation ||
+          Date.now() - this.#lastHere < minute
+        )
+          return;
+        this.#lastHere = Date.now();
+        host.post({ t: "here" });
+      })
+      .catch(() => undefined);
+  }
+  signOut(closed = false) {
+    if (this.#terminal) return;
+    this.#terminal = true;
+    this.stopAdmission();
+    this.cancel();
+    if (this.#connected) this.#host?.post({ t: "sign-out" });
+    this.unload();
+    this.#phase(closed ? "closed" : "signedOut");
+  }
+  retry() {
+    if (this.#terminal || this.#request) return;
+    this.#needsRetry = false;
+    this.stopAdmission();
+    this.stopDeadline();
+    this.#refreshed = false;
+    this.stopVideo();
+    this.cancel();
+    this.#reason = "initial";
+    if (this.#visible) void this.open();
+  }
+  send(command: HostedBrowserCommand) {
+    if (!this.#visible || !this.#connected || this.watch || !this.#host || this.#terminal)
+      return false;
+    if (command.t === "select-tab" && command.tabId !== this.#active) {
+      this.stopVideo();
+      this.#active = undefined;
+    }
+    this.#host.post(command);
+    return true;
+  }
+  private stopAdmission() {
+    clearTimeout(this.#admission);
+    this.#admission = undefined;
+  }
+  private requireRetry(phase: "startFailed" | "offline" | "updateRequired") {
+    this.stopAdmission();
+    this.cancel();
+    this.#needsRetry = true;
+    this.#reason = undefined;
+    this.unload();
+    this.#phase(phase);
+  }
+  private async open() {
+    const host = this.#host;
+    if (!host || !this.#visible || this.#terminal || !this.#reason || this.#request) return;
+    if (this.watch && !this.#resume) return;
+    // One visible admission includes every wait, a stalled last call and
+    // the handshake. A sleeping Watch has no person waiting to press Retry.
+    if (!this.watch)
+      this.#admission ??= setTimeout(() => this.requireRetry("offline"), admissionMs);
+    const request = (this.#request = new AbortController());
+    const started = Date.now();
+    if (!this.#origin && this.#reason === "initial" && !this.#retry) this.#phase("opening");
+    const deadline = setTimeout(() => {
+      if (this.#request === request) {
+        this.cancel();
+        this.again("offline");
+      }
+    }, minute);
+    try {
+      const answer = await this.#home.open(this.#input, request.signal);
+      if (this.#request !== request || request.signal.aborted || !this.#visible) return;
+      if ("signedOut" in answer || "closed" in answer) {
+        this.signOut("closed" in answer);
+        return;
+      }
+      if ("asleep" in answer) {
+        this.again("sleeping");
+        return;
+      }
+      if ("waiting" in answer) {
+        this.again("waiting");
+        return;
+      }
+      if (Date.now() - started >= minute) {
+        this.again("offline");
+        return;
+      }
+      const url = new URL(answer.url);
+      if (
+        url.username ||
+        url.password ||
+        url.hash ||
+        url.origin === host.parent ||
+        url.pathname.startsWith("/s/") ||
+        !(url.protocol === "https:" || (url.protocol === "http:" && url.hostname === "127.0.0.1"))
+      )
+        throw new Error();
+      if (url.origin === this.#origin) {
+        if (this.#reason === "startup") {
+          this.stopAdmission();
+          this.#reason = undefined;
+          this.#phase("offline");
+          return;
+        }
+        if (this.#reason === "unreachable") {
+          this.again("offline");
+          return;
+        }
+      }
+      // Change only the file at the end of the door's run directory.
+      if (!url.pathname.endsWith("/browser.html"))
+        url.pathname = url.pathname.replace(/[^/]*$/u, "browser.html");
+      for (const key of ["parent", "tab", "pin", "entry", "resumeTab"])
+        url.searchParams.delete(key);
+      if (host.parent) url.searchParams.set("parent", host.parent);
+      if (this.#resume) url.searchParams.set("tab", this.#resume);
+      if (this.watch) url.searchParams.set("pin", "1");
+      const permit = await host.permit?.(url.origin);
+      if (
+        this.#request !== request ||
+        request.signal.aborted ||
+        !this.#visible ||
+        Date.now() - started >= minute
+      ) {
+        permit?.release();
+        if (this.#request === request) this.again("offline");
+        return;
+      }
+      this.#reason = undefined;
+      if (this.#origin) this.unload();
+      this.#permit = permit;
+      const generation = ++this.#generation;
+      this.#origin = url.origin;
+      this.#phase("connecting");
+      this.startDeadline();
+      this.#request = undefined;
+      host.load(
+        url.href,
+        (value) => {
+          if (generation !== this.#generation || this.#terminal) return;
+          const parsed = HostedBrowserEventSchema.safeParse(value);
+          if (parsed.success) this.receive(parsed.data);
+        },
+        () => {
+          if (generation === this.#generation && this.#connected && this.#reason === "unreachable")
+            this.recovered();
+        },
+      );
+    } catch (error) {
+      if (!request.signal.aborted && this.#host === host) {
+        if (!this.watch) {
+          if (
+            error instanceof HostClientRequestError &&
+            error.code === "runner_offline" &&
+            error.reason === "incompatible-browser-reply"
+          ) {
+            this.requireRetry("updateRequired");
+            return;
+          }
+          // A failed probe must not discard a shell still awaiting its first list.
+          if (this.#reason === "unreachable") this.#phase("offline");
+          else this.requireRetry("offline");
+          return;
+        }
+        this.#reason ??= "initial";
+        this.again("offline");
+      }
+    } finally {
+      clearTimeout(deadline);
+      if (this.#request === request) this.#request = undefined;
+    }
+  }
+  private stopDeadline() {
+    clearTimeout(this.#startup);
+    this.#startup = undefined;
+    this.#remaining = undefined;
+  }
+  private startDeadline(remaining = handshakeMs) {
+    this.stopDeadline();
+    this.#remaining = remaining;
+    if (!this.#visible) return;
+    const generation = this.#generation;
+    this.#startedAt = performance.now();
+    this.#startup = setTimeout(() => {
+      if (this.#generation !== generation || this.#connected) return;
+      if (this.#ready) {
+        this.reopen("startup");
+        return;
+      }
+      // A revoked session can lose the very first script. Discard this inert
+      // frame so a new ticket on the same origin can work, but only retry once.
+      this.unload();
+      if (this.#refreshed) {
+        this.stopAdmission();
+        this.#phase("offline");
+        return;
+      }
+      this.#refreshed = true;
+      this.reopen("startup");
+    }, remaining);
+  }
+  private again(phase: HostedPhase) {
+    this.#phase(phase);
+    if (!this.#visible || this.#terminal) return;
+    clearTimeout(this.#retry);
+    this.#retry = setTimeout(() => {
+      void this.open();
+      this.#retry = undefined;
+    }, 1000);
+  }
+  private recovered() {
+    this.stopAdmission();
+    this.cancel();
+    this.#reason = undefined;
+    this.#phase("live");
+  }
+  private reopen(reason: Reason) {
+    if (this.#reason === reason) return;
+    this.stopVideo();
+    this.cancel();
+    this.#reason = reason;
+    this.stopDeadline();
+    if (reason === "session" || reason === "ended") {
+      // A hidden frame may wait arbitrarily long for the next visible open.
+      // Release a revoked document and its origin lease as soon as we know.
+      this.unload();
+    } else if (this.#origin && reason !== "unreachable") {
+      this.#connected = false;
+      clearInterval(this.#heartbeat);
+      this.#reset(false);
+    }
+    this.#phase("reconnecting");
+    if (this.#visible) void this.open();
+  }
+  private receive(message: HostedBrowserEvent) {
+    const host = this.#host;
+    if (!host) return;
+    if (
+      this.watch &&
+      ((message.t === "open" && (message.reason === "ended" || message.reason === "session")) ||
+        (this.#connected && message.t === "status" && message.state === "ended"))
+    ) {
+      this.#terminal = true;
+      this.cancel();
+      this.unload();
+      this.#phase("ended");
+      return;
+    }
+    if (message.t === "open") {
+      if (!this.watch && message.tabId) this.#resume = message.tabId;
+      // Only a press in the current person document may replace a failed
+      // frame on the same origin, including during automatic recovery.
+      if (!this.watch && message.reason === "startup" && message.userRetry) {
+        this.cancel();
+        this.unload();
+        this.retry();
+        return;
+      }
+      this.reopen(message.reason);
+      return;
+    }
+    if (message.t === "start_failed") {
+      // A document can fail instead of ready. From connect on, only the port
+      // (or its native equivalent) can end this attempt. Never retry on show.
+      if (this.watch || (message.os === "browser" ? this.#ready : !this.#ready)) return;
+      this.requireRetry("startFailed");
+      return;
+    }
+    if (message.t === "asleep") {
+      if (this.watch && !this.#ready && !this.#reason) {
+        // The transparent shell polls its own session. Leave it mounted until ready.
+        this.stopDeadline();
+        this.#phase("sleeping");
+      }
+      return;
+    }
+    if (message.t === "ready") {
+      if (this.#ready || this.#reason) return;
+      if (!message.speaks.includes(1)) {
+        if (!this.watch) this.requireRetry("updateRequired");
+        return;
+      }
+      // The port handshake has its own deadline after a valid first signal.
+      this.startDeadline();
+      this.#ready = true;
+      this.#visibilityChanged = false;
+      host.post({
+        os: "browser",
+        t: "connect",
+        v: 1,
+        caps: {
+          presence: !!host.presence,
+          ...(!this.watch && host.frontTab ? { frontTab: true as const } : {}),
+          ...(!this.watch && this.screenHold ? { screenAwake: true } : {}),
+        },
+        keys: this.watch ? [] : host.keys,
+        visible: this.#visible,
+        focused: !this.watch && this.#focused,
+      });
+      return;
+    }
+    if (message.t === "connected") {
+      if (!this.#ready || this.#connected) return;
+      // The first list may arrive while the same document is still trying
+      // its control link. Only replacement retires that handshake.
+      if (this.#reason === "unreachable") {
+        this.cancel();
+        this.#reason = undefined;
+      } else if (this.#reason) return;
+      this.stopAdmission();
+      this.stopDeadline();
+      this.#refreshed = false;
+      this.#connected = true;
+      // The first list can take seconds. Reconcile what connect advertised
+      // before presence or any queued work can reach the page.
+      if (this.#visibilityChanged) {
+        this.#visibilityChanged = false;
+        host.post({ t: "visibility", visible: this.#visible, focused: this.#focused });
+      }
+      this.#frontTab = !this.watch && !!host.frontTab && !!message.caps.frontTab;
+      this.#screenAwake = !this.watch && !!this.screenHold && !!message.caps.screenAwake;
+      this.#phase(this.watch ? "waking" : "live");
+      if (!this.watch) {
+        const keys = host.keys.filter(
+          ({ key, menu }) =>
+            menu ||
+            (key === "p"
+              ? message.caps.print
+              : ["+", "=", "-", "0"].includes(key)
+                ? message.caps.zoom
+                : true),
+        );
+        if (keys.length !== host.keys.length) host.post({ t: "keys", keys });
+      }
+      if (host.presence) {
+        this.presence();
+        this.#heartbeat = setInterval(() => this.presence(), minute);
+      }
+    }
+    if (!this.#connected || (message.t === "front-tab" && !this.#frontTab)) return;
+    if (message.t === "tabs") {
+      this.#active = message.tabs.find(
+        (tab) => tab.id === message.active && !tab.popup && !tab.crashed,
+      )?.id;
+    }
+    if (message.t === "status") {
+      // A retained background scene can reconnect on its own. Its status
+      // neither covers the selected page nor recovers its control link.
+      if (message.tabId && this.#active && message.tabId !== this.#active) return;
+      if (message.state === "live" && this.#reason === "unreachable") this.recovered();
+      else this.#phase(message.state);
+    }
+    this.video(message);
+    this.#event(message);
+  }
+}

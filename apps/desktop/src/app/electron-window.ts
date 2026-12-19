@@ -94,6 +94,7 @@ export function configureDesktopSession(
         const cancel = !policy.allowsNetworkRequest(details.url, {
           url: details.frame?.url ?? "",
           resourceType: details.resourceType,
+          windowId: details.webContentsId,
           ...(details.initiatorOrigin === undefined
             ? {}
             : { initiatorOrigin: details.initiatorOrigin }),
@@ -146,13 +147,19 @@ export function configureDesktopWindowNavigation(
   openPanel?: PanelHandler,
 ): void {
   const pendingFrames = new WeakMap<WebFrameMain, string>();
+  const windowId = webContents.id;
+  webContents.on("destroyed", () => policy.clearBrowserOrigins(windowId));
   // Where each frame's navigation started. Only remembered here: whether that is an app of the
   // attached Host is decided when a redirect arrives, never now. The policy learns the attached
   // Host from the navigation's own first request, which comes after this event, so a decision
   // taken here on a first open would cancel a networked Home's entry redirect.
   webContents.on("did-start-navigation", (event) => {
-    if (!event.frame || event.isMainFrame) return;
-    pendingFrames.set(event.frame, event.url);
+    if (event.isMainFrame) {
+      if (!event.isSameDocument) policy.clearBrowserOrigins(windowId);
+      return;
+    }
+    if (!event.frame) return;
+    pendingFrames.set(event.frame, policy.browserEntry(windowId, event.url) ?? event.url);
   });
   const guardNavigation = (event: Event, url: string) => {
     if (!policy.allowsNavigation(url)) event.preventDefault();
@@ -187,6 +194,8 @@ export function configureDesktopWindowNavigation(
       guardNavigation(event, event.url);
       return;
     }
+    const entry = event.frame && pendingFrames.get(event.frame);
+    if (entry && policy.browserRedirect(windowId, entry, event.url)) return;
     // A frame an app embeds is that app's business; the network policy still applies to it.
     if (event.frame?.parent && policy.isPublishedApp(event.frame.parent.url)) return;
     const source =

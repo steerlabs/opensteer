@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { RunnerIdSchema } from "@opensteer/core";
+import { createId, RunnerIdSchema } from "@opensteer/core";
 
 import type { HostSnapshot } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
@@ -146,11 +146,130 @@ describe("Settings → Browser profiles", () => {
   });
 });
 
+it("waits visibly for the selected computer and sends a versioned choice only when confirmed", async () => {
+  const deviceId = createId("device");
+  const browserExit = {
+    browserId: "browser",
+    version: 4,
+    appliedVersion: null,
+    mutable: true,
+    health: "asleep" as const,
+    selected: { kind: "device" as const, deviceId, revision: 6 },
+    devices: [{ deviceId, revision: 6, enabled: true, online: false, up: false }],
+  };
+  const { page, dispatch } = await mount({ browserExit });
+  expect(page.textContent).toContain("is asleep");
+  const select = page.querySelector<HTMLSelectElement>('select[aria-label="Cloud Browser exit"]')!;
+  expect(select.value).toBe(deviceId);
+  await act(async () => {
+    select.value = "managed";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(dispatch).not.toHaveBeenCalled();
+  await act(async () => button(page, "Change exit").click());
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "browser.exit.set",
+      expectedVersion: 4,
+      browserId: "browser",
+      setting: { kind: "proxy", source: "managed" },
+    }),
+  );
+});
+
+it("expires a disconnected viewer’s proof and warns before restarting a live browser", async () => {
+  vi.useFakeTimers();
+  try {
+    const deviceId = createId("device");
+    const selected = { kind: "device" as const, deviceId, revision: 1 };
+    const { page, dispatch } = await mount({
+      browserExit: {
+        browserId: "browser",
+        version: 2,
+        selected,
+        appliedVersion: 6,
+        mutable: false,
+        restartRequired: true,
+        devices: [{ deviceId, revision: 1, enabled: true, up: true, online: true }],
+        health: "carrying",
+        observation: {
+          intended: selected,
+          version: 6,
+          applied: selected,
+          generation: "run",
+          verified: true,
+          expiresAt: Date.now() + 1000,
+          unconfirmed: false,
+          removed: false,
+        },
+      },
+    });
+    expect(page.textContent).toContain("is carrying browser traffic");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(page.textContent).not.toContain("is carrying browser traffic");
+    expect(page.textContent).toContain("Unsaved page changes will be lost");
+    const choice = page.querySelector<HTMLSelectElement>(
+      'select[aria-label="Cloud Browser exit"]',
+    )!;
+    await act(async () => {
+      choice.value = "managed";
+      choice.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+    await act(async () => button(page, "Restart and change exit").click());
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "browser.exit.set",
+        expectedVersion: 2,
+        applyNow: true,
+      }),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("distinguishes the next selection from the current route during hand-back", async () => {
+  const deviceId = createId("device");
+  const selected = { kind: "device" as const, deviceId, revision: 1 };
+  const { page } = await mount({
+    browserExit: {
+      browserId: "browser",
+      version: 2,
+      selected,
+      appliedVersion: 5,
+      mutable: false,
+      switching: true,
+      devices: [{ deviceId, revision: 1, enabled: true, up: true, online: true }],
+      health: "waiting",
+      observation: {
+        intended: selected,
+        version: 6,
+        applied: { kind: "proxy", source: "managed" },
+        generation: "run",
+        verified: false,
+        expiresAt: null,
+        unconfirmed: false,
+        removed: false,
+      },
+    },
+  });
+  expect(page.textContent).toContain("Switching to Your computer");
+  expect(page.textContent).toContain("current browser’s route is Managed connection");
+  expect(page.textContent).not.toContain("is carrying");
+  expect(
+    page.querySelector<HTMLSelectElement>('select[aria-label="Cloud Browser exit"]')?.disabled,
+  ).toBe(true);
+});
+
 async function mount(
   input: {
     readonly manageable?: boolean;
     readonly path?: string;
     readonly deletions?: HostSnapshot["browserProfileDeletions"];
+    readonly browserExit?: HostSnapshot["browserExit"];
     readonly pools?: HostSnapshot["browserPools"];
     readonly unreadable?: boolean;
     /** Whether a complete inventory of the profiles was read before the failure. */
@@ -178,6 +297,7 @@ async function mount(
     browserProfileManageAvailable: input.manageable ?? true,
     browserProfileDeletions: input.deletions,
     browserPools: input.pools,
+    browserExit: input.browserExit,
     machines: [
       {
         ...base.machines[0]!,
@@ -200,7 +320,8 @@ async function mount(
     ],
   } satisfies HostSnapshot;
   let liveSnapshot = snapshot;
-  if (input.pools) vi.spyOn(hostClient, "getSnapshot").mockImplementation(() => liveSnapshot);
+  if (input.pools || input.browserExit)
+    vi.spyOn(hostClient, "getSnapshot").mockImplementation(() => liveSnapshot);
   const context = { hostClient, snapshot } as unknown as ShellContext;
   const container = document.createElement("div");
   document.body.append(container);

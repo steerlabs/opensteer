@@ -6,6 +6,7 @@ import {
   type PlaceItem,
 } from "@opensteer/client/host";
 import {
+  useHostedDocument,
   useBrowserViewerSurface,
   useHostSelector,
   usePlaceList,
@@ -16,6 +17,7 @@ import {
   attachablePlaces,
   namedPlacePart,
   placePartKey,
+  readPageCandidate,
   readPlacePart,
   shownPage,
   withPlace,
@@ -158,8 +160,9 @@ export function useComposerContext({
     () => (shown ? shownPage(hostClient, shown) : null),
     samePageTarget,
   );
-  const documentId =
-    useBrowserViewerSurface(hostClient, target?.sessionId, target?.tabId)?.documentId ?? null;
+  const hostedDocument = useHostedDocument(hostClient, target?.tabId ?? null);
+  const viewer = useBrowserViewerSurface(hostClient, target?.sessionId, target?.tabId);
+  const documentId = hostedDocument ?? viewer?.documentId ?? null;
   const candidateKey =
     frozen === null && shown?.availability === "ready"
       ? shown.kind !== "page"
@@ -471,7 +474,7 @@ export async function autoPlacePart(
   if (place.kind !== "page") return namedPlacePart(place);
   const target = shownPage(hostClient, place);
   if (!target) return null;
-  const candidate = await hostClient.readBrowserContextCandidate(target.sessionId, target.tabId);
+  const candidate = await readPageCandidate(hostClient, target);
   if (!/^https?:\/\//iu.test(candidate.url)) return null;
   return browserPagePart({ auto: true, ...candidate });
 }

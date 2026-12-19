@@ -1777,3 +1777,33 @@ describe("a Home's own UI", () => {
     }
   });
 });
+
+it("scopes frame video to the authorized window and validates the lease and playback flag", async () => {
+  const setBrowserScreenAwake = vi.fn();
+  const bridge = registerWith(passwordsPort(), {}, undefined, {
+    browserPresentation: {} as NonNullable<
+      Parameters<typeof registerDesktopBridge>[0]["browserPresentation"]
+    >,
+    setBrowserScreenAwake,
+  });
+  const id = crypto.randomUUID();
+  const call = async (input: unknown, url = "app://opensteer/") =>
+    bridge.invoke(desktopBridgeChannels.browserFrameScreenAwake, ipcEvent(url), {
+      bridgeToken: "b".repeat(43),
+      input,
+    });
+  try {
+    await expect(call({ id, on: true }, "https://frame.example")).rejects.toThrow();
+    await expect(call({ id: "other", on: true })).rejects.toThrow();
+    await expect(call({ id, on: "false" })).rejects.toThrow();
+    expect(setBrowserScreenAwake).not.toHaveBeenCalled();
+    await call({ id, on: true });
+    await call({ id, on: false });
+    expect(setBrowserScreenAwake.mock.calls).toEqual([
+      [7, id, true],
+      [7, id, false],
+    ]);
+  } finally {
+    bridge.unregister();
+  }
+});

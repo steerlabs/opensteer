@@ -1,4 +1,5 @@
 import {
+  exitOptions,
   browserProfileDeleteConsequence,
   browserProfileDeletionRows,
   browserProfileSettingsRows,
@@ -8,7 +9,7 @@ import {
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
-import { useHostSelector, useUnreadableResources } from "@opensteer/client/react";
+import { useBrowserExit, useHostSelector, useUnreadableResources } from "@opensteer/client/react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useRef, useState, type ReactNode } from "react";
 import {
@@ -95,6 +96,8 @@ function BrowserProfilesSettings({
   const rows = browserProfileSettingsRows(snapshot, hereId);
   const homes = profileHomeChoice(snapshot, hereId);
   const deletions = browserProfileDeletionRows(snapshot);
+  const view = useBrowserExit(hostClient);
+  const exit = view ? exitOptions(view, snapshot.machines) : null;
   const insets = useListContentInsets(space[32]);
   const [draft, setDraft] = useState<string | null>(null);
   const scroll = useRef<ScrollViewInstance>(null);
@@ -157,6 +160,47 @@ function BrowserProfilesSettings({
               detail="Your computer sent a profile list this phone couldn't read. These are the profiles it last read."
               title="Couldn't refresh your browser profiles."
             />
+          ) : null}
+          {exit ? (
+            <RowGroup>
+              <AppText>Cloud Browser exit</AppText>
+              <AppText role="secondary">{exit.description}</AppText>
+              {exit.editable ? (
+                exit.options
+                  .filter((o) => !o.selected || exit.reapply)
+                  .map((o) => (
+                    <SecondaryButton
+                      key={o.key}
+                      label={"Use " + o.name}
+                      onPress={() =>
+                        Alert.alert(
+                          "Change browser exit?",
+                          "All tabs and agents will use " +
+                            o.name +
+                            "." +
+                            (exit.warning ? " " + exit.warning : ""),
+                          [
+                            { text: "Cancel", style: "cancel" },
+                            {
+                              text: exit.warning ? "Restart and change" : "Change",
+                              onPress: () =>
+                                void exit
+                                  .change(hostClient, o.setting)
+                                  .catch(() => Alert.alert("Couldn’t change the browser exit")),
+                            },
+                          ],
+                        )
+                      }
+                    />
+                  ))
+              ) : (
+                <AppText role="secondary">
+                  {view?.switching
+                    ? "Waiting for the previous browser to stop."
+                    : "Stop the browser before changing the connection."}
+                </AppText>
+              )}
+            </RowGroup>
           ) : null}
           {rows.length === 0 && deletions.length === 0 ? (
             <AppText role="secondary" tone="muted">

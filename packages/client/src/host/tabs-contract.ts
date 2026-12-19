@@ -1,4 +1,12 @@
-import type { Tab, TabGroup, TabGroupId, TabId, TabLayout, TabTarget } from "@opensteer/core";
+import type {
+  ClosedPosition,
+  Tab,
+  TabGroup,
+  TabGroupId,
+  TabId,
+  TabLayout,
+  TabTarget,
+} from "@opensteer/core";
 import type {
   TabCloseResult,
   TabGroupUpdateInput,
@@ -14,7 +22,7 @@ export interface TabsClient {
   /** `typed`: the person typed a page's address, which their browsing history ranks. */
   openTab(target: TabTarget, options?: { readonly typed?: boolean }): Promise<Tab>;
   closeTabs(tabIds: TabId[]): Promise<TabCloseResult>;
-  reopenTab(tabId?: TabId): Promise<Tab>;
+  reopenTab(tabId?: TabId): Promise<Tab & { readonly reopenAt?: ClosedPosition }>;
   /**
    * Opens or wakes this device's viewer. `wake` is the person's explicit Open:
    * only it arms a phone's one-shot screen wake; selection restore, renewal
@@ -32,8 +40,11 @@ export interface TabsClient {
   organizeTabs(input: TabOrganizeInput): Promise<TabOrganizeResult>;
   updateTabGroup(input: TabGroupUpdateInput): Promise<TabGroup>;
   deleteTabGroup(groupId: TabGroupId): Promise<void>;
-  /** The Home closes the group's members as they are then, and the group once none is left. */
-  closeTabGroup(groupId: TabGroupId): Promise<TabCloseResult & { readonly groupClosed: boolean }>;
+  /** With expected members, Home refuses the close if the group changed in flight. */
+  closeTabGroup(
+    groupId: TabGroupId,
+    tabIds?: TabId[],
+  ): Promise<TabCloseResult & { readonly groupClosed: boolean }>;
   /** Registers one locally-opened device page tab asynchronously into the Host's shared strip. */
   registerLocalTab(input: TabRegisterLocalInput): Promise<TabLocalSyncResult>;
   /** Declaratively syncs this device's local tabs & local closures into the Host's shared strip. */

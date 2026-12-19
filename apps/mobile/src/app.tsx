@@ -8,6 +8,7 @@ import {
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
+import { HostedLaunch } from "./browser/hosted-browser.js";
 import { visibleDeviceConnectedNotices } from "@opensteer/client/computers";
 import {
   CloudComputerSessionProvider,
@@ -967,11 +968,14 @@ function DeviceConnectedNotice(props: { readonly controller: IphoneAppsControlle
   const hostClient = useSelectedHostClient();
   if (deploymentId === null || hostClient === null) return null;
   return (
-    <DeploymentDeviceConnectedNotice
-      controller={props.controller}
-      deploymentId={deploymentId}
-      hostClient={hostClient}
-    />
+    <>
+      <HostedLaunch client={hostClient} />
+      <DeploymentDeviceConnectedNotice
+        controller={props.controller}
+        deploymentId={deploymentId}
+        hostClient={hostClient}
+      />
+    </>
   );
 }
 

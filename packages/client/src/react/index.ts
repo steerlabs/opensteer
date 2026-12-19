@@ -1,5 +1,6 @@
 export * from "./use-access-request.js";
 export * from "./use-host-snapshot.js";
+export * from "./use-browser-exit.js";
 export * from "./use-computer-use-stop.js";
 export * from "./use-thread-input-queue.js";
 export * from "./use-thread-transcript.js";
@@ -42,6 +43,7 @@ export * from "./use-mounted.js";
 export * from "./use-tool-output.js";
 
 export * from "./use-browser-tabs.js";
+export * from "./use-hosted-browser.js";
 export * from "./use-browser-sleep.js";
 export * from "./use-viewer-grace.js";
 export * from "./use-tabs.js";

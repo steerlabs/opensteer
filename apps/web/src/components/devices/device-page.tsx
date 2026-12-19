@@ -2,6 +2,7 @@ import { AccessEditor } from "../access/editor.js";
 import { DeviceRules } from "../access/device.js";
 import { LegacyApp } from "../access/plugins.js";
 import { SettingsRow } from "../settings/primitives.js";
+import { DeviceExitSwitch } from "../settings/browser-exit.js";
 import { computerTargetId } from "@opensteer/client/host";
 import type { DesktopLockedUseStatus, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { useEffect, useId, useState } from "react";
@@ -954,6 +955,9 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         ) : null}
         {apps.error && (!rules || hasScreen) ? <SettingsError message={apps.error} /> : null}
 
+        {machine.capabilities?.some((c) => c.id === "browser-exit") ? (
+          <DeviceExitSwitch client={hostClient} machine={machine} />
+        ) : null}
         {keepAwakeComputers[machine.device?.platform ?? ""] &&
         !phone &&
         !(home && homeKind.kind === "cloud") &&

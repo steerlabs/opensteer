@@ -453,7 +453,7 @@ export function WorkspaceVoice({
       (target) =>
         cursor.show(target, personShowFromCall(message, call), () => {
           // A shown place opens in the workspace, closing Settings if it is open over it.
-          if (target.kind === "place") nav.showPlace(target.destination);
+          if (target.kind === "place") nav.showPlace(target.destination, { byPerson: true });
           else if (target.kind === "thread") nav.openConversation(nav.threadPath(target.threadId));
           else nav.openConversation("/");
         }),

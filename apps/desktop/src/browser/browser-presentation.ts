@@ -817,6 +817,15 @@ export class DesktopBrowserPresentationManager {
     if (presentation) this.#end(presentation, "released");
   }
 
+  personPresent(sender: WebContents): boolean {
+    const owner = this.#owner(sender);
+    return (
+      !owner.window.isDestroyed() &&
+      !owner.window.isMinimized() &&
+      powerMonitor.getSystemIdleState(60) === "active"
+    );
+  }
+
   windowFocused(sender: WebContents): boolean {
     const owner = this.#owner(sender);
     return !owner.window.isDestroyed() && owner.window.isFocused();

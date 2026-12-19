@@ -1,27 +1,41 @@
 import { classifyClientFailure, clientScopeKey } from "@opensteer/client/connections";
 import {
   workspaceBrowsers,
+  hostedIdentity,
   actingOccupants,
   tabAskStep,
   tabAsleepAfterAnswer,
   tabViewerStands,
   type TabAsk,
 } from "@opensteer/client/host";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useLocation } from "react-router";
 import type { ReactNode } from "react";
-import type { HostClient, PlaceItem, PlaceListSource } from "@opensteer/client/host";
+import type { HostClient, HostedBrowser, PlaceItem, PlaceListSource } from "@opensteer/client/host";
 import { placeOf } from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema, type TabId, type WorkOwner } from "@opensteer/core";
 import {
   useClientConnection,
+  useHostedLaunch,
+  useHostedPage,
   useHostSelector,
+  useHostSelectorWhen,
   useOwnerViewReconnect,
   usePlace,
   usePlaceActivity,
   useTabRead,
   useTabSource,
 } from "@opensteer/client/react";
+import { HostedBrowserView } from "../browser/hosted-browser.js";
 import { preconnectWebMediaViewer } from "../../media/media-viewer-registry.js";
 import { usePageVisible } from "../../ui-utils.js";
 import {
@@ -166,6 +180,34 @@ function AppTabs({
   });
 }
 
+function sameBrowsers(a: readonly HostedBrowser[], b: readonly HostedBrowser[]) {
+  return a.length === b.length && a.every((browser, index) => browser === b[index]);
+}
+
+/** Like AppTabs, preserve first-presentation order. A catalog row (or a Watch)
+ * alone must never mount a person frame. SelectedPlace owns this list per login. */
+function usePresentedBrowsers(client: HostClient, active: HostedBrowser | null) {
+  const [shown, setShown] = useState<readonly HostedBrowser[]>([]);
+  const kept = useHostSelectorWhen(
+    client,
+    shown.length > 0,
+    (snapshot) =>
+      shown.filter(
+        (browser) =>
+          browser === active ||
+          (snapshot.browserPlacements.some(
+            (p) => p.hosted?.browserId === browser.placement.browserId,
+          ) &&
+            snapshot.tabs.strip.ordered.some((id) => browser.guest(id))),
+      ),
+    shown,
+    sameBrowsers,
+  );
+  const next = active && !kept.includes(active) ? [...kept, active] : kept;
+  if (!sameBrowsers(shown, next)) setShown(next);
+  return next;
+}
+
 function SelectedPlace({
   chromeSignIn,
   directory,
@@ -183,7 +225,7 @@ function SelectedPlace({
   readonly onReportError: (error: unknown) => void;
   readonly trailing: ReactNode;
 }) {
-  const { drawer, nav, phone, selection, localMachine } = useWorkspace();
+  const { drawer, nav, phone, selection, localMachine, work } = useWorkspace();
   const toolbarRef = useToastToolbar();
   const presentations = useListedBrowserPresentations(hostClient);
   const pageVisible = usePageVisible();
@@ -197,6 +239,13 @@ function SelectedPlace({
   const known = useRef<PlaceItem | null>(null);
   const placeKey = selection.kind === "place" ? destinationPlaceKey(selection.destination) : null;
   const live = usePlace(hostClient, placeKey) ?? null;
+  const hosted = useHostedPage(hostClient, placeKey);
+  // The create reply releases the launch before navigation selects the tab. Defer
+  // that render with the router so the same iframe and one-use grant survive.
+  const openingHosted = useDeferredValue(useHostedLaunch(hostClient));
+  const frame = openingHosted ?? hosted;
+  const frameTab = hostedIdentity(placeKey ?? undefined) !== null;
+
   const activity = usePlaceActivity(hostClient, placeKey ?? "");
   const liveOccupants = useMemo(
     () => (live ? actingOccupants(live.occupants, activity) : null),
@@ -289,6 +338,8 @@ function SelectedPlace({
   // the page is hidden: the Home lets a tab nobody sees sleep, and asking would wake it again.
   // The moment the page is seen, it asks.
   const needsActivation =
+    !frameTab &&
+    !frame &&
     pageVisible &&
     placeKey !== null &&
     !!kind &&
@@ -394,6 +445,8 @@ function SelectedPlace({
         : null;
   // Keep the handshake through activation and the first layout of the bound target.
   const remotePage =
+    !frameTab &&
+    !frame &&
     pageVisible &&
     live?.kind === "page" &&
     tabState !== "unavailable" &&
@@ -451,13 +504,51 @@ function SelectedPlace({
       />
     ) : null;
 
+  const active = frame && (openingHosted || live?.kind === "page") ? frame : null;
+  const browsers = usePresentedBrowsers(hostClient, active);
+  // Keep both slots stable when the launcher gives way to a page. The first
+  // slot owns the local surface and the second owns the hosted documents.
+  function stage(content: ReactNode) {
+    return (
+      <>
+        {content}
+        {browsers.map((browser) => (
+          <HostedBrowserView
+            key={browser.placement.browserId}
+            browser={browser}
+            client={hostClient}
+            selected={browser === active}
+            tabId={
+              live?.kind === "page" && hosted === browser && browser === active
+                ? live.tab.tabId
+                : null
+            }
+            leading={browser === active ? leading : null}
+            trailing={
+              browser === active ? (
+                <>
+                  {marks}
+                  {trailing}
+                </>
+              ) : null
+            }
+            visible={browser === active && pageVisible && (work || !!openingHosted)}
+            compact={phone}
+            onLeavePage={leaveToComposer}
+            onReportError={onReportError}
+          />
+        ))}
+      </>
+    );
+  }
+  if (active) return stage(null);
   if (opening && place?.kind === "page" && !pageSession) {
     const url = opening.nextUrl ?? opening.input.url;
     const retryOpening = () => {
       opening.retryOpen?.();
       setRetry((value) => value + 1);
     };
-    return (
+    return stage(
       <section aria-label={place.title} data-place-key={placeKey} className="place place--page">
         <div className="browser-view" data-browser-tab={place.key}>
           <BrowserToolbar
@@ -501,11 +592,11 @@ function SelectedPlace({
             </div>
           </div>
         </div>
-      </section>
+      </section>,
     );
   }
   if (nav.pendingPlace !== null) {
-    return (
+    return stage(
       <section aria-label="Opening tab" className="place place--page">
         <div className="browser-view">
           <div className="browser-toolbar surface-row">
@@ -519,13 +610,13 @@ function SelectedPlace({
             </div>
           </div>
         </div>
-      </section>
+      </section>,
     );
   }
-  if (selection.kind === "talk") return null;
+  if (selection.kind === "talk") return stage(null);
   if (selection.kind === "launcher") {
     if (watchPlaceWait && startPageOpening(entryState) === "") {
-      return (
+      return stage(
         <section aria-label="Watch" className="place place--page">
           <div className="browser-toolbar surface-row">
             {leading}
@@ -538,7 +629,7 @@ function SelectedPlace({
                 : "The agent’s work ended before anything was available to watch."}
             </div>
           </div>
-        </section>
+        </section>,
       );
     }
     const startPage = (
@@ -548,8 +639,8 @@ function SelectedPlace({
     );
     // A start page the person asked for (New tab) is one. Otherwise a task whose agent is using
     // a Mac app shows that app where the launcher would be: Watch, the monitor button, a reload.
-    if (startPageOpening(entryState) !== "") return startPage;
-    return (
+    if (startPageOpening(entryState) !== "") return stage(startPage);
+    return stage(
       <TaskAppWatchPane
         fallback={startPage}
         hostClient={hostClient}
@@ -557,7 +648,7 @@ function SelectedPlace({
         leading={leading}
         onTakeOver={(target) => {
           // Their own view of the same window, as a tab of theirs; a later choice supersedes it.
-          const show = nav.beginPlaceOperation({ replace: true });
+          const show = nav.beginPlaceOperation({ replace: true, byPerson: true });
           void hostClient
             .openTab(target)
             .then((tab) => show({ kind: "tab", tabId: tab.tabId }), onReportError);
@@ -565,14 +656,14 @@ function SelectedPlace({
         owner={owner}
         trailing={trailing}
         visible={pageVisible}
-      />
+      />,
     );
   }
   const { destination } = selection;
-  if (place?.kind === "plugin") return null;
+  if (place?.kind === "plugin") return stage(null);
   // The address is the person's to type; a tab id it names is checked before use.
   const tabId = BrowserSurfaceIdSchema.safeParse(destination.tabId).data ?? null;
-  return (
+  return stage(
     <section
       aria-label={place?.title ?? "Tab"}
       className={`place place--${place?.kind ?? "tab"}`}
@@ -681,7 +772,7 @@ function SelectedPlace({
           </div>
         </div>
       )}
-    </section>
+    </section>,
   );
 }
 

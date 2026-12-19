@@ -42,6 +42,18 @@ export async function openMobileTab(input: {
     ...tabRoute(input.deploymentId, tabId, input.threadId),
     ...(input.address === "about:blank" ? { editAddress: true, arrival: "new-tab" as const } : {}),
   });
+  const browser = workspaceBrowsers(input.hostClient).forTarget(input.target);
+  if (browser.hosted) {
+    // Keep an existing person frame on screen until the creation is confirmed.
+    // Without one, HostedLaunch supplies the temporary visible WebView.
+    try {
+      const tab = await browser.openTab(input.target);
+      navigation.dispatch(StackActions.push("WorkspaceBrowser", destination(tab.tabId)));
+    } catch (error) {
+      input.failed(error);
+    }
+    return;
+  }
   const target = withOpeningViewport(input.target, input.viewport);
   const local = openOnPhone(
     input.hostClient,
@@ -78,7 +90,7 @@ export async function openMobileTab(input: {
       target,
       input.localMachineId === undefined ? undefined : { localMachineId: input.localMachineId },
     );
-    tab = await workspaceBrowsers(input.hostClient).forTarget(target).openTab(target);
+    tab = await browser.openTab(target);
   } catch (error) {
     const pending = opening();
     if (!pending) return;

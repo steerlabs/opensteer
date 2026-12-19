@@ -1,5 +1,6 @@
 import {
   displayPictureWords,
+  hostedIdentity,
   mediaPictureView,
   pageSiteLabel,
   reportRunPlacePicture,
@@ -9,6 +10,7 @@ import {
 } from "@opensteer/client/host";
 import {
   forgetTabStill,
+  useHostedPage,
   useRunPlaceDisplay,
   useTab,
   useTabStill,
@@ -18,6 +20,7 @@ import type { TabKind } from "@opensteer/core";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Image, StyleSheet, View } from "react-native";
 import Animated from "react-native-reanimated";
+import { HostedMobileWatch } from "../browser/hosted-browser.js";
 import { browserCropCue } from "@opensteer/shared/browserPresentation";
 import { isBrowserPictureCropped } from "../browser/browser-frame.js";
 import { mediaPictureGeometry, mediaPictureStatus } from "../browser/media-picture.js";
@@ -46,6 +49,9 @@ interface SurfaceProps {
  * socket until phones move to the media plane: it draws the conversation's one stream.
  */
 export function PlaceSurface(props: SurfaceProps): ReactNode {
+  const hosted = useHostedPage(props.hostClient, props.place.placeKey);
+  if (hosted) return <HostedMobileWatch {...props} person={hosted} tabId={props.place.placeKey} />;
+  if (hostedIdentity(props.place.placeKey)) return null;
   return props.place.kind === "phone" ? <PhoneSurface {...props} /> : <MediaSurface {...props} />;
 }
 

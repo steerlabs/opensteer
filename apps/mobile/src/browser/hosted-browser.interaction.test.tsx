@@ -1,0 +1,442 @@
+// @vitest-environment happy-dom
+import { act, useImperativeHandle, type Ref } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vitest";
+import {
+  HostedBrowser,
+  hostedBrowserHome,
+  workspaceBrowsers,
+  tabSuccessor,
+} from "@opensteer/client/host";
+import { frontTabCases } from "@opensteer/client/test-support";
+import { MockHostClient } from "@opensteer/client/mock";
+import { createId, TabSchema, TabIdSchema } from "@opensteer/core";
+import type { WebViewMessageEvent, WebViewProps } from "react-native-webview";
+import { NativeFrame, HostedMobilePage } from "./hosted-browser.js";
+
+const native = vi.hoisted(() => ({
+  injectJavaScript: vi.fn(),
+  props: null as WebViewProps | null,
+  foreground: true,
+  activate: vi.fn(async (_tag: string) => {}),
+  deactivate: vi.fn(async (_tag: string) => {}),
+}));
+vi.mock("expo-keep-awake", () => ({
+  activateKeepAwakeAsync: native.activate,
+  deactivateKeepAwake: native.deactivate,
+}));
+vi.mock("react-native", () => ({
+  View: "div",
+  Button: ({ title, onPress }: { title: string; onPress: () => void }) => (
+    <button onClick={onPress}>{title}</button>
+  ),
+  TextInput: "input",
+  Modal: "div",
+  Image: "img",
+  StyleSheet: { create: (styles: unknown) => styles, absoluteFill: {} },
+}));
+vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: "div" }));
+vi.mock("../ui/foreground.js", () => ({ useAppForeground: () => native.foreground }));
+vi.mock("../ui/primitives.js", () => ({ AppText: "span" }));
+vi.mock("../theme.js", () => ({ color: {} }));
+vi.mock("./floating-page.js", () => ({ usePageChrome: () => null }));
+vi.mock("./browser-page.js", () => ({
+  BrowserPage: ({ nativeContent }: { nativeContent: React.ReactNode }) => nativeContent,
+}));
+vi.mock("react-native-webview", () => ({
+  WebView: (props: WebViewProps & { ref: Ref<{ injectJavaScript: (value: string) => void }> }) => {
+    native.props = props;
+    useImperativeHandle(props.ref, () => ({ injectJavaScript: native.injectJavaScript }), []);
+    return null;
+  },
+}));
+
+it("uses the top-level native carrier once, checks the sender and hides a backgrounded page", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const client = new MockHostClient({ latencyMs: 0 });
+  const open = vi.fn(async () => ({ url: "https://frame.example/source/slot-3/?door=once" }));
+  const browser = new HostedBrowser(
+    client,
+    {
+      browserId: "cloud",
+      profileId: createId("browserProfile"),
+      computerId: createId("runner"),
+    },
+    { open, hint: vi.fn() },
+  );
+  const draw = () =>
+    act(async () => {
+      root.render(<NativeFrame browser={browser} tabId={browser.id("one")} focused shown />);
+    });
+  try {
+    await draw();
+    const source = native.props?.source;
+    expect(source).toEqual({
+      uri: "https://frame.example/source/slot-3/browser.html?door=once&tab=one",
+    });
+    const message = (url: string, payload: unknown) =>
+      act(() => {
+        native.props?.onMessage?.({
+          nativeEvent: { url, data: JSON.stringify(payload) },
+        } as WebViewMessageEvent);
+      });
+    const ready = { os: "browser", t: "ready", speaks: [1] };
+    const current = "https://frame.example/s/test/source/slot-3/browser.html";
+    message("https://other.example/", ready);
+    expect(native.injectJavaScript).not.toHaveBeenCalled();
+    message(current, ready);
+    expect(native.injectJavaScript).toHaveBeenCalledWith(
+      expect.stringContaining(
+        '__opensteerBrowser?.receive({"os":"browser","t":"connect","v":1,"caps":{"presence":false,"screenAwake":true}',
+      ),
+    );
+    message(current, { t: "connected", v: 1, caps: { screenAwake: true } });
+    message(current, {
+      t: "tabs",
+      active: "one",
+      tabs: [
+        {
+          id: "one",
+          title: "Page",
+          icon: "",
+          url: "https://example.org/",
+          canGoBack: false,
+          canGoForward: false,
+          openerId: null,
+          popup: false,
+          crashed: false,
+          unresponsive: false,
+        },
+      ],
+    });
+    const first = browser.getSnapshot().tabs[0]!;
+    const tabs = [first, { ...first, id: "other" }];
+    message(current, { t: "tabs", active: "other", tabs });
+    expect(native.props?.pointerEvents).toBe("none");
+    message(current, { t: "tabs", active: "one", tabs });
+    expect(native.props?.pointerEvents).not.toBe("none");
+    const started = { t: "video-playing", tabId: "one", on: true };
+    const pending = Promise.withResolvers<void>();
+    native.activate.mockReturnValueOnce(pending.promise);
+    message("https://other.example/", started);
+    expect(native.activate).not.toHaveBeenCalled();
+    message(current, started);
+    expect(native.activate).toHaveBeenCalledOnce();
+    const tag = native.activate.mock.calls[0]![0];
+    expect(tag).not.toBe("opensteer-voice");
+    native.foreground = false;
+    await draw();
+    expect(native.props?.source).toBe(source);
+    expect(open).toHaveBeenCalledOnce();
+    expect(native.injectJavaScript).toHaveBeenLastCalledWith(
+      expect.stringContaining('"t":"visibility","visible":false,"focused":false'),
+    );
+    message(current, started);
+    expect(native.activate).toHaveBeenCalledOnce();
+    native.foreground = true;
+    await draw();
+    message(current, started);
+    const next = native.activate.mock.calls[1]![0];
+    expect(next).not.toBe(tag);
+    pending.resolve();
+    await act(async () => {});
+    expect(native.deactivate).toHaveBeenCalledExactlyOnceWith(tag);
+    await act(async () => browser.signOut());
+    expect(native.deactivate).toHaveBeenLastCalledWith(next);
+    expect(native.injectJavaScript).toHaveBeenLastCalledWith(
+      expect.stringContaining('"t":"sign-out"'),
+    );
+  } finally {
+    act(() => root.unmount());
+    client.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the top-level Watch transparent while asleep and connects the same WebView on wake", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  native.foreground = true;
+  native.injectJavaScript.mockClear();
+  const root = createRoot(document.createElement("div"));
+  const client = new MockHostClient({ latencyMs: 0 });
+  const open = vi.fn(async () => ({ url: "https://frame.example/source/slot-3/?door=once" }));
+  const person = new HostedBrowser(
+    client,
+    { browserId: "cloud", profileId: createId("browserProfile"), computerId: createId("runner") },
+    { open, hint: vi.fn() },
+  );
+  const tabId = person.id("one");
+  const watch = person.watch(tabId);
+  const send = (url: string, t: string) =>
+    act(() =>
+      native.props?.onMessage?.({
+        nativeEvent: { url, data: JSON.stringify({ os: "browser", t, speaks: [1] }) },
+      } as WebViewMessageEvent),
+    );
+  try {
+    await act(async () =>
+      root.render(<NativeFrame browser={watch} tabId={tabId} focused={false} shown />),
+    );
+    const before = native.props?.source;
+    send("https://other.example/", "asleep");
+    expect(watch.getSnapshot().phase).toBe("connecting");
+    const shell = "https://frame.example/s/test/source/slot-3/browser.html";
+    send(shell, "asleep");
+    expect(watch.getSnapshot().phase).toBe("sleeping");
+    expect(native.props?.style).toMatchObject({ backgroundColor: "transparent" });
+    expect(native.injectJavaScript).not.toHaveBeenCalled();
+    send(shell, "ready");
+    expect(native.props?.source).toBe(before);
+    expect(native.injectJavaScript).toHaveBeenCalledExactlyOnceWith(
+      expect.not.stringContaining("screenAwake"),
+    );
+    expect(native.injectJavaScript).not.toHaveBeenCalledWith(expect.stringContaining("frontTab"));
+    expect(open).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+    client.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("distinguishes an update from an unavailable browser before mounting the native frame", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  native.foreground = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const client = new MockHostClient({ latencyMs: 0 });
+  const open = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: false,
+      error: {
+        code: "runner_offline",
+        reason: "incompatible-browser-reply",
+        message: "private detail",
+      },
+    })
+    .mockResolvedValueOnce({
+      ok: false,
+      error: { code: "runner_offline", message: "Check for updates and try again." },
+    })
+    .mockResolvedValue({ ok: true, data: { url: "https://frame.example/run/" } });
+  Object.assign(client.rpc, { "browser.hosted.open": open });
+  const browser = new HostedBrowser(
+    client,
+    { browserId: "cloud", profileId: createId("browserProfile"), computerId: createId("runner") },
+    hostedBrowserHome(client),
+  );
+  try {
+    await act(async () => root.render(<NativeFrame browser={browser} focused shown />));
+    expect(container.textContent).toContain("Check for updates and try again.");
+    expect(container.textContent).not.toContain("private detail");
+    const retry = () => container.querySelector("button")!;
+    expect(retry().textContent).toBe("Try again");
+    expect(open).toHaveBeenCalledOnce();
+    await act(async () => retry().click());
+    expect(container.textContent).toContain("Can’t reach your browser.");
+    expect(container.textContent).not.toContain("Check for updates");
+    expect(open).toHaveBeenCalledTimes(2);
+    await act(async () => retry().click());
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(browser.getSnapshot().phase).toBe("connecting");
+  } finally {
+    act(() => root.unmount());
+    client.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("discards a failed native load and ignores late messages until a manual retry", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  native.foreground = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const client = new MockHostClient({ latencyMs: 0 });
+  const origin = "https://frame.example";
+  const open = vi
+    .fn(async () => ({ url: origin + "/run/?ticket=fresh" }))
+    .mockResolvedValueOnce({ url: origin + "/run/?ticket=once" });
+  const browser = new HostedBrowser(
+    client,
+    { browserId: "cloud", profileId: createId("browserProfile"), computerId: createId("runner") },
+    { open, hint: vi.fn() },
+  );
+  try {
+    await act(async () => root.render(<NativeFrame browser={browser} focused shown />));
+    const old = native.props!;
+    const fail = (url: string) =>
+      act(() => {
+        old.onMessage?.({
+          nativeEvent: { url, data: JSON.stringify({ os: "browser", t: "start_failed" }) },
+        } as WebViewMessageEvent);
+      });
+    fail("https://other.example/");
+    expect(browser.getSnapshot().phase).toBe("connecting");
+    fail(origin + "/run/browser.html");
+    expect(container.textContent).toContain("Your browser couldn't start.");
+    expect(open).toHaveBeenCalledOnce();
+    const retry = container.querySelector("button")!;
+    expect(retry.textContent).toBe("Try again");
+    await act(async () => retry.click());
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(native.props?.source).toEqual({ uri: origin + "/run/browser.html?ticket=fresh" });
+    fail(origin + "/run/browser.html");
+    expect(browser.getSnapshot().phase).toBe("connecting");
+  } finally {
+    act(() => root.unmount());
+    client.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("offers a sleeping pin its saved page without opening a WebView over the wrong tab", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const client = new MockHostClient({ latencyMs: 0 });
+  const open = vi.fn(async () => ({ url: "https://frame.example/source/slot-3/?door=once" }));
+  const browser = new HostedBrowser(
+    client,
+    {
+      browserId: "cloud",
+      profileId: createId("browserProfile"),
+      computerId: createId("runner"),
+    },
+    { open, hint: vi.fn() },
+  );
+  const tabId = browser.id("one");
+  const stamp = new Date().toISOString();
+  const tab = TabSchema.parse({
+    tabId,
+    title: "Saved",
+    state: "open",
+    kind: "page",
+    profile: { profileId: browser.placement.profileId, name: "Browser" },
+    computer: { computerId: browser.placement.computerId, name: "Computer" },
+    createdAt: stamp,
+    updatedAt: stamp,
+    groupId: null,
+    openedBy: "person",
+    usedBy: [],
+    url: "https://example.org/",
+  });
+  const tabs = client.getSnapshot().tabs;
+  expect(
+    tabs.replaceCurrent({
+      layout: { revision: tabs.layout.revision + 1, items: [{ kind: "tab", tabId, pinned: true }] },
+      complete: true,
+      tabs: [tab],
+    }),
+  ).toBe(true);
+  const show = vi.fn();
+  const render = () =>
+    act(async () =>
+      root.render(
+        <HostedMobilePage
+          browser={browser}
+          hostClient={client}
+          tabId={tabId}
+          connected
+          presence={{ shown: true, held: true, interactive: true }}
+          editAddress={false}
+          onOpenTab={vi.fn()}
+          onSwitchTab={show}
+          onTyping={vi.fn()}
+          onViewing={vi.fn()}
+        />,
+      ),
+    );
+  try {
+    await render();
+    expect(open).toHaveBeenCalledOnce();
+    await act(async () => client.patchLocalTab(tabId, { state: "asleep" }));
+    expect(container.textContent).toContain("This page has closed.");
+    expect(open).toHaveBeenCalledOnce();
+    expect(show).not.toHaveBeenCalled();
+    const replacement = browser.id("fresh");
+    const restore = vi.spyOn(workspaceBrowsers(client), "reopenTab").mockResolvedValue({
+      ...tab,
+      tabId: replacement,
+    });
+    await act(async () => container.querySelector("button")!.click());
+    expect(restore).toHaveBeenCalledExactlyOnceWith(tabId);
+    expect(show).toHaveBeenCalledExactlyOnceWith(replacement);
+  } finally {
+    act(() => root.unmount());
+    client.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(frontTabCases)(
+  "follows the browser on the phone strip — $what",
+  async ({ front, initial, messages, expected, selects }) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    native.foreground = true;
+    native.injectJavaScript.mockClear();
+    const root = createRoot(document.createElement("div"));
+    const client = new MockHostClient({ latencyMs: 0 });
+    const open = vi.fn(async () => ({ url: "https://frame.example/source/slot-3/?door=once" }));
+    const browser = new HostedBrowser(
+      client,
+      { browserId: "cloud", profileId: createId("browserProfile"), computerId: createId("runner") },
+      {
+        open,
+        hint: async () => ({ layout: client.getSnapshot().tabs.layout, tabs: [], closeTabIds: [] }),
+      },
+    );
+    let selected = browser.id(front);
+    const show = (tabId: string) => {
+      selected = TabIdSchema.parse(tabId);
+      root.render(
+        <HostedMobilePage
+          browser={browser}
+          hostClient={client}
+          tabId={selected}
+          connected
+          presence={{ shown: true, held: true, interactive: true }}
+          editAddress={false}
+          onOpenTab={vi.fn()}
+          onSwitchTab={show}
+          onTyping={vi.fn()}
+          onViewing={vi.fn()}
+        />,
+      );
+    };
+    const send = (data: unknown) =>
+      native.props!.onMessage!({
+        nativeEvent: { url: "https://frame.example/run/browser.html", data: JSON.stringify(data) },
+      } as WebViewMessageEvent);
+    try {
+      await act(async () => show(selected));
+      await act(async () => {
+        send({ os: "browser", t: "ready", speaks: [1] });
+        send({ t: "connected", v: 1, caps: { frontTab: true } });
+        send(initial);
+      });
+      const before = client.getSnapshot().tabs.strip;
+      await act(async () => {
+        for (const message of messages) send(message);
+        // The enclosing WorkspaceBrowser routes a closed row to its neighbour.
+        const after = client.getSnapshot().tabs.strip;
+        if (!after.ordered.includes(selected)) {
+          const next = tabSuccessor(before, after, selected);
+          if (next) show(next);
+        }
+      });
+      expect(selected).toBe(browser.id(expected));
+      const commands = native.injectJavaScript.mock.calls.map(([s]) =>
+        JSON.parse(s.slice(s.indexOf("({") + 1, s.indexOf(");true;"))),
+      );
+      expect(commands.filter((m) => m.t === "select-tab").map((m) => m.tabId)).toEqual(selects);
+      expect(commands[0]).toMatchObject({ t: "connect", caps: { frontTab: true } });
+      expect(open).toHaveBeenCalledOnce();
+    } finally {
+      act(() => root.unmount());
+      client.dispose();
+      vi.unstubAllGlobals();
+    }
+  },
+);

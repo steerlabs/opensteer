@@ -1,9 +1,11 @@
 import { placePartKey, withoutPlace } from "@opensteer/client/composer-shelf";
+import { HostedMobilePage } from "../browser/hosted-browser.js";
 import { useVoiceAction } from "../voice/use-voice-action.js";
 import { useVerticalBar } from "../ui/vertical-bar.js";
 import { contactSupport } from "../report-mail.js";
 import {
   workspaceBrowsers,
+  hostedIdentity,
   browserCloseUnconfirmed,
   browserRestartFailure,
   browserSleepWords,
@@ -23,6 +25,7 @@ import {
 } from "@opensteer/client/host";
 import {
   useBrowserPopupFollow,
+  useHostedPage,
   useBrowserSleep,
   useHostSelector,
   usePlugin,
@@ -456,6 +459,7 @@ function ClosedTab(props: {
   readonly intent: OpenIntent;
   readonly tabId: TabId;
 }): ReactNode {
+  const navigation = useNavigation();
   const { hostClient, intent, tabId } = props;
   const reopening = useScreenAction(
     hostClient,
@@ -466,7 +470,9 @@ function ClosedTab(props: {
     // Renewed before the answer: the reopened tab's first ask may land before it.
     intent.current = tabId;
     try {
-      return await workspaceBrowsers(hostClient).reopenTab(tabId);
+      const tab = await workspaceBrowsers(hostClient).reopenTab(tabId);
+      if (tab.tabId !== tabId) navigation.setParams({ tabId: tab.tabId });
+      return tab;
     } catch (error) {
       if (intent.current === tabId) intent.current = null;
       throw error;
@@ -566,7 +572,7 @@ function ViewedTab(
   const { tab, hostClient } = props;
   const phoneManager = usePhoneBrowserManager();
   const starting = localTabStarting(hostClient, tab.tabId);
-  const local = localSessionId !== undefined || starting;
+  const local = localSessionId !== undefined || starting || !!hostedIdentity(tab.tabId);
   const available = local || tab.state !== "unavailable";
   const { state, retry, reconnect } = useTabViewer(
     props.hostClient,
@@ -651,6 +657,7 @@ function Focused(
   },
 ): ReactNode {
   const { hostClient, route, tab, viewer } = props;
+  const hosted = useHostedPage(hostClient, tab.tabId);
   const { deploymentId } = route;
   const navigation = useNavigation();
   const headerHeight = useHeaderHeight();
@@ -1094,6 +1101,24 @@ function Focused(
         tabId={tab.tabId}
         viewId={viewer.view.viewId}
       />
+    ) : hosted ? (
+      <HostedMobilePage
+        pinChoice={pinChoice}
+        browser={hosted}
+        presence={props.presence}
+        connected={props.connected}
+        editAddress={route.editAddress === true}
+        hostClient={hostClient}
+        notices={notices}
+        onOpenTab={onOpenTab}
+        onSwitchTab={onSwitchTab}
+        onTyping={setTyping}
+        onViewing={setPage}
+        pair={pair}
+        tabId={tab.tabId}
+      />
+    ) : hostedIdentity(tab.tabId) ? (
+      <TabStatus title="Opening…" waiting />
     ) : viewer.kind === "page" ? (
       <BrowserTab
         presence={props.presence}

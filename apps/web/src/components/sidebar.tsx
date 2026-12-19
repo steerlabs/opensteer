@@ -607,7 +607,7 @@ export function Sidebar({
   const openPlace = useCallback(
     (place: PlaceItem) => {
       onCloseMobile();
-      navRef.current.showPlace(place.destination);
+      navRef.current.showPlace(place.destination, { byPerson: true });
     },
     [onCloseMobile],
   );

@@ -10,6 +10,8 @@ export type TabStripEntry =
  * apart from another.
  */
 export interface TabStrip {
+  /** A restored pin keeps its place under a new page ID until that page leaves. */
+  readonly replacements?: ReadonlyMap<TabId, TabId>;
   /** The pinned tabs, which every surface draws apart from the list and ahead of it. */
   readonly pinned: readonly TabId[];
   /** The list: every other tab, and the groups. */
@@ -125,12 +127,15 @@ export function tabAfterClose(
 }
 
 /**
- * The tab that takes over when `tabId` leaves the list, whoever closed it:
+ * A replacement keeps the same place. For a close, whoever closed it:
  * its neighbour in `before`, skipping every tab `after` no longer lists, as
  * when a group closes at once.
  */
 export function tabSuccessor(before: TabStrip, after: TabStrip, tabId: string): TabId | null {
   const listed = new Set(after.ordered);
+  const replacement = after.replacements?.get(tabId as TabId);
+  if (replacement && listed.has(replacement) && before.ordered.includes(tabId as TabId))
+    return replacement;
   return tabAfterClose(before, tabId, new Set(before.ordered.filter((id) => !listed.has(id))));
 }
 

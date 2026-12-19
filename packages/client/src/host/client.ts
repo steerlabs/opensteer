@@ -760,8 +760,15 @@ export interface BrowserProfileSummary {
   purpose?: "engine-sign-in" | undefined;
 }
 
-/** Every browser runs on a computer, and a computer is a Runner. */
+/** A public incarnation and its one Home profile. Never a credential. */
+export interface HostedBrowserPlacement {
+  readonly browserId: string;
+  readonly computerId: string;
+  readonly profileId: string;
+}
+
 export interface BrowserPlacementSummary {
+  hosted?: HostedBrowserPlacement | undefined;
   available: boolean;
   environmentIds: string[];
   kind: "runner";
@@ -983,6 +990,8 @@ export interface HostSnapshot {
    * What each Cloud Computer's pooled browser reports about its sleep, from the Home's browser
    * placements. Absent for every other Home. Read only through `browserSleepFromHome`.
    */
+  browserExit?:
+    import("@opensteer/control-plane-protocol/browser-exit").BrowserExitView | undefined;
   browserPools?: readonly import("./browser-sleep.js").BrowserPoolReport[] | undefined;
   /** Recorded browser uses of the conversations this client shows, including ended sessions. */
   readonly browserUses: readonly BrowserSessionUseSummary[];
@@ -1811,6 +1820,7 @@ export const resourceBackedFields = {
   browserPlacements: ["browser-placement"],
   // A pooled browser's report rides the placement resource: reading it watches that kind.
   browserPools: ["browser-placement"],
+  browserExit: ["browser-placement"],
   browserProfileHomes: ["browser-home"],
   browserAvailable: ["browser-availability"],
 } as const satisfies Partial<

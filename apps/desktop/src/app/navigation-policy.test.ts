@@ -249,3 +249,40 @@ it("blocks embedded plugin frames and cross-origin pages from app:// /host/ and 
     ),
   ).toBe(false);
 });
+
+it("admits one browser frame origin per lease for that window, its door redirect and own transports", () => {
+  const policy = new DesktopAppOriginPolicy();
+  const origin = "https://r0123456789abcdef01234567.h1.browsers.example";
+  const entry = origin + "/source/slot-3/browser.html";
+  const path = origin + "/s/example/source/slot-3/browser.html";
+  const ui = {
+    windowId: 17,
+    url: "app://opensteer/",
+    resourceType: "subFrame",
+    initiatorOrigin: "app://opensteer",
+  };
+  const child = { ...ui, url: path, initiatorOrigin: origin, resourceType: "webSocket" };
+  expect(policy.allowsNetworkRequest(entry, ui)).toBe(false);
+  expect(() => policy.setBrowserOrigin(17, "wrong", path)).toThrow();
+  policy.setBrowserOrigin(17, "person", origin);
+  policy.setBrowserOrigin(17, "watch", origin);
+  expect(policy.browserEntry(17, entry + "?door=example")).toBe(entry);
+  expect(policy.browserRedirect(17, entry, path + "?tab=t1")).toBe(true);
+  expect(policy.browserRedirect(17, entry, path.replace("slot-3", "slot-4"))).toBe(false);
+  expect(policy.browserRedirect(17, entry, path.replace("h1.", "h2."))).toBe(false);
+  for (const target of [entry, path]) {
+    expect(policy.allowsNetworkRequest(target, ui)).toBe(true);
+    expect(policy.allowsNetworkRequest(target, { ...ui, resourceType: "mainFrame" })).toBe(false);
+    expect(policy.allowsNetworkRequest(target, { ...ui, windowId: 18 })).toBe(false);
+  }
+  expect(policy.allowsNetworkRequest(origin + "/not-the-frame", ui)).toBe(false);
+  expect(policy.allowsNetworkRequest(origin.replace("https:", "wss:") + "/control", child)).toBe(
+    true,
+  );
+  expect(policy.allowsNetworkRequest("wss://other.example/control", child)).toBe(false);
+  expect(policy.allowsNetworkRequest("app://opensteer/host/", child)).toBe(false);
+  policy.setBrowserOrigin(17, "person", null);
+  expect(policy.allowsNetworkRequest(entry, ui)).toBe(true);
+  policy.clearBrowserOrigins(17);
+  expect(policy.allowsNetworkRequest(entry, ui)).toBe(false);
+});

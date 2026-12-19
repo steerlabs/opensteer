@@ -691,7 +691,9 @@ function RequestPageLink({ request }: { readonly request: Request }) {
   return (
     <button
       className="request-card__page"
-      onClick={() => workspace.nav.showPlace({ kind: "tab", tabId: page.tabId })}
+      onClick={() =>
+        workspace.nav.showPlace({ kind: "tab", tabId: page.tabId }, { byPerson: true })
+      }
       type="button"
     >
       <Icon name="globe" />

@@ -1,3 +1,4 @@
+import { hostedIdentity } from "../host/hosted-browser-home.js";
 import type { Tab } from "@opensteer/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { HostClient, HostSnapshot } from "../host/client.js";
@@ -176,7 +177,7 @@ export function useTabPreviewImage(
       : (tabId ?? (options.enabled !== false && hiddenId === null ? guestId : null)),
     options.stamp ?? "",
     {
-      enabled: options.enabled !== false && needsLegacy,
+      enabled: options.enabled !== false && needsLegacy && !hostedIdentity(tab?.tabId),
       tab,
     },
   );

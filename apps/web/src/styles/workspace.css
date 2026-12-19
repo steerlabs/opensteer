@@ -2910,6 +2910,27 @@
   display: none;
 }
 
+/* A folded Watch has room for a clock, the expanded view for the whole label. */
+.hosted-watch__badge {
+  display: none;
+}
+
+.viewfinder .hosted-watch__badge {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  display: grid;
+  padding: 1px;
+  border-radius: 50%;
+  color: var(--text);
+  background: var(--surface-elevated);
+}
+
+.hosted-watch__badge .icon {
+  width: 12px;
+  height: 12px;
+}
+
 /* Pixels the conversation no longer counts never stay on screen. */
 .place-canvas--hidden,
 .place-picture--gone {

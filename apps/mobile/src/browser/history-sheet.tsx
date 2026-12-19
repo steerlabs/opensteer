@@ -12,7 +12,7 @@ export function HistorySheet(props: {
   readonly history: BrowserTabHistory;
   readonly direction: HistoryDirection;
   readonly onClose: () => void;
-  readonly onJump: (index: number) => void;
+  readonly onJump: (index: number, url: string) => void;
 }) {
   const { history, direction } = props;
   const entries =
@@ -34,7 +34,7 @@ export function HistorySheet(props: {
             accessibilityState={{ selected: current, disabled: current }}
             disabled={current}
             key={entry.index}
-            onPress={() => props.onJump(entry.index)}
+            onPress={() => props.onJump(entry.index, entry.url)}
             style={({ pressed }) => [styles.row, pressed && styles.pressed]}
           >
             <View style={styles.words}>

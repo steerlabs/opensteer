@@ -92,6 +92,26 @@ describe("start page projection", () => {
         refusal: "Travel is on Studio iMac, which is offline.",
       });
       expect(here.Guest).toEqual({ device: null, available: true, refusal: null });
+      const runnerId = snapshot.browserProfiles.find((p) => p.id === travel)!.homeRunnerId!;
+      const placement = {
+        kind: "runner" as const,
+        runnerId,
+        environmentIds: [],
+        runtimeId: null,
+        label: "Cloud",
+        available: true,
+        hosted: { browserId: "e1", computerId: id("Studio iMac"), profileId: travel },
+      };
+      const hosted = { ...snapshot, browserPlacements: [placement] };
+      expect(rows(null, hosted).Travel).toEqual({
+        device: "Studio iMac",
+        available: true,
+        refusal: null,
+      });
+      expect(
+        rows(null, { ...hosted, browserPlacements: [{ ...placement, available: false }] }).Travel
+          ?.available,
+      ).toBe(false);
       // A browser tab is at no device, so it names every one.
       expect(rows(null).Work?.device).toBe("Mac mini");
       // A profile from before homes names nothing until its first open chooses.

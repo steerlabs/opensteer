@@ -403,6 +403,31 @@
   inset: 0;
 }
 
+/* The progress text can sit over the focus cover. Keep Cancel and Retry clickable. */
+.browser-stage:has(.browser-input-cover) > .place-state {
+  pointer-events: none;
+}
+
+.browser-stage:has(.browser-input-cover) > .place-state button {
+  pointer-events: auto;
+}
+
+.browser-input-cover {
+  outline: none;
+}
+
+.browser-input-notice {
+  position: absolute;
+  z-index: var(--layer-raised);
+  inset: auto var(--space-10) var(--space-10);
+  padding: var(--space-8) var(--space-10);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  background: var(--surface-elevated);
+  font-size: var(--text-sm);
+  pointer-events: none;
+}
+
 .browser-pending-address {
   flex: 1;
   min-width: 0;

@@ -58,7 +58,10 @@ export const HostedBrowserTabSchema = z.object({
   committedUrl: z.string().optional(),
   /** Empty when there is no pending navigation. */
   pendingUrl: z.string().optional(),
-  loadError: z.object({ code: z.number().int(), name: z.string() }).nullable().optional(),
+  loadError: z
+    .object({ code: z.number().int(), name: z.string().nullable() })
+    .nullable()
+    .optional(),
   /** Site zoom can change on more than one tab at once. */
   zoom: z.number().positive().optional(),
 });
@@ -186,12 +189,26 @@ export const HostedBrowserEventSchema = z.union([
     z.object({
       t: z.literal("open"),
       reason: z.enum(["startup", "ended", "session", "unreachable"]),
+      userRetry: z.literal(true).optional(),
       tabId: z.string().nullish(),
     }),
   ]),
   z.object({
     t: z.literal("refused"),
-    what: z.literal("navigate-tab"),
+    // Strip errors without a receipt are notices, never job completions.
+    what: z.enum([
+      "navigate-tab",
+      "navigate",
+      "back",
+      "forward",
+      "reload",
+      "stop",
+      "move-tab",
+      "select-tab",
+      "create-tab",
+      "close-tab",
+    ]),
+    requestId: z.never().optional(),
     address: z.string(),
     why: z.string(),
     ...target,
@@ -212,7 +229,7 @@ export const HostedBrowserEventSchema = z.union([
   }),
   z.object({
     t: z.literal("refused"),
-    what: z.literal("history"),
+    what: z.enum(["history", "zoom"]),
     ...target,
     requestId: id,
     address: z.string(),
