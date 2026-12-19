@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ChannelDeliveryError,
   createChannelId,
@@ -99,6 +99,60 @@ describe("ChannelDeliveryWorker", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("when its last connection goes", () => {
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it("claims nothing more after the send under way, and still finishes that send", async () => {
+      const sending = Promise.withResolvers<{ receipt: { ts: string } }>();
+      const send = vi.fn(() => sending.promise);
+      const claimDelivery = vi.fn(async () => claimed());
+      const client = host({ claimDelivery });
+      const worker = new ChannelDeliveryWorker(client, registry(adapter({ send })));
+      worker.start();
+      worker.resume();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send).toHaveBeenCalledOnce();
+      // Another pass waits behind the running one; more deliveries are pending for both.
+      worker.wake();
+      worker.setActive(false);
+      sending.resolve({ receipt: { ts: "2.2" } });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(claimDelivery).toHaveBeenCalledOnce();
+      expect(client.finishDelivery).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ outcome: "sent", receipt: { ts: "2.2" } }),
+      );
+      await worker.close();
+    });
+
+    it("sends and finishes a delivery whose claim is answered afterwards", async () => {
+      const answer = Promise.withResolvers<ClaimedChannelDelivery>();
+      const claimDelivery = vi.fn(() => answer.promise);
+      const client = host({ claimDelivery });
+      const outbound = adapter();
+      const worker = new ChannelDeliveryWorker(client, registry(outbound));
+      worker.start();
+      worker.resume();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(claimDelivery).toHaveBeenCalledOnce();
+      worker.setActive(false);
+      const claim = claimed();
+      answer.resolve(claim);
+      await vi.advanceTimersByTimeAsync(2_000);
+      // The Host leased it to this worker, with what the send needs: it is not left to expire.
+      expect(client.startDelivery).toHaveBeenCalledExactlyOnceWith(
+        claim.delivery.id,
+        claim.claimToken,
+      );
+      expect(outbound.outbound.send).toHaveBeenCalledOnce();
+      expect(client.finishDelivery).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ deliveryId: claim.delivery.id, outcome: "sent" }),
+      );
+      expect(claimDelivery).toHaveBeenCalledOnce();
+      await worker.close();
+    });
   });
 });
 

@@ -46,8 +46,7 @@ export class ChannelDeliveryWorker {
   }
 
   wake(): void {
-    if (this.#closed || !this.#connected || !this.#active) return;
-    this.#drains.wake();
+    if (this.#mayClaim()) this.#drains.wake();
   }
 
   resume(): void {
@@ -75,8 +74,12 @@ export class ChannelDeliveryWorker {
     await this.#drains.stop();
   }
 
+  #mayClaim(): boolean {
+    return !this.#closed && this.#connected && this.#active;
+  }
+
   #syncTimer(): void {
-    const shouldPoll = !this.#closed && this.#started && this.#connected && this.#active;
+    const shouldPoll = this.#started && this.#mayClaim();
     if (shouldPoll && !this.#timer) {
       this.#timer = setInterval(() => this.wake(), 500);
       this.#timer.unref();
@@ -86,8 +89,13 @@ export class ChannelDeliveryWorker {
     }
   }
 
+  /**
+   * Looks before each claim whether it may still take work: the last connection can go during a
+   * send, or while this pass waited behind another. A delivery already claimed is still sent and
+   * finished, since its claim carries the destination and the secrets the send needs.
+   */
   async #drain(): Promise<void> {
-    for (let processed = 0; processed < 100 && !this.#closed && this.#connected; processed += 1) {
+    for (let processed = 0; processed < 100 && this.#mayClaim(); processed += 1) {
       let claim;
       try {
         claim = await this.#host.claimDelivery();
