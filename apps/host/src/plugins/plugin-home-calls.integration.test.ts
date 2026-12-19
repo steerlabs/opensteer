@@ -307,13 +307,18 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     expect(await run("parallelReads", { count: 12 })).toEqual({ succeeded: 12, refused: [] });
   });
 
+  const nestedTooDeeply = {
+    code: "resource_exhausted",
+    message: "This plugin's tool calls are nested too deeply.",
+  };
+
   it("refuses deeply nested own-tool calls and lets the plugin continue", async () => {
     expect(await run("recurse", { remaining: 2, path: "" })).toEqual({ finished: true });
-    const refusal = {
-      code: "resource_exhausted",
-      message: "This plugin's tool calls are nested too deeply.",
-    };
-    expect(await run("recurse", { remaining: 24, path: "" })).toEqual(refusal);
+    expect(await run("recurse", { remaining: 24, path: "" })).toEqual(nestedTooDeeply);
+    expect(await run("count", {})).toBe(7);
+  });
+
+  it("refuses own-tool calls nested deeply through the plugin's connection, and lets it continue", async () => {
     await connect({ grant: { scope: "everything" }, accessMode: "full-access" });
     const found = (await run("home", {
       name: "discover",
@@ -324,7 +329,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     };
     const path = `${found.value.structuredContent.items.find(({ name }) => name === "Caller")!.id}.recurse`;
     expect(await run("recurse", { remaining: 2, path })).toEqual({ finished: true });
-    expect(await run("recurse", { remaining: 24, path })).toEqual(refusal);
+    expect(await run("recurse", { remaining: 24, path })).toEqual(nestedTooDeeply);
     expect(await run("count", {})).toBe(7);
   });
 
@@ -940,28 +945,29 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     expect(await tasksTitled("After invoker")).toEqual([]);
   });
 
-  it("admits an agent's own-tool call from sandbox code by the called tool's effect", async () => {
-    const callAs = async (access: "read" | "read-write", tool: string) => {
-      const agent = await connectAgent(host, {
-        scope: "selected",
-        tasks: false,
-        resources: [{ kind: "plugin", target: { kind: "installed", pluginId }, access }],
+  /** What the plugin's tool answered a new agent connected with this access to the plugin. */
+  const callAs = async (access: "read" | "read-write", tool: string) => {
+    const agent = await connectAgent(host, {
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "plugin", target: { kind: "installed", pluginId }, access }],
+    });
+    try {
+      const root = (await agent.call("discover", { query: "Caller" })).structuredContent as {
+        items: { id: string; name: string }[];
+      };
+      const item = root.items.find(({ name }) => name === "Caller");
+      const reply = await agent.call("plugin_call", {
+        calls: { path: `${item!.id}.${tool}`, input: {} },
+        operationKey: `effect-${randomUUID()}`,
       });
-      try {
-        const root = (await agent.call("discover", { query: "Caller" })).structuredContent as {
-          items: { id: string; name: string }[];
-        };
-        const item = root.items.find(({ name }) => name === "Caller");
-        const reply = await agent.call("plugin_call", {
-          calls: { path: `${item!.id}.${tool}`, input: {} },
-          operationKey: `effect-${randomUUID()}`,
-        });
-        return JSON.stringify(reply.structuredContent);
-      } finally {
-        await agent.close();
-      }
-    };
-    // A read grant reaches the plugin's read tool and not its write tool, which reads as absent.
+      return JSON.stringify(reply.structuredContent);
+    } finally {
+      await agent.close();
+    }
+  };
+
+  it("lets a read grant reach the plugin's own read tool from sandbox code, and says why one failed", async () => {
     const statements: string[] = [];
     const tracing = new AsyncLocalStorage<boolean>();
     const readExecutions = new Set<string>();
@@ -1013,6 +1019,10 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     });
     const inherited = JSON.parse(await callAs("read", "ownFailure")) as { result: unknown };
     expect.soft(answered(inherited.result)).toEqual(ownerFailure);
+  });
+
+  it("admits an agent's own-tool call from sandbox code by the called tool's effect", async () => {
+    // A read grant reaches the plugin's read tool and not its write tool, which reads as absent.
     const write = await callAs("read", "ownWrite");
     expect(write).toContain('\\"code\\":\\"not_found\\"');
     expect(write).toContain("That item is unavailable.");
