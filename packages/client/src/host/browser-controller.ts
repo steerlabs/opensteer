@@ -119,7 +119,6 @@ function localBrowser(client: HostClient): BrowserController {
           .getSnapshot()
           .browserProfiles.find((entry) => entry.id === target.profileId);
         if (profile?.homeRunnerId !== here.runnerId) return null;
-        if (here.platform === "desktop" && profile.purpose === "engine-sign-in") return null;
         return launch(profile);
       }
       if (

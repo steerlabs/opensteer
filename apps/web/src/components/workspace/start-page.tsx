@@ -14,29 +14,28 @@ import {
   type RefCallback,
 } from "react";
 import { useNavigate } from "react-router";
-import { z } from "zod";
 import { DeviceIdSchema } from "@opensteer/core";
-import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import {
   workspaceBrowsers,
   browserCapabilities,
   approvedAppItemKey,
   everyProfile,
+  conversationComputerId,
+  linkOnComputerNetwork,
+  localProfileOffer,
   machineSelfRunnerId,
-  newTabTarget,
+  openInputForIdentity,
   pageOpenTarget,
   profileAwayWords,
   replyLinkTarget,
   sameIdentity,
-  startPageChoice,
-  availableBrowserChoice,
   startPageIndex,
   startPageLibrary,
   startPagePinLimitReason,
+  startPageProfile,
   startPageRecentRows,
   startPageResultProfile,
-  placeList,
   threadMark,
   webSearchUrl,
   type BrowserIdentityChoice,
@@ -48,6 +47,7 @@ import {
 } from "@opensteer/client/host";
 import { computerNotReadyStatus, computerReasonWords } from "@opensteer/client/integrations";
 import {
+  useBrowserChoice,
   useHostSelector,
   usePlaceList,
   useStartPagePins,
@@ -70,8 +70,8 @@ import { OwnAppMark } from "../apps/app-cover.js";
 import { computerIcon } from "../computers/device-art.js";
 import { DeviceLabel } from "../computers/device-label.js";
 import { preconnectPage } from "../../media/media-viewer-registry.js";
-import { useHereId } from "../computers/here.js";
-import { Icon } from "../icon.js";
+import { browserHere, hereMachine, useBrowserHere, useHereId } from "../computers/here.js";
+import { Icon, type IconName } from "../icon.js";
 import { Popover } from "../popover.js";
 import { SiteMark } from "../site-mark.js";
 import { useToastToolbar } from "../toast.js";
@@ -79,87 +79,48 @@ import { TaskMark, WorkingRing } from "./task-mark.js";
 import { ProfileAvatar } from "./identity.js";
 import {
   beginLocalPage,
-  destinationPlaceKey,
-  placeSelection,
-  startPageOrigin,
   type WorkspaceNavigation,
   type PlaceMemoryScope,
   type StartPageLink,
 } from "./navigation.js";
 import { AgentOccupantGlyph, useFocusRescue } from "./occupant-marks.js";
 import { StartPlaces } from "./start-places.js";
+import { useLocalProfile, useNoChrome } from "./start-page-sign-ins.js";
 import { useWorkspace } from "./workspace-context.js";
 
-/* ---- The person's last explicit choice of profile, per deployment and user ---- */
-
-const ChoiceSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("profile"), profileId: z.string().min(1).max(200) }),
-  z.strictObject({ kind: z.literal("guest") }),
-]);
-
-function choiceKey(scope: PlaceMemoryScope): string | null {
-  return scope.deploymentId && scope.userId
-    ? `opensteer.browse-with.v1:${encodeURIComponent(scope.deploymentId)}:${encodeURIComponent(scope.userId)}`
-    : null;
-}
-
-/** The profile the person last picked or opened something with; nothing when unreadable. */
-export function lastBrowsingChoice(scope: PlaceMemoryScope): BrowserIdentityChoice | null {
-  const key = choiceKey(scope);
-  if (!key) return null;
-  try {
-    const raw = localStorage.getItem(key);
-    if (raw === null || raw.length > 512) return null;
-    return ChoiceSchema.safeParse(JSON.parse(raw)).data ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/** Only a person's explicit pick or open: background work never writes it. */
-export function rememberBrowsingChoice(scope: PlaceMemoryScope, choice: BrowserIdentityChoice) {
-  const key = choiceKey(scope);
-  if (!key) return;
-  try {
-    localStorage.setItem(key, JSON.stringify(choice));
-  } catch {
-    // A convenience only: without it the next start page begins at Guest.
-  }
-}
-
-/** A reply link opens in its input turn, with the start page's same profile choice. */
+/**
+ * A web page a person followed, from a reply or an app, opens in its input turn where this device
+ * would open a new tab; an address on a private network opens on the conversation's computer.
+ */
 export function openWorkspaceWebLink(
   hostClient: HostClient,
   nav: WorkspaceNavigation,
   url: string,
-  historyState: unknown,
   hereId: string | null,
+  threadId: string | null,
 ): void {
   const snapshot = hostClient.getSnapshot();
-  const scope = { deploymentId: snapshot.deploymentId, userId: snapshot.user?.id ?? null };
-  const search = nav.address().search;
-  let selected = placeSelection(new URLSearchParams(search));
-  if (selected.kind === "launcher")
-    selected = placeSelection(new URLSearchParams(startPageOrigin(historyState) ?? ""));
-  const key = selected.kind === "place" ? destinationPlaceKey(selected.destination) : null;
-  const choice = availableBrowserChoice(
-    startPageChoice({
-      sourcePlace: key ? (placeList(snapshot).find((place) => place.key === key) ?? null) : null,
-      lastChoice: lastBrowsingChoice(scope),
-    }),
-    snapshot.browserPlacements,
-  );
-  rememberBrowsingChoice(scope, choice);
-  const target = pageOpenTarget(
-    replyLinkTarget(snapshot, choice, hereId, url),
+  const conversationRunnerId =
+    threadId === null ? null : conversationComputerId(snapshot, threadId);
+  const input = replyLinkTarget({
+    snapshot,
+    here: browserHere(snapshot.machines, hereId),
+    preference: hostClient.browserPreferences.browserChoice,
+    conversationRunnerId,
     url,
-    snapshot.machines,
-  );
+  });
+  if (!input) {
+    nav.showLauncher({ address: url, open: false });
+    return;
+  }
+  const target = pageOpenTarget(input, url, snapshot.machines);
   const local = beginLocalPage(hostClient, target, hereId);
   if (local) {
     nav.beginPlaceOperation()({ kind: "tab", tabId: local });
     return;
   }
+  // The start page opens what is typed on this device, where a conversation's own network isn't.
+  const elsewhere = conversationRunnerId !== null && linkOnComputerNetwork(url);
   const show = nav.beginPlaceOperation({ address: url });
   const release = preconnectPage(hostClient, target, hereId);
   void workspaceBrowsers(hostClient)
@@ -174,7 +135,10 @@ export function openWorkspaceWebLink(
       // an outcome it cannot know is never repeated, only kept for the person to send again.
       (error: unknown) => {
         release?.();
-        show.launcher({ address: url, open: classifyClientFailure(error).kind === "rejection" });
+        show.launcher({
+          address: url,
+          open: !elsewhere && classifyClientFailure(error).kind === "rejection",
+        });
       },
     );
 }
@@ -202,6 +166,7 @@ function sameStart(left: HostSnapshot, right: HostSnapshot): boolean {
     left.browserSessions === right.browserSessions &&
     left.browserProfiles === right.browserProfiles &&
     left.browserPlacements === right.browserPlacements &&
+    left.browserProfileHomes === right.browserProfileHomes &&
     left.browserAvailable === right.browserAvailable &&
     left.machines === right.machines &&
     left.removedDevices === right.removedDevices &&
@@ -213,6 +178,11 @@ function sameStart(left: HostSnapshot, right: HostSnapshot): boolean {
     left.user === right.user
   );
 }
+
+const guest: BrowserIdentityChoice = { kind: "guest" };
+/** What has to be read before this device's default is known. */
+const browsingKinds = ["browser-profile", "browser-placement", "machine"] as const;
+const createLocalProfileLabel = "Create a profile on this computer";
 
 const approvedAppsStaleMs = 30_000;
 
@@ -294,7 +264,7 @@ export const StartPage = memo(function StartPage({
 }) {
   const { nav, startPage } = useWorkspace();
   const pins = useStartPagePins(hostClient);
-  const localMachineId = useHereId();
+  const hereId = useHereId();
   const toolbarRef = useToastToolbar();
   const navigate = useNavigate();
   const arrived = useRef(false);
@@ -318,20 +288,14 @@ export const StartPage = memo(function StartPage({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const listId = useId();
 
-  // The default is decided once, as the page opens: background work after
-  // that never changes it, and only the person's pick does.
-  const [selectedChoice, setChoice] = useState<BrowserIdentityChoice>(() => {
-    const source = from ? placeSelection(new URLSearchParams(from)) : null;
-    const key = source?.kind === "place" ? destinationPlaceKey(source.destination) : null;
-    return startPageChoice({
-      sourcePlace: key ? (places.find((place) => place.key === key) ?? null) : null,
-      lastChoice: lastBrowsingChoice(scope),
-    });
-  });
-  const choice = useMemo(
-    () => availableBrowserChoice(selectedChoice, snapshot.browserPlacements),
-    [selectedChoice, snapshot.browserPlacements],
-  );
+  const here = useBrowserHere(snapshot.machines);
+  const computer = hereMachine(snapshot.machines, hereId);
+  const localMachineId = computer?.id ?? null;
+  // What a new tab browses with follows this device until the person starts: then it is theirs.
+  const browsingWith = useBrowserChoice(hostClient, { here, active: true });
+  const target = browsingWith.target;
+  const choice: BrowserIdentityChoice =
+    target?.identity ?? hostClient.browserPreferences.browserChoice ?? guest;
   const [pending, setPending] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -458,36 +422,18 @@ export const StartPage = memo(function StartPage({
   const profilesFresh =
     connected && scopeKey !== null && snapshot.loadedResources.includes("browser-profile");
 
-  const here = snapshot.machines.find((machine) => machine.id === localMachineId);
-  const localRunner =
-    scopeKey && here && desktopBridge()?.browserPresentation ? machineSelfRunnerId(here) : null;
-  const index = useMemo(() => {
-    const index = startPageIndex({
-      snapshot,
-      places,
-      approvedApps: approvedApps ?? noApprovedApps,
-      plugins,
-      localMachineId,
-      choice,
-    });
-    if (!localRunner) return index;
-    // Local placement remains available while this computer reconnects to the Host.
-    const localProfiles = new Set(
-      snapshot.browserProfiles
-        .filter((profile) => profile.homeRunnerId === localRunner)
-        .map((profile) => profile.id),
-    );
-    return {
-      ...index,
-      profiles: index.profiles.map((profile) => {
-        const local =
-          profile.identity.kind === "guest" || localProfiles.has(profile.identity.profileId);
-        return local && (profile.presentation.kind === "guest" || profile.presentation.available)
-          ? { ...profile, available: true, away: null }
-          : profile;
+  const index = useMemo(
+    () =>
+      startPageIndex({
+        snapshot,
+        places,
+        approvedApps: approvedApps ?? noApprovedApps,
+        plugins,
+        here,
+        localMachineId,
       }),
-    };
-  }, [approvedApps, choice, localMachineId, places, plugins, snapshot, localRunner]);
+    [approvedApps, here, localMachineId, places, plugins, snapshot],
+  );
   const historyRevision = useSyncExternalStore(
     hostClient.browserHistory.subscribe,
     hostClient.browserHistory.getRevision,
@@ -502,7 +448,10 @@ export const StartPage = memo(function StartPage({
     historyActive: true,
     includeApps: true,
     onChoose: (result) => void run(result),
-    onEdit: () => setRefusal(null),
+    onEdit: () => {
+      browsingWith.hold();
+      setRefusal(null);
+    },
     onFocusPage: () => leave(),
     onEmptyDown: () => stageRef.current?.querySelector<HTMLElement>("[data-start-tile]")?.focus(),
   });
@@ -549,9 +498,7 @@ export const StartPage = memo(function StartPage({
   useEffect(() => {
     if (library.gone.length > 0) forgetPins(library.gone);
   }, [forgetPins, library.gone]);
-  const selected =
-    index.profiles.find((profile) => sameIdentity(profile.identity, choice)) ??
-    index.profiles.at(-1)!;
+  const selected = startPageProfile(index, choice);
   const { place, choose: choosePlace } = useStartPagePlace(hostClient, library.places);
   const [recentGrid, recentAcross] = useTilesAcross();
   const leave = useCallback(() => nav.leaveLauncher(from), [from, nav]);
@@ -565,10 +512,8 @@ export const StartPage = memo(function StartPage({
   );
 
   const pick = (identity: BrowserIdentityChoice) => {
-    setChoice(identity);
+    browsingWith.pick(identity);
     setRefusal(null);
-    rememberBrowsingChoice(scope, identity);
-    hostClient.browserPreferences.lastBrowsingChoice = identity;
     inputRef.current?.focus();
   };
 
@@ -638,6 +583,7 @@ export const StartPage = memo(function StartPage({
   ) => {
     const { action } = result;
     if (pending !== null) return;
+    browsingWith.hold();
     setRefusal(null);
     if (result.notReady) {
       // Its tile already says why; one its owner can fix opens the computer's page, with the steps.
@@ -645,7 +591,11 @@ export const StartPage = memo(function StartPage({
         void navigate(computerPage(action.target.computerId ?? ""));
       return;
     }
-    if (!result.available) {
+    const typedHere =
+      action.kind !== "open-tab" &&
+      action.kind !== "switch-to-place" &&
+      sameIdentity(action.target.identity, choice);
+    if (!result.available || (typedHere && !target && !placement)) {
       setRefusal({
         kind: "message",
         text: unavailableWords(result, startPageResultProfile(index, result, choice), snapshot),
@@ -659,31 +609,31 @@ export const StartPage = memo(function StartPage({
     const show = nav.beginPlaceOperation({ replace: true, byPerson: true });
     setPending(result.key);
     try {
-      const target =
+      const live = hostClient.getSnapshot();
+      const opening =
         action.kind === "open-tab"
           ? action.target
           : pageOpenTarget(
               placement
-                ? { ...action.target, placement }
-                : localRunner && action.target.identity.kind === "guest"
-                  ? { ...action.target, placement: { kind: "runner", runnerId: localRunner } }
-                  : newTabTarget(hostClient.getSnapshot(), action.target.identity, localMachineId),
+                ? { identity: action.target.identity, placement }
+                : typedHere && target
+                  ? target
+                  : openInputForIdentity(live, here, action.target.identity),
               action.kind === "open-url" ? action.url : webSearchUrl(action.query),
-              hostClient.getSnapshot().machines,
+              live.machines,
             );
-      if (action.kind !== "open-tab") rememberBrowsingChoice(scope, choice);
-      const local = beginLocalPage(hostClient, target, localMachineId);
+      const local = beginLocalPage(hostClient, opening, hereId);
       if (local) {
         show({ kind: "tab", tabId: local });
         return;
       }
-      cancelPreconnect.current = preconnectPage(hostClient, target, localMachineId);
+      cancelPreconnect.current = preconnectPage(hostClient, opening, hereId);
       const tab =
         action.kind === "open-tab"
-          ? await workspaceBrowsers(hostClient).forTarget(target).openTab(target)
+          ? await workspaceBrowsers(hostClient).forTarget(opening).openTab(opening)
           : await workspaceBrowsers(hostClient)
-              .forTarget(target)
-              .openTab(target, { typed: result.kind === "address" });
+              .forTarget(opening)
+              .openTab(opening, { typed: result.kind === "address" });
       if (!show.standing()) cancelPreconnect.current?.();
       cancelPreconnect.current = undefined;
       show({ kind: "tab", tabId: tab.tabId });
@@ -696,15 +646,20 @@ export const StartPage = memo(function StartPage({
     }
   };
 
+  // A link that arrives with the app waits for the browsers it could open in.
+  const known =
+    target !== null ||
+    !connected ||
+    browsingKinds.every((kind) => snapshot.loadedResources.includes(kind));
   useEffect(() => {
-    if (!link?.open || arrived.current) return;
+    if (!link?.open || arrived.current || !known) return;
     const result = results.find((item) => item.key === "navigate");
     if (!result) return;
     // History owns consumption across reload and Back; the ref absorbs StrictMode's second effect.
     arrived.current = true;
     nav.mergeEntryState({ startOpen: false });
     void run(result);
-  }, [link, nav, results, run]);
+  }, [known, link, nav, results, run]);
 
   const typed = query.trim() !== "";
   const onPageKey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -732,12 +687,21 @@ export const StartPage = memo(function StartPage({
   };
 
   const firstRun = snapshot.browserProfiles.length === 0;
+  const offer = localProfileOffer(snapshot, here);
+  const localProfile = useLocalProfile(hostClient, offer, {
+    onCreated: (created) => {
+      setRefusal(null);
+      browsingWith.pick(created);
+    },
+    onFailed: (words) => setRefusal({ kind: "message", text: words }),
+  });
+  const noChrome = useNoChrome(hostClient, scopeKey, connected && !offer);
   const manageProfiles = (adding: boolean) => {
     setPickerOpen(false);
     void navigate(`/settings/sign-ins/browsers${adding ? "?new" : ""}`);
   };
   const browsing =
-    !!localRunner || (snapshot.browserAvailable && snapshot.browserPlacements.length > 0);
+    here.local || (snapshot.browserAvailable && snapshot.browserPlacements.length > 0);
 
   const tile = (item: StartPageItem, detail: string | null) => (
     <StartTile
@@ -830,7 +794,17 @@ export const StartPage = memo(function StartPage({
               </button>
             </div>
           </div>
-          {firstRun ? (
+          {/* One quiet line at most: a browser of this computer's own first, then Chrome's sign-ins. */}
+          {typed ? null : offer ? (
+            <button
+              className="start-page__link start-page__sign-ins"
+              disabled={localProfile.pending}
+              onClick={localProfile.create}
+              type="button"
+            >
+              {localProfile.pending ? "Creating profile…" : createLocalProfileLabel}
+            </button>
+          ) : noChrome ? (
             <button
               className="start-page__link start-page__sign-ins"
               onClick={() => void navigate("/settings/sign-ins/chrome")}
@@ -855,9 +829,11 @@ export const StartPage = memo(function StartPage({
                         id: placement.runnerId,
                         name: placement.label,
                       })),
-                    localMachineId,
+                    here.runnerId,
                   ).map((placement) => {
-                    const machine = snapshot.machines.find(({ id }) => id === placement.runnerId);
+                    const machine = snapshot.machines.find(
+                      (candidate) => machineSelfRunnerId(candidate) === placement.runnerId,
+                    );
                     return (
                       <button
                         className="btn btn--small"
@@ -949,7 +925,18 @@ export const StartPage = memo(function StartPage({
           }
           choice={choice}
           firstRun={firstRun}
+          creating={localProfile.pending}
+          hereIcon={computerIcon(computer ? computerGlyph(computer) : "computer")}
           onAddProfile={() => manageProfiles(true)}
+          onCreateLocal={
+            offer
+              ? () => {
+                  setPickerOpen(false);
+                  localProfile.create();
+                  inputRef.current?.focus();
+                }
+              : null
+          }
           onClose={() => setPickerOpen(false)}
           onManage={() => manageProfiles(false)}
           onPick={(identity) => {
@@ -1425,8 +1412,11 @@ function BrowseWithMenu({
   anchor,
   extraProfiles,
   choice,
+  creating,
   firstRun,
+  hereIcon,
   onAddProfile,
+  onCreateLocal,
   onClose,
   onManage,
   onPick,
@@ -1434,8 +1424,12 @@ function BrowseWithMenu({
 }: {
   readonly anchor: HTMLElement;
   readonly choice: BrowserIdentityChoice;
+  readonly creating: boolean;
   readonly firstRun: boolean;
+  readonly hereIcon: IconName;
   readonly onAddProfile: () => void;
+  /** Offered while this computer keeps no profile of its own. */
+  readonly onCreateLocal: (() => void) | null;
   readonly extraProfiles: boolean;
   readonly onClose: () => void;
   readonly onManage: () => void;
@@ -1453,7 +1447,6 @@ function BrowseWithMenu({
       <div className="picker__section">
         {profiles.map((profile) => {
           const checked = sameIdentity(profile.identity, choice);
-          const gone = profile.presentation.kind === "profile" && !profile.presentation.available;
           return (
             <button
               aria-checked={checked}
@@ -1465,9 +1458,7 @@ function BrowseWithMenu({
             >
               <ProfileAvatar identity={profile.presentation} size={18} />
               <span className="picker__label">{profile.presentation.name}</span>
-              {gone ? (
-                <span className="picker__device">No longer available</span>
-              ) : profile.device ? (
+              {profile.device ? (
                 <DeviceLabel className="picker__device" device={profile.device} />
               ) : null}
               <span className="picker__tick">{checked ? <Icon name="check" /> : null}</span>
@@ -1476,6 +1467,20 @@ function BrowseWithMenu({
         })}
       </div>
       <div className="picker__section">
+        {onCreateLocal ? (
+          <button
+            className="picker__row"
+            disabled={creating}
+            onClick={onCreateLocal}
+            role="menuitem"
+            type="button"
+          >
+            <span className="picker__check picker__check--icon">
+              <Icon name={hereIcon} />
+            </span>
+            <span className="picker__label">{createLocalProfileLabel}</span>
+          </button>
+        ) : null}
         {extraProfiles ? (
           <button className="picker__row" onClick={onAddProfile} role="menuitem" type="button">
             <span className="picker__check picker__check--icon">
@@ -1483,7 +1488,7 @@ function BrowseWithMenu({
             </span>
             <span className="picker__label-stack">
               <span className="picker__label">Add profile…</span>
-              {firstRun ? (
+              {firstRun && !onCreateLocal ? (
                 <span className="picker__detail">Or use your Chrome sign-ins</span>
               ) : null}
             </span>

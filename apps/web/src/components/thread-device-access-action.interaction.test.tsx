@@ -7,7 +7,10 @@ import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { client, goTo, mount, settle } from "./workspace/workspace.interaction.test-support.js";
 
 const laptopId = "rnr_33333333-3333-4333-8333-333333333333";
-vi.mock("./computers/here.js", () => ({ useHereId: () => laptopId }));
+vi.mock("./computers/here.js", async (actual) => ({
+  ...(await actual<typeof import("./computers/here.js")>()),
+  useHereId: () => laptopId,
+}));
 
 let accessibility: "denied" | "granted" = "denied";
 const bridge = {

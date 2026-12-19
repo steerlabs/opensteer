@@ -233,7 +233,11 @@ describe("desktop bridge", () => {
 
       notifications: { openSettings: vi.fn(async () => undefined) },
       tailscale: tailscalePort(),
-      portal: { openExternal: vi.fn(async () => undefined), pickFolder: vi.fn(async () => null) },
+      portal: {
+        openAuthorization: vi.fn(async () => undefined),
+        openExternal: vi.fn(async () => undefined),
+        pickFolder: vi.fn(async () => null),
+      },
       runner,
     });
     const envelope = { bridgeToken: "b".repeat(43) };
@@ -476,7 +480,11 @@ describe("desktop bridge", () => {
 
       notifications: { openSettings: vi.fn(async () => undefined) },
       tailscale: tailscalePort(),
-      portal: { openExternal: vi.fn(async () => undefined), pickFolder: vi.fn(async () => null) },
+      portal: {
+        openAuthorization: vi.fn(async () => undefined),
+        openExternal: vi.fn(async () => undefined),
+        pickFolder: vi.fn(async () => null),
+      },
       runner: runnerController(),
     });
     expect(() =>
@@ -945,7 +953,11 @@ function registerWith(
 
     notifications: { openSettings: vi.fn(async () => undefined) },
     tailscale: tailscalePort(),
-    portal: { openExternal: vi.fn(async () => undefined), pickFolder: vi.fn(async () => null) },
+    portal: {
+      openAuthorization: vi.fn(async () => undefined),
+      openExternal: vi.fn(async () => undefined),
+      pickFolder: vi.fn(async () => null),
+    },
     runner: runnerController(),
     ...overrides,
   });

@@ -11,11 +11,18 @@ import {
   siteItemKey,
   startPagePinLimit,
   startPagePinLimitReason,
+  type BrowserIdentityChoice,
   type HostSnapshot,
 } from "@opensteer/client/host";
-import { MockHostClient } from "@opensteer/client/mock";
+import { MockHostClient, mockIphoneRunnerId } from "@opensteer/client/mock";
 import { computerReasonWords } from "@opensteer/client/integrations";
-import { BrowserProfileIdSchema, DeviceIdSchema, WindowIdSchema, type Tab } from "@opensteer/core";
+import {
+  BrowserProfileIdSchema,
+  createId,
+  RunnerIdSchema,
+  WindowIdSchema,
+  type Tab,
+} from "@opensteer/core";
 import type { PluginSummaryView } from "@opensteer/protocol";
 import { createBrowsingChoiceStorage } from "../client/browsing-choice-storage.js";
 import { typeInto } from "../../test-support/tab-screen-mocks.js";
@@ -137,15 +144,16 @@ vi.mock(
 vi.mock("../ui/primitives.js", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));
+type MenuOption = { readonly id: string; readonly label: string; readonly onPress: () => void };
 vi.mock("../thread/composer-menu.js", () => ({
   NativeMenu: (props: {
     accessibilityLabel: string;
     children: ReactNode;
-    options: readonly { id: string; label: string; onPress: () => void }[];
+    options: readonly (MenuOption | readonly MenuOption[])[];
   }) => (
     <div aria-label={props.accessibilityLabel} data-native-menu>
       {props.children}
-      {props.options.map((option) => (
+      {(props.options.flat() as MenuOption[]).map((option) => (
         <button key={option.id} onClick={option.onPress}>
           {option.label}
         </button>
@@ -283,10 +291,19 @@ afterEach(async () => {
   state.blurListeners.clear();
   state.routes = overTabs;
 });
-async function setup(options: { readonly guest?: boolean; readonly host?: MockHostClient } = {}) {
+async function setup(
+  options: {
+    /** What the person chose before: Guest unless a case says otherwise, or null for never. */
+    readonly choice?: BrowserIdentityChoice | null;
+    readonly guest?: boolean;
+    readonly host?: MockHostClient;
+  } = {},
+) {
   const host = options.host ?? new MockHostClient({ latencyMs: 0 });
   state.host = host;
   await host.load();
+  if (options.choice !== null)
+    host.browserPreferences.pickBrowser(options.choice ?? { kind: "guest" });
   // No window tabs: whether an app already has one is each case's to say.
   const windowTabs = [...host.getSnapshot().tabs.rows.values()].filter(
     (tab) => tab.kind === "window",
@@ -1004,7 +1021,7 @@ it("asks where to open Guest only when the Host needs a choice, preserving the a
       params: { arrival: "new-tab", deploymentId: "deployment", tabId: tab.tabId },
     },
   });
-  expect(w.host.browserPreferences.lastBrowsingChoice).toEqual({ kind: "guest" });
+  expect(w.host.browserPreferences.browserChoice).toEqual({ kind: "guest" });
 });
 
 it("retires a Guest computer choice on edit, dismiss, changing profile or leaving New tab", async () => {
@@ -1160,52 +1177,54 @@ it("over a tab, shows what is chosen in that tab's own screen and fades away, ne
   );
 });
 
-it.each(["profile", "guest"])(
-  "opens a remote %s destination once, preserving the opener for Back and the original task",
-  async (kind) => {
-    state.routes = [
-      { key: "page", name: "WorkspaceBrowser" },
-      { key: "new-tab", name: "OpenApp" },
-    ];
-    const w = await setup();
-    const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
-    const computerId = DeviceIdSchema.parse(work.homeRunnerId);
-    w.host.browserPreferences.lastBrowsingChoice =
-      kind === "guest" ? { kind: "profile", profileId: work.id } : { kind: "guest" };
-    await w.render({
-      browser: kind === "guest" ? { computerId } : { profileId: work.id },
-      threadId: "thread-1",
-    });
-    expect(document.activeElement).toBe(container.querySelector("input"));
-    expect(w.open).not.toHaveBeenCalled();
-    await type("example.org");
-    await submit();
-    expect(w.open).toHaveBeenCalledTimes(1);
-    expect(w.open).toHaveBeenCalledWith(
-      {
-        kind: "page",
-        ...(kind === "guest" ? { guest: true, computerId } : { profileId: work.id }),
-        url: "https://example.org/",
-        viewport: { width: 393, height: 852 },
+it("opens New tab from a page with the person's choice, preserving the opener for Back and the original task", async () => {
+  state.routes = [
+    { key: "page", name: "WorkspaceBrowser" },
+    { key: "new-tab", name: "OpenApp" },
+  ];
+  const w = await setup();
+  const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
+  w.host.browserPreferences.pickBrowser({ kind: "profile", profileId: work.id });
+  await w.render({ threadId: "thread-1" });
+  expect(document.activeElement).toBe(container.querySelector("input"));
+  expect(w.open).not.toHaveBeenCalled();
+  await type("example.org");
+  await submit();
+  expect(w.open).toHaveBeenCalledExactlyOnceWith(
+    {
+      kind: "page",
+      profileId: work.id,
+      url: "https://example.org/",
+      viewport: { width: 393, height: 852 },
+    },
+    { typed: true },
+  );
+  const tab = await openedTab(w.open);
+  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "REPLACE",
+    payload: {
+      name: "WorkspaceBrowser",
+      params: {
+        deploymentId: "deployment",
+        threadId: "thread-1",
+        tabId: tab.tabId,
+        arrival: "new-tab",
       },
-      { typed: true },
-    );
-    const tab = await openedTab(w.open);
-    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
-      type: "REPLACE",
-      payload: {
-        name: "WorkspaceBrowser",
-        params: {
-          deploymentId: "deployment",
-          threadId: "thread-1",
-          tabId: tab.tabId,
-          arrival: "new-tab",
-        },
-      },
-    });
-    expect(state.goBack).not.toHaveBeenCalled();
-  },
-);
+    },
+  });
+  expect(state.goBack).not.toHaveBeenCalled();
+});
+
+it("browses with the main computer's profile on a phone with no browser of its own, saving no choice", async () => {
+  const w = await setup({ choice: null });
+  await w.render();
+  expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="new-tab-create-profile"]')).toBeNull();
+  await type("example.com");
+  await submit();
+  expect(w.open).toHaveBeenCalledOnce();
+  expect(w.host.browserPreferences.browserChoice).toBeNull();
+});
 
 it("says at the foot when an open fails, and opens nothing else meanwhile", async () => {
   const w = await setup();
@@ -1227,7 +1246,7 @@ it("remembers the profile chosen from Browse with, and opens sites with it", asy
   await w.render();
   expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
   await press("Work · Mac mini");
-  expect(w.host.browserPreferences.lastBrowsingChoice).toEqual({
+  expect(w.host.browserPreferences.browserChoice).toEqual({
     kind: "profile",
     profileId: work.id,
   });
@@ -1245,12 +1264,111 @@ it("remembers the profile chosen from Browse with, and opens sites with it", asy
   ]);
 });
 
-it("opens with Guest when asked to from holding +, whatever was last chosen", async () => {
+it("opens one tab as Guest from holding +, leaving the person's choice as it was", async () => {
   const w = await setup({ guest: true });
   const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
-  w.host.browserPreferences.lastBrowsingChoice = { kind: "profile", profileId: work.id };
+  const chosen = { kind: "profile", profileId: work.id } as const;
+  w.host.browserPreferences.pickBrowser(chosen);
   await w.render();
   expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
+  await type("example.com");
+  await submit();
+  expect(w.open.mock.calls.at(-1)![0]).toMatchObject({ guest: true, url: "https://example.com/" });
+  expect(w.host.browserPreferences.browserChoice).toEqual(chosen);
+});
+
+it("keeps a profile picked after holding +, since the person picked it", async () => {
+  const w = await setup({ guest: true });
+  const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
+  await w.render();
+  await press("Work · Mac mini");
+  expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
+  expect(w.host.browserPreferences.browserChoice).toEqual({ kind: "profile", profileId: work.id });
+});
+
+/** This phone with a browser of its own, as it is once enrolled, until the case ends. */
+async function withLocalBrowser(
+  w: Awaited<ReturnType<typeof setup>>,
+  run: (runnerId: string) => Promise<void>,
+) {
+  const runnerId = mockIphoneRunnerId;
+  const manager = new PhoneBrowserManager({
+    deploymentId: "deployment",
+    runnerId,
+    uuid: () => crypto.randomUUID(),
+    native: new FakePhoneBrowserNative(),
+  });
+  await manager.initialize();
+  const detach = bindLocalTabs(w.host, "deployment", manager);
+  try {
+    await run(runnerId);
+  } finally {
+    await act(async () => detach());
+    await manager.dispose();
+  }
+}
+
+it("returns from the main computer's profile to this phone's Guest", async () => {
+  const w = await setup({ choice: null });
+  w.snapshot.browserProfiles = w.snapshot.browserProfiles.filter(
+    (profile) => profile.name !== "Shopping",
+  );
+  await withLocalBrowser(w, async () => {
+    await w.render();
+    await press("Work · Mac mini");
+    expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
+    await press("Guest");
+    expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
+    expect(w.host.browserPreferences.browserChoice).toEqual({ kind: "guest" });
+    await type("example.com");
+    await submit();
+    // Opened by this phone itself, never by asking another computer.
+    expect(w.open).not.toHaveBeenCalled();
+    expect(state.dispatch).toHaveBeenCalledOnce();
+  });
+});
+
+it("gives this phone a profile of its own in one tap, asking for the same one when the answer was lost", async () => {
+  const w = await setup({ choice: null });
+  // Personal is on another computer: having it never hides the offer.
+  w.snapshot.browserProfiles = w.snapshot.browserProfiles.filter(({ name }) => name !== "Shopping");
+  await withLocalBrowser(w, async (runnerId) => {
+    const created = {
+      homeRunnerId: RunnerIdSchema.parse(runnerId),
+      id: createId("browserProfile"),
+      name: "Alex's iPhone",
+    };
+    const dispatch = vi
+      .spyOn(w.host, "dispatch")
+      .mockRejectedValueOnce(new Error("The answer was lost"))
+      .mockImplementationOnce(async () => {
+        w.snapshot.browserProfiles = [...w.snapshot.browserProfiles, created];
+        return { type: "browser.profile.create", profile: created } as never;
+      });
+    await w.render();
+    expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
+    const inline = () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="new-tab-create-profile"]');
+    expect(inline()?.textContent).toBe("Create a profile on this phone");
+    // The picker offers it too, after the profiles.
+    expect(container.querySelector("[data-native-menu] button:last-child")?.textContent).toBe(
+      "Create a profile on this phone",
+    );
+    await act(async () => inline()!.click());
+    expect(container.querySelector('[data-role="action-line"]')).not.toBeNull();
+    expect(w.host.browserPreferences.browserChoice).toBeNull();
+    await act(async () => inline()!.click());
+    const [first, second] = dispatch.mock.calls.map(([command]) => command);
+    expect(first).toMatchObject({
+      type: "browser.profile.create",
+      input: { homeRunnerId: runnerId },
+    });
+    expect(second).toEqual(first);
+    expect(w.host.browserPreferences.browserChoice).toEqual({
+      kind: "profile",
+      profileId: created.id,
+    });
+  });
 });
 
 it("shows the sites of every profile among Recent, each naming and opening in its own profile", async () => {
@@ -1562,7 +1680,8 @@ it("clears a new address on Android without dropping focus, the selected profile
   try {
     const w = await setup();
     const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
-    await w.render({ browser: { profileId: work.id } });
+    w.host.browserPreferences.pickBrowser({ kind: "profile", profileId: work.id });
+    await w.render({});
     const input = container.querySelector("input")!;
     await type("example.org");
     await press("Clear search");
@@ -1613,17 +1732,54 @@ it("switches to an already-open tab on Return when its exact address is typed", 
   ]);
 });
 
-it("explains at the foot when Return submits with an offline profile", async () => {
-  const w = await setup();
-  const travel = w.snapshot.browserProfiles.find((profile) => profile.name === "Travel")!;
-  w.host.browserPreferences.lastBrowsingChoice = { kind: "profile", profileId: travel.id };
+it("keeps the profile a person began typing with, and says why when its computer went offline", async () => {
+  const w = await setup({ choice: null });
+  const listeners = new Set<() => void>();
+  const subscribe = w.host.subscribe.bind(w.host);
+  vi.spyOn(w.host, "subscribe").mockImplementation((listener) => {
+    listeners.add(listener);
+    const off = subscribe(listener);
+    return () => {
+      listeners.delete(listener);
+      off();
+    };
+  });
   await w.render();
   await type("example.com");
+  const offline = {
+    ...w.snapshot,
+    browserPlacements: w.snapshot.browserPlacements.map((placement) =>
+      placement.label === "Mac mini" ? { ...placement, available: false } : placement,
+    ),
+    machines: w.snapshot.machines.map((machine) =>
+      machine.name === "Mac mini" ? { ...machine, status: "offline" as const } : machine,
+    ),
+  };
+  vi.spyOn(w.host, "getSnapshot").mockImplementation(() => offline);
+  await act(async () => {
+    for (const listener of listeners) listener();
+  });
+  expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
   await submit();
   expect(w.open).not.toHaveBeenCalled();
   expect(container.querySelector('[data-role="action-line"]')?.textContent).toContain(
-    "Travel is on Studio iMac, which is offline.",
+    "Work is on Mac mini, which is offline.",
   );
+});
+
+it("browses with what is online when the chosen profile's computer is offline, keeping the choice", async () => {
+  const w = await setup();
+  const travel = w.snapshot.browserProfiles.find((profile) => profile.name === "Travel")!;
+  w.host.browserPreferences.pickBrowser({ kind: "profile", profileId: travel.id });
+  await w.render();
+  expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
+  await type("example.com");
+  await submit();
+  expect(w.open).toHaveBeenCalledOnce();
+  expect(w.host.browserPreferences.browserChoice).toEqual({
+    kind: "profile",
+    profileId: travel.id,
+  });
 });
 
 it.each(["edit", "profile"])(

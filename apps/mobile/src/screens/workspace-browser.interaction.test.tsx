@@ -9,6 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   BrowserEditingStore,
+  BrowserPreferences,
   hostedTabId,
   workspaceBrowsers,
   TabStore,
@@ -1086,6 +1087,7 @@ function snapshot(sessions: BrowserSessionSummary[]): HostSnapshot {
     assignments: {},
     browserPlacements: [],
     browserProfiles: [],
+    loadedResources: [],
     activeTasks: [],
     browserSessions: sessions,
     browserUses: sessions.map((session) => ({
@@ -1333,6 +1335,7 @@ async function setup(
       return () => clientListeners.delete(listener);
     },
   });
+  state.hostClient.browserPreferences ??= new BrowserPreferences();
   state.hostClient.activateTab ??= vi.fn(activate);
   state.hostClient.upsertLocalTab ??= vi.fn((tab: Tab, options?: { afterTabId: TabId }) =>
     tabs.upsertLocalTab(tab, options),
@@ -2376,7 +2379,6 @@ describe("mobile pages", () => {
       params: {
         deploymentId: "deployment-a",
         fromPage: {
-          browser: { computerId: "rnr_00000000-0000-4000-8000-00000000000a" },
           threadId: "thread-parent",
         },
       },
@@ -5310,6 +5312,29 @@ describe("a page this phone draws itself", () => {
     await act(async () => gate.resolve());
     expect(manager.getTabPresentation(next)?.isGuest).toBe(true);
     expect(host.activateTab).not.toHaveBeenCalled();
+  });
+
+  it("opens New tab with the person's choice, never the Guest of the page it was asked from", async () => {
+    const { host, native } = await openDeviceGuest();
+    const creating = vi.spyOn(native, "createLocalTab");
+    const elsewhere = createId("browserProfile");
+    state.snapshot = {
+      ...state.snapshot!,
+      browserPlacements: [{ available: true, runnerId: createId("runner") }],
+      browserProfiles: [{ homeRunnerId: null, id: elsewhere, name: "Work" }],
+      connection: "connected",
+      loadedResources: ["browser-profile", "browser-placement", "machine"],
+    } as unknown as HostSnapshot;
+    host.browserPreferences.pickBrowser({ kind: "profile", profileId: elsewhere });
+    press(menu(), "New tab");
+    // Work is not this phone's to open, so the person types first and it opens in one trip.
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: "PUSH",
+      name: "OpenApp",
+      params: { deploymentId: state.deploymentId, fromPage: { threadId: "thread-parent" } },
+    });
+    expect(creating).not.toHaveBeenCalled();
+    expect(host.openTab).not.toHaveBeenCalled();
   });
 
   it("leaves a Guest page on local close even while offline and syncing the catalog", async () => {

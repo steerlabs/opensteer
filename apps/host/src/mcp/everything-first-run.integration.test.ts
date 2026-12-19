@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AgentGrant, ThreadAccessMode } from "@opensteer/core";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { BrowserService } from "../browser/browser-service.js";
 import { startBrowserRuntime } from "../browser/browser-runtime.test-support.js";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import { openRealtime } from "../runtime/machine-access-protocol.test-support.js";
@@ -14,6 +15,56 @@ import { testRpcData } from "../server/test-host-api-request.js";
 
 // These need a PostgreSQL test database, which `pnpm test:integration` provides.
 const integration = process.env.OPENSTEER_TEST_DATABASE_URL ? describe : describe.skip;
+
+it.runIf(Boolean(process.env.OPENSTEER_TEST_DATABASE_URL))(
+  "registers the Main without waiting for seeding and notifies a live profile subscriber",
+  async () => {
+    const database = await cloneTestDatabase("host");
+    const resume = Promise.withResolvers<void>();
+    const seed = BrowserService.prototype.seedPersonalBrowserProfile;
+    const pending = vi
+      .spyOn(BrowserService.prototype, "seedPersonalBrowserProfile")
+      .mockImplementation(async function (this: BrowserService, name) {
+        await resume.promise;
+        return seed.call(this, name);
+      });
+    const close: (() => Promise<unknown>)[] = [];
+    try {
+      const host = await startPrivateMachineHost(database.url, {
+        logger: false,
+        defaultBrowserProfileName: "My browser",
+      });
+      close.unshift(() => host.close());
+      const machine = await connectCallerMachine(host, {
+        name: "Home computer",
+        token: host.hostingRunnerEnrollmentToken,
+        browser: { runtimeId: "browser-runtime-integration", wireVersion: 2 },
+      });
+      close.unshift(() => machine.close());
+      const realtime = await openRealtime(host, host.ownerHeaders, ["browser-profile"]);
+      close.unshift(() => realtime.close());
+      expect(pending).toHaveBeenCalledWith("My browser");
+      expect(await host.store.listBrowserProfiles(host.ownerId)).toEqual([]);
+      const seen = realtime.messages.length;
+      resume.resolve();
+      await waitForCondition(
+        async () =>
+          realtime.messages
+            .slice(seen)
+            .some((message) => JSON.stringify(message).includes("browser-profile")),
+        10_000,
+      );
+      expect(await host.store.listBrowserProfiles(host.ownerId)).toMatchObject([
+        { name: "My browser", homeRunnerId: machine.runnerId, purpose: "person" },
+      ]);
+    } finally {
+      resume.resolve();
+      pending.mockRestore();
+      for (const step of close) await step();
+      await database.drop();
+    }
+  },
+);
 
 /**
  * A connected agent on a fresh Home: no browser profile yet. Nothing is "not shared" when the

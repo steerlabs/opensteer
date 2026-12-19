@@ -4,6 +4,8 @@ import { isMissingDocument } from "../platform/private-filesystem.js";
 
 const maxBytes = 64 * 1024;
 const prefixes = [
+  "opensteer.browse-with.v2:",
+  // Read once more, to carry an explicit pick over and then be removed.
   "opensteer.browse-with.v1:",
   "opensteer.pinned.v1:",
   "opensteer.new-tab-place.v1:",

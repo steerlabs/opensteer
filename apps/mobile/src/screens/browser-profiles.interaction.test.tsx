@@ -1,7 +1,7 @@
 import { testHostConnection } from "@opensteer/client/test-support";
 // @vitest-environment happy-dom
 import { RunnerIdSchema } from "@opensteer/core";
-import type { HostSnapshot } from "@opensteer/client/host";
+import { BrowserPreferences, type HostSnapshot } from "@opensteer/client/host";
 import { tabStoreFixture } from "@opensteer/client/test-support";
 
 import type { ReactNode } from "react";
@@ -220,6 +220,7 @@ function host(manage = true, empty = false) {
       state: "pending-computer" | "pending-restart";
     }[],
     browserPools: undefined as HostSnapshot["browserPools"],
+    engineSignInProfiles: [] as { id: string; name: string; homeRunnerId: string }[],
     browserSessions: [],
     browserPlacements: [],
     machines: [
@@ -240,7 +241,9 @@ function host(manage = true, empty = false) {
   };
   const dispatch = vi.fn(async (command: { type: string }) => ({ type: command.type }));
   const listeners = new Set<() => void>();
+  const browserPreferences = new BrowserPreferences();
   const client = {
+    browserPreferences,
     dispatch,
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
@@ -251,6 +254,7 @@ function host(manage = true, empty = false) {
   Object.assign(client, { connection: testHostConnection(client as never) });
   state.hostClient = client;
   return {
+    browserPreferences,
     dispatch,
     snapshot,
     async setBrowserPools(browserPools: HostSnapshot["browserPools"]) {
@@ -273,7 +277,8 @@ async function typeName(name: string): Promise<void> {
 
 describe("mobile browser profiles", () => {
   it("lists names and access, renames, and confirms before deleting", async () => {
-    const { dispatch } = host();
+    const { browserPreferences, dispatch } = host();
+    browserPreferences.pickBrowser({ kind: "profile", profileId: "bpr_work" });
     await render();
     expect(text()).toContain("Opensteer can use every profile.");
     expect(text().indexOf("Personal")).toBeLessThan(text().indexOf("Work"));
@@ -311,6 +316,33 @@ describe("mobile browser profiles", () => {
         profileId: "bpr_work",
         idempotencyKey: expect.any(String),
       }),
+    );
+    // New tabs and links stop asking for what is gone.
+    expect(browserPreferences.browserChoice).toBeNull();
+  });
+
+  it("lists a device's AI engine sign-in to erase, with no name, history or rename", async () => {
+    const { dispatch, snapshot } = host();
+    snapshot.engineSignInProfiles = [
+      {
+        id: "bpr_engine",
+        name: "Harness sign-in",
+        homeRunnerId: "rnr_99999999-9999-4999-8999-999999999999",
+      },
+    ];
+    await render();
+    expect(text()).not.toContain("Harness sign-in");
+    await press("AI engine sign-in, on Desk Mac");
+    expect(text()).not.toContain("Rename");
+    expect(text()).not.toContain("Browsing history");
+    await press("Erase AI engine sign-in on Desk Mac");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(state.alert?.title).toBe("Erase AI engine sign-in on Desk Mac?");
+    await act(async () =>
+      state.alert?.buttons.find((entry) => entry.text === "Erase sign-in")?.onPress?.(),
+    );
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "browser.profile.delete", profileId: "bpr_engine" }),
     );
   });
 

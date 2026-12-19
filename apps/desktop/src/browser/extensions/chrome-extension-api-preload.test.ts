@@ -20,6 +20,13 @@ interface ExtensionEvent {
   hasListeners(): boolean;
 }
 
+interface BooleanSetting {
+  get(details: object, callback?: (result: unknown) => void): Promise<unknown> | undefined;
+  set(details: object, callback?: () => void): Promise<void> | undefined;
+  clear(details: object, callback?: () => void): Promise<void> | undefined;
+  onChange: ExtensionEvent;
+}
+
 const origin = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const popup = {
   contextType: "POPUP",
@@ -63,14 +70,17 @@ async function install({
   type = "renderer",
   location = origin,
   nativeStorageAreas = true,
+  manifest = {},
+  privacy = undefined as Record<string, unknown> | undefined,
 } = {}) {
   const native = {
     runtime: {
       id: "extension-id",
-      getManifest: () => ({}),
+      getManifest: () => manifest,
       getContexts: vi.fn(async (_filter?: unknown) => [background, offscreen, offscreen]),
       onInstalled: { addListener: vi.fn() },
     },
+    ...(privacy ? { privacy } : {}),
     storage: { local: {}, ...(nativeStorageAreas ? { sync: {}, managed: {}, session: {} } : {}) },
     scripting: { executeScript: vi.fn() },
     tabs: { sendMessage: vi.fn() },
@@ -97,7 +107,12 @@ async function install({
         lastError?: { message: string };
         onInstalled: ExtensionEvent;
       };
-      webNavigation: { onBeforeNavigate: ExtensionEvent; onErrorOccurred: ExtensionEvent };
+      webNavigation: {
+        onBeforeNavigate: ExtensionEvent;
+        onErrorOccurred: ExtensionEvent;
+        onTabReplaced: ExtensionEvent;
+      };
+      privacy: { services: Record<string, BooleanSetting>; network?: unknown };
       notifications: { onButtonClicked: ExtensionEvent };
       storage: typeof native.storage;
       tabs: typeof native.tabs;
@@ -211,6 +226,93 @@ describe("extension API preload", () => {
     void chrome.runtime.getContexts({ frameIds: 0 }, callback);
     await vi.waitFor(() => expect(callback.mock.results[0]?.value).toMatch(/frameIds/u));
     expect(chrome.runtime.lastError).toBeUndefined();
+  });
+});
+
+describe.each([
+  { type: "renderer", isolated: true },
+  { type: "service-worker", isolated: false },
+])("extension settings and navigation in $type", (context) => {
+  const manifest = { permissions: ["privacy"] };
+
+  it("subscribes to tab replacements without compiling or applying a URL filter", async () => {
+    const { chrome } = await install(context);
+    const event = chrome.webNavigation.onTabReplaced;
+    const listener = vi.fn();
+    event.addListener(listener, { url: "not a URL filter" });
+    expect(event.hasListener(listener)).toBe(true);
+    const details = { tabId: 2, replacedTabId: 1, timeStamp: 123 };
+    deliver("webNavigation.onTabReplaced", details);
+    event.removeListener(listener);
+    deliver("webNavigation.onTabReplaced", details);
+    expect(listener).toHaveBeenCalledExactlyOnceWith(details);
+  });
+
+  it("requires privacy in the required permissions", async () => {
+    const { chrome } = await install({
+      ...context,
+      manifest: { permissions: ["tabs"], optional_permissions: ["privacy"] },
+    });
+    expect(chrome.privacy).toBeUndefined();
+  });
+
+  it("keeps native services and sibling namespaces intact", async () => {
+    const privacy = Object.freeze({ services: { native: true }, network: {} });
+    const { chrome } = await install({ ...context, manifest, privacy });
+    expect(chrome.privacy).toBe(privacy);
+    expect(chrome.privacy.services).toBe(privacy.services);
+  });
+
+  it("preserves native getters when adding missing services", async () => {
+    const network = {};
+    const privacy = Object.freeze(Object.defineProperty({}, "network", { get: () => network }));
+    const { chrome } = await install({ ...context, manifest, privacy });
+    expect(chrome.privacy.network).toBe(network);
+    expect(chrome.privacy.services).toBeDefined();
+  });
+
+  it("exposes read-only boolean services with callback and Promise support", async () => {
+    const { chrome } = await install({ ...context, manifest });
+    const { services } = chrome.privacy;
+    expect(Object.keys(services).sort()).toEqual([
+      "alternateErrorPagesEnabled",
+      "autofillAddressEnabled",
+      "autofillCreditCardEnabled",
+      "autofillEnabled",
+      "passwordSavingEnabled",
+      "safeBrowsingEnabled",
+      "safeBrowsingExtendedReportingEnabled",
+      "searchSuggestEnabled",
+      "spellingServiceEnabled",
+      "translationServiceEnabled",
+    ]);
+    const expected = { value: false, levelOfControl: "not_controllable" };
+    for (const setting of Object.values(services)) {
+      const listener = vi.fn();
+      setting.onChange.addListener(listener);
+      expect(setting.onChange.hasListener(listener)).toBe(true);
+      await expect(setting.get({})).resolves.toEqual(expected);
+      await expect(
+        new Promise((resolve) => {
+          expect(setting.get({}, resolve)).toBeUndefined();
+        }),
+      ).resolves.toEqual(expected);
+      for (const method of ["set", "clear"] as const) {
+        const details = method === "set" ? { value: true } : {};
+        await expect(setting[method](details)).rejects.toThrow(/not controllable/);
+        const message = await new Promise((resolve) => {
+          expect(
+            setting[method](details, () => resolve(chrome.runtime.lastError?.message)),
+          ).toBeUndefined();
+        });
+        expect(message).toMatch(/not controllable/);
+        expect(chrome.runtime.lastError).toBeUndefined();
+      }
+      setting.onChange.removeListener(listener);
+      expect(setting.onChange.hasListeners()).toBe(false);
+      expect(listener).not.toHaveBeenCalled();
+    }
+    expect(electron.invoke).not.toHaveBeenCalled();
   });
 });
 

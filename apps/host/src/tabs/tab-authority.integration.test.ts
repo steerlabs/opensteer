@@ -253,6 +253,50 @@ integration("production tab authority", () => {
     await upsertSelfDeviceInTransaction(t.f.database, other);
     return other;
   }
+  it("refuses new sign-in tabs and local sync by profile ID while keeping existing tabs available to their owner", async () => {
+    const t = await fixture();
+    try {
+      const { userId: ownerId, runnerId } = t.run;
+      await t.f.enrollBrowserRunner(ownerId, "Browser");
+      const { id: profileId, name } = await t.f.store.ensureEngineSignInProfile({
+        ownerId,
+        runnerId,
+        name: "Sign in",
+      });
+      const person = { kind: "person", ownerId } as const;
+      const target = { kind: "page", profileId, url: "https://signin.test/" } as const;
+      for (const actor of [person, t.actor]) {
+        await expect(t.service.open(actor, target, randomUUID())).rejects.toMatchObject({
+          code: "not_found",
+        });
+      }
+      await expect(
+        t.service.syncLocal(
+          ownerId,
+          { runnerId, tabs: [{ tabId: createId("tab"), profileId, title: name, url: target.url }] },
+          randomUUID(),
+        ),
+      ).rejects.toMatchObject({ code: "not_found" });
+      const id = await t.page(runnerId, "sign-in");
+      await t.f.database
+        .updateTable("personalTabs")
+        .set({ profileId, profileName: name })
+        .where("id", "=", id)
+        .execute();
+      const row = (await t.store.get(ownerId, id))!;
+      expect(await canReadTab(t.actor, row, t.f.database)).toBe(false);
+      await expect(authorizeTabTarget(t.actor, row, t.f.database)).rejects.toMatchObject({
+        code: "not_found",
+      });
+      expect((await t.service.close(t.actor, [id], "agent-close-sign-in")).closed).toEqual([]);
+      expect(await canReadTab(person, row, t.f.database)).toBe(true);
+      await authorizeTabTarget(person, row, t.f.database);
+      expect((await t.service.close(person, [id], "close-sign-in")).closed).toEqual([id]);
+    } finally {
+      t.service.dispose();
+      await t.f.close();
+    }
+  });
   it("returns only touched rows when 502 open tabs span two devices", async () => {
     const t = await fixture();
     try {

@@ -1,0 +1,518 @@
+import {
+  BrowserProfileIdSchema,
+  DeviceIdSchema,
+  TabIdSchema,
+  ThreadIdSchema,
+  type Tab,
+} from "@opensteer/core";
+import type { MachineSummary } from "@opensteer/protocol";
+import { describe, expect, it, vi } from "vitest";
+import { mockDeviceMachine } from "../mock/mock-device-machine.js";
+import { tabFixture, tabStoreFixture } from "../test-support/tab-fixtures.js";
+import {
+  browserChoices,
+  createLocalProfile,
+  localProfileOffer,
+  replyLinkTarget,
+  resolveBrowserChoice,
+  type BrowserChoiceSnapshot,
+  type BrowserHere,
+} from "./browser-choice.js";
+import { BrowserPreferences, type BrowserPreferencesStorage } from "./browser-preferences.js";
+
+const mainRunner = "rnr_00000000-0000-4000-8000-000000000001";
+const secondRunner = "rnr_00000000-0000-4000-8000-000000000002";
+const phoneRunner = "rnr_00000000-0000-4000-8000-000000000003";
+
+const mainDeviceId = "dev_00000000-0000-4000-8000-000000000001";
+const secondDeviceId = "dev_00000000-0000-4000-8000-000000000002";
+const phoneDeviceId = "dev_00000000-0000-4000-8000-000000000003";
+
+const personalId = "bpr_00000000-0000-4000-8000-0000000000a1";
+const workId = "bpr_00000000-0000-4000-8000-0000000000a2";
+const airProfileId = "bpr_00000000-0000-4000-8000-0000000000a3";
+const unhomedId = "bpr_00000000-0000-4000-8000-0000000000a4";
+
+function makeMachine(
+  runnerId: string,
+  deviceId: string,
+  name: string,
+  overrides: Partial<MachineSummary> = {},
+): MachineSummary {
+  const base = mockDeviceMachine({
+    id: runnerId,
+    name,
+    status: "online",
+    kind: runnerId === mainRunner ? "home" : runnerId === phoneRunner ? "phone" : "computer",
+    allowedModules: ["browser"],
+    modules: { browser: { checkedAt: null, detail: null, readiness: "ready" } },
+    ...overrides,
+  } as MachineSummary);
+  return {
+    ...base,
+    id: DeviceIdSchema.parse(deviceId),
+    selfRunnerId: runnerId as MachineSummary["selfRunnerId"],
+  };
+}
+
+function makePlacement(runnerId: string, label: string, available = true) {
+  return {
+    kind: "runner" as const,
+    runnerId,
+    label,
+    runtimeId: null,
+    environmentIds: [],
+    available,
+  };
+}
+
+function pageTab(
+  deviceId: string,
+  profileId: string,
+  updatedAt: string,
+  openedBy: Tab["openedBy"] = "person",
+): Tab {
+  return tabFixture({
+    tabId: TabIdSchema.parse(`tab-${deviceId}-${profileId}-${updatedAt}`),
+    kind: "page",
+    url: "https://example.com/",
+    computer: { computerId: DeviceIdSchema.parse(deviceId), name: "Device" },
+    profile: { profileId: BrowserProfileIdSchema.parse(profileId), name: "Profile" },
+    openedBy,
+    updatedAt,
+  });
+}
+
+function makeSnapshot(overrides: Partial<BrowserChoiceSnapshot> = {}): BrowserChoiceSnapshot {
+  return {
+    connection: "connected",
+    loadedResources: ["browser-profile", "browser-placement", "machine"],
+    browserProfiles: [{ id: personalId, name: "Personal", homeRunnerId: mainRunner }],
+    browserPlacements: [
+      makePlacement(mainRunner, "Studio Mac", true),
+      makePlacement(secondRunner, "MacBook Air", true),
+      makePlacement(phoneRunner, "iPhone", true),
+    ],
+    browserProfileHomes: [mainRunner, secondRunner, phoneRunner],
+    machines: [
+      makeMachine(mainRunner, mainDeviceId, "Studio Mac"),
+      makeMachine(secondRunner, secondDeviceId, "MacBook Air"),
+      makeMachine(phoneRunner, phoneDeviceId, "iPhone"),
+    ],
+    tabs: tabStoreFixture([]),
+    ...overrides,
+  };
+}
+
+function memoryStorage(): BrowserPreferencesStorage & {
+  emit: (key: string | null) => void;
+  raw: Map<string, string>;
+} {
+  const raw = new Map<string, string>();
+  const listeners = new Set<(key: string | null) => void>();
+  return {
+    raw,
+    getItem: (key) => raw.get(key) ?? null,
+    setItem: (key, value) => {
+      raw.set(key, value);
+    },
+    removeItem: (key) => {
+      raw.delete(key);
+    },
+    keys: () => [...raw.keys()],
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    emit: (key) => {
+      for (const listener of listeners) listener(key);
+    },
+  };
+}
+
+describe("resolveBrowserChoice (3-rule model)", () => {
+  it("returns null while required inventories are still loading on a connected client", () => {
+    const snapshot = makeSnapshot({ loadedResources: ["browser-profile"] });
+    const here: BrowserHere = { runnerId: mainRunner, local: true };
+    expect(resolveBrowserChoice({ snapshot, here, preference: null })).toBeNull();
+  });
+
+  it("stays usable offline when this device has its own local browser", () => {
+    const snapshot = makeSnapshot({
+      connection: "connecting",
+      loadedResources: [],
+    });
+    const here: BrowserHere = { runnerId: mainRunner, local: true };
+    expect(resolveBrowserChoice({ snapshot, here, preference: null })).toEqual({
+      identity: { kind: "profile", profileId: personalId },
+    });
+
+    const secondHere: BrowserHere = { runnerId: secondRunner, local: true };
+    expect(resolveBrowserChoice({ snapshot, here: secondHere, preference: null })).toEqual({
+      identity: { kind: "guest" },
+      placement: { kind: "runner", runnerId: secondRunner },
+    });
+  });
+
+  it("defaults Main Mac to its local Personal profile", () => {
+    const snapshot = makeSnapshot();
+    const here: BrowserHere = { runnerId: mainRunner, local: true };
+    expect(resolveBrowserChoice({ snapshot, here, preference: null })).toEqual({
+      identity: { kind: "profile", profileId: personalId },
+    });
+  });
+
+  it("defaults Secondary Mac and Phone to local Guest until they have a local profile or explicit pick", () => {
+    const snapshot = makeSnapshot();
+    expect(
+      resolveBrowserChoice({
+        snapshot,
+        here: { runnerId: secondRunner, local: true },
+        preference: null,
+      }),
+    ).toEqual({
+      identity: { kind: "guest" },
+      placement: { kind: "runner", runnerId: secondRunner },
+    });
+    expect(
+      resolveBrowserChoice({
+        snapshot,
+        here: { runnerId: phoneRunner, local: true },
+        preference: null,
+      }),
+    ).toEqual({
+      identity: { kind: "guest" },
+      placement: { kind: "runner", runnerId: phoneRunner },
+    });
+  });
+
+  it("defaults plain Web (no local browser) to Main's online person profile", () => {
+    const snapshot = makeSnapshot();
+    expect(
+      resolveBrowserChoice({
+        snapshot,
+        here: { runnerId: null, local: false },
+        preference: null,
+      }),
+    ).toEqual({
+      identity: { kind: "profile", profileId: personalId },
+    });
+  });
+
+  it("respects an explicit Guest pick on Main Mac and can return from Main's profile to local Guest on secondary devices", () => {
+    const snapshot = makeSnapshot();
+    expect(
+      resolveBrowserChoice({
+        snapshot,
+        here: { runnerId: mainRunner, local: true },
+        preference: { kind: "guest" },
+      }),
+    ).toEqual({
+      identity: { kind: "guest" },
+      placement: { kind: "runner", runnerId: mainRunner },
+    });
+
+    // Secondary Mac picked Main's Personal, then explicitly switched back to Guest:
+    expect(
+      resolveBrowserChoice({
+        snapshot,
+        here: { runnerId: secondRunner, local: true },
+        preference: { kind: "guest" },
+      }),
+    ).toEqual({
+      identity: { kind: "guest" },
+      placement: { kind: "runner", runnerId: secondRunner },
+    });
+  });
+
+  it("temporarily falls back locally when a saved remote preference is asleep, then restores it when awake", () => {
+    const pref = { kind: "profile" as const, profileId: personalId };
+    const here: BrowserHere = { runnerId: secondRunner, local: true };
+
+    const mainAsleep = makeSnapshot({
+      machines: [
+        makeMachine(mainRunner, mainDeviceId, "Studio Mac", { status: "offline" }),
+        makeMachine(secondRunner, secondDeviceId, "MacBook Air"),
+      ],
+      browserPlacements: [
+        makePlacement(mainRunner, "Studio Mac", false),
+        makePlacement(secondRunner, "MacBook Air", true),
+      ],
+    });
+    expect(resolveBrowserChoice({ snapshot: mainAsleep, here, preference: pref })).toEqual({
+      identity: { kind: "guest" },
+      placement: { kind: "runner", runnerId: secondRunner },
+    });
+
+    const mainAwake = makeSnapshot();
+    expect(resolveBrowserChoice({ snapshot: mainAwake, here, preference: pref })).toEqual({
+      identity: pref,
+    });
+  });
+
+  it("never auto-picks a legacy profile with homeRunnerId === null", () => {
+    const snapshot = makeSnapshot({
+      browserProfiles: [{ id: unhomedId, name: "Legacy", homeRunnerId: null }],
+    });
+    expect(
+      resolveBrowserChoice({
+        snapshot,
+        here: { runnerId: mainRunner, local: true },
+        preference: null,
+      }),
+    ).toEqual({
+      identity: { kind: "guest" },
+      placement: { kind: "runner", runnerId: mainRunner },
+    });
+  });
+
+  it("breaks ties on one device by most recent person tab (ignoring agent tabs), then name", () => {
+    const snapshot = makeSnapshot({
+      browserProfiles: [
+        { id: personalId, name: "Personal", homeRunnerId: mainRunner },
+        { id: workId, name: "Work", homeRunnerId: mainRunner },
+      ],
+      tabs: tabStoreFixture([
+        pageTab(mainDeviceId, personalId, "2026-12-19T10:00:00.000Z", "person"),
+        // Agent tab on Work is newer, must not steal the default from person activity:
+        pageTab(mainDeviceId, workId, "2026-12-19T11:00:00.000Z", {
+          taskId: ThreadIdSchema.parse("thr_00000000-0000-4000-8000-000000000001"),
+        }),
+      ]),
+    });
+    expect(
+      resolveBrowserChoice({
+        snapshot,
+        here: { runnerId: mainRunner, local: true },
+        preference: null,
+      }),
+    ).toEqual({
+      identity: { kind: "profile", profileId: personalId },
+    });
+  });
+
+  it("resolves persistent-only Cloud Computer hosted placement when Guest is absent", () => {
+    const cloudRunner = "rnr_00000000-0000-4000-8000-000000000099";
+    const cloudProfile = "bpr_00000000-0000-4000-8000-000000000099";
+    const snapshot = makeSnapshot({
+      browserProfiles: [{ id: cloudProfile, name: "Cloud Computer", homeRunnerId: cloudRunner }],
+      browserPlacements: [
+        {
+          kind: "runner",
+          runnerId: cloudRunner,
+          label: "Cloud Computer",
+          runtimeId: null,
+          environmentIds: [],
+          available: true,
+          hosted: { browserId: "cloud", profileId: cloudProfile, computerId: cloudRunner },
+        },
+      ],
+      machines: [makeMachine(cloudRunner, "dev_00000000-0000-4000-8000-000000000099", "Cloud")],
+    });
+    expect(
+      resolveBrowserChoice({
+        snapshot,
+        here: { runnerId: null, local: false },
+        preference: null,
+      }),
+    ).toEqual({
+      identity: { kind: "profile", profileId: cloudProfile },
+    });
+  });
+
+  it("matches RunnerId distinctly from DeviceId when computing deviceElsewhere labels", () => {
+    const snapshot = makeSnapshot({
+      browserProfiles: [
+        { id: personalId, name: "Personal", homeRunnerId: mainRunner },
+        { id: airProfileId, name: "MacBook Air", homeRunnerId: secondRunner },
+      ],
+    });
+    const choices = browserChoices(snapshot, { runnerId: secondRunner, local: true });
+    const air = choices.find(
+      (c) => c.identity.kind === "profile" && c.identity.profileId === airProfileId,
+    );
+    const main = choices.find(
+      (c) => c.identity.kind === "profile" && c.identity.profileId === personalId,
+    );
+    expect(air?.device).toBeNull();
+    expect(main?.device?.name).toBe("Studio Mac");
+  });
+});
+
+describe("replyLinkTarget", () => {
+  it("routes private-network links to the conversation's computer even when Secondary Mac has a local profile", () => {
+    const snapshot = makeSnapshot({
+      browserProfiles: [
+        { id: personalId, name: "Personal", homeRunnerId: mainRunner },
+        { id: airProfileId, name: "MacBook Air", homeRunnerId: secondRunner },
+      ],
+    });
+    const here: BrowserHere = { runnerId: secondRunner, local: true };
+    const pref = { kind: "profile" as const, profileId: airProfileId };
+
+    // Public link follows Rule 1 -> Secondary Mac's local profile
+    expect(
+      replyLinkTarget({
+        snapshot,
+        here,
+        preference: pref,
+        conversationRunnerId: mainRunner,
+        url: "https://example.com/",
+      }),
+    ).toEqual({ identity: pref });
+
+    // Private localhost link routes to Main Mac (the conversation computer) -> Main's Personal
+    expect(
+      replyLinkTarget({
+        snapshot,
+        here,
+        preference: pref,
+        conversationRunnerId: mainRunner,
+        url: "http://localhost:3000/",
+      }),
+    ).toEqual({ identity: { kind: "profile", profileId: personalId } });
+  });
+
+  it("returns null for private-network links when the conversation computer is offline", () => {
+    const snapshot = makeSnapshot({
+      machines: [
+        makeMachine(mainRunner, mainDeviceId, "Studio Mac", { status: "offline" }),
+        makeMachine(secondRunner, secondDeviceId, "MacBook Air"),
+      ],
+      browserPlacements: [
+        makePlacement(mainRunner, "Studio Mac", false),
+        makePlacement(secondRunner, "MacBook Air", true),
+      ],
+    });
+    expect(
+      replyLinkTarget({
+        snapshot,
+        here: { runnerId: secondRunner, local: true },
+        preference: null,
+        conversationRunnerId: mainRunner,
+        url: "http://127.0.0.1:8080/",
+      }),
+    ).toBeNull();
+  });
+
+  it("returns null for private-network links when the conversation computer is not yet in machines", () => {
+    const snapshot = makeSnapshot({ machines: [] });
+    expect(
+      replyLinkTarget({
+        snapshot,
+        here: { runnerId: secondRunner, local: true },
+        preference: null,
+        conversationRunnerId: secondRunner,
+        url: "http://localhost:3000/",
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("localProfileOffer & createLocalProfile", () => {
+  it("offers local profile creation on any eligible device without a local person profile (including a moved Main Mac)", () => {
+    const movedMainSnapshot = makeSnapshot({
+      browserProfiles: [{ id: personalId, name: "Personal", homeRunnerId: secondRunner }],
+    });
+    expect(localProfileOffer(movedMainSnapshot, { runnerId: mainRunner, local: true })).toEqual({
+      runnerId: mainRunner,
+      name: "Studio Mac",
+    });
+
+    // Already has a local profile -> null
+    expect(
+      localProfileOffer(movedMainSnapshot, { runnerId: secondRunner, local: true }),
+    ).toBeNull();
+  });
+
+  it("disambiguates colliding device names case-insensitively", () => {
+    const snapshot = makeSnapshot({
+      browserProfiles: [
+        { id: personalId, name: "macbook air", homeRunnerId: mainRunner },
+        { id: workId, name: "MacBook Air (2)", homeRunnerId: mainRunner },
+      ],
+    });
+    expect(localProfileOffer(snapshot, { runnerId: secondRunner, local: true })).toEqual({
+      runnerId: secondRunner,
+      name: "MacBook Air (3)",
+    });
+  });
+
+  it("creates via browser.profile.create with caller idempotencyKey and remembers the pick", async () => {
+    const storage = memoryStorage();
+    const prefs = new BrowserPreferences(storage);
+    prefs.setScope({ deploymentId: "dep_1", userId: "usr_1" });
+    const dispatch = vi.fn(async () => ({
+      type: "browser.profile.create" as const,
+      profile: { id: airProfileId, name: "MacBook Air", homeRunnerId: secondRunner },
+    }));
+    const choice = await createLocalProfile(
+      { dispatch: dispatch as never, browserPreferences: prefs },
+      { runnerId: secondRunner, name: "MacBook Air" },
+      "idem-local-1",
+    );
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "browser.profile.create",
+      idempotencyKey: "idem-local-1",
+      input: { name: "MacBook Air", homeRunnerId: secondRunner },
+    });
+    expect(choice).toEqual({ kind: "profile", profileId: airProfileId });
+    expect(prefs.browserChoice).toEqual(choice);
+  });
+});
+
+describe("BrowserPreferences v2", () => {
+  const scope = { deploymentId: "dep/1", userId: "usr:1" };
+  const v1Key = `opensteer.browse-with.v1:${encodeURIComponent(scope.deploymentId)}:${encodeURIComponent(scope.userId)}`;
+  const v2Key = `opensteer.browse-with.v2:${encodeURIComponent(scope.deploymentId)}:${encodeURIComponent(scope.userId)}`;
+
+  it("migrates v1 profile picks to v2 and discards v1 Guests", () => {
+    const storage = memoryStorage();
+    storage.raw.set(v1Key, JSON.stringify({ kind: "profile", profileId: workId }));
+    const prefs = new BrowserPreferences(storage);
+    prefs.setScope(scope);
+    expect(prefs.browserChoice).toEqual({ kind: "profile", profileId: workId });
+    expect(storage.raw.has(v1Key)).toBe(false);
+    expect(storage.raw.get(v2Key)).toBe(JSON.stringify({ kind: "profile", profileId: workId }));
+
+    const storage2 = memoryStorage();
+    storage2.raw.set(v1Key, JSON.stringify({ kind: "guest" }));
+    const prefs2 = new BrowserPreferences(storage2);
+    prefs2.setScope(scope);
+    expect(prefs2.browserChoice).toBeNull();
+    expect(storage2.raw.has(v1Key)).toBe(false);
+    expect(storage2.raw.has(v2Key)).toBe(false);
+  });
+
+  it("persists explicit v2 Guest, forgets deleted profiles only when matched, and notifies on storage changes", () => {
+    const storage = memoryStorage();
+    const prefs = new BrowserPreferences(storage);
+    prefs.setScope(scope);
+    const listener = vi.fn();
+    const unsub = prefs.subscribe(listener);
+
+    prefs.pickBrowser({ kind: "guest" });
+    expect(prefs.browserChoice).toEqual({ kind: "guest" });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // forgetBrowser ignores non-matching IDs
+    prefs.forgetBrowser(workId);
+    expect(prefs.browserChoice).toEqual({ kind: "guest" });
+
+    prefs.pickBrowser({ kind: "profile", profileId: workId });
+    const cached = prefs.browserChoice;
+    expect(prefs.browserChoice).toBe(cached); // stable ref for useSyncExternalStore
+
+    prefs.forgetBrowser(workId);
+    expect(prefs.browserChoice).toBeNull();
+    expect(storage.raw.has(v2Key)).toBe(false);
+
+    // Cross-window storage change wakes subscribers
+    storage.raw.set(v2Key, JSON.stringify({ kind: "profile", profileId: personalId }));
+    storage.emit(v2Key);
+    expect(prefs.browserChoice).toEqual({ kind: "profile", profileId: personalId });
+    unsub();
+  });
+});

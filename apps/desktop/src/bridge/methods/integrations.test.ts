@@ -53,7 +53,7 @@ it("drops unknown returns, queues registered returns before renderer subscriptio
 it("registers before browser launch and refuses another attached Deployment", async () => {
   const returns = new DesktopIntegrationAuthorizations(oauth, () => {});
   const started = entry();
-  const openExternal = vi.fn(async () => {
+  const openAuthorization = vi.fn(async () => {
     expect(returns.find(started)).toEqual(started);
   });
   const frame = { url: "app://opensteer/" };
@@ -67,7 +67,7 @@ it("registers before browser launch and refuses another attached Deployment", as
         }),
         integrationAuthorizationOrigin: async () => "https://host.example",
       },
-      portal: { openExternal },
+      portal: { openAuthorization },
     },
   } as unknown as DesktopBridgeContext;
   const event = {
@@ -86,7 +86,7 @@ it("registers before browser launch and refuses another attached Deployment", as
       launchTicket: "t".repeat(43),
     }),
   ).rejects.toThrow(/deployment/i);
-  expect(openExternal).toHaveBeenCalledOnce();
+  expect(openAuthorization).toHaveBeenCalledOnce();
 });
 
 it("redelivers a retained proof after transient redemption failure without another OS callback", async () => {

@@ -657,17 +657,9 @@ describe("consent option sources", () => {
     },
   ] as never;
 
-  it("never offers the AI engine sign-in profile to an agent", () => {
+  it("only offers selectable browserProfiles (engine sign-in is partitioned out on install)", () => {
     const options = agentBrowserOptions({
-      browserProfiles: [
-        { id: profile, name: "Shopping", homeRunnerId: null },
-        {
-          id: "bpr_00000000-0000-4000-8000-000000000005",
-          name: "AI engine sign-in",
-          homeRunnerId: null,
-          purpose: "engine-sign-in",
-        },
-      ],
+      browserProfiles: [{ id: profile, name: "Shopping", homeRunnerId: null }],
       browserProfileHomes: [],
       machines,
     });

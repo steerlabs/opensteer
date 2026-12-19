@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 describe("useOmnibox network hygiene and lifecycle", () => {
-  it("performs zero reads while inactive, loads once on activation, serves cache on reactivation and re-reads lastBrowsingChoice", async () => {
+  it("performs zero reads while inactive, loads once on activation, serves cache on reactivation and re-reads the chosen browser", async () => {
     const host = new MockHostClient({ automations: "absent", latencyMs: 0 });
     hosts.push(host);
     await host.load();
@@ -36,7 +36,7 @@ describe("useOmnibox network hygiene and lifecycle", () => {
     const personal = host
       .getSnapshot()
       .browserProfiles.find((profile) => profile.name === "Personal")!;
-    host.browserPreferences.lastBrowsingChoice = { kind: "profile", profileId: work.id };
+    host.browserPreferences.pickBrowser({ kind: "profile", profileId: work.id });
 
     const listApps = vi.spyOn(host, "listApprovedComputerApps");
     const readPlugins = host.rpc["plugins.installed.list"];
@@ -111,8 +111,8 @@ describe("useOmnibox network hygiene and lifecycle", () => {
     expect(listPlugins).toHaveBeenCalledTimes(1);
     expect(loadHistory).toHaveBeenCalledTimes(1);
 
-    // 4. Another surface changes lastBrowsingChoice while Tabs stays mounted inactive.
-    host.browserPreferences.lastBrowsingChoice = { kind: "profile", profileId: personal.id };
+    // 4. Another surface changes the chosen browser while Tabs stays mounted inactive.
+    host.browserPreferences.pickBrowser({ kind: "profile", profileId: personal.id });
     const pendingRevalidate =
       Promise.withResolvers<Awaited<ReturnType<typeof host.listApprovedComputerApps>>>();
     listApps.mockImplementationOnce(() => pendingRevalidate.promise);

@@ -77,6 +77,70 @@ function binding(
 }
 
 describeStore("browser profile homes", (it) => {
+  it("waits for settings and an eligible Main, then seeds exactly once even after deletion or a move", async ({
+    storeFixture: fixture,
+  }) => {
+    const { database, store } = fixture;
+    const inserted = vi.fn(async (_owner: UserId) => {});
+    const seed = () => store.seedPersonalBrowserProfile("Personal", inserted);
+    expect(await seed()).toBe("waiting");
+    const { userId: ownerId, runnerId } = await setup(fixture);
+    await database
+      .updateTable("runners")
+      .set({ allowedModules: sql`'["agents"]'::jsonb` })
+      .where("id", "=", runnerId)
+      .execute();
+    const other = await computer(fixture, ownerId);
+    expect(await seed()).toBe("waiting");
+    expect(await store.listBrowserProfiles(ownerId)).toEqual([]);
+    await fixture.enrollBrowserRunner(ownerId, "Browser");
+    expect(await Promise.all([seed(), seed(), seed()])).toEqual(["settled", "settled", "settled"]);
+    expect(inserted).toHaveBeenCalledExactlyOnceWith(ownerId);
+    const profiles = await store.listBrowserProfiles(ownerId);
+    expect(profiles).toMatchObject([
+      { name: "Personal", homeRunnerId: runnerId, purpose: "person" },
+    ]);
+    await database
+      .updateTable("personalSettings")
+      .set({ agentHomeComputerId: other })
+      .where("ownerId", "=", ownerId)
+      .execute();
+    expect(await seed()).toBe("settled");
+    expect(await store.listBrowserProfiles(ownerId)).toEqual(profiles);
+    await store.deleteBrowserProfile({ ownerId, profileId: profiles[0]!.id });
+    expect(await seed()).toBe("settled");
+    expect(await store.listBrowserProfiles(ownerId)).toEqual([]);
+    expect(inserted).toHaveBeenCalledTimes(1);
+  });
+
+  it("allocates one sign-in per computer and keeps it separate from Personal, even with identical names", async ({
+    storeFixture: fixture,
+  }) => {
+    const { store } = fixture;
+    const { userId: ownerId, runnerId } = await setup(fixture);
+    const inserted = vi.fn(async (_owner: UserId) => {});
+    const ensure = (home = runnerId) =>
+      store.ensureEngineSignInProfile({ ownerId, runnerId: home, name: "Same" }, inserted);
+    const [engine, duplicate] = await Promise.all([ensure(), ensure()]);
+    expect(duplicate).toEqual(engine);
+    expect(inserted).toHaveBeenCalledExactlyOnceWith(ownerId);
+    expect((await ensure(await computer(fixture, ownerId))).id).not.toBe(engine.id);
+    expect(await store.listBrowserProfiles(ownerId)).toEqual([]);
+    expect(await store.getBrowserProfile(engine.id, ownerId)).toBeNull();
+    expect(await store.getStoredBrowserProfile(engine.id, ownerId)).toEqual(engine);
+    await expect(
+      store.renameBrowserProfile({ ownerId, profileId: engine.id, name: "Other" }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    expect(await store.seedPersonalBrowserProfile("Same")).toBe("settled");
+    expect(await store.listBrowserProfiles(ownerId)).toMatchObject([
+      { name: "Same", purpose: "person", homeRunnerId: runnerId },
+    ]);
+    expect((await ensure()).id).toBe(engine.id);
+    await store.deleteBrowserProfile({ ownerId, profileId: engine.id });
+    expect(await store.getStoredBrowserProfile(engine.id, ownerId)).toBeNull();
+    expect((await ensure()).id).not.toBe(engine.id);
+  });
+
   it("lists only active browser computers and refuses another person", async ({
     storeFixture: fixture,
   }) => {

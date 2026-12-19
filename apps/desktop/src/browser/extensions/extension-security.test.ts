@@ -82,10 +82,14 @@ class FakeBaseWindow extends EventEmitter {
 }
 
 class FakeBrowserWindow extends FakeBaseWindow {
+  readonly show = vi.fn();
+  readonly setContentBounds = vi.fn();
+  readonly useContentSize: boolean | undefined;
   readonly webContents: ReturnType<typeof createFakeWebContents>;
 
   constructor(options: Electron.BrowserWindowConstructorOptions) {
     super();
+    this.useContentSize = options.useContentSize;
     let url = "about:blank";
     this.webContents = Object.assign(
       createFakeWebContents(this.id + 1_000, url, "", options.webPreferences!.session!),
@@ -119,6 +123,9 @@ vi.mock("electron", () => ({
   }),
   BaseWindow: FakeBaseWindow,
   BrowserWindow: FakeBrowserWindow,
+  screen: {
+    getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }),
+  },
   Menu: class {
     append() {}
     popup() {}
@@ -1120,6 +1127,30 @@ describe("MV3 extension runtime", () => {
       anchorRect: { x: 0, y: 0, width: 30, height: 30 },
     });
     const popup = FakeBaseWindow.all.at(-1) as FakeBrowserWindow;
+    expect(popup.useContentSize).toBe(true);
+    const resize = (width: number) =>
+      popup.webContents.emit("preferred-size-changed", {} as Electron.Event, {
+        width,
+        height: 100,
+      });
+    resize(300);
+    // Simulate a rounded native readback at a fractional scale.
+    vi.spyOn(popup, "getBounds").mockReturnValue({ x: 0, y: 35, width: 301, height: 101 });
+    resize(300);
+    expect(popup.setContentBounds).toHaveBeenCalledExactlyOnceWith({
+      x: 0,
+      y: 35,
+      width: 300,
+      height: 100,
+    });
+    resize(320);
+    expect(popup.setContentBounds).toHaveBeenLastCalledWith({
+      x: 0,
+      y: 35,
+      width: 320,
+      height: 100,
+    });
+    expect(popup.show).toHaveBeenCalledOnce();
     const event = frameEvent(origin, popup.webContents);
     const hosted = (await router.dispatchCall(event, "runtime.getContexts", [])) as {
       contextType: string;

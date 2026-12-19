@@ -884,19 +884,12 @@ export function BrowserPage(props: {
     submitted.current = null;
     setAddressDraft(text);
   };
-  const go = useCallback(
-    (url: string) => {
-      if (!latestSend.current({ type: "navigation.go", url, typed: true })) return;
-      if (session !== null && hostClient.browserPreferences)
-        hostClient.browserPreferences.lastBrowsingChoice = session.profileId
-          ? { kind: "profile", profileId: session.profileId }
-          : { kind: "guest" };
-      setProblem(null);
-      setAddressDraft(null);
-      setAddressOpen(false);
-    },
-    [hostClient, session],
-  );
+  const go = useCallback((url: string) => {
+    if (!latestSend.current({ type: "navigation.go", url, typed: true })) return;
+    setProblem(null);
+    setAddressDraft(null);
+    setAddressOpen(false);
+  }, []);
   useEffect(() => {
     if (!interactive || !addressOpen || !props.connected) submitted.current = null;
     if (!ready || submitted.current === null) return;

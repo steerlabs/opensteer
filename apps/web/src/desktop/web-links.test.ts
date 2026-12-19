@@ -77,7 +77,7 @@ it("does not acknowledge or show anything when the command fails", async () => {
   client.dispose();
 });
 
-it("waits for a signed-in Personal UI and an available browser placement", () => {
+it("waits for a signed-in Personal UI and a browser that can take a link", () => {
   const client = new MockHostClient();
   const snapshot = client.getSnapshot();
   const ready = {
@@ -87,11 +87,17 @@ it("waits for a signed-in Personal UI and an available browser placement", () =>
     browserPlacements: [{ available: true }],
   } as typeof snapshot;
   expect(snapshot.user).not.toBeNull();
-  expect(desktopWebLinksReady(true, ready)).toBe(true);
-  expect(desktopWebLinksReady(false, ready)).toBe(false);
-  expect(desktopWebLinksReady(true, { ...ready, user: null })).toBe(false);
-  expect(desktopWebLinksReady(true, { ...ready, connection: "connecting" })).toBe(false);
-  expect(desktopWebLinksReady(true, { ...ready, browserPlacements: [] })).toBe(false);
+  const here = { runnerId: null, local: false };
+  expect(desktopWebLinksReady(true, ready, here, null)).toBe(true);
+  expect(desktopWebLinksReady(false, ready, here, null)).toBe(false);
+  expect(desktopWebLinksReady(true, { ...ready, user: null }, here, null)).toBe(false);
+  expect(desktopWebLinksReady(true, { ...ready, connection: "connecting" }, here, null)).toBe(
+    false,
+  );
+  const none = { ...ready, browserPlacements: [], browserProfiles: [] };
+  expect(desktopWebLinksReady(true, none, here, null)).toBe(false);
+  // Until the browsers are known, a link waits rather than open in a guess.
+  expect(desktopWebLinksReady(true, { ...ready, loadedResources: [] }, here, null)).toBe(false);
   client.dispose();
 });
 
@@ -145,4 +151,37 @@ it("selects each waiting link in turn when the person stays", () => {
   const selection = webLinkSelection(() => view);
   for (const tabId of ["first", "second"]) selection(show)(1)(tab(tabId));
   expect(shown).toEqual([tab("first"), tab("second")]);
+});
+
+it("keeps desktopWebLinksReady false on a second Mac until its placement is available", () => {
+  const client = new MockHostClient();
+  try {
+    const base = client.getSnapshot();
+    const secondRunner = base.machines[0]!.selfRunnerId ?? base.machines[0]!.id;
+    const here = { runnerId: secondRunner, local: true };
+    const unready = {
+      ...base,
+      connection: "connected" as const,
+      loadedResources: ["browser-profile", "browser-placement", "machine"] as const,
+      browserProfiles: [],
+      browserPlacements: [
+        {
+          kind: "runner" as const,
+          runnerId: secondRunner,
+          label: "Second Mac",
+          runtimeId: null,
+          environmentIds: [],
+          available: false,
+        },
+      ],
+    };
+    expect(desktopWebLinksReady(true, unready, here, null)).toBe(false);
+    const ready = {
+      ...unready,
+      browserPlacements: [{ ...unready.browserPlacements[0]!, available: true }],
+    };
+    expect(desktopWebLinksReady(true, ready, here, null)).toBe(true);
+  } finally {
+    client.dispose();
+  }
 });

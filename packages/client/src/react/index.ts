@@ -43,6 +43,7 @@ export * from "./use-mounted.js";
 export * from "./use-tool-output.js";
 
 export * from "./use-browser-tabs.js";
+export * from "./use-browser-choice.js";
 export * from "./use-hosted-browser.js";
 export * from "./use-browser-sleep.js";
 export * from "./use-viewer-grace.js";

@@ -31,11 +31,11 @@ import { useOpeningViewport } from "../browser/opening-viewport.js";
 import { ToolbarLeave } from "../browser/place-bar.js";
 import { selectedTabParams, tabRoute } from "../browser/surface-route.js";
 import { Toolbar, ToolbarButton, ToolbarCapsule } from "../browser/toolbar.js";
-import { BrowseWith } from "../omnibox/browse-with.js";
+import { BrowseWith, CreateLocalProfile } from "../omnibox/browse-with.js";
 import { OmniboxField } from "../omnibox/omnibox-field.js";
 import { omniboxAccessibilityHint } from "../omnibox/omnibox-placeholder.js";
 import { OmniboxRows } from "../omnibox/omnibox-rows.js";
-import { useOmnibox, type NewTabBrowser } from "../omnibox/use-omnibox.js";
+import { useOmnibox } from "../omnibox/use-omnibox.js";
 import { color, space, touchTarget } from "../theme.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { readLine } from "../ui/client-feedback.js";
@@ -64,10 +64,9 @@ export type OpenAppRoute = {
   readonly deploymentId: string;
   /** Held + always starts in Guest, without changing the remembered choice. */
   readonly guest?: boolean;
-  /** New tab from a page keeps that browser and opens above its caller. */
+  /** New tab from a page opens above its caller, beside the conversation that page came from. */
   readonly fromPage?: {
     readonly threadId?: string;
-    readonly browser: NewTabBrowser;
   };
 };
 
@@ -168,7 +167,6 @@ function OpenApp(props: OpenAppRoute & { readonly hostClient: HostClient }) {
     active: true,
     deploymentId,
     guest: props.guest === true,
-    browser: fromPage?.browser,
     hostClient,
     isCurrent: stillHere,
     lead: fromPage ? "web" : "exact-tab",
@@ -619,8 +617,16 @@ function OpenApp(props: OpenAppRoute & { readonly hostClient: HostClient }) {
             </View>
           ) : null}
           {selected === null ? null : (
-            <View style={styles.overField}>
-              <BrowseWith onPick={pick} profiles={profiles} selected={selected} />
+            <View style={[styles.overField, styles.browseWith]}>
+              <BrowseWith
+                localProfile={omnibox.localProfile}
+                onPick={pick}
+                profiles={profiles}
+                selected={selected}
+              />
+              {query === "" && props.guest !== true ? (
+                <CreateLocalProfile localProfile={omnibox.localProfile} />
+              ) : null}
             </View>
           )}
           <Toolbar edge="bottom" testID="new-tab-bar">
@@ -661,6 +667,12 @@ function OpenApp(props: OpenAppRoute & { readonly hostClient: HostClient }) {
 }
 
 const styles = StyleSheet.create({
+  browseWith: {
+    alignItems: "center",
+    columnGap: space[14],
+    flexDirection: "row",
+    flexWrap: "wrap",
+  },
   centred: { textAlign: "center" },
   empty: { alignItems: "center", paddingHorizontal: space[16], paddingVertical: space[32] },
   flex: { flex: 1, minWidth: 0 },

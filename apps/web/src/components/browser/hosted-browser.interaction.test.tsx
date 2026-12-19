@@ -106,6 +106,7 @@ async function hostedWorkspace(
       url: "https://example.org/",
     });
     source.upsertLocalTab(tab);
+    source.browserPreferences.pickBrowser({ kind: "profile", profileId });
     const snapshot = source.getSnapshot();
     vi.spyOn(source, "getSnapshot").mockReturnValue({
       ...snapshot,

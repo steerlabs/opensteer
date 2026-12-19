@@ -153,9 +153,17 @@ export function placeOf(
   let identity: PlaceBrowserIdentity | null = null;
   if (tab.kind === "page") {
     identity = browserIdentity(tab.profile?.profileId ?? null, profiles);
-    // A deleted or unread profile keeps the name the tab recorded.
-    if (identity.kind === "profile" && !profile && tab.profile)
-      identity = { ...identity, name: tab.profile.name };
+    // A deleted, unread, or private engine sign-in profile keeps the name and initial
+    // the tab recorded, and stays available while the tab itself is open.
+    if (identity.kind === "profile" && !profile && tab.profile) {
+      const name = tab.profile.name;
+      identity = {
+        ...identity,
+        name,
+        initial: Array.from(name.trim())[0]?.toLocaleUpperCase() ?? "?",
+        available: tab.state !== "unavailable",
+      };
+    }
   }
   const prior = previous ?? held?.place;
   if (

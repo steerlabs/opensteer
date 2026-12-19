@@ -281,6 +281,7 @@ export interface DesktopBridgeOptions {
     readonly status: () => Promise<DesktopTailscaleStatus>;
   };
   readonly portal: {
+    readonly openAuthorization: (url: string) => Promise<void>;
     readonly openExternal: (
       url: string,
       browser?: import("@opensteer/protocol/desktop").DesktopExternalBrowserId,

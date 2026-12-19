@@ -1,9 +1,11 @@
 import {
   conversationComputerId,
+  linkOnComputerNetwork,
   linkPlaces,
-  pageOpenTarget,
+  replyLinkTarget,
+  type BrowserIdentityOpenInput,
   type HostClient,
-  type LinkPlace,
+  type HostSnapshot,
 } from "@opensteer/client/host";
 import { classifyHref, PageOpenUrlSchema } from "@opensteer/core";
 import { markdownLink } from "@opensteer/shared/markdownLinks";
@@ -12,9 +14,9 @@ import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import { useMemo, type ReactNode } from "react";
 import { Alert, Linking, Platform } from "react-native";
+import { pageTargetFrom, useBrowserHere } from "../browser/browser-here.js";
 import { openMobileTab } from "../browser/open-tab.js";
 import { systemBrowserLabel } from "../browser/system-browser.js";
-import { useHereDeviceId } from "../computers/here-device.js";
 import { useReferenceNavigation } from "../markdown/reference-context.js";
 import { computerSymbols } from "../screens/settings-model.js";
 import { ConversationLinksContext, type ConversationLinks } from "./link-context.js";
@@ -47,15 +49,31 @@ export function ConversationLinksProvider(props: {
 }): ReactNode {
   const { deploymentId, hostClient, onOpen, threadId } = props;
   const navigation = useNavigation();
-  const hereId = useHereDeviceId(deploymentId);
+  const here = useBrowserHere(hostClient, deploymentId);
   const references = useReferenceNavigation();
   const links = useMemo((): ConversationLinks => {
-    const places = (url: string) => {
+    const conversationRunner = (snapshot: HostSnapshot): string | null =>
+      threadId === undefined ? null : conversationComputerId(snapshot, threadId);
+    /** The devices the menu offers; the address doesn't change them. */
+    const places = () => {
       const snapshot = hostClient.getSnapshot();
       return linkPlaces(snapshot, {
-        conversationRunnerId:
-          threadId === undefined ? null : conversationComputerId(snapshot, threadId),
-        hereId,
+        conversationRunnerId: conversationRunner(snapshot),
+        hereId: here.runnerId,
+      }).hold;
+    };
+    /** What a tap opens with, or null where the system's browser is the better answer. */
+    const tapped = (url: string): BrowserIdentityOpenInput | null => {
+      const preference = hostClient.browserPreferences.browserChoice;
+      // A phone that doesn't browse keeps the person's own browser until they pick one here; only
+      // an address on the conversation's computer needs that computer.
+      if (!here.local && preference === null && !linkOnComputerNetwork(url)) return null;
+      const snapshot = hostClient.getSnapshot();
+      return replyLinkTarget({
+        snapshot,
+        here,
+        preference,
+        conversationRunnerId: conversationRunner(snapshot),
         url,
       });
     };
@@ -78,13 +96,7 @@ export function ConversationLinksProvider(props: {
       cachedHomes = snapshot.browserProfileHomes;
       cachedEnvironments = snapshot.environments;
       cachedThreads = snapshot.threads;
-      const { hold } = linkPlaces(snapshot, {
-        conversationRunnerId:
-          threadId === undefined ? null : conversationComputerId(snapshot, threadId),
-        hereId,
-        url: "https://example.invalid",
-      });
-      cachedMenuKey = hold
+      cachedMenuKey = places()
         .map(
           (place) =>
             `${place.id}\u001f${place.here ? "1" : "0"}\u001f${place.name}\u001f${place.glyph}`,
@@ -96,7 +108,7 @@ export function ConversationLinksProvider(props: {
      * A reply link shows its opening screen over this conversation; anything it can't open goes to
      * the system's browser instead.
      */
-    const openOn = (url: string, place: LinkPlace): void => {
+    const openOn = (url: string, target: BrowserIdentityOpenInput): void => {
       onOpen?.();
       // Only an address a tab can open goes to one; anything else is the system browser's.
       if (!PageOpenUrlSchema.safeParse(url).success) {
@@ -108,7 +120,7 @@ export function ConversationLinksProvider(props: {
         hostClient,
         deploymentId,
         ...(threadId === undefined ? {} : { threadId }),
-        target: pageOpenTarget(place.target, url, hostClient.getSnapshot().machines),
+        target: pageTargetFrom(target, url, here, hostClient.getSnapshot().machines),
         address: url,
         failed: () => openOutside(url),
       });
@@ -119,8 +131,8 @@ export function ConversationLinksProvider(props: {
           void references?.open(url);
           return;
         }
-        const tap = places(url).tap;
-        if (tap !== null) openOn(url, tap);
+        const target = tapped(url);
+        if (target !== null) openOn(url, target);
         else {
           onOpen?.();
           openOutside(url);
@@ -134,7 +146,7 @@ export function ConversationLinksProvider(props: {
                 { group: 0, id: "open", image: "arrow.up.right", title: "Open" },
                 { group: 1, id: "copy", image: "doc.on.doc", title: "Copy" },
               ];
-        const { hold } = places(url);
+        const hold = places();
         if (hold.length === 0) return [];
         return [
           ...hold.map((place) => ({
@@ -162,8 +174,8 @@ export function ConversationLinksProvider(props: {
         else if (id === "copy-link")
           void Clipboard.setStringAsync(url).then(() => Haptics.selectionAsync(), noop);
         else {
-          const place = places(url).hold.find((candidate) => `open:${candidate.id}` === id);
-          if (place) openOn(url, place);
+          const place = places().find((candidate) => `open:${candidate.id}` === id);
+          if (place) openOn(url, place.target);
         }
       },
       menuKey: menuSignature,
@@ -177,7 +189,7 @@ export function ConversationLinksProvider(props: {
         });
       },
     };
-  }, [deploymentId, hereId, hostClient, navigation, onOpen, references, threadId]);
+  }, [deploymentId, here, hostClient, navigation, onOpen, references, threadId]);
   return (
     <ConversationLinksContext.Provider value={links}>
       {props.children}

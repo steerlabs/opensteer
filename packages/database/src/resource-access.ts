@@ -603,7 +603,7 @@ export class AgentStopped extends OpensteerError {
 function activeOwnedBrowserProfileExists(ownerUserId: UserId, profileId: string) {
   return sql<boolean>`exists (
     select 1 from browser_profiles
-    where id = ${profileId}
+    where purpose = 'person' and id = ${profileId}
       and owner_id = ${ownerUserId}
       and archived_at is null
   )`;
@@ -3393,7 +3393,7 @@ async function commandReach(
       .selectNoFrom(
         sql<boolean>`exists (
           select 1 from browser_profiles
-          where id = ${profileId}
+          where purpose = 'person' and id = ${profileId}
             and owner_id = ${owner}
             and (
               archived_at is null
@@ -3416,7 +3416,11 @@ async function commandReach(
   const tabsReach = async (ids: readonly string[]): Promise<CommandReach> => {
     const tabs = await database
       .selectFrom("personalTabs")
-      .leftJoin("browserProfiles", "browserProfiles.id", "personalTabs.profileId")
+      .leftJoin("browserProfiles", (join) =>
+        join
+          .onRef("browserProfiles.id", "=", "personalTabs.profileId")
+          .on("browserProfiles.purpose", "=", "person"),
+      )
       .select([
         "personalTabs.profileId",
         "personalTabs.kind",
@@ -3569,6 +3573,7 @@ async function commandReach(
               left join browser_profiles profile
                 on profile.id = tab.profile_id
                   and profile.owner_id = ${owner}
+                  and profile.purpose = 'person'
                   and profile.archived_at is null
               where (tab.profile_id is not null and profile.id is null)
                 or (${Boolean(connection)} and tab.kind = 'page' and tab.profile_id is null
@@ -3583,7 +3588,11 @@ async function commandReach(
     case "browser-session": {
       const session = await database
         .selectFrom("browserSessions")
-        .leftJoin("browserProfiles", "browserProfiles.id", "browserSessions.profileId")
+        .leftJoin("browserProfiles", (join) =>
+          join
+            .onRef("browserProfiles.id", "=", "browserSessions.profileId")
+            .on("browserProfiles.purpose", "=", "person"),
+        )
         .select([
           "browserSessions.profileId",
           "browserProfiles.ownerId as profileOwnerId",

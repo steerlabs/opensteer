@@ -23,6 +23,7 @@ import {
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { composerDraftKeyFor, composerDrafts, homeDraftId } from "../composer-drafts.js";
 import { agentViewPath } from "../workspace/paths.js";
+import { useReferenceScope } from "../references/reference-scope.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { noteAppPress, openAppLink, openAppOutside, type AppLinkPlaces } from "./app-links.js";
 
@@ -144,18 +145,6 @@ export function AppLoading({ fill = false }: { readonly fill?: boolean }) {
   );
 }
 
-/**
- * Where links out of an app go from here: the workspace's own opener. Read
- * through a ref, so a port given to a document keeps the latest.
- */
-export function useAppLinkPlaces(inWorkspace = true): { readonly current: AppLinkPlaces } {
-  const found = useOptionalWorkspace();
-  const workspace = inWorkspace ? found : null;
-  const places = useRef<AppLinkPlaces>({ open: null });
-  places.current = { open: workspace?.openWebLink ?? null };
-  return places;
-}
-
 export function AppFrame({
   pluginId,
   fill = false,
@@ -204,7 +193,11 @@ export function AppFrame({
   const foundWorkspace = useOptionalWorkspace();
   const activeWorkspace = workspaceLinks ? foundWorkspace : null;
   const linkPlaces = useRef<AppLinkPlaces>({ open: null });
-  linkPlaces.current = { open: activeWorkspace?.openWebLink ?? null };
+  // An app in a conversation speaks for that conversation's computer, as a reply's link does.
+  const threadId = useReferenceScope()?.context.threadId ?? null;
+  linkPlaces.current = {
+    open: activeWorkspace ? (address) => activeWorkspace.openWebLink(address, threadId) : null,
+  };
   const contextRef = useRef({
     pluginId,
     hostClient,

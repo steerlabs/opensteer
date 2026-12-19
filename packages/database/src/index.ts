@@ -197,6 +197,7 @@ export {
 } from "./browser-standard-cdp-lease.js";
 
 export {
+  getStoredBrowserProfile,
   listBrowserProfiles,
   type BrowserSessionCut,
   type BrowserBindingRefusal,

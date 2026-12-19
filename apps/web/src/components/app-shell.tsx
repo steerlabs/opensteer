@@ -19,7 +19,7 @@ import {
   webLinkSelection,
   type WebLinkFailureActions,
 } from "../desktop/web-links.js";
-import { lastBrowsingChoice, openWorkspaceWebLink } from "./workspace/start-page.js";
+import { openWorkspaceWebLink } from "./workspace/start-page.js";
 import { DownloadFeedback } from "./browser/browser-downloads.js";
 import { provisionalThreadTitle, RequestIdSchema, type TaskGroupId } from "@opensteer/core";
 import { useNativeBrowserOverlay } from "./native-browser-overlays.js";
@@ -61,7 +61,8 @@ import { isReadingThread } from "./thread-reading.js";
 import {
   canRespondToRequests,
   defaultThreadPlacement,
-  newTabTarget,
+  machineSelfRunnerId,
+  resolveBrowserChoice,
   reviewHostAction,
   sameStableHostSnapshot,
   threadPlacementOptions,
@@ -166,6 +167,7 @@ import {
 import { useToast } from "./toast.js";
 import { presentFailure } from "./use-action.js";
 import { openAppLink } from "./apps/app-links.js";
+import { browserHere } from "./computers/here.js";
 import { thisComputerRunnerId } from "./this-computer.js";
 import { addThisMacWish, forgetAddThisMac } from "./places/add-this-mac.js";
 
@@ -472,9 +474,9 @@ export function AppShell({
   const thisMachineId = thisComputerRunnerId({ hostingRunnerId, localRunnerId });
   webLinkHere.current = thisMachineId;
   const openWebLink = useCallback(
-    (address: string) =>
-      openWorkspaceWebLink(hostClient, nav, address, location.state, thisMachineId),
-    [hostClient, nav, location.state, thisMachineId],
+    (address: string, threadId: string | null = null) =>
+      openWorkspaceWebLink(hostClient, nav, address, thisMachineId, threadId),
+    [hostClient, nav, thisMachineId],
   );
   // A window an app opened or a navigation of its frame reaches main, which hands it back here.
   useEffect(
@@ -498,9 +500,19 @@ export function AppShell({
       localWorker.state !== "starting" &&
       (localWorker.state !== "running" ||
         snapshot.machines.some(
-          (machine) => machine.id === localWorker.runnerId && machine.status === "online",
+          (machine) =>
+            (machine.id === localWorker.runnerId ||
+              machineSelfRunnerId(machine) === localWorker.runnerId) &&
+            machine.status === "online",
         )));
-  const webLinkReady = desktopWebLinksReady(true, snapshot) && webLinkHereKnown;
+  const webLinkReady =
+    webLinkHereKnown &&
+    desktopWebLinksReady(
+      true,
+      snapshot,
+      browserHere(snapshot.machines, thisMachineId),
+      hostClient.browserPreferences.browserChoice,
+    );
   useEffect(() => {
     if (
       !webLinkReady ||
@@ -521,12 +533,14 @@ export function AppShell({
       {
         deploymentId,
         userId,
-        target: () =>
-          newTabTarget(
-            hostClient.getSnapshot(),
-            lastBrowsingChoice({ deploymentId, userId }) ?? { kind: "guest" },
-            webLinkHere.current,
-          ),
+        target: () => {
+          const current = hostClient.getSnapshot();
+          return resolveBrowserChoice({
+            snapshot: current,
+            here: browserHere(current.machines, webLinkHere.current),
+            preference: hostClient.browserPreferences.browserChoice,
+          });
+        },
       },
       () => {
         const select = selection((destination: TabDestination) =>

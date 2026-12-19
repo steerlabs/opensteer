@@ -52,6 +52,6 @@ export const handleOpenIntegrationAuthorization =
       },
       input.returnPreparation,
     );
-    await context.options.portal.openExternal(target.toString());
+    await context.options.portal.openAuthorization(target.toString());
     return DesktopOpenIntegrationAuthorizationResultSchema.parse({ opened: true });
   };

@@ -357,7 +357,10 @@ import type { MediaHub } from "./media/media-hub.js";
 import { registerMediaRoutes } from "./media/media-routes.js";
 import type { CredentialService } from "./identity/credential-service.js";
 import type { HarnessAuthenticationCoordinator } from "./identity/harness-authentication-coordinator.js";
-import { HarnessSignInBrowser } from "./identity/harness-sign-in-browser.js";
+import {
+  HarnessSignInBrowser,
+  harnessSignInProfileName,
+} from "./identity/harness-sign-in-browser.js";
 import { createIdentityRpcHandlers, registerIdentityRoutes } from "./identity/identity-routes.js";
 import {
   sealRequestResponse,
@@ -917,16 +920,28 @@ export async function createHostServer(
       await dependencies.tabs.close({ kind: "person", ownerId }, [tabId], idempotencyKey);
       await dependencies.browser.closeEngineSignInPage(ownerId, tabId, idempotencyKey);
     },
-    createProfile: (input) => dependencies.browser.createProfile(input),
+    ensureProfile: async (ownerId, runnerId) =>
+      (
+        await dependencies.browser.ensureEngineSignInProfile({
+          ownerId,
+          runnerId,
+          name: harnessSignInProfileName,
+        })
+      ).id,
     hasTab: (ownerId, tabId) =>
       dependencies.tabs.get(ownerId, tabId).then(
         () => true,
         () => false,
       ),
-    listProfiles: (ownerId) => dependencies.browser.listProfiles(ownerId),
     onError: (error) => app.log.warn({ err: error }, "An AI engine sign-in tab did not close"),
     openTab: async (ownerId, target, idempotencyKey) =>
-      (await dependencies.tabs.open({ kind: "person", ownerId }, target, idempotencyKey)).tab.tabId,
+      (
+        await dependencies.tabs.open(
+          { kind: "person", ownerId, engineSignIn: true },
+          target,
+          idempotencyKey,
+        )
+      ).tab.tabId,
   });
   const stopFollowingSignIns = harnessSignInBrowser.follow(harnessAuthenticationCoordinator);
   app.addHook("onClose", async () => stopFollowingSignIns());

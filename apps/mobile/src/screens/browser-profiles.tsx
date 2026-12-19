@@ -3,6 +3,7 @@ import {
   browserProfileDeleteConsequence,
   browserProfileDeletionRows,
   browserProfileSettingsRows,
+  engineSignInSettingsRows,
   mutationIdempotencyKey,
   profileHomeChoice,
   type BrowserProfileSettingsRow,
@@ -94,6 +95,7 @@ function BrowserProfilesSettings({
   const profilesRead = useUnreadableResources(hostClient, profileKinds);
   const hereId = useHereDeviceId(deploymentId);
   const rows = browserProfileSettingsRows(snapshot, hereId);
+  const engineRows = engineSignInSettingsRows(snapshot, hereId);
   const homes = profileHomeChoice(snapshot, hereId);
   const deletions = browserProfileDeletionRows(snapshot);
   const view = useBrowserExit(hostClient);
@@ -202,7 +204,7 @@ function BrowserProfilesSettings({
               )}
             </RowGroup>
           ) : null}
-          {rows.length === 0 && deletions.length === 0 ? (
+          {rows.length === 0 && engineRows.length === 0 && deletions.length === 0 ? (
             <AppText role="secondary" tone="muted">
               No profiles yet.
             </AppText>
@@ -220,6 +222,15 @@ function BrowserProfilesSettings({
                       profileId: row.profile.id,
                     })
                   }
+                />
+              ))}
+              {engineRows.map((row) => (
+                <ProfileRow
+                  engineSignIn
+                  key={row.profile.id}
+                  row={row}
+                  snapshot={snapshot}
+                  hostClient={hostClient}
                 />
               ))}
             </RowGroup>
@@ -319,22 +330,29 @@ function ProfileHome({
 }
 
 function ProfileRow({
+  engineSignIn = false,
   row,
   snapshot,
   hostClient,
   onHistory,
 }: {
+  /** What a device keeps from signing its AI engines in: erased here, never browsed with or named. */
+  readonly engineSignIn?: boolean;
   readonly row: BrowserProfileSettingsRow;
   readonly snapshot: HostSnapshot;
   readonly hostClient: HostClient;
-  readonly onHistory: () => void;
+  readonly onHistory?: () => void;
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const stacked = useWindowDimensions().fontScale > accessibilityTextScale;
   const [draft, setDraft] = useState<string | null>(null);
   const profileId = row.profile.id;
-  const current = () =>
-    hostClient.getSnapshot().browserProfiles.find((profile) => profile.id === profileId);
+  const name = engineSignIn ? "AI engine sign-in" : row.profile.name;
+  const subject = engineSignIn && row.device ? `${name} on ${row.device.name}` : name;
+  const current = () => {
+    const { browserProfiles, engineSignInProfiles = [] } = hostClient.getSnapshot();
+    return [...browserProfiles, ...engineSignInProfiles].find(({ id }) => id === profileId);
+  };
   const renameSpec = {
     label: `rename ${row.profile.name}`,
     done: "renamed",
@@ -362,9 +380,9 @@ function ProfileRow({
     },
   );
   const deleteSpec = {
-    label: `delete ${row.profile.name}`,
-    done: "deleted",
-    happened: `${row.profile.name} was deleted`,
+    label: engineSignIn ? "erase this sign-in" : `delete ${name}`,
+    done: engineSignIn ? "erased" : "deleted",
+    happened: engineSignIn ? "this sign-in was erased" : `${name} was deleted`,
   } as const;
   const deleting = useScreenAction<void, void>(hostClient, `browser-profile-delete:${profileId}`, {
     ...deleteSpec,
@@ -374,9 +392,14 @@ function ProfileRow({
         profileId,
         idempotencyKey: mutationIdempotencyKey(`browser-profile-delete:${profileId}`),
       });
+      // New tabs and links here stop asking for a profile that is gone.
+      hostClient.browserPreferences.forgetBrowser(profileId);
     },
-    reconcile: async () =>
-      current() === undefined ? { kind: "confirmed", value: undefined } : notDone(deleteSpec.done),
+    reconcile: async () => {
+      if (current() !== undefined) return notDone(deleteSpec.done);
+      hostClient.browserPreferences.forgetBrowser(profileId);
+      return { kind: "confirmed", value: undefined };
+    },
     retry: () => void deleting.run(),
   });
   const busy = renaming.running || deleting.running;
@@ -387,23 +410,27 @@ function ProfileRow({
     void renaming.run(name);
   };
   const remove = () =>
-    Alert.alert(`Delete “${row.profile.name}”?`, browserProfileDeleteConsequence(row), [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Delete profile",
-        style: "destructive",
-        onPress: () => {
-          if (!snapshot.browserProfileManageAvailable || busy) return;
-          void deleting.run();
+    Alert.alert(
+      engineSignIn ? `Erase ${subject}?` : `Delete “${name}”?`,
+      browserProfileDeleteConsequence(row),
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: engineSignIn ? "Erase sign-in" : "Delete profile",
+          style: "destructive",
+          onPress: () => {
+            if (!snapshot.browserProfileManageAvailable || busy) return;
+            void deleting.run();
+          },
         },
-      },
-    ]);
+      ],
+    );
   return (
     <View style={styles.row}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={[
-          row.profile.name,
+          name,
           row.device
             ? `on ${row.device.name}${row.device.online ? "" : ", offline"}`
             : row.unopened
@@ -416,7 +443,11 @@ function ProfileRow({
         onPress={() => setExpanded(!expanded)}
         style={styles.rowHead}
       >
-        {row.identity.kind === "profile" ? (
+        {engineSignIn ? (
+          <View style={styles.identity}>
+            <Symbol name="key" size={16} tint={color.muted} />
+          </View>
+        ) : row.identity.kind === "profile" ? (
           <View style={[styles.identity, material.mark, { backgroundColor: row.identity.tint }]}>
             <AppText maxFontSizeMultiplier={1} role="bodyMedium">
               {row.identity.initial}
@@ -424,14 +455,16 @@ function ProfileRow({
           </View>
         ) : null}
         <View style={styles.rowText}>
-          <AppText role="bodyMedium">{row.profile.name}</AppText>
-          <AppText role="caption" tone="muted">
-            {row.device
-              ? `On ${row.device.name}${row.device.online ? "" : " · offline"}`
-              : row.unopened
-                ? "Not opened yet"
-                : "Your agent's profile"}
-          </AppText>
+          <AppText role="bodyMedium">{name}</AppText>
+          {engineSignIn && !row.device ? null : (
+            <AppText role="caption" tone="muted">
+              {row.device
+                ? `On ${row.device.name}${row.device.online ? "" : " · offline"}`
+                : row.unopened
+                  ? "Not opened yet"
+                  : "Your agent's profile"}
+            </AppText>
+          )}
           {stacked ? <ProfileHome row={row} stacked /> : null}
         </View>
         {stacked ? null : <ProfileHome row={row} stacked={false} />}
@@ -439,27 +472,31 @@ function ProfileRow({
       {!expanded ? null : (
         <>
           <View style={styles.actions}>
-            <SecondaryButton
-              label="Browsing history"
-              accessibilityLabel={`Browsing history for ${row.profile.name}`}
-              compact
-              onPress={onHistory}
-            />
+            {onHistory ? (
+              <SecondaryButton
+                label="Browsing history"
+                accessibilityLabel={`Browsing history for ${name}`}
+                compact
+                onPress={onHistory}
+              />
+            ) : null}
             {snapshot.browserProfileManageAvailable ? (
               <>
+                {engineSignIn ? null : (
+                  <SecondaryButton
+                    label="Rename"
+                    accessibilityLabel={`Rename ${name}`}
+                    compact
+                    disabled={busy}
+                    onPress={() => {
+                      setDraft(name);
+                      renaming.dismiss();
+                    }}
+                  />
+                )}
                 <SecondaryButton
-                  label="Rename"
-                  accessibilityLabel={`Rename ${row.profile.name}`}
-                  compact
-                  disabled={busy}
-                  onPress={() => {
-                    setDraft(row.profile.name);
-                    renaming.dismiss();
-                  }}
-                />
-                <SecondaryButton
-                  label="Delete"
-                  accessibilityLabel={`Delete ${row.profile.name}`}
+                  label={engineSignIn ? "Erase sign-in" : "Delete"}
+                  accessibilityLabel={engineSignIn ? `Erase ${subject}` : `Delete ${name}`}
                   compact
                   disabled={busy}
                   tone="danger"

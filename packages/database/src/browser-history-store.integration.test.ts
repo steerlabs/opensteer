@@ -30,6 +30,33 @@ it.runIf(Boolean(process.env.OPENSTEER_TEST_DATABASE_URL))(
       name: "History",
       idempotencyKey: randomUUID(),
     });
+    const engine = await store.ensureEngineSignInProfile({ ownerId, runnerId, name: "Sign in" });
+    const engineVisit = {
+      ownerId,
+      profileId: engine.id,
+      url: "https://signin.test/",
+      title: "Sign in",
+      typed: false,
+    };
+    expect(await store.browserHistory.recordVisit(engineVisit)).toBe(false);
+    await expect(
+      store.browserHistory.list({ ownerId, profileId: engine.id }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    // Legacy entries must also be absent from the owner's combined history.
+    await database
+      .insertInto("browserHistoryEntries")
+      .values({
+        profileId: engine.id,
+        url: engineVisit.url,
+        origin: "https://signin.test",
+        title: "Sign in",
+        typedCount: 0,
+        visitCount: 1,
+        lastVisitAt: new Date(),
+      })
+      .execute();
+    expect((await store.browserHistory.list({ ownerId })).entries).toEqual([]);
+    await store.deleteBrowserProfile({ ownerId, profileId: engine.id });
     const other = await store.createBrowserProfile({
       ownerId,
       name: "Other",
