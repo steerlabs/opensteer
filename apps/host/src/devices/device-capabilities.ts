@@ -1,4 +1,4 @@
-import { isPhoneDisplayDefinitionId } from "@opensteer/core";
+import { builtinPluginUpdate, isPhoneDisplayDefinitionId } from "@opensteer/core";
 import {
   deviceAccess,
   deviceAllowed,
@@ -52,6 +52,7 @@ export interface DeviceAppApproval {
 export interface DeviceCapabilitiesInput {
   /** The main computer: always in use; Files and Run commands held only with full access. */
   readonly main: boolean;
+  readonly builtinUpdate?: "ios" | "macos" | null;
   /** A phone whose screen agents may control; its Screen entry is the phone display's. */
   readonly phoneDisplay: {
     readonly control: DeviceAvailability;
@@ -161,7 +162,7 @@ export function deviceCapabilities(input: DeviceCapabilitiesInput): DeviceCapabi
     entries.push(policyEntry("commands", shell.ready, { fixed, protected: fixed }));
   }
   if (agents) entries.push(policyEntry("agents", agents.ready, { fixed: input.main }));
-  const appsUsable = input.main ? allowed.apps : usable.apps;
+  // Built-in plugins follow the device and their own approval, independently of screen control.
   for (const app of input.apps) {
     if (app.definitionId === "macos-app" || isPhoneDisplayDefinitionId(app.definitionId)) continue;
     if (entries.some(({ id }) => id === app.definitionId)) continue;
@@ -177,16 +178,22 @@ export function deviceCapabilities(input: DeviceCapabilitiesInput): DeviceCapabi
       revocable: approval !== undefined,
       ...(approval ? { level: approval.access, approvalId: approval.approvalId } : {}),
       ...(detail ? { detail } : partial === "write-only" ? { detail: "Write-only" } : {}),
-      ...(!appsUsable
-        ? off
-        : input.unavailable
-          ? availability(false)
-          : ready
-            ? availability(true)
-            : {
-                state: "unavailable" as const,
-                reason: { kind: permission ? "permission-required" : "unreported" } as const,
-              }),
+      ...(input.builtinUpdate && Object.hasOwn(capabilityNames, app.definitionId)
+        ? {
+            state: "unavailable" as const,
+            reason: { kind: "driver-update-required" as const },
+            detail: builtinPluginUpdate(input.builtinUpdate),
+          }
+        : !useOn
+          ? off
+          : input.unavailable
+            ? availability(false)
+            : ready
+              ? availability(true)
+              : {
+                  state: "unavailable" as const,
+                  reason: { kind: permission ? "permission-required" : "unreported" } as const,
+                }),
     });
   }
   return entries;

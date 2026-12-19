@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import {
+  workspaceBrowsers,
   placeDestinationEnded,
   tabSuccessor,
   type HostClient,
@@ -37,7 +38,8 @@ export function usePlaceSuccession(hostClient: HostClient): void {
   const destination = selection.kind === "place" ? selection.destination : null;
   const tabId = destination?.tabId ?? null;
   const pageSession = useHostSelector(hostClient, () => {
-    const viewer = tabId === null ? null : hostClient.tabViewer(tabId);
+    const viewer =
+      tabId === null ? null : workspaceBrowsers(hostClient).forTab(tabId).tabViewer(tabId);
     return viewer?.kind === "page" ? viewer.sessionId : null;
   });
   useLayoutEffect(() => followLocalPopups(hostClient, nav), [hostClient, nav]);

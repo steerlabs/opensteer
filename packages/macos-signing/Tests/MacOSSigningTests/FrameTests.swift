@@ -17,4 +17,15 @@ final class FrameTests: XCTestCase {
     XCTAssertThrowsError(try decoder.next())
     XCTAssertThrowsError(try Frame.encode(Data(repeating: 0, count: Frame.maxBytes + 1)))
   }
+
+  func testAHelperMayCarryLargerFramesThanTheDefault() throws {
+    let payload = Data(repeating: 7, count: Frame.maxBytes + 1)
+    let framed = try Frame.encode(payload, maxBytes: payload.count)
+    var larger = FrameDecoder(maxBytes: payload.count)
+    larger.append(framed)
+    XCTAssertEqual(try larger.next(), payload)
+    var standard = FrameDecoder()
+    standard.append(framed)
+    XCTAssertThrowsError(try standard.next())
+  }
 }

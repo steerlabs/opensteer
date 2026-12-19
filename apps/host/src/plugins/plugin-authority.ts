@@ -1,3 +1,4 @@
+import { serverProvider } from "./server-provider.js";
 import type { AccessAsk } from "../access/access-ask.js";
 // Check current authority at admission and again at handover after a long wait.
 // Setting changes never wait on plugin work. Work already handed over may finish.
@@ -26,6 +27,8 @@ import {
 import {
   executionDate,
   effectivePluginRule,
+  installationRule,
+  type PluginInstallation,
   coveredPluginServers,
   runnerTransportGrantAccess,
   OpensteerStore,
@@ -59,7 +62,7 @@ import {
 export function pluginAccountLimits(
   settings: Awaited<ReturnType<PluginAgentStore["settings"]>>,
   grant?: AgentGrant,
-  aliases: readonly { id: string; alias: string }[] = [],
+  aliases: readonly { id: string; alias: string; installation?: PluginInstallation }[] = [],
 ) {
   const limits = new Map<string, PluginAccountAccess>();
   const rules = new Map<string, AccessRule>();
@@ -84,9 +87,14 @@ export function pluginAccountLimits(
     limits.set(id, allowed);
     if (ask.length) askAccounts.set(id, ask);
   }
-  for (const { id, alias } of aliases) {
+  for (const { id, alias, installation } of aliases) {
     const rule = rules.get(id);
-    if (rule) rules.set(alias, rule);
+    if (installation)
+      rules.set(
+        alias,
+        installationRule(rule ?? { decision: "allow", tools: allTools }, installation),
+      );
+    else if (rule && !rules.has(alias)) rules.set(alias, rule);
   }
   if (grant?.scope === "selected") {
     for (const resource of grant.resources) {
@@ -745,10 +753,13 @@ export class PluginAuthority {
       }),
     ]);
     const aliases = inventory.items.flatMap((row) => {
-      const alias = `app_server_${row.transportId ?? row.id}`;
-      return row.server && row.placement && (!input.plugin || named || alias === input.plugin)
-        ? [{ id: row.id, alias, sandbox: row.sandbox }]
-        : [];
+      return row.installations.flatMap((installation) => {
+        const { installationId } = installation;
+        const alias = serverProvider(row, installationId);
+        return row.server && (!input.plugin || named || alias === input.plugin)
+          ? [{ id: row.id, alias, sandbox: row.sandbox, installation }]
+          : [];
+      });
     });
     const deployment = async (pluginId: string) =>
       (await plugins.activeSandbox(owner, pluginId))?.deploymentId;
@@ -763,8 +774,13 @@ export class PluginAuthority {
           : [[s.pluginId, s.access]],
       ),
     );
-    for (const { alias, id } of aliases) {
-      const access = grants[id];
+    for (const { alias, id, installation } of aliases) {
+      const rule = installationRule(
+        settings.find((row) => row.pluginId === id) ?? { decision: "allow", tools: allTools },
+        installation,
+      );
+      const access =
+        rule.decision === "refuse" ? "off" : rule.decision === "allow" ? "all" : grants[id];
       if (access) grants[alias] = access;
     }
     const part = aliases.find((entry) => entry.id === input.plugin && entry.sandbox);

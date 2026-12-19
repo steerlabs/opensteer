@@ -78,12 +78,16 @@ function hasPath(schema: unknown, path: readonly string[], root: unknown = schem
 }
 
 describe("the command table", () => {
+  it("uses install for both adding and moving a server", () => {
+    expect(unionMembers().has("plugins.server.place")).toBe(false);
+    expect(unionMembers().has("plugins.server.install")).toBe(true);
+  });
   it("has exactly one row for every command type the Home accepts", () => {
     // A type added to the union without a row fails here (and fails to compile in the table).
     const types = [...unionMembers().keys()].sort();
     expect(Object.keys(commandTable).sort()).toEqual(types);
     expect(rows.map((row) => row.type).sort()).toEqual(types);
-    expect(types).toHaveLength(176);
+    expect(types).toHaveLength(177);
   });
 
   it("says what the data file says, row by row and face by face", () => {

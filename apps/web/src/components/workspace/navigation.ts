@@ -21,6 +21,7 @@ import {
   bindLocalTabPreviewRef,
   forgetLocalTabPreview,
   keepPinnedTab,
+  workspaceBrowsers,
   parseNavigationInput,
   machineSelfRunnerId,
   releaseLocalTabPreviewUpload,
@@ -1075,68 +1076,68 @@ export function beginLocalPage(
   const machine = snapshot.machines.find((candidate) => candidate.id === here);
   const runnerId = machine && machineSelfRunnerId(machine);
   if (!machine || !runnerId) return null;
-  const profile =
-    "profileId" in target
-      ? snapshot.browserProfiles.find((entry) => entry.id === target.profileId)
-      : null;
-  if ("profileId" in target ? profile?.homeRunnerId !== runnerId : target.computerId !== here)
-    return null;
-  if (profile?.purpose === "engine-sign-in") return null;
-  const tabId = createLocalTabId();
-  const input: TabRegisterLocalInput = {
-    runnerId,
-    tabId,
-    profileId: "profileId" in target ? target.profileId : null,
-    url: target.url,
-    title: new URL(target.url).hostname || "New tab",
-  };
-  const opening = projectLocalPage(client, bridge, input, {
-    profile: profile ? { profileId: profile.id, name: profile.name } : null,
-    computer: { computerId: machine.id, name: machine.name },
-  });
-  const start = () => {
-    if (bridge.update) {
-      opening.ready = bridge
-        .update({
-          localPage: {
-            type: "open",
-            deploymentId: deployment.data,
-            runnerId,
-            profileId: input.profileId,
-            tabId,
-            url: target.url,
-          },
-        })
-        .then(({ sessionId }) => {
-          if (!sessionId) throw new Error("No local browser session.");
-          opening.sessionId = sessionId;
-          if (!localOpening(client, tabId)) {
-            void bridge
-              .update({ localPage: { type: "discard", tabId, sessionId } })
-              .catch(() => undefined);
-            return;
-          }
-          client.patchLocalTab(tabId, { residency: "live", updatedAt: new Date().toISOString() });
-        })
-        .catch((error: unknown) => {
-          if (!localOpening(client, tabId)) return;
-          opening.failed = true;
-          client.patchLocalTab(tabId, { loading: false, pendingUrl: null, progress: null });
-          throw error;
-        });
-      void opening.ready.catch(() => undefined);
-    }
-    if (client.getSnapshot().connection === "connected")
-      void registerOpening(client, tabId)?.catch(() => undefined);
-  };
-  opening.retryOpen = () => {
-    if (!opening.failed || !localOpening(client, tabId)) return;
-    delete opening.failed;
-    client.patchLocalTab(tabId, { loading: true, pendingUrl: opening.nextUrl ?? input.url });
-    start();
-  };
-  start();
-  return tabId;
+  return workspaceBrowsers(client)
+    .forTarget(target)
+    .openLocal(target, { platform: "desktop", computerId: here, runnerId }, (profile) => {
+      const tabId = createLocalTabId();
+      const input: TabRegisterLocalInput = {
+        runnerId,
+        tabId,
+        profileId: "profileId" in target ? target.profileId : null,
+        url: target.url,
+        title: new URL(target.url).hostname || "New tab",
+      };
+      const opening = projectLocalPage(client, bridge, input, {
+        profile: profile ? { profileId: profile.id, name: profile.name } : null,
+        computer: { computerId: machine.id, name: machine.name },
+      });
+      const start = () => {
+        if (bridge.update) {
+          opening.ready = bridge
+            .update({
+              localPage: {
+                type: "open",
+                deploymentId: deployment.data,
+                runnerId,
+                profileId: input.profileId,
+                tabId,
+                url: target.url,
+              },
+            })
+            .then(({ sessionId }) => {
+              if (!sessionId) throw new Error("No local browser session.");
+              opening.sessionId = sessionId;
+              if (!localOpening(client, tabId)) {
+                void bridge
+                  .update({ localPage: { type: "discard", tabId, sessionId } })
+                  .catch(() => undefined);
+                return;
+              }
+              client.patchLocalTab(tabId, {
+                residency: "live",
+                updatedAt: new Date().toISOString(),
+              });
+            })
+            .catch((error: unknown) => {
+              if (!localOpening(client, tabId)) return;
+              opening.failed = true;
+              client.patchLocalTab(tabId, { loading: false, pendingUrl: null, progress: null });
+              throw error;
+            });
+          void opening.ready.catch(() => undefined);
+        }
+        if (client.getSnapshot().connection === "connected")
+          void registerOpening(client, tabId)?.catch(() => undefined);
+      };
+      opening.retryOpen = () => {
+        if (!opening.failed || !localOpening(client, tabId)) return;
+        delete opening.failed;
+        client.patchLocalTab(tabId, { loading: true, pendingUrl: opening.nextUrl ?? input.url });
+        start();
+      };
+      start();
+      return tabId;
+    });
 }
 
 // The renderer already exists for a popup. It needs the same local lifetime
@@ -1301,7 +1302,11 @@ function localSyncQueue(client: HostClient) {
           const updates = batch.flatMap(([opening]) => {
             const { tabId } = opening.input;
             // A bound session publishes its own title and address through BrowserService.
-            if (!localOpening(client, tabId) || client.tabViewer(tabId)?.kind === "page") return [];
+            if (
+              !localOpening(client, tabId) ||
+              workspaceBrowsers(client).forTab(tabId).tabViewer(tabId)?.kind === "page"
+            )
+              return [];
             const next = descriptor(client, opening);
             const fingerprint = syncFingerprint(next);
             if (opening.lastSynced === fingerprint) return [];

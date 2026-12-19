@@ -1,3 +1,4 @@
+import { serverProvider } from "../../plugins/server-provider.js";
 import type { AccessAsk } from "../../access/access-ask.js";
 import { pluginAccessTarget } from "../../plugins/plugin-permission.js";
 import {
@@ -49,7 +50,7 @@ import {
   type SandboxFiles,
 } from "../../plugins/engine-protocol.js";
 import { keysetPage } from "../../plugins/keyset-page.js";
-import { localNamespace, localToolPath } from "../../plugins/provider-names.js";
+import { isLocalProviderId, localNamespace, localToolPath } from "../../plugins/provider-names.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { delay } from "@opensteer/shared/delay";
 import { directResult, requireDirectWork } from "./direct.js";
@@ -130,8 +131,16 @@ export class PluginToolHandlers {
         .owner()
         .agentInventory(caller.userId, (id) => !grant || grantHolds(grant, id, false), filter),
     ]);
-    const aliases = inventory.flatMap(({ id, provider }) =>
-      provider ? [{ id, alias: provider }] : [],
+    const aliases: {
+      id: string;
+      alias: string;
+      installation?: import("@opensteer/database").PluginInstallation;
+    }[] = inventory.flatMap(({ id, provider, providers }) =>
+      providers?.length
+        ? providers.map((p) => ({ id, ...p }))
+        : provider
+          ? [{ id, alias: provider }]
+          : [],
     );
     if (grant)
       for (const { pluginId, transportId } of coveredPluginServers(grant))
@@ -172,13 +181,18 @@ export class PluginToolHandlers {
           : "off";
     };
     const rows = new Map(inventory.map((row) => [row.id, row]));
-    const visible = inventory.filter(
-      (row) =>
-        (caller.kind !== "connection" && !row.sandbox) ||
-        (access(row.id) !== "off" &&
-          (row.sandbox || !row.provider || access(row.provider) !== "off")),
+    const visible = inventory.filter((row) => {
+      if (row.sandbox || !row.provider) return access(row.id) !== "off";
+      if (!grant && caller.kind !== "connection") return true;
+      return row.providers?.length
+        ? row.providers.some((p) => access(p.alias) !== "off")
+        : access(row.provider) !== "off";
+    });
+    const providers = new Set(
+      visible.flatMap(({ provider, providers }) =>
+        providers?.length ? providers.map((p) => p.alias) : provider ? [provider] : [],
+      ),
     );
-    const providers = new Set(visible.flatMap(({ provider }) => (provider ? [provider] : [])));
     const query = c.input.query?.toLocaleLowerCase();
     const entries = [
       ...visible.map(({ id }) => ({ kind: "plugin" as const, id })),
@@ -240,18 +254,35 @@ export class PluginToolHandlers {
     };
     const registryView = (id: string) => {
       const row = rows.get(id);
+      const installations =
+        row?.server?.installations.filter((i) => i.providerId && access(i.providerId) !== "off") ??
+        [];
       return {
         version: row?.version ?? null,
         hasPage: row?.hasPage ?? false,
-        server:
-          grant && row?.server
-            ? { state: row.server.state, computerId: null }
-            : (row?.server ?? null),
+        server: row?.server
+          ? grant
+            ? {
+                state:
+                  installations[0]?.state ??
+                  (row.server.installations.length ? "stopped" : row.server.state),
+                computerId: null,
+                multiple: row.server.multiple,
+                installations: installations.map((i) => ({ ...i, lastError: null })),
+              }
+            : { ...row.server, installations }
+          : null,
       };
     };
     const items = pagePlugins.map((id) => {
       const row = rows.get(id)!;
-      const provider = row.provider ? local.find((entry) => entry.id === row.provider) : undefined;
+      const provider = row.providers?.length
+        ? local.find((entry) =>
+            row.providers.some((p) => p.alias === entry.id && access(entry.id) !== "off"),
+          )
+        : row.provider
+          ? local.find((entry) => entry.id === row.provider)
+          : undefined;
       const versions = versionsOf(id);
       const allowed = accountAccess?.[id];
       const detailRequested =
@@ -269,7 +300,11 @@ export class PluginToolHandlers {
         ...registryView(id),
         versions: versions.items,
         versionCount: versions.count,
-        access: access(id) as "all" | "read-only",
+        access: (access(id) === "off" && row.providers?.length
+          ? row.providers.some((p) => access(p.alias) === "all")
+            ? "all"
+            : "read-only"
+          : access(id)) as "all" | "read-only",
       };
       const detail = installed.find(({ plugin }) => plugin.id === id);
       if (!detail) {
@@ -439,8 +474,7 @@ export class PluginToolHandlers {
       }),
     };
   }
-  /** Resolve all paths before submitting even the first call in a batch. Only the
-   * engine knows a path's tool name and effect. A grant is checked again at dispatch. */
+  /** Resolve the whole batch before asking for access. Check the grant again at dispatch. */
   async #call(call: ToolCall<"plugin_call">) {
     const o = this.options;
     const access = o.access?.();
@@ -453,13 +487,34 @@ export class PluginToolHandlers {
         o.authority.admit(call.caller),
         call.signal,
       );
-      // The engine can still resolve a path the caller guessed. Do not turn that
+      // The catalog can still resolve a path the caller guessed. Do not turn that
       // private installation id into access facts. The ordinary unknown-path
       // check below answers it exactly like a path that never existed.
       const grant = callerLineage(call.caller)?.grant;
       const visible = resolved.map((r) =>
         r && (!grant || grantHolds(grant, r.plugin, false)) ? r : null,
       );
+      // An old device has no tools to resolve. A caller that can see that
+      // device's plugin can still learn why its previously known path stopped working.
+      const missing = new Set(
+        paths.flatMap((path, index) => {
+          if (resolved[index]) return [];
+          const { namespace } = parseToolPath(path);
+          return namespace?.startsWith("local-") ? [namespace] : [];
+        }),
+      );
+      if (missing.size && o.localProviders) {
+        for (const provider of await o.localProviders.providers(o.authority.admit(call.caller))) {
+          if (
+            provider.id.startsWith("app_device_") &&
+            !provider.tools.length &&
+            provider.blocked?.code === "unavailable" &&
+            (!grant || grantHolds(grant, provider.id, false)) &&
+            missing.has(localNamespace(provider.slug, provider.id))
+          )
+            throw new ToolBlockedError(provider.blocked);
+        }
+      }
       const plugins = new Set(visible.flatMap((r) => (r ? [r.plugin] : [])));
       if (call.caller.kind === "connection" && plugins.size > 1)
         throw new OpensteerError({
@@ -532,9 +587,9 @@ export class PluginToolHandlers {
     let tool: "plugin_call" | "plugin_execute" | "plugin_resume";
     let input: { calls: PluginInput<"call">["calls"] } | { code: string } | { executionId: string };
     let calls: string;
-    const providers = async () => {
+    const providers = async (localOnly = false) => {
       const [installed, local] = await Promise.all([
-        o.service.list({}, context, signal),
+        localOnly ? [] : o.service.list({}, context, signal),
         o.localProviders?.providers(context) ?? [],
       ]);
       return [
@@ -581,7 +636,7 @@ export class PluginToolHandlers {
         ({ path }) => path,
       );
       assertPluginPaths(paths);
-      // The engine alone reads which tool each path names, with its own parser and escaping; a
+      // The shared catalog resolves each path with its own parser and escaping; a
       // tool that is there but blocked comes with its reason.
       const resolved = ready ?? (await o.service.resolveTools({ paths }, context, signal));
       // A blocked tool this call's own grant holds (its level, the person's plugin setting, read
@@ -687,16 +742,22 @@ export class PluginToolHandlers {
       const [pinned] = receipt.target.serverId
         ? (
             await new PluginStore(o.store.database).inventoryPage(caller.userId, {
-              pluginIds: [receipt.target.serverId],
+              pluginIds:
+                receiptTarget.target.kind === "installed" ? [receiptTarget.target.pluginId] : [],
               limit: 1,
             })
           ).items
         : [];
       const pinnedServerId =
-        pinned?.server && pinned.placement ? (pinned.transportId ?? pinned.id) : undefined;
-      const provider = (await providers()).find((item) =>
+        pinned?.server &&
+        pinned.installations.some((i) => i.installationId === receipt.target.serverId)
+          ? serverProvider(pinned, receipt.target.serverId)
+          : undefined;
+      const provider = (
+        await providers(!!receipt.target.serverId || receiptTarget.target.kind === "device-account")
+      ).find((item) =>
         receipt.target.serverId
-          ? item.id === `app_server_${pinnedServerId}`
+          ? item.id === pinnedServerId
           : canonicalJson(pluginGrantTarget(item.id)) === originTarget,
       );
       if (provider?.version !== receipt.targetGeneration) throw unavailable();
@@ -714,15 +775,20 @@ export class PluginToolHandlers {
     const serverId = target.plugin.startsWith("app_server_")
       ? target.plugin.slice("app_server_".length)
       : undefined;
-    const pluginId = serverId
+    const matchedServer = serverId
       ? (
           await new PluginStore(o.store.database).inventoryPage(caller.userId, {
             serverProviderId: serverId,
             limit: 1,
           })
-        ).items[0]?.id
-      : target.plugin;
+        ).items[0]
+      : undefined;
+    const pluginId = serverId ? matchedServer?.id : target.plugin;
     if (!pluginId) throw unavailable();
+    const installationId = matchedServer?.installations.find(
+      (i) => serverProvider(matchedServer, i.installationId) === target.plugin,
+    )?.installationId;
+    if (serverId && !installationId) throw unavailable();
     const grant = { kind: "plugin", target: pluginGrantTarget(pluginId) } as const;
     if (continuation) {
       let row = continuation;
@@ -765,7 +831,7 @@ export class PluginToolHandlers {
       input: call.input,
       target: {
         grant,
-        ...(serverId ? { serverId: pluginId } : {}),
+        ...(installationId ? { serverId: installationId } : {}),
         name: target.name.slice(0, 255),
         device: null,
       },
@@ -779,7 +845,7 @@ export class PluginToolHandlers {
         if (operation.requestId) {
           forgetLent(caller);
           if (
-            !(await providers()).some(
+            !(await providers(isLocalProviderId(target.plugin))).some(
               (item) => item.id === target.plugin && item.version === target.version,
             )
           )

@@ -22,11 +22,7 @@ import {
 } from "@opensteer/protocol";
 import type { HostTransport } from "@opensteer/runner-client";
 import { attachmentFileName } from "./attachment-cache.js";
-import {
-  ComputerAppError,
-  type ComputerAppInvocation,
-  type ComputerAppValue,
-} from "../computer-apps/provider.js";
+import { ComputerAppError, type ComputerAppValue } from "../computer-apps/provider.js";
 
 export class RunFileError extends Error {}
 
@@ -205,15 +201,15 @@ export class RunFiles {
       await output.close();
     }
   }
-  async invoke(
-    message: HostIntegrationsInvoke,
+  async invoke<Invocation extends object>(
+    message: Pick<HostIntegrationsInvoke, "arguments" | "files">,
     mode: "export" | "send",
-    invocation: ComputerAppInvocation,
+    invocation: Invocation,
     signal: AbortSignal,
     provider: (
       args: HostIntegrationsInvoke["arguments"],
       signal: AbortSignal,
-      invocation: ComputerAppInvocation,
+      invocation: Invocation & { readonly scratchDirectory: string },
     ) => Promise<ComputerAppValue>,
   ): Promise<ComputerAppValue> {
     let dispatched = false;

@@ -26,13 +26,9 @@ import {
 } from "@opensteer/harness";
 import { z } from "zod";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
-import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
-import { computerAppOperationContract } from "@opensteer/integration-core/computer-app-tools";
 import {
   CorrelationIdSchema,
   HarnessInstanceCatalogSchema,
-  IntegrationsModuleEventSchema,
   RunnerAuxiliaryStreamIdSchema,
   RunnerBootIdSchema,
   RunnerChallengeIdSchema,
@@ -1533,233 +1529,6 @@ describe("ReconnectingHostConnection reconnect timers", () => {
     }
   });
 
-  it("keeps computer-app provider concurrency across a primary reconnect", async () => {
-    const definition = getDeviceDefinition("apple-messages");
-    if (!definition || !isComputerAppDefinition(definition)) throw new Error("Messages is missing");
-    const operation = definition.config.operations.find(({ name }) => name === "query_messages");
-    if (!operation) throw new Error("Messages query_messages is missing");
-
-    const runnerId = createId("runner");
-    const environmentId = createId("environment");
-    const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
-    const abort = new AbortController();
-    const server = createServer();
-    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
-    const address = server.address() as AddressInfo;
-    const webSockets = new WebSocketServer({ perMessageDeflate: false, server });
-    let primary: WebSocket | undefined;
-    let primaryConnections = 0;
-    let auxiliaryConnections = 0;
-    let fence: RunnerConnectionFence | undefined;
-    let fifthResult: unknown;
-
-    const invoke = (auxiliaryStreamId: string, requestId: string) => ({
-      ...fence,
-      access: "read" as const,
-      arguments: { sql: "SELECT 1" },
-      auxiliaryStreamId,
-      contract: computerAppOperationContract(operation),
-      definitionId: definition.id,
-      module: "integrations" as const,
-      operation: operation.name,
-      requestId,
-      timeoutMs: 60_000,
-      type: "host.integrations.invoke" as const,
-    });
-
-    webSockets.on("connection", (socket, request) => {
-      if (request.url !== "/internal/v1/runners") {
-        auxiliaryConnections += 1;
-        const attempt = auxiliaryConnections;
-        const auxiliaryStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
-        setTimeout(() => {
-          socket.send(
-            JSON.stringify({
-              challengeId: RunnerChallengeIdSchema.parse(`rch_${randomUUID()}`),
-              expiresAt: new Date(Date.now() + 30_000).toISOString(),
-              hostSessionId: "h".repeat(32),
-              module: "integrations",
-              nonce: "n".repeat(32),
-              type: "host.auxiliary.challenge",
-            }),
-          );
-        }, 5);
-        socket.once("message", () => {
-          setTimeout(() => {
-            socket.send(
-              JSON.stringify({
-                ...fence,
-                auxiliaryStreamId,
-                heartbeatIntervalMs: 60_000,
-                module: "integrations",
-                serverTime: new Date().toISOString(),
-                streamLeaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
-                type: "host.auxiliary.welcome",
-              }),
-            );
-          }, 5);
-        });
-        socket.on("message", (raw) => {
-          const parsed = JSON.parse(raw.toString("utf8")) as { readonly type?: unknown };
-          if (
-            parsed.type !== "runner.integrations.status" &&
-            parsed.type !== "runner.integrations.result"
-          ) {
-            return;
-          }
-          const message = IntegrationsModuleEventSchema.parse(parsed);
-          if (message.type === "runner.integrations.status") {
-            if (attempt === 1) {
-              for (let index = 0; index < 4; index += 1) {
-                socket.send(JSON.stringify(invoke(auxiliaryStreamId, `first-${index}`)));
-              }
-            } else {
-              socket.send(JSON.stringify(invoke(auxiliaryStreamId, "after-reconnect")));
-            }
-            return;
-          }
-          if (
-            message.type === "runner.integrations.result" &&
-            message.requestId === "after-reconnect"
-          ) {
-            fifthResult = message.result;
-            abort.abort(new Error("test complete"));
-          }
-        });
-        return;
-      }
-
-      primaryConnections += 1;
-      const generation = primaryConnections;
-      primary = socket;
-      socket.send(
-        JSON.stringify({
-          challengeId: RunnerChallengeIdSchema.parse(`rch_${randomUUID()}`),
-          expiresAt: new Date(Date.now() + 30_000).toISOString(),
-          hostSessionId: randomUUID(),
-          nonce: randomUUID(),
-          proofFormatVersion: 2,
-          runEventsVersion: 2,
-          type: "host.challenge",
-        }),
-      );
-      socket.on("message", (raw) => {
-        const message = RunnerToHostMessageSchema.parse(JSON.parse(raw.toString("utf8")));
-        if (message.type === "runner.enroll" || message.type === "runner.authenticate") {
-          fence = {
-            bootId: message.descriptor.bootId,
-            connectionGeneration: generation,
-            connectionId: RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`),
-            connectionLeaseId: RunnerConnectionLeaseIdSchema.parse(`rls_${randomUUID()}`),
-            runnerId: message.descriptor.runnerId,
-          };
-          socket.send(
-            JSON.stringify({
-              ...fence,
-              allowedModules: ["integrations"],
-              connectionLeaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
-              environmentIds: runnerEnvironmentIds(message.descriptor),
-              heartbeatIntervalMs: 60_000,
-              serverTime: new Date().toISOString(),
-              type: "host.welcome",
-            }),
-          );
-          return;
-        }
-        if (message.type === "runner.auxiliary.ticket-request") {
-          socket.send(
-            JSON.stringify({
-              ...fence,
-              expiresAt: new Date(Date.now() + 60_000).toISOString(),
-              module: message.module,
-              requestId: message.requestId,
-              ticket: "ticket.for.integrations",
-              type: "host.auxiliary.ticket",
-            }),
-          );
-        }
-      });
-    });
-
-    const pair = generateKeyPairSync("ed25519");
-    const identity = {
-      createdAt: new Date().toISOString(),
-      environmentId,
-      lastConnectionGeneration: 0,
-      privateKey: pair.privateKey,
-      publicKey: pair.publicKey,
-      publicKeyPem: pair.publicKey.export({ format: "pem", type: "spki" }).toString(),
-      runnerId,
-      version: 3 as const,
-    };
-    let invokes = 0;
-    const providerInvoke = vi.fn(async () => {
-      invokes += 1;
-      if (invokes === 4) setTimeout(() => primary?.close(1001, "Host restarting"), 0);
-      if (invokes > 4) abort.abort(new Error("reconnect admitted overlapping provider work"));
-      return await new Promise<null>(() => undefined);
-    });
-    const connection = new ReconnectingHostConnection({
-      bootId,
-      config: {
-        browserBridge: undefined,
-        dataDirectory: "/tmp/opensteer-integrations-reconnect-test",
-        deploymentShape: { kind: "personal" },
-        enrollmentToken: "i".repeat(32),
-        environmentId,
-        hostUrl: new URL(`http://127.0.0.1:${address.port}`),
-        maxConcurrentTriggerPrograms: 4,
-        mode: "development",
-        modules: ["integrations"],
-
-        name: "Reachable Mac",
-        nodeExecutable: process.execPath,
-        runnerId,
-        runnerKind: "local",
-      } as unknown as RunnerConfig,
-      identity,
-      identityStore: {
-        acceptHostConnection: async ({ connectionGeneration }) => ({
-          ...identity,
-          lastConnectionGeneration: connectionGeneration,
-        }),
-      },
-      integrationsModule: {
-        descriptor: { platform: "darwin" },
-        localMcp: new LocalMcpServers(),
-        providers: [
-          {
-            definitionId: definition.id,
-            inspect: async () =>
-              definition.config.operations.map(({ name }) => ({
-                detail: null,
-                operation: name,
-                remedy: null,
-                state: "ready" as const,
-              })),
-            invoke: providerInvoke,
-            platforms: ["darwin"],
-          },
-        ],
-      },
-      logger: { error: () => undefined, info: () => undefined },
-      runtimeVersion: "test",
-    });
-
-    try {
-      await connection.run(abort.signal);
-      expect(primaryConnections).toBe(2);
-      expect(auxiliaryConnections).toBe(2);
-      expect(providerInvoke).toHaveBeenCalledTimes(4);
-      expect(fifthResult).toEqual(expect.objectContaining({ code: "busy", kind: "error" }));
-    } finally {
-      connection.close();
-      for (const client of webSockets.clients) client.terminate();
-      await new Promise<void>((resolvePromise) => webSockets.close(() => resolvePromise()));
-      await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
-    }
-  }, 20_000);
-
   it("says hello again when its integrations descriptor changes after the hello", async () => {
     // A Windows or Linux driver that answered only after the Runner's boot probe gave up was
     // advertised without its window video; its first description restates the module.
@@ -1772,6 +1541,7 @@ describe("ReconnectingHostConnection reconnect timers", () => {
     const address = server.address() as AddressInfo;
     const webSockets = new WebSocketServer({ perMessageDeflate: false, server });
     const advertised: unknown[] = [];
+    const servedPlugins: boolean[] = [];
     webSockets.on("connection", (socket, request) => {
       if (request.url !== "/internal/v1/runners") {
         socket.close();
@@ -1793,6 +1563,7 @@ describe("ReconnectingHostConnection reconnect timers", () => {
         const message = RunnerToHostMessageSchema.parse(JSON.parse(raw.toString("utf8")));
         if (message.type !== "runner.enroll" && message.type !== "runner.authenticate") return;
         advertised.push(message.descriptor.modules.integrations);
+        servedPlugins.push(message.descriptor.capabilities.includes("builtin-plugins-v1"));
         socket.send(
           JSON.stringify({
             bootId: message.descriptor.bootId,
@@ -1827,6 +1598,7 @@ describe("ReconnectingHostConnection reconnect timers", () => {
       computerUseVersion: 2,
     } as const;
     let current: RunnerIntegrationsModule = initial;
+    let servesPlugins = false;
     const listeners = new Set<() => void>();
     const info = vi.fn();
     let connected = 0;
@@ -1857,6 +1629,7 @@ describe("ReconnectingHostConnection reconnect timers", () => {
       integrationsModule: {
         descriptor: initial,
         currentDescriptor: () => current,
+        servesBuiltinPlugins: () => servesPlugins,
         onDescriptorChanged: (listener) => {
           listeners.add(listener);
           return () => listeners.delete(listener);
@@ -1886,6 +1659,16 @@ describe("ReconnectingHostConnection reconnect timers", () => {
       expect(info).toHaveBeenCalledWith(restated);
       await vi.waitFor(() => expect(connected).toBe(2));
       expect(advertised).toEqual([initial, current]);
+
+      // A Mac's desktop that can serve its plugins, and then no longer can, changes only the
+      // capability, so the Host stops or starts asking for them.
+      for (const serves of [true, false]) {
+        servesPlugins = serves;
+        for (const listener of listeners) listener();
+        await vi.waitFor(() => expect(servedPlugins.at(-1)).toBe(serves));
+        await vi.waitFor(() => expect(connected).toBe(servedPlugins.length));
+      }
+      expect(servedPlugins).toEqual([false, false, true, false]);
     } finally {
       abort.abort(new Error("test complete"));
       await running.catch(() => undefined);

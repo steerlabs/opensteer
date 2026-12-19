@@ -55,6 +55,8 @@ export const PROCESS_PREFIXES = [
   "Google Chrome",
   "ComputerUseHelper",
   "Opensteer Computer Use",
+  "AppleDataHelper",
+  "Opensteer Apple Data",
   "Opensteer Passwords",
   "PasswordsBroker",
   "WindowGroupFixture",

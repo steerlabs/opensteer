@@ -443,6 +443,7 @@ export class ComputerAppApprovalService {
       !definition ||
       !isComputerAppDefinition(definition) ||
       (input.access === "read-write" &&
+        definition.config.kind &&
         !definition.config.operations.some((operation) => operation.effect === "write"))
     ) {
       throw new OpensteerError({
@@ -552,6 +553,7 @@ export class ComputerAppApprovalService {
       !isComputerAppDefinition(definition) ||
       (input.kind === "app" &&
         input.access === "read-write" &&
+        definition.config.kind &&
         !definition.config.operations.some((operation) => operation.effect === "write"))
     ) {
       throw new OpensteerError({
@@ -612,7 +614,9 @@ export class ComputerAppApprovalService {
           definitionId: definition.id,
           requestId: input.requestId,
           deviceId: input.deviceId,
-          tools: (connectionId) => computerAppTools(definition, input.access, connectionId),
+          tools: definition.config.kind
+            ? (connectionId) => computerAppTools(definition, input.access, connectionId)
+            : null,
           ...(options.widens ? { widens: options.widens } : {}),
         });
         if (isPhoneDisplayDefinitionId(input.definitionId) && input.access !== "read-write")

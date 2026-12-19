@@ -1,7 +1,6 @@
 import { TabSchema, createId, type Tab, type TabLayout } from "@opensteer/core";
 import { TabLocalSyncResultSchema, type TabStream } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { tabViewerStands } from "./browser-sleep.js";
 import { placeByKey, placeList, placeOf } from "./places.js";
 import { TabStore } from "./tab-store.js";
 import { createTabsClient } from "./tabs-client.js";
@@ -478,19 +477,6 @@ describe("TabStore", () => {
     store.replaceCurrent({ ...snapshot, layout: layout(4) });
     expect(store.pendingLocalCloseCount).toBe(0);
     expect(store.rows.size).toBe(0);
-  });
-
-  it("keeps locally-owned tabs standing across Host syncs and reconnects via tabViewerStands", () => {
-    expect(tabViewerStands(null, "asleep", { local: true, residency: "live" })).toBe(true);
-    expect(tabViewerStands(null, undefined, { local: true, residency: "starting" })).toBe(true);
-    expect(tabViewerStands(null, "open", { local: true, residency: "retained" })).toBe(true);
-    expect(tabViewerStands(null, "open", { local: true })).toBe(true);
-    expect(tabViewerStands(null, "asleep", { local: true, residency: "sleeping" })).toBe(false);
-    expect(tabViewerStands(null, "open", { local: true, residency: "discarded" })).toBe(false);
-    expect(tabViewerStands(null, "open", { local: true, residency: "crashed" })).toBe(false);
-    expect(tabViewerStands(null, "unavailable", { local: true, residency: "live" })).toBe(false);
-    // Remote viewer behavior stays unchanged.
-    expect(tabViewerStands(null, "open")).toBe(false);
   });
 
   it("skips structural notifications and strip rebuilds on transient patches and short-circuits no-op patches", () => {

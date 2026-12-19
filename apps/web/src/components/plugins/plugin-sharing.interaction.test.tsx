@@ -47,6 +47,8 @@ async function shown(
         ? null
         : {
             kind: "start",
+            multiple: false,
+            installations: [],
             state: "running",
             desiredState: "running",
             computerId: null,

@@ -192,6 +192,7 @@ export function PluginRules({
                           needs={s.needs}
                           plugin={plugin}
                           deviceId={source.kind === "device" ? source.deviceId : null}
+                          canSetUp={s.needsPermission}
                           readOnly={s.picker?.scope.kind === "readOnly"}
                         />
                       ) : null}
@@ -235,11 +236,13 @@ function SourceNeeds({
   needs,
   plugin,
   deviceId,
+  canSetUp,
   readOnly,
 }: {
   needs: NonNullable<AccessPluginView["sources"][number]["needs"]>;
   plugin: AccessPluginView;
   deviceId: string | null;
+  canSetUp: boolean;
   readOnly: boolean;
 }) {
   const { desktopBridge } = useShell();
@@ -251,7 +254,7 @@ function SourceNeeds({
       <SettingsRow
         {...needs}
         action={
-          id.success && desktopBridge && deviceId === here ? (
+          canSetUp && id.success && desktopBridge && deviceId === here ? (
             <button
               type="button"
               className="btn btn--small"

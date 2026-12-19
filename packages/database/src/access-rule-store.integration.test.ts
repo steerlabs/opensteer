@@ -1,3 +1,4 @@
+import { jsonValue } from "./store-primitives.js";
 import { randomUUID } from "node:crypto";
 import {
   DeviceIdSchema,
@@ -75,6 +76,25 @@ function save(
 }
 const rows = () =>
   db.selectFrom("integrationConnections").selectAll().where("deviceId", "=", deviceId).execute();
+async function reportCalendar() {
+  await db
+    .updateTable("integrationConnections")
+    .set({
+      builtinOperations: jsonValue([
+        {
+          name: "list_events",
+          effect: "read",
+          title: "List events",
+          description: "Lists calendar events",
+          inputSchema: { type: "object" },
+          outputSchema: null,
+        },
+      ]),
+    })
+    .where("deviceId", "=", deviceId)
+    .where("integrationDefinitionId", "=", calendar.pluginId)
+    .execute();
+}
 const policy = () =>
   db
     .selectFrom("devices")
@@ -84,6 +104,7 @@ const policy = () =>
 it("compiles every combination into the stored policy, connection, personal grant and callable tools", async () => {
   const store = new IntegrationPlatformStore(db);
   await save({ ...target, rule: "allow" });
+  await reportCalendar();
   const modes: (DeviceReachRule | undefined)[] = [undefined, "allow", "selected", "ask", "refuse"];
   const choices: (AccessDecision | null)[] = [null, "allow", "ask", "refuse"];
   for (const preset of ["allow", "ask"] as const)
@@ -133,7 +154,9 @@ it("compiles every combination into the stored policy, connection, personal gran
               expect(grants.find((g) => g.connectionId === c.id)?.status).toBe(
                 on ? "active" : "paused",
               );
-              expect(tools.some((t) => t.grant.connectionId === c.id)).toBe(on);
+              const reported =
+                c.computerApp !== null || c.integrationDefinitionId === calendar.pluginId;
+              expect(tools.some((t) => t.grant.connectionId === c.id)).toBe(on && reported);
             }
           }
 }, 120000);
@@ -227,6 +250,8 @@ it("keeps a selected tool list with Apps off and compares hidden authority while
   await save({ kind: "apps", deviceId, rule: "refuse" });
   await save({ ...calendar, rule: "allow", tools: { kind: "selected", names: ["list_events"] } });
   const callable = () => store.listCallableTools({ kind: "person", ownerUserId: fixture.userId });
+  expect(await callable()).toEqual([]);
+  await reportCalendar();
   expect(await callable()).toHaveLength(1);
   await save({ kind: "device", deviceId, access: "none" });
   expect(await callable()).toEqual([]);

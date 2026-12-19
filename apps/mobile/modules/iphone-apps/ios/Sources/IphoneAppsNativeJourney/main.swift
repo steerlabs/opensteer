@@ -136,6 +136,7 @@ private final class Journey {
   private var enrollmentToken: String?
   private var gate: AdmissionGate?
   private var dispatch: IphoneDispatch?
+  private var sessions: IphoneMcpSessions?
   private var primary: PrimaryFence?
   private var auxiliary: AuxiliaryFence?
   private var ticket: String?
@@ -158,6 +159,7 @@ private final class Journey {
         "iphone-photos": IphonePhotosProvider(store: photos),
       ],
         onWorkChange: { [work] in work.record(authority.inFlight) })
+      sessions = IphoneMcpSessions(dispatch: dispatch!, serverVersion: "0.1.202")
       return ["kind": "started", "runnerId": try required(descriptor, "runnerId")]
     case "primary":
       return try handlePrimary(WireField.object(input, "frame"))
@@ -177,7 +179,10 @@ private final class Journey {
     case "background": gate?.background(); return ["kind": "background"]
     case "expire": gate?.expireBackground(); return ["kind": "expired"]
     case "transport-lost":
-      if let gate { gate.detach(generation: gate.generation) }
+      if let gate {
+        sessions?.detach(generation: gate.generation)
+        gate.detach(generation: gate.generation)
+      }
       return ["kind": "detached"]
     case "resume":
       guard let gate else { throw IphoneWireError.invalid("identity") }
@@ -247,17 +252,32 @@ private final class Journey {
           throw IphoneWireError.invalid("lease")
         }
         return ["kind": "renewed"]
+      // The same answers the app gives: a Home that still invokes is told to update.
       case "host.integrations.invoke":
-        guard let auxiliary, let dispatch else { throw IphoneWireError.invalid("stream") }
-        let result = await dispatch.run(frame, fence: auxiliary, receivedAt: clock.now(),
-          permission: frame["definitionId"] as? String == "iphone-photos" ? .limited : .granted,
-          deviceName: "VM fake iPhone")
-        if dropNextAnswer { dropNextAnswer = false; return ["kind": "answer-dropped"] }
-        guard let result else { return ["kind": "no-answer"] }
-        return ["kind": "frame", "channel": "auxiliary", "frame": result]
+        guard let auxiliary else { throw IphoneWireError.invalid("stream") }
+        return ["kind": "frame", "channel": "auxiliary",
+          "frame": IphoneWire.invokeRefused(auxiliary, requestId: try required(frame, "requestId"))]
       case "host.integrations.cancel":
-        dispatch?.cancel(try required(frame, "requestId"))
-        return ["kind": "cancelled"]
+        return ["kind": "no-answer"]
+      case "host.integrations.mcp.open":
+        guard let auxiliary, let gate, let sessions else { throw IphoneWireError.invalid("stream") }
+        guard let reply = try sessions.open(frame, fence: auxiliary, gateGeneration: gate.generation) else {
+          return ["kind": "no-answer"]
+        }
+        return ["kind": "frame", "channel": "auxiliary", "frame": reply]
+      case "host.integrations.mcp.message":
+        guard let auxiliary, let sessions else { throw IphoneWireError.invalid("stream") }
+        let message = try IphoneWire.mcpMessage(frame, expected: auxiliary)
+        guard let prepared = sessions.prepareMessage(message) else { return ["kind": "no-answer"] }
+        let reply = await sessions.execute(prepared, receivedAt: clock.now(),
+          permission: { $0 == "iphone-photos" ? .limited : .granted }, deviceName: "VM fake iPhone")
+        let call = (frame["message"] as? [String: Any])?["method"] as? String == "tools/call"
+        if call && dropNextAnswer { dropNextAnswer = false; return ["kind": "answer-dropped"] }
+        guard let reply else { return ["kind": "no-answer"] }
+        return ["kind": "frame", "channel": "auxiliary", "frame": reply]
+      case "host.integrations.mcp.close":
+        guard let auxiliary, let sessions else { throw IphoneWireError.invalid("stream") }
+        return ["kind": "frame", "channel": "auxiliary", "frame": try sessions.close(frame, fence: auxiliary)]
       default: throw IphoneWireError.unexpected(type)
       }
     } catch { return ["kind": "error", "message": "\(error)"] }

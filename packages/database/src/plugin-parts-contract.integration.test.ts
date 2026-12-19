@@ -43,6 +43,9 @@ import {
   usageLimitRecoveryMigrationName,
   messagePhaseMigrationName,
   interruptedRunsNotNewsMigrationName,
+  builtinPluginToolsMigrationName,
+  pluginInstallationsMigrationName,
+  builtinToolsContractMigrationName,
   taskGroupsMigrationName,
   guestTabTombstonesMigrationName,
 } from "./migrations.js";
@@ -257,7 +260,7 @@ async function oldEstate() {
         })
         .execute();
       const sealed = await vault.seal({ TOKEN: dataKey }, sealing(transportId));
-      await database
+      await historicalPluginParts(database)
         .insertInto("pluginServerSecrets")
         .values({
           pluginId: id,
@@ -366,6 +369,9 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
     { migrationName: messagePhaseMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
     { migrationName: interruptedRunsNotNewsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: builtinPluginToolsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginInstallationsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: builtinToolsContractMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database
@@ -441,6 +447,9 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: messagePhaseMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
     { migrationName: interruptedRunsNotNewsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: builtinPluginToolsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginInstallationsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: builtinToolsContractMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   expect(
@@ -458,6 +467,17 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
       .where("pluginId", "=", composite)
       .executeTakeFirst(),
   ).toEqual({ decision: "allow" });
+  expect(
+    (await sql`select tgname from pg_trigger where tgname='default_installation'`.execute(database))
+      .rows,
+  ).toEqual([]);
+  expect(
+    await database
+      .selectFrom("pluginServers")
+      .select("pluginId")
+      .whereRef("pluginId", "!=", "installationId")
+      .execute(),
+  ).toEqual([]);
   const stores = new PluginStore(database);
   const servers = new PluginServerStore(database);
   expect(await stores.owner(staging)).toBeNull();
@@ -1297,8 +1317,8 @@ it("reads 300 placed plugins in a single SQL statement, pages by keyset and caps
       public_key_fingerprint: "second-fingerprint",
       enrollment_token_hash: "second-enrollment",
     })}::jsonb)).* from runners runner where runner.id = ${home.runnerId}`.execute(tx);
-    await sql`insert into plugin_servers (plugin_id, computer_id, version, generation, desired_state)
-    select id, case when id = 'fixture-2' then 'second-computer' else ${home.runnerId} end, 1, 3,
+    await sql`insert into plugin_servers (installation_id, plugin_id, computer_id, version, generation, desired_state)
+    select id, id, case when id = 'fixture-2' then 'second-computer' else ${home.runnerId} end, 1, 3,
       'running' from plugins`.execute(tx);
   });
   let statements = 0;

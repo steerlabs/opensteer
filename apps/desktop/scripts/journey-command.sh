@@ -63,7 +63,9 @@ journey() {
       node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse);if(rows.some(r=>r.exitCode!==0))process.exit(1)' "$out/results.jsonl"
       ;;
     # BackgroundInputLiveTests is opt-in tooling; the signing check needs a running team-signed app the guest never has.
-    live-swift) swift test --package-path native/computer-use --filter ComputerUseLiveTests --skip 'BackgroundInputLiveTests|testRunningTeamSignedAppsMatchTheirOwnBundleIdentity' ;;
+    live-swift)
+      swift test --package-path native/computer-use --filter ComputerUseLiveTests --skip 'BackgroundInputLiveTests|testRunningTeamSignedAppsMatchTheirOwnBundleIdentity' || return
+      swift test --package-path native/apple-data-helper --filter AppleDataHelperLiveTests ;;
   esac
 }
 journey "$1"

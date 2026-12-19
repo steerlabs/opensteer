@@ -21,6 +21,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { passwordsBrokerProtocolVersion } from "@opensteer/protocol/passwords-broker";
 import { signedHelperProtocolVersionKey } from "../src/signed-helpers/metadata.js";
+import { writeHelperAppIcon } from "./helper-app-icon.js";
 import {
   nativeBuildProducts,
   nativeReleaseInputs,
@@ -138,7 +139,10 @@ async function main(): Promise<void> {
       await copyExecutable(products.PasswordsBroker!, path.join(contents, "MacOS", productName));
       const worker = path.join(contents, "Helpers", workerName);
       await copyExecutable(products.PasswordsImportWorker!, worker);
-      await writeAppIcon(path.join(contents, "Resources", "AppIcon.icns"));
+      await writeHelperAppIcon(
+        path.join(repositoryRoot, "apps/web/public/opensteer.png"),
+        path.join(contents, "Resources", "AppIcon.icns"),
+      );
       if (profile) await copyFile(profile, path.join(contents, "embedded.provisionprofile"));
 
       await mkdir(signingDirectory, { mode: 0o700, recursive: true });
@@ -405,41 +409,6 @@ async function manifestVersion(manifestPath: string): Promise<string> {
   return typeof manifest === "object" && manifest !== null && "version" in manifest
     ? String((manifest as { version: unknown }).version)
     : "";
-}
-
-/** The Opensteer mark the web app uses, as the app icon. */
-async function writeAppIcon(destination: string): Promise<void> {
-  const iconset = `${destination}.iconset`;
-  await rm(iconset, { force: true, recursive: true });
-  await mkdir(iconset, { mode: 0o755, recursive: true });
-  const master = path.join(iconset, "icon_512x512@2x.png");
-  const source = path.join(repositoryRoot, "apps/web/public/opensteer.png");
-  await run(
-    "/usr/bin/sips",
-    ["-z", "1024", "1024", source, "--out", master],
-    repositoryRoot,
-    "ignore",
-  );
-  for (const [name, size] of [
-    ["icon_16x16", 16],
-    ["icon_16x16@2x", 32],
-    ["icon_32x32", 32],
-    ["icon_32x32@2x", 64],
-    ["icon_128x128", 128],
-    ["icon_128x128@2x", 256],
-    ["icon_256x256", 256],
-    ["icon_256x256@2x", 512],
-    ["icon_512x512", 512],
-  ] as const) {
-    await run(
-      "/usr/bin/sips",
-      ["-z", String(size), String(size), master, "--out", path.join(iconset, `${name}.png`)],
-      repositoryRoot,
-      "ignore",
-    );
-  }
-  await run("/usr/bin/iconutil", ["-c", "icns", iconset, "-o", destination]);
-  await rm(iconset, { force: true, recursive: true });
 }
 
 async function run(

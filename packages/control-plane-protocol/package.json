@@ -12,6 +12,7 @@
     "./hosted-apps": "./src/hosted-apps.ts",
     "./main-computer": "./src/main-computer.ts",
     "./main-computer-completion": "./src/main-computer-completion.ts",
+    "./oauth-broker": "./src/oauth-broker.ts",
     "./telemetry": "./src/telemetry.ts"
   },
   "scripts": {

@@ -70,6 +70,7 @@ export * from "./place-agents.js";
 export * from "./task-marks.js";
 export * from "./place-activity.js";
 export * from "./browser-watch.js";
+export * from "./browser-controller.js";
 export * from "./start-page-model.js";
 export * from "./start-page-library.js";
 export * from "./link-places.js";
@@ -141,6 +142,15 @@ export * from "./tab-preview.js";
 export * from "./browser-view-state.js";
 export * from "./media-targets.js";
 export * from "./browser-sleep.js";
+export {
+  browserTabReturnOf,
+  noteKey,
+  tabViewerStands,
+  tabAskStep,
+  tabWakingWords,
+  tabAsleepAfterAnswer,
+  type TabAsk,
+} from "./tab-viewers.js";
 export * from "./agent-place-links.js";
 export * from "./agent-live.js";
 export * from "./approved-app-names.js";

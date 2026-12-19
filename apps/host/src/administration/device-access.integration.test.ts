@@ -1,15 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createId, type RunnerId } from "@opensteer/core";
-import {
-  RunnerAuxiliaryStreamIdSchema,
-  RunnerBootIdSchema,
-  RunnerConnectionIdSchema,
-  RunnerConnectionLeaseIdSchema,
-  type HostIntegrationsOperation,
-  type MachineAccessPolicy,
-} from "@opensteer/protocol";
-import type { RunnerAuxiliaryStream } from "@opensteer/orchestration";
+import { RunnerBootIdSchema, type MachineAccessPolicy } from "@opensteer/protocol";
 import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
 import {
   createStoreFixture,
@@ -304,38 +296,15 @@ it("refuses hub requireAgentAccess (server = true) when Run tasks is off while a
     apps: true,
     agents: false,
   });
-  const sent: HostIntegrationsOperation[] = [];
   const hub = new ComputerAppHub({
     knownDefinitionIds: () => new Set(["apple-messages"]),
     onChanged: () => undefined,
+    requireDeviceAgentAccess: async (id) => {
+      await requireDeviceAccess(fixture.database, id, "apps", true);
+    },
     requireAgentAccess: async (id, db = fixture.database, server = false) =>
       requireRunnerDeviceAccess(db, id, server ? "agents" : "apps", true),
   });
-  const auxiliaryStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
-  const stream: RunnerAuxiliaryStream = {
-    auxiliaryStreamId,
-    fence: {
-      auxiliaryStreamId,
-      bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
-      connectionGeneration: 1,
-      connectionId: RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`),
-      connectionLeaseId: RunnerConnectionLeaseIdSchema.parse(`rls_${randomUUID()}`),
-      module: "integrations",
-      runnerId,
-    },
-    identity: { name: "Data Only Mac", runnerId } as RunnerAuxiliaryStream["identity"],
-    streamLeaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
-  };
-  hub.attach(
-    {
-      id: `peer:${randomUUID()}`,
-      close: () => undefined,
-      send: async (message) => {
-        sent.push(message);
-      },
-    },
-    stream,
-  );
   try {
     // A plugin server (`server = true`) needs Run tasks, whatever Computer Use says.
     await expect(hub.requireAgentAccess(runnerId)).rejects.toMatchObject({
@@ -346,22 +315,9 @@ it("refuses hub requireAgentAccess (server = true) when Run tasks is off while a
       details: { machineId: deviceId, machineName: "Data Only Mac" },
     });
 
-    // A device's own data tool on the same device only needs Screen & apps (`server = false`).
-    const controller = new AbortController();
-    const call = await hub.send({
-      access: "read",
-      arguments: { limit: 5 },
-      contract: "a".repeat(43),
-      definitionId: "apple-messages",
-      effect: "read",
-      operation: "list_chats",
-      runnerId,
-      signal: controller.signal,
-      timeoutMs: 5_000,
-    });
-    expect(sent.map((frame) => frame.type)).toEqual(["host.integrations.invoke"]);
-    controller.abort();
-    await call.outcome;
+    await expect(
+      hub.requireDeviceAgentAccess(deviceId, undefined, "apple-messages"),
+    ).resolves.toBeUndefined();
   } finally {
     hub.close();
   }

@@ -10,16 +10,18 @@ import { buildSwiftProducts } from "./build-swift-products.js";
  * OPENSTEER_DEV_TRUST to Swift. Distributable release builds require valid signing
  * input and never pass that condition. See docs/releases.md#signing. --sign, if supplied, must match the input identity.
  */
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { arch } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { computerUseHelperProtocolVersion } from "@opensteer/protocol";
 import { signedHelperProtocolVersionKey } from "../src/signed-helpers/metadata.js";
-import { generateAppleDataContracts } from "../../../scripts/generate-apple-data-contracts.js";
+import { generateAppleDataTools } from "../../../scripts/generate-apple-data-tools.js";
+import { writeHelperAppIcon } from "./helper-app-icon.js";
 import {
   nativeBuildProducts,
   nativeReleaseInputs,
@@ -38,7 +40,6 @@ const { signingKeychainArguments } = createRequire(import.meta.url)(
 const desktopDirectory = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const repositoryRoot = path.resolve(desktopDirectory, "../..");
 const packageDirectory = path.join(desktopDirectory, "native/computer-use");
-const entitlementsPath = path.join(packageDirectory, "dist", "entitlements.plist");
 
 const bundleIdentifier = "com.opensteer.computer-use";
 const productName = "Opensteer Computer Use";
@@ -100,7 +101,7 @@ async function main(): Promise<void> {
     path.join(packageDirectory, "Sources/ComputerUseCore/Support/PeerRequirement.generated.swift"),
     { force: true },
   );
-  await generateAppleDataContracts();
+  await generateAppleDataTools();
   process.stdout.write(
     release
       ? "Peer requirement: own signature team, Developer ID and exact desktop identifiers.\n"
@@ -129,6 +130,7 @@ async function main(): Promise<void> {
     const authorizationPlugin = products[authorizationPluginProduct];
     if (!executable || !guardian || !installer || !installerTool || !authorizationPlugin)
       throw Error("Computer use compiler product missing");
+    await refusePersonalDataFrameworks(executable);
 
     try {
       await rm(staging, { force: true, recursive: true });
@@ -143,7 +145,13 @@ async function main(): Promise<void> {
         mode: 0o644,
       });
       await copyExecutable(executable, path.join(contents, "MacOS", productName));
-      await writeAppIcon(path.join(contents, "Resources", "AppIcon.icns"));
+      // Its own mark, the Opensteer circle with a pointer badge: System Settings
+      // lists the helper beside Opensteer itself, and two identical icons there
+      // are how a person switches on the wrong one.
+      await writeHelperAppIcon(
+        path.join(repositoryRoot, "apps/web/public/computer-use.png"),
+        path.join(contents, "Resources", "AppIcon.icns"),
+      );
 
       const guardianApp = path.join(helpers, `${guardianName}.app`);
       await packageNestedApp({
@@ -175,7 +183,7 @@ async function main(): Promise<void> {
       await signCode(pluginBundle, authorizationPluginIdentifier, identity);
       await signCode(installerApp, installerIdentifier, identity);
       await signCode(guardianApp, guardianIdentifier, identity);
-      await signCode(staging, bundleIdentifier, identity, true);
+      await signCode(staging, bundleIdentifier, identity);
       for (const signed of [toolDestination, pluginBundle, installerApp, guardianApp]) {
         await run("/usr/bin/codesign", ["--verify", "--strict", "--verbose=2", signed]);
       }
@@ -214,6 +222,21 @@ async function main(): Promise<void> {
           "the first time it asks for a grant.\n"),
   );
   process.stdout.write(`${output}\n`);
+}
+
+/**
+ * The app holding the Accessibility and Screen Recording grants must not be able to ask for the
+ * person's data too: that belongs to Opensteer Apple Data.
+ */
+async function refusePersonalDataFrameworks(executable: string): Promise<void> {
+  const { stdout } = await promisify(execFile)("/usr/bin/otool", [
+    "-arch",
+    "all",
+    "-L",
+    executable,
+  ]);
+  const linked = stdout.match(/\b(?:Contacts|EventKit)(?=\.framework\/)/gu);
+  if (linked) throw Error(`Computer Use must not link ${[...new Set(linked)].join(" or ")}`);
 }
 
 /** Release output is universal; development explicitly targets this host. */
@@ -340,10 +363,9 @@ function infoPlist(version: string, pluginRevision: string): string {
   // Neither Accessibility nor Screen Recording takes a usage-description
   // string: macOS composes those two prompts itself from the app's name, and
   // there is no `NSAccessibilityUsageDescription` or
-  // `NSScreenCaptureUsageDescription` key in any macOS SDK. Contacts,
-  // Calendars and Reminders do: macOS refuses a request from an app that does
-  // not say why it asks. What the person reads in System Settings is
-  // `CFBundleDisplayName`, which is why that is the name the panels use.
+  // `NSScreenCaptureUsageDescription` key in any macOS SDK. What the person
+  // reads in System Settings is `CFBundleDisplayName`, which is why that is the
+  // name the panels use.
   const entries: Record<string, string | boolean | number> = {
     CFBundleDevelopmentRegion: "en",
     CFBundleDisplayName: productName,
@@ -357,14 +379,7 @@ function infoPlist(version: string, pluginRevision: string): string {
     CFBundleVersion: version,
     LSMinimumSystemVersion: minimumSystemVersion,
     LSUIElement: true,
-    NSAppleEventsUsageDescription:
-      "Opensteer sends messages in Messages when you let agents use it.",
-    NSCalendarsFullAccessUsageDescription:
-      "Opensteer uses your calendars when you let agents read or change them.",
-    NSContactsUsageDescription: "Opensteer reads your contacts when you let agents use them.",
     NSHighResolutionCapable: true,
-    NSRemindersFullAccessUsageDescription:
-      "Opensteer uses your reminders when you let agents read or change them.",
     NSSupportsAutomaticTermination: false,
     NSSupportsSuddenTermination: false,
     // What the installer compares before the version: a build between
@@ -434,40 +449,17 @@ function plist(body: string): string {
   );
 }
 
-/**
- * Under the hardened runtime macOS denies Apple events (sending in Messages),
- * Contacts and Calendars (which also covers Reminders) to an app that does not
- * claim them, whatever the person allows. Full Disk Access needs no claim. A
- * development build is not hardened and needs none.
- */
-const hardenedRuntimeEntitlements = [
-  "com.apple.security.automation.apple-events",
-  "com.apple.security.personal-information.addressbook",
-  "com.apple.security.personal-information.calendars",
-] as const;
-
 async function signCode(
   target: string,
   identifier: string,
   identity: string | undefined,
-  useHelperEntitlements = false,
 ): Promise<void> {
-  const entitlements = identity && useHelperEntitlements ? entitlementsPath : null;
-  if (entitlements) {
-    await mkdir(path.dirname(entitlements), { mode: 0o755, recursive: true });
-    await writeFile(
-      entitlements,
-      plist(hardenedRuntimeEntitlements.map((key) => `\t<key>${key}</key>\n\t<true/>`).join("\n")),
-      { encoding: "utf8", mode: 0o644 },
-    );
-  }
   await run("/usr/bin/codesign", [
     "--force",
     ...signingKeychainArguments(),
     "--sign",
     identity ?? "-",
     ...(identity ? ["--timestamp", "--options", "runtime"] : []),
-    ...(entitlements ? ["--entitlements", entitlements] : []),
     "--identifier",
     identifier,
     target,
@@ -496,51 +488,6 @@ async function manifestVersion(manifestPath: string): Promise<string> {
   return typeof manifest === "object" && manifest !== null && "version" in manifest
     ? String((manifest as { version: unknown }).version)
     : "";
-}
-
-/**
- * Build the helper icon from its own mark, the Opensteer circle with a pointer
- * badge: System Settings lists the helper beside Opensteer itself, and two
- * identical icons there are how a person switches on the wrong one.
- */
-async function writeAppIcon(destination: string): Promise<void> {
-  const iconset = `${destination}.iconset`;
-  await rm(iconset, { force: true, recursive: true });
-  await mkdir(iconset, { mode: 0o755, recursive: true });
-  const master = path.join(iconset, "icon_512x512@2x.png");
-  await run(
-    "/usr/bin/sips",
-    [
-      "-z",
-      "1024",
-      "1024",
-      path.join(repositoryRoot, "apps/web/public/computer-use.png"),
-      "--out",
-      master,
-    ],
-    repositoryRoot,
-    "ignore",
-  );
-  for (const [name, size] of [
-    ["icon_16x16", 16],
-    ["icon_16x16@2x", 32],
-    ["icon_32x32", 32],
-    ["icon_32x32@2x", 64],
-    ["icon_128x128", 128],
-    ["icon_128x128@2x", 256],
-    ["icon_256x256", 256],
-    ["icon_256x256@2x", 512],
-    ["icon_512x512", 512],
-  ] as const) {
-    await run(
-      "/usr/bin/sips",
-      ["-z", String(size), String(size), master, "--out", path.join(iconset, `${name}.png`)],
-      repositoryRoot,
-      "ignore",
-    );
-  }
-  await run("/usr/bin/iconutil", ["-c", "icns", iconset, "-o", destination]);
-  await rm(iconset, { force: true, recursive: true });
 }
 
 async function run(

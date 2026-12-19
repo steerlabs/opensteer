@@ -45,6 +45,9 @@ import {
   browserSessionAccountGrantMigrationName,
   taskGroupOrderMigrationName,
   taskGroupPinsMigrationName,
+  builtinPluginToolsMigrationName,
+  pluginInstallationsMigrationName,
+  builtinToolsContractMigrationName,
   taskGroupsMigrationName,
   usageLimitRecoveryMigrationName,
   messagePhaseMigrationName,
@@ -375,6 +378,9 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: messagePhaseMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
     { migrationName: interruptedRunsNotNewsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: builtinPluginToolsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginInstallationsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: builtinToolsContractMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   const store = new PluginAgentStore(database);

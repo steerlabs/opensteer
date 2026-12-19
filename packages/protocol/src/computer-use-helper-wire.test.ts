@@ -90,14 +90,12 @@ describe("helper wire fixture", () => {
   it("speaks the protocol version this package declares", () => {
     const hello = ComputerUseHelloResultSchema.parse(fixture.results.hello);
     expect(hello.protocolVersion, regenerateHint).toBe(computerUseHelperProtocolVersion);
-    expect(hello.minProtocolVersion, regenerateHint).toBe(11);
+    expect(hello.minProtocolVersion, regenerateHint).toBe(computerUseHelperProtocolVersion);
     expect(hello.routes?.windowGroups, regenerateHint).toBe(true);
   });
 
   it("parses every request the helper reads, each under its own method", () => {
     expect(Object.keys(fixture.requests).sort()).toEqual([
-      "data.invoke",
-      "data.request",
       "display.attach",
       "display.demand",
       "display.input",
@@ -106,8 +104,6 @@ describe("helper wire fixture", () => {
       "display.resolve",
       "display.start",
       "display.stop",
-      "imessage.poll",
-      "imessage.send",
       "permissions.request",
       "session.act",
       "session.bind",

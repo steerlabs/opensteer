@@ -6844,7 +6844,10 @@ class MockHostState {
       catalog.addNative({
         tabId,
         kind: "plugin",
-        computerId: plugin.server?.computerId ?? mockMessagesRunnerId,
+        computerId:
+          plugin.server?.installations?.[0]?.deviceId ??
+          plugin.server?.computerId ??
+          mockMessagesRunnerId,
         title: plugin.name,
         pluginId: plugin.id,
         openedBy: "person",

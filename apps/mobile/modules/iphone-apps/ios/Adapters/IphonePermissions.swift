@@ -46,7 +46,7 @@ final class IphonePermissions {
   }
   @MainActor
   func all() -> [String: IphonePermission] {
-    Dictionary(uniqueKeysWithValues: InvokeRules.apps.map { ($0, current($0)) })
+    Dictionary(uniqueKeysWithValues: PluginRules.apps.map { ($0, current($0)) })
   }
   @MainActor
   func request(_ app: String) async -> IphonePermission {

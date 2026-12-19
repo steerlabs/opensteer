@@ -148,6 +148,21 @@ export const heldRequestStopCauseMigrationName = "0216_held_request_stop_cause";
 export const browserSessionAccountGrantMigrationName = "0218_browser_session_account_grant";
 import { applyUnifiedPhones, unifiedPhonesMigrationName } from "./unified-phones-migration.js";
 export { unifiedPhonesMigrationName } from "./unified-phones-migration.js";
+import {
+  applyBuiltinPluginTools,
+  builtinPluginToolsMigrationName,
+} from "./builtin-plugin-tools-migration.js";
+export { builtinPluginToolsMigrationName };
+import {
+  applyPluginInstallations,
+  pluginInstallationsMigrationName,
+} from "./plugin-installations-migration.js";
+export { pluginInstallationsMigrationName };
+import {
+  applyBuiltinToolsContract,
+  builtinToolsContractMigrationName,
+} from "./builtin-tools-contract-migration.js";
+export { builtinToolsContractMigrationName };
 import { applyTaskGroupOrder, taskGroupOrderMigrationName } from "./task-group-order-migration.js";
 import { applyTaskGroupPins, taskGroupPinsMigrationName } from "./task-group-pins-migration.js";
 import { applyTaskGroups, taskGroupsMigrationName } from "./task-groups-migration.js";
@@ -1851,6 +1866,9 @@ export function migrationProvider(options?: {
                   }
                 },
               },
+              [builtinPluginToolsMigrationName]: { up: applyBuiltinPluginTools },
+              [pluginInstallationsMigrationName]: { up: applyPluginInstallations },
+              [builtinToolsContractMigrationName]: { up: applyBuiltinToolsContract },
             }
           : {}),
       };

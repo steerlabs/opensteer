@@ -3,6 +3,7 @@ import { act, useId, useEffect, type ReactNode } from "react";
 import { readAsDrawn } from "./read-as-drawn.test-support.js";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import { DeviceIdSchema } from "@opensteer/core";
 import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
 import { hostApi } from "@opensteer/protocol";
 import { HostClientRequestError, type HostClient } from "@opensteer/client/host";
@@ -675,6 +676,7 @@ it.each(["ios", "android"])(
     state.os = os;
     await open("messaging");
     const pluginId = "camera";
+    const deviceId = DeviceIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111");
     const secrets = [
       { name: "PASSWORD", title: "Camera password", stored: true },
       { name: "TOKEN", title: "Token", stored: true },
@@ -682,8 +684,8 @@ it.each(["ios", "android"])(
     Object.defineProperty(host, "rpc", {
       value: {
         ...host.rpc,
-        "plugins.server.secrets.list": async (input: { pluginId: string }) => {
-          expect(input).toEqual({ pluginId });
+        "plugins.server.secrets.list": async (input: { pluginId: string; deviceId?: string }) => {
+          expect(input).toEqual({ pluginId, deviceId });
           return { ok: true, data: { secrets } };
         },
       },
@@ -698,9 +700,19 @@ it.each(["ios", "android"])(
           computerId: null,
           state: "running",
           kind: "launch",
+          multiple: true,
           desiredState: "running",
           lastError: null,
           secretCount: secrets.length,
+          installations: [
+            {
+              deviceId,
+              state: "running",
+              desiredState: "running",
+              lastError: null,
+              version: 1,
+            },
+          ],
         },
       });
       return (
@@ -734,6 +746,7 @@ it.each(["ios", "android"])(
       expect.objectContaining({
         type: "plugins.server.secrets.set",
         pluginId,
+        deviceId,
         secrets: { PASSWORD: "new-secret" },
       }),
     );

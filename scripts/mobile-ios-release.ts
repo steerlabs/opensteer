@@ -213,13 +213,13 @@ const ROOT_BUILD_INPUTS = [
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
   "patches",
-  "scripts/generate-apple-data-contracts.ts",
+  "scripts/generate-apple-data-tools.ts",
 ] as const;
 
 /**
  * Folders the build reads that no workspace dependency reaches: the dictation pod
  * (`plugins/with-dictation.cjs`, `fingerprint.config.cjs`) and the catalogs the Apple data
- * contracts are generated from (`scripts/generate-apple-data-contracts.ts`). A test keeps this in
+ * tool lists are generated from (`scripts/generate-apple-data-tools.ts`). A test keeps this in
  * step with those files.
  */
 export const BUILD_INPUT_PACKAGES = [

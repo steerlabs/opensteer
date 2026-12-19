@@ -1,13 +1,14 @@
 import Foundation
 
-/// A 4-byte big-endian length followed by UTF-8 JSON, at most
-/// `passwordsBrokerMaxFrameBytes` (256 KiB), as `packages/protocol` declares.
+/// A 4-byte big-endian length followed by UTF-8 JSON, at most the size
+/// `packages/protocol` declares for the helper: 256 KiB
+/// (`passwordsBrokerMaxFrameBytes`) unless the helper's own protocol allows more.
 public enum Frame {
   public static let maxBytes = 256 * 1_024
 
   /// A payload the broker itself cannot frame is a bug in the broker, so this
   /// throws rather than truncating.
-  public static func encode(_ payload: Data) throws -> Data {
+  public static func encode(_ payload: Data, maxBytes: Int = maxBytes) throws -> Data {
     guard payload.count <= maxBytes else { throw FrameError.oversize(payload.count) }
     var framed = Data(capacity: payload.count + 4)
     let length = UInt32(payload.count)
@@ -28,10 +29,13 @@ public enum FrameError: Error, Equatable {
 
 /// Accumulates bytes off the socket and yields whole frames.
 public struct FrameDecoder {
+  private let maxBytes: Int
   private var buffer = Data()
   private var failed = false
 
-  public init() {}
+  public init(maxBytes: Int = Frame.maxBytes) {
+    self.maxBytes = maxBytes
+  }
 
   public mutating func append(_ bytes: Data) {
     buffer.append(bytes)
@@ -41,13 +45,13 @@ public struct FrameDecoder {
   /// as an announced length is too large, before any of its body is held,
   /// and stays failed.
   public mutating func next() throws -> Data? {
-    if failed { throw FrameError.oversize(Frame.maxBytes + 1) }
+    if failed { throw FrameError.oversize(maxBytes + 1) }
     guard buffer.count >= 4 else { return nil }
     let start = buffer.startIndex
     let length =
       (Int(buffer[start]) << 24) | (Int(buffer[start + 1]) << 16) | (Int(buffer[start + 2]) << 8)
       | Int(buffer[start + 3])
-    guard length <= Frame.maxBytes else {
+    guard length <= maxBytes else {
       failed = true
       buffer = Data()
       throw FrameError.oversize(length)

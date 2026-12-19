@@ -117,7 +117,11 @@ export function PluginPage({ pluginId, editor }: { readonly pluginId: string; ed
       {editor && target && !data && error ? (
         <>
           <SectionHeader title={target.name} />
-          <PluginRules editor={editor} plugin={target} initial={params.get("account")} />
+          <PluginRules
+            editor={editor}
+            plugin={target}
+            initial={params.get("device") ?? params.get("account")}
+          />
         </>
       ) : null}
       <EngineNotice engine={data ? null : engine} />
@@ -127,7 +131,11 @@ export function PluginPage({ pluginId, editor }: { readonly pluginId: string; ed
           access={
             editor ? (
               target ? (
-                <PluginRules editor={editor} plugin={target} initial={params.get("account")} />
+                <PluginRules
+                  editor={editor}
+                  plugin={target}
+                  initial={params.get("device") ?? params.get("account")}
+                />
               ) : null
             ) : (
               <AccessSection data={data} />

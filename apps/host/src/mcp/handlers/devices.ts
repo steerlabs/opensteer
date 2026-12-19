@@ -656,7 +656,6 @@ export class DeviceToolHandlers {
                 (!ask.computerId || d.id === ask.computerId),
             )
             .map((p) => ({
-              operations: p.config.operations,
               target: {
                 kind: "plugin" as const,
                 pluginId: p.id,
@@ -668,9 +667,18 @@ export class DeviceToolHandlers {
           throw refused("bad_request", "Name one device that offers this plugin with computerId.");
         const choice = choices[0]!;
         target = choice.target;
+        const discovered = await this.#access.database
+          .selectFrom("integrationConnections")
+          .select("builtinOperations")
+          .where("deviceId", "=", choice.target.source.deviceId)
+          .where("ownerUserId", "=", caller.userId)
+          .where("integrationDefinitionId", "=", choice.target.pluginId)
+          .where("connectionKind", "=", "computer")
+          .where("status", "!=", "revoked")
+          .executeTakeFirst();
         // This older input names a level, not an operation. Any tool of that level
         // suffices, but a read-only grant must never advertise a writable plugin.
-        for (const item of choice.operations) {
+        for (const item of discovered?.builtinOperations ?? []) {
           const readOnly = item.effect === "read";
           if (readOnly !== (ask.access === "read")) continue;
           operation = { name: item.name, readOnly };

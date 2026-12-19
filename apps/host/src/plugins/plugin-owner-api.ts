@@ -109,13 +109,10 @@ type Service = Pick<
 export interface PluginOwnerApiOptions {
   readonly service: Service;
   /** Every change to which parts a plugin has. */
-  readonly publisher: Pick<
-    PluginPublisher,
-    "publish" | "install" | "activate" | "remove" | "place"
-  >;
+  readonly publisher: Pick<PluginPublisher, "publish" | "install" | "activate" | "remove">;
   /** The inventory every plugin list, screen and version list reads. */
   readonly catalogue: Pick<PluginCatalogue, "list" | "row" | "detail" | "versions">;
-  readonly plugins: Pick<PluginStore, "get" | "rename" | "installedCatalogIds">;
+  readonly plugins: Pick<PluginStore, "get" | "rename" | "inventoryPage" | "installedCatalogIds">;
   /** The defaults this Home ships that the person does not have, which the catalog lists first. */
   readonly defaultCatalog?: (owner: UserId, search?: string) => Promise<readonly DefaultPlugin[]>;
   /** Who a page is shared with, and its cloud copy. */
@@ -123,7 +120,10 @@ export interface PluginOwnerApiOptions {
     PluginHosting,
     "grantAccess" | "revokeAccess" | "deploy" | "cancel" | "remove" | "logs" | "inspect" | "exec"
   >;
-  readonly server: Pick<ServerPart, "start" | "stop" | "secrets">;
+  readonly server: Pick<
+    ServerPart,
+    "start" | "stop" | "secrets" | "install" | "uninstall" | "selectInstallation"
+  >;
   readonly pages?: Pick<PluginPages, "view">;
   readonly webhooks?: {
     service: Pick<PluginService, "webhook" | "readStream">;
@@ -311,7 +311,11 @@ export class PluginOwnerApi {
       "plugins.server.secrets.list": async (input, context) => {
         const session = await this.#owner(context);
         return rpcSuccess({
-          secrets: await this.#options.server.secrets.list(session.user.id, input.pluginId),
+          secrets: await this.#options.server.secrets.list(
+            session.user.id,
+            input.pluginId,
+            input.deviceId,
+          ),
         });
       },
       "plugins.get": async (input, context) => {
@@ -653,6 +657,11 @@ export class PluginOwnerApi {
           ...asOwner,
           command,
           pluginId: command.pluginId,
+          installationId: await server.selectInstallation(
+            userId,
+            command.pluginId,
+            command.deviceId,
+          ),
           secrets: command.secrets,
         });
         this.#options.changed(userId, { pluginIds: [command.pluginId] });
@@ -660,12 +669,37 @@ export class PluginOwnerApi {
       case "plugins.server.start":
       case "plugins.server.stop": {
         // The part announces its own change.
-        const input = { ...context, command, pluginId: command.pluginId };
+        const input = {
+          ...context,
+          command,
+          pluginId: command.pluginId,
+          installationId: await server.selectInstallation(
+            userId,
+            command.pluginId,
+            command.deviceId,
+          ),
+        };
         await (command.type === "plugins.server.start" ? server.start(input) : server.stop(input));
         return { type: command.type };
       }
-      case "plugins.server.place":
-        return { type: command.type, ...(await publisher.place(context, command)) };
+      case "plugins.server.install":
+        return {
+          type: command.type,
+          ...(await server.install({
+            ...context,
+            command,
+            pluginId: command.pluginId,
+            deviceId: command.deviceId,
+          })),
+        };
+      case "plugins.server.uninstall":
+        await server.uninstall({
+          ...context,
+          command,
+          pluginId: command.pluginId,
+          deviceId: command.deviceId,
+        });
+        return { type: command.type };
       case "plugins.hosted.exec":
         return hosting.exec(actor, command);
       case "plugins.hosted.inspect":
@@ -689,9 +723,12 @@ export class PluginOwnerApi {
       case "plugins.access.set": {
         // A server's tools list under its provider name; access is the plugin's.
         const pluginId = command.pluginId.startsWith("app_server_")
-          ? (await this.#options.catalogue.list(userId, {}, undefined, 500)).items.find(
-              (row) => row.provider === command.pluginId,
-            )?.summary.id
+          ? (
+              await this.#options.plugins.inventoryPage(userId, {
+                serverProviderId: command.pluginId.slice("app_server_".length),
+                limit: 1,
+              })
+            ).items[0]?.id
           : command.pluginId;
         if (!pluginId) throw notFound();
         const { narrowed, accessChanged } = await settings.setAccess(
@@ -911,7 +948,8 @@ export const pluginCommandsAdmittedAtEffect: ReadonlySet<string> = new Set([
   "plugins.share.revoke",
   "plugins.schedule.configure",
   "plugins.connection.set",
-  "plugins.server.place",
+  "plugins.server.install",
+  "plugins.server.uninstall",
   "plugins.hosted.exec",
   "plugins.hosted.inspect",
   "plugins.hosted.deploy",
@@ -950,7 +988,8 @@ const queuedForPerson: ReadonlySet<string> = new Set([
   "plugins.version.activate",
   "plugins.server.start",
   "plugins.server.stop",
-  "plugins.server.place",
+  "plugins.server.install",
+  "plugins.server.uninstall",
   "plugins.hosted.deploy",
   "plugins.hosted.cancel",
   "plugins.hosted.remove",

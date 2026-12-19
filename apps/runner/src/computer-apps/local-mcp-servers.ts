@@ -27,6 +27,12 @@ import {
 } from "@opensteer/protocol";
 import type { HostTransport } from "@opensteer/runner-client";
 
+import {
+  BuiltinPluginTransport,
+  type BuiltinPlugins,
+  type BuiltinSessionOptions,
+} from "./builtin-plugins.js";
+
 export type LocalMcpFrame =
   | { readonly type: "runner.integrations.plugin-data.removed"; readonly pluginId: string }
   | Pick<RunnerIntegrationsMcpOpened, "sessionId" | "type">
@@ -60,6 +66,11 @@ interface Session {
   unsent: number;
 }
 
+const noBuiltinOptions: BuiltinSessionOptions = {
+  files: undefined,
+  permissionRequired: () => undefined,
+};
+
 interface Opening {
   readonly pluginId: string | undefined;
   cancelled: boolean;
@@ -71,7 +82,9 @@ interface Opening {
  *
  * The Host is each server's MCP client; this carries the JSON-RPC messages of
  * one session to and from the program it started — or the server on its own
- * loopback — without reading them. The authenticated Host admits the launch.
+ * loopback — without reading them. A plugin that comes with the computer has
+ * no program: its messages go to the app that serves it (`builtin-plugins.ts`).
+ * The authenticated Host admits the launch.
  * The executor checks that a packaged launch matches the package it runs.
  */
 export class LocalMcpServers {
@@ -83,19 +96,29 @@ export class LocalMcpServers {
   /** Bumped by every attach and detach; work begun under another one stops. */
   #generation = 0;
   #send: ((frame: LocalMcpFrame) => Promise<void>) | undefined;
+  readonly #builtin: BuiltinPlugins | undefined;
+  #builtinOptions: BuiltinSessionOptions = noBuiltinOptions;
   #attachedHostTransport: HostTransport | undefined;
 
   constructor(
     options: {
       readonly stateDirectory?: string;
       readonly hostTransport?: HostTransport;
+      /** The plugins that come with this computer, where it has any. */
+      readonly builtin?: BuiltinPlugins;
     } = {},
   ) {
+    this.#builtin = options.builtin;
     this.#stateDirectory = options.stateDirectory;
     this.#hostTransport = options.hostTransport;
   }
-  attach(send: (frame: LocalMcpFrame) => Promise<void>, hostTransport?: HostTransport): void {
+  attach(
+    send: (frame: LocalMcpFrame) => Promise<void>,
+    hostTransport?: HostTransport,
+    builtinOptions: BuiltinSessionOptions = noBuiltinOptions,
+  ): void {
     this.detach();
+    this.#builtinOptions = builtinOptions;
     this.#send = send;
     this.#attachedHostTransport = hostTransport;
   }
@@ -124,7 +147,11 @@ export class LocalMcpServers {
       await this.#closed(sessionId, "failed", capacitySentence);
       return;
     }
-    const opening = { pluginId: frame.launch.pluginId, cancelled: false, done: Promise.resolve() };
+    const opening = {
+      pluginId: frame.launch.type === "builtin" ? undefined : frame.launch.pluginId,
+      cancelled: false,
+      done: Promise.resolve(),
+    };
     this.#opening.set(sessionId, opening);
     opening.done = this.#open(frame, opening);
     try {
@@ -138,7 +165,18 @@ export class LocalMcpServers {
     const generation = this.#generation;
     const cancelled = () => opening.cancelled || generation !== this.#generation;
     let releasePackage: (() => Promise<void>) | undefined;
-    let launch = frame.launch;
+    if (frame.launch.type === "builtin") {
+      const { pluginId } = frame.launch;
+      if (!this.#builtin?.has(pluginId)) {
+        await this.#closed(frame.sessionId, "unapproved", "No such plugin is available.");
+        return;
+      }
+      const transport = new BuiltinPluginTransport(pluginId, this.#builtin, this.#builtinOptions);
+      // No package and no data folder: removing a plugin never concerns it.
+      await this.#run(frame.sessionId, transport, generation, undefined, undefined);
+      return;
+    }
+    let launch: ProgramLaunch = frame.launch;
     if (launch.packageDigest) {
       try {
         if (!this.#stateDirectory || !launch.pluginId)
@@ -177,52 +215,59 @@ export class LocalMcpServers {
       await releasePackage?.();
       return;
     }
-    const transport = launchTransport(launch);
+    await this.#run(
+      frame.sessionId,
+      launchTransport(launch),
+      generation,
+      frame.launch.pluginId,
+      releasePackage,
+    );
+  }
+
+  /** Starts one session over its transport and says it opened. */
+  async #run(
+    sessionId: string,
+    transport: Session["transport"],
+    generation: number,
+    pluginId: string | undefined,
+    releasePackage: (() => Promise<void>) | undefined,
+  ): Promise<void> {
     const session: Session = {
-      pluginId: frame.launch.pluginId,
+      pluginId,
       releasePackage,
       closing: false,
       error: undefined,
       transport,
       unsent: 0,
     };
-    this.#sessions.set(frame.sessionId, session);
-    transport.onmessage = (message: JSONRPCMessage) =>
-      this.#relay(frame.sessionId, session, message);
+    this.#sessions.set(sessionId, session);
+    transport.onmessage = (message: JSONRPCMessage) => this.#relay(sessionId, session, message);
     transport.onerror = (error) => {
       session.error ??= error;
       // Framing and transport failures end the session. Merely remembering
       // them leaves the Host awaiting an answer from a broken, live process.
-      void this.#end(frame.sessionId, session, "failed", stoppedSentence(session)).catch(
-        () => undefined,
-      );
+      void this.#end(sessionId, session, "failed", stoppedSentence(session)).catch(() => undefined);
     };
     transport.onclose = () => {
-      if (this.#sessions.get(frame.sessionId) !== session) return;
-      this.#sessions.delete(frame.sessionId);
+      if (this.#sessions.get(sessionId) !== session) return;
+      this.#sessions.delete(sessionId);
       if (session.closing) return;
       // The program exited on its own; anything it started goes with it.
       session.closing = true;
-      void this.#reportExit(
-        frame.sessionId,
-        session,
-        generation,
-        "failed",
-        stoppedSentence(session),
-      );
+      void this.#reportExit(sessionId, session, generation, "failed", stoppedSentence(session));
     };
     try {
       await transport.start();
     } catch (error) {
       session.error ??= error instanceof Error ? error : new Error(String(error));
-      await this.#end(frame.sessionId, session, "failed", stoppedSentence(session));
+      await this.#end(sessionId, session, "failed", stoppedSentence(session));
       return;
     }
     if (generation !== this.#generation || session.closing) {
       await transport.close().catch(() => undefined);
       return;
     }
-    await this.#emit({ sessionId: frame.sessionId, type: "runner.integrations.mcp.opened" });
+    await this.#emit({ sessionId, type: "runner.integrations.mcp.opened" });
   }
 
   /**
@@ -363,11 +408,14 @@ export class LocalMcpServers {
   }
 }
 
+/** A launch this computer starts or reaches itself, as against a plugin that comes with it. */
+type ProgramLaunch = Exclude<LocalMcpLaunch, { readonly type: "builtin" }>;
+
 export function resolvePluginLaunch(
-  launch: LocalMcpLaunch,
+  launch: ProgramLaunch,
   root: string,
   data: string,
-): LocalMcpLaunch {
+): ProgramLaunch {
   if (launch.type !== "stdio") return launch;
   const expand = (value: string) =>
     value.replaceAll("${PLUGIN_ROOT}", root).replaceAll("${PLUGIN_DATA}", data);
@@ -390,7 +438,7 @@ export function resolvePluginLaunch(
  * the environment slots the registration declares.
  */
 export function requireRegisteredLaunch(
-  launch: LocalMcpLaunch,
+  launch: ProgramLaunch,
   registered: LocalServerPackageServer,
 ): void {
   const matches = (() => {
@@ -416,7 +464,7 @@ export function requireRegisteredLaunch(
   if (!matches) throw new Error("This launch is not the one its package registers.");
 }
 
-function launchTransport(launch: LocalMcpLaunch): Session["transport"] {
+function launchTransport(launch: ProgramLaunch): Session["transport"] {
   if (launch.type === "stdio") return new ProgramTransport(launch);
   const url = new URL(launch.url);
   // The schema holds this already; a launch that reaches past this computer

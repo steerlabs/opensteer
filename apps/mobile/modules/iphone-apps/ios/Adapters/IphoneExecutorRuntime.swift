@@ -21,6 +21,10 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
   private var identity: PersistedIphoneIdentity?
   private var gate: AdmissionGate?
   private var dispatcher: IphoneDispatch?
+  private var mcpSessions: IphoneMcpSessions?
+  private static var appVersion: String {
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+  }
   private var revision = 0
   private var foreground = false
   private var connection = "none"
@@ -104,7 +108,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
       "deviceName": UIDevice.current.name, "enrollment": enrollment,
       "connection": connection, "retryAt": retryAt, "issue": issue.map(Self.issueCode),
       "issueMessage": issueMessage,
-      "permissions": Dictionary(uniqueKeysWithValues: InvokeRules.apps.map { ($0, (permissionStates[$0] ?? .notDetermined).rawValue) }),
+      "permissions": Dictionary(uniqueKeysWithValues: PluginRules.apps.map { ($0, (permissionStates[$0] ?? .notDetermined).rawValue) }),
       "locationAccuracy": locationAccuracy,
       "removedFrom": (try? storage?.removedFrom()).flatMap { $0 }.map {
         ["deploymentId": $0.deploymentId, "deploymentName": $0.deploymentName]
@@ -151,8 +155,10 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
       if let loaded {
         let authority = AdmissionGate(runnerId: loaded.runnerId, bootId: bootId, clock: clock)
         gate = authority
-        dispatcher = IphoneDispatch(gate: authority, clock: clock, providers: providers,
+        let dispatch = IphoneDispatch(gate: authority, clock: clock, providers: providers,
           onWorkChange: { [weak self] in self?.publish() })
+        dispatcher = dispatch
+        mcpSessions = IphoneMcpSessions(dispatch: dispatch, serverVersion: Self.appVersion)
       }
       lock.unlock()
       publish()
@@ -190,6 +196,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     let background = backgroundTask; backgroundTask = .invalid
     let previousGeneration = gate?.generation
     gate?.activate()
+    mcpSessions?.detach(generation: previousGeneration)
     dispatcher?.cancelAll(generation: previousGeneration)
     let old = connectionTask
     connectionTask = nil
@@ -234,6 +241,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     lock.lock()
     guard !foreground, generation == gate?.generation else { lock.unlock(); return }
     gate?.expireBackground()
+    mcpSessions?.detach()
     dispatcher?.cancelAll()
     let task = backgroundTask; backgroundTask = .invalid
     connectionTask?.cancel(); connectionTask = nil
@@ -244,7 +252,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
 
   func terminate() {
     IphoneBrowserTransport.shared.offline(reason: "terminated")
-    lock.lock(); gate?.disconnect(); dispatcher?.cancelAll(); foreground = false; connectionTask?.cancel(); lock.unlock()
+    lock.lock(); gate?.disconnect(); mcpSessions?.detach(); dispatcher?.cancelAll(); foreground = false; connectionTask?.cancel(); lock.unlock()
     closeSockets()
   }
 
@@ -271,12 +279,14 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     }
     lock.lock()
     connectionTask?.cancel(); connectionTask = nil
-    gate?.disconnect(); dispatcher?.cancelAll()
+    gate?.disconnect(); mcpSessions?.detach(); dispatcher?.cancelAll()
     identity = loaded
     let authority = AdmissionGate(runnerId: prepared.runnerId, bootId: bootId, clock: clock)
     gate = authority
-    dispatcher = IphoneDispatch(gate: authority, clock: clock, providers: providers,
+    let dispatch = IphoneDispatch(gate: authority, clock: clock, providers: providers,
       onWorkChange: { [weak self] in self?.publish() })
+    dispatcher = dispatch
+    mcpSessions = IphoneMcpSessions(dispatch: dispatch, serverVersion: Self.appVersion)
     gate?.activate()
     issue = nil
     lock.unlock()
@@ -311,7 +321,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     guard identity?.state == .pending || identity?.state == .prepared else {
       lock.unlock(); throw IdentityStoreError.notPrepared
     }
-    gate?.activate(); dispatcher?.cancelAll()
+    gate?.activate(); mcpSessions?.detach(); dispatcher?.cancelAll()
     connectionTask?.cancel(); connectionTask = nil
     lock.unlock()
     guard let storage else { throw IdentityStoreError.notPrepared }
@@ -355,7 +365,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     var ids: [String: String?] = [:]
     let persisted = try storage.leave(issuedAt: ISO8601DateFormatter.leave.string(from: Date()), fence: {
       enrollmentStopped = true
-      gate?.disconnect(); dispatcher?.cancelAll()
+      gate?.disconnect(); mcpSessions?.detach(); dispatcher?.cancelAll()
       connectionTask?.cancel(); connectionTask = nil
       closeSockets()
       IphoneBrowserTransport.shared.offline(reason: "leaving")
@@ -393,9 +403,11 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     let ids: [String: String?] = ["deploymentId": identity?.deploymentId, "runnerId": identity?.runnerId]
     enrollmentStopped = true
     gate?.disconnect() // synchronous admission fence before any network await
+    mcpSessions?.detach()
     dispatcher?.cancelAll()
     connectionTask?.cancel(); connectionTask = nil
     dispatcher = nil
+    mcpSessions = nil
     connection = "stopped"; if issue != .removed { issue = nil }
     do {
       if identity != nil { identity = try storage?.markBrowserErasurePending() }
@@ -485,7 +497,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
   }
 
   func requestPermission(_ app: String) async throws -> String {
-    guard InvokeRules.apps.contains(app) else { throw IphoneRuntimeError.unsupported }
+    guard PluginRules.apps.contains(app) else { throw IphoneRuntimeError.unsupported }
     lock.lock(); let active = foreground; let authority = gate; let generation = gate?.generation; lock.unlock()
     guard active else { throw IphoneRuntimeError.notForeground }
     let state = await permissions.request(app)
@@ -520,7 +532,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
   }
 
   private func reconnect() {
-    lock.lock(); gate?.activate(); dispatcher?.cancelAll(); connectionTask?.cancel(); connectionTask = nil; lock.unlock()
+    lock.lock(); gate?.activate(); mcpSessions?.detach(); dispatcher?.cancelAll(); connectionTask?.cancel(); connectionTask = nil; lock.unlock()
     closeSockets(); connectIfNeeded()
   }
 
@@ -577,7 +589,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
             issue = .removed; issueMessage = failure.message
             _ = disconnect()
           } catch {
-            enrollmentStopped = true; gate?.disconnect(); dispatcher?.cancelAll()
+            enrollmentStopped = true; gate?.disconnect(); mcpSessions?.detach(); dispatcher?.cancelAll()
             issue = .failed; connection = "stopped"
             closeSockets()
           }
@@ -642,7 +654,10 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     defer {
       authority.detach(generation: generation)
       lock.lock()
-      if gate === authority { dispatcher?.cancelAll(generation: generation) }
+      if gate === authority {
+        mcpSessions?.detach(generation: generation)
+        dispatcher?.cancelAll(generation: generation)
+      }
       lock.unlock()
       closeSockets(only: session)
     }
@@ -667,7 +682,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     catch { throw IphoneConnectionFailure(.needsUpdate, violation: true) }
     let key = try storage!.runnerKey()
     let descriptor = IphoneProofs.descriptor(bootId: bootId, runnerId: initial.runnerId,
-      name: initial.name ?? "iPhone", runtimeVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0",
+      name: initial.name ?? "iPhone", runtimeVersion: Self.appVersion,
       browser: IphoneBrowserTransport.shared.browserDescriptor())
     let token = initial.state == .pending ? try storage!.enrollmentToken() : nil
     guard initial.state != .pending || token != nil else { throw IphoneConnectionFailure(.enrollmentRefused) }
@@ -971,11 +986,41 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
         let renewed = gate?.renew(fence: fence.tag, leaseSeconds: UInt64(max(0, Int(expiry.timeIntervalSince(now))))) ?? false
         lock.unlock()
         if !renewed { throw IphoneConnectionFailure(.hostUnreachable) }
+      // A Home from before `builtin-plugins-v1` still invokes these plugins and cancels what it
+      // invoked; it is told to update, and a cancel has nothing to stop.
       case "host.integrations.invoke":
-        Task { [weak self] in await self?.execute(frame, fence: fence, receivedAt: received.receivedAt,
-          generation: generation, session: session) }
+        if let requestId = frame["requestId"] as? String, !requestId.isEmpty {
+          try await send(IphoneWire.invokeRefused(fence, requestId: requestId), over: socket)
+        }
       case "host.integrations.cancel":
-        if let requestId = frame["requestId"] as? String { cancel(requestId) }
+        break
+      case "host.integrations.mcp.open":
+        let open = try IphoneWire.mcpOpen(frame, expected: fence)
+        if let reply = handleMcpOpen(open, generation: generation, session: session) {
+          try await send(reply, over: socket)
+        }
+      case "host.integrations.mcp.message":
+        let message = try IphoneWire.mcpMessage(frame, expected: fence)
+        if let pending = beginMcpMessage(message, generation: generation, session: session) {
+          Task { [weak self] in
+            guard let self else {
+              pending.sessions.abandon(pending.prepared)
+              return
+            }
+            await self.finishMcpMessage(
+              pending.sessions,
+              prepared: pending.prepared,
+              receivedAt: received.receivedAt,
+              generation: generation,
+              session: session
+            )
+          }
+        }
+      case "host.integrations.mcp.close":
+        let close = try IphoneWire.mcpClose(frame, expected: fence)
+        if let reply = handleMcpClose(close, generation: generation, session: session) {
+          try await send(reply, over: socket)
+        }
 
       default:
         throw IphoneConnectionFailure(.protocolError, violation: true)
@@ -984,26 +1029,60 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     return false
   }
 
-  private func cancel(_ requestId: String) {
-    lock.lock(); let dispatcher = self.dispatcher; lock.unlock()
-    dispatcher?.cancel(requestId)
+  private func handleMcpOpen(_ open: IphoneMcpOpen, generation: UInt64, session expected: URLSession) -> [String: Any]? {
+    lock.lock()
+    let sessions = self.mcpSessions
+    let live = gate?.generation == generation && gate?.currentFence == open.fence.tag &&
+      streamFence == open.fence && session === expected
+    lock.unlock()
+    guard live, let sessions else { return nil }
+    return sessions.open(open, gateGeneration: generation)
   }
 
-  private func execute(_ frame: [String: Any], fence: AuxiliaryFence, receivedAt: UInt64,
-    generation: UInt64, session expected: URLSession) async {
+  private func handleMcpClose(_ close: IphoneMcpClose, generation: UInt64, session expected: URLSession) -> [String: Any]? {
+    lock.lock()
+    let sessions = self.mcpSessions
+    let live = gate?.generation == generation && gate?.currentFence == close.fence.tag &&
+      streamFence == close.fence && session === expected
+    lock.unlock()
+    guard live, let sessions else { return nil }
+    return sessions.close(close)
+  }
+
+  private func beginMcpMessage(_ message: IphoneMcpMessage, generation: UInt64,
+    session expected: URLSession) -> (sessions: IphoneMcpSessions, prepared: PreparedMcpMessage)? {
+    lock.lock()
+    let sessions = self.mcpSessions
+    let live = gate?.generation == generation && gate?.currentFence == message.fence.tag &&
+      streamFence == message.fence && session === expected
+    lock.unlock()
+    guard live, let sessions, let prepared = sessions.prepareMessage(message) else { return nil }
+    return (sessions, prepared)
+  }
+
+  private func finishMcpMessage(_ sessions: IphoneMcpSessions, prepared: PreparedMcpMessage,
+    receivedAt: UInt64, generation: UInt64, session expected: URLSession) async {
     lock.lock()
     let socket = stream
-    let dispatcher = self.dispatcher
-    let live = gate?.generation == generation && gate?.currentFence == fence.tag &&
-      streamFence == fence && session === expected
-    let app = frame["definitionId"] as? String ?? ""
-    let permission = permissionStates[app] ?? .notDetermined
+    let live = gate?.generation == generation && gate?.currentFence == prepared.message.fence.tag &&
+      streamFence == prepared.message.fence && session === expected
     let name = identity?.name ?? "iPhone"
     lock.unlock()
-    guard live, let socket, let dispatcher else { return }
-    let result = await dispatcher.run(frame, fence: fence, receivedAt: receivedAt,
-      permission: permission, deviceName: name)
-    if let result, transportAlive(generation, session: expected) { try? await send(result, over: socket) }
+    guard live, let socket else {
+      sessions.abandon(prepared)
+      return
+    }
+    let reply = await sessions.execute(
+      prepared,
+      receivedAt: receivedAt,
+      permission: { [weak self] pluginId in
+        guard let self else { return .notDetermined }
+        self.lock.lock(); defer { self.lock.unlock() }
+        return self.permissionStates[pluginId] ?? .notDetermined
+      },
+      deviceName: name
+    )
+    if let reply, transportAlive(generation, session: expected) { try? await send(reply, over: socket) }
   }
 
   private func heartbeats(primary: URLSessionWebSocketTask, stream: URLSessionWebSocketTask,

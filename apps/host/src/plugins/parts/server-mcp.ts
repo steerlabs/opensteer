@@ -108,7 +108,8 @@ export class RunnerMcpTransport implements Transport {
     const admitted = await this.#hub.withDeviceAdmission(this.#target.deviceId, async () => {
       this.#abandoned.signal.throwIfAborted();
       await this.#target.authorize();
-      await this.#hub.requireAgentAccess(this.#target.runnerId);
+      if (this.#target.launch.type !== "builtin")
+        await this.#hub.requireAgentAccess(this.#target.runnerId);
       this.#abandoned.signal.throwIfAborted();
       return {
         opening: this.#hub.openMcpSession({
@@ -154,8 +155,7 @@ export class RunnerMcpTransport implements Transport {
       "method" in message && message.method === "tools/call" ? this.handoffToolCall : undefined;
     // The SDK builds messages with fields left `undefined`, which JSON drops:
     // what the computer is sent is the JSON the message is.
-    await this.#hub.withRunnerAdmission(this.#target.runnerId, async () => {
-      await this.#hub.requireAgentAccess(this.#target.runnerId);
+    const transmit = async () => {
       const payload = JSON.parse(JSON.stringify(message)) as HostIntegrationsMcpMessage["message"];
       const send = async () => {
         if (!this.#session || this.#closed) {
@@ -165,6 +165,17 @@ export class RunnerMcpTransport implements Transport {
       };
       if (handoff) await handoff(send);
       else await send();
+    };
+    // Built-ins list metadata independently of Run tasks. Their call handoff takes device
+    // admission itself, including the Runner turn, with the plugin's own access rule.
+    if (this.#target.launch.type === "builtin") {
+      if ("method" in message && message.method === "tools/call" && !handoff)
+        throw refused("forbidden", "Missing device tool authorization.");
+      return transmit();
+    }
+    await this.#hub.withRunnerAdmission(this.#target.runnerId, async () => {
+      await this.#hub.requireAgentAccess(this.#target.runnerId);
+      await transmit();
     });
   }
 
@@ -393,8 +404,8 @@ interface Session {
   readonly answered: () => void;
 }
 
-const keyFor = ({ pluginId, runnerId, generation }: ServerGeneration) =>
-  JSON.stringify([pluginId, runnerId, generation]);
+const keyFor = ({ installationId, runnerId, generation }: ServerGeneration) =>
+  JSON.stringify([installationId, runnerId, generation]);
 
 /** Each connection to an upstream MCP server uses the same client, catalogue and call path. */
 export class ServerMcp {

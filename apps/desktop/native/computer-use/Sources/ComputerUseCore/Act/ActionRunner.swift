@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
-import OpensteerAppleData
+import OpensteerHelperWire
 
 struct InputCalls {
   typealias Gate = @Sendable () throws -> Void

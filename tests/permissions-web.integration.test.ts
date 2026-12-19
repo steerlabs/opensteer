@@ -44,7 +44,6 @@ import {
 } from "../apps/host/src/runtime/computer-apps.test-support.js";
 import { ComputerUseHandler } from "../apps/runner/src/computer-apps/computer-use-handler.js";
 import { computerAppProviders } from "../apps/runner/src/computer-apps/registry.js";
-import { createHelperAppProvider } from "../apps/runner/src/index.js";
 import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
 import {
   apps,
@@ -87,6 +86,7 @@ async function openHome({ onTestFinished }: TestContext) {
   const caller = keep(
     await connectCallerMachine(host, {
       name: "Home Mac",
+      builtinPlugins: true,
       token: host.hostingRunnerEnrollmentToken,
       computerTool: 1,
       integrations: { platform: "darwin", protocolVersion: 6 },
@@ -102,6 +102,7 @@ async function openHome({ onTestFinished }: TestContext) {
   const mac = keep(
     await connectTargetMachine(host, {
       name: "Studio Mac",
+      builtinPlugins: true,
       fullDiskAccess: true,
       token: await enrollmentToken(host, {
         allowedModules: ["integrations", "shell"],
@@ -123,7 +124,11 @@ async function openHome({ onTestFinished }: TestContext) {
       computerAppProviders("darwin", {
         computerUsePermissions: () => computerUse.permissions(),
         helperData: helper.port,
-      }),
+      }).map((provider) =>
+        provider.definitionId === "apple-calendar" || provider.definitionId === "apple-reminders"
+          ? helper.provider(provider.definitionId)
+          : provider,
+      ),
       500,
       { computerUse },
     ),
@@ -132,12 +137,7 @@ async function openHome({ onTestFinished }: TestContext) {
   main.grants.calendars = "granted";
   main.answer = () => ({ events: [], nextCursor: null });
   keep(
-    await attachIntegrations(
-      host.hostPort,
-      caller.primary,
-      [createHelperAppProvider("apple-calendar", main.port)],
-      500,
-    ),
+    await attachIntegrations(host.hostPort, caller.primary, [main.provider("apple-calendar")], 500),
   );
   const enrolled = await testRpcData(
     host.origin,
@@ -156,7 +156,7 @@ async function openHome({ onTestFinished }: TestContext) {
     host.hostPort,
     RunnerDescriptorSchema.parse({
       bootId: "rbt_" + randomUUID(),
-      capabilities: [],
+      capabilities: ["builtin-plugins-v1"],
       device: { form: "phone", platform: "ios" },
       modules: { integrations: { platform: "ios", protocolVersion: 2 } },
       name: "My iPhone",
@@ -173,14 +173,7 @@ async function openHome({ onTestFinished }: TestContext) {
   const mobile = scriptedHelper();
   mobile.grants.calendars = "granted";
   mobile.answer = () => ({ events: [], nextCursor: null });
-  keep(
-    await attachIntegrations(
-      host.hostPort,
-      phone,
-      [createHelperAppProvider("apple-calendar", mobile.port)],
-      500,
-    ),
-  );
+  keep(await attachIntegrations(host.hostPort, phone, [mobile.provider("apple-calendar")], 500));
   const browser = keep(await chromium.launch({ headless: true }));
   const context = await browser.newContext({
     baseURL: host.origin.href,

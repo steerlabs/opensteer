@@ -2,11 +2,11 @@
  * Driver Protocol v12: the OS-neutral contract between Opensteer desktop and a
  * native computer-use driver.
  *
- * Protocol 11 is the signed Swift helper's protocol and stays exactly as it is
- * (`computer-use.ts`); a Mac keeps speaking it. Protocol 12 is what the Windows
- * and Linux drivers (`opensteer-computer-use[.exe]`) speak, and what Desktop
- * translates a Mac helper's protocol-11 answers into, so everything above the
- * driver reads one honest description of the computer:
+ * The signed Swift helper on a Mac keeps its own protocol
+ * (`computerUseHelperProtocolVersion` in `computer-use.ts`). Protocol 12 is
+ * what the Windows and Linux drivers (`opensteer-computer-use[.exe]`) speak,
+ * and what Desktop translates a Mac helper's answers into, so everything above
+ * the driver reads one honest description of the computer:
  *
  * - which **backend** drives it (`macos`, `windows`, `linux-x11`,
  *   `linux-wayland`);
@@ -101,7 +101,7 @@ export * from "./computer-use-desktop.js";
 
 /** The driver protocol this package declares. */
 export const computerUseDriverProtocolVersion = 12;
-/** The Mac helper's protocol, which Desktop adapts to v12 and never changes. */
+/** The Mac helper's own protocol, which Desktop adapts to v12. */
 export const computerUseDriverLegacyProtocolVersion = computerUseHelperProtocolVersion;
 /** One envelope's budget, unchanged from protocol 11. */
 export const computerUseDriverMaxFrameBytes = computerUseHelperMaxFrameBytes;
@@ -611,9 +611,9 @@ export type DriverObservation = z.infer<typeof DriverObservationSchema>;
 // ---------------------------------------------------------------------------
 
 /**
- * The v12 methods. Apple-only ones (`data.*`, `imessage.*`, `point.pick`,
- * locked use) are not here: a driver that is not a Mac never answers them,
- * and a Mac answers them on protocol 11.
+ * The v12 methods. Apple-only ones (`point.pick`, locked use, and all of
+ * `Opensteer Apple Data`'s) are not here: a driver that is not a Mac never
+ * answers them, and a Mac answers them on its helpers' own protocols.
  */
 export const DriverMethodSchema = z.enum([
   "hello",

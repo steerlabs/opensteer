@@ -3,12 +3,27 @@ import { basename, join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { fixture } from "./loader.test-support.js";
 import {
+  LocalServerPackageRegistrationSchema,
   pluginPackageManifest,
   PluginPackageMismatchError,
   pluginSnapshotDigest,
   readPluginSnapshot,
   readVerifiedPluginSnapshot,
 } from "./loader.js";
+
+test("a package can name the computers it supports", () => {
+  const registration = { name: "example", launch: { command: "node" } };
+  expect(LocalServerPackageRegistrationSchema.parse(registration).platforms).toBeUndefined();
+  const platforms = ["linux", "macos", "windows"];
+  expect(
+    LocalServerPackageRegistrationSchema.parse({ ...registration, platforms }).platforms,
+  ).toEqual(platforms);
+  for (const invalid of [[], ["ios"], ["android"]])
+    expect(
+      LocalServerPackageRegistrationSchema.safeParse({ ...registration, platforms: invalid })
+        .success,
+    ).toBe(false);
+});
 
 test("pins typed registration and package bytes in an immutable snapshot without reading retired manifests", async () =>
   fixture(async (root, load) => {

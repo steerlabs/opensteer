@@ -397,6 +397,15 @@ describe("computer approval review privacy", () => {
       future: true,
     });
     expect(ownerReview.request.server?.launch).toEqual(full.server.launch);
+    expect(
+      hostApi["integration.computer.setup.review"].success.safeParse({
+        request: {
+          ...full,
+          server: { ...full.server, launch: { type: "builtin", pluginId: "apple-calendar" } },
+        },
+        app: null,
+      }).success,
+    ).toBe(false);
     const summary = ComputerAppSetupRequestViewSchema.parse(full);
     expect(summary.server).toEqual({
       serverId: full.server.serverId,

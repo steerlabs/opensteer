@@ -448,7 +448,9 @@ async function dispatchAdmittedAgentCommand(
       act: (replaying) => {
         if (
           replaying &&
-          (command.type === "plugins.server.start" || command.type === "plugins.server.stop")
+          (command.type === "plugins.server.start" ||
+            command.type === "plugins.server.stop" ||
+            command.type === "plugins.server.uninstall")
         )
           return Promise.resolve({ type: command.type });
         return handler.run(actor, command as never, { context: null, authority, replaying });

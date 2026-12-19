@@ -1,4 +1,5 @@
 import {
+  workspaceBrowsers,
   tabAskStep,
   tabAsleepAfterAnswer,
   tabViewerStands,
@@ -139,7 +140,9 @@ export function useTabViewer(
     enabled && notBackground ? tabId : null,
     (viewer) => setAnswer({ state: { status: "ready", viewer }, tabId }),
   );
-  const bound = useHostSelector(hostClient, () => hostClient.tabViewer(tabId));
+  const bound = useHostSelector(hostClient, () =>
+    workspaceBrowsers(hostClient).forTab(tabId).tabViewer(tabId),
+  );
   const boundPageSession = bound?.kind === "page" ? bound.sessionId : null;
   const fastPage =
     bound?.kind === "page" && tabViewerStands(bound, row?.state) && forcedTab !== tabId
@@ -189,7 +192,8 @@ export function useTabViewer(
     const wake = intent.current === tabId;
     if (wake) intent.current = null;
     let answeredState: TabAsk["answeredState"] = null;
-    void hostClient
+    void workspaceBrowsers(hostClient)
+      .forTab(tabId)
       .activateTab(tabId, {
         wake,
         answered: (tab) => {

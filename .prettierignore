@@ -15,6 +15,9 @@ apps/desktop/native/computer-use/dist
 # Written by the Swift tests from the helper's own types; prettier must not reshape it.
 apps/desktop/native/computer-use/Tests/Fixtures/helper-wire.json
 apps/desktop/native/passwords/dist
+apps/desktop/native/apple-data-helper/dist
+# Written by its Swift tests from the helper's own types; prettier must not reshape it.
+apps/desktop/native/apple-data-helper/Tests/Fixtures/apple-data-wire.json
 # Exports as each password manager writes them, byte for byte.
 apps/desktop/native/passwords/Tests/PasswordsCoreTests/Fixtures
 # Written by the broker's Swift tests from its own types; prettier must not reshape it.

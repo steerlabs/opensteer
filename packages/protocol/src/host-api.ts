@@ -2922,6 +2922,8 @@ export const hostFeatureCapabilities: Readonly<
   "command task.group.rename": "task-groups-v1",
   "command task.group.move": "task-groups-v1",
   "command task.group.delete": "task-groups-v1",
+  "command plugins.server.install": "plugin-installations-v1",
+  "command plugins.server.uninstall": "plugin-installations-v1",
   "rpc access.get": "access-rules-v1",
   "command access.set": "access-rules-v1",
   "command harness.automaticUpdates.set": "automatic-engine-updates-v1",

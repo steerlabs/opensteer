@@ -1,5 +1,6 @@
 import { classifyClientFailure, clientScopeKey } from "@opensteer/client/connections";
 import {
+  workspaceBrowsers,
   actingOccupants,
   tabAskStep,
   tabAsleepAfterAnswer,
@@ -202,7 +203,8 @@ function SelectedPlace({
     [live, activity],
   );
   const viewer = useHostSelector(hostClient, () => {
-    const bound = placeKey === null ? null : hostClient.tabViewer(placeKey);
+    const bound =
+      placeKey === null ? null : workspaceBrowsers(hostClient).forTab(placeKey).tabViewer(placeKey);
     return bound?.kind === "page" && bound.surfaceId !== placeKey ? null : bound;
   });
   const here = useHereId();
@@ -314,12 +316,14 @@ function SelectedPlace({
       const wake = open.current.wake;
       if (wake) open.current.retries = 0;
       const activate = () =>
-        hostClient.activateTab(placeKey, {
-          wake,
-          answered: (tab) => {
-            asked.answeredState = tab.state;
-          },
-        });
+        workspaceBrowsers(hostClient)
+          .forTab(placeKey)
+          .activateTab(placeKey, {
+            wake,
+            answered: (tab) => {
+              asked.answeredState = tab.state;
+            },
+          });
       const registration = registerOpening(hostClient, placeKey);
       asked.done = registration ? registration.then(activate) : activate();
       const done = asked.done;
@@ -401,7 +405,8 @@ function SelectedPlace({
   }, [hostClient, remotePage, placeKey]);
   const reopenView = useCallback(async () => {
     reconnect.reset();
-    if (placeKey !== null) await hostClient.activateTab(placeKey, { wake: true });
+    if (placeKey !== null)
+      await workspaceBrowsers(hostClient).forTab(placeKey).activateTab(placeKey, { wake: true });
   }, [hostClient, placeKey, reconnect.reset]);
   // Keep the current chrome for the close transition, then release the row.
   const place = live ?? (known.current?.key === placeKey ? known.current : null);

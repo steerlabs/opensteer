@@ -246,8 +246,8 @@ async function seedLocalServer(
         'kind', 'launch', 'transportId', ${serverId}::text,
         'launch', '{"type":"stdio","command":"node","args":[],"cwd":"/tmp","env":{},"secrets":[]}'::jsonb
       ), now())`.execute(tx);
-    await sql`insert into plugin_servers (plugin_id, computer_id, version, desired_state)
-      values (${pluginId}, ${runnerId}, 1, 'running')`.execute(tx);
+    await sql`insert into plugin_servers (installation_id, plugin_id, computer_id, version, desired_state)
+      values (${pluginId}, ${pluginId}, ${runnerId}, 1, 'running')`.execute(tx);
   });
   return { pluginId, serverId };
 }

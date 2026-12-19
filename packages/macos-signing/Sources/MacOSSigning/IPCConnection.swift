@@ -12,10 +12,13 @@ public final class IPCConnection: @unchecked Sendable {
   private let writeQueue: DispatchQueue
   private let lock = NSLock()
   private var readSource: DispatchSourceRead?
-  private var decoder = FrameDecoder()
+  private let maxFrameBytes: Int
+  private var decoder: FrameDecoder
   private var isClosed = false
   /// Only read or written on `writeQueue`.
   private var descriptorClosed = false
+  /// Entered while the descriptor is open: left once everything queued has been written.
+  private let open = DispatchGroup()
 
   private let onFrame: @Sendable (IPCConnection, Data) -> Void
   private let onClose: @Sendable (IPCConnection) -> Void
@@ -23,12 +26,15 @@ public final class IPCConnection: @unchecked Sendable {
   init(
     id: Int,
     subsystem: String = "com.opensteer.passwords",
+    maxFrameBytes: Int = Frame.maxBytes,
     fileDescriptor: Int32,
     onFrame: @escaping @Sendable (IPCConnection, Data) -> Void,
     onClose: @escaping @Sendable (IPCConnection) -> Void
   ) {
     log = HelperIPCLog(subsystem: subsystem)
     self.id = id
+    self.maxFrameBytes = maxFrameBytes
+    decoder = FrameDecoder(maxBytes: maxFrameBytes)
     self.fileDescriptor = fileDescriptor
     self.onFrame = onFrame
     self.onClose = onClose
@@ -37,15 +43,17 @@ public final class IPCConnection: @unchecked Sendable {
   }
 
   func resume() {
+    open.enter()
     let source = DispatchSource.makeReadSource(fileDescriptor: fileDescriptor, queue: readQueue)
     source.setEventHandler { [weak self] in self?.readAvailable() }
-    source.setCancelHandler { [weak self, fileDescriptor, writeQueue] in
+    source.setCancelHandler { [weak self, fileDescriptor, open, writeQueue] in
       // Closed on the write queue, behind anything already queued there, so
       // an answer sent just before a close (a refused `hello`) still arrives.
       let connection = self
       writeQueue.async {
         connection?.descriptorClosed = true
         Darwin.close(fileDescriptor)
+        open.leave()
       }
     }
     lock.lock()
@@ -72,7 +80,7 @@ public final class IPCConnection: @unchecked Sendable {
         guard let frame = try decoder.next() else { return }
         onFrame(self, frame)
       } catch {
-        log.ipc.error("Closing connection \(self.id, privacy: .public): a frame was over 256 KiB.")
+        log.ipc.error("Closing connection \(self.id, privacy: .public): a frame was over the limit.")
         close()
         return
       }
@@ -83,7 +91,7 @@ public final class IPCConnection: @unchecked Sendable {
   /// is a broker bug: it is logged and the connection closed, because the
   /// peer would otherwise wait for an answer that never comes.
   public func send(_ payload: Data) {
-    guard let framed = try? Frame.encode(payload) else {
+    guard let framed = try? Frame.encode(payload, maxBytes: maxFrameBytes) else {
       log.ipc.fault("Refused to send a frame larger than the protocol allows.")
       close()
       return
@@ -105,6 +113,11 @@ public final class IPCConnection: @unchecked Sendable {
         }
       }
     }
+  }
+
+  /// Waits, after `close`, for what was queued before it to reach the peer's socket.
+  func waitUntilWritten(by deadline: DispatchTime) {
+    _ = open.wait(timeout: deadline)
   }
 
   public var closedFlag: Bool {

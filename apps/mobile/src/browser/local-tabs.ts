@@ -1,5 +1,10 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
-import { keepPinnedTab, machineSelfRunnerId, type HostClient } from "@opensteer/client/host";
+import {
+  workspaceBrowsers,
+  keepPinnedTab,
+  machineSelfRunnerId,
+  type HostClient,
+} from "@opensteer/client/host";
 import type { LocalTabDescriptor } from "@opensteer/protocol/tabs";
 import {
   BrowserProfileIdSchema,
@@ -234,60 +239,67 @@ export function openOnPhone(
   const snapshot = client.getSnapshot();
   if (snapshot.deploymentId !== binding.deploymentId || snapshot.session !== "authenticated")
     return null;
-  let identity: OpenLocalTabInput["identity"];
-  if ("profileId" in target) {
-    const profile = snapshot.browserProfiles.find(({ id }) => id === target.profileId);
-    if (profile?.homeRunnerId !== manager.runnerId) return null;
-    identity = { kind: "profile", profileId: target.profileId };
-  } else {
-    if (
-      target.computerId !== manager.runnerId &&
-      target.computerId !== computer(client, manager).computerId
-    )
-      return null;
-    if (!snapshot.user) return null;
-    identity = { kind: "guest", ownerId: snapshot.user.id };
-  }
-  const tabId = createLocalTabId();
-  starting.add(tabId);
-  const opened = manager.openLocalTab({
-    tabId,
-    identity,
-    url: target.url,
-    ...options,
-    ...(target.viewport ? { viewport: target.viewport } : {}),
-  });
-  client.upsertLocalTab(
-    {
-      ...pageRow(
-        client,
-        manager,
-        tabId,
-        "profileId" in target ? target.profileId : null,
-        target.url,
-      ),
-      pendingUrl: target.url,
-      loading: true,
-      residency: "starting",
-      security: deriveBrowserSecurityState(target.url),
-    },
-    { afterTabId: options.openerTabId },
-  );
-  return {
-    tabId,
-    opened: opened.then(
+  return workspaceBrowsers(client)
+    .forTarget(target)
+    .openLocal(
+      target,
+      {
+        platform: "phone",
+        runnerId: manager.runnerId,
+        get computerId() {
+          return computer(client, manager).computerId;
+        },
+      },
       () => {
-        starting.delete(tabId);
-        if (bindings.get(client) === binding) publishLocalTab(client, manager, tabId);
-      },
-      (error: unknown) => {
-        if (starting.delete(tabId) && bindings.get(client) === binding) {
-          client.getSnapshot().tabs.discardUnregisteredTab(tabId);
-          throw error;
+        let identity: OpenLocalTabInput["identity"];
+        if ("profileId" in target) {
+          identity = { kind: "profile", profileId: target.profileId };
+        } else {
+          if (!snapshot.user) return null;
+          identity = { kind: "guest", ownerId: snapshot.user.id };
         }
+        const tabId = createLocalTabId();
+        starting.add(tabId);
+        const opened = manager.openLocalTab({
+          tabId,
+          identity,
+          url: target.url,
+          ...options,
+          ...(target.viewport ? { viewport: target.viewport } : {}),
+        });
+        client.upsertLocalTab(
+          {
+            ...pageRow(
+              client,
+              manager,
+              tabId,
+              "profileId" in target ? target.profileId : null,
+              target.url,
+            ),
+            pendingUrl: target.url,
+            loading: true,
+            residency: "starting",
+            security: deriveBrowserSecurityState(target.url),
+          },
+          { afterTabId: options.openerTabId },
+        );
+        return {
+          tabId,
+          opened: opened.then(
+            () => {
+              starting.delete(tabId);
+              if (bindings.get(client) === binding) publishLocalTab(client, manager, tabId);
+            },
+            (error: unknown) => {
+              if (starting.delete(tabId) && bindings.get(client) === binding) {
+                client.getSnapshot().tabs.discardUnregisteredTab(tabId);
+                throw error;
+              }
+            },
+          ),
+        };
       },
-    ),
-  };
+    );
 }
 
 export function closeOnPhone(client: HostClient, tabId: TabId): Promise<void> | null {

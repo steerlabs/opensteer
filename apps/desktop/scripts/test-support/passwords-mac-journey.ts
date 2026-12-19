@@ -459,6 +459,14 @@ export async function runPasswordsMacJourney(): Promise<void> {
     await evidence.run("old-helper-preflight", async () => {
       let calls = 0;
       const old = new ComputerUseBridgeServer({
+        appleData: {
+          readinessDataGrants: async () => {
+            throw new Error("No data request expected");
+          },
+          request: async () => {
+            throw new Error("No data request expected");
+          },
+        },
         helper: {
           onDisconnect: () => () => undefined,
           onEvent: () => () => undefined,
@@ -466,9 +474,6 @@ export async function runPasswordsMacJourney(): Promise<void> {
             accessibility: "granted",
             screenRecording: "granted",
           }),
-          readinessDataGrants: async () => {
-            throw new Error("No data request expected");
-          },
           request: async () => {
             calls++;
             throw new Error("An unsupported batch must not reach the helper");

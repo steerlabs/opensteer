@@ -1,3 +1,5 @@
+import { workflowStarterRefusedMessage } from "./plugin-execution.js";
+export { workflowStarterRefusedMessage } from "./plugin-execution.js";
 import {
   OpensteerError,
   minThreadAccessMode,
@@ -157,10 +159,6 @@ export async function recordWorkflowRun(
     })
     .execute();
 }
-
-/** Why a step of an agent-started run may not go on: its starter's access changed since the start. */
-export const workflowStarterRefusedMessage =
-  "Stopped: the access of whoever started this workflow changed since it started, so its next step was refused. Ask the person to start it again.";
 
 /**
  * Admits a step under the starter's recorded grant and mode, as they stand now.

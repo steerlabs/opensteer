@@ -2615,7 +2615,7 @@
     {
       "type": "plugins.server.secrets.set",
       "family": "plugins",
-      "governs": "a plugin's server secrets ← `pluginId`",
+      "governs": "a plugin's server secrets ← `pluginId`, optional `deviceId`",
       "faces": [
         {
           "when": null,
@@ -2638,7 +2638,7 @@
     {
       "type": "plugins.server.start",
       "family": "plugins",
-      "governs": "a server ← `pluginId` and its placement",
+      "governs": "a server ← `pluginId` and its placement, optional `deviceId`",
       "faces": [
         {
           "when": null,
@@ -2659,9 +2659,9 @@
       }
     },
     {
-      "type": "plugins.server.place",
+      "type": "plugins.server.install",
       "family": "plugins",
-      "governs": "a server ← `pluginId`, `version`, `targetDeviceId`",
+      "governs": "a server ← `pluginId`, `deviceId`",
       "faces": [
         {
           "when": null,
@@ -2674,17 +2674,40 @@
           }
         }
       ],
-      "note": "Fences the old generation and records the retained source on the named computer.",
+      "note": "Installs the active version on the named computer.",
       "effect": {
         "where": "outside",
-        "why": "plugin-owner-api.ts:1195 stops the old transport and may start the retained launch on the target",
+        "why": "server-part.ts:272 installs the active version on the named computer.",
         "ongoing": true
+      }
+    },
+    {
+      "type": "plugins.server.uninstall",
+      "family": "plugins",
+      "governs": "a server ← `pluginId`, `deviceId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "narrow",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "Stops the installation and removes its data on the named computer.",
+      "effect": {
+        "where": "outside",
+        "why": "server-part.ts:328 stops the installation and removes its data on the named computer.",
+        "ongoing": false
       }
     },
     {
       "type": "plugins.server.stop",
       "family": "plugins",
-      "governs": "a server ← `pluginId`",
+      "governs": "a server ← `pluginId`, optional `deviceId`",
       "faces": [
         {
           "when": null,
@@ -4432,6 +4455,11 @@
     "plugins.publish pageSource": "Choose the page source when several parts serve pages.",
     "plugins.publish parts.sandbox": "Build a sandbox plugin from Agent home.",
     "plugins.publish parts.pages": "Publish static page files.",
+    "plugins.server.start deviceId": "Choose the installation to start.",
+    "plugins.server.stop deviceId": "Choose the installation to stop.",
+    "plugins.server.secrets.set deviceId": "Choose the installation receiving the values.",
+    "plugins.publish parts.server.platforms": "Restrict installation to compatible computers.",
+    "plugins.publish parts.server.platforms.[]": "Name a supported platform.",
     "plugins.publish parts.server": "Publish the selected server part.",
     "plugins.publish parts.server.kind": "Select HTTP start, stdio launch or loopback attach.",
     "plugins.publish parts.server.launch.args": "Pass arguments to the program.",
