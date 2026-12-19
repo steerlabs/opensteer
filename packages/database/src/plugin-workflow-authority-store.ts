@@ -14,7 +14,7 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import {
   admitExecution,
   authorizeTarget,
-  pluginOn,
+  pluginsOff,
   type AuthoritySubject,
   type ExecutionAuthority,
 } from "./resource-access.js";
@@ -169,11 +169,15 @@ export function admitWorkflowStep(
   ownerId: UserId,
   pluginId: string,
   runId: string,
-): Promise<{
-  execution: ExecutionAuthority;
-  mode: ThreadAccessMode;
-  threadId: ThreadId | null;
-} | null> {
+): Promise<
+  | {
+      execution: ExecutionAuthority;
+      mode: ThreadAccessMode;
+      threadId: ThreadId | null;
+    }
+  | { execution: null; reason: "plugin-ask" | "starter_changed" }
+> {
+  const starterChanged = { execution: null, reason: "starter_changed" } as const;
   const admit = async (tx: Tx) => {
     const record = await tx
       .selectFrom("pluginWorkflowAuthority")
@@ -181,7 +185,7 @@ export function admitWorkflowStep(
       .where("runId", "=", runId)
       .where("pluginId", "=", pluginId)
       .executeTakeFirst();
-    if (!record) return null;
+    if (!record) return starterChanged;
     await lockStarter(tx, ownerId, record.starterConnectionId).catch(() => undefined);
     const execution = await admitExecution(tx, {
       ownerUserId: ownerId,
@@ -193,8 +197,18 @@ export function admitWorkflowStep(
         return null;
       throw error;
     });
-    if (!execution || authorizeTarget(execution, target(pluginId)) !== "read-write") return null;
-    if (!(await pluginOn(tx, ownerId, pluginId))) return null;
+    if (!execution || authorizeTarget(execution, target(pluginId)) !== "read-write")
+      return starterChanged;
+    // The rule can change after the engine's earlier settings read. Name the rule
+    // that actually stopped this step, using the same query that refuses it.
+    const off = await pluginsOff(tx, ownerId)
+      .select("settings.decision")
+      .where("settings.pluginId", "=", pluginId)
+      .executeTakeFirst();
+    if (off)
+      return off.decision === "ask"
+        ? ({ execution: null, reason: "plugin-ask" } as const)
+        : starterChanged;
     const taskMode = record.starterThreadId
       ? await currentTaskMode(tx, ownerId, record.starterThreadId)
       : null;
@@ -205,7 +219,7 @@ export function admitWorkflowStep(
     );
     return threadAccessModeAtMost(record.modeCeiling, mode)
       ? { execution, mode, threadId: record.starterThreadId }
-      : null;
+      : starterChanged;
   };
   return database.isTransaction ? admit(database as Tx) : database.transaction().execute(admit);
 }

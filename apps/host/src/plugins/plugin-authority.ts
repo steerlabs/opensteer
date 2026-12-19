@@ -388,7 +388,7 @@ export class PluginAuthority {
       pluginId,
       source.workflowRun,
     );
-    if (!starter) throw invocationMissing();
+    if (!starter.execution) throw invocationMissing();
     const { execution, threadId, mode } = starter;
     if (!execution.agentConnection && !threadId) return undefined;
     return {
@@ -438,7 +438,7 @@ export class PluginAuthority {
     }
     const current =
       origin.kind === "workflow"
-        ? (await admitWorkflowStep(database, owner, plugin, origin.id))?.execution
+        ? (await admitWorkflowStep(database, owner, plugin, origin.id)).execution
         : await admitExecution(database, { ownerUserId: owner, subject: principal.subject }).catch(
             missingAuthority,
           );
@@ -847,7 +847,7 @@ export class PluginAuthority {
           input.plugin,
           input.workflowRun,
         );
-        if (!step) return ask ? denied : { allowed: false, reason: "starter_changed" };
+        if (!step.execution) return { allowed: false, reason: step.reason };
         grant = step.execution.agentConnection?.grant;
         agent = !!grant || !!step.threadId;
       } else if (input.scheduledExecution && input.plugin) {

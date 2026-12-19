@@ -515,6 +515,49 @@ test.each(
   },
 );
 
+test("a step refused during reconciliation names the rule at admission", async () => {
+  const caller = await run("full-access");
+  const retryAdmitted = Promise.withResolvers<void>();
+  const ruleChanged = Promise.withResolvers<void>();
+  const authorize = authority.authorize.bind(authority);
+  const settings = authority.options.settings;
+  const read = settings.settings.bind(settings);
+  let checksStarted = 0;
+  vi.spyOn(authority, "authorize").mockImplementation(async (input, ...args) => {
+    if (!input.workflowRun) return authorize(input, ...args);
+    const check = ++checksStarted;
+    if (check === 3) {
+      // The first step reads Allow. Change only the plugin before it is admitted.
+      vi.spyOn(settings, "settings").mockImplementationOnce(async (ownerId) => {
+        const rows = await read(ownerId);
+        expect(rows.find((row) => row.pluginId === plugin)?.decision).toBe("allow");
+        await changeAccess("ask");
+        ruleChanged.resolve();
+        return rows;
+      });
+    }
+    const result = await authorize(input, ...args);
+    // Hold the first start in the queue until reconciliation admits another start.
+    // Let the first start reach the step while the second reply is still in flight.
+    if (check === 1) await deadline(retryAdmitted.promise, "The queued run was not reconciled");
+    if (check === 2) {
+      retryAdmitted.resolve();
+      await deadline(ruleChanged.promise, "The step did not read the plugin rule");
+    }
+    return result;
+  });
+
+  const answer = await send(caller, startCommand());
+  if (answer.status !== "done") throw new Error("The start asked");
+  const { runId } = z.object({ runId: z.string() }).parse(answer.result);
+  expect(await deadline(settled(runId), "Workflow still running")).toMatchObject({
+    status: "errored",
+    error: "approval",
+    failure: { message: expect.stringMatching(/asked first/) },
+  });
+  expect(await openRequests()).toEqual([]);
+});
+
 test.each(["ask", "refuse"] as const)(
   "%s skips a due schedule and refuses webhooks",
   async (decision) => {
