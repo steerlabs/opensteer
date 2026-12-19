@@ -40,8 +40,11 @@ export interface TabsClient {
   organizeTabs(input: TabOrganizeInput): Promise<TabOrganizeResult>;
   updateTabGroup(input: TabGroupUpdateInput): Promise<TabGroup>;
   deleteTabGroup(groupId: TabGroupId): Promise<void>;
-  /** The Home closes the group's members as they are then, and the group once none is left. */
-  closeTabGroup(groupId: TabGroupId): Promise<TabCloseResult & { readonly groupClosed: boolean }>;
+  /** With expected members, Home refuses the close if the group changed in flight. */
+  closeTabGroup(
+    groupId: TabGroupId,
+    tabIds?: TabId[],
+  ): Promise<TabCloseResult & { readonly groupClosed: boolean }>;
   /** Registers one locally-opened device page tab asynchronously into the Host's shared strip. */
   registerLocalTab(input: TabRegisterLocalInput): Promise<TabLocalSyncResult>;
   /** Declaratively syncs this device's local tabs & local closures into the Host's shared strip. */

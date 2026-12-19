@@ -7,6 +7,7 @@ import type {
   HostClient,
   HostSnapshot,
 } from "./client.js";
+import { HostClientRequestError } from "./client.js";
 import { hostSnapshotStore, rawSnapshot } from "./host-snapshot-store.js";
 import { HostedBrowser, hostedCapabilities } from "./hosted-browser.js";
 import {
@@ -252,7 +253,13 @@ export function createWorkspaceBrowsers(
     controllers.set(runnerId, local);
     return local;
   }
-  async function closeHosted(ids: TabId[]) {
+  function unconfirmed(tabId: TabId) {
+    return {
+      tabId,
+      error: { code: "close-refused", message: "Couldn’t confirm the tab was closed.", next: null },
+    };
+  }
+  async function closeHosted(ids: TabId[], waitForHome = false) {
     // Only one background placement can occupy the launcher at a time.
     const groups = new Map<HostedBrowser | undefined, TabId[]>();
     for (const id of ids) {
@@ -264,12 +271,12 @@ export function createWorkspaceBrowsers(
     const closed = new Set<TabId>();
     for (const [browser, group] of groups) {
       if (!browser) continue;
-      const results = await Promise.allSettled(group.map((id) => browser.close(id)));
+      const results = await Promise.allSettled(group.map((id) => browser.close(id, waitForHome)));
       results.forEach((result, i) => {
         if (result.status === "fulfilled") closed.add(group[i]!);
       });
     }
-    return ids.map((tabId) => ({ tabId, closed: closed.has(tabId) }));
+    return closed;
   }
   const workspace: WorkspaceBrowsers = {
     launching: () => launching,
@@ -326,36 +333,50 @@ export function createWorkspaceBrowsers(
       const result = local.length
         ? client.closeTabs(local)
         : Promise.resolve({ closed: [] as TabId[], failed: [] });
-      return Promise.all([result, closeHosted(ids.filter((id) => !local.includes(id)))]).then(
-        ([normal, remote]) => ({
-          closed: ids.filter(
-            (id) =>
-              normal.closed.includes(id) || remote.some((row) => row.tabId === id && row.closed),
-          ),
-          failed: [
-            ...normal.failed,
-            ...remote
-              .filter((row) => !row.closed)
-              .map(({ tabId }) => ({
-                tabId,
-                error: {
-                  code: "close-refused",
-                  message: "Couldn’t confirm the tab was closed.",
-                  next: null,
-                },
-              })),
-          ],
-        }),
-      );
+      const live = ids.filter((id) => !local.includes(id));
+      return Promise.all([result, closeHosted(live)]).then(([normal, remote]) => ({
+        closed: ids.filter((id) => normal.closed.includes(id) || remote.has(id)),
+        failed: [...normal.failed, ...live.filter((id) => !remote.has(id)).map(unconfirmed)],
+      }));
     },
     async closeTabGroup(groupId) {
-      const group = client
-        .getSnapshot()
-        .tabs.layout.items.find((item) => item.kind === "group" && item.group.groupId === groupId);
+      const tabs = client.getSnapshot().tabs;
+      const group = tabs.layout.items.find(
+        (item) => item.kind === "group" && item.group.groupId === groupId,
+      );
       if (group?.kind !== "group" || !group.group.tabIds.some((id) => hostedIdentity(id)))
         return client.closeTabGroup(groupId);
-      const result = await workspace.closeTabs(group.group.tabIds);
-      return { ...result, groupClosed: !result.failed.length };
+      const members = group.group.tabIds;
+      const live = members.filter((id) => hostedIdentity(id) && tabs.get(id)?.state !== "asleep");
+      const closed = await closeHosted(live, true);
+      // Even an empty group survives an individual close for Undo. Let Home
+      // finish the group, without authorizing any tabs that joined meanwhile.
+      const remaining = members.filter((id) => !closed.has(id));
+      try {
+        const result = await client.closeTabGroup(groupId, remaining);
+        for (const id of result.closed) closed.add(id);
+        return {
+          groupClosed: result.groupClosed,
+          closed: members.filter((id) => closed.has(id)),
+          failed: result.failed.map((failure) =>
+            live.includes(failure.tabId) ? unconfirmed(failure.tabId) : failure,
+          ),
+        };
+      } catch (error) {
+        if (!(error instanceof HostClientRequestError && error.code === "conflict")) throw error;
+        return {
+          groupClosed: false,
+          closed: [...closed],
+          failed: remaining.map((tabId) => ({
+            tabId,
+            error: {
+              code: "conflict",
+              message: "The group changed. Check its tabs and try again.",
+              next: null,
+            },
+          })),
+        };
+      }
     },
     async reopenTab(...args) {
       const tab = await client.reopenTab(...args);

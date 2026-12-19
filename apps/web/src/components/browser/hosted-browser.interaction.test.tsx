@@ -341,6 +341,59 @@ it("keeps Try again on the launch surface and opens once when pressed", async ()
   expect(browser.creating).toBe(false);
 });
 
+it("keeps the group and tells the person when a cloud page refuses Close group", async () => {
+  const { tabId } = await hostedWorkspace();
+  const tabs = client.getSnapshot().tabs;
+  const groupId = createId("tabGroup");
+  const group = {
+    groupId,
+    name: "Reading",
+    color: "blue" as const,
+    collapsed: false,
+    tabIds: [tabId],
+  };
+  await act(async () => {
+    tabs.replaceCurrent({
+      layout: { revision: tabs.layout.revision + 1, items: [{ kind: "group", group }] },
+      tabs: [{ ...tabs.get(tabId)!, groupId }],
+      complete: true,
+    });
+  });
+  const header = () => element(`[data-tab-group-id="${groupId}"]`);
+  await act(async () => {
+    header().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  });
+  const finish = vi.spyOn(client, "closeTabGroup").mockResolvedValue({
+    closed: [],
+    groupClosed: false,
+    failed: [{ tabId, error: { code: "not_found", message: "Still open", next: null } }],
+  });
+  const close = [...document.querySelectorAll('[role="menuitem"]')].find((row) =>
+    row.textContent?.includes("Close group"),
+  );
+  await click(close!);
+  const command = wire.post.mock.calls.find(([m]) => m.t === "close-tab")![0];
+  expect(finish).not.toHaveBeenCalled();
+  await act(async () =>
+    receive({
+      t: "refused",
+      what: "close-tab",
+      tabId: "one",
+      requestId: command.requestId,
+      address: "",
+      why: "The page was kept open.",
+    }),
+  );
+  await until("missing partial close notice", () =>
+    expect(element(".toast--error .toast__message").textContent).toBe(
+      "Some tabs in this group stayed open.",
+    ),
+  );
+  expect(finish).toHaveBeenCalledExactlyOnceWith(groupId, [tabId]);
+  expect(header().isConnected).toBe(true);
+  expect(tabs.strip.ordered).toContain(tabId);
+});
+
 it("keeps a pin when its page ends and does not show a different guest page under it", async () => {
   const { tabId, browser, page, open } = await hostedWorkspace();
   const tabs = client.getSnapshot().tabs;

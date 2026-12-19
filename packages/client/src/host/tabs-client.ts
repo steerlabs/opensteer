@@ -109,8 +109,16 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
       const result = await send({ type: "tab.group.delete", groupId });
       port.store.applyCommand({ layout: result.layout });
     },
-    async closeTabGroup(groupId) {
-      const { type: _type, layout, ...result } = await send({ type: "tab.group.close", groupId });
+    async closeTabGroup(groupId, tabIds) {
+      const {
+        type: _type,
+        layout,
+        ...result
+      } = await send({
+        type: "tab.group.close",
+        groupId,
+        ...(tabIds ? { tabIds } : {}),
+      });
       port.store.applyCommand({ layout });
       return result;
     },

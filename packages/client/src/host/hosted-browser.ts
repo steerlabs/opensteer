@@ -607,10 +607,11 @@ export class HostedBrowser {
       done();
     }
   }
-  async close(tabId: string) {
+  async close(tabId: string, waitForHome = false) {
     const id = this.guest(tabId);
     if (!id) throw unavailable();
     await this.request({ t: "close-tab", tabId: id, requestId: this.next() });
+    if (waitForHome) await this.#catalog?.flush();
   }
   // A history refusal is an answer from the frame. A transport failure carries
   // no text for the person and must never trigger another request.

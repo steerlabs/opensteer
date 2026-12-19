@@ -112,7 +112,19 @@ function setup(viaRpc = false) {
     }
     return { sent, loads, receive, show, connect, clear, detach };
   }
-  return { client, open, hint, workspace, controller, browser, target, macId, paired, mount };
+  return {
+    client,
+    open,
+    hint,
+    workspace,
+    controller,
+    browser,
+    target,
+    macId,
+    paired,
+    profileId,
+    mount,
+  };
 }
 
 it("chooses placement before creation or activation, and keeps a paired Mac native", async () => {
@@ -219,6 +231,144 @@ it("leaves a refused tab, closes only after the matching absent row and splits m
   expect((await closing).closed).toEqual([id, mac]);
   expect(client.getSnapshot().tabs.get(id)).toBeUndefined();
   expect(hint.mock.calls.some(([h]) => h.closed.includes("two"))).toBe(true);
+});
+
+async function groupedTabs(kind: "cloud" | "two cloud" | "mixed" | "sleeping") {
+  const { client, browser, workspace, mount, hint, macId, profileId } = setup();
+  await client.load();
+  const frame = mount();
+  const tabs = client.getSnapshot().tabs;
+  const cloud = browser.id("one");
+  const local = [...tabs.rows.values()].find((t) => t.kind === "page" && t.profile)!.tabId;
+  const hosted = kind === "two cloud" ? [cloud, browser.id("two")] : [cloud];
+  const tabIds = kind === "mixed" ? [cloud, local] : hosted;
+  // Back the frame's hints with the mock Home's saved layout. Its single-tab
+  // close keeps the empty group for Undo, even if the local overlay hides it.
+  for (const tabId of hosted) {
+    await client.registerLocalTab({
+      runnerId: macId,
+      tabId,
+      profileId,
+      title: "Page",
+      url,
+      ...(kind === "sleeping" ? { residency: "sleeping" as const } : {}),
+    });
+  }
+  const { groups } = await client.organizeTabs({
+    tabIds,
+    group: { name: "Reading", color: "blue" },
+  });
+  const groupId = groups.find((g) => g.tabIds.includes(cloud))!.groupId;
+  const group = () =>
+    tabs.layout.items.find((item) => item.kind === "group" && item.group.groupId === groupId);
+  hint.mockImplementation(({ closed }) =>
+    client.syncLocalTabs({
+      runnerId: macId,
+      tabs: [],
+      closedTabIds: closed.map((id) => browser.id(id)),
+    }),
+  );
+  if (kind !== "sleeping") await frame.connect();
+  if (kind === "two cloud") frame.receive(two);
+  const confirm = () => {
+    // The second member may confirm before the first.
+    if (kind === "two cloud") frame.receive({ ...one, tabId: "two", requestId: "2" });
+    frame.receive({ t: "tabs", tabs: [], active: null, tabId: "one", requestId: "1" });
+  };
+  return { client, workspace, frame, groupId, group, confirm, tabIds, cloud, local, hint };
+}
+
+it.each(["cloud", "two cloud", "mixed"] as const)(
+  "removes the saved group after its last tab closes (%s)",
+  async (kind) => {
+    const { workspace, groupId, group, confirm, tabIds } = await groupedTabs(kind);
+    const closing = workspace.closeTabGroup(groupId);
+    confirm();
+    const result = await closing;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(result).toEqual({ closed: tabIds, failed: [], groupClosed: true });
+    expect(group()).toBeUndefined();
+  },
+);
+
+it("waits for Home to save the frame receipt before closing a group", async () => {
+  const { client, workspace, groupId, group, confirm, hint, local } = await groupedTabs("mixed");
+  const saved = Promise.withResolvers<void>();
+  const sync = hint.getMockImplementation()!;
+  hint.mockImplementationOnce(async (...args) => {
+    await saved.promise;
+    return sync(...args);
+  });
+  const finish = vi.spyOn(client, "closeTabGroup");
+  const singles = vi.spyOn(client, "closeTabs");
+  const closing = workspace.closeTabGroup(groupId);
+  confirm();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(finish).not.toHaveBeenCalled();
+  expect(singles).not.toHaveBeenCalled();
+  saved.resolve();
+  expect((await closing).groupClosed).toBe(true);
+  expect(finish).toHaveBeenCalledExactlyOnceWith(groupId, [local]);
+  expect(group()).toBeUndefined();
+  expect(await workspace.reopenTab(local)).toMatchObject({ tabId: local, groupId: null });
+  expect(group()).toBeUndefined();
+});
+
+it("keeps a refused cloud group and reports the live member once", async () => {
+  const { client, frame, workspace, groupId, group, cloud } = await groupedTabs("cloud");
+  // A person's group command cannot take a live guest page.
+  const failed = [
+    { tabId: cloud, error: { code: "not_found", message: "Still open", next: null } },
+  ];
+  const finish = vi
+    .spyOn(client, "closeTabGroup")
+    .mockResolvedValue({ groupClosed: false, closed: [], failed });
+  const closing = workspace.closeTabGroup(groupId);
+  frame.receive({
+    ...fixtures.find((e) => e.t === "refused" && e.what === "close-tab"),
+    tabId: "one",
+    requestId: "1",
+  });
+  const result = await closing;
+  expect(result.groupClosed).toBe(false);
+  expect(result.closed).toEqual([]);
+  expect(result.failed).toEqual([
+    { tabId: cloud, error: expect.objectContaining({ code: "close-refused" }) },
+  ]);
+  expect(group()).toMatchObject({ group: { tabIds: [cloud] } });
+  expect(finish).toHaveBeenCalledExactlyOnceWith(groupId, [cloud]);
+});
+
+it("closes a sleeping cloud group through Home without opening a frame", async () => {
+  const { workspace, groupId, group, frame, cloud } = await groupedTabs("sleeping");
+  expect(await workspace.closeTabGroup(groupId)).toEqual({
+    closed: [cloud],
+    failed: [],
+    groupClosed: true,
+  });
+  expect(group()).toBeUndefined();
+  expect(frame.loads).toHaveLength(0);
+  expect(frame.sent).toHaveLength(0);
+});
+
+it("protects a tab that joined during the frame close", async () => {
+  const { client, workspace, groupId, group, confirm, cloud, local } = await groupedTabs("cloud");
+  const closing = workspace.closeTabGroup(groupId);
+  await client.organizeTabs({ tabIds: [local], group: { groupId } });
+  // Home refuses a guarded command if the membership no longer matches.
+  const dispatch = client.rpc["commands.dispatch"];
+  const sent = vi.fn<typeof dispatch>(async (command) => {
+    if (command.type === "tab.group.close" && command.tabIds?.length === 0)
+      return { ok: false, error: { code: "conflict", message: "Group changed", retryable: false } };
+    return dispatch(command);
+  });
+  Object.assign(client.rpc, { "commands.dispatch": sent });
+  confirm();
+  expect(await closing).toEqual({ closed: [cloud], failed: [], groupClosed: false });
+  expect(sent).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "tab.group.close", groupId, tabIds: [] }),
+  );
+  expect(group()).toMatchObject({ group: { tabIds: [local] } });
 });
 
 it("projects a restored tab at its saved position on the very first frame reply", async () => {

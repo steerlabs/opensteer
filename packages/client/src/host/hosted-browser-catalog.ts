@@ -30,7 +30,7 @@ export class HostedBrowserCatalog {
   #restores = new Map<string, string>();
   #dirty = false;
   #retryMs = 1000;
-  #syncing = false;
+  #syncing: Promise<void> | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   constructor(
     client: HostClient,
@@ -162,11 +162,19 @@ export class HostedBrowserCatalog {
   }
   private queue() {
     this.#dirty = true;
-    if (!this.#syncing && !this.#timer) queueMicrotask(() => void this.sync());
+    if (!this.#timer) void this.flush();
+  }
+  // A group close must follow the hint that removed its confirmed guest pages.
+  // Wait for the current write, never for an unbounded series of retries.
+  flush() {
+    if (this.#dirty && !this.#syncing) {
+      clearTimeout(this.#timer);
+      this.#timer = undefined;
+      this.#syncing = Promise.resolve().then(() => this.sync());
+    }
+    return this.#syncing;
   }
   private async sync() {
-    if (this.#syncing || !this.#dirty || this.#stop.signal.aborted) return;
-    this.#syncing = true;
     const browserId = this.#placement.browserId;
     try {
       while (this.#dirty && !this.#stop.signal.aborted) {
@@ -235,14 +243,11 @@ export class HostedBrowserCatalog {
     } catch {
       if (!this.#stop.signal.aborted) {
         this.#dirty = true;
-        this.#timer = setTimeout(() => {
-          this.#timer = undefined;
-          void this.sync();
-        }, this.#retryMs);
+        this.#timer = setTimeout(() => void this.flush(), this.#retryMs);
         this.#retryMs = Math.min(30000, 2 * this.#retryMs);
       }
     } finally {
-      this.#syncing = false;
+      this.#syncing = undefined;
     }
   }
 }
