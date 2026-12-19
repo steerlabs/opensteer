@@ -68,7 +68,13 @@ vi.mock("./message-hold.js", () => ({
   MessageMore: (props: { reportId: string }) => <i data-report={props.reportId} />,
 }));
 vi.mock("../ui/copy-mark.js", () => ({ CopyMark: () => null }));
-vi.mock("./attachment-views.js", () => ({ MessageAttachments: () => null }));
+vi.mock("./attachment-views.js", async () => {
+  const React = await vi.importActual<typeof import("react")>("react");
+  return {
+    MessageAttachments: () => null,
+    TranscriptHostClientContext: React.createContext(null),
+  };
+});
 vi.mock("../ui/action-line.js", () => ({ ActionLine: () => null }));
 vi.mock("../markdown/markdown.js", () => ({
   Markdown: ({ text }: { text: string }) => <p>{text}</p>,
