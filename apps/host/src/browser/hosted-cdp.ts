@@ -1,3 +1,4 @@
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import { isPageCloseCommand } from "@opensteer/browser-runtime-core";
 import { pinnedTabRefusal } from "../tabs/pinned-tabs.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -83,6 +84,7 @@ export class HostedCdp {
   #opening: Promise<void> | undefined;
   #socket: WebSocket | undefined;
   #inventory: z.infer<typeof inventory>["tabs"] = [];
+  #stopObserving: (() => void) | undefined;
   #refreshing: Promise<void> = Promise.resolve();
   #context: string | undefined;
   #eventBudget = { maxBytes: 1024 * 1024 - 4096, maxEntries: 16384, maxDepth: 32 };
@@ -95,6 +97,8 @@ export class HostedCdp {
   #disconnect(socket: WebSocket) {
     if (socket !== this.#socket) return;
     this.#socket = undefined;
+    this.#stopObserving?.();
+    this.#stopObserving = undefined;
     if (this.#context) this.#abandoned.add(this.#context);
     this.#context = undefined;
     this.#opening = undefined;
@@ -354,7 +358,14 @@ export class HostedCdp {
       ).targetId;
     }
     await this.#wire("Target.setDiscoverTargets", { discover: true });
-    if (!options.isolated) await this.#refresh();
+    if (!options.isolated) {
+      this.#stopObserving = options.catalog?.observeTargets(async () => {
+        await options.authorize();
+        if (this.#socket !== socket) throw lost();
+        await withTimeout(this.#refresh(), 5_000, { timeoutError: lost });
+      });
+      await this.#refresh();
+    }
     const listen = (key: string, listener: Listener) => {
       this.#events.set(key, listener);
       return () => {

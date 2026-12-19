@@ -101,6 +101,7 @@ class FakeSocket extends EventEmitter {
 }
 
 class AgentSocket extends EventEmitter {
+  documentId = "doc";
   children: { id: string; openerId: string }[] = [];
   readyState = 1;
   bufferedAmount = 0;
@@ -118,6 +119,7 @@ class AgentSocket extends EventEmitter {
     const tabs = ["root", "other", "private", "sheet", ...this.children.map((t) => t.id)].map(
       (id) => ({
         ...page(id),
+        documentId: this.documentId,
         ...(id === "sheet" ? { popup: true, openerId: "root" } : {}),
         ...this.children.find((child) => child.id === id),
         targetId: id + "-target",
@@ -163,6 +165,36 @@ class AgentSocket extends EventEmitter {
     queueMicrotask(() => this.emit("message", JSON.stringify({ id, result })));
   }
 }
+
+it("confirms an unfamiliar frame document on the attached guest and accepts a real navigation", async () => {
+  const f = await hostedFixture();
+  const live = new AgentSocket();
+  const cdp = new HostedCdp({
+    grant: async () => "test",
+    authorize: async () => {},
+    connect: () => live as unknown as WebSocket,
+    onEvent: () => {},
+    catalog: f.catalog,
+    targets: f.catalog.targets.bind(f.catalog),
+  });
+  try {
+    await cdp.request({ method: "Target.getTargets" });
+    const id = f.id("root");
+    const pageAt = (documentId: string) =>
+      f.catalog.hint({ ...f.empty, tabs: [{ ...page("root"), documentId, title: documentId }] });
+    expect((await pageAt("unseen")).tabIds).not.toContain(id);
+    expect(await f.catalog.target(id, "doc")).toBe("root-target");
+    live.documentId = "next";
+    expect((await pageAt("next")).tabIds).toContain(id);
+    expect(await f.catalog.target(id, "next")).toBe("root-target");
+    cdp.close();
+    expect((await pageAt("doc")).tabIds).not.toContain(id);
+    expect((await pageAt("after")).tabIds).toContain(id);
+  } finally {
+    cdp.close();
+    await f.close();
+  }
+});
 
 it("retains sheet targets for the agent without projecting them into the person's catalog", async () => {
   const f = await hostedFixture();

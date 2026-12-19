@@ -33,7 +33,10 @@ export class HostedCatalog {
   readonly sessionId: BrowserSessionId;
   readonly placement: BrowserPlacement;
   readonly tabs: TabStore;
-  readonly #targets = new Map<TabId, string>();
+  readonly #targets = new Map<TabId, { targetId: string; documentId: string | undefined }>();
+  readonly #readers = new Set<() => Promise<void>>();
+  readonly #superseded = new Map<TabId, Set<string>>();
+  #applying = Promise.resolve();
   readonly #changed: (ids: TabId[], closed: TabId[], person: boolean) => void;
 
   private constructor(input: {
@@ -175,9 +178,44 @@ export class HostedCatalog {
   async target(id: TabId, documentId?: string) {
     const row = await this.binding(id);
     if (documentId !== undefined && row.documentId !== documentId) stale();
-    return this.#targets.get(id) ?? stale();
+    return this.#targets.get(id)?.targetId ?? stale();
   }
-  async hint(hint: HostedHint, openedBy?: ReadonlyMap<string, TabOpenedBy>) {
+  observeTargets(refresh: () => Promise<void>) {
+    this.#readers.add(refresh);
+    return () => {
+      this.#readers.delete(refresh);
+    };
+  }
+  async hint(hint: HostedHint) {
+    if (hint.browserId !== this.browserId) stale();
+    // A different id may also be a real navigation. Consult the existing
+    // connection once for the batch, outside the database and catalog queue.
+    const reader = this.#readers.values().next().value;
+    if (
+      reader &&
+      hint.tabs.some((t) => {
+        const target = this.#targets.get(this.id(t.id));
+        return target?.documentId && target.documentId !== t.documentId;
+      })
+    )
+      await reader();
+    return this.#queue(hint);
+  }
+  #queue(hint: HostedHint, openedBy?: ReadonlyMap<string, TabOpenedBy>, targets?: GuestTarget[]) {
+    // Publish the binding and its ordering evidence together, before a
+    // second observation (possibly from a different connection) can run.
+    const next = this.#applying.then(() => this.#apply(hint, openedBy, targets));
+    this.#applying = next.then(
+      () => {},
+      () => {},
+    );
+    return next;
+  }
+  async #apply(
+    hint: HostedHint,
+    openedBy?: ReadonlyMap<string, TabOpenedBy>,
+    targets?: GuestTarget[],
+  ) {
     if (hint.browserId !== this.browserId) stale();
     const result = await this.tabs.syncHosted({
       ownerId: this.ownerId,
@@ -187,9 +225,28 @@ export class HostedCatalog {
       sessionId: this.sessionId,
       lineageId: this.sessionId,
       hint,
+      staleFrame: (id, documentId) =>
+        (this.#readers.size > 0 && this.#targets.has(id)) ||
+        this.#superseded.get(id)?.has(documentId) === true,
       ...(openedBy ? { openedBy } : {}),
     });
-    for (const id of [...result.closeTabIds, ...result.released]) this.#targets.delete(id);
+    if (targets) {
+      const live = new Set(result.tabIds);
+      for (const tab of targets) {
+        const id = this.id(tab.id);
+        if (live.has(id))
+          this.#targets.set(id, { targetId: tab.targetId, documentId: tab.documentId });
+      }
+    }
+    for (const [id, previous] of result.replaced) {
+      const retired = this.#superseded.get(id) ?? new Set<string>();
+      retired.add(previous);
+      this.#superseded.set(id, retired);
+    }
+    for (const id of [...result.closeTabIds, ...result.released]) {
+      this.#targets.delete(id);
+      this.#superseded.delete(id);
+    }
     if (result.changed.length)
       this.#changed(result.changed, [...result.newlyClosed, ...result.released], !openedBy);
     return result;
@@ -199,12 +256,10 @@ export class HostedCatalog {
     closed: string[] = [],
     openedBy?: ReadonlyMap<string, TabOpenedBy>,
   ) {
-    const observed = await this.hint(
+    await this.#queue(
       { browserId: this.browserId, tabs, closed, visits: [] },
       openedBy ?? new Map(),
+      tabs,
     );
-    const live = new Set(observed.tabIds);
-    for (const tab of tabs)
-      if (live.has(this.id(tab.id))) this.#targets.set(this.id(tab.id), tab.targetId);
   }
 }

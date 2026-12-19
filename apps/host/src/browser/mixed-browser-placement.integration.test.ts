@@ -46,6 +46,27 @@ it("keeps the Mac beside hosted pages across watch, cancel, confirmed close, del
   }
 });
 
+it("does not replace a current CDP document with a delayed frame hint", async () => {
+  const f = await hostedFixture();
+  try {
+    const old = page("first"),
+      current = { ...old, title: "New", url: "https://example.test/new", documentId: "new" };
+    const id = f.id(old.id);
+    await f.catalog.hint({ ...f.empty, tabs: [old] });
+    await f.catalog.targets([{ ...current, targetId: "live" }]);
+    const reply = await f.catalog.hint({ ...f.empty, tabs: [old] });
+    expect(await f.catalog.binding(id)).toMatchObject({
+      documentId: "new",
+      title: current.title,
+      url: current.url,
+    });
+    expect(await f.catalog.target(id, "new")).toBe("live");
+    expect(reply.tabIds).not.toContain(id);
+  } finally {
+    await f.close();
+  }
+});
+
 it("serializes a hosted restore with a competing close and ignores the stale list", async () => {
   const f = await hostedFixture();
   try {

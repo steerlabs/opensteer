@@ -1294,6 +1294,7 @@ export class TabStore {
     lineageId: BrowserSessionId;
     hint: HostedHint;
     openedBy?: ReadonlyMap<string, TabOpenedBy>;
+    staleFrame: (id: TabId, documentId: string) => boolean;
   }) {
     const { ownerId, computerId, profileId, sessionId, lineageId, hint } = input;
     const { browserId } = hint;
@@ -1376,6 +1377,7 @@ export class TabStore {
         changed.add(tabId);
       }
       const tabIds: TabId[] = [];
+      const replaced = new Map<TabId, string>();
       for (const tab of hint.tabs) {
         const id = home(tab.id),
           binding = known.get(id),
@@ -1392,6 +1394,13 @@ export class TabStore {
             row.profileId !== profileId)
         )
           failure("conflict", "This page belongs to another browser.");
+        // Opaque document ids carry no ordering. Never accept metadata from
+        // an older frame for a page that has already changed underneath it.
+        if (binding?.documentId && binding.documentId !== tab.documentId) {
+          if (!input.openedBy && (!tab.documentId || input.staleFrame(id, tab.documentId)))
+            continue;
+          if (input.openedBy && tab.documentId) replaced.set(id, binding.documentId);
+        }
         const restored = hint.reopened?.id === tab.id ? prior : undefined;
         const title = outsideName(tab.title, 1024) || "New tab";
         const url = storablePageUrl(tab.url) && !isDoorAddress(tab.url) ? tab.url : "about:blank";
@@ -1534,6 +1543,7 @@ export class TabStore {
       return {
         tabIds,
         layout,
+        replaced,
         closeTabIds: [...tombstones].filter((id) => !kept.has(id)),
         changed: [...changed],
         newlyClosed: closing.map((r) => r.id),
