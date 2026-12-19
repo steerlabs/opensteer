@@ -73,6 +73,53 @@ function memoryTransfers(): {
 }
 
 describe("HomeFilesHandler", () => {
+  it("reopens a task folder on its computer without creating directories or following an escape", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "runner-task-files-")));
+    const home = join(root, "home"),
+      project = join(root, "project");
+    const handler = new HomeFilesHandler({ dataDirectory: root, helperBinary });
+    const signal = new AbortController().signal;
+    const resolve = (folder: string, workspace: "home" | "away" = "home", path = "data.txt") =>
+      handler.handle(
+        {
+          ...fence,
+          type: "host.home-files.resolve",
+          requestId: randomUUID(),
+          path,
+          allowRelative: true,
+          root: { kind: "task", workspace, folder },
+        },
+        signal,
+      );
+    try {
+      await mkdir(home);
+      await mkdir(project);
+      await handler.initializeAgentHome(home, signal);
+      await writeFile(join(project, "data.txt"), "project");
+      await symlink(project, join(home, "escape"), "junction");
+      await expect(resolve("escape")).rejects.toThrow();
+      await expect(resolve("missing")).rejects.toThrow();
+      await expect(realpath(join(home, "missing"))).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(resolve(project)).resolves.toMatchObject({
+        kind: "resolve",
+        metadata: { sizeBytes: 7 },
+      });
+      await expect(resolve(project, "away")).resolves.toMatchObject({ kind: "resolve" });
+      const alias = join(root, "alias");
+      await symlink(project, alias, "junction");
+      for (const workspace of ["home", "away"] as const) {
+        const fromAlias = await resolve(alias, workspace, join(alias, "data.txt"));
+        expect(fromAlias).toEqual(await resolve(alias, workspace, join(project, "data.txt")));
+        await expect(
+          resolve(alias, workspace, join(root, "alias-other", "data.txt")),
+        ).rejects.toThrow();
+      }
+      await expect(resolve("project", "away")).rejects.toThrow();
+      await expect(resolve(project, "away", "//example.test/doc.txt")).rejects.toThrow();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   it("refuses replaced roots and enforces content and app HTML byte caps before upload", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "runner-home-files-bounds-")));
     const home = join(root, "home");

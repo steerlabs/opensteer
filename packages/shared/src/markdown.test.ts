@@ -141,7 +141,7 @@ describe("replyParts", () => {
     ]);
   });
 
-  it("gives code and drafts bubbles of their own, in order", () => {
+  it("handles old draft fences as ordinary code", () => {
     expect(
       replyParts(
         "Run:\n\n```bash\npnpm dev\n\npnpm test\n```\nThen send:\n\n```draft\nHeads up.\n```",
@@ -155,7 +155,7 @@ describe("replyParts", () => {
         text: "pnpm dev\n\npnpm test",
       },
       { kind: "prose", text: "Then send:", wide: false },
-      { kind: "draft", text: "Heads up." },
+      { kind: "code", language: "draft", source: "```draft\nHeads up.\n```", text: "Heads up." },
     ]);
   });
 

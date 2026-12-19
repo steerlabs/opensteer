@@ -3448,11 +3448,7 @@
 .workspace--work:not(.workspace--phone-stage) .transcript-scroll > .transcript {
   --wide-block-width: calc(100cqi - 2 * var(--pane-inset));
 
-  &
-    :is(.turn, .turn__content)
-    > .msg--assistant__body
-    > .md-prose
-    > :is(table, .md-block:not(.md-block--draft)),
+  & :is(.turn, .turn__content) > .msg--assistant__body > .md-prose > :is(table, .md-block),
   & .reply__line:has(> :is(.reply__bubble--code, .reply__bubble--wide)) {
     align-self: center;
     width: max-content;

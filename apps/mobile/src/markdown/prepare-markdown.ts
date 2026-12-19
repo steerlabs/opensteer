@@ -110,7 +110,7 @@ function applyEdits(
  * - Hides incomplete trailing links while streaming.
  * - Parses CommonMark/GFM via `markdownSourceTree` so fenced code, indented code
  *   (including inside lists and blockquotes), and inline code spans stay untouched.
- * - Rewrites internet images to plain words so native media loaders never fetch remote URLs.
+ * - Renders remote images with a tap to load, never a native URL fetch on mount.
  * - Isolates local transcript images onto their own paragraph block for `renderers.image`.
  * - Strips unsafe / disallowed links (`javascript:`, credentialed URLs, internal links outside a
  *   Deployment) back to plain text while keeping inner formatting.
@@ -165,7 +165,7 @@ export function prepareMarkdown(text: string, options: PrepareMarkdownOptions): 
       const url = node.type === "image" ? node.url : definitions.get(node.identifier);
       if (url === undefined) return;
       const imgSource = classifyMarkdownImageSource(url);
-      if (!insideLink && imgSource.kind === "local" && options.hasTranscriptImages) {
+      if (!insideLink && imgSource.kind !== "none" && options.hasTranscriptImages) {
         let prefix = "";
         let suffix = "";
         if (!inContainer) {
@@ -185,7 +185,7 @@ export function prepareMarkdown(text: string, options: PrepareMarkdownOptions): 
           replacement: `${prefix}![${node.alt ?? ""}](${formatDestination(url)})${suffix}`,
         });
       } else {
-        // Internet images (and linked images) stay plain words so native media loaders never fetch remote URLs.
+        // Linked images and unavailable media stay plain words.
         edits.push({
           start: span.start,
           end: span.end,

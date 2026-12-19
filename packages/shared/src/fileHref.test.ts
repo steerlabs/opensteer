@@ -4,6 +4,9 @@ import { markdownLink } from "./markdownLinks.js";
 import { markdownSourceTree } from "./markdownParser.js";
 
 describe("file hrefs", () => {
+  it.each(["relative/file", "./file", "~/file", "chart.png"])("resolves task file %s", (path) =>
+    expect(parseFileHref(path)).toEqual({ path }),
+  );
   it.each([
     ["/tmp/a.ts:42", { path: "/tmp/a.ts", line: 42 }],
     ["/tmp/a.ts:42:3", { path: "/tmp/a.ts", line: 42, column: 3 }],
@@ -18,10 +21,7 @@ describe("file hrefs", () => {
   );
 
   it.each([
-    "relative/file",
-    "./file",
     "../file",
-    "~/file",
     "file:///tmp/a",
     "//host/file",
     "\\\\host\\file",

@@ -1,3 +1,5 @@
+import { visualMediaType, isPlayableMedia } from "@opensteer/shared/transcriptMedia";
+import { TranscriptMedia } from "../transcript-media.js";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AttachmentIdSchema, type ArtifactContentPart } from "@opensteer/core";
 import type { HostClient } from "@opensteer/client/host";
@@ -25,15 +27,33 @@ export function MessageAttachments({
   if (attachments.length === 0) return null;
   return (
     <ul aria-label="Attachments" className="message-attachments">
-      {attachments.map((part) => (
-        <li key={part.artifactId}>
-          {client && isInlineImageType(part.mediaType) ? (
-            <ImageAttachment client={client} part={part} />
-          ) : (
-            <FileAttachment client={client} part={part} />
-          )}
-        </li>
-      ))}
+      {attachments.map((part) => {
+        const id = AttachmentIdSchema.safeParse(part.artifactId).data;
+        return (
+          <li key={part.artifactId}>
+            {id &&
+            (part.mediaType === visualMediaType || isPlayableMedia(part.mediaType)) &&
+            client?.getSnapshot().transcriptMediaAvailable ? (
+              <>
+                <TranscriptMedia
+                  title={part.name}
+                  source={{
+                    kind: "attachment",
+                    attachmentId: id,
+                  }}
+                />
+                {part.mediaType !== visualMediaType && (
+                  <FileAttachment client={client} part={part} />
+                )}
+              </>
+            ) : client && isInlineImageType(part.mediaType) ? (
+              <ImageAttachment client={client} part={part} />
+            ) : (
+              <FileAttachment client={client} part={part} />
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }

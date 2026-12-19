@@ -14,7 +14,7 @@ export interface ReferenceNavigation {
   readonly context: ReferenceRenderContext;
   readonly ports: PersonalReferenceNavigationPorts;
   /** Opens what an internal link names. A failure is told to the person, never thrown. */
-  readonly open: (href: string) => Promise<void>;
+  readonly open: (href: string, runId?: import("@opensteer/core").RunId) => Promise<void>;
 }
 
 export const ReferenceNavigationContext = createContext<ReferenceNavigation | null>(null);

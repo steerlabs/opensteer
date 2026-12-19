@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createId, HarnessIdSchema } from "@opensteer/core";
+import { createId, HarnessIdSchema, MessageContentSchema } from "@opensteer/core";
 import { AttachmentStore } from "@opensteer/database";
 import {
   createStoreFixture,
@@ -22,6 +22,7 @@ import {
 import { sql } from "kysely";
 import sharp from "sharp";
 import { expect, it, vi } from "vitest";
+import { installHostHttpBoundary } from "../server/host-http-boundary.js";
 import { AttachmentService } from "../attachments/attachment-service.js";
 import { AgentHomeFiles } from "./agent-home-files.js";
 import { HostOutputImageStore } from "./host-output-images.js";
@@ -29,7 +30,11 @@ import {
   createInProcessHomeFilesTransport,
   testNativeFsHelperBinary,
 } from "./home-files.test-support.js";
-import { TranscriptFileAccess, transcriptRelativeToAgentHome } from "./transcript-file-access.js";
+import {
+  TranscriptFileAccess,
+  transcriptTaskRoot,
+  transcriptRelativeToAgentHome,
+} from "./transcript-file-access.js";
 import { createTranscriptFileServices } from "./transcript-files.js";
 
 async function fixture() {
@@ -66,6 +71,7 @@ async function fixture() {
       attachments,
       outputImageStore,
       admit: (c) => admitTranscriptFiles(f.database, { ownerId: c.userId, threadId: c.threadId }),
+      taskRoot: (context, runId) => transcriptTaskRoot(f.database, context, runId),
       relativeToAgentHome: (c) => transcriptRelativeToAgentHome(f.database, c),
       outputImages: (i) => resolveThreadOutputImages(f.database, i),
       outputImage: (i) => readThreadOutputImage(f.database, i),
@@ -366,6 +372,110 @@ it("returns bounded text, safe image URLs, download-only binary and size-only ca
   }
 });
 
+it("prefers a Home task's folder and still opens links to Agent home after a folder is selected", async () => {
+  const f = await fixture();
+  try {
+    const threadId = f.task.threadId;
+    const folder = join(f.root, "project");
+    await mkdir(folder);
+    await f.database.updateTable("threads").set({ folder }).where("id", "=", threadId).execute();
+    await writeFile(join(f.homePath, "note.txt"), "home");
+    await writeFile(join(folder, "note.txt"), "project");
+    await writeFile(join(f.homePath, "legacy.txt"), "legacy");
+    for (const [path, expected] of [
+      ["note.txt", "project"],
+      [join(f.homePath, "note.txt"), "home"],
+      ["legacy.txt", "legacy"],
+    ] as const) {
+      const opened = await f.files.open(
+        { threadId, source: { kind: "path", runId: f.task.run.id, path } },
+        f.actor,
+      );
+      expect(opened).toMatchObject({ status: "ok", preview: { kind: "text", text: expected } });
+      if (opened.status !== "ok") throw Error("Expected file");
+      expect(
+        Buffer.from(
+          (await f.files.content({ threadId, resource: opened.resource }, f.actor)).bytes,
+        ).toString(),
+      ).toBe(expected);
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+it("translates a former Windows Agent home and its task folder without accepting a sibling", async () => {
+  const f = await fixture();
+  try {
+    const { threadId, run } = f.task;
+    const previous = "C:\\Users\\Owner\\Agent";
+    await f.database
+      .updateTable("runAttempts")
+      .set({ agentHomePath: previous })
+      .where("runId", "=", run.id)
+      .execute();
+    await f.database
+      .updateTable("threads")
+      .set({ folder: previous + "\\Reports" })
+      .where("id", "=", threadId)
+      .execute();
+    await mkdir(join(f.homePath, "Reports"));
+    await writeFile(join(f.homePath, "Reports", "note.txt"), "report");
+    await writeFile(join(f.homePath, "note.txt"), "home");
+    const open = (path: string) =>
+      f.files.open({ threadId, source: { kind: "path", runId: run.id, path } }, f.actor);
+    for (const [path, text] of [
+      ["note.txt", "report"],
+      [previous + "\\Reports\\note.txt", "report"],
+      ["c:/users/owner/Agent/note.txt", "home"],
+    ] as const) {
+      expect(await open(path)).toMatchObject({ status: "ok", preview: { kind: "text", text } });
+    }
+    expect(await open(previous + "2\\note.txt")).toEqual({ status: "unavailable" });
+    expect(await open(previous + "\\Reports\\..\\note.txt")).toEqual({ status: "unavailable" });
+  } finally {
+    await f.close();
+  }
+});
+
+it("keeps an external project on the original computer while its Agent home links move", async () => {
+  const f = await fixture();
+  try {
+    const { threadId, run } = f.task;
+    const project = join(f.root, "project");
+    const previous = join(f.root, "former-home");
+    await mkdir(project);
+    await writeFile(join(project, "note.txt"), "project");
+    await writeFile(join(f.homePath, "note.txt"), "home");
+    await f.database
+      .updateTable("runAttempts")
+      .set({ agentHomePath: previous })
+      .where("runId", "=", run.id)
+      .execute();
+    await f.database
+      .updateTable("threads")
+      .set({ folder: project })
+      .where("id", "=", threadId)
+      .execute();
+    const root = await transcriptTaskRoot(f.database, { threadId, userId: f.task.userId }, run.id);
+    expect(root).toMatchObject({
+      computerId: f.task.runnerId,
+      root: { folder: project, workspace: "away" },
+    });
+    for (const [path, text] of [
+      ["note.txt", "project"],
+      [join(project, "note.txt"), "project"],
+      [join(previous, "note.txt"), "home"],
+    ] as const) {
+      expect(
+        await f.files.open({ threadId, source: { kind: "path", runId: run.id, path } }, f.actor),
+      ).toMatchObject({ status: "ok", preview: { kind: "text", text } });
+    }
+  } finally {
+    await f.close();
+  }
+});
+
 it("resolves a relative or ~/ path against Agent home only for a task on the Agent home computer", async () => {
   const f = await fixture();
   try {
@@ -418,6 +528,44 @@ it("resolves a relative or ~/ path against Agent home only for a task on the Age
       idempotencyKey: `transcript-away-${runnerId}`,
       title: "Laptop task",
     });
+    const { createPersonalRunFixturePort } =
+      await import("@opensteer/database/test-support/personal-run");
+    const remoteTask = await createPersonalRunFixturePort(f.store).startTask(
+      away.thread.id,
+      "Run remotely",
+    );
+    const dataDirectory = join(f.root, "remote");
+    await mkdir(join(dataDirectory, "workspace"), { recursive: true });
+    await writeFile(join(dataDirectory, "workspace", "note.txt"), "remote note");
+    const transport = f.home.options.transport;
+    const local = transport.requestHomeFile;
+    const remote = createInProcessHomeFilesTransport({
+      runnerId,
+      dataDirectory,
+      agentHomePath: f.homePath,
+      helperBinary: testNativeFsHelperBinary,
+      relay: transport.relay,
+    }).transport;
+    vi.spyOn(transport, "requestHomeFile").mockImplementation((id, request, signal, bind) =>
+      id === runnerId
+        ? remote.requestHomeFile(id, request, signal, bind)
+        : local(id, request, signal, bind),
+    );
+    const remoteFile = { kind: "path", runId: remoteTask.run.id, path: "note.txt" } as const;
+    const opened = await f.files.open({ threadId: away.thread.id, source: remoteFile }, f.actor);
+    expect(opened).toMatchObject({ status: "ok", preview: { kind: "text", text: "remote note" } });
+    if (opened.status !== "ok") throw Error("Missing remote file");
+    const data = await f.files.content(
+      { threadId: away.thread.id, resource: opened.resource },
+      f.actor,
+    );
+    expect(Buffer.from(data.bytes).toString()).toBe("remote note");
+    expect(await f.files.open({ threadId: f.task.threadId, source: remoteFile }, f.actor)).toEqual({
+      status: "unavailable",
+    });
+    expect(
+      await f.files.open({ threadId: away.thread.id, source: { ...remoteFile, path: p } }, f.actor),
+    ).toEqual({ status: "unavailable" });
     const resolve = vi.spyOn(f.home, "resolvePath");
     expect(
       await f.files.open(
@@ -449,7 +597,101 @@ it("resolves a relative or ~/ path against Agent home only for a task on the Age
     expect(
       await f.files.open({ threadId: away.thread.id, source: { kind: "path", path: p } }, f.actor),
     ).toMatchObject({ status: "ok", sizeBytes: 9 });
+    // A change of main computer moves Agent home, but leaves the other workspace in place.
+    await f.database
+      .updateTable("personalSettings")
+      .set({ agentHomeComputerId: runnerId, agentHomePath: f.homePath })
+      .where("ownerId", "=", f.task.userId)
+      .execute();
+    vi.spyOn(f.home.options, "agentHome").mockResolvedValue({
+      computerId: runnerId,
+      path: f.homePath,
+    });
+    for (const path of ["note.txt", join(f.task.agentHome.path, "note.txt")]) {
+      expect(
+        await f.files.open(
+          { threadId: f.task.threadId, source: { kind: "path", runId: f.task.run.id, path } },
+          f.actor,
+        ),
+      ).toMatchObject({ status: "ok", preview: { kind: "text", text: "home note" } });
+    }
+    expect(
+      await f.files.open({ threadId: away.thread.id, source: remoteFile }, f.actor),
+    ).toMatchObject({ status: "ok", preview: { kind: "text", text: "remote note" } });
   } finally {
+    await f.close();
+  }
+});
+
+it("renders from a live task path once, then serves the immutable sandboxed attachment after the source disappears", async () => {
+  const f = await fixture();
+  const app = (await import("fastify")).default({ routerOptions: { maxParamLength: 8192 } });
+  try {
+    const { visualTools } = await import("../visuals/tools.js");
+    const {
+      bindingGeneration,
+      environmentId,
+      runnerBootId,
+      runnerId,
+      userId: requestedBy,
+    } = f.task;
+    const binding = { bindingGeneration, environmentId, runnerBootId, runnerId, requestedBy };
+    const tools = visualTools(f.access, f.store);
+    const call = {
+      caller: {
+        kind: "run",
+        key: "test",
+        accessMode: "full-access",
+        userId: f.task.userId,
+        thread: f.task.thread,
+        claims: { ...binding, threadId: f.task.threadId, runId: f.task.run.id },
+      } as import("../mcp/agent-caller.js").RunCaller,
+      input: { title: "Sales", path: "sales.html" },
+      operationKey: "one-visual",
+    };
+    await writeFile(join(f.homePath, "sales.html"), "<h1>original</h1>");
+    const result = (await tools.html_render(call)) as { messageId: string };
+    expect(await tools.html_render(call)).toEqual(result);
+    await writeFile(join(f.homePath, "sales.html"), "replacement");
+    const messages = await f.database
+      .selectFrom("messages")
+      .select(["id", "content"])
+      .where("threadId", "=", f.task.threadId)
+      .where("kind", "=", "assistant")
+      .execute();
+    expect(messages).toHaveLength(1);
+    const part = MessageContentSchema.parse(messages[0]?.content).find(
+      (p) => p.type === "artifact",
+    );
+    if (!part) throw Error("Missing attachment");
+    const row = await f.attachments.get(part.artifactId, f.actor.userId);
+    expect(row.messageId).toEqual(result.messageId);
+    const {
+      assets: [asset],
+    } = await f.assets.urls(
+      {
+        threadId: f.task.threadId,
+        assets: [{ source: { kind: "attachment", attachmentId: row.id }, variant: "media" }],
+      },
+      f.actor,
+    );
+    if (asset?.status !== "ok") throw Error("Missing asset URL");
+    installHostHttpBoundary(app);
+    f.assets.register(app);
+    const served = await app.inject(asset.url);
+    expect(served.statusCode).toBe(200);
+    expect(served.headers["content-security-policy"]).toContain("sandbox allow-scripts;");
+    expect(served.headers["content-security-policy"]).toContain("connect-src 'none'");
+    expect(served.headers["content-security-policy"]).toContain("frame-ancestors 'self'");
+    expect(served.headers["x-frame-options"]).toBeUndefined();
+    expect(served.body).toContain('sandbox="allow-scripts"');
+    expect(served.body).toContain("original");
+    const partial = await app.inject({ url: asset.url, headers: { range: "bytes=0-12" } });
+    expect(partial.statusCode).toBe(200);
+    expect(partial.body).toBe(served.body);
+    expect(served.body).not.toContain("replacement");
+  } finally {
+    await app.close();
     await f.close();
   }
 });

@@ -76,6 +76,8 @@ export const agentToolFamilies: Readonly<Record<AgentToolName, ToolFamily>> = {
   discover: ["tasks", "browser", "computer", "plugins"],
   ask_person: ["tasks", "browser", "computer", "plugins"],
   send_to_person: tasks,
+  html_preview: "owner-context",
+  html_render: "owner-context",
   show_to_person: browser,
   opensteer_task_send: tasks,
   opensteer_task_interrupt: tasks,
@@ -182,6 +184,8 @@ export function toolsFor(caller: {
           operationReview(caller.accessMode, "write", "task") === "ask" &&
           (caller.grant?.scope !== "selected" ||
             caller.grant.resources.some((resource) => resource.kind === "browser-profile")))) &&
+      ((tool.name !== "html_preview" && tool.name !== "html_render") ||
+        (!caller.grant && caller.personalContext !== false)) &&
       (caller.personalContext !== false || !tool.name.startsWith("opensteer_automation_")) &&
       (!("capability" in tool) ||
         !caller.capabilities ||

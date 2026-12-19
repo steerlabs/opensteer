@@ -149,13 +149,6 @@
   line-height: 18px;
 }
 
-.reply__bubble--draft {
-  color: var(--text);
-  font-size: var(--text-2xl);
-  line-height: var(--bubble-line);
-  white-space: pre-wrap;
-}
-
 .popover.reply-menu {
   min-width: 200px;
   padding: var(--space-6);
@@ -534,8 +527,7 @@ a.update-line__source:hover {
 
   /* A phone is held further from the eye than its pixel density suggests. */
   .transcript--conversation .msg--user,
-  .reply__bubble .md-prose,
-  .reply__bubble--draft {
+  .reply__bubble .md-prose {
     font-size: var(--text-root);
     line-height: 1.4;
   }

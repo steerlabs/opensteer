@@ -3,7 +3,7 @@ import { SelectableText } from "@opensteer/mobile-selectable-text";
 import { useContext, useState } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
-import { TranscriptImageContext, useAssetImage } from "@opensteer/client/react";
+import { TranscriptImageContext, useAssetImage, useTranscriptRun } from "@opensteer/client/react";
 import { ImageHold, personalImageSource } from "../images/image-actions.js";
 import { color, radius, type } from "../theme.js";
 import { ReferenceVisibility, useReferenceNavigation } from "./reference-context.js";
@@ -16,14 +16,17 @@ import { ReferenceVisibility, useReferenceNavigation } from "./reference-context
 export function AssetImage({ path, alt = "" }: { path: string; alt?: string }) {
   const owner = useContext(TranscriptImageContext);
   const visible = useContext(ReferenceVisibility);
+  const run = useTranscriptRun();
   const preview = useAssetImage(path, "preview", { enabled: visible });
   const navigation = useReferenceNavigation();
   const [open, setOpen] = useState(false);
   if (preview.failed)
     return (
-      <SelectableText selectionColor={color.selectionHighlight} style={styles.fallback}>
-        {preview.updateRequired ? fileDeviceUpdateMessage : alt || "Image unavailable"}
-      </SelectableText>
+      <Text accessibilityRole="button" onPress={preview.reload} style={styles.fallback}>
+        {preview.updateRequired
+          ? fileDeviceUpdateMessage
+          : (preview.offline ? "Computer offline. " : "") + "Reload " + (alt || "image")}
+      </Text>
     );
   if (!owner || !preview.available)
     return (
@@ -39,11 +42,11 @@ export function AssetImage({ path, alt = "" }: { path: string; alt?: string }) {
         source={personalImageSource(
           owner.client,
           owner.threadId,
-          { kind: "path", path },
+          { kind: "path", path, ...run },
           path.split("/").at(-1) || "Image",
         )}
         onPress={() =>
-          viewer ? void viewer.openFile({ source: { kind: "path", path } }) : setOpen(true)
+          viewer ? void viewer.openFile({ source: { kind: "path", path, ...run } }) : setOpen(true)
         }
       >
         <Image
@@ -74,6 +77,7 @@ export function AssetImage({ path, alt = "" }: { path: string; alt?: string }) {
 }
 function OriginalImage({ path, close }: { path: string; close: () => void }) {
   const owner = useContext(TranscriptImageContext);
+  const run = useTranscriptRun();
   const original = useAssetImage(path, "original");
   const image = original.image;
   return (
@@ -91,7 +95,7 @@ function OriginalImage({ path, close }: { path: string; close: () => void }) {
             source={personalImageSource(
               owner.client,
               owner.threadId,
-              { kind: "path", path },
+              { kind: "path", path, ...run },
               path.split("/").at(-1) || "Image",
             )}
             style={{ flex: 1 }}

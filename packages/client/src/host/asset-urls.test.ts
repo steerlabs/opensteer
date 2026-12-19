@@ -328,3 +328,19 @@ it("keeps the Device update refusal when resolving an image for display", async 
   });
   expect(read).not.toHaveBeenCalled();
 });
+
+it("keeps identical paths on different runs separate and can explicitly refresh a failed load", async () => {
+  const { store, read, thread } = setup();
+  const a = { kind: "path", path: "report.mp4", runId: createId("run") } as const,
+    b = { ...a, runId: createId("run") };
+  await Promise.all([a, b].map((source) => store.get("d", thread, source, "media")));
+  expect(read.mock.calls[0]?.[0].assets).toEqual([
+    { source: a, variant: "media" },
+    { source: b, variant: "media" },
+  ]);
+  await store.loadFailed("d", thread, a, "media");
+  expect(await store.loadFailed("d", thread, a, "media")).toBe(false);
+  expect(await store.get("d", thread, a, "media", true)).toMatchObject({ status: "ok" });
+  expect(await store.get("d", thread, b, "media")).toMatchObject({ status: "ok" });
+  expect(read).toHaveBeenCalledTimes(3);
+});

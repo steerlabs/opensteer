@@ -1404,7 +1404,8 @@ try {
       const loose = rows[1]!;
       expectThat({ rows: rows.slice(0, 3) }, loose.kind === "tab", "no loose tab below the group");
       const view = (await stressList.boundingBox())!;
-      await drag(stress.page, loose.key, view.y - 12);
+      // The top edge inserts before the group. The New tab row above it pins eligible tabs.
+      await drag(stress.page, loose.key, view.y);
       const after = await listRows(stress.page);
       expectThat(
         { after: after.slice(0, 3) },

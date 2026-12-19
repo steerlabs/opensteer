@@ -567,6 +567,25 @@ it("serves Agent home files, published output images, folder plugins, static app
       return row?.status === "completed" ? row : null;
     }, "image-generating Run completion");
     const runId: RunId = runRow.id;
+    const afterRun = await api["file.open"]({
+      threadId: thread.id,
+      source: { kind: "path", path: "hello.txt", runId },
+    });
+    expect(afterRun).toMatchObject({
+      ok: true,
+      data: {
+        status: "ok",
+        resource: { kind: "task", runId },
+        preview: { kind: "text", text: "wire-replacement" },
+      },
+    });
+    expect(
+      await api["file.open"]({
+        threadId: thread.id,
+        source: { kind: "path", path: "hello.txt", runId: createId("run") },
+      }),
+    ).toMatchObject({ ok: true, data: { status: "unavailable" } });
+
     const memoryPasses = await waitUntil(async () => {
       const rows = await personalHost.store.database
         .selectFrom("triggers")

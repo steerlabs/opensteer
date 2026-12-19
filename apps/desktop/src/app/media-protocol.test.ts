@@ -175,3 +175,24 @@ it("refuses non-UI, opaque, cross-origin, cross-Home, and unadmitted Home UI ini
   ).toBe(403);
   expect(transportFor).not.toHaveBeenCalled();
 });
+
+it("preserves range requests and partial content for a connected deployment", async () => {
+  const response = await forwardMedia(
+    initiated(url, "app://opensteer", { headers: { Range: "bytes=5-8" } }),
+    async () => ({
+      exchange: async (request, read) => {
+        expect(request.headers.additional).toEqual({ range: "bytes=5-8" });
+        return read(
+          new Response("part", {
+            status: 206,
+            headers: { "accept-ranges": "bytes", "content-range": "bytes 5-8/20" },
+          }),
+          { signal: request.signal!, onProgress: () => undefined },
+        );
+      },
+    }),
+  );
+  expect(response.status).toBe(206);
+  expect(response.headers.get("content-range")).toBe("bytes 5-8/20");
+  expect(await response.text()).toBe("part");
+});

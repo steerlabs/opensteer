@@ -14,7 +14,7 @@ import { executionEnvironmentAdmitted, threadExecutionAdmitted } from "./resourc
 import type { PersonalMutation, PersonalMutationTransaction } from "./personal-mutation.js";
 import type { FinishIntent, RunnerEventReceiptTable } from "./personal-state-schema.js";
 import type { RunRow } from "./schema.js";
-import type { RunnerStatementAttempt } from "./run-attempts.js";
+import type { RunAttemptRow, RunnerStatementAttempt } from "./run-attempts.js";
 import { storableJson } from "./storable-json.js";
 
 interface RunnerStatement<Data = unknown> {
@@ -200,10 +200,8 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
       .limit(1)
       .executeTakeFirst();
 
-  type BoundRow = Omit<
-    NonNullable<Awaited<ReturnType<typeof queryBoundAfterLock>>>,
-    "afterPlannedStop"
-  >;
+  type BoundRow = RunnerStatementAttempt &
+    Omit<NonNullable<Awaited<ReturnType<typeof queryBoundAfterLock>>>, keyof RunAttemptRow>;
 
   let loadedRun: RunRow | undefined;
   let receiptRunnerId: RunnerId | null = null;

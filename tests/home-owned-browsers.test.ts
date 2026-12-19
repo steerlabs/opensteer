@@ -74,6 +74,8 @@ describe("every browser the Home owns is given the Home's addresses (G1)", () =>
     // Every Playwright context: the two a launched browser wraps (its rule above), and those that
     // load no page of the web, each with why.
     const sorted: Record<string, string> = {
+      "apps/host/src/visuals/preview.ts:const context = await browser.newContext({":
+        "the offline visual preview: one in-memory document, all network requests aborted",
       "apps/browser-runtime/src/browser/playwright-launcher.ts:const context = await browser.newContext();":
         "the passkey security probe: one blank page, closed at once",
       "apps/browser-runtime/src/browser/playwright-launcher.ts:const probe = await browser.newContext();":

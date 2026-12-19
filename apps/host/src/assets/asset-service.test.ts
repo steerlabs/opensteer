@@ -14,9 +14,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import Fastify from "fastify";
+import { installHostHttpBoundary } from "../server/host-http-boundary.js";
 import sharp from "sharp";
 import { createId, ThreadIdSchema, UserIdSchema } from "@opensteer/core";
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import { TranscriptFiles } from "../threads/transcript-files.js";
 import { AgentHomeFiles } from "../threads/agent-home-files.js";
 import { HostOutputImageStore } from "../threads/host-output-images.js";
 import { createInProcessHomeFilesTransport } from "../threads/home-files.test-support.js";
@@ -73,6 +75,7 @@ beforeEach(async () => {
     now: () => now,
   });
   app = Fastify({ routerOptions: { maxParamLength: 8192 } });
+  installHostHttpBoundary(app);
   service.register(app);
   await sharp({ create: { width: 20, height: 10, channels: 3, background: "red" } })
     .png()
@@ -279,6 +282,7 @@ it("keeps media capabilities out of request and error log output", async () => {
       },
     },
   });
+  installHostHttpBoundary(app);
   service.register(app);
   const result = await mint();
   if (result.status !== "ok") throw Error("Expected asset");
@@ -358,4 +362,104 @@ it("preserves JPEG, WebP and AVIF originals and converts their previews to WebP"
     const preview = await mint(p, "preview");
     expect(preview).toMatchObject({ status: "ok", mediaType: "image/webp", width: 16, height: 8 });
   }
+});
+
+it("allows only the Home to frame a signed PDF", async () => {
+  const file = path.join(root, "home", "paper.pdf");
+  await writeFile(file, "%PDF-1.4");
+  const {
+    assets: [pdf],
+  } = await service.urls({ threadId, assets: [{ path: file, variant: "media" }] }, actor);
+  if (pdf?.status !== "ok") throw Error("Expected PDF");
+  const response = await app.inject(pdf.url);
+  expect(response.headers["content-security-policy"]).toContain("frame-ancestors 'self'");
+  expect(response.headers["x-frame-options"]).toBeUndefined();
+  expect(response.headers["content-type"]).toBe("application/pdf");
+  expect(response.headers["content-disposition"]).toBe("inline");
+});
+
+it("streams only the requested media bytes and pins them to one revision", async () => {
+  const media = Buffer.alloc(1024 * 1024 + 13, 37);
+  media.write("a-range-crossing", 512 * 1024 - 4);
+  const file = path.join(root, "home", "clip.mp4");
+  await writeFile(file, media);
+  const {
+    assets: [legacy, video],
+  } = await service.urls(
+    {
+      threadId,
+      assets: [
+        { path: file, variant: "original" },
+        { path: file, variant: "media" },
+      ],
+    },
+    actor,
+  );
+  expect(legacy?.status).toBe("unavailable");
+  if (video?.status !== "ok") throw Error("Expected a playable URL");
+  expect(video.mediaType).toBe("video/mp4");
+  const get = (range: string) => app.inject({ method: "GET", url: video.url, headers: { range } });
+  const result = await get("bytes=10-800000");
+  expect(result.statusCode).toBe(206);
+  expect(result.headers["content-range"]).toBe("bytes 10-800000/" + media.length);
+  expect(result.rawPayload.equals(media.subarray(10, 800001))).toBe(true);
+  expect((await get("bytes=-12")).rawPayload.length).toBe(12);
+  expect((await get("bytes=9999999-")).statusCode).toBe(416);
+  expect((await get("bytes=0-10,20-40")).statusCode).toBe(416);
+  expect((await app.inject(video.url)).rawPayload.equals(media)).toBe(true);
+  now += 90 * 60 * 1000;
+  expect((await get("bytes=40-50")).statusCode).toBe(206);
+  sessionLive = false;
+  expect((await get("bytes=40-50")).statusCode).toBe(404);
+  sessionLive = true;
+  await writeFile(file, "changed");
+  expect((await get("bytes=0-1")).statusCode).toBe(404);
+});
+
+it("routes task reads and transfers to the authorized computer, including after reconnect", async () => {
+  const producer = createId("runner"),
+    runId = createId("run");
+  let online = true;
+  const dataDirectory = path.join(root, "away");
+  const workspace = path.join(dataDirectory, "workspace");
+  await mkdir(workspace, { recursive: true });
+  await writeFile(path.join(workspace, "result.txt"), "laptop");
+  await writeFile(path.join(root, "home", "result.txt"), "main");
+  const transport = createInProcessHomeFilesTransport({
+    runnerId: producer,
+    dataDirectory,
+    agentHomePath: path.join(root, "home"),
+    online: () => online,
+    relay: home.options.transport.relay,
+  }).transport;
+  const remote = new TranscriptFileAccess({
+    ...access.options,
+    home: new AgentHomeFiles({ agentHome: home.options.agentHome, transport }),
+    taskRoot: async (context, id) =>
+      context.threadId === threadId && id === runId
+        ? { computerId: producer, root: { kind: "task", workspace: "away" } }
+        : null,
+  });
+  const context = { threadId, userId: owner };
+  const source = { kind: "path" as const, runId, path: "./result.txt" };
+  const file = await remote.resolve(source, context);
+  if (!file) throw Error("Expected task file");
+  const read = () => remote.read(file.resource, context, { maxBytes: 100, full: true });
+  expect((await read()).bytes.toString()).toBe("laptop");
+  expect(
+    await remote.resolve({ ...source, path: path.join(root, "home", "result.txt") }, context),
+  ).toBeNull();
+  expect(await remote.resolve({ ...source, runId: createId("run") }, context)).toBeNull();
+  online = false;
+  const files = new TranscriptFiles(remote, service);
+  expect(await files.open({ threadId, source }, actor)).toEqual({
+    status: "unavailable",
+    offline: true,
+  });
+  await expect(read()).rejects.toThrow();
+  online = true;
+  expect((await read()).bytes.toString()).toBe("laptop");
+  await symlink(path.join(root, "home"), path.join(workspace, "outside"), "dir");
+  expect(await remote.resolve({ ...source, path: "outside/result.txt" }, context)).toBeNull();
+  remote.options.home.close();
 });

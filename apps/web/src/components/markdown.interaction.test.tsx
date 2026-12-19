@@ -1,6 +1,12 @@
 // @vitest-environment happy-dom
+// @vitest-environment-options {"settings":{"enableIframePageLoading":true}}
 
 import { act } from "react";
+import { createId } from "@opensteer/core";
+import { TranscriptImageContext, TranscriptRunContext } from "@opensteer/client/react";
+import { MockHostClient } from "@opensteer/client/mock";
+import { visualMediaType } from "@opensteer/shared/transcriptMedia";
+import { TranscriptMedia } from "./transcript-media.js";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
@@ -248,10 +254,10 @@ describe("Copying from a block in a reading column", () => {
     expect(container.querySelector("button")).toBeNull();
   });
 
-  it("reads a draft as words a person will send, not as code", () => {
+  it("supports copying a legacy draft like any other code block", () => {
     const container = render("```draft\nHeads up: staging is back.\n```");
-    expect(container.querySelector(".md-block--draft")?.textContent).toContain("Heads up");
-    expect(container.querySelector('button[aria-label="Copy draft"]')).not.toBeNull();
+    expect(container.querySelector(".md-block")?.textContent).toContain("Heads up");
+    expect(container.querySelector('button[aria-label="Copy code"]')).not.toBeNull();
   });
 });
 
@@ -429,4 +435,91 @@ describe("Markdown links written by an agent, on desktop", () => {
       expect(openExternalUrl).not.toHaveBeenCalled();
     },
   );
+});
+
+it("routes Markdown players to their run and keeps the visual frame isolated", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  const threadId = createId("thread"),
+    runId = createId("run");
+  const snapshot = { ...client.getSnapshot(), transcriptMediaAvailable: true };
+  vi.spyOn(client, "getSnapshot").mockReturnValue(snapshot);
+  const image = vi
+    .spyOn(client.assetUrls, "imageResult")
+    .mockImplementation(async (_deployment, _thread, source) => ({
+      status: "ok",
+      width: null,
+      height: null,
+      revision: "r1",
+      expiresAt: new Date(Date.now() + 60000).toISOString(),
+      url: "/media/token/file",
+      source: "about:blank",
+      mediaType:
+        typeof source !== "string" && source.kind === "attachment" ? visualMediaType : "video/mp4",
+    }));
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  vi.stubGlobal("IntersectionObserver", undefined);
+  try {
+    await act(async () =>
+      root.render(
+        <TranscriptImageContext value={{ client, threadId }}>
+          <TranscriptRunContext value={runId}>
+            <Markdown text="![Demo](results/demo.mp4)" />
+            <TranscriptMedia
+              source={{ kind: "attachment", attachmentId: createId("attachment") }}
+              title="Chart"
+            />
+            <Markdown text="![Plot](https://images.example.test/plot.png)" />
+          </TranscriptRunContext>
+        </TranscriptImageContext>,
+      ),
+    );
+    expect(image).toHaveBeenCalledWith(
+      snapshot.deploymentId,
+      threadId,
+      { kind: "path", path: "results/demo.mp4", runId },
+      "media",
+      expect.anything(),
+    );
+    const video = container.querySelector("video")!;
+    expect(video.controls).toBe(true);
+    Object.defineProperty(video, "readyState", { value: 4 });
+    video.currentTime = 152;
+    act(() => {
+      video.dispatchEvent(new Event("timeupdate"));
+    });
+    vi.spyOn(client.assetUrls, "loadFailed").mockResolvedValue(true);
+    await act(async () => {
+      video.dispatchEvent(new Event("error"));
+    });
+    const renewed = container.querySelector("video")!;
+    expect(renewed).not.toBe(video);
+    act(() => {
+      renewed.dispatchEvent(new Event("loadedmetadata"));
+    });
+    expect(renewed.currentTime).toBe(152);
+    expect(container.querySelector("img")).toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>(".external-image")?.click());
+    expect(container.querySelector("img")?.getAttribute("referrerpolicy")).toBe("no-referrer");
+    const frame = container.querySelector("iframe")!;
+    expect(frame.contentWindow).toBeTruthy();
+    expect(frame.getAttribute("sandbox")).toEqual("allow-scripts");
+    const send = (source: Window | null, origin: string, data: unknown) =>
+      act(() => {
+        window.dispatchEvent(new MessageEvent("message", { source, origin, data }));
+      });
+    const resize = { type: "visual-height", height: 450 };
+    send(window, "null", resize);
+    send(frame.contentWindow, "https://other.invalid", resize);
+    expect(frame.height).toBe("320");
+    send(frame.contentWindow, "null", resize);
+    expect(frame.height).toBe("450");
+    send(frame.contentWindow, "null", { type: "visual-link", url: "https://www.example.test/" });
+    expect(container.querySelector("a")?.textContent).toBe("Open www.example.test");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+    client.dispose();
+  }
 });

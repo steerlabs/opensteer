@@ -1,5 +1,6 @@
 import { accessSteps } from "@opensteer/client/react";
 import { AccessFailure, SettledAccess } from "./access/receipt.js";
+import { TranscriptRunContext } from "@opensteer/client/react";
 import { useVirtualTranscript } from "./virtual-transcript.js";
 import {
   Markdown,
@@ -1422,7 +1423,7 @@ function useActivityAnchor(panelId: string | null, control: RefObject<HTMLElemen
 
 /**
  * Opensteer's reply, as the stack of bubbles it reads as: its words, and each
- * block of code or draft on its own. Every bubble copies what it holds; More
+ * block of code on its own. Every bubble copies what it holds; More
  * stands beside the last.
  */
 function ReplyBubble({
@@ -1466,21 +1467,23 @@ function ReplyBubble({
     />
   );
   return (
-    <div className={className} data-message-id={message.id}>
-      {parts.map((part, index) => (
-        <ReplyBubblePart
-          key={index}
-          more={index === parts.length - 1 ? more : null}
-          only={parts.length === 1}
-          part={part}
-          streaming={message.streaming === true && index === parts.length - 1}
-        />
-      ))}
-      {parts.length === 0 ? <div className="reply__line">{more}</div> : null}
-      <MessagePages pages={message.pages ?? []} />
-      <MessagePlaces places={message.places ?? []} />
-      <MessageAttachments attachments={message.attachments ?? []} />
-    </div>
+    <TranscriptRunContext.Provider value={message.runId ?? null}>
+      <div className={className} data-message-id={message.id}>
+        {parts.map((part, index) => (
+          <ReplyBubblePart
+            key={index}
+            more={index === parts.length - 1 ? more : null}
+            only={parts.length === 1}
+            part={part}
+            streaming={message.streaming === true && index === parts.length - 1}
+          />
+        ))}
+        {parts.length === 0 ? <div className="reply__line">{more}</div> : null}
+        <MessagePages pages={message.pages ?? []} />
+        <MessagePlaces places={message.places ?? []} />
+        <MessageAttachments attachments={message.attachments ?? []} />
+      </div>
+    </TranscriptRunContext.Provider>
   );
 }
 
@@ -1496,38 +1499,32 @@ function ReplyBubblePart({
   /** The reply is still arriving and this is its last part. */
   streaming: boolean;
 }) {
-  const label =
-    part.kind === "code" ? "Copy code" : part.kind === "draft" ? "Copy draft" : "Copy message";
+  const label = part.kind === "code" ? "Copy code" : "Copy message";
   return (
     <div className="reply__line" data-kept={part.kind !== "prose" || undefined}>
       <div
         className={[
           "reply__bubble",
           part.kind === "code" ? "reply__bubble--code" : "",
-          part.kind === "draft" ? "reply__bubble--draft" : "",
           part.kind === "prose" && part.wide ? "reply__bubble--wide" : "",
           more === null ? "" : "reply__bubble--tail",
         ]
           .filter(Boolean)
           .join(" ")}
       >
-        {part.kind === "draft" ? (
-          part.text
-        ) : (
-          <Suspense
-            fallback={
-              <p className="md-prose md-prose--plain">
-                {part.kind === "code" ? part.text : readableMarkdown(part.text)}
-              </p>
-            }
-          >
-            <Markdown
-              bare={part.kind === "code"}
-              streaming={streaming}
-              text={part.kind === "code" ? part.source : part.text}
-            />
-          </Suspense>
-        )}
+        <Suspense
+          fallback={
+            <p className="md-prose md-prose--plain">
+              {part.kind === "code" ? part.text : readableMarkdown(part.text)}
+            </p>
+          }
+        >
+          <Markdown
+            bare={part.kind === "code"}
+            streaming={streaming}
+            text={part.kind === "code" ? part.source : part.text}
+          />
+        </Suspense>
       </div>
       <div className="reply__marks">
         <CopyMark label={only ? "Copy message" : label} text={part.text} />
@@ -2194,24 +2191,26 @@ function Reply({
   const message = useTranscriptMessage(client, threadId, preview, true);
   const streaming = wasStreaming || message.streaming === true;
   return (
-    <div aria-busy={streaming} className="msg--assistant__body" data-message-id={message.id}>
-      {message.body ? (
-        <Suspense
-          fallback={<p className="md-prose md-prose--plain">{readableMarkdown(message.body)}</p>}
-        >
-          <Markdown streaming={streaming} text={message.body} />
-        </Suspense>
-      ) : null}
-      {streaming ? <span aria-hidden className="stream-caret" /> : null}
-      <MessagePages pages={message.pages ?? []} />
-      <MessagePlaces places={message.places ?? []} />
-      <MessageAttachments attachments={message.attachments ?? []} />
-      {copyable && !streaming && message.body.trim() ? (
-        <div className="msg--assistant__marks">
-          <CopyMark label="Copy reply" text={message.body} />
-        </div>
-      ) : null}
-    </div>
+    <TranscriptRunContext.Provider value={message.runId ?? null}>
+      <div aria-busy={streaming} className="msg--assistant__body" data-message-id={message.id}>
+        {message.body ? (
+          <Suspense
+            fallback={<p className="md-prose md-prose--plain">{readableMarkdown(message.body)}</p>}
+          >
+            <Markdown streaming={streaming} text={message.body} />
+          </Suspense>
+        ) : null}
+        {streaming ? <span aria-hidden className="stream-caret" /> : null}
+        <MessagePages pages={message.pages ?? []} />
+        <MessagePlaces places={message.places ?? []} />
+        <MessageAttachments attachments={message.attachments ?? []} />
+        {copyable && !streaming && message.body.trim() ? (
+          <div className="msg--assistant__marks">
+            <CopyMark label="Copy reply" text={message.body} />
+          </div>
+        ) : null}
+      </div>
+    </TranscriptRunContext.Provider>
   );
 }
 

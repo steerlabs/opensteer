@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appMaxBytes } from "@opensteer/core";
+import { appMaxBytes, isAbsoluteThreadFolder, normalizeThreadFolder } from "@opensteer/core";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,7 +33,9 @@ import { attachmentFileName } from "../attachments/attachment-cache.js";
 import {
   AgentInstructionsError,
   agentInstructionsErrorMessage,
+  isOutsideRoot,
   readAgentHomeInstructions,
+  resolveTaskFolder,
 } from "./agent-home.js";
 import { AgentHomeHandoverError, AgentHomePacker } from "./agent-home-handover.js";
 
@@ -327,8 +329,20 @@ export class HomeFilesHandler {
   }
 
   async #pinRoot(rootKind: HomeFileRootKind, signal: AbortSignal) {
-    const root =
+    let root =
       rootKind === "output-images" ? join(this.#dataDirectory, "images") : this.#agentHomePath;
+    if (typeof rootKind === "object") {
+      if (rootKind.workspace === "away") root = join(this.#dataDirectory, "workspace");
+      if (rootKind.folder) {
+        if (!root)
+          throw new HomeFilesError("unavailable", "Agent home is not ready on this computer");
+        root = await resolveTaskFolder(
+          rootKind.workspace === "home" ? root : null,
+          rootKind.folder,
+          signal,
+        );
+      }
+    }
     if (!root) {
       throw new HomeFilesError("unavailable", "Agent home is not ready on this computer");
     }
@@ -437,7 +451,10 @@ export class HomeFilesHandler {
     request: Extract<HomeFileOperationRequest, { readonly type: "host.home-files.resolve" }>,
     signal: AbortSignal,
   ): Promise<Extract<RunnerHomeFileData, { readonly kind: "resolve" }>> {
-    const { root, expectedRootIdentity, rootScope } = await this.#pinRoot("agent-home", signal);
+    const { root, expectedRootIdentity, rootScope } = await this.#pinRoot(
+      request.root ?? "agent-home",
+      signal,
+    );
     const allowRelative = request.allowRelative === true;
     const allowTilde = request.allowTilde === true;
     let value = request.path;
@@ -476,6 +493,7 @@ export class HomeFilesHandler {
     }
     if (
       /\p{Cc}/u.test(value) ||
+      isAbsoluteThreadFolder(value) !== isAbsolute(value) ||
       (process.platform !== "win32" && value.includes("\\")) ||
       isNetworkPath(value) ||
       value.split(/[/\\]/u).some((part) => part === "..")
@@ -498,8 +516,22 @@ export class HomeFilesHandler {
     if (!isAbsolute(candidate) || isNetworkPath(candidate)) {
       throw new HomeFilesError("not_found", "File unavailable");
     }
-    const rel = relative(root, candidate);
-    if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    // The configured folder may itself be an alias. Strip that exact prefix too,
+    // but only open descendants through the same pinned, canonical directory.
+    let rel = relative(root, candidate);
+    if (typeof request.root === "object" && request.root.folder) {
+      const folder = normalizeThreadFolder(request.root.folder);
+      if (folder) {
+        const alias = isAbsolute(folder)
+          ? folder
+          : this.#agentHomePath && join(this.#agentHomePath, folder);
+        if (alias && alias !== root) {
+          const fromAlias = relative(alias, candidate);
+          if (!isOutsideRoot(fromAlias)) rel = fromAlias;
+        }
+      }
+    }
+    if (!rel || isOutsideRoot(rel)) {
       throw new HomeFilesError("not_found", "File unavailable");
     }
     const rawParts = rel.split(sep);

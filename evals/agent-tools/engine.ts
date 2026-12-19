@@ -7,12 +7,7 @@ import {
   ModelSelectionSchema,
   type ModelSelection,
 } from "@opensteer/core";
-import {
-  appHostingGuide,
-  opensteerAgentSkillsFor,
-  platformGuideForRun,
-  toolsFor,
-} from "@opensteer/agent-tools";
+import { opensteerAgentSkillsFor, platformGuideForRun, toolsFor } from "@opensteer/agent-tools";
 import {
   ClaudeHarnessDriver,
   claudeAgentSdk,
@@ -139,20 +134,14 @@ export async function runEngine(input: {
     ...(c.caller === "run" ? { capabilities } : {}),
     accessMode: c.accessMode,
   }).map(({ name }) => name);
-  // Assembled as the Host plans it and the hosting Runner completes it.
   const guide =
     c.caller === "run"
-      ? [
-          platformGuideForRun({
-            purpose: c.purpose,
-            voiceCall: c.voice === true,
-            capabilities,
-            tools,
-          }),
-          appHostingGuide({ platform: c.hostingPlatform, tools }),
-        ]
-          .filter(Boolean)
-          .join("\n\n")
+      ? platformGuideForRun({
+          purpose: c.purpose,
+          voiceCall: c.voice === true,
+          capabilities,
+          tools,
+        })
       : "";
   const treatment = {
     prompt: fingerprint({

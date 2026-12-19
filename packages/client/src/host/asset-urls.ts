@@ -66,7 +66,7 @@ function entryKey(
     threadId,
     source.kind,
     source.kind === "path"
-      ? source.path
+      ? [source.path, source.runId]
       : source.kind === "transcript-image"
         ? source.imageId
         : source.attachmentId,
@@ -309,7 +309,7 @@ export class AssetUrlStore {
     for (const entry of this.#queue) {
       // A task's paths batch apart from everything else, in the shape every Host in the API
       // window reads, so one newer item cannot fail an older Host's whole batch.
-      const legacy = entry.threadId !== null && entry.source.kind === "path";
+      const legacy = entry.threadId !== null && entry.source.kind === "path" && !entry.source.runId;
       const key = JSON.stringify([entry.deploymentId, entry.threadId, legacy]);
       const group = groups.get(key) ?? [];
       group.push(entry);
@@ -336,7 +336,9 @@ export class AssetUrlStore {
                     : { threadId: ThreadIdSchema.parse(batch[0]!.threadId) }),
                   // Paths keep the shape every Host in the API window reads.
                   assets: batch.map(({ source, variant }) =>
-                    source.kind === "path" ? { path: source.path, variant } : { source, variant },
+                    source.kind === "path" && !source.runId
+                      ? { path: source.path, variant }
+                      : { source, variant },
                   ),
                 },
                 controller.signal,

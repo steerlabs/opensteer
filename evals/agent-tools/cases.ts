@@ -203,8 +203,6 @@ export const CaseSchema = z
     assigned: z.boolean().optional(),
     voice: z.boolean().optional(),
     machineAccessNotice: z.string().min(1).optional(),
-    /** The operating system of the computer hosting the Run, as its Runner reports it. */
-    hostingPlatform: z.enum(["darwin", "linux", "win32"]).default("darwin"),
     /** Rebase this fixture's ISO instants onto the actual Run clock. */
     timeAnchor: IsoDateTimeSchema.optional(),
     /** Where the person's turns come from, as their app states it. */

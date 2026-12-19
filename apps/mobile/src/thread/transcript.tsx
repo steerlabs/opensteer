@@ -1,5 +1,6 @@
 import { accessSteps, useAccessReceipt } from "@opensteer/client/react";
 import { AccessReceipt, AccessFailure } from "./access-receipt.js";
+import { TranscriptRunContext } from "@opensteer/client/react";
 import type { HostClient } from "@opensteer/client/host";
 import {
   ActiveUsageLimitContext,
@@ -91,7 +92,7 @@ import { AsleepActivityLine, asleepToolsOf } from "./asleep-activity-line.js";
 import * as Clipboard from "expo-clipboard";
 import { Linking, Pressable, StyleSheet, View } from "react-native";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
-import { CodeLines, Markdown, PlainProse } from "../markdown/markdown.js";
+import { CodeLines, Markdown } from "../markdown/markdown.js";
 import { color, controlBorderWidth, material, radius, space, touchTarget } from "../theme.js";
 import { ActionLine } from "../ui/action-line.js";
 import { useScreenAction } from "../ui/client-feedback.js";
@@ -589,7 +590,7 @@ function ConversationTurn(props: {
 
 /**
  * Opensteer's reply, as the stack of bubbles it reads as: its words, and each
- * block of code or draft on its own. Nothing sits on a bubble; holding one is
+ * block of code on its own. Nothing sits on a bubble; holding one is
  * what offers what can be done with it. Under them, the pages and apps its Run used.
  */
 function ReplyBubble(props: {
@@ -616,47 +617,49 @@ function ReplyBubble(props: {
     [message, onReply],
   );
   return (
-    <Animated.View
-      {...(props.arrived === true ? { entering: bubblePop } : {})}
-      style={styles.replyColumn}
-    >
-      {parts.map((part, index) => (
-        <ReplyPartRow
-          key={index}
-          onActivity={props.onActivity}
-          onReply={reply}
-          part={part}
-          reportId={message.id}
-          streaming={message.streaming === true && index === parts.length - 1}
-          tail={!props.continued && index === parts.length - 1}
-          whole={parts.length > 1 ? message.body : undefined}
-        />
-      ))}
-      {parts.length === 0 ? (
-        // With no words to hold, the files are what offers Reply, Run Details and Report.
-        <MessageHold
-          onActivity={props.onActivity}
-          onReply={reply}
-          previewRadius={radius.md}
-          reportId={message.id}
-          text=""
-        >
+    <TranscriptRunContext.Provider value={message.runId ?? null}>
+      <Animated.View
+        {...(props.arrived === true ? { entering: bubblePop } : {})}
+        style={styles.replyColumn}
+      >
+        {parts.map((part, index) => (
+          <ReplyPartRow
+            key={index}
+            onActivity={props.onActivity}
+            onReply={reply}
+            part={part}
+            reportId={message.id}
+            streaming={message.streaming === true && index === parts.length - 1}
+            tail={!props.continued && index === parts.length - 1}
+            whole={parts.length > 1 ? message.body : undefined}
+          />
+        ))}
+        {parts.length === 0 ? (
+          // With no words to hold, the files are what offers Reply, Run Details and Report.
+          <MessageHold
+            onActivity={props.onActivity}
+            onReply={reply}
+            previewRadius={radius.md}
+            reportId={message.id}
+            text=""
+          >
+            <MessageAttachments attachments={message.attachments ?? []} />
+          </MessageHold>
+        ) : (
           <MessageAttachments attachments={message.attachments ?? []} />
-        </MessageHold>
-      ) : (
-        <MessageAttachments attachments={message.attachments ?? []} />
-      )}
-      <MessagePages pages={message.pages ?? []} />
-      <MessagePlaces places={message.places ?? []} />
-      {/* The record of a finished reply; while its Run works, the conversation's header follows it. */}
-      {props.showSurfaces !== false &&
-      (props.turn === undefined || turnState(props.turn) === "settled") ? (
-        <ReplySurfaces
-          turn={props.turn ?? { runId: message.runId, work: [] }}
-          turnKey={props.turnKey}
-        />
-      ) : null}
-    </Animated.View>
+        )}
+        <MessagePages pages={message.pages ?? []} />
+        <MessagePlaces places={message.places ?? []} />
+        {/* The record of a finished reply; while its Run works, the conversation's header follows it. */}
+        {props.showSurfaces !== false &&
+        (props.turn === undefined || turnState(props.turn) === "settled") ? (
+          <ReplySurfaces
+            turn={props.turn ?? { runId: message.runId, work: [] }}
+            turnKey={props.turnKey}
+          />
+        ) : null}
+      </Animated.View>
+    </TranscriptRunContext.Provider>
   );
 }
 
@@ -696,19 +699,13 @@ function ReplyPartRow(props: {
         >
           {part.kind === "code" ? (
             <CodeLines selectable={false} text={part.text} />
-          ) : part.kind === "draft" ? (
-            <PlainProse text={part.text} tone="reply" />
           ) : (
             <Markdown look="bubble" streaming={props.streaming} text={part.text} />
           )}
         </Bubble>
       </MessageHold>
       {part.kind === "prose" ? null : (
-        <CopyMark
-          accessibilityLabel={part.kind === "code" ? "Copy code" : "Copy draft"}
-          style={styles.partCopy}
-          text={part.text}
-        />
+        <CopyMark accessibilityLabel="Copy code" style={styles.partCopy} text={part.text} />
       )}
     </View>
   );
@@ -1601,33 +1598,35 @@ function AssistantMessage(props: {
     // headings, lists and code in it, and a bubble around that is a column
     // narrowed for nothing. The side it sits on is what says who wrote it. Its
     // words stay selectable, so holding them selects and its marks sit under it.
-    <View style={styles.assistant}>
-      {body ? <Markdown streaming={message.streaming === true} text={body} /> : null}
-      <MessagePages pages={message.pages ?? []} />
-      <MessagePlaces places={message.places ?? []} />
-      <MessageAttachments attachments={message.attachments ?? []} />
-      {/* Only the turn's finished last word carries actions: a
+    <TranscriptRunContext.Provider value={message.runId ?? null}>
+      <View style={styles.assistant}>
+        {body ? <Markdown streaming={message.streaming === true} text={body} /> : null}
+        <MessagePages pages={message.pages ?? []} />
+        <MessagePlaces places={message.places ?? []} />
+        <MessageAttachments attachments={message.attachments ?? []} />
+        {/* Only the turn's finished last word carries actions: a
           narration line mid-trace is part of the work, and a row of marks under each one
           reads as stray glyphs in the middle of the output. What the reply used trails
           those actions on the same line, so the reply ends in one quiet row. */}
-      {message.streaming === true || !props.answer ? (
-        props.surfaces === undefined ? null : (
-          <View style={styles.replySurfaces}>{props.surfaces("pill")}</View>
-        )
-      ) : (
-        <View style={styles.marks}>
-          {body.trim() ? (
-            <CopyMark accessibilityLabel="Copy reply" style={styles.mark} text={body} />
-          ) : null}
-          <View style={body ? styles.markAfter : null}>
-            <MessageMore reportId={props.message.id} text={body} />
+        {message.streaming === true || !props.answer ? (
+          props.surfaces === undefined ? null : (
+            <View style={styles.replySurfaces}>{props.surfaces("pill")}</View>
+          )
+        ) : (
+          <View style={styles.marks}>
+            {body.trim() ? (
+              <CopyMark accessibilityLabel="Copy reply" style={styles.mark} text={body} />
+            ) : null}
+            <View style={body ? styles.markAfter : null}>
+              <MessageMore reportId={props.message.id} text={body} />
+            </View>
+            {props.surfaces === undefined ? null : (
+              <View style={styles.markSurfaces}>{props.surfaces("link")}</View>
+            )}
           </View>
-          {props.surfaces === undefined ? null : (
-            <View style={styles.markSurfaces}>{props.surfaces("link")}</View>
-          )}
-        </View>
-      )}
-    </View>
+        )}
+      </View>
+    </TranscriptRunContext.Provider>
   );
 }
 

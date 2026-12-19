@@ -60,7 +60,6 @@ export type ReplyPart =
       readonly source: string;
       readonly text: string;
     }
-  | { readonly kind: "draft"; readonly text: string }
   | { readonly kind: "prose"; readonly text: string; readonly wide: boolean };
 
 /** Only a fence at the margin stands alone: an indented one belongs to the list holding it. */
@@ -68,14 +67,13 @@ const topFence = /^(`{3,}|~{3,})[ \t]*([^\s`]*)[^`]*$/u;
 const closingFence = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u;
 const heldFence = /^[ \t]+(`{3,}|~{3,})/u;
 const heldClosingFence = /^[ \t]*(`{3,}|~{3,})[ \t]*$/u;
-const needsWidth = /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*\||^[ \t]+(?:`{3,}|~{3,})/mu;
+const needsWidth = /!\[|^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*\||^[ \t]+(?:`{3,}|~{3,})/mu;
 
 /** Without the blank lines around it. Its first line keeps its indent, which can mean code. */
 const withoutBlankEdges = (text: string): string => text.replace(/^(?:[ \t]*\n)+/u, "").trimEnd();
 
 /**
- * A reply as the bubbles Chat stacks: its words, and each block of code or
- * draft on its own, because a bubble is what a person holds to copy.
+ * A reply as the bubbles Chat stacks: its words, and each block of code on its own, because a bubble is what a person holds to copy.
  */
 export function replyParts(text: string): readonly ReplyPart[] {
   if (text.trim() === "") return [];
@@ -96,10 +94,6 @@ export function replyParts(text: string): readonly ReplyPart[] {
     const { language, lines, marker } = fence;
     fence = null;
     const body = lines.join("\n");
-    if (language === "draft") {
-      parts.push({ kind: "draft", text: body.trim() });
-      return;
-    }
     // A fence the text has not closed yet stays open, so a highlighter sees it is still growing.
     const source = [`${marker}${language}`, ...lines, ...(closing === null ? [] : [closing])].join(
       "\n",

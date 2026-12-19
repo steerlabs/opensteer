@@ -14,9 +14,9 @@ export type RunAttemptRow = Selectable<RunAttemptTable>;
 /**
  * The attempt a Runner statement is admitted against. The statement that locks the Run names these
  * columns, and an update's ordinary cleanup reaches it on the schema of its own migration, so it
- * leaves out `after_planned_stop` (added by 0199), which only run recovery reads, by its own query.
+ * leaves out the recovery and file placement fields added in 0199 and 0230.
  */
-export type RunnerStatementAttempt = Omit<RunAttemptRow, "afterPlannedStop">;
+export type RunnerStatementAttempt = Omit<RunAttemptRow, "afterPlannedStop" | "agentHomePath">;
 export type RunAttemptOutcome = NonNullable<RunAttemptTable["outcome"]>;
 
 /**
@@ -68,6 +68,8 @@ export async function recordAttemptDispatch(
       bindingGeneration: input.bindingGeneration,
       ...(input.connectionId ? { connectionId: input.connectionId } : {}),
       dispatchedAt: new Date(),
+      agentHomePath: sql<string | null>`(select agent_home_path from personal_settings
+        where agent_home_computer_id = ${input.runnerId})`,
       machineBootId:
         input.machineBootId !== undefined
           ? input.machineBootId

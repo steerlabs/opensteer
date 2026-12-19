@@ -12,6 +12,8 @@ import { HostToClientMessageSchema } from "./client.js";
 import { PersonalResourceDataSchema } from "./resources.js";
 import { TabCommandSchema, TabViewerSchema } from "./tabs.js";
 import { ScopedClientMessageSchema, ScopedHostMessageSchema } from "./personal-sync.js";
+import { assetUrlsResponse } from "./assets.js";
+import { fileOpenResponse } from "./transcript-files.js";
 import { hostApi, hostFeatureCapabilities } from "./host-api.js";
 import {
   AgentBrowserSessionSummarySchema,
@@ -104,6 +106,13 @@ function personalWire(): PersonalWire {
     output: {
       ...Object.fromEntries(
         rpcs.map(([name, declaration]) => [`rpc ${name}`, json(declaration.success)]),
+      ),
+      // Test the production response contracts selected by pre-media requests.
+      "rpc asset.urls": json(
+        assetUrlsResponse({ assets: [{ path: "image.png", variant: "preview" }] }),
+      ),
+      "rpc file.open": json(
+        fileOpenResponse({ threadId: null, source: { kind: "path", path: "report.md" } }),
       ),
       ...commandOptions(hostApi["commands.dispatch"].success, "output"),
       ...Object.fromEntries(
