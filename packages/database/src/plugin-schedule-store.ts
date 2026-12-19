@@ -1,3 +1,5 @@
+import { scheduledExecutionId } from "./plugin-execution.js";
+export { scheduledExecutionId } from "./plugin-execution.js";
 import { currentTaskMode } from "./plugin-workflow-authority-store.js";
 import {
   allTools,
@@ -102,10 +104,6 @@ export interface ScheduledPluginInvocation {
   readonly tool: string;
   readonly input: import("zod").JSONType;
   readonly approvedLegacyRun?: true | undefined;
-}
-
-export function scheduledExecutionId(run: string) {
-  return `schedule:${run}`;
 }
 
 export function admitPluginSchedule(

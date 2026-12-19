@@ -18,6 +18,8 @@
     "./attachment-store": "./src/attachment-store.ts",
     "./test-support/personal-run": "./src/personal-run-fixture.test-support.ts",
     "./test-support/personal-state": "./src/personal-state.test-support.ts",
+    "./plugin-execution": "./src/plugin-execution.ts",
+    "./plugin-engine-stores": "./src/plugin-engine-stores.ts",
     "./personal-mutation": "./src/personal-mutation.ts",
     "./personal-sync-store": "./src/personal-sync-store.ts",
     "./personal-snapshot-store": "./src/personal-snapshot-store.ts",

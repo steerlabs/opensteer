@@ -1,7 +1,7 @@
 import type { ResolvedAccounts } from "apps/contracts";
 import { migrateEngineProduct, lockEngineApp, readEngineLinks } from "./engine-storage.js";
 export { migrateEngineProduct };
-import { pluginAskMessage } from "./plugin-permission.js";
+import { pluginAskMessage } from "./plugin-decision.js";
 import { createHash } from "node:crypto";
 import {
   OpensteerError,
@@ -10,13 +10,7 @@ import {
   UserIdSchema,
   type UserId,
 } from "@opensteer/core";
-import {
-  admitPluginPublisher,
-  PluginStore,
-  type DatabaseSchema,
-  type PluginBindingWidening,
-} from "@opensteer/database";
-import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
+import type { DatabaseSchema, PluginBindingWidening, PluginStore } from "@opensteer/database";
 import { Context, Effect, Option, Schema } from "effect";
 import type { Transaction } from "kysely";
 import type { SqlClient } from "effect/sql";
@@ -52,7 +46,7 @@ import {
 import { pluginNamespace } from "./provider-names.js";
 import { engineHomeTransaction } from "./engine-home-transaction.js";
 
-import { scopedAccountLinks } from "./plugin-permission.js";
+import { scopedAccountLinks } from "./plugin-decision.js";
 
 const table = ["opensteer_account_links"];
 type CreationKind =
@@ -205,16 +199,20 @@ export function engineAccounts(options: {
       }>`select result from opensteer_resource_creations where owner = ${owner} and key = ${key} and kind = ${kind}`,
     ).pipe(Effect.map((rows) => rows[0]));
   const hostRegistryWrite = (
-    write: (tx: Transaction<DatabaseSchema>, userId: UserId) => Promise<unknown>,
+    write: (
+      tx: Transaction<DatabaseSchema>,
+      userId: UserId,
+      plugins: typeof PluginStore,
+    ) => Promise<unknown>,
   ) =>
     Effect.gen(function* () {
       const [person] = yield* storage(sql<{ owner_id: string }>`
       select owner_id from public.personal_settings where singleton_key = 'personal'`);
       if (!person) return;
-      yield* engineHomeTransaction(sql, (database) =>
-        commitPersonalMutation(
+      yield* engineHomeTransaction(sql, (database, stores) =>
+        stores.commitPersonalMutation(
           database,
-          (tx) => write(tx, UserIdSchema.parse(person.owner_id)),
+          (tx) => write(tx, UserIdSchema.parse(person.owner_id), stores.PluginStore),
           undefined,
           "non-retrying",
         ),
@@ -865,11 +863,11 @@ export function engineAccounts(options: {
         const author = yield* InstallAuthor;
         const activation = yield* ActivateSandbox;
         const sandboxPage = yield* SandboxPage;
-        yield* engineHomeTransaction(sql, (database) =>
-          commitPersonalMutation(
+        yield* engineHomeTransaction(sql, (database, stores) =>
+          stores.commitPersonalMutation(
             database,
             async (tx) => {
-              const plugins = new PluginStore(tx);
+              const plugins = new stores.PluginStore(tx);
               const recorded = await plugins.versionForDeployment(tx, app.id, version.id);
               if (recorded !== null) {
                 if (!activation) throw new StorageError();
@@ -900,7 +898,8 @@ export function engineAccounts(options: {
                   ? { ...commit.binding, widening }
                   : { originConnectionId: null, subject: { kind: "person" }, widening: "none" },
                 // What the publisher held may have narrowed while the sandbox built.
-                admit: async (inner) => void (await admitPluginPublisher(inner, userId, publisher)),
+                admit: async (inner) =>
+                  void (await stores.admitPluginPublisher(inner, userId, publisher)),
                 name: app.name,
                 namespace: engineNamespace(app.slug),
                 ...(author ? { author } : {}),
@@ -947,7 +946,7 @@ export function engineAccounts(options: {
     // The plugin is hidden in the transaction that removes its sandbox, so an engine refusal
     // leaves it as it was. The publisher then stops its server and deletes the row.
     appRemoving: (app) =>
-      hostRegistryWrite(async (tx, userId) => {
+      hostRegistryWrite(async (tx, userId, PluginStore) => {
         if (await new PluginStore(tx).owner(app))
           await new PluginStore(tx).markDeleting(userId, app);
       }),

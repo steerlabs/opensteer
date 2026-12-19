@@ -15,9 +15,9 @@ import {
   type McpExecutionResult,
 } from "@opensteer/plugin-engine-mcp";
 import { isLocalProviderId } from "./provider-names.js";
-import { pluginAskMessage } from "./plugin-permission.js";
+import { pluginAskMessage } from "./plugin-decision.js";
 import { CurrentPluginRequest } from "./engine-authority.js";
-import { directOutcomeUnknown, projectDirectPluginTools } from "./local-tool-results.js";
+import { directOutcomeUnknown, projectDirectPluginTools } from "./engine-tool-results.js";
 import {
   type WriteReviews,
   compositeBackend,

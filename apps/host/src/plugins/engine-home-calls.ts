@@ -11,7 +11,7 @@ import {
   type OpensteerHostControls,
 } from "apps/contracts";
 import { InvocationRun, InvocationStep } from "@opensteer/plugin-engine-sdk/core";
-import { scheduledExecutionId } from "@opensteer/database";
+import { scheduledExecutionId } from "@opensteer/database/plugin-execution";
 import { CurrentPluginRequest } from "./engine-authority.js";
 import type { HomeCallInput, HomeCallResult } from "./engine-protocol.js";
 
