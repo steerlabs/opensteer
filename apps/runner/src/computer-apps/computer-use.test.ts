@@ -642,6 +642,10 @@ describe("computer use over the desktop bridge", () => {
     expect(reads()).toBe(1);
     expect(computerUse.ownerViewVersion()).toBe(3);
     expect(computerUse.videoProfile()).toBe(1);
+    // A task waits on a permission: the last answer is not good enough, here or on the desktop.
+    await computerUse.permissions({ fresh: true });
+    expect(reads()).toBe(2);
+    expect(bridge.requests.at(-1)).toMatchObject({ params: { fresh: true } });
     bridge.answer("permissions.get", () => ({ result: { permissions, computerUseVersion: 2 } }));
     const lost = new Promise<void>((resolve) => {
       const stop = computerUse.onGrantsChanged(() => {
@@ -652,7 +656,7 @@ describe("computer use over the desktop bridge", () => {
     bridge.dropSockets();
     await lost;
     await computerUse.permissions();
-    expect(reads()).toBe(2);
+    expect(reads()).toBe(3);
     expect(computerUse.ownerViewVersion()).toBeUndefined();
     expect(computerUse.videoProfile()).toBeUndefined();
   });

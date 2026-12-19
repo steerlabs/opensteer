@@ -105,6 +105,51 @@ describe("where computer use is off", () => {
   });
 });
 
+describe("why computer use can't be turned on here", () => {
+  const service = (
+    run: ComputerUseHelperProcess,
+    options: { readonly platform?: NodeJS.Platform; readonly unsupported?: string } = {},
+  ) =>
+    new ComputerUseService({
+      appBundleId: "com.opensteer.desktop",
+      appVersion: "0.0.0",
+      bundledHelperPath: () => "/nowhere",
+      platform: "darwin",
+      run,
+      teamId: "ABCDE12345",
+      ...options,
+    });
+
+  it("says so for a build whose helper isn't signed, checking once", async () => {
+    const run = vi.fn<ComputerUseHelperProcess>(
+      async () => "Identifier=com.opensteer.computer-use\nSignature=adhoc\nCDHash=abc123\n",
+    );
+    const computerUse = service(run);
+    const reasons = await Promise.all([computerUse.offReason(), computerUse.offReason()]);
+    expect(reasons).toEqual([
+      expect.stringContaining("isn’t signed with a Developer ID"),
+      expect.stringContaining("isn’t signed with a Developer ID"),
+    ]);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("gives no reason when the check itself fails, so turning it on says what went wrong", async () => {
+    const computerUse = service(async () => {
+      throw new Error("codesign could not read the helper.");
+    });
+    await expect(computerUse.offReason()).resolves.toBeNull();
+  });
+
+  it("gives this launch's own reason, and none on a computer with no helper to sign", async () => {
+    const run = vi.fn<ComputerUseHelperProcess>(async () => "");
+    await expect(service(run, { unsupported: "Off in this trial." }).offReason()).resolves.toBe(
+      "Off in this trial.",
+    );
+    await expect(service(run, { platform: "win32" }).offReason()).resolves.toBeNull();
+    expect(run).not.toHaveBeenCalled();
+  });
+});
+
 // Failure: returning from System Settings leaves Messages reading denied after the helper connection idles out.
 // Failure: returning from System Settings leaves computer-use permissions stale after the helper connection idles out.
 // Failure: a routine probe wakes an idle or quit helper despite having its last reported permissions or data grants.
@@ -450,6 +495,22 @@ describe.skipIf(!onMac)("the helper connection's lifetime", () => {
     // A readiness probe does not bring an asleep helper back.
     expect(harness.helper.methods.filter((method) => method === "hello")).toHaveLength(hellos);
     expect(harness.helper.commands).not.toContain("/usr/bin/open");
+  });
+
+  it("asks the helper again for a task that waits on a permission, however long it has idled", async () => {
+    const harness = await lifetimeHarness({ idleDisconnectMs: 50 });
+    harness.helper.state.permissions = { accessibility: "denied", screenRecording: "denied" };
+    await harness.probe();
+    await vi.waitFor(() => expect(harness.helper.connections()).toBe(0), { timeout: 2_000 });
+    await harness.helper.stop();
+    // Turned on by hand in System Settings: nothing in this app hears of it.
+    harness.helper.state.permissions = { accessibility: "granted", screenRecording: "granted" };
+
+    const denied = { accessibility: "denied", screenRecording: "denied" };
+    await expect(harness.probe()).resolves.toMatchObject({ permissions: denied });
+    await expect(harness.probe({ fresh: true })).resolves.toMatchObject({
+      permissions: harness.helper.state.permissions,
+    });
   });
 
   it.each([false, true])(
@@ -1221,7 +1282,7 @@ async function lifetimeHarness(options: {
         sessionId,
       });
     },
-    probe: async () => await call("permissions.get", {}),
+    probe: async (params: { fresh?: true } = {}) => await call("permissions.get", params),
   };
 }
 

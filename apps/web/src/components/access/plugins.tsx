@@ -9,22 +9,20 @@ import {
   type AccessPluginView,
   type AccessView,
 } from "@opensteer/client/access";
+import { offInMacos } from "@opensteer/client/host";
 import { useConnectedAgents } from "@opensteer/client/react";
-import { ComputerUseDataAppIdSchema } from "@opensteer/protocol";
 import { useShell } from "../app-shell.js";
-import { useHereId } from "../computers/here.js";
+import { TurnOnButton, useIsHere, usePermissionsOf } from "../devices/device-permissions.js";
 import { Icon } from "../icon.js";
 import { IntegrationIcon } from "../integration-icon.js";
 import { pluginsPath } from "../plugins/plugin-paths.js";
 import { SegmentedControl } from "../segmented-control.js";
 import {
   SectionHeader,
-  SettingsError,
   SettingsRow,
   SettingsSearchField,
   SettingsUnreadable,
 } from "../settings/primitives.js";
-import { act, failureWords } from "../use-action.js";
 import {
   AccessEditor,
   accessPath,
@@ -70,7 +68,12 @@ export function DevicePluginRules({
   device: AccessDeviceView;
 }) {
   const [query, setQuery] = useState("");
-  const page = devicePluginsView(editor.view, device, query);
+  const isHere = useIsHere();
+  const permissionsOf = usePermissionsOf();
+  const page = devicePluginsView(editor.view, device, query, {
+    here: isHere(device.deviceId) ? device.deviceId : null,
+    permissions: permissionsOf(device.deviceId),
+  });
   const id = useId();
   return (
     <>
@@ -95,12 +98,15 @@ export function DevicePluginRules({
                 {...(page.note ? { summary: row.summary } : {})}
               >
                 {page.note ? null : (
-                  <Decision
-                    title={row.title}
-                    value={row.decision}
-                    editor={editor}
-                    change={row.change}
-                  />
+                  <>
+                    {row.turnOn ? <TurnOnButton name={row.title} permissions={row.turnOn} /> : null}
+                    <Decision
+                      title={row.title}
+                      value={row.decision}
+                      editor={editor}
+                      change={row.change}
+                    />
+                  </>
                 )}
               </RuleRow>
             ))}
@@ -129,10 +135,18 @@ export function PluginRules({
 }) {
   const { hostClient } = useShell();
   const agents = useConnectedAgents(setupDeviceId ? null : hostClient);
+  const isHere = useIsHere();
+  const permissionsOf = usePermissionsOf();
   const page = pluginAccessView(
     editor.view,
     plugin,
-    setupDeviceId ? { setupDeviceId } : { connections: agents.connections ?? [] },
+    setupDeviceId
+      ? { setupDeviceId }
+      : {
+          connections: agents.connections ?? [],
+          here: editor.view.devices.find((d) => isHere(d.deviceId))?.deviceId ?? null,
+          permissionsOf,
+        },
   );
   const [open, setOpen] = useState<string | null>(
     () =>
@@ -199,13 +213,11 @@ export function PluginRules({
                           ) : null}
                         </p>
                       ) : null}
-                      {s.needs ? (
-                        <SourceNeeds
-                          needs={s.needs}
-                          plugin={plugin}
-                          deviceId={source.kind === "device" ? source.deviceId : null}
-                          canSetUp={s.needsPermission}
-                          readOnly={s.picker?.scope.kind === "readOnly"}
+                      {s.needs ? <SettingsRow {...s.needs} /> : null}
+                      {s.turnOn ? (
+                        <SettingsRow
+                          title={offInMacos}
+                          action={<TurnOnButton name={page.title} permissions={s.turnOn} />}
                         />
                       ) : null}
                       {s.picker ? (
@@ -244,52 +256,6 @@ export function PluginRules({
     </>
   );
 }
-function SourceNeeds({
-  needs,
-  plugin,
-  deviceId,
-  canSetUp,
-  readOnly,
-}: {
-  needs: NonNullable<AccessPluginView["sources"][number]["needs"]>;
-  plugin: AccessPluginView;
-  deviceId: string | null;
-  canSetUp: boolean;
-  readOnly: boolean;
-}) {
-  const { desktopBridge } = useShell();
-  const here = useHereId();
-  const id = ComputerUseDataAppIdSchema.safeParse(plugin.pluginId);
-  const [error, setError] = useState<string | null>(null);
-  return (
-    <>
-      <SettingsRow
-        {...needs}
-        action={
-          canSetUp && id.success && desktopBridge && deviceId === here ? (
-            <button
-              type="button"
-              className="btn btn--small"
-              onClick={() => {
-                setError(null);
-                void act(null, { label: "open System Settings" }, () =>
-                  desktopBridge.openComputerAppSetup({
-                    definitionId: id.data,
-                    access: readOnly ? "read" : "read-write",
-                  }),
-                ).catch((reason) => setError(failureWords(reason)));
-              }}
-            >
-              Set up
-            </button>
-          ) : null
-        }
-      />
-      <SettingsError message={error} />
-    </>
-  );
-}
-
 export function PluginBack() {
   const [search] = useSearchParams();
   const id = search.get("device");

@@ -204,9 +204,6 @@ export const RunnerCapabilitySchema = z.enum([
   "thread-state-v1",
   "task-done-v1",
   "person-show-v1",
-  // Accepts `host.shell.probe-full-disk-access`; an older Runner's strict
-  // frame parser drops its connection on an unknown Host frame.
-  "full-disk-access-probe-v1",
   // Parses what a connected agent's direct work adds to an integrations frame: `alwaysAsk` on
   // `login.authorize` and `noLaunch` on computer-use windows and bind. An older Runner's
   // strict schemas refuse those frames, so the Home never sends them to one.
@@ -218,8 +215,10 @@ export const RunnerCapabilitySchema = z.enum([
   // Reports when a starting Run finished engine startup and dispatched its prompt (`runner.run-working`).
   "run-working-v1",
   "run-placement-v1",
-  // Reports persisted signed device facts (`runner.device.facts`) and accepts `host.device.ask`.
+  // Reports persisted signed device facts (`runner.device.facts`); v2 also accepts
+  // `host.device.look`. A released Runner is v1.
   "runner-device-facts-v1",
+  "runner-device-facts-v2",
   "browser-exit-v1",
   // Accepts `folder` on `run.execute` to run a task in a subfolder or directory.
   "thread-folders-v1",

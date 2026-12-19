@@ -8,12 +8,10 @@ import { randomUUID } from "node:crypto";
 import type {
   ContentPart,
   DeviceFacts,
-  DeviceNeed,
   EnvironmentId,
   HarnessId,
   HarnessInstanceId,
   ModelSelection,
-  RequestId,
   RunId,
   RunnerId,
   ThreadAccessMode,
@@ -32,6 +30,7 @@ import {
   pluginSyncCapability,
   type HostPluginsSync,
   attemptStopStateCapability,
+  releasedRunnerDeviceFactsCapability,
   runnerDeviceFactsCapability,
   runnerPlannedStopCapability,
   runnerPowerStateCapability,
@@ -366,8 +365,6 @@ export interface RunnerRegistryHooks {
   ): Promise<void | "retired">;
   onWatchStatus?(identity: RunnerIdentity, status: RunnerWatchStatus): Promise<void>;
   onDisconnect?(identity: RunnerIdentity, scope: RunnerDisconnectScope): Promise<void>;
-  /** Full Disk Access is the descriptor fact a person can change during a live connection. */
-  onShellFullDiskAccess?(identity: RunnerIdentity, fullDiskAccess: boolean): Promise<void>;
   /** Signed device facts reported by a Runner on connect or whenever OS permissions/state change. */
   onDeviceFacts?(identity: RunnerIdentity, facts: DeviceFacts): Promise<void>;
   onBrowserExit?(identity: RunnerIdentity, report: import("@opensteer/protocol").ExitReport): void;
@@ -945,9 +942,7 @@ export class RunnerRegistry {
         ...(this.#hooks.onBrowserExit && identity.capabilities.includes("browser-exit-v1")
           ? { acceptsBrowserExit: true as const }
           : {}),
-        ...(identity.capabilities.includes(runnerDeviceFactsCapability)
-          ? { acceptsDeviceFacts: true as const }
-          : {}),
+        ...(reportsDeviceFacts(identity) ? { acceptsDeviceFacts: true as const } : {}),
         ...(identity.capabilities.includes(runnerAgentStopCapability)
           ? { acceptsAgentStop: true as const }
           : {}),
@@ -2681,22 +2676,16 @@ export class RunnerRegistry {
     }
   }
 
-  probeFullDiskAccess(runnerId?: RunnerId): void {
-    for (const connection of this.#byPeer.values()) {
-      const { identity } = connection;
+  /** Has Runners read their device's facts again, as a person can change them at any moment. */
+  lookAtDevices(runnerId?: RunnerId): void {
+    for (const { attached, identity, peer } of this.#byPeer.values()) {
       if (
-        !connection.attached ||
+        !attached ||
         (runnerId && runnerId !== identity.runnerId) ||
-        identity.modules.shell?.platform !== "darwin" ||
-        !identity.capabilities.includes("full-disk-access-probe-v1")
+        !identity.capabilities.includes(runnerDeviceFactsCapability)
       )
         continue;
-      void connection.peer
-        .send({
-          ...identity.fence,
-          type: "host.shell.probe-full-disk-access",
-        })
-        .catch(() => undefined);
+      void peer.send({ ...identity.fence, type: "host.device.look" }).catch(() => undefined);
     }
   }
 
@@ -2712,61 +2701,6 @@ export class RunnerRegistry {
     )
       return false;
     await connection.peer.send({ ...identity.fence, type: "host.browser-exit", control });
-    return true;
-  }
-
-  /** Pushes an active device-bound ask to the target Runner so its Mac panel opens. */
-  sendDeviceAsk(
-    runnerId: RunnerId,
-    ask: {
-      readonly requestId: RequestId;
-      readonly threadId: ThreadId;
-      readonly title: string;
-      readonly detail?: string;
-      readonly homeName?: string;
-      readonly needs: readonly DeviceNeed[];
-    },
-  ): boolean {
-    const connection = this.#byRunner.get(runnerId);
-    if (
-      !connection ||
-      !connection.attached ||
-      !connection.identity.capabilities.includes(runnerDeviceFactsCapability)
-    ) {
-      return false;
-    }
-    void connection.peer
-      .send({
-        ...connection.identity.fence,
-        type: "host.device.ask",
-        requestId: ask.requestId,
-        threadId: ask.threadId,
-        title: ask.title,
-        ...(ask.detail ? { detail: ask.detail } : {}),
-        ...(ask.homeName ? { homeName: ask.homeName } : {}),
-        needs: [...ask.needs],
-      })
-      .catch(() => undefined);
-    return true;
-  }
-
-  /** Clears a previously pushed device-bound ask once settled, declined, or expired. */
-  clearDeviceAsk(runnerId: RunnerId, requestId: RequestId): boolean {
-    const connection = this.#byRunner.get(runnerId);
-    if (
-      !connection ||
-      !connection.attached ||
-      !connection.identity.capabilities.includes(runnerDeviceFactsCapability)
-    ) {
-      return false;
-    }
-    void connection.peer
-      .send({
-        ...connection.identity.fence,
-        type: "host.device.ask.clear",
-        requestId,
-      })
-      .catch(() => undefined);
     return true;
   }
 
@@ -3340,51 +3274,10 @@ export class RunnerRegistry {
           this.#hooks.onBrowserExit?.(connection.identity, message.report);
         break;
       case "runner.device.facts": {
-        if (!connection.identity.capabilities.includes(runnerDeviceFactsCapability)) break;
-        const fda = message.facts.permissions["full-disk-access"];
-        if (
-          (fda === "granted" || fda === "denied") &&
-          connection.identity.modules.shell?.platform === "darwin"
-        ) {
-          connection.identity = {
-            ...connection.identity,
-            modules: {
-              ...connection.identity.modules,
-              shell: {
-                ...connection.identity.modules.shell,
-                fullDiskAccess: fda === "granted",
-              },
-            },
-          };
-        }
+        if (!reportsDeviceFacts(connection.identity)) break;
         if (this.#hooks.onDeviceFacts) {
           await this.#runHook(() =>
             this.#hooks.onDeviceFacts?.(connection.identity, message.facts),
-          );
-        }
-        break;
-      }
-      case "runner.shell.full-disk-access": {
-        const shell = connection.identity.modules.shell;
-        if (!shell || shell.platform !== "darwin") {
-          throw new OpensteerError({
-            code: "forbidden",
-            message: "Runner reported Full Disk Access without a macOS shell module",
-          });
-        }
-        connection.identity = {
-          ...connection.identity,
-          modules: {
-            ...connection.identity.modules,
-            shell: {
-              ...shell,
-              fullDiskAccess: message.fullDiskAccess,
-            },
-          },
-        };
-        if (this.#hooks.onShellFullDiskAccess) {
-          await this.#runHook(() =>
-            this.#hooks.onShellFullDiskAccess?.(connection.identity, message.fullDiskAccess),
           );
         }
         break;
@@ -3408,6 +3301,8 @@ export class RunnerRegistry {
           await this.#runHook(() => this.#hooks.onModuleReadiness?.(connection.identity, changed));
         break;
       }
+      case "runner.shell.full-disk-access":
+        break;
       case "runner.power.sleeping":
         if (connection.identity.capabilities.includes(runnerPowerStateCapability)) {
           const firstAnnouncement = connection.sleepAnnouncedAtMs === undefined;
@@ -4416,6 +4311,12 @@ export class RunnerRegistry {
   }
 }
 
+function reportsDeviceFacts({ capabilities }: RunnerIdentity): boolean {
+  return (
+    capabilities.includes(runnerDeviceFactsCapability) ||
+    capabilities.includes(releasedRunnerDeviceFactsCapability)
+  );
+}
 function connectionFenceOf(message: RunnerOperationalMessage): RunnerConnectionFence {
   return "fence" in message ? message.fence : message;
 }

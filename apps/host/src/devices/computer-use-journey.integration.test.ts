@@ -1,5 +1,7 @@
 import { AccessAsk } from "../access/access-ask.js";
 import { DeviceToolHandlers } from "../mcp/handlers/devices.js";
+import { DeviceAskReconciler } from "./device-ask-reconciler.js";
+import { DeviceNeedAsk } from "./device-need-ask.js";
 import { RequestHold } from "../mcp/request-hold.js";
 import { computer_use } from "@opensteer/agent-tools/tools";
 import {
@@ -443,7 +445,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       const handlers = new DeviceToolHandlers({
         devices: world.platform.devices,
         access: new AccessAsk(database, () => world.commands, hold),
-        store: world.store,
+        needAsk: new DeviceNeedAsk({ database, requests: world.store.requests, hold }),
       });
       const thread = (await world.store.getThreadForOwner(run.threadId, world.owner.userId))!;
       const execute = (operationKey: string, code: string) =>
@@ -486,11 +488,11 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       expect(JSON.stringify((await afterWrite).content)).toContain("The script was not repeated");
       expect(edits()).toHaveLength(1);
 
-      // After access, a separate OS requirement is still the Mac's to answer.
+      // After access, the same call goes on to ask for what macOS still keeps off, and waits there.
       world.fakeMac.windowAnswer = async () => {
-        throw new MacError("permission-required", "Allow Accessibility on this Mac.");
+        throw new MacError("permission-required", "Screen Recording is off on this Mac.");
       };
-      const missing = execute(
+      const editorCall = execute(
         "use-editor",
         'await (await (await app("TextEdit")).window()).observe()',
       );
@@ -498,17 +500,42 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       const editor = (await waiting())[0]!.request;
       expect(editor.command?.command.change).toMatchObject({ kind: "app", app: apps.textEdit });
       await world.allowRequest(editor.id);
-      const resultWithPermission = await missing;
+      await vi.waitFor(
+        async () =>
+          expect((await waiting()).map(({ request }) => request)).toMatchObject([
+            {
+              presentation: { subject: { kind: "device.needs" } },
+              settlement: {
+                subjectKind: "device-needs",
+                needs: [{ kind: "os-permission", permission: "screen-recording" }],
+              },
+            },
+          ]),
+        { timeout: 10000 },
+      );
       expect((await world.requestById(editor.id)).status).toBe("fulfilled");
-      const remaining = await waiting();
-      expect(remaining, JSON.stringify(resultWithPermission)).toHaveLength(1);
-      expect(remaining[0]!.request).toMatchObject({
-        presentation: { subject: { kind: "device.needs" } },
-        settlement: {
-          subjectKind: "device-needs",
-          needs: [{ kind: "os-permission", permission: "accessibility" }],
-        },
+
+      // The person turns it on and the Mac says so: the held call goes on by itself.
+      world.fakeMac.windowAnswer = null;
+      await world.store.recordDeviceFacts(world.macId, {
+        permissions: { "screen-recording": "granted" },
       });
+      await new DeviceAskReconciler({
+        database,
+        store: world.store,
+        runners: {
+          isRunnerConnected: () => true,
+          isRunnerAsleep: () => false,
+          lookAtDevices: () => undefined,
+        },
+        onSettled: () => undefined,
+        onError: (error) => {
+          throw error;
+        },
+      }).reconcileRunner(world.macId);
+      const seen = await editorCall;
+      expect(seen, JSON.stringify(seen)).not.toHaveProperty("isError", true);
+      expect(await waiting()).toEqual([]);
       expect(edits()).toHaveLength(1);
     } finally {
       abort.abort();
@@ -1960,7 +1987,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       // Forward the included Mac app to a real child; its scope is checked before it exists.
       const control = new ProductToolsTestClient({
         browserSources: {} as never,
-        machineFullDiskAccess: {} as never,
+        needAsk: {} as never,
         browser: {
           readablePlaces: async (_owner: unknown, references: unknown) => references,
         } as never,

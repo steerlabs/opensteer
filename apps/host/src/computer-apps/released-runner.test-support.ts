@@ -1,6 +1,7 @@
 /**
  * What the Runner of `v0.1.716-insider` advertises: its `runnerCapabilities`
- * (`apps/runner/src/host/host-connection.ts:2361` at that tag) plus `run-events-v2`.
+ * (`apps/runner/src/host/host-connection.ts:2361` at that tag) plus `run-events-v2`, without
+ * `full-disk-access-probe-v1`, which this Home no longer knows and drops on parse.
  */
 export const releasedRunnerCapabilities = [
   "agent-home-settings-v1",
@@ -25,6 +26,5 @@ export const releasedRunnerCapabilities = [
   "background-text-v1",
   "task-done-v1",
   "person-show-v1",
-  "full-disk-access-probe-v1",
   "run-events-v2",
 ] as const;

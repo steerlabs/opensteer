@@ -19,22 +19,14 @@ import { isPhoneDisplayDefinitionId, type PhoneDisplayDefinitionId } from "@open
 import {
   OpensteerError,
   refused,
-  requestHoldLimitMs,
   requestOperationCallsMaxLength,
-  shortRequestHoldMs,
   ToolBlockedError,
   type DeviceId,
   type RuledTool,
   type RunId,
 } from "@opensteer/core";
-import type { OpensteerStore } from "@opensteer/database";
-import {
-  inferDeviceNeedsFromError,
-  type DeviceAskReconciler,
-} from "../../devices/device-ask-reconciler.js";
+import type { DeviceNeedAsk } from "../../devices/device-need-ask.js";
 import { replFailureContextOf } from "../../computer-use/computer-repl/computer-repl-service.js";
-import type { RequestHold } from "../request-hold.js";
-import type { RunCaller } from "../agent-caller.js";
 import {
   type AgentWorkService,
   type DirectOperationResult,
@@ -53,7 +45,7 @@ import {
 } from "../../devices/computer-use-discovery.js";
 import type { ToolCall } from "./types.js";
 import { lentNow, lentRequester } from "../lent-now.js";
-import { operationId, requireRun } from "../operations.js";
+import { requireRun } from "../operations.js";
 
 type DeviceToolDevices = Pick<
   DeviceService,
@@ -80,30 +72,20 @@ export class DeviceToolHandlers {
   readonly #scripts: ScriptReviewPorts | undefined;
   readonly #access: AccessAsk;
   readonly #agentWork: AgentWorkService | undefined;
-  readonly #store:
-    (Pick<OpensteerStore, "requests"> & Partial<Pick<OpensteerStore, "database">>) | undefined;
-  readonly #deviceAsks: Pick<DeviceAskReconciler, "pushDeviceAsk"> | undefined;
-  readonly #requestHold: Pick<RequestHold, "admit" | "wait"> | undefined;
-  readonly #longRequestHold: ((caller: RunCaller) => Promise<boolean>) | undefined;
+  readonly #needAsk: Pick<DeviceNeedAsk, "ask" | "refused"> | undefined;
   constructor(options: {
     readonly devices: DeviceToolDevices;
     readonly scripts?: ScriptReviewPorts;
     readonly access: AccessAsk;
     /** The direct-work pipeline a connected agent's own `computer_use` runs through. */
     readonly agentWork?: AgentWorkService;
-    readonly store?: Pick<OpensteerStore, "requests"> & Partial<Pick<OpensteerStore, "database">>;
-    readonly deviceAsks?: Pick<DeviceAskReconciler, "pushDeviceAsk">;
-    readonly requestHold?: Pick<RequestHold, "admit" | "wait">;
-    readonly longRequestHold?: (caller: RunCaller) => Promise<boolean>;
+    readonly needAsk?: Pick<DeviceNeedAsk, "ask" | "refused">;
   }) {
     this.#devices = options.devices;
     this.#scripts = options.scripts;
     this.#access = options.access;
     this.#agentWork = options.agentWork;
-    this.#store = options.store;
-    this.#deviceAsks = options.deviceAsks;
-    this.#requestHold = options.requestHold;
-    this.#longRequestHold = options.longRequestHold;
+    this.#needAsk = options.needAsk;
   }
 
   async computer_use(call: ToolCall<"computer_use">) {
@@ -167,12 +149,9 @@ export class DeviceToolHandlers {
   }
 
   /**
-   * "The Call Asks": when a Run or automation hits a fixable live device requirement
-   * (`device-asleep`, `device-access-off`, `permission_required` / `permission-required`,
-   * `update_required` / `incompatible-version`), open one unified device-needs Request,
-   * push it to the target device (unless in a connection lineage — Rule 3), and (for Runs)
-   * hold in-place. Only auto-retries when the failed script had zero side effects (`performed`
-   * empty and no earlier mutating step ran). Automations return pending at once.
+   * "The Call Asks": when a Run or automation hits something only the person can do on the device,
+   * the call asks in its task (`DeviceNeedAsk`) and a Run waits there. The script runs again only
+   * when nothing of it had an effect. Automations return pending at once.
    */
   async #maybeAskOnComputerUseFailure(
     call: ToolCall<"computer_use">,
@@ -216,138 +195,35 @@ export class DeviceToolHandlers {
         ...(asked && asked.status !== "pending" ? { isError: true as const } : {}),
       };
     }
-    if (!this.#store) return null;
-    let deviceName = context?.deviceName;
-    let platform = context?.platform;
-    if ((!deviceName || !platform) && typeof error.machineId === "string" && this.#store.database) {
-      const row = await this.#store.database
-        .selectFrom("devices")
-        .select(["name", "platform"])
-        .where("id", "=", error.machineId as DeviceId)
-        .where("removedAt", "is", null)
-        .executeTakeFirst()
-        .catch(() => undefined);
-      if (row) {
-        deviceName ??= row.name;
-        if (
-          !platform &&
-          (row.platform === "macos" ||
-            row.platform === "android" ||
-            row.platform === "ios" ||
-            row.platform === "linux" ||
-            row.platform === "windows")
-        ) {
-          platform = row.platform;
-        }
-      }
-    }
-    const inferred = inferDeviceNeedsFromError({
-      code: error.code,
-      message: typeof error.message === "string" ? error.message : "",
-      machineId: typeof error.machineId === "string" ? error.machineId : undefined,
-      deviceName,
-      platform,
-      capability: typeof error.capability === "string" ? error.capability : undefined,
-      permission: context?.permission,
-      remedyCode: context?.remedyCode,
-      permissionState: context?.permissionState,
-      minVersion: context?.minVersion,
-    });
-    if (!inferred) return null;
-    const origin =
-      call.caller.kind === "run"
-        ? ({ originatingRunId: call.caller.claims.runId } as const)
-        : call.caller.program.kind === "trigger"
-          ? ({ originatingOccurrenceId: call.caller.program.occurrenceId } as const)
-          : ({ originatingWatchActivationId: call.caller.program.activationId } as const);
-    const threadId =
-      call.caller.kind === "run" ? call.caller.claims.threadId : call.caller.anchor.id;
-    const callId = operationId(call.caller, call.operationKey, `computer_use:${error.code}`);
-    const detail = call.input.reason?.trim() || error.message;
-    const created = await this.#store.requests.createDeviceNeedsRequest({
-      callId,
-      deviceId: inferred.deviceId,
-      deviceName: inferred.deviceName,
-      needs: inferred.needs,
-      title: inferred.title,
-      ...(detail ? { detail } : {}),
-      ...(inferred.externalAction ? { externalAction: inferred.externalAction } : {}),
-      ...origin,
-      originatingThreadId: threadId,
-      requestedBy: call.caller.userId,
-    });
-    if (!callerLineage(call.caller)) {
-      await this.#deviceAsks?.pushDeviceAsk(inferred.deviceId, created.request);
-    }
-    if (call.caller.kind !== "run" || !this.#requestHold) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `Waiting on ${inferred.deviceName} (Request ${created.request.id}). ${inferred.title}.`,
-          },
-        ],
-      };
-    }
-    const steersAtAdmission = await this.#requestHold.admit(call.caller);
-    const limitMs = (await this.#longRequestHold?.(call.caller))
-      ? requestHoldLimitMs
-      : shortRequestHoldMs;
-    const held = await this.#requestHold.wait({
-      caller: call.caller,
-      result: { requestId: created.request.id, status: created.request.status },
+    if (!context?.deviceRefusal || !this.#needAsk) return null;
+    const needs = await this.#needAsk.refused(context.deviceRefusal);
+    if (!needs) return null;
+    const answer = await this.#needAsk.ask(call.caller, needs, {
       tool: "computer_use",
-      admittedAt: Date.now(),
-      steersAtAdmission,
-      limitMs,
-      signal: call.signal ?? new AbortController().signal,
+      operationKey: call.operationKey,
+      reason: call.input.reason,
+      signal: call.signal,
+      hold: call.hold,
     });
-    if (!held) return null;
-    if (held.record.status === "pending") {
-      const nextText = typeof held.record.next === "string" ? held.record.next : inferred.title;
+    if (answer.status !== "ready")
       return {
-        content: [
-          {
-            type: "text" as const,
-            text:
-              held.text ??
-              `Waiting on ${inferred.deviceName} (Request ${created.request.id}). ${nextText}`,
-          },
-        ],
+        ...(answer.status === "pending" ? {} : { isError: true as const }),
+        content: [{ type: "text" as const, text: answer.text }],
       };
-    }
-    const hadPriorEffect =
-      context === undefined ||
-      context.hadEffect ||
-      (Array.isArray(error.performed) && error.performed.length > 0);
-    if (held.record.status === "fulfilled") {
-      if (retry && !hadPriorEffect) {
-        return retry();
-      }
-      const priorSummary =
-        Array.isArray(error.performed) && error.performed.length > 0
-          ? ` Earlier actions already ran (${error.performed.join("; ")}).`
-          : context?.hadEffect === true
-            ? " Earlier actions in this script already ran."
-            : " Opensteer could not prove this script had no earlier side effects.";
-      return {
-        content: [
-          ...result.content,
-          {
-            type: "text" as const,
-            text: `${inferred.deviceName} is ready again (Request ${created.request.id}).${priorSummary} Opensteer did not re-run the script automatically; observe current state before deciding what to do next.`,
-          },
-        ],
-      };
+    if (retry && !context.hadEffect && error.performed.length === 0) {
+      await call.checkLive?.();
+      return retry();
     }
     return {
-      isError: true as const,
       content: [
+        ...result.content,
         {
           type: "text" as const,
-          text:
-            held.text ??
-            `Request ${created.request.id} ended as ${String(held.record.status ?? "closed")}.`,
+          text: `${answer.text} ${
+            error.performed.length > 0
+              ? `Earlier actions already ran (${error.performed.join("; ")}).`
+              : "Earlier actions in this script may already have run."
+          } The script was not repeated; check the current state before deciding what to do next.`,
         },
       ],
     };

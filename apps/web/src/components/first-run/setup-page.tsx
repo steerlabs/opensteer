@@ -9,7 +9,6 @@ import {
   recordDesktopTelemetry,
 } from "../../desktop/telemetry-store.js";
 import { useShell } from "../app-shell.js";
-import { readMacosGrants } from "../devices/macos-permission-rows.js";
 import { HomeSetupStep } from "../devices/home-setup-step.js";
 import { SetupAiStep } from "./setup-ai-step.js";
 import {
@@ -86,16 +85,9 @@ export function SetupPage() {
         );
       };
       if (desktopBridge) {
-        void readMacosGrants(desktopBridge).then(
-          (grants) => {
-            emitFinished(
-              grants
-                ? (grants.accessibility ? 1 : 0) +
-                    (grants.screenRecording ? 1 : 0) +
-                    (grants.fullDiskAccess ? 1 : 0)
-                : 0,
-            );
-          },
+        void desktopBridge.devicePermissions().then(
+          ({ permissions }) =>
+            emitFinished(Object.values(permissions).filter((state) => state === "granted").length),
           () => emitFinished(0),
         );
       } else {

@@ -149,6 +149,7 @@ export class ComputerUseHandler {
   #macSession: MacSessionState | undefined;
   readonly #sessionListeners = new Set<() => void>();
   readonly #grantListeners = new Set<() => void>();
+  #lastDataGrants: ComputerUseDataGrants | undefined;
   readonly #readinessListeners = new Set<(reason: ReadinessChange) => void>();
   readonly #driverListeners = new Set<() => void>();
   /** The driver capabilities last announced, so each description is announced once. */
@@ -270,16 +271,22 @@ export class ComputerUseHandler {
     return () => this.#videoListeners.delete(listener);
   }
 
-  /** Readiness requires both the grants and authenticated window-protocol support. */
-  async permissions(options?: RequestOptions): Promise<ComputerUsePermissions> {
+  /**
+   * Readiness requires both the grants and authenticated window-protocol support. `fresh` has the
+   * desktop ask its helper, whatever either of them last heard.
+   */
+  async permissions(
+    options?: Partial<RequestOptions> & { readonly fresh?: boolean },
+  ): Promise<ComputerUsePermissions> {
     options?.signal?.throwIfAborted();
     const at = this.#now();
     const readiness =
-      this.#readiness && at - this.#readiness.at < computerUsePermissionsCacheMs
+      !options?.fresh && this.#readiness && at - this.#readiness.at < computerUsePermissionsCacheMs
         ? this.#readiness
         : await this.#probePermissions({
             deadline: Math.min(options?.deadline ?? Infinity, at + computerUsePermissionsTimeoutMs),
             ...(options?.signal ? { signal: options.signal } : {}),
+            ...(options?.fresh ? { fresh: true } : {}),
           });
     const { permissions } = readiness;
     options?.signal?.throwIfAborted();
@@ -339,7 +346,10 @@ export class ComputerUseHandler {
     }
   }
 
-  async #probePermissions(options: RequestOptions): Promise<ComputerUseReadiness> {
+  async #probePermissions({
+    fresh,
+    ...options
+  }: RequestOptions & { readonly fresh?: true }): Promise<ComputerUseReadiness> {
     const epoch = this.#readinessEpoch;
     const resets = this.#readinessResets;
     // Which came first is read as the answer arrives: a `grants.changed` the desktop sent after
@@ -347,14 +357,10 @@ export class ComputerUseHandler {
     let answeredEpoch: number | undefined;
     let result: ComputerUseReadiness;
     try {
-      result = await this.#request(
-        "permissions.get",
-        {},
-        {
-          ...options,
-          onAnswered: () => (answeredEpoch = this.#readinessEpoch),
-        },
-      );
+      result = await this.#request("permissions.get", fresh ? { fresh } : {}, {
+        ...options,
+        onAnswered: () => (answeredEpoch = this.#readinessEpoch),
+      });
     } catch (error) {
       this.#lastProbeFailed = true;
       throw error;
@@ -369,10 +375,13 @@ export class ComputerUseHandler {
         ...result,
         at: epoch === this.#readinessEpoch ? this.#now() : -Infinity,
       };
+      const permissionsChanged =
+        previous !== undefined &&
+        (previous.permissions.accessibility !== result.permissions.accessibility ||
+          previous.permissions.screenRecording !== result.permissions.screenRecording);
       if (
         previous &&
-        (previous.permissions.accessibility !== result.permissions.accessibility ||
-          previous.permissions.screenRecording !== result.permissions.screenRecording ||
+        (permissionsChanged ||
           previous.ownerViewVersion !== result.ownerViewVersion ||
           previous.ownerInputVersion !== result.ownerInputVersion ||
           previous.videoProfile !== result.videoProfile ||
@@ -380,6 +389,7 @@ export class ComputerUseHandler {
           previous.driver?.capabilities.capture.video !== result.driver?.capabilities.capture.video)
       )
         this.#announceReadinessChanged("readiness-changed");
+      if (permissionsChanged) for (const listener of this.#grantListeners) listener();
       // A driver's first description — the first answer after a boot probe that timed out, or
       // after the bridge came back — is announced too, unlike a readiness change, which needs one
       // before it to differ from.
@@ -523,12 +533,24 @@ export class ComputerUseHandler {
 
   /** The helper's data grants, read as `permissions` reads its own two. */
   async dataGrants(
-    deadline = this.#now() + computerUsePermissionsTimeoutMs,
+    options: { readonly deadline?: number; readonly fresh?: boolean } = {},
   ): Promise<ComputerUseDataGrants> {
+    const deadline = options.deadline ?? this.#now() + computerUsePermissionsTimeoutMs;
     const releases = this.#releases;
     try {
-      const result = await this.#request("data.status", {}, { deadline });
+      const result = await this.#request("data.status", options.fresh ? { fresh: true } : {}, {
+        deadline,
+      });
       this.#setServesPlugins(result.pluginsMcp === 1);
+      const previous = this.#lastDataGrants;
+      this.#lastDataGrants = result.grants;
+      if (
+        previous &&
+        (Object.keys(result.grants) as (keyof ComputerUseDataGrants)[]).some(
+          (key) => previous[key] !== result.grants[key],
+        )
+      )
+        for (const listener of this.#grantListeners) listener();
       return result.grants;
     } catch (error) {
       // Only a desktop that says it cannot, or is not there, withdraws the plugins: a slow or
@@ -1043,6 +1065,7 @@ export class ComputerUseHandler {
     this.#readinessEpoch += 1;
     this.#readinessResets += 1;
     this.#readiness = undefined;
+    this.#lastDataGrants = undefined;
     this.#announceReadinessChanged("readiness-unknown");
     for (const listener of this.#grantListeners) listener();
     const sessions = [...this.#sessions.keys()];

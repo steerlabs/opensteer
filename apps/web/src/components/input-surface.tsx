@@ -42,7 +42,6 @@ import {
 } from "./composer.js";
 import { Icon, type IconName } from "./icon.js";
 import { AreaLink } from "./workspace/area-link.js";
-import { DeviceGrantDock } from "./workspace/device-grant-follow-ups.js";
 import { useComposerContext } from "./workspace/composer-context.js";
 import { useOptionalWorkspace } from "./workspace/workspace-context.js";
 import { TaskMark, TaskBadge } from "./workspace/task-mark.js";
@@ -55,11 +54,9 @@ import { VoiceButton, VoiceDock } from "./voice.js";
 import { ThreadBrowserRequestAction } from "./thread-browser-access-action.js";
 import { ThreadBrowserSignInAction } from "./thread-browser-sign-in-action.js";
 import { ThreadComputerAppAccessAction } from "./thread-computer-app-access-action.js";
-import { ThreadFullDiskAccessAction } from "./thread-full-disk-access-action.js";
 import {
   ThreadDeviceAccessAction,
   deviceAccessRequestTitle,
-  useDeviceGrantFollowUps,
 } from "./thread-device-access-action.js";
 import { ThreadPasswordSignInAction } from "./thread-password-sign-in-action.js";
 import { ThreadIntegrationAction } from "./thread-integration-action.js";
@@ -515,7 +512,6 @@ export function RequestStack({
   onUnfold,
   openId,
   scope,
-  subagentNodeId,
 }: {
   /** Names the subagent that asked; its own view already is that subagent. */
   readonly asker?: boolean;
@@ -533,25 +529,18 @@ export function RequestStack({
   /** The request the reader opened, or was sent to; the first one otherwise. */
   readonly openId: string | null;
   /**
-   * The view the stack sits in, as its drafts and follow-ups are kept: a task's id, or a connected
+   * The view the stack sits in, as its drafts are kept: a task's id, or a connected
    * agent's view or Home (`requestScope`).
    */
   readonly scope: string;
-  /** This is that subagent's own view: only the follow-ups it asked for. */
-  readonly subagentNodeId?: string;
 }) {
-  const followUps = useDeviceGrantFollowUps({
-    liveRequestIds: items.map((item) => item.surface.request.id),
-    nodeId: subagentNodeId,
-    scope,
-  });
   const index = Math.max(
     0,
     items.findIndex((item) => item.surface.request.id === openId),
   );
   const open = items[index];
   const className = docked ? "request-stack request-stack--docked" : "request-stack";
-  if (!open) return followUps ? <div className={className}>{followUps}</div> : null;
+  if (!open) return null;
   if (folded)
     return (
       <div className={className}>
@@ -560,7 +549,6 @@ export function RequestStack({
     );
   return (
     <div className={className}>
-      {followUps}
       <RequestCard
         asker={asker}
         composer={composer}
@@ -651,15 +639,13 @@ function RequestCard({
         </div>
       ) : null}
       <RequestExtras value={who ? null : extras}>
-        <DeviceGrantDock value={scope}>
-          <DockedRequestPanel
-            composer={composer}
-            disabled={disabled}
-            marked={who !== null}
-            scope={scope}
-            surface={item.surface}
-          />
-        </DeviceGrantDock>
+        <DockedRequestPanel
+          composer={composer}
+          disabled={disabled}
+          marked={who !== null}
+          scope={scope}
+          surface={item.surface}
+        />
       </RequestExtras>
     </div>
   );
@@ -984,9 +970,6 @@ function ActionBody({ disabled, surface }: { disabled: boolean; surface: Surface
   if (request.kind === "integration.access") {
     return <ThreadIntegrationAction disabled={disabled} request={request} />;
   }
-  if (request.kind === "machine.full-disk-access") {
-    return <ThreadFullDiskAccessAction disabled={disabled} request={request} />;
-  }
   if (request.kind === "device.access") {
     return <ThreadDeviceAccessAction disabled={disabled} request={request} />;
   }
@@ -1063,12 +1046,7 @@ function requestIcon(request: Request): IconName | null {
   )
     return "phone";
   // Both name one enrolled computer, so both read as one.
-  if (
-    request.kind === "machine.full-disk-access" ||
-    request.kind === "computer.app.access" ||
-    request.kind === "device.access"
-  )
-    return "laptop";
+  if (request.kind === "computer.app.access" || request.kind === "device.access") return "laptop";
   if (request.kind === "browser.sign-in" || request.kind === "browser.password-sign-in")
     return "key";
   if (request.kind.startsWith("browser.")) return "browser";

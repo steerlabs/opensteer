@@ -1,7 +1,7 @@
 import { normalizeToolError } from "@opensteer/agent-tools";
 import { DeviceAccessRefusal } from "../administration/device-access.js";
 import { deviceCapabilityName } from "./device-capabilities.js";
-import type { Blocked } from "@opensteer/core";
+import { devicePermissionFeature, type Blocked, type MacPermission } from "@opensteer/core";
 import type { IntegrationReadiness } from "@opensteer/integration-core";
 
 /**
@@ -66,10 +66,34 @@ export function deviceAccessBlocked(error: unknown, connection = false): Blocked
     : { code, message, next: next ?? "Continue without this device." };
 }
 
+/** What a call is blocked by when only a permission on its device is missing. */
+export const permissionRequiredCode = "permission_required";
+
 /**
- * A data app the person approved that its device cannot serve now (a macOS permission not given
- * yet, Opensteer there needing an update): the device's own reason, as the person's device page
- * and an agent's device state say it, and that the next move is the person's, on that device.
+ * A permission the person has off on a device. A task's own call asks for it (`DeviceNeedAsk`); an
+ * agent in another app has no task to ask in, so it passes on the page that turns it on.
+ */
+export function permissionBlocked(input: {
+  readonly permission: MacPermission;
+  readonly device: string;
+  /** The tool whose call asks. A script's own calls never do. */
+  readonly tool: "computer_use" | "plugin_call";
+  /** The device's page, for an agent in another app. */
+  readonly link?: string | undefined;
+}): Blocked {
+  return {
+    code: permissionRequiredCode,
+    message: `${devicePermissionFeature(input.permission)} is off on ${input.device}.`,
+    next: input.link
+      ? `Tell the person to turn it on at ${input.link}, then try again.`
+      : `Use ${input.tool}. Opensteer asks the person to turn it on, then the call runs.`,
+  };
+}
+
+/**
+ * A data app the person approved that its device cannot serve now (Opensteer there needing an
+ * update, a helper not running): the device's own reason, as the person's device page and an
+ * agent's device state say it, and that the next move is the person's, on that device.
  */
 export function deviceAppUnavailable(input: {
   readonly detail: string;
@@ -93,8 +117,16 @@ export function deviceAppBlocked(
     dataApp: string;
     computerId: string;
     readOnlyGrant: boolean;
+    link?: string | undefined;
   },
 ): Blocked | undefined {
+  if (readiness?.permission)
+    return permissionBlocked({
+      permission: readiness.permission,
+      device: input.device,
+      tool: "plugin_call",
+      link: input.link,
+    });
   if (readiness?.code === "INTEGRATION_UNAVAILABLE" && readiness.detail)
     return deviceAppUnavailable({ detail: readiness.detail, app: input.app, device: input.device });
   const blocked = localTargetBlocked(readiness, input.name, {

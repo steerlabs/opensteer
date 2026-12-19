@@ -53,7 +53,7 @@ integration("explicit show_to_person", () => {
       browserSources: {} as never,
       savedLogins: {} as never,
       deviceAccess: {} as never,
-      machineFullDiskAccess: {} as never,
+      needAsk: {} as never,
       canRunHarness: () => true,
       assertAccessMode: () => {},
       isEnvironmentConnected: () => true,

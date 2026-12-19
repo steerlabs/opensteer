@@ -43,6 +43,7 @@ export async function gatherComputerAccess(
     | "computerToolEnabled"
     | "computerUseVersion"
     | "localDeviceAccessBlocked"
+    | "deviceLink"
   > & {
     readonly store: Pick<DeviceService["store"], "requesterShown">;
   },
@@ -193,6 +194,7 @@ export async function gatherComputerAccess(
     ...machine,
     computerToolEnabled: enabled,
     computerUseVersion: versions.get(machine.deviceId) ?? null,
+    ...(connectedAgent ? { link: platform.deviceLink(machine.deviceId) } : {}),
   });
   const app = (
     machine: (typeof inventory.machines)[number],

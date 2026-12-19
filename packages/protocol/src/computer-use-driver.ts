@@ -82,7 +82,6 @@ import {
   macWindowVideoParams,
   macWindowVideoResults,
 } from "./mac-window-video.js";
-import type { ComputerAppRemedy } from "./computer-apps.js";
 
 import {
   DesktopSessionStateSchema,
@@ -230,61 +229,6 @@ export function desktopSessionProblem(
 // ---------------------------------------------------------------------------
 // Permission remedies
 // ---------------------------------------------------------------------------
-
-/** The catalog remedy an older Host or client reads, for the remedies it has a name for. */
-export function permissionRemedyLegacyRemedy(code: PermissionRemedyCode): ComputerAppRemedy | null {
-  switch (code) {
-    case "macos-screen-recording":
-      return "screen-recording";
-    case "macos-accessibility":
-      return "accessibility";
-    case "macos-full-disk-access":
-      return "full-disk-access";
-    case "macos-automation":
-      return "automation";
-    default:
-      return null;
-  }
-}
-
-/** The structured code for a legacy catalog remedy. */
-export function permissionRemedyCodeFromLegacy(
-  remedy: ComputerAppRemedy,
-): PermissionRemedyCode | null {
-  switch (remedy) {
-    case "screen-recording":
-      return "macos-screen-recording";
-    case "accessibility":
-      return "macos-accessibility";
-    case "full-disk-access":
-      return "macos-full-disk-access";
-    case "automation":
-      return "macos-automation";
-    default:
-      return null;
-  }
-}
-
-/**
- * The structured code an older Mac peer meant, read from its sentence. Only a
- * peer that predates remedy codes is read this way; a v12 driver always
- * states its code, and a code always wins over a sentence.
- */
-export function legacyPermissionRemedyCode(
-  message: string,
-  operation?: string,
-): PermissionRemedyCode | null {
-  const lower = message.toLowerCase();
-  const screen = lower.includes("screen recording");
-  const accessibility = lower.includes("accessibility");
-  if (screen && !accessibility) return "macos-screen-recording";
-  if (lower.includes("full disk access")) return "macos-full-disk-access";
-  if (lower.includes("automation")) return "macos-automation";
-  if (screen && (operation === "observe" || operation === "windows"))
-    return "macos-screen-recording";
-  if (accessibility) return "macos-accessibility";
-  return null;
-}
 
 /** What the old two-grant shape says about a v12 driver, for the readers that only know it. */
 export function legacyPermissionsFromRemedies(

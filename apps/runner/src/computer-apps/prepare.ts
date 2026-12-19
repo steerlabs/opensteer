@@ -102,7 +102,7 @@ export async function prepareIntegrationsModule(options: {
   // The same for a Mac's own plugins, asked beside the iPhone below.
   const pluginsAsked =
     computerUse && !portable
-      ? computerUse.dataGrants(Date.now() + 5_000).catch(() => undefined)
+      ? computerUse.dataGrants({ deadline: Date.now() + 5_000 }).catch(() => undefined)
       : undefined;
   let phoneScreens = platform === "darwin" ? options.phoneScreens : undefined;
   // The iPhone bridge is the Mac's; a Windows or Linux desktop is never asked for it.

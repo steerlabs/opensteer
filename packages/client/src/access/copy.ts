@@ -128,8 +128,9 @@ export const accessCopy = {
   pluginsFromDevice: (kind: string) => `Comes with this ${kind}`,
   pluginsSummary: (allowed: number, total: number) =>
     allowed === total ? `All ${total} allowed` : `${allowed} of ${total} allowed`,
-  pluginsDetail: (asking: number, refused: number) =>
+  pluginsDetail: (asking: number, refused: number, off: string | null) =>
     [
+      off,
       asking && `${asking} ${asking === 1 ? "asks" : "ask"} first`,
       refused && `${refused} not allowed`,
     ]

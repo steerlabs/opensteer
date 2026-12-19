@@ -14,6 +14,7 @@ import { MockHostClient } from "@opensteer/client/mock";
 import type { HomeKindFact } from "@opensteer/client/computers";
 import type { CloudComputerView } from "@opensteer/control-plane-protocol";
 import type { HostClient } from "@opensteer/client/host";
+import type { DeviceFacts } from "@opensteer/core";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
 
 type AlertButton = { readonly text: string; readonly onPress?: () => void };
@@ -113,6 +114,7 @@ async function open(
   machineId: string,
   run: (host: MockHostClient) => Promise<void>,
   accessRulesAvailable = false,
+  facts?: DeviceFacts,
 ) {
   const host = new MockHostClient({ latencyMs: 0, accessRulesAvailable });
   host.connection.start();
@@ -122,6 +124,11 @@ async function open(
   await vi.waitFor(() =>
     expect(host.getSnapshot().machines.some(({ id }) => id === machineId)).toBe(true),
   );
+  if (facts)
+    Object.assign(
+      host.getSnapshot().machines.find(({ id }) => id === machineId)!,
+      { facts },
+    );
   state.host = host;
   const root = createRoot(document.createElement("div"));
   try {
@@ -247,13 +254,13 @@ it("resets exceptions on the main computer and keeps its sessions and management
           "allow",
           "remote-access",
           "cloud-computer",
-          "Computer Use",
-          "Files and commands",
-          "Plugins",
+          "apps",
+          "files",
+          "plugins",
         ]),
       );
       expect(keys()).not.toContain("none");
-      expect(rows().find((r) => r.key === "Files and commands")).toMatchObject({
+      expect(rows().find((r) => r.key === "files")).toMatchObject({
         kind: "text",
         detail: expect.stringContaining("Always on"),
       });
@@ -280,11 +287,41 @@ it("turns a secondary device off and keeps its choices", async () => {
         expect((await host.getAccess()).devices[1]?.access).toBe("none"),
       );
       expect(state.page?.sections.find((s) => s.key === "preset")?.footer?.text).toContain("saved");
-      const files = rows().find((r) => r.key === "Files and commands");
+      const files = rows().find((r) => r.key === "files");
       if (files?.kind !== "button") throw new Error("no files page");
       await act(async () => files.onPress());
       expect(state.navigated).toContain("SettingsAccess");
     },
     true,
+  );
+});
+
+it("says what a Mac's own system keeps off and where to turn it on, and nothing it hasn't said", async () => {
+  state.home = { kind: fact("mac"), computer: null };
+  const detailOf = (key: string) => {
+    const found = rows().find((row) => row.key === key);
+    return found && "detail" in found ? found.detail : undefined;
+  };
+  await open(
+    laptop,
+    async (host) => {
+      const { name } = host.getSnapshot().machines.find(({ id }) => id === laptop)!;
+      await vi.waitFor(() => expect(keys()).toContain("plugins"));
+      expect(detailOf("apps")).toBe(`Off · Turn it on from ${name}.`);
+      expect(detailOf("files")).toBe(
+        `All files · macOS blocks some folders. Allow them from ${name}.`,
+      );
+      expect(detailOf("plugins")).toBe("All 4 allowed · 1 off in macOS");
+    },
+    true,
+    {
+      permissions: {
+        accessibility: "denied",
+        "full-disk-access": "denied",
+        calendars: "denied",
+        contacts: "granted",
+        automation: "unknown",
+      },
+    },
   );
 });

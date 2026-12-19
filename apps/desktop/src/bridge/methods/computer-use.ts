@@ -3,10 +3,7 @@ import {
   ComputerUseInstalledAppsResultSchema,
   DesktopUseComputerViewInputSchema,
   DesktopUseComputerViewResultSchema,
-  DesktopComputerUsePermissionsResultSchema,
   DesktopLockedUseStatusSchema,
-  DesktopOpenComputerUsePermissionsPanelResultSchema,
-  DesktopOpenComputerUseSettingsInputSchema,
   DesktopSetLockedUseInputSchema,
 } from "@opensteer/protocol/desktop";
 import {
@@ -14,7 +11,6 @@ import {
   type DesktopBridgeContext,
   type DesktopBridgeHandler,
 } from "../context.js";
-import { AdHocSignedHelperError } from "../../signed-helpers/signed-helper.js";
 
 export const handleListSetupApps =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
@@ -28,25 +24,6 @@ export const handleListSetupApps =
       ),
     );
   };
-export const handleGetComputerUsePermissions =
-  (context: DesktopBridgeContext): DesktopBridgeHandler =>
-  async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    return DesktopComputerUsePermissionsResultSchema.parse(
-      await context.options.computerUse.permissions(),
-    );
-  };
-
-export const handleRequestComputerUsePermissions =
-  (context: DesktopBridgeContext): DesktopBridgeHandler =>
-  async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    const input = DesktopOpenComputerUseSettingsInputSchema.parse(envelope.input);
-    return DesktopComputerUsePermissionsResultSchema.parse(
-      await context.options.computerUse.requestPermissions(input.pane),
-    );
-  };
-
 export const handleGetComputerUseLockedUse =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {
@@ -78,38 +55,6 @@ export const handleSetComputerUseLockedUse =
         detail: "This Opensteer build does not support Locked Use.",
       },
     );
-  };
-
-export const handleOpenComputerUsePermissionsPanel =
-  (context: DesktopBridgeContext): DesktopBridgeHandler =>
-  async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    try {
-      await context.options.computerUse.verifyBundledHelper();
-    } catch (error) {
-      if (!(error instanceof AdHocSignedHelperError)) throw error;
-      return DesktopOpenComputerUsePermissionsPanelResultSchema.parse({
-        opened: false,
-        reason: "unsigned-build",
-      });
-    }
-    await context.options.computerUse.openPermissionsPanel();
-    return DesktopOpenComputerUsePermissionsPanelResultSchema.parse({ opened: true });
-  };
-
-export const handleCloseComputerUsePermissionsPanel =
-  (context: DesktopBridgeContext): DesktopBridgeHandler =>
-  async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    await context.options.computerUse.closePermissionsPanel();
-  };
-
-export const handleOpenComputerUseSystemSettings =
-  (context: DesktopBridgeContext): DesktopBridgeHandler =>
-  async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    const input = DesktopOpenComputerUseSettingsInputSchema.parse(envelope.input);
-    await context.options.computerUse.openSystemSettings(input.pane);
   };
 
 export const handleUseComputerViewOnThisMac =

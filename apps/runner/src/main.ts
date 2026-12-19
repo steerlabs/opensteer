@@ -182,11 +182,6 @@ export async function runRunnerDaemon(
         send: ((report: import("@opensteer/protocol").ExitReport) => void) | undefined,
       ) => void;
     };
-    readonly onDeviceAsk?: (
-      ask: Extract<import("@opensteer/protocol").HostToRunnerMessage, { type: "host.device.ask" }>,
-    ) => void;
-    /** Pushed by the Home once a device ask is satisfied, declined, or cancelled. */
-    readonly onDeviceAskClear?: (requestId: import("@opensteer/core").RequestId) => void;
     /** Credentials the supervisor delivered off the environment. */
     readonly secrets?: Readonly<Record<string, string>>;
     /** Local-stop mode delivered directly by a supervisor (`null` = running, ISO = stopped). */
@@ -399,8 +394,6 @@ export async function runRunnerDaemon(
       ...(options.onRevoked ? { onRevoked: options.onRevoked } : {}),
       ...(options.onSignInRequired ? { onSignInRequired: options.onSignInRequired } : {}),
       ...(options.browserExit ? { browserExit: options.browserExit } : {}),
-      ...(options.onDeviceAsk ? { onDeviceAsk: options.onDeviceAsk } : {}),
-      ...(options.onDeviceAskClear ? { onDeviceAskClear: options.onDeviceAskClear } : {}),
       pluginSync,
       runtimeVersion,
       ...(startedRunner.shellModule ? { shellModule: startedRunner.shellModule } : {}),
@@ -557,7 +550,6 @@ async function startAgentsRunner(input: {
       ? prepareShellModule({
           dataDirectory: config.dataDirectory,
           helperBinary: applicationConfig.nativeFsHelperBinary,
-          skipInitialFdaProbe: true,
         }).catch((error: unknown) => {
           logger.error("This machine cannot offer shell access", {
             error: error instanceof Error ? error.message : "Shell host-key setup failed",

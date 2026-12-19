@@ -149,9 +149,10 @@ export class AppleDataHelper {
     return await this.#readGrants("data.request", { grant }, this.#now() + computerUseMaxTimeoutMs);
   }
 
-  /** The grants as a Runner's status probe may read them. */
+  /** The grants as a Runner's status probe may read them; `fresh` never answers from memory. */
   async readinessDataGrants(options: {
     readonly deadline: number;
+    readonly fresh?: boolean | undefined;
   }): Promise<ComputerUseDataGrants> {
     this.#assertEnabled();
     if (this.#socket) {
@@ -159,7 +160,7 @@ export class AppleDataHelper {
       const result = await this.#send(this.#socket, "data.status", {}, options.deadline);
       return this.#rememberGrants(result);
     }
-    if (this.#lastKnownGrants) return this.#lastKnownGrants;
+    if (this.#lastKnownGrants && !options.fresh) return this.#lastKnownGrants;
     const installed = await readBundleVersion(
       this.#options.run ?? defaultSignedHelperRun,
       appleDataHelperAppPath(this.#options.development, this.#options.homeDirectory),

@@ -205,10 +205,11 @@ if (scenario.kind !== "setup") {
   } as unknown as DeploymentAccessSnapshot;
   const accessListeners = new Set<(next: DeploymentAccessSnapshot) => void>();
   const bridge = {
-    computerUsePermissionsGet: async () => ({
-      accessibility: "granted",
-      screenRecording: "denied",
+    devicePermissions: async () => ({
+      permissions: { accessibility: "granted", "screen-recording": "denied" },
     }),
+    onDevicePermissionsChanged: () => noOp,
+    turnOnPermissions: async () => undefined,
     getDeploymentAccessSnapshot: async () => access,
     linkPersonal: async () => undefined,
     onDeploymentAccessSnapshotChanged: (listener: (next: DeploymentAccessSnapshot) => void) => {
@@ -225,7 +226,6 @@ if (scenario.kind !== "setup") {
       for (const listener of accessListeners) listener(access);
     },
     onPasswordsStatusChanged: () => noOp,
-    openComputerUsePermissionsPanel: async () => ({ opened: true }),
     openExternalUrl: async () => ({ opened: true }),
     openNotificationSettings: async () => undefined,
     passwordsOpen: async () => undefined,

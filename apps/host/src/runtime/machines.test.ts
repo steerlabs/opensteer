@@ -136,23 +136,15 @@ describe("Machines projection", () => {
     });
   });
 
-  it("projects full access for Macs and null for Linux, absent shell and pending machines", () => {
+  it("projects Full Disk Access as the Mac last said it, and null where nothing has", () => {
     const machines = projectMachines({
       apps: new Map(),
       access: new Map(),
       deploymentOwnsMainComputer: false,
       threadsByEnvironment: new Map(),
       runners: [
-        runner({
-          modules: {
-            shell: { platform: "darwin", hostPublicKey: "ssh-ed25519 AAAA", fullDiskAccess: false },
-          },
-        }),
-        runner({
-          modules: {
-            shell: { platform: "darwin", hostPublicKey: "ssh-ed25519 AAAA", fullDiskAccess: true },
-          },
-        }),
+        runner({ facts: { permissions: { "full-disk-access": "denied" } } }),
+        runner({ facts: { permissions: { "full-disk-access": "granted" } } }),
         runner({ modules: { shell: { platform: "linux", hostPublicKey: "ssh-ed25519 AAAA" } } }),
         runner(),
       ],
@@ -1093,7 +1085,6 @@ it.each([false, true])(
         browser: { runtimeId: "rt-1", wireVersion: 2 },
         integrations: { platform: "darwin", protocolVersion: 4 },
         shell: {
-          fullDiskAccess: true,
           hostPublicKey:
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
           platform: "darwin",
@@ -1493,7 +1484,6 @@ it("projects a Mac whose person stopped agents on it as stopped, and the iPhone 
       browser: { runtimeId: "rt-1", wireVersion: 2 },
       integrations: { platform: "darwin", protocolVersion: 4 },
       shell: {
-        fullDiskAccess: true,
         hostPublicKey:
           "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
         platform: "darwin",

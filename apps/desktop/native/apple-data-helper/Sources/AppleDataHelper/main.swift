@@ -14,11 +14,10 @@ signal(SIGPIPE, SIG_IGN)
 MainActor.assumeIsolated {
   let arguments = Array(CommandLine.arguments.dropFirst())
 
-  // A fresh process's answer about Full Disk Access, for the running helper,
-  // which macOS keeps answering as of its own launch.
-  if arguments == [FullDiskAccessProbes.argument] {
-    try? FileHandle.standardOutput.write(
-      contentsOf: Data("\(FullDiskAccessProbes().thisProcess().rawValue)\n".utf8))
+  // A fresh process's answer, for the running helper, which macOS keeps
+  // answering as of its own launch.
+  if arguments == [FreshGrants.argument] {
+    try? FileHandle.standardOutput.write(contentsOf: FreshGrants.answer())
     exit(EXIT_SUCCESS)
   }
 

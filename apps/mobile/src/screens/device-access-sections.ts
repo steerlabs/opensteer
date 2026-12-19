@@ -19,7 +19,7 @@ export function deviceSections(
   options: Parameters<typeof deviceAccessView>[2] = {},
 ): Section[] {
   const { view, disabled, save } = editor;
-  const { preset, rows, needs, browser, who } = deviceAccessView(view, device, options);
+  const { preset, rows, browser, who } = deviceAccessView(view, device, options);
   const sections: Section[] = [];
   if (preset) {
     const reset = preset.reset;
@@ -47,17 +47,17 @@ export function deviceSections(
     sections.push({
       key: "access",
       title: "",
-      rows: rows.map(({ destination, title, detail: sub, summary }): Row => {
-        const base = { key: title, label: title, detail: detail(summary, sub) };
+      rows: rows.map(({ destination, id, title, detail: sub, summary }): Row => {
+        const base = { key: id, label: title, detail: detail(summary, sub) };
         if (!destination) return { ...base, kind: "text" };
         return {
           ...base,
           kind: "button",
           opens: true,
           symbol:
-            destination.page === "plugins"
+            id === "plugins"
               ? "puzzlepiece.extension"
-              : destination.page === "files"
+              : id === "files"
                 ? "folder"
                 : device.screen
                   ? "smartphone"
@@ -66,19 +66,6 @@ export function deviceSections(
         };
       }),
       ...(browser ? { footer: { text: browser } } : {}),
-    });
-  if (needs)
-    sections.push({
-      key: "needs",
-      title: "",
-      rows: [
-        {
-          key: "needs",
-          kind: "text",
-          label: needs.title,
-          ...(needs.detail ? { detail: needs.detail } : {}),
-        },
-      ],
     });
   if (who)
     sections.push({

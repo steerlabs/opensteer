@@ -13,7 +13,6 @@ import {
   accessPlan,
   computerAccessUpgrade,
   computerAppPermissionNotice,
-  computerAppSetupElsewhere,
   computerAppSetupRequested,
   collapsedAccountRows,
   computerConnectionState,
@@ -802,9 +801,7 @@ function ReviewStep(props: {
     <>
       {selectedComputerPermission === null || selectedComputerMachine === null ? null : (
         <Notice
-          detail={`${selectedComputerPermission.detail} ${computerAppSetupElsewhere(
-            selectedComputerMachine.name,
-          )}`}
+          detail={selectedComputerPermission.detail}
           title={selectedComputerPermission.title}
           tone="neutral"
         />

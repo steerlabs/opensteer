@@ -50,7 +50,6 @@ import {
   runnerRestartingCloseCode,
   sameRunnerConnectionFence,
   computerAppMaxTimeoutMs,
-  type HostDeviceAsk,
   type HostPluginsSync,
 } from "@opensteer/protocol";
 import { openAppTunnel } from "../apps/app-tunnel.js";
@@ -64,12 +63,11 @@ import type {
   EnvironmentId,
   HarnessId,
   HarnessInstanceId,
-  RequestId,
   RunId,
   RunnerCapability,
   ToolOutputImage,
 } from "@opensteer/core";
-import { deviceFactsChanged, sameStringSet } from "@opensteer/core";
+import { deviceFactsChanged, mergeDeviceFacts, sameStringSet } from "@opensteer/core";
 import {
   HostToRunnerMessageSchema,
   RunnerAuxiliaryRequestIdSchema,
@@ -135,7 +133,7 @@ import {
   type RefreshedRunCredentials,
   type RunnerMessageSink,
 } from "../runtime/runtime.js";
-import { probeFullDiskAccess, type FullDiskAccessProbeOptions } from "../shell/full-disk-access.js";
+import { probeFullDiskAccess } from "../shell/full-disk-access.js";
 import type { PreparedShellModule } from "../shell/shell-host-key.js";
 import { ShellModuleHandler } from "../shell/shell-module-handler.js";
 import type { PluginSyncPort } from "../skills/plugin-sync.js";
@@ -339,12 +337,8 @@ export interface ReconnectingHostConnectionOptions {
   readonly onPluginsSync?: (message: HostPluginsSync) => void;
   /** The computer this Runner runs on, read once at start. */
   readonly device?: RunnerDescriptor["device"];
-  /**
-   * How this connection re-probes the macOS grant. Production leaves it alone
-   * and the helper answers on the watch's own cadence; a test supplies its own
-   * probe and intervals rather than waiting seconds for a real one.
-   */
-  readonly fullDiskAccessProbe?: FullDiskAccessProbeOptions;
+  /** How this Mac's Full Disk Access is read, replaced by tests. */
+  readonly probeFullDiskAccess?: typeof probeFullDiskAccess;
   readonly identity: RunnerIdentity;
   readonly integrationsModule?: PreparedIntegrationsModule;
   readonly messagingModule?: PreparedMessagingModule;
@@ -370,10 +364,6 @@ export interface ReconnectingHostConnectionOptions {
       send: ((report: import("@opensteer/protocol").ExitReport) => void) | undefined,
     ) => void;
   };
-  /** Called when the Home pushes an active device-bound ask to this computer. */
-  readonly onDeviceAsk?: (ask: HostDeviceAsk) => void;
-  /** Called when a previously pushed device-bound ask settles or is cancelled. */
-  readonly onDeviceAskClear?: (requestId: RequestId) => void;
   /** Host OS platform override for tests; defaults to `process.platform`. */
   readonly platform?: NodeJS.Platform;
   readonly runtimeVersion: string;
@@ -401,7 +391,7 @@ export class ReconnectingHostConnection {
   readonly #onPluginsSync: ((message: HostPluginsSync) => void) | undefined;
   readonly #device: RunnerDescriptor["device"];
   readonly #platform: NodeJS.Platform;
-  readonly #fullDiskAccessProbe: FullDiskAccessProbeOptions;
+  readonly #probeFullDiskAccess: typeof probeFullDiskAccess;
   readonly #identityStore: ReconnectingHostConnectionOptions["identityStore"];
   readonly #computerUse: PreparedIntegrationsModule["computerUse"];
   readonly #computerUseOnMac: boolean;
@@ -422,13 +412,7 @@ export class ReconnectingHostConnection {
   readonly #onRevoked: ReconnectingHostConnectionOptions["onRevoked"];
   readonly #onSignInRequired: ReconnectingHostConnectionOptions["onSignInRequired"];
   readonly #browserExit: ReconnectingHostConnectionOptions["browserExit"];
-  readonly #onDeviceAsk: ReconnectingHostConnectionOptions["onDeviceAsk"];
-  readonly #onDeviceAskClear: ReconnectingHostConnectionOptions["onDeviceAskClear"];
   #lastReportedDeviceFacts: DeviceFacts | undefined;
-  #deviceFactsGeneration = 0;
-  #deviceFactsAppliedGeneration = 0;
-  readonly #openDeviceAsks = new Set<RequestId>();
-  #deviceAskPollTimer: ReturnType<typeof setInterval> | undefined;
   readonly #runtimeVersion: string;
   readonly #shellModule: ReconnectingHostConnectionOptions["shellModule"];
   readonly #wakeProbeTimeoutMs: number;
@@ -461,14 +445,6 @@ export class ReconnectingHostConnection {
     (result: ProxyTokenRenewalResult | undefined) => void
   >();
   #enrollmentCredential: RunnerEnrollmentCredential | undefined;
-  /**
-   * The macOS grant as this Runner last probed it, which the prepared module
-   * only supplies the boot-time value of. It lives here so a reconnect states
-   * what is true now instead of restating what was true when the process
-   * started — a person turns that switch while the Runner is connected.
-   */
-  #fullDiskAccess: boolean | undefined;
-  #diskProbe: Promise<boolean> | undefined;
   #identity: RunnerIdentity;
   /** Set after the Host rejects this Runner's persisted key; see `#proof`. */
   #reenroll = false;
@@ -538,8 +514,7 @@ export class ReconnectingHostConnection {
     this.#device = options.device;
     this.#platform = options.platform ?? process.platform;
     this.#enrollmentCredential = runnerEnrollmentCredential(enrollmentToken);
-    this.#fullDiskAccess = options.shellModule?.descriptor.fullDiskAccess;
-    this.#fullDiskAccessProbe = options.fullDiskAccessProbe ?? {};
+    this.#probeFullDiskAccess = options.probeFullDiskAccess ?? probeFullDiskAccess;
     this.#identity = options.identity;
     this.#identityStore = options.identityStore;
     this.#logger = options.logger;
@@ -568,8 +543,6 @@ export class ReconnectingHostConnection {
     this.#onRevoked = options.onRevoked;
     this.#onSignInRequired = options.onSignInRequired;
     this.#browserExit = options.browserExit;
-    this.#onDeviceAsk = options.onDeviceAsk;
-    this.#onDeviceAskClear = options.onDeviceAskClear;
     this.#runtimeVersion = options.runtimeVersion;
     this.#shellModule = options.shellModule;
     this.#wakeProbeTimeoutMs = options.wakeProbeTimeoutMs ?? wakeProbeTimeoutMs;
@@ -1273,10 +1246,7 @@ export class ReconnectingHostConnection {
     );
     const harnessDrivers = driversForHost(allDrivers, supportsHarnessCatalogReconciled);
     const pendingStops = !!agents?.runtime.pendingEarlierStops?.length;
-    const deviceFacts = facts?.deviceFacts;
-    if (this.#shellModule?.descriptor.platform === "darwin") this.#fullDiskAccess = facts?.fda;
-    this.#deviceFactsAppliedGeneration = ++this.#deviceFactsGeneration;
-    this.#lastReportedDeviceFacts = deviceFacts;
+    this.#lastReportedDeviceFacts = facts;
     return {
       ...(this.#agentsStoppedSince === undefined
         ? {}
@@ -1310,7 +1280,7 @@ export class ReconnectingHostConnection {
           : []),
       ],
       ...(this.#device ? { device: this.#device } : {}),
-      ...(deviceFacts ? { deviceFacts } : {}),
+      ...(facts ? { deviceFacts: facts } : {}),
       modules: {
         ...(agents ? { agents: await this.#agentsModule(agents, harnessDrivers) } : {}),
         ...(bridge
@@ -1342,7 +1312,7 @@ export class ReconnectingHostConnection {
           ? { integrations: this.#integrationsDescriptorNow(this.#integrationsModule) }
           : {}),
         ...(this.#messagingDescriptor ? { messaging: this.#messagingDescriptor } : {}),
-        ...(this.#shellModule ? { shell: this.#shellDescriptor(this.#shellModule) } : {}),
+        ...(this.#shellModule ? { shell: this.#shellModule.descriptor } : {}),
       },
       name: this.#config.name,
       runnerId: this.#identity.runnerId,
@@ -1369,66 +1339,44 @@ export class ReconnectingHostConnection {
     };
   }
 
-  /** The prepared module, with the grant this connection last probed. */
-  #shellDescriptor(shell: PreparedShellModule): PreparedShellModule["descriptor"] {
-    const fullDiskAccess = this.#fullDiskAccess;
-    return {
-      ...shell.descriptor,
-      ...(fullDiskAccess === undefined ? {} : { fullDiskAccess }),
-    };
-  }
-
-  #probeFullDiskAccess(): Promise<boolean> {
-    const shell = this.#shellModule;
-    if (!shell || shell.descriptor.platform !== "darwin") return Promise.resolve(false);
-    this.#diskProbe ??= (this.#fullDiskAccessProbe.probe ?? probeFullDiskAccess)(
-      shell.helperBinary,
-    ).finally(() => {
-      this.#diskProbe = undefined;
-    });
-    return this.#diskProbe;
-  }
-
   async #collectDeviceFacts(
-    options: { readonly probeFda?: boolean; readonly startup?: boolean } = {},
-  ) {
+    options: { readonly fresh?: boolean; readonly startup?: boolean } = {},
+  ): Promise<DeviceFacts> {
     const permissions: DevicePermissionsMap = {};
+    const shell = this.#shellModule;
     // During startup handshake, never block runner.authenticate on launching or
     // codesign-verifying the macOS Computer Use helper (which can take 5–10s on
     // update/cold start). Leave Computer Use grants omitted/unknown until the
     // live async probe reports them via `runner.device.facts` right after
     // `host.welcome` — never copy stale cached grants that may have been revoked.
-    const shouldQueryComputerUse = this.#computerUseOnMac && !options.startup;
-    const [fda, cuPerms, dataGrants] = await Promise.all([
-      this.#shellModule?.descriptor.platform !== "darwin"
-        ? undefined
-        : options.probeFda === false
-          ? this.#fullDiskAccess
-          : this.#probeFullDiskAccess().catch(() =>
-              options.startup ? undefined : this.#fullDiskAccess,
-            ),
+    const computerUse = this.#computerUseOnMac && !options.startup ? this.#computerUse : undefined;
+    const fresh = options.fresh ? { fresh: true } : {};
+    const [fullDiskAccess, computerUsePermissions, dataGrants] = await Promise.all([
+      shell?.descriptor.platform === "darwin"
+        ? this.#probeFullDiskAccess(shell.helperBinary).catch(() => undefined)
+        : undefined,
       // macOS grants and Apple data grants are a Mac's facts. A Windows or Linux driver's
       // remedies travel as structured codes on the integrations status instead, never as
       // "Screen Recording" or "Accessibility" on a computer that has neither.
-      shouldQueryComputerUse ? this.#computerUse?.permissions().catch(() => null) : undefined,
-      shouldQueryComputerUse ? this.#computerUse?.dataGrants().catch(() => null) : undefined,
+      computerUse?.permissions(fresh).catch(() => undefined),
+      computerUse?.dataGrants(fresh).catch(() => undefined),
     ]);
-    if (fda !== undefined) permissions["full-disk-access"] = fda ? "granted" : "denied";
-    if (cuPerms) {
-      permissions.accessibility = cuPerms.accessibility;
-      permissions["screen-recording"] = cuPerms.screenRecording;
+    // What could not be read is left out, and the Home keeps what this device last said of it.
+    if (fullDiskAccess !== undefined)
+      permissions["full-disk-access"] = fullDiskAccess ? "granted" : "denied";
+    if (computerUsePermissions) {
+      permissions.accessibility = computerUsePermissions.accessibility;
+      permissions["screen-recording"] = computerUsePermissions.screenRecording;
     }
     if (dataGrants) {
       permissions.automation = dataGrants.automation;
       permissions.calendars = dataGrants.calendars;
       permissions.contacts = dataGrants.contacts;
       permissions.reminders = dataGrants.reminders;
-      // Preserve shell-level FDA if already granted; otherwise reflect helper FDA state.
-      if (permissions["full-disk-access"] !== "granted" && dataGrants["full-disk-access"]) {
-        permissions["full-disk-access"] = dataGrants["full-disk-access"];
-      }
+      // The Apple data helper's own Full Disk Access reads Messages and nothing else.
+      permissions.messages = dataGrants["full-disk-access"];
     }
-    const deviceFacts: DeviceFacts = {
+    return {
       permissions,
       power: "awake",
       asleepSince: null,
@@ -1436,7 +1384,6 @@ export class ReconnectingHostConnection {
       passwordsAvailable: Boolean(this.#browserBridge?.signIn),
       reportedAt: new Date().toISOString(),
     };
-    return { deviceFacts, fda };
   }
 
   /** This computer's live facts for a heartbeat. They are optional: failing to read them never fails one. */
@@ -1448,91 +1395,46 @@ export class ReconnectingHostConnection {
     }
   }
 
-  #reportDeviceFacts(
-    socket: WebSocket,
-    acceptsDeviceFacts: boolean,
-    options: { readonly probeFda?: boolean } = {},
-  ): void {
-    if (!acceptsDeviceFacts) return;
-    const probeGeneration = ++this.#deviceFactsGeneration;
-    void this.#collectDeviceFacts(options)
-      .then(async ({ deviceFacts: facts, fda }) => {
-        if (this.#socket !== socket || socket.readyState !== WebSocket.OPEN) return;
-        if (probeGeneration < this.#deviceFactsAppliedGeneration) return;
-        // Advance the applied generation BEFORE checking whether facts changed so a
-        // newer probe observing an unchanged state still fences out any older slow probe.
-        this.#deviceFactsAppliedGeneration = probeGeneration;
-        if (fda !== undefined && options.probeFda !== false) this.#fullDiskAccess = fda;
-        if (!deviceFactsChanged(this.#lastReportedDeviceFacts, facts)) return;
-        const previous = this.#lastReportedDeviceFacts;
-        this.#lastReportedDeviceFacts = facts;
-        try {
-          await sendWireMessage(socket, {
-            ...this.#fence.fence,
-            facts,
-            type: "runner.device.facts",
-          });
-        } catch (error) {
-          if (this.#deviceFactsAppliedGeneration === probeGeneration) {
-            this.#lastReportedDeviceFacts = previous;
-          }
-          throw error;
-        }
-      })
-      .catch((error: unknown) =>
-        this.#logger.error("Device facts probe failed", {
-          reason: safeErrorMessage(error),
-        }),
-      );
-  }
-
-  #clearDeviceAskPolling(): void {
-    if (this.#deviceAskPollTimer !== undefined) {
-      clearInterval(this.#deviceAskPollTimer);
-      this.#deviceAskPollTimer = undefined;
-    }
-  }
-
-  #syncDeviceAskPolling(socket: WebSocket, acceptsDeviceFacts: boolean): void {
-    if (!acceptsDeviceFacts || this.#openDeviceAsks.size === 0) {
-      this.#clearDeviceAskPolling();
-      return;
-    }
-    if (this.#deviceAskPollTimer !== undefined) return;
-    this.#deviceAskPollTimer = setInterval(() => {
-      if (this.#socket !== socket || socket.readyState !== WebSocket.OPEN) {
-        this.#clearDeviceAskPolling();
-        return;
+  /**
+   * Reads this device's facts and reports what changed. It reads once at a time: asked while it is
+   * reading, however often, it reads once more after, so the newest reading is the last reported.
+   * The Home's own look is `fresh`: the person may have turned a permission on that nothing here
+   * has heard of yet.
+   */
+  #deviceFactsReporter(socket: WebSocket): (options?: { readonly fresh?: boolean }) => void {
+    const open = () => this.#socket === socket && socket.readyState === WebSocket.OPEN;
+    const report = async (fresh: boolean): Promise<void> => {
+      const read = await this.#collectDeviceFacts({ fresh });
+      if (!open()) return;
+      const facts = mergeDeviceFacts(this.#lastReportedDeviceFacts, read);
+      if (!deviceFactsChanged(this.#lastReportedDeviceFacts, facts)) return;
+      await sendWireMessage(socket, {
+        ...this.#fence.fence,
+        facts: read,
+        type: "runner.device.facts",
+      });
+      if (this.#socket === socket) this.#lastReportedDeviceFacts = facts;
+    };
+    let asked = false;
+    let askedFresh = false;
+    let reading = false;
+    const readWhileAsked = async (): Promise<void> => {
+      reading = true;
+      while (asked && open()) {
+        const fresh = askedFresh;
+        asked = false;
+        askedFresh = false;
+        await report(fresh).catch((error: unknown) =>
+          this.#logger.error("Device facts probe failed", { reason: safeErrorMessage(error) }),
+        );
       }
-      this.#reportDeviceFacts(socket, acceptsDeviceFacts);
-    }, 5_000);
-    this.#deviceAskPollTimer.unref();
-  }
-
-  #reportFullDiskAccess(socket: WebSocket, acceptsDeviceFacts = false): void {
-    void this.#probeFullDiskAccess()
-      .then(async (value) => {
-        if (
-          this.#socket !== socket ||
-          socket.readyState !== WebSocket.OPEN ||
-          this.#fullDiskAccess === value
-        )
-          return;
-        await sendWireMessage(socket, {
-          ...this.#fence.fence,
-          fullDiskAccess: value,
-          type: "runner.shell.full-disk-access",
-        });
-        this.#fullDiskAccess = value;
-        if (acceptsDeviceFacts) {
-          this.#reportDeviceFacts(socket, true, { probeFda: false });
-        }
-      })
-      .catch((error: unknown) =>
-        this.#logger.error("Full Disk Access probe failed", {
-          reason: safeErrorMessage(error),
-        }),
-      );
+      reading = false;
+    };
+    return ({ fresh = false } = {}) => {
+      asked = true;
+      askedFresh ||= fresh;
+      if (!reading) void readWhileAsked();
+    };
   }
 
   #proof(challenge: RunnerChallenge, descriptor: RunnerDescriptor) {
@@ -1999,7 +1901,9 @@ export class ReconnectingHostConnection {
       this.#wakeReconnect = false;
       wakeActive();
     }
-    const acceptsDeviceFacts = welcome.acceptsDeviceFacts === true;
+    const reportDeviceFacts = welcome.acceptsDeviceFacts
+      ? this.#deviceFactsReporter(socket)
+      : undefined;
     const exit = welcome.acceptsBrowserExit ? this.#browserExit : undefined;
     const exitFence = this.#fence.fence;
     exit?.listen((report) => {
@@ -2009,16 +1913,10 @@ export class ReconnectingHostConnection {
       );
     });
     const stopGrantsWatch =
-      acceptsDeviceFacts && this.#computerUse
-        ? this.#computerUse.onGrantsChanged(() => {
-            this.#reportDeviceFacts(socket, acceptsDeviceFacts);
-          })
-        : undefined;
+      reportDeviceFacts && this.#computerUse?.onGrantsChanged(reportDeviceFacts);
     // Populate live macOS Computer Use permissions & data grants asynchronously now
     // that registration has succeeded, so helper install/launch never stalls connect.
-    if (acceptsDeviceFacts && this.#computerUseOnMac && this.#computerUse) {
-      this.#reportDeviceFacts(socket, acceptsDeviceFacts, { probeFda: false });
-    }
+    if (this.#computerUseOnMac && this.#computerUse) reportDeviceFacts?.();
     let initialAttachError: unknown;
     // The Host hears the first settings.json read, then every Run this Runner
     // holds, and answers which continue here before it dispatches anything.
@@ -2048,23 +1946,11 @@ export class ReconnectingHostConnection {
       fence: hostMessageFence,
       handle: async (message: PostAuthenticationHostMessage) => {
         switch (message.type) {
-          case "host.shell.probe-full-disk-access":
-            this.#reportFullDiskAccess(socket, acceptsDeviceFacts);
-            break;
           case "host.browser-exit":
             exit?.control(message.control);
             break;
-          case "host.device.ask":
-            if (stoppedReplies) break;
-            this.#openDeviceAsks.add(message.requestId);
-            this.#syncDeviceAskPolling(socket, acceptsDeviceFacts);
-            this.#onDeviceAsk?.(message);
-            this.#reportDeviceFacts(socket, acceptsDeviceFacts);
-            break;
-          case "host.device.ask.clear":
-            this.#openDeviceAsks.delete(message.requestId);
-            this.#syncDeviceAskPolling(socket, acceptsDeviceFacts);
-            this.#onDeviceAskClear?.(message.requestId);
+          case "host.device.look":
+            reportDeviceFacts?.({ fresh: true });
             break;
           case "host.welcome":
             throw new Error("Host repeated the Runner authentication handshake");
@@ -2130,8 +2016,6 @@ export class ReconnectingHostConnection {
       if (this.#wakeActiveConnection === wakeActive) this.#wakeActiveConnection = undefined;
       exit?.listen(undefined);
       stopGrantsWatch?.();
-      this.#clearDeviceAskPolling();
-      this.#openDeviceAsks.clear();
       clearInterval(heartbeat);
       const closedError = new Error("Runner connection closed");
       serveLifetime.abort(closedError);
@@ -2173,8 +2057,7 @@ type RunnerWorkMessage = Exclude<
       | "host.connection.lease-renewed"
       | "host.auxiliary.ticket"
       | "host.browser-exit"
-      | "host.device.ask"
-      | "host.device.ask.clear"
+      | "host.device.look"
       | "host.plugins.sync"
       | "host.stopping.recorded";
   }
@@ -2214,7 +2097,7 @@ export const stoppedWorkAllowed = {
 } satisfies Record<
   Exclude<
     RunnerWorkMessage["type"],
-    "host.grants.credentials" | "host.proxy-token.renewed" | "host.shell.probe-full-disk-access"
+    "host.grants.credentials" | "host.proxy-token.renewed" | "host.device.look"
   >,
   boolean
 >;
@@ -3928,7 +3811,6 @@ export function runnerCapabilities(
     "background-text-v1",
     "task-done-v1",
     "person-show-v1",
-    "full-disk-access-probe-v1",
     agentSessionGuardsCapability,
     runnerDeviceFactsCapability,
     threadFoldersCapability,

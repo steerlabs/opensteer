@@ -17,13 +17,10 @@ import {
   type PortableDesktopAppIdentity,
 } from "@opensteer/integration-core/computer-app";
 import type { IntegrationAccess } from "@opensteer/integration-core/access";
-import type { DesktopOpenComputerUsePermissionsPanelResult } from "@opensteer/protocol/desktop";
 import type {
   ComputerUseInstalledApp,
-  ComputerUsePermissionPane,
   ComputerUseSessionSummary,
   MachineSummary,
-  PermissionRemedyCode,
 } from "@opensteer/protocol";
 import {
   askForEachComputerUseApp,
@@ -38,16 +35,10 @@ import {
   computerUseDesktopAbilities,
   computerUseDesktopRemedies,
   computerUseFirstRun,
-  computerUseGrantLabel,
-  computerUseGrantOrder,
-  computerUseGrantPurpose,
-  computerUseHelperName,
   computerUseInstallOn,
   computerUseIntroduction,
   computerUsePendingAction,
   computerUseSessionTitle,
-  computerUseSetUpFrom,
-  computerUseSetUpFromSteps,
   computerUseSetupQuestion,
   computerUseStatusLine,
   computerUseTakeBack,
@@ -57,18 +48,21 @@ import {
   takeBackComputerUseApp,
   type ComputerUseAppRow,
   type ComputerUseDesktop,
-  type ComputerUseGrant,
   type ComputerUsePendingApp,
   type ComputerUseTone,
   type ComputerUseView,
   type ComputerUseViewer,
 } from "@opensteer/client/integrations";
 import {
+  appsPermissions,
   mutationIdempotencyKey,
   namedAgent,
+  turnOnFrom,
+  turnOnLabel,
   unwrapRpcResult,
   type HostClient,
 } from "@opensteer/client/host";
+import { devicePermissionLabel, type DevicePermissionKey } from "@opensteer/core";
 import {
   useClientConnection,
   useClientRead,
@@ -77,7 +71,6 @@ import {
 } from "@opensteer/client/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { act, failureWords, useDisposedWithView } from "../use-action.js";
 
 import { AppMark } from "./app-icons.js";
@@ -143,29 +136,11 @@ function pickerDetail(identity: DesktopAppIdentity): string {
     return identity.desktopId ?? identity.executableIdentity;
   return identity.displayName;
 }
-import { unsignedBuildSentence } from "../devices/macos-permission-rows.js";
 
-/**
- * What the desktop on the Mac itself can do that no other client can: show the
- * macOS permission panel, and ask the person at the keyboard about a setup
- * request in its own window, which signs and records the answer. Presence is
- * presentation; every callback is still authorized server-side.
- */
+/** What the app on that computer itself can do that no other client can. */
 export interface ComputerUseLocalActions {
-  readonly openPermissions: () => Promise<DesktopOpenComputerUsePermissionsPanelResult>;
-  /**
-   * Asks this computer's own driver for one remedy's prompt (`permissions.request`): on a
-   * Wayland desktop, the portal's screen sharing or remote control consent. By default the
-   * desktop app's bridge, which only the computer itself offers; a Mac never shows it.
-   */
-  readonly requestPermission?: (pane: ComputerUsePermissionPane) => Promise<unknown>;
-}
-
-/** The desktop app's own `permissions.request`, for a page shown on the computer itself. */
-function bridgePermissionRequest(pane: ComputerUsePermissionPane): Promise<unknown> {
-  const bridge = desktopBridge();
-  if (!bridge) return Promise.reject(new Error("Open Opensteer on this computer to allow it."));
-  return bridge.computerUsePermissionsRequest({ pane });
+  /** Takes the person through what that computer's own system keeps off. */
+  readonly turnOn: (permissions: readonly DevicePermissionKey[]) => void;
 }
 
 /** A failed action and the key of what it was acting on, so the error sits there. */
@@ -359,18 +334,17 @@ export function ComputerUseBlock({
         ) : null}
 
         {state.kind === "permission-required" && state.missing.length > 0 ? (
-          <PermissionSteps local={local} machineName={machine.name} missing={state.missing} />
+          <PermissionSteps
+            machineName={machine.name}
+            missing={state.missing}
+            turnOn={local?.turnOn ?? null}
+          />
         ) : null}
 
         {/* A Windows or Linux computer names what it needs as its driver's remedies, and what
             agents get there as its capabilities: never an empty list of macOS grants. */}
         {view.desktop && state.kind !== "offline" ? (
-          <DesktopSetup
-            desktop={view.desktop}
-            onRequested={onChanged}
-            ready={ready}
-            request={local ? (local.requestPermission ?? bridgePermissionRequest) : null}
-          />
+          <DesktopSetup desktop={view.desktop} ready={ready} turnOn={local?.turnOn ?? null} />
         ) : null}
 
         {view.sessions.map((session) => (
@@ -599,85 +573,48 @@ function ToneDot({ tone }: { readonly tone: ComputerUseTone }) {
   }
 }
 
-/**
- * The two macOS grants as steps, each with its state and — on the Mac itself —
- * one button that opens the desktop's permission panel over System Settings.
- * Elsewhere the copy names the Mac, because nothing here can grant it remotely.
- */
+/** The two macOS permissions with how each stands, and the one button that turns on what is off. */
 function PermissionSteps({
-  local,
   machineName,
   missing,
+  turnOn,
 }: {
-  readonly local: ComputerUseLocalActions | null;
   readonly machineName: string;
-  readonly missing: readonly ComputerUseGrant[];
+  readonly missing: readonly DevicePermissionKey[];
+  readonly turnOn: ComputerUseLocalActions["turnOn"] | null;
 }) {
-  const [setupFailure, setSetupFailure] = useState<string | null>(null);
-  const setupAttempt = useRef(0);
-  function setUp(actions: ComputerUseLocalActions) {
-    const attempt = ++setupAttempt.current;
-    setSetupFailure(null);
-    void act(
-      null,
-      { label: "open System Settings", done: "opened", happened: "System Settings opened" },
-      () => actions.openPermissions(),
-    ).then(
-      (result) => {
-        if (attempt === setupAttempt.current) {
-          setSetupFailure(result.opened ? null : unsignedBuildSentence);
-        }
-      },
-      (reason: unknown) => {
-        if (attempt === setupAttempt.current) setSetupFailure(failureWords(reason));
-      },
-    );
-  }
   return (
     <div className="computer-use__setup">
       <ol className="computer-use__grants">
-        {computerUseGrantOrder.map((grant) => {
-          const done = !missing.includes(grant);
+        {appsPermissions.map((permission) => {
+          const done = !missing.includes(permission);
           return (
             <li
               className={`computer-use__grant${done ? " computer-use__grant--done" : ""}`}
-              key={grant}
+              key={permission}
             >
               <span aria-hidden className="computer-use__grant-mark">
                 {done ? <Icon name="check" /> : null}
               </span>
               <span className="computer-use__grant-text">
-                <span>{computerUseGrantLabel[grant]}</span>
-                <span className="computer-use__grant-why">{computerUseGrantPurpose[grant]}</span>
+                <span>{devicePermissionLabel(permission)}</span>
               </span>
             </li>
           );
         })}
       </ol>
-      {local ? (
+      {turnOn ? (
         <div className="computer-use__setup-actions">
           <button
             className="btn btn--primary btn--small"
-            onClick={() => setUp(local)}
+            onClick={() => turnOn(missing)}
             type="button"
           >
-            Set up on this Mac
+            {turnOnLabel}
           </button>
-          <span className="computer-use__setup-hint">
-            Switch on <strong>{computerUseHelperName}</strong> in both lists. Your other apps and
-            Opensteer itself get no new access.
-          </span>
-          {setupFailure ? (
-            <p className="notice notice--error" role="alert">
-              {setupFailure}
-            </p>
-          ) : null}
         </div>
       ) : (
-        <p className="computer-use__setup-hint">
-          <strong>{computerUseSetUpFrom(machineName)}.</strong>{" "}
-          {computerUseSetUpFromSteps(machineName)}
-        </p>
+        <p className="computer-use__setup-hint">{turnOnFrom(machineName)}</p>
       )}
     </div>
   );
@@ -686,50 +623,20 @@ function PermissionSteps({
 /**
  * A Windows or Linux computer's remedies as steps, then what agents get there. Each step is
  * done on that computer, in its own settings or prompt: nothing here grants it remotely. On the
- * computer itself, a step whose prompt the desktop can raise — a Wayland portal's consent — has
- * a button that raises it.
+ * computer itself, a step its desktop has a prompt for has a button that raises it.
  */
 function DesktopSetup({
   desktop,
-  onRequested,
   ready,
-  request,
+  turnOn,
 }: {
   readonly desktop: ComputerUseDesktop;
-  readonly onRequested: () => Promise<void>;
   readonly ready: boolean;
-  /** This computer's own `permissions.request`; null anywhere else. */
-  readonly request: ((pane: ComputerUsePermissionPane) => Promise<unknown>) | null;
+  readonly turnOn: ComputerUseLocalActions["turnOn"] | null;
 }) {
-  const [requesting, setRequesting] = useState<PermissionRemedyCode | null>(null);
-  const [requestFailure, setRequestFailure] = useState<{
-    readonly code: PermissionRemedyCode;
-    readonly message: string;
-  } | null>(null);
   const remedies = computerUseDesktopRemedies(desktop);
   const abilities = ready ? computerUseDesktopAbilities(desktop) : null;
   if (remedies.length === 0 && !abilities) return null;
-  function ask(code: PermissionRemedyCode, pane: ComputerUsePermissionPane) {
-    if (!request || requesting) return;
-    setRequesting(code);
-    setRequestFailure(null);
-    void act(
-      null,
-      {
-        label: "open the desktop's prompt",
-        done: "opened",
-        happened: "the desktop's prompt opened",
-      },
-      () => request(pane),
-    )
-      .then(
-        // What the person answered arrives with the computer's next report; read it now too.
-        () => onRequested().catch(() => undefined),
-        (reason: unknown) =>
-          setRequestFailure({ code, message: failureWords(reason) ?? "The prompt did not open." }),
-      )
-      .finally(() => setRequesting(null));
-  }
   return (
     <div className="computer-use__setup computer-use__desktop">
       {remedies.length > 0 ? (
@@ -740,21 +647,15 @@ function DesktopSetup({
               <span className="computer-use__grant-text">
                 <span>{remedy.title}</span>
                 <span className="computer-use__grant-why">{remedy.steps}</span>
-                {remedy.request && request ? (
+                {remedy.turnOn && turnOn ? (
                   <span className="computer-use__setup-actions">
                     <button
                       className="btn btn--primary btn--small"
-                      disabled={requesting !== null}
-                      onClick={() => ask(remedy.code, remedy.request!.pane)}
+                      onClick={() => turnOn(remedy.turnOn!)}
                       type="button"
                     >
-                      {requesting === remedy.code ? remedy.request.busyLabel : remedy.request.label}
+                      {turnOnLabel}
                     </button>
-                  </span>
-                ) : null}
-                {requestFailure?.code === remedy.code ? (
-                  <span className="notice notice--error" role="alert">
-                    {requestFailure.message}
                   </span>
                 ) : null}
               </span>

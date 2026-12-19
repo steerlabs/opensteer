@@ -21,7 +21,7 @@ export function SetupList({
   );
 }
 
-export type SetupRowTone = "attention" | "idle" | "missing" | "ready" | "waiting";
+export type SetupRowTone = "attention" | "idle";
 
 export function SetupRow({
   detail,

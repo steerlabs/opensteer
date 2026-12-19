@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import {
   previewAccessChange,
@@ -26,17 +26,11 @@ import {
 } from "../access/setup.js";
 import { failureWords } from "../use-action.js";
 import { useShell } from "../app-shell.js";
+import { ComputerUseStep, computerUseNeedsMacos } from "../first-run/computer-use-step.js";
 import { SetupFooter, SetupFrame, type SetupProgress } from "../first-run/setup-frame.js";
-import { SetupList } from "../first-run/setup-list.js";
 import { LoadingRows } from "../loading-rows.js";
 import { ErrorNotice } from "../onboarding-card.js";
 import { deviceNotificationsOn } from "./device-preferences.js";
-import {
-  MacosPermissionRows,
-  missingMacosGrant,
-  readMacosGrants,
-  useMacosGrants,
-} from "./macos-permission-rows.js";
 
 const title = "What can agents use on this computer?";
 
@@ -101,11 +95,10 @@ export function HomeSetupStep({
   // Apps turned off elsewhere meanwhile need nothing from macOS: what holds now shows instead.
   if (phase === "macos" && held && allowsApps(held))
     return (
-      <MacosPhase
-        bridge={bridge}
+      <ComputerUseStep
         onBack={() => setPhase("choose")}
-        onNext={(granted) => {
-          record("permissions_macos", granted ? "completed" : "skipped");
+        onDone={(allowed) => {
+          record("permissions_macos", allowed ? "completed" : "skipped");
           onNext();
         }}
         progress={progress}
@@ -140,9 +133,7 @@ export function HomeSetupStep({
         void bridge.testNotification().catch(() => undefined);
       record("permissions_choose", "completed", useApps ? undefined : "apps_disabled");
       const needsMacos =
-        target.platform === "macos" &&
-        useApps &&
-        missingMacosGrant(await readMacosGrants(bridge), "apps");
+        target.platform === "macos" && useApps && (await computerUseNeedsMacos(bridge));
       if (needsMacos) setPhase("macos");
       else onNext();
     } catch (reason) {
@@ -218,57 +209,4 @@ function startingDraft(held: AccessDeviceView | undefined, home: MachineSummary)
 function localPlatform(): DevicePlatform {
   const platform = navigator.platform;
   return platform.startsWith("Mac") ? "macos" : platform.startsWith("Win") ? "windows" : "linux";
-}
-
-/** The two macOS permissions apps need, asked here only on a Mac that hasn't allowed them. */
-function MacosPhase({
-  bridge,
-  onBack,
-  onNext,
-  progress,
-  unread,
-}: {
-  readonly bridge: OpensteerDesktopBridge;
-  readonly onBack: () => void;
-  readonly onNext: (granted: boolean) => void;
-  readonly progress: SetupProgress;
-  /** Shown instead of asking, while what this computer allows can't be read. */
-  readonly unread: ReactNode;
-}) {
-  const { grants, reload } = useMacosGrants(bridge);
-  return (
-    <SetupFrame
-      description="macOS needs two permissions before agents can see and control apps on this Mac."
-      footer={
-        <SetupFooter
-          action={
-            <button
-              className="btn btn--primary"
-              onClick={() => onNext(!missingMacosGrant(grants, "apps") && grants !== null)}
-              type="button"
-            >
-              Continue
-            </button>
-          }
-          onBack={onBack}
-        />
-      }
-      progress={progress}
-      stepKey="home-macos"
-      title="Allow Computer Use"
-    >
-      {unread ?? (
-        <SetupList label="macOS permissions">
-          <MacosPermissionRows
-            apps
-            bridge={bridge}
-            files={false}
-            grants={grants}
-            onAsked={reload}
-          />
-        </SetupList>
-      )}
-      <p className="setup-frame__note">You can finish this later in Devices.</p>
-    </SetupFrame>
-  );
 }

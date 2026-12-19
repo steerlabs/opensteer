@@ -60,6 +60,7 @@ a.rule-row:hover,
 .rule-row:has(> .rule-row__open:hover) {
   background: var(--fill-quiet);
 }
+/* The whole row opens, and its own controls sit over that. */
 .rule-row:has(> .rule-row__open) {
   position: relative;
 }
@@ -81,8 +82,9 @@ a.rule-row:hover,
   outline: 2px solid var(--ember);
   outline-offset: -2px;
 }
-.rule-row__open ~ .settings-select {
+.rule-row__open ~ :is(.btn, .settings-select) {
   position: relative;
+  flex: none;
 }
 /* A list that can run long: shorter rows, each one line where its name allows. */
 .rule-list {
@@ -104,6 +106,10 @@ a.rule-row:hover,
 .rule-row > svg,
 .rule-check input {
   flex: none;
+}
+/* A glyph takes a plugin mark's width, so every title starts at the same place. */
+.rule-row > svg:first-child {
+  width: var(--intg-icon-size);
 }
 .rule-fold-body {
   padding: 0 var(--space-16) var(--space-16);
@@ -169,8 +175,7 @@ a.rule-row:hover,
     padding-inline: var(--space-12);
   }
   .settings-content__inner .card__row.rule-row:has(.rule-actions),
-  .rule-row:has(.rule-actions),
-  .settings-layout .rule-needs .card__row {
+  .rule-row:has(.rule-actions) {
     flex-wrap: wrap;
   }
   :is(.devices-main__open, .devices-row--machine) > .rule-summary {
@@ -178,15 +183,6 @@ a.rule-row:hover,
     max-width: none;
     text-align: start;
     margin-left: 0;
-  }
-  .settings-layout .rule-needs .card__row-body {
-    min-width: 160px;
-  }
-  .settings-layout .rule-needs .card__row-actions {
-    max-width: 100%;
-  }
-  .settings-layout .rule-needs .btn {
-    white-space: normal;
   }
   .rule-row:has(.rule-actions) .card__row-body {
     min-width: 80px;

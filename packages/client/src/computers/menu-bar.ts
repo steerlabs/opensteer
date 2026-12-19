@@ -682,7 +682,7 @@ function switchesFor(
   };
 }
 
-/** An allowed capability on this Mac still waits for a macOS permission. */
+/** Something allowed on this Mac is still off in macOS. */
 function needsMacos(machine: MachineSummary): boolean {
   if (machine.device?.platform !== "macos") return false;
   const allowed = new Set(deviceCapabilitiesView(machine).allowed.map(({ id }) => id));

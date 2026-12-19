@@ -294,7 +294,7 @@ export async function revokeDeviceBrowserSiteGrantsInTransaction(
 }
 
 /**
- * Cancels every pending device-scoped approval Request (device access, Full Disk Access,
+ * Cancels every pending device-scoped approval Request (device access, what a device needs,
  * saved-password / card sign-ins on this device, and browser sign-ins for its closed sessions).
  */
 export async function cancelRemovedDeviceRequestsInTransaction(
@@ -321,8 +321,12 @@ export async function cancelRemovedDeviceRequestsInTransaction(
         ...(machineIds.length
           ? [
               eb.and([
-                eb("kind", "in", ["device.access", "machine.full-disk-access"]),
+                eb("kind", "=", "device.access"),
                 eb(sql<string>`payload->>'machineId'`, "in", machineIds),
+              ]),
+              eb.and([
+                eb(sql<string>`settlement->>'subjectKind'`, "=", "device-needs"),
+                eb(sql<string>`settlement->>'deviceId'`, "in", machineIds),
               ]),
               accessAskAbout(machineIds),
             ]

@@ -1441,6 +1441,7 @@ export async function createWorld(
   });
   const platform = createDeviceServices({
     ...(drivers ? { computerDriver: (id, definition) => drivers.resolve(id, definition) } : {}),
+    deviceLink: (id) => `https://home.test/settings/devices/${id}`,
     ...(options.sleepingRunners
       ? { runnerSleeping: (id) => options.sleepingRunners!.has(id) }
       : {}),

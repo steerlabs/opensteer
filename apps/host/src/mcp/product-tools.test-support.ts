@@ -301,7 +301,7 @@ export class ProductToolsTestClient {
       browserSources: unavailableDefaults as never,
       savedLogins: unavailableDefaults as never,
       deviceAccess: unavailableDefaults as never,
-      machineFullDiskAccess: unavailableDefaults as never,
+      needAsk: unavailableDefaults as never,
       canRunHarness: () => true,
       assertAccessMode: () => {},
       isEnvironmentConnected: () => true,

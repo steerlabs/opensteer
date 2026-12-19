@@ -456,26 +456,15 @@ export async function upsertSelfDeviceInTransaction(
     if (inferred === "macos" || inferred === "windows" || inferred === "linux")
       classification = { ...classification, platform: inferred };
   }
-  const shellFullDiskAccess = runner.moduleDescriptors.shell?.fullDiskAccess;
-  const derivedPermissions = {
-    ...helloFacts?.permissions,
-    ...(shellFullDiskAccess === true
-      ? { "full-disk-access": "granted" as const }
-      : shellFullDiskAccess === false && !helloFacts?.permissions["full-disk-access"]
-        ? { "full-disk-access": "denied" as const }
-        : {}),
-  };
   const nowIso = runner.updatedAt.toISOString();
-  const mergedHelloFacts: DeviceFacts | null =
-    helloFacts || Object.keys(derivedPermissions).length > 0
-      ? {
-          ...(helloFacts ?? emptyDeviceFacts),
-          permissions: derivedPermissions,
-          power: "awake",
-          asleepSince: null,
-          reportedAt: helloFacts?.reportedAt ?? nowIso,
-        }
-      : null;
+  const mergedHelloFacts: DeviceFacts | null = helloFacts
+    ? {
+        ...helloFacts,
+        power: "awake",
+        asleepSince: null,
+        reportedAt: helloFacts.reportedAt ?? nowIso,
+      }
+    : null;
   const values = {
     name: runner.name,
     ...classification,

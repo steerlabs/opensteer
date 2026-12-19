@@ -12,6 +12,7 @@ import {
   deviceAppUnavailable,
   deviceAccessBlocked,
   localTargetBlocked,
+  permissionBlocked,
 } from "../devices/target-blocked.js";
 import type { Blocked } from "@opensteer/core";
 import { isPhoneDisplayDefinitionId, OpensteerError } from "@opensteer/core";
@@ -88,7 +89,11 @@ export interface HostProvidersOptions {
   readonly store: IntegrationPlatformStore;
   readonly devices: Pick<
     DeviceService,
-    "withAvailability" | "callTool" | "localDeviceAccessBlocked" | "localDiscoveryFacts"
+    | "withAvailability"
+    | "callTool"
+    | "localDeviceAccessBlocked"
+    | "localDiscoveryFacts"
+    | "deviceLink"
   >;
   readonly servers: ServerPart;
   readonly serverStore: PluginServerStore;
@@ -541,7 +546,7 @@ export class HostProviders {
     inventory: Awaited<ReturnType<IntegrationPlatformStore["listDiscoveryInventory"]>>,
     callables: Awaited<ReturnType<IntegrationPlatformStore["listCallableTools"]>>,
     readOnlyConnections: ReadonlyMap<string, boolean>,
-    lookup: "discover" | "plugin_search",
+    connected: boolean,
   ): Located {
     // Every operation that cannot run carries its own reason, whether or not anything else of its
     // app can: a call is about that one operation (a read is never refused for a write's reason).
@@ -590,6 +595,7 @@ export class HostProviders {
             !tool.readOnly &&
             !!provider.connectionId &&
             readOnlyConnections.get(provider.connectionId) === true,
+          link: connected ? this.#options.devices.deviceLink(provider.computer.id) : undefined,
         });
       return [
         tool.name,
@@ -598,7 +604,7 @@ export class HostProviders {
           provider.blocked ?? {
             code: "unavailable",
             message: `${provider.name} has no usable ${tool.name} operation.`,
-            next: `Use ${lookup} for current tools; continue other work.`,
+            next: `Use ${connected ? "discover" : "plugin_search"} for current tools; continue other work.`,
           },
       ] as const;
     });
@@ -711,21 +717,30 @@ export class HostProviders {
                     }
                   : ready
                     ? undefined
-                    : state?.code === "INTEGRATION_UNAVAILABLE" && state.detail
-                      ? // What the device reports, as discover and the device's state read it.
-                        deviceAppUnavailable({
-                          detail: state.detail,
-                          app: entry.installation.title,
+                    : state?.permission
+                      ? permissionBlocked({
+                          permission: state.permission,
                           device: connection.runnerName,
+                          tool: "plugin_call",
+                          link: connected
+                            ? this.#options.devices.deviceLink(connection.deviceId)
+                            : undefined,
                         })
-                      : localTargetBlocked(
-                          state,
-                          `${entry.installation.title} on ${connection.runnerName}`,
-                          {
-                            dataApp: dataAppName(definition),
-                            computerId: connection.deviceId,
-                          },
-                        ),
+                      : state?.code === "INTEGRATION_UNAVAILABLE" && state.detail
+                        ? // What the device reports, as discover and the device's state read it.
+                          deviceAppUnavailable({
+                            detail: state.detail,
+                            app: entry.installation.title,
+                            device: connection.runnerName,
+                          })
+                        : localTargetBlocked(
+                            state,
+                            `${entry.installation.title} on ${connection.runnerName}`,
+                            {
+                              dataApp: dataAppName(definition),
+                              computerId: connection.deviceId,
+                            },
+                          ),
                 unavailable:
                   connection.builtinUpdate ??
                   (ready
@@ -748,13 +763,7 @@ export class HostProviders {
     const assessed = metadataOnly
       ? located
       : located.map((provider) =>
-          this.#withToolBlockers(
-            provider,
-            inventory,
-            callables,
-            readOnlyConnections,
-            caller.kind === "connection" ? "discover" : "plugin_search",
-          ),
+          this.#withToolBlockers(provider, inventory, callables, readOnlyConnections, connected),
         );
     // A data app its device cannot serve now (off, offline, asleep, stopped) reads
     // as a call to it says it, for a connected agent and a Run alike, each in its own words: the

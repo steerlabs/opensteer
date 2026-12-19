@@ -1018,7 +1018,6 @@ describe("ComputerUseBridgeServer", () => {
       ["plugins.mcp", ping],
     ]);
     expect(harness.calls).toEqual([]);
-    expect(harness.permissionRequired).not.toHaveBeenCalled();
   });
 
   it("stops a plugin call only for the connection that sent it, and while it runs", async () => {
@@ -1077,40 +1076,6 @@ describe("ComputerUseBridgeServer", () => {
     });
     expect(harness.appleDataCalls).toEqual([]);
     expect(harness.calls).toEqual([]);
-  });
-
-  it("offers setup when a plugin's tool answers that a grant is missing", async () => {
-    const harness = await bridgeHarness();
-    const socket = await harness.connect(harness.token);
-    const refused = (code: string) => ({
-      message: {
-        id: 1,
-        jsonrpc: "2.0",
-        result: {
-          content: [{ text: "No.", type: "text" }],
-          isError: true,
-          structuredContent: { error: { code, message: "No." } },
-        },
-      },
-    });
-    const toolCall = (name: string) => ({
-      message: { id: 1, jsonrpc: "2.0", method: "tools/call", params: { arguments: {}, name } },
-      pluginId: "apple-messages",
-    });
-    harness.reply("plugins.mcp", () => refused("failed"));
-    await socket.call(1, "plugins.mcp", toolCall("query_messages"));
-    expect(harness.permissionRequired).not.toHaveBeenCalled();
-
-    harness.reply("plugins.mcp", () => refused("permission-required"));
-    // The Runner reads the tool's own refusal; only this Mac's setup is extra.
-    expect(await socket.call(2, "plugins.mcp", toolCall("query_messages"))).toMatchObject({
-      result: refused("permission-required"),
-    });
-    await socket.call(3, "plugins.mcp", toolCall("send_message"));
-    expect(harness.permissionRequired.mock.calls).toEqual([
-      [{ access: "read", definitionId: "apple-messages" }],
-      [{ access: "read-write", definitionId: "apple-messages" }],
-    ]);
   });
 
   it("refuses a session another slot's Runner opened", async () => {
@@ -2263,7 +2228,6 @@ async function bridgeHarness(
     now: () => clock.at,
     ownership,
   });
-  const permissionRequired = vi.fn();
   const servers: ComputerUseBridgeServer[] = [];
   const clients: WebSocket[] = [];
   let closedSockets = 0;
@@ -2282,7 +2246,6 @@ async function bridgeHarness(
           : {}),
       ...(options.iphone ? { iphone: options.iphone } : {}),
       now: () => clock.at,
-      onDataPermissionRequired: permissionRequired,
       ownership,
     });
     servers.push(server);
@@ -2422,7 +2385,6 @@ async function bridgeHarness(
     clock,
     disposeCleanup: () => cleanupCoordinator.dispose(),
     options: (method: string) => requestOptions.get(method),
-    permissionRequired,
     readinessOptions: () => [...readinessOptions],
     readinessProbes: () => readinessProbes,
     reply: (method: string, handler: (params: unknown) => unknown) => handlers.set(method, handler),

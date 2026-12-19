@@ -184,7 +184,7 @@ export interface FakeShellStore {
     name: string;
     policy: MachineAccessPolicy;
     revision: number;
-    shell: { fullDiskAccess?: boolean; hostPublicKey: string; platform: "darwin" | "linux" } | null;
+    shell: { hostPublicKey: string; platform: "darwin" | "linux" } | null;
   };
   owner: UserId | null;
   /** Whether the target row exists at all, which a revoke takes away. */

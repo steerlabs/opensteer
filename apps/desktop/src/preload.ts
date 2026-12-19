@@ -96,24 +96,16 @@ import type {
   DeploymentAccessSnapshot,
   DesktopAgentPhoneArtifact,
   DesktopChooseUsbDeviceInput,
+  DesktopDevicePermissions,
+  DesktopPermissionGuide,
+  DesktopPermissionGuideFitInput,
+  DesktopTurnOnPermissionsInput,
   DesktopUsbDeviceChoice,
-  DesktopComputerAppSetupStatus,
-  DesktopComputerAppSetupTarget,
-  DesktopOpenComputerAppSetupInput,
-  DesktopOpenComputerAppSetupResult,
   DesktopAddDirectRouteInput,
   DesktopCloseHostWebSocketInput,
-  DesktopComputerUsePermissionsResult,
   DesktopLockedUseStatus,
   DesktopSetLockedUseInput,
   DesktopConnectPrivateDeploymentInput,
-  DesktopDeviceAskDismissInput,
-  DesktopDeviceAskOpenSettingsInput,
-  DesktopDeviceAskOpenSettingsResult,
-  DesktopDeviceAsksResult,
-  DesktopFullDiskAccessStatus,
-  DesktopOpenComputerUsePermissionsPanelResult,
-  DesktopOpenComputerUseSettingsInput,
   DesktopCancelHostRequestInput,
   DesktopHostWebSocketCommand,
   DesktopHostWebSocketEvent,
@@ -133,7 +125,6 @@ import type {
   DesktopPrepareIntegrationAuthorizationReturnInput,
   DesktopPrepareIntegrationAuthorizationReturnResult,
   DesktopPickFolderResult,
-  DesktopRequestFullDiskAccessResult,
   DesktopAddThisMacInput,
   DesktopMainComputerChoiceInput,
   DesktopBadgeCountInput,
@@ -167,27 +158,19 @@ import {
   DesktopCloudComputerActResultSchema,
   DesktopCloudComputerReadResultSchema,
   DesktopChooseUsbDeviceInputSchema,
+  DesktopDevicePermissionsSchema,
+  DesktopPermissionGuideFitInputSchema,
+  DesktopPermissionGuideSchema,
+  DesktopTurnOnPermissionsInputSchema,
   DesktopReadAgentPhoneArtifactResultSchema,
   DesktopUsbDeviceChoiceSchema,
-  DesktopComputerAppSetupStatusSchema,
-  DesktopComputerAppSetupTargetSchema,
-  DesktopOpenComputerAppSetupInputSchema,
-  DesktopOpenComputerAppSetupResultSchema,
   DesktopAddDirectRouteInputSchema,
   DesktopCloseHostWebSocketInputSchema,
   DesktopUseComputerViewInputSchema,
   DesktopUseComputerViewResultSchema,
-  DesktopComputerUsePermissionsResultSchema,
   DesktopLockedUseStatusSchema,
   DesktopSetLockedUseInputSchema,
-  DesktopOpenComputerUsePermissionsPanelResultSchema,
-  DesktopOpenComputerUseSettingsInputSchema,
   DesktopConnectPrivateDeploymentInputSchema,
-  DesktopDeviceAskDismissInputSchema,
-  DesktopDeviceAskOpenSettingsInputSchema,
-  DesktopDeviceAskOpenSettingsResultSchema,
-  DesktopDeviceAsksResultSchema,
-  DesktopFullDiskAccessStatusSchema,
   DesktopCancelHostRequestInputSchema,
   DesktopHostWebSocketCommandSchema,
   DesktopHostWebSocketEventSchema,
@@ -207,7 +190,6 @@ import {
   DesktopOpenIntegrationAuthorizationResultSchema,
   DesktopPrepareIntegrationAuthorizationReturnInputSchema,
   DesktopPrepareIntegrationAuthorizationReturnResultSchema,
-  DesktopRequestFullDiskAccessResultSchema,
   DesktopAddThisMacInputSchema,
   DesktopAddThisMacResultSchema,
   DesktopMainComputerChoiceInputSchema,
@@ -953,46 +935,50 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
       ),
     ),
 
-  openComputerAppSetup: async (input: DesktopOpenComputerAppSetupInput) =>
-    DesktopOpenComputerAppSetupResultSchema.parse(
-      await invoke<DesktopOpenComputerAppSetupResult>(
-        desktopBridgeChannels.openComputerAppSetup,
-        DesktopOpenComputerAppSetupInputSchema.parse(input),
-      ),
+  devicePermissions: async () =>
+    DesktopDevicePermissionsSchema.parse(
+      await invoke<DesktopDevicePermissions>(desktopBridgeChannels.devicePermissions),
     ),
-  computerAppSetupStatus: async () =>
-    DesktopComputerAppSetupStatusSchema.parse(
-      await invoke<DesktopComputerAppSetupStatus>(desktopBridgeChannels.computerAppSetupStatus),
+  onDevicePermissionsChanged: (listener: (state: DesktopDevicePermissions) => void) => {
+    const receive = (_event: Electron.IpcRendererEvent, value: unknown) => {
+      listener(DesktopDevicePermissionsSchema.parse(value));
+    };
+    ipcRenderer.on(desktopBridgeChannels.devicePermissionsChanged, receive);
+    return () =>
+      ipcRenderer.removeListener(desktopBridgeChannels.devicePermissionsChanged, receive);
+  },
+  // It opens System Settings or macOS's own question, so only the person's own click may.
+  turnOnPermissions: async (input: DesktopTurnOnPermissionsInput) => {
+    if (!navigator.userActivation.isActive)
+      throw new Error("Permissions are turned on from a click.");
+    await invoke<void>(
+      desktopBridgeChannels.turnOnPermissions,
+      DesktopTurnOnPermissionsInputSchema.parse(input),
+    );
+  },
+  permissionGuide: async () =>
+    DesktopPermissionGuideSchema.nullable().parse(
+      await invoke<DesktopPermissionGuide | null>(desktopBridgeChannels.permissionGuide),
     ),
-  computerAppSetupBegin: (input: DesktopComputerAppSetupTarget) =>
+  onPermissionGuideChanged: (listener: (guide: DesktopPermissionGuide | null) => void) => {
+    const receive = (_event: Electron.IpcRendererEvent, value: unknown) => {
+      listener(DesktopPermissionGuideSchema.nullable().parse(value));
+    };
+    ipcRenderer.on(desktopBridgeChannels.permissionGuideChanged, receive);
+    return () => ipcRenderer.removeListener(desktopBridgeChannels.permissionGuideChanged, receive);
+  },
+  permissionGuideStartDrag: () => invoke<void>(desktopBridgeChannels.permissionGuideStartDrag),
+  permissionGuideClose: () => invoke<void>(desktopBridgeChannels.permissionGuideClose),
+  permissionGuideFit: (input: DesktopPermissionGuideFitInput) =>
     invoke<void>(
-      desktopBridgeChannels.computerAppSetupBegin,
-      DesktopComputerAppSetupTargetSchema.parse(input),
-    ),
-  computerAppSetupShowAgain: () => invoke<void>(desktopBridgeChannels.computerAppSetupShowAgain),
-  computerAppSetupStartDrag: () => invoke<void>(desktopBridgeChannels.computerAppSetupStartDrag),
-  closeComputerAppSetup: (input: DesktopComputerAppSetupTarget) =>
-    invoke<void>(
-      desktopBridgeChannels.closeComputerAppSetup,
-      DesktopComputerAppSetupTargetSchema.parse(input),
-    ),
-
-  computerUseOpenSystemSettings: (input: DesktopOpenComputerUseSettingsInput) =>
-    invoke<void>(
-      desktopBridgeChannels.openComputerUseSystemSettings,
-      DesktopOpenComputerUseSettingsInputSchema.parse(input),
+      desktopBridgeChannels.permissionGuideFit,
+      DesktopPermissionGuideFitInputSchema.parse(input),
     ),
   computerUseSetupApps: async (input: ComputerUseInstalledAppsParams) =>
     ComputerUseInstalledAppsResultSchema.parse(
       await invoke<unknown>(
         desktopBridgeChannels.listSetupApps,
         ComputerUseInstalledAppsParamsSchema.parse(input),
-      ),
-    ),
-  computerUsePermissionsGet: async () =>
-    DesktopComputerUsePermissionsResultSchema.parse(
-      await invoke<DesktopComputerUsePermissionsResult>(
-        desktopBridgeChannels.getComputerUsePermissions,
       ),
     ),
   computerUseLockedUseStatus: async () =>
@@ -1006,53 +992,9 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
         DesktopSetLockedUseInputSchema.parse(input),
       ),
     ),
-  computerUsePermissionsRequest: async (input: DesktopOpenComputerUseSettingsInput) =>
-    DesktopComputerUsePermissionsResultSchema.parse(
-      await invoke<DesktopComputerUsePermissionsResult>(
-        desktopBridgeChannels.requestComputerUsePermissions,
-        DesktopOpenComputerUseSettingsInputSchema.parse(input),
-      ),
-    ),
-  openComputerUsePermissionsPanel: async () =>
-    DesktopOpenComputerUsePermissionsPanelResultSchema.parse(
-      await invoke<DesktopOpenComputerUsePermissionsPanelResult>(
-        desktopBridgeChannels.openComputerUsePermissionsPanel,
-      ),
-    ),
-  closeComputerUsePermissionsPanel: () =>
-    invoke<void>(desktopBridgeChannels.closeComputerUsePermissionsPanel),
-  deviceAsksGet: async () =>
-    DesktopDeviceAsksResultSchema.parse(
-      await invoke<DesktopDeviceAsksResult>(desktopBridgeChannels.getDeviceAsks),
-    ),
-  onDeviceAsksChanged: (listener: (result: DesktopDeviceAsksResult) => void) => {
-    const receive = (_event: Electron.IpcRendererEvent, value: unknown) => {
-      listener(DesktopDeviceAsksResultSchema.parse(value));
-    };
-    ipcRenderer.on(desktopBridgeChannels.deviceAsksChanged, receive);
-    return () => ipcRenderer.removeListener(desktopBridgeChannels.deviceAsksChanged, receive);
-  },
-  deviceAskOpenSettings: async (input: DesktopDeviceAskOpenSettingsInput) =>
-    DesktopDeviceAskOpenSettingsResultSchema.parse(
-      await invoke<DesktopDeviceAskOpenSettingsResult>(
-        desktopBridgeChannels.openDeviceAskSettings,
-        DesktopDeviceAskOpenSettingsInputSchema.parse(input),
-      ),
-    ),
-  deviceAskDismiss: (input?: DesktopDeviceAskDismissInput) =>
-    invoke<void>(
-      desktopBridgeChannels.dismissDeviceAsk,
-      input ? DesktopDeviceAskDismissInputSchema.parse(input) : undefined,
-    ),
-  relaunchApp: () => invoke<void>(desktopBridgeChannels.relaunchApp),
   addDirect: (input: DesktopAddDirectRouteInput) =>
     invokeAccess(desktopBridgeChannels.addDirect, DesktopAddDirectRouteInputSchema.parse(input)),
   cancel: () => invokeAccess(desktopBridgeChannels.cancel),
-  checkFullDiskAccess: async () =>
-    DesktopFullDiskAccessStatusSchema.parse(
-      await invoke<DesktopFullDiskAccessStatus>(desktopBridgeChannels.checkFullDiskAccess),
-    ),
-  closeFullDiskAccessPanel: () => invoke<void>(desktopBridgeChannels.closeFullDiskAccessPanel),
   cancelHostRequest: (input: DesktopCancelHostRequestInput) =>
     invoke<void>(
       desktopBridgeChannels.cancelHostRequest,
@@ -1309,10 +1251,6 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
   refreshDirectory: () => invokeAccess(desktopBridgeChannels.refreshDirectory),
   linkPersonal: () => invokeAccess(desktopBridgeChannels.linkPersonal),
   retry: () => invokeAccess(desktopBridgeChannels.retry),
-  requestFullDiskAccess: async () =>
-    DesktopRequestFullDiskAccessResultSchema.parse(
-      await invoke<DesktopRequestFullDiskAccessResult>(desktopBridgeChannels.requestFullDiskAccess),
-    ),
   select: (input: DesktopSelectDeploymentInput) =>
     invokeAccess(desktopBridgeChannels.select, DesktopSelectDeploymentInputSchema.parse(input)),
   sendHostWebSocket: (input: DesktopHostWebSocketCommand) =>

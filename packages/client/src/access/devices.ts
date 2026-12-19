@@ -1,11 +1,33 @@
-import type { AccessDecision } from "@opensteer/core";
+import {
+  devicePermissionsOff,
+  type AccessDecision,
+  type DevicePermissionKey,
+  type DevicePermissionsMap,
+} from "@opensteer/core";
 import type { AccessChange, AccessDeviceView, AccessView } from "@opensteer/protocol";
+import {
+  allowFoldersFrom,
+  appsPermissions,
+  filesPermissions,
+  macBlocksFolders,
+} from "../host/device-permissions.js";
 import { accessCopy as words } from "./copy.js";
 import { computerUseView } from "./computer-use.js";
 import { filesView } from "./files.js";
 import { pluginMatches, pluginSourceRule } from "./plugins.js";
 import { toolsSummary } from "./tools.js";
 import type { AccessDestination } from "./destinations.js";
+import { offOnDevice, pluginOffOnDevice } from "./off-on-device.js";
+
+export interface DeviceAccessRow {
+  readonly id: "apps" | "files" | "plugins";
+  readonly title: string;
+  readonly detail: string | null;
+  readonly summary: string;
+  readonly destination: AccessDestination | null;
+  /** What the device's system keeps off, for the Turn on it can be given here; else null. */
+  readonly turnOn: readonly DevicePermissionKey[] | null;
+}
 
 export function deviceKind(platform: string) {
   switch (platform.toLowerCase()) {
@@ -50,7 +72,16 @@ export function deviceAccessRows(view: AccessView, here?: string | null) {
 export function deviceAccessView(
   view: AccessView,
   device: AccessDeviceView,
-  options: { here?: string | null; home?: string | null; browser?: boolean; setup?: boolean } = {},
+  options: {
+    here?: string | null;
+    home?: string | null;
+    browser?: boolean;
+    setup?: boolean;
+    /** What the device's own system allows, as it last said. */
+    permissions?: DevicePermissionsMap | null | undefined;
+    /** Why Computer Use can't be turned on here at all. */
+    computerUseOff?: string | null | undefined;
+  } = {},
 ) {
   const { deviceId, name, main, access, changed } = device;
   const kind = deviceKind(device.platform);
@@ -75,27 +106,42 @@ export function deviceAccessView(
               }
             : null,
       };
-  const rows: {
-    title: string;
-    detail: string | null;
-    summary: string;
-    destination: AccessDestination | null;
-  }[] = [];
+  const here = options.here === deviceId;
+  const permissions = off || options.setup ? null : options.permissions;
+  const rows: DeviceAccessRow[] = [];
+  const add = (
+    row: Omit<DeviceAccessRow, "turnOn">,
+    takes: readonly DevicePermissionKey[] = [],
+    about: Parameters<typeof offOnDevice>[3] = {},
+  ) => {
+    const wanted = devicePermissionsOff(permissions, takes);
+    rows.push({ ...row, ...offOnDevice(row, wanted, { name, here }, about) });
+  };
   if (!cloud && (device.apps || device.screen)) {
-    const { title, detail, summary } = computerUseView(device);
-    rows.push({ title, detail, summary, destination: { page: "apps", deviceId, focus: null } });
+    const { title, detail, summary, rule } = computerUseView(device);
+    add(
+      { id: "apps", title, detail, summary, destination: { page: "apps", deviceId, focus: null } },
+      rule === "refuse" ? [] : appsPermissions,
+      { cannot: here ? options.computerUseOff : null },
+    );
   }
   const files = filesView(device, view.devices.find((item) => item.main)?.name, options.home);
   if (files)
-    rows.push({
-      title: files.title,
-      detail: files.detail,
-      summary: files.summary,
-      destination: device.files?.alwaysOn ? null : { page: "files", deviceId },
-    });
-  const plugins = devicePluginsView(view, device);
+    add(
+      {
+        id: "files",
+        title: files.title,
+        detail: files.detail,
+        summary: files.summary,
+        destination: device.files?.alwaysOn ? null : { page: "files", deviceId },
+      },
+      files.rule === "refuse" ? [] : filesPermissions,
+      { blocks: macBlocksFolders, from: allowFoldersFrom(name) },
+    );
+  const plugins = devicePluginsView(view, device, "", { here: options.here, permissions });
   if (plugins.total)
-    rows.push({
+    add({
+      id: "plugins",
       title: plugins.title,
       detail: plugins.detail,
       summary: plugins.summary,
@@ -110,7 +156,6 @@ export function deviceAccessView(
     preset,
     rows,
     browser: phone || off || options.browser === false ? null : words.browserLine,
-    needs: off || options.setup ? null : device.needs,
     who:
       off || options.setup || !device.agents.length
         ? null
@@ -126,8 +171,19 @@ export function deviceAccessView(
 }
 
 /** The plugins agents can use on one device, each with its own choice. A search narrows the rows alone. */
-export function devicePluginsView(view: AccessView, device: AccessDeviceView, query = "") {
+export function devicePluginsView(
+  view: AccessView,
+  device: AccessDeviceView,
+  query = "",
+  options: {
+    here?: string | null | undefined;
+    /** What the device's own system allows, as it last said. */
+    permissions?: DevicePermissionsMap | null | undefined;
+  } = {},
+) {
   const { deviceId, name, access } = device;
+  const kind = deviceKind(device.platform);
+  const system = kind === words.iphone ? "iPhone Settings" : "macOS";
   const all = view.plugins.flatMap((plugin) => {
     const item = plugin.sources.find(
       ({ source }) => source.kind === "device" && source.deviceId === deviceId,
@@ -139,11 +195,22 @@ export function devicePluginsView(view: AccessView, device: AccessDeviceView, qu
         ...rule,
         plugin,
         title: plugin.name,
-        // Every tool is the usual answer, so a row only says where there are fewer.
-        detail:
-          rule.decision === "refuse" || item.tools.kind === "all"
-            ? null
-            : toolsSummary(plugin, item.tools),
+        ...pluginOffOnDevice(
+          {
+            summary: rule.summary,
+            // Every tool is the usual answer, so a row only says where there are fewer.
+            detail:
+              rule.decision === "refuse"
+                ? null
+                : (item.needs?.title ??
+                  (item.tools.kind === "all" ? null : toolsSummary(plugin, item.tools))),
+          },
+          plugin,
+          { decision: rule.decision, tools: item.tools },
+          options.permissions,
+          // The row's choice stands where its summary would, so its line says it is off.
+          { name, here: options.here === deviceId, says: `Off in ${system}` },
+        ),
         destination: {
           page: "plugin",
           pluginId: plugin.pluginId,
@@ -157,14 +224,18 @@ export function devicePluginsView(view: AccessView, device: AccessDeviceView, qu
   // One word where one answer holds for all of them; "All 25 allowed" says more than "Allow".
   const same =
     all[0] && count(all[0].decision) === all.length && count("allow") < 2 ? all[0].summary : null;
-  const kind = deviceKind(device.platform);
+  const off = all.filter((row) => row.off).length;
   return {
     title: words.plugins,
     lead: words.pluginsLead(kind),
     note: access === "none" ? words.disabled(name) : null,
     total: all.length,
     summary: same ?? words.pluginsSummary(count("allow"), all.length),
-    detail: same ? words.pluginsDetail(0, 0) : words.pluginsDetail(count("ask"), count("refuse")),
+    detail: words.pluginsDetail(
+      same ? 0 : count("ask"),
+      same ? 0 : count("refuse"),
+      off ? `${off} off in ${system}` : null,
+    ),
     /** Null while there are few enough to read at a glance. */
     search: all.length > 8 ? words.searchPlugins(all.length) : null,
     groups: [

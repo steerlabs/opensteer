@@ -10,6 +10,7 @@ import {
   UserIdSchema,
   WaitingRequestSchema,
   RequestSchema,
+  type DeviceNeed,
   type Request,
 } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
@@ -931,32 +932,53 @@ describe("RequestSheetContent browser profile requests", () => {
 });
 
 describe("RequestSheetContent external requests", () => {
-  it("guides the requester to the target Mac and offers only decline", async () => {
-    const request = fullDiskAccessRequest();
+  it("sends the person to the Mac for a permission, and opens nothing there", async () => {
+    const request = permissionRequest();
     const dispatch = vi.fn(async () => ({ type: "request.respond" }));
-    await render(surface(request), dispatch);
+    await render(surface(request), dispatch, { machines: [buildMac({})] });
 
-    expect(text()).toContain("macOS permission needed on Build Mac");
-    expect(text()).toContain(
-      "Complete setup on Build Mac. Grant Full Disk Access to the app that runs Opensteer on that Mac.",
-    );
-    expect(text()).toContain("Not now");
-    expect(text()).not.toContain("Open System Settings");
+    expect(text()).toContain("Computer Use is off on Build Mac");
+    expect(text()).toContain("Finish this on Build Mac.");
+    expect(buttons()).toEqual(["Not now"]);
+    expect(dispatch).not.toHaveBeenCalled();
 
     await click("Not now");
-    expect(dispatch).toHaveBeenCalledOnce();
-    expect(dispatch).toHaveBeenCalledWith({
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
       idempotencyKey: expect.any(String),
       expectedRevision: reviewedRevision,
       requestId: request.id,
       response: { kind: "external", value: { decision: "declined" } },
       type: "request.respond",
     });
-    expect(dispatch).not.toHaveBeenCalledWith(
-      expect.objectContaining({
-        response: expect.objectContaining({ value: { decision: "fulfilled" } }),
-      }),
-    );
+  });
+
+  it("stops sending the person to the Mac only once it says every permission is on", async () => {
+    const said = async (facts: MachineSummary["facts"]) => {
+      document.body.replaceChildren();
+      await render(surface(permissionRequest()), vi.fn(), { machines: [buildMac({ facts })] });
+      return text().includes("Finish this on Build Mac.");
+    };
+    expect(await said(null)).toBe(true);
+    expect(await said({ permissions: { accessibility: "granted" } })).toBe(true);
+    expect(
+      await said({ permissions: { accessibility: "granted", "screen-recording": "unknown" } }),
+    ).toBe(true);
+    expect(
+      await said({ permissions: { accessibility: "granted", "screen-recording": "granted" } }),
+    ).toBe(false);
+  });
+
+  it("asks nothing of the person while a Mac sleeps but to wait or say not now", async () => {
+    const request = deviceNeedsRequest("Build Mac is asleep", [
+      { ...need, kind: "awake" },
+      { ...need, kind: "os-permission", permission: "accessibility", state: "denied" },
+    ]);
+    await render(surface(request), vi.fn(), {
+      machines: [buildMac({ asleepSince: "2026-09-18T11:00:00.000Z", status: "offline" })],
+    });
+    expect(text()).toContain("The task goes on when it wakes.");
+    expect(text()).not.toContain("Finish this on");
+    expect(buttons()).toEqual(["Not now"]);
   });
 
   it("turns a device's switch on in the Host change that fulfils it, or leaves it off", async () => {
@@ -1083,7 +1105,7 @@ describe("RequestSheetContent external requests", () => {
 
   it("keeps requester-only decline unavailable to another viewer", async () => {
     const dispatch = vi.fn(async () => ({ type: "request.respond" }));
-    await render(surface(fullDiskAccessRequest(), "requester"), dispatch);
+    await render(surface(permissionRequest(), "requester"), dispatch);
 
     expect(text()).toContain("Someone else answers this");
     expect(text()).not.toContain("Not now");
@@ -1092,7 +1114,7 @@ describe("RequestSheetContent external requests", () => {
 
   it("answers decline while offline beside it, without sending", async () => {
     const dispatch = vi.fn(async () => ({ type: "request.respond" }));
-    await render(surface(fullDiskAccessRequest()), dispatch, { canRespond: false });
+    await render(surface(permissionRequest()), dispatch, { canRespond: false });
 
     const decline = button("Not now");
     expect(decline.disabled).toBe(false);
@@ -1106,7 +1128,7 @@ describe("RequestSheetContent external requests", () => {
       .fn()
       .mockRejectedValueOnce(new Error("network lost"))
       .mockResolvedValueOnce({ type: "request.respond" });
-    await render(surface(fullDiskAccessRequest()), dispatch);
+    await render(surface(permissionRequest()), dispatch);
 
     await click("Not now");
     expect(text()).toContain("Couldn't confirm your answer was sent.");
@@ -1118,7 +1140,7 @@ describe("RequestSheetContent external requests", () => {
     );
   });
 
-  it("names the Mac an app request is approved on and declines it with its own control", async () => {
+  it("says what allowing an app lets it do and declines it with its own control", async () => {
     let answer: ((value: unknown) => void) | undefined;
     const dispatch = vi.fn(
       () =>
@@ -1128,9 +1150,8 @@ describe("RequestSheetContent external requests", () => {
     );
     await render(surface(computerAppRequest()), dispatch);
 
-    expect(text()).toContain("Allow on this device");
-    expect(text()).toContain("Can see and control. You can give agents access to Studio here.");
-    expect(text()).not.toContain("that Mac");
+    expect(text()).toContain("Wants to use Notes on Studio");
+    expect(text()).toContain("Can see and control.");
 
     await click("Not now");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({
@@ -1143,6 +1164,20 @@ describe("RequestSheetContent external requests", () => {
     // Its own busy state: the Decline control is the one that says Sending….
     expect(button("Sending…").disabled).toBe(true);
     await act(async () => answer?.({ type: "request.respond" }));
+  });
+
+  it("warns that an app on a Windows or Linux computer is used with the person's own mouse", async () => {
+    const desktop = {
+      act: "ready",
+      remedyCodes: [],
+      sharedDesktopInput: true,
+      view: "ready",
+    };
+    await render(surface(computerAppRequest()), vi.fn(), {
+      machines: [{ ...studio, computerUse: { desktop } } as unknown as MachineSummary],
+    });
+    expect(text()).toContain("It will use your mouse and keyboard.");
+    expect(text()).not.toContain("Can see and control");
   });
 
   it("follows Chrome live: no Chrome, then offline, where Sign in another way unblocks the agent", async () => {
@@ -1406,6 +1441,10 @@ function button(label: string): HTMLButtonElement {
   return target;
 }
 
+/** Every button by its words; the sheet's own close has only an icon. */
+const buttons = () =>
+  [...document.querySelectorAll("button")].flatMap((item) => item.textContent || []);
+
 function text(): string {
   return document.body.textContent ?? "";
 }
@@ -1517,23 +1556,45 @@ function surface(request: Request, denied: SurfaceModel["denied"] = null): Surfa
   };
 }
 
-function fullDiskAccessRequest(): Request {
-  return {
+const buildMacId = DeviceIdSchema.parse("rnr_00000000-0000-4000-8000-000000000001");
+const need = { deviceId: buildMacId, deviceName: "Build Mac", settledOn: "device" } as const;
+
+function buildMac(overrides: Partial<MachineSummary>): MachineSummary {
+  return { id: buildMacId, name: "Build Mac", status: "online", ...overrides } as MachineSummary;
+}
+
+/** What a task's call that met something off on a device asks, as the Home makes it. */
+function deviceNeedsRequest(title: string, needs: readonly DeviceNeed[]): Request {
+  return RequestSchema.parse({
     ...requestBase(),
-    kind: "machine.full-disk-access",
-    payload: {
-      kind: "machine.full-disk-access",
-      machineId: "rnr_00000000-0000-4000-8000-000000000001",
-      machineName: "Build Mac",
-      reason: "Read protected Messages data",
-    },
+    kind: "person.question",
+    payload: { kind: "person.question" },
     presentation: {
-      detail: "Read protected Messages data",
       kind: "external",
-      subject: { id: "rnr_00000000-0000-4000-8000-000000000001", kind: "machine" },
-      title: "Allow macOS permission on Build Mac",
+      subject: { id: buildMacId, kind: "device.needs" },
+      title,
     },
-  } as Request;
+    requiredActor: "owner",
+    settlement: {
+      deviceId: buildMacId,
+      deviceName: "Build Mac",
+      mode: "device-report",
+      needs,
+      subjectKind: "device-needs",
+    },
+  });
+}
+
+function permissionRequest(): Request {
+  return deviceNeedsRequest(
+    "Computer Use is off on Build Mac",
+    (["screen-recording", "accessibility"] as const).map((permission) => ({
+      ...need,
+      kind: "os-permission",
+      permission,
+      state: "denied",
+    })),
+  );
 }
 
 function deviceAccessRequest(): Request {

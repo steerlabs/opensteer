@@ -1784,19 +1784,19 @@ const mockMachines: readonly MachineSummary[] = [
         operations: [
           {
             operation: "query_messages",
-            detail: "Reading Messages requires macOS Full Disk Access.",
+            detail: "Messages is off on this Mac.",
             remedy: "full-disk-access",
             state: "permission-required",
           },
           {
             operation: "export_attachment",
-            detail: "Reading Messages requires macOS Full Disk Access.",
+            detail: "Messages is off on this Mac.",
             remedy: "full-disk-access",
             state: "permission-required",
           },
           {
             operation: "send_message",
-            detail: "Reading Messages requires macOS Full Disk Access.",
+            detail: "Messages is off on this Mac.",
             remedy: "full-disk-access",
             state: "permission-required",
           },
@@ -1806,7 +1806,7 @@ const mockMachines: readonly MachineSummary[] = [
         definitionId: mockComputerUseDefinition.id,
         operations: ["observe", "act"].map((operation) => ({
           operation,
-          detail: "Turn on macOS Accessibility for Opensteer Computer Use.",
+          detail: "Computer Use is off on this Mac.",
           remedy: "accessibility" as const,
           state: "permission-required" as const,
         })),

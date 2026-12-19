@@ -297,26 +297,12 @@ describe("isCanonicalEd25519SshPublicKey", () => {
     ).toBe(true);
   });
 
-  it("carries the macOS grant as the machine's own optional claim", () => {
-    expect(
-      RunnerShellModuleSchema.safeParse({
-        fullDiskAccess: false,
-        hostPublicKey: canonicalHostKey,
-        platform: "darwin",
-      }).success,
-    ).toBe(true);
-    expect(
-      RunnerShellModuleSchema.safeParse({
-        fullDiskAccess: "yes",
-        hostPublicKey: canonicalHostKey,
-        platform: "darwin",
-      }).success,
-    ).toBe(false);
+  it("ignores what a Runner claims beyond its key and platform, as an earlier Mac's grant", () => {
     expect(
       RunnerShellModuleSchema.parse({
+        fullDiskAccess: true,
         hostPublicKey: canonicalHostKey,
         platform: "darwin",
-        trash: true,
       }),
     ).toEqual({ hostPublicKey: canonicalHostKey, platform: "darwin" });
   });

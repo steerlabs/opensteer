@@ -133,9 +133,7 @@ createRoot(document.getElementById("root")!).render(
           definitions={[definition]}
           hostClient={hostClient}
           localApproval={
-            view === "local"
-              ? { approveAccess: async () => true, reviewPermission: async () => undefined }
-              : null
+            view === "local" ? { approveAccess: async () => true, turnOn: () => undefined } : null
           }
           machine={machine}
           onCancelSetupRequest={async () => undefined}

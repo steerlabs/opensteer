@@ -100,7 +100,6 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     reason: "Structured stderr log when loading a profile's extensions fails, never drawn.",
   },
   "apps/desktop/src/chrome-native-host/server.ts": { count: 1, reason: reasons.desktop },
-  "apps/desktop/src/computer-app-setup-guide.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/computer-use/computer-use-bridge-server.ts": {
     count: 5,
     reason: reasons.desktop,
@@ -120,6 +119,10 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
   "apps/desktop/src/passwords/broker-client.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/passwords/login-authority.ts": { count: 2, reason: reasons.desktop },
   "apps/desktop/src/passwords/passwords-service.ts": { count: 1, reason: reasons.desktop },
+  "apps/desktop/src/permissions/permission-guide.ts": {
+    count: 1,
+    reason: "Structured log when a step of the permission guide fails, never drawn.",
+  },
   "apps/desktop/src/platform/linux/desktop-entry.ts": { count: 2, reason: reasons.desktop },
   "apps/desktop/src/platform/pre-ready.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/runner-worker.ts": { count: 1, reason: reasons.desktop },
@@ -186,7 +189,6 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     count: 1,
     reason: reasons.answer,
   },
-  "apps/web/src/desktop/computer-use-permissions-panel.tsx": { count: 1, reason: reasons.local },
   "apps/web/src/desktop/desktop-connect-failure.ts": { count: 1, reason: reasons.desktop },
   "apps/web/src/desktop/desktop-preview-bridge.ts": { count: 1, reason: reasons.desktop },
   "apps/web/src/desktop/menu-bar-popover.tsx": { count: 1, reason: reasons.desktop },

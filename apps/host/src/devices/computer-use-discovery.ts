@@ -8,6 +8,7 @@ import type { PhoneDisplayDefinitionId } from "@opensteer/core";
 import type { CallableIntegrationTool } from "@opensteer/database";
 import type { IntegrationAccess, IntegrationConnectionId } from "@opensteer/integration-core";
 import type { Blocked } from "@opensteer/core";
+import { deviceAppUnavailable, permissionBlocked } from "./target-blocked.js";
 
 function toolReference(callable: CallableIntegrationTool): string {
   return `${callable.grant.id}.${callable.tool.id}.${callable.tool.schemaDigest}`;
@@ -60,6 +61,10 @@ type ComputerToolSupport = {
   name: string;
   computerToolEnabled?: boolean;
   computerUseVersion?: number | null;
+  /** What a Windows or Linux computer's driver says the person can do there. */
+  detail?: string | undefined;
+  /** The device's page, for an agent in another app to pass on. */
+  link?: string | undefined;
 };
 function computerToolVersionProblem(machine: ComputerToolSupport): { blocked: Blocked } | null {
   if (
@@ -84,12 +89,24 @@ export function computerMachineProblem(
     );
   const versionProblem = computerToolVersionProblem(machine);
   if (versionProblem) return versionProblem;
+  // Only a Mac has permissions a task can ask for; any other computer says what to do in its words.
+  if (machine.state === "permission-required" && machine.detail)
+    return {
+      blocked: deviceAppUnavailable({
+        detail: machine.detail,
+        app: "its apps",
+        device: machine.name,
+      }),
+    };
   if (machine.state === "permission-required")
-    return blocked(
-      "permission_required",
-      `${machine.name} needs computer-use permissions.`,
-      "The person can enable Opensteer accessibility permissions and, on macOS, Screen Recording in Settings.",
-    );
+    return {
+      blocked: permissionBlocked({
+        permission: "accessibility",
+        device: machine.name,
+        tool: "computer_use",
+        link: machine.link,
+      }),
+    };
   const sessionProblem = macSessionProblem(machine.macSession);
   if (sessionProblem)
     return blocked(
@@ -126,6 +143,8 @@ interface ComputerAppDiscoveryFacts extends CommonFacts {
     macSession?: MacSessionState;
     computerToolEnabled?: boolean;
     computerUseVersion?: number | null;
+    detail?: string | undefined;
+    link?: string | undefined;
   };
   readonly approval: {
     readonly status: "approved" | "blocked";

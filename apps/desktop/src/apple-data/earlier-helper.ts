@@ -69,7 +69,6 @@ export const earlierDataGrantServices: Readonly<Record<ComputerUseDataGrant, str
 
 const recordFileName = "earlier-data-grants.json";
 const removedFileName = "earlier-data-grants-removed.json";
-const noticedFileName = "earlier-data-grants-noticed";
 const maximumRecordBytes = 4 * 1_024;
 
 /** How long asking the earlier helper may take, launching it included. */
@@ -281,39 +280,12 @@ export async function readEarlierDataGrants(
   }
 }
 
-/**
- * The recorded grants Opensteer Apple Data does not hold yet, once: empty
- * after the person closed the notice, or on a Mac that never used Apple data.
- */
-export async function earlierDataGrantsToNotice(options: {
-  readonly homeDirectory?: string;
-  readonly dataGrants: () => Promise<ComputerUseDataGrants>;
-}): Promise<readonly ComputerUseDataGrant[]> {
-  const recorded = await readEarlierDataGrants(options.homeDirectory);
-  if (recorded === null || recorded.length === 0) return [];
-  if (await exists(noticedPath(options.homeDirectory))) return [];
-  const grants = await options.dataGrants();
-  const missing = recorded.filter((grant) => grants[grant] !== "granted");
-  // Nothing missing settles it as surely as the person closing it.
-  if (missing.length === 0) await markEarlierDataGrantsNoticed(options.homeDirectory);
-  return missing;
-}
-
-/** The person closed the notice: no Opensteer on this Mac shows it again. */
-export async function markEarlierDataGrantsNoticed(homeDirectory?: string): Promise<void> {
-  await createPrivateFileAtomically(noticedPath(homeDirectory), "");
-}
-
 function grantedOnly(grants: ComputerUseDataGrants): readonly ComputerUseDataGrant[] {
   return ComputerUseDataGrantSchema.options.filter((grant) => grants[grant] === "granted");
 }
 
 function removedPath(homeDirectory?: string): string {
   return path.join(computerUseHelperRoot(homeDirectory), removedFileName);
-}
-
-function noticedPath(homeDirectory?: string): string {
-  return path.join(computerUseHelperRoot(homeDirectory), noticedFileName);
 }
 
 async function readRecordFile(file: string): Promise<string | undefined> {

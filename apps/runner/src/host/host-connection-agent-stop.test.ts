@@ -140,7 +140,7 @@ async function createConnection(input: {
       OPENSTEER_RUNNER_KIND: "local",
     }),
     device: input.device,
-    fullDiskAccessProbe: { probe: async () => false },
+    probeFullDiskAccess: async () => false,
     identity,
     identityStore,
     logger: { error: () => undefined, info: () => undefined },
@@ -151,7 +151,6 @@ async function createConnection(input: {
     runtimeVersion: "0.0.0",
     shellModule: {
       descriptor: {
-        fullDiskAccess: false,
         hostPublicKey:
           "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
         platform: input.platform,
@@ -186,10 +185,8 @@ it("makes an explicit stopped-mode decision for every primary work message", () 
     "host.grants.credentials",
     "host.stopping.recorded",
     "host.proxy-token.renewed",
-    "host.shell.probe-full-disk-access",
     "host.browser-exit",
-    "host.device.ask",
-    "host.device.ask.clear",
+    "host.device.look",
     "host.plugins.sync",
   ]);
   const work = HostToRunnerMessageSchema.options

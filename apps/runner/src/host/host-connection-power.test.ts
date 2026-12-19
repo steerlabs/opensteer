@@ -151,7 +151,7 @@ async function createPowerConnection(input: {
       OPENSTEER_RUNNER_KIND: "local",
     }),
     device: input.device,
-    fullDiskAccessProbe: { probe: async () => false },
+    probeFullDiskAccess: async () => false,
     identity,
     identityStore,
     logger: { error: () => undefined, info: () => undefined },
@@ -162,7 +162,6 @@ async function createPowerConnection(input: {
     runtimeVersion: "0.0.0",
     shellModule: {
       descriptor: {
-        fullDiskAccess: false,
         hostPublicKey:
           "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
         platform: input.platform,

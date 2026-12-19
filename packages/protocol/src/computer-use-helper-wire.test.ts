@@ -27,10 +27,8 @@ import {
   encodeDriverFrame,
   geometryDesktopPointToScreenshot,
   geometryScreenshotPointToDesktop,
-  legacyPermissionRemedyCode,
   legacyPermissionsFromRemedies,
   macLegacyDriverCapabilities,
-  permissionRemedyLegacyRemedy,
   type DriverGeometry,
 } from "./computer-use-driver.js";
 import {
@@ -267,20 +265,9 @@ describe("driver protocol v12 wire", () => {
       accessibility: "denied",
       screenRecording: "granted",
     });
-    expect(permissionRemedyLegacyRemedy("macos-accessibility")).toBe("accessibility");
-    expect(permissionRemedyLegacyRemedy("windows-elevated-target")).toBeNull();
   });
 
-  it("reads an older Mac peer's sentence as the structured remedy it meant", () => {
-    expect(legacyPermissionRemedyCode("Turn on macOS Screen Recording for Opensteer.")).toBe(
-      "macos-screen-recording",
-    );
-    expect(legacyPermissionRemedyCode("Turn on macOS Accessibility for Opensteer.")).toBe(
-      "macos-accessibility",
-    );
-    expect(legacyPermissionRemedyCode("Grant Full Disk Access.")).toBe("macos-full-disk-access");
-    expect(legacyPermissionRemedyCode("Nothing about permissions.")).toBeNull();
-    // A capture-only remedy leaves input readable for viewing, and vice versa.
+  it("keeps viewing readable when only input needs a remedy", () => {
     expect(
       legacyPermissionsFromRemedies([
         {

@@ -264,14 +264,21 @@ try {
           assert.equal(await enrolled(), undefined);
           await addComputer.click();
           await text("Allow Computer Use").waitFor();
-          await text("You can finish this later in Devices.").waitFor();
+          await button("Skip for now").waitFor();
+          await button("Turn on").waitFor();
           await shot("macos");
           const mac = await enrolled();
           assert.equal(mac?.apps?.rule, "selected");
           assert.equal(mac.apps.set[0]?.app.displayName, "Figma");
           assert.equal(mac.files?.folders[0]?.path, "/Users/alex/Documents");
           assert.equal(mac.files?.rule, "selected");
-          await page.getByRole("link", { name: "Open Opensteer" }).click();
+          // Once macOS allows it the step says so itself, and the same place goes on.
+          await button("Turn on").click();
+          await button("Continue").waitFor();
+          assert.equal(await button("Skip for now").count(), 0);
+          await shot("macos-on");
+          await button("Continue").click();
+          await text("Allow Computer Use").waitFor({ state: "detached" });
           // The computer the agents run on: its files stay on, so there's no No access.
           await open("get-started?mock-access&mock-desktop=home");
           await text("What can agents use on this computer?").waitFor();
@@ -283,6 +290,8 @@ try {
           await button("Continue").click();
           await text("Allow Computer Use").waitFor();
           await shot("first-macos");
+          await button("Skip for now").click();
+          await text("Allow Computer Use").waitFor({ state: "detached" });
           // However many plugins a device has, its page gives them one line; their own page finds one.
           await open("settings/devices?mock-access=many");
           await root.getByText("MacBook Air", { exact: true }).click();

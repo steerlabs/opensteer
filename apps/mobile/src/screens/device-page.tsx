@@ -38,6 +38,7 @@ import {
 import {
   canRespondToRequests,
   computerTargetId,
+  devicePermissionsOf,
   mutationIdempotencyKey,
   removeOtherDevice,
   type HostClient,
@@ -903,6 +904,7 @@ function DevicePage(props: {
         ...deviceSections(rules.editor, current, openAccess, {
           here: thisDevice ? machine.id : null,
           browser: deviceSwitchOn(machine, "browser") !== false,
+          permissions: devicePermissionsOf(machine),
         }),
       );
     else accessSections.push(missingAccess());

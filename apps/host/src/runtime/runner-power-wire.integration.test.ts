@@ -24,7 +24,6 @@ import {
 } from "./private-machine-host.test-support.js";
 
 const shell = {
-  fullDiskAccess: false,
   hostPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
   platform: "darwin" as const,
 };
@@ -106,7 +105,7 @@ it("reports sleep only from a current capable Runner until it wakes", async () =
           OPENSTEER_RUNNER_NAME: "Studio MacBook",
         }),
         device,
-        fullDiskAccessProbe: { probe: async () => false },
+        probeFullDiskAccess: async () => false,
         identity: await identityStore.loadOrCreate(),
         identityStore,
         logger: {

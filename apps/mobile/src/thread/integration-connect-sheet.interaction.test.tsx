@@ -280,7 +280,7 @@ describe("IntegrationConnectCard", () => {
 
   it("explains a selected Mac permission without blocking connection", async () => {
     const client = fakeClient({
-      machines: [mac({ apps: [messagesNeedsFullDiskAccess()] })],
+      machines: [mac({ apps: [messagesOffInMacos()] })],
       requirementKind: "computer",
     });
     await render(client);
@@ -288,12 +288,8 @@ describe("IntegrationConnectCard", () => {
     await click("Choose a computer");
 
     expect(text()).toContain("Agent access");
-    expect(text()).toContain("Reading Apple Messages needs macOS Full Disk Access");
-    expect(text()).toContain(
-      "Reading Apple Messages requires macOS permission. Switching on Opensteer Apple Data in Full Disk Access lets it read Apple Messages on Mac mini for the agents you approve. It does not change the agent access selected for this app. Complete setup on Mac mini.",
-    );
-    expect(text()).not.toContain("the app that runs Opensteer");
-    expect(text()).not.toContain("Open System Settings");
+    expect(text()).toContain("Messages is off on Mac mini");
+    expect(text()).toContain("Turn it on from Mac mini.");
 
     await click("Request setup on Mac mini");
     expect(client.dispatch).toHaveBeenCalledWith(
@@ -337,8 +333,7 @@ describe("IntegrationConnectCard", () => {
     expect(text()).toContain(
       `${detail} Allow it in iPhone Settings on Alex's iPhone. It does not change the agent access selected for this app.`,
     );
-    expect(text()).not.toContain("macOS Calendars access");
-    expect(text()).not.toContain("Opensteer Apple Data");
+    expect(text()).not.toContain("Turn it on from");
     // The computer's row names the iPhone's own setting, never a macOS one.
     expect(text()).not.toContain("macOS");
     expect(text()).toContain(`${detail} · chosen`);
@@ -920,25 +915,25 @@ function platform(requirementKind: "computer" | "none", multipleServers = false)
 const macMiniId = "rnr_00000000-0000-4000-8000-0000000000a1";
 const messagesConnectionId = "con_00000000-0000-4000-8000-0000000000c1";
 
-function messagesNeedsFullDiskAccess() {
+function messagesOffInMacos() {
   return {
     definitionId: "apple-messages",
     operations: [
       {
         operation: "query_messages",
-        detail: "Reading Apple Messages requires macOS permission.",
+        detail: "Messages is off on this Mac.",
         remedy: "full-disk-access",
         state: "permission-required",
       },
       {
         operation: "export_attachment",
-        detail: "Reading Apple Messages requires macOS permission.",
+        detail: "Messages is off on this Mac.",
         remedy: "full-disk-access",
         state: "permission-required",
       },
       {
         operation: "send_message",
-        detail: "Reading Apple Messages requires macOS permission.",
+        detail: "Messages is off on this Mac.",
         remedy: "full-disk-access",
         state: "permission-required",
       },

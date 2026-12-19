@@ -2,32 +2,32 @@ import { accessCopy } from "@opensteer/client/access";
 import { agentAskAnswers } from "@opensteer/client/host";
 import {
   DeviceIdSchema,
-  DevicePermissionKeySchema,
   RunnerIdSchema,
   desktopAppKey,
-  devicePermissionLabel,
   isDeviceNeedMet,
+  needPermission,
   type DeviceCapabilitySwitch,
   type DeviceNeed,
   type DeviceNeedEvaluationState,
-  type DevicePermissionKey,
   type Request,
   type RequestSettlement,
 } from "@opensteer/core";
 import {
+  finishOn,
+  goesOnWhenAwake,
   mutationIdempotencyKey,
   removedDeviceForId,
   removedDeviceLabel,
   requestDecision,
+  turnOnLabel,
 } from "@opensteer/client/host";
 import { turnOnDeviceAccess } from "@opensteer/client/computers";
 import { deviceAccess, isDevicePolicyCapability, type MachineSummary } from "@opensteer/protocol";
 import { capabilityName } from "./devices/device-access.js";
 import { useState } from "react";
-import { useNavigate } from "react-router";
 import { ActionNote } from "./action-rows.js";
 import { useShell } from "./app-shell.js";
-import { useHereId } from "./computers/here.js";
+import { useIsHere, useTurnOn } from "./devices/device-permissions.js";
 import { Icon } from "./icon.js";
 import { outcomeWords, runAction } from "./use-action.js";
 
@@ -60,25 +60,27 @@ function desktopAppOfRequest(request: Request, appKey: string) {
   return desktopAppKey(payload.desktopApp) === appKey ? payload.desktopApp : undefined;
 }
 
-function needLabel(need: DeviceNeed): string {
+/** The needs a person answers one by one. The rest are the ask itself, which its title says. */
+type ListedNeed = Extract<DeviceNeed, { kind: "switch" | "app-approval" | "update" }>;
+
+function isListed(need: DeviceNeed): need is ListedNeed {
+  return need.kind === "switch" || need.kind === "app-approval" || need.kind === "update";
+}
+
+function needLabel(need: ListedNeed): string {
   switch (need.kind) {
-    case "awake":
-      return `Wake ${need.deviceName}`;
     case "switch":
       return `Turn on ${capabilityName(need.capability)}`;
     case "app-approval":
       return `Allow ${need.appName}`;
-    case "os-permission":
-      return `Allow ${devicePermissionLabel(need.permission)}`;
     case "update":
       return `Update Opensteer on ${need.deviceName}`;
   }
 }
 
 /**
- * Unified Request action body driven by a `device-needs` `request.settlement`.
- * Renders live progress against `snapshot.machines`, inline controls where allowed from any
- * client, and crisp "Waiting for <Mac>" / "Finish on <Mac>" guidance for device-bound steps.
+ * What a task needs of a device: answered here, or on that device when only it can. Opensteer sees
+ * each one settle for itself, so the task goes on without another press.
  */
 export function UnifiedRequestAction({
   disabled = false,
@@ -89,9 +91,9 @@ export function UnifiedRequestAction({
   readonly request: Request;
   readonly settlement: RequestSettlement;
 }) {
-  const { desktopBridge, hostClient, snapshot } = useShell();
-  const navigate = useNavigate();
-  const hereId = useHereId();
+  const { hostClient, snapshot } = useShell();
+  const isHere = useIsHere();
+  const turnOn = useTurnOn();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -115,79 +117,6 @@ export function UnifiedRequestAction({
     setBusyKey(null);
   }
 
-  async function restartApp() {
-    if (busyKey || disabled) return;
-    setBusyKey("relaunch");
-    setError(null);
-    try {
-      if (desktopBridge?.relaunchApp) {
-        await desktopBridge.relaunchApp();
-      } else {
-        setError("Quit and reopen Opensteer on this Mac to apply the permission.");
-      }
-    } catch {
-      setError("Could not restart Opensteer.");
-    } finally {
-      setBusyKey(null);
-    }
-  }
-
-  async function openSettingsPane(permission: DevicePermissionKey) {
-    if (!desktopBridge || busyKey || disabled) return;
-    setBusyKey(`perm:${permission}`);
-    setError(null);
-    try {
-      if (desktopBridge.deviceAskOpenSettings) {
-        const result = await desktopBridge.deviceAskOpenSettings({ permission });
-        if (!result.opened) {
-          setError(
-            `Open System Settings → Privacy & Security → ${devicePermissionLabel(permission)}.`,
-          );
-        }
-      } else if (permission === "full-disk-access") {
-        await desktopBridge.requestFullDiskAccess();
-      } else if (permission === "accessibility" || permission === "screen-recording") {
-        await desktopBridge.computerUsePermissionsRequest({ pane: permission });
-      } else {
-        setError(
-          `Open System Settings → Privacy & Security → ${devicePermissionLabel(permission)}.`,
-        );
-      }
-    } catch {
-      setError("Could not open System Settings.");
-    } finally {
-      setBusyKey(null);
-    }
-  }
-
-  async function runExternalAction() {
-    const action = settlement.externalAction;
-    if (!action || busyKey || disabled) return;
-    switch (action.kind) {
-      case "sign-in-engine":
-        // A task's own sign-in is `PausedTaskAction`'s; a device step names no account.
-        void navigate("/settings/ai");
-        return;
-      case "restart-app":
-        await restartApp();
-        return;
-      case "open-system-settings": {
-        const pane = DevicePermissionKeySchema.safeParse(action.pane);
-        if (pane.success) await openSettingsPane(pane.data);
-        return;
-      }
-      case "open-url":
-        if (action.url) {
-          if (desktopBridge) {
-            await desktopBridge.openExternalUrl({ url: action.url }).catch(() => undefined);
-          } else {
-            window.open(action.url, "_blank", "noopener,noreferrer");
-          }
-        }
-        return;
-    }
-  }
-
   const deviceId = settlement.deviceId ?? null;
   const machine = deviceId ? snapshot.machines.find((entry) => entry.id === deviceId) : undefined;
   const removedDevice =
@@ -197,16 +126,18 @@ export function UnifiedRequestAction({
     : (settlement.deviceName ?? "this device");
   const evalState = machine ? evaluationStateForMachine(machine) : null;
   const needs = settlement.needs ?? [];
-  const onThisDevice = deviceId !== null && desktopBridge !== null && hereId === deviceId;
-  const waitingForWake = needs.some(
-    (need) => need.kind === "awake" && (!evalState || !isDeviceNeedMet(need, evalState)),
+  const onThisDevice = isHere(deviceId);
+  const unmet = needs.filter((need) => !evalState || !isDeviceNeedMet(need, evalState));
+  const permissions = unmet.flatMap((need) =>
+    need.kind === "os-permission" ? [needPermission(need)] : [],
   );
-  const hasUnmetOnDeviceNeed = needs.some(
-    (need) =>
-      need.settledOn === "device" &&
-      need.kind !== "awake" &&
-      (!evalState || !isDeviceNeedMet(need, evalState)),
-  );
+  const listed = needs.filter(isListed);
+  const note = unmet.some((need) => need.kind === "awake")
+    ? goesOnWhenAwake
+    : !onThisDevice &&
+        unmet.some((need) => need.settledOn === "device" && need.kind !== "app-approval")
+      ? finishOn(deviceName)
+      : null;
 
   async function turnOnSwitch(capability: DeviceCapabilitySwitch) {
     if (!deviceId || busyKey || disabled || !isDevicePolicyCapability(capability)) return;
@@ -273,99 +204,68 @@ export function UnifiedRequestAction({
     setBusyKey(null);
   }
 
-  const showStandaloneExternalAction =
-    settlement.externalAction &&
-    (settlement.externalAction.kind === "open-url" ||
-      settlement.externalAction.kind === "sign-in-engine");
-
   return (
     <div className="unified-ask">
-      <ul className="unified-ask__checklist" role="list">
-        {needs.map((need, index) => {
-          const met = evalState ? isDeviceNeedMet(need, evalState) : false;
-          const key = `${need.kind}:${index}`;
-          return (
-            <li className={`unified-ask__row${met ? " unified-ask__row--met" : ""}`} key={key}>
-              <span aria-hidden className="unified-ask__status">
-                <Icon name={met ? "check" : need.kind === "awake" ? "clock" : "lock"} />
-              </span>
-              <span className="unified-ask__label">{needLabel(need)}</span>
-              {!met && need.kind === "switch" ? (
-                <button
-                  className="btn btn--primary btn--small"
-                  disabled={disabled || busyKey !== null}
-                  onClick={() => void turnOnSwitch(need.capability)}
-                  type="button"
-                >
-                  {busyKey === `switch:${need.capability}`
-                    ? agentAskAnswers.allowing
-                    : accessCopy.always}
-                </button>
-              ) : null}
-              {!met && need.kind === "app-approval" ? (
-                <button
-                  className="btn btn--primary btn--small"
-                  disabled={disabled || busyKey !== null}
-                  onClick={() => void approveAppNeed(need)}
-                  type="button"
-                >
-                  {busyKey === appNeedKey(need) ? agentAskAnswers.allowing : accessCopy.always}
-                </button>
-              ) : null}
-              {!met && need.kind === "os-permission" && onThisDevice ? (
-                <button
-                  className="btn btn--primary btn--small"
-                  disabled={disabled || busyKey !== null}
-                  onClick={() =>
-                    need.state === "needs_restart"
-                      ? void restartApp()
-                      : void openSettingsPane(need.permission)
-                  }
-                  type="button"
-                >
-                  {need.state === "needs_restart"
-                    ? busyKey === "relaunch"
-                      ? "Restarting…"
-                      : "Restart Opensteer"
-                    : busyKey === `perm:${need.permission}`
-                      ? "Opening…"
-                      : "Open System Settings"}
-                </button>
-              ) : null}
-            </li>
-          );
-        })}
-      </ul>
-
-      {waitingForWake ? (
-        <ActionNote>
-          {`Waiting for ${deviceName} to wake up. This task will continue automatically as soon as it reconnects.`}
-        </ActionNote>
-      ) : hasUnmetOnDeviceNeed && !onThisDevice ? (
-        <ActionNote>
-          {`Finish this on ${deviceName}. Opensteer will continue automatically once allowed there.`}
-        </ActionNote>
+      {listed.length > 0 ? (
+        <ul className="unified-ask__checklist" role="list">
+          {listed.map((need, index) => {
+            const met = !unmet.includes(need);
+            const key = `${need.kind}:${index}`;
+            return (
+              <li className={`unified-ask__row${met ? " unified-ask__row--met" : ""}`} key={key}>
+                <span aria-hidden className="unified-ask__status">
+                  <Icon name={met ? "check" : "lock"} />
+                </span>
+                <span className="unified-ask__label">{needLabel(need)}</span>
+                {!met && need.kind === "switch" ? (
+                  <button
+                    className="btn btn--primary btn--small"
+                    disabled={disabled || busyKey !== null}
+                    onClick={() => void turnOnSwitch(need.capability)}
+                    type="button"
+                  >
+                    {busyKey === `switch:${need.capability}`
+                      ? agentAskAnswers.allowing
+                      : accessCopy.always}
+                  </button>
+                ) : null}
+                {!met && need.kind === "app-approval" ? (
+                  <button
+                    className="btn btn--primary btn--small"
+                    disabled={disabled || busyKey !== null}
+                    onClick={() => void approveAppNeed(need)}
+                    type="button"
+                  >
+                    {busyKey === appNeedKey(need) ? agentAskAnswers.allowing : accessCopy.always}
+                  </button>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
       ) : null}
 
-      <div className="unified-ask__actions">
-        {showStandaloneExternalAction && settlement.externalAction ? (
-          <button
-            className="btn btn--primary"
-            disabled={disabled || busyKey !== null}
-            onClick={() => void runExternalAction()}
-            type="button"
-          >
-            {settlement.externalAction.label}
-          </button>
-        ) : null}
+      {note ? <ActionNote>{note}</ActionNote> : null}
+
+      <div className="action-buttons">
         <button
-          className="btn btn--ghost"
+          className="btn"
           disabled={disabled || busyKey !== null}
           onClick={() => void decline()}
           type="button"
         >
           {busyKey === "decline" ? agentAskAnswers.notNowBusy : agentAskAnswers.notNow}
         </button>
+        {permissions.length > 0 && onThisDevice ? (
+          <button
+            className="btn btn--primary"
+            disabled={disabled || busyKey !== null}
+            onClick={() => turnOn(permissions)}
+            type="button"
+          >
+            {turnOnLabel}
+          </button>
+        ) : null}
       </div>
       {error ? <ActionNote alert>{error}</ActionNote> : null}
     </div>

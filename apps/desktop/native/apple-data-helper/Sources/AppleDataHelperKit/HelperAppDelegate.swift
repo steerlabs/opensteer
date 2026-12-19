@@ -27,9 +27,9 @@ public final class HelperAppDelegate: NSObject, NSApplicationDelegate {
         plane: .standard(), imessage: imessage, version: HelperIdentity.version,
         terminate: { NSApplication.shared.terminate(nil) })
       Task {
-        await FullDiskAccessGrant.shared.whenGrantedAfterLaunch {
+        await GrantsAfterLaunch.shared.whenFound {
           Task { @MainActor in
-            service.restartForGrant("Full Disk Access was granted; restarting so reads can see it.")
+            service.restartForGrant("A permission was turned on; restarting so reads can see it.")
           }
         }
       }

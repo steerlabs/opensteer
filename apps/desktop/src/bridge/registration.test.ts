@@ -14,7 +14,6 @@ import {
 } from "@opensteer/protocol/desktop";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import type { DesktopHostTransport } from "../connections/host-transport.js";
-import { AdHocSignedHelperError } from "../signed-helpers/signed-helper.js";
 import { desktopBridgeChannels } from "./desktop-bridge-channels.js";
 import { registerDesktopBridge } from "./registration.js";
 import { DesktopWebLinks } from "../app/web-links.js";
@@ -59,15 +58,28 @@ it.each(["personal", "self-hosted"] as const)(
   },
 );
 
-/** The setup guide's surface, which these tests do not exercise. */
-const computerAppSetupUnused = {
-  begin: async () => undefined,
-  close: async () => undefined,
-  dragItem: () => null,
-  open: async () => ({ opened: false }),
-  showAgain: async () => undefined,
-  status: async () => ({ setup: null }),
-};
+/** Nothing is being turned on here, and nothing this computer allows has been read. */
+function permissions(
+  overrides: Partial<Parameters<typeof registerDesktopBridge>[0]["permissions"]> = {},
+): Parameters<typeof registerDesktopBridge>[0]["permissions"] {
+  return {
+    read: async () => ({ permissions: {} }),
+    subscribe: () => () => undefined,
+    turnOn: async () => undefined,
+    guide: {
+      close: () => undefined,
+      current: () => null,
+      dragIcon: async () => {
+        throw new Error("not part of this test");
+      },
+      dragItem: () => null,
+      fit: () => undefined,
+      shows: () => false,
+      subscribe: () => () => undefined,
+    },
+    ...overrides,
+  };
+}
 
 const pointState: DesktopPointState = {
   available: true,
@@ -104,9 +116,6 @@ describe("desktop bridge", () => {
   it("exposes one deployment-access snapshot stream and bounded intents", async () => {
     const handlers = new Map<string, (event: IpcMainInvokeEvent, input: unknown) => unknown>();
     const accessOperations = accessOperationMocks();
-    const requestPermissions = vi.fn(
-      async () => ({ accessibility: "denied", screenRecording: "denied" }) as const,
-    );
     const accessListeners = new Set<(snapshot: DeploymentAccessSnapshot) => void>();
     const runner = runnerController();
     const access = {
@@ -206,24 +215,9 @@ describe("desktop bridge", () => {
       localVisibility: { getSnapshot: () => true, subscribe: () => () => undefined },
       access,
       agentPhone: agentPhone(),
-      computerApps: {
-        dragIcon: async () => {
-          throw new Error("not part of this test");
-        },
-        setup: computerAppSetupUnused,
-      },
-      computerUse: {
-        onActivationError: () => undefined,
-
-        closePermissionsPanel: async () => undefined,
-        openPermissionsPanel: async () => undefined,
-        verifyBundledHelper: async () => undefined,
-        openSystemSettings: async () => undefined,
-        permissions: async () => ({ accessibility: "denied", screenRecording: "denied" }) as const,
-        requestPermissions,
-      },
+      computerUse: { onActivationError: () => undefined },
       bridgeToken: "b".repeat(43),
-      fullDiskAccess: fullDiskAccess(),
+      permissions: permissions(),
       hostTransport: hostTransport(),
       ipcMain: {
         handle: (channel, handler) => handlers.set(channel, handler),
@@ -308,16 +302,6 @@ describe("desktop bridge", () => {
     await expect(
       setChannel(ipcEvent("https://example.com"), { ...envelope, input: "stable" }),
     ).rejects.toThrow();
-
-    const requestPermission = handlers.get(desktopBridgeChannels.requestComputerUsePermissions);
-    await expect(
-      requestPermission?.(event, { ...envelope, input: { pane: "screen-recording" } }),
-    ).resolves.toEqual({ accessibility: "denied", screenRecording: "denied" });
-    expect(requestPermissions).toHaveBeenCalledExactlyOnceWith("screen-recording");
-    for (const input of [{}, { pane: "all" }, { pane: "screen-recording", url: "file:///" }]) {
-      await expect(requestPermission?.(event, { ...envelope, input })).rejects.toThrow();
-    }
-    expect(requestPermissions).toHaveBeenCalledOnce();
 
     expect(
       handlers.get(desktopBridgeChannels.getDeploymentAccessSnapshot)?.(event, envelope),
@@ -421,7 +405,8 @@ describe("desktop bridge", () => {
       desktopBridgeChannels.autofillMeasured,
       desktopBridgeChannels.autofillChoose,
       desktopBridgeChannels.iphoneSetupChanged,
-      desktopBridgeChannels.deviceAsksChanged,
+      desktopBridgeChannels.devicePermissionsChanged,
+      desktopBridgeChannels.permissionGuideChanged,
     ]);
     expect(new Set(handlers.keys())).toEqual(
       new Set(
@@ -447,30 +432,14 @@ describe("desktop bridge", () => {
       },
       localVisibility: { getSnapshot: () => true, subscribe: () => () => undefined },
       agentPhone: agentPhone(),
-      computerApps: {
-        dragIcon: async () => {
-          throw new Error("not part of this test");
-        },
-        setup: computerAppSetupUnused,
-      },
-      computerUse: {
-        onActivationError: () => undefined,
-
-        closePermissionsPanel: async () => undefined,
-        openPermissionsPanel: async () => undefined,
-        verifyBundledHelper: async () => undefined,
-        openSystemSettings: async () => undefined,
-        permissions: async () => ({ accessibility: "denied", screenRecording: "denied" }) as const,
-        requestPermissions: async () =>
-          ({ accessibility: "granted", screenRecording: "granted" }) as const,
-      },
+      computerUse: { onActivationError: () => undefined },
       access: {
         ...accessOperationMocks(),
         snapshot,
         subscribe: vi.fn(() => () => undefined),
       },
       bridgeToken: "b".repeat(43),
-      fullDiskAccess: fullDiskAccess(),
+      permissions: permissions(),
       hostTransport: hostTransport(),
       ipcMain: {
         handle: (channel, handler) => handlers.set(channel, handler),
@@ -512,43 +481,6 @@ describe("desktop bridge", () => {
     } finally {
       handlers.unregister();
     }
-  });
-  it("answers the permissions panel with why a build cannot use computer use", async () => {
-    const event = ipcEvent("app://opensteer/settings/computers");
-    const envelope = { bridgeToken: "b".repeat(43) };
-    const opened: string[] = [];
-    const openPermissionsPanel = async () => {
-      opened.push("opened");
-    };
-    const refused = registerWith(passwordsPort(), {
-      openPermissionsPanel,
-      verifyBundledHelper: async () => {
-        throw new AdHocSignedHelperError("Opensteer Computer Use");
-      },
-    });
-    await expect(
-      refused.invoke(desktopBridgeChannels.openComputerUsePermissionsPanel, event, envelope),
-    ).resolves.toEqual({ opened: false, reason: "unsigned-build" });
-    expect(opened).toEqual([]);
-    refused.unregister();
-
-    const failing = registerWith(passwordsPort(), {
-      openPermissionsPanel,
-      verifyBundledHelper: async () => {
-        throw new Error("codesign could not read the helper.");
-      },
-    });
-    await expect(
-      failing.invoke(desktopBridgeChannels.openComputerUsePermissionsPanel, event, envelope),
-    ).rejects.toThrow("codesign could not read the helper.");
-    failing.unregister();
-
-    const signed = registerWith(passwordsPort(), { openPermissionsPanel });
-    await expect(
-      signed.invoke(desktopBridgeChannels.openComputerUsePermissionsPanel, event, envelope),
-    ).resolves.toEqual({ opened: true });
-    expect(opened).toEqual(["opened"]);
-    signed.unregister();
   });
 
   it("serves Opensteer Passwords to the bundled app and pushes its status", async () => {
@@ -925,25 +857,8 @@ function registerWith(
     access: { ...accessOperationMocks(), snapshot, subscribe: vi.fn(() => () => undefined) },
     agentPhone: agentPhone(),
     bridgeToken: "b".repeat(43),
-    computerApps: {
-      dragIcon: async () => {
-        throw new Error("not part of this test");
-      },
-      setup: computerAppSetupUnused,
-    },
-    computerUse: {
-      onActivationError: () => undefined,
-
-      closePermissionsPanel: async () => undefined,
-      openPermissionsPanel: async () => undefined,
-      openSystemSettings: async () => undefined,
-      permissions: async () => ({ accessibility: "denied", screenRecording: "denied" }) as const,
-      requestPermissions: async () =>
-        ({ accessibility: "granted", screenRecording: "granted" }) as const,
-      verifyBundledHelper: async () => undefined,
-      ...computerUse,
-    },
-    fullDiskAccess: fullDiskAccess(),
+    computerUse: { onActivationError: () => undefined, ...computerUse },
+    permissions: permissions(),
     hostTransport: hostTransport(),
     ipcMain: {
       handle: (channel, handler) => handlers.set(channel, handler),
@@ -1081,14 +996,6 @@ function agentPhone() {
   return { chooseUsbDevice: vi.fn(), readArtifact: vi.fn(async () => null) };
 }
 
-function fullDiskAccess() {
-  return {
-    check: vi.fn(async () => false),
-    closePanel: vi.fn(async () => undefined),
-    request: vi.fn(async () => undefined),
-  };
-}
-
 function ipcEvent(url: string): IpcMainInvokeEvent {
   const mainFrame = { url };
   return {
@@ -1193,7 +1100,6 @@ describe("a Home's own UI", () => {
   it("can use the desktop bridge for ordinary device settings", async () => {
     const access = { ...accessOperationMocks(), snapshot, subscribe: vi.fn(() => () => undefined) };
     const homeUi = servedHome();
-    const relaunchApp = vi.fn();
     const update = {
       status: "available",
       channel: "stable",
@@ -1209,15 +1115,19 @@ describe("a Home's own UI", () => {
       setChannel: vi.fn(async () => update),
       update: vi.fn(async () => update),
     };
+    const turnOn = vi.fn(async () => undefined);
     const handlers = registerWith(passwordsPort(), {}, undefined, {
       access,
       homeUi,
-      relaunchApp,
+      permissions: permissions({
+        read: async () => ({ permissions: { accessibility: "denied" } }),
+        turnOn,
+      }),
       updates,
     });
     const home = ipcEvent(`${homeOrigin}/settings/general`);
     try {
-      // This app's account, its own updates, Passwords, macOS grants, device asks, relaunching.
+      // This app's account, its own updates, Passwords, macOS permissions.
       await handlers.invoke(desktopBridgeChannels.signIn, home, envelope);
       expect(access.signIn).toHaveBeenCalledOnce();
       expect(await handlers.invoke(desktopBridgeChannels.getUpdate, home, envelope)).toEqual(
@@ -1239,13 +1149,13 @@ describe("a Home's own UI", () => {
         await handlers.invoke(desktopBridgeChannels.getPasswordsStatus, home, envelope),
       ).toEqual({ ok: true, value: readyStatus });
       expect(
-        await handlers.invoke(desktopBridgeChannels.getComputerUsePermissions, home, envelope),
-      ).toEqual({ accessibility: "denied", screenRecording: "denied" });
-      expect(await handlers.invoke(desktopBridgeChannels.getDeviceAsks, home, envelope)).toEqual({
-        asks: [],
+        await handlers.invoke(desktopBridgeChannels.devicePermissions, home, envelope),
+      ).toEqual({ permissions: { accessibility: "denied" } });
+      await handlers.invoke(desktopBridgeChannels.turnOnPermissions, home, {
+        ...envelope,
+        input: { permissions: ["accessibility"] },
       });
-      await handlers.invoke(desktopBridgeChannels.relaunchApp, home, envelope);
-      expect(relaunchApp).toHaveBeenCalledOnce();
+      expect(turnOn).toHaveBeenCalledExactlyOnceWith(["accessibility"]);
       // Every one of those calls showed the build started.
       expect(homeUi.booted).toHaveBeenCalledWith(homeOrigin);
     } finally {
@@ -1643,7 +1553,8 @@ describe("a Home's own UI", () => {
     const downloadListeners = new Set<(snapshot: { downloads: unknown[] }) => void>();
     const telemetryListeners = new Set<(state: typeof telemetryState) => void>();
     const visibilityListeners = new Set<(visible: boolean) => void>();
-    const deviceAskListeners = new Set<(asks: readonly never[]) => void>();
+    const devicePermissions = { permissions: { accessibility: "granted" } } as const;
+    const permissionListeners = new Set<(state: typeof devicePermissions) => void>();
     const updateState = {
       status: "available",
       channel: "stable",
@@ -1716,15 +1627,13 @@ describe("a Home's own UI", () => {
           return () => visibilityListeners.delete(fn);
         },
       },
-      deviceAsks: {
-        activeAsks: () => [],
+      permissions: permissions({
+        read: async () => devicePermissions,
         subscribe: (fn) => {
-          deviceAskListeners.add(fn);
-          return () => deviceAskListeners.delete(fn);
+          permissionListeners.add(fn);
+          return () => permissionListeners.delete(fn);
         },
-        openSystemSettings: async () => false,
-        dismiss: () => undefined,
-      },
+      }),
       updates: {
         state: () => updateState,
         subscribe: (fn) => {
@@ -1751,7 +1660,7 @@ describe("a Home's own UI", () => {
         "getTelemetry",
         "getLocalVisibility",
         "getPasswordsStatus",
-        "getDeviceAsks",
+        "devicePermissions",
         "getUpdate",
       ] as const)
         await handlers.invoke(desktopBridgeChannels[name], home, envelope);
@@ -1762,16 +1671,16 @@ describe("a Home's own UI", () => {
         downloads: [expect.objectContaining({ filename: "home.txt" })],
       });
 
-      // What the update button, Passwords and device asks draw from reaches it as it changes.
+      // What the update button, Passwords and permissions draw from reaches it as it changes.
       const pushAppStatus = () => {
         passwords.notify(readyStatus);
-        for (const fn of deviceAskListeners) fn([]);
+        for (const fn of permissionListeners) fn(devicePermissions);
         for (const fn of updateListeners) fn(updateState);
       };
       pushAppStatus();
       for (const [channel, value] of [
         [desktopBridgeChannels.passwordsStatusChanged, readyStatus],
-        [desktopBridgeChannels.deviceAsksChanged, { asks: [] }],
+        [desktopBridgeChannels.devicePermissionsChanged, devicePermissions],
         [desktopBridgeChannels.updateChanged, updateState],
       ] as const)
         expect(home.sender.send).toHaveBeenCalledWith(channel, value);

@@ -124,7 +124,7 @@ describe("ComputerAppsSection", () => {
   // it is given, so nobody knows what is left to do.
   // Failure: the same happens when reading works and only sending is missing.
   // Failure: an app that is off loses the request that turns it on elsewhere.
-  it("says where a missing macOS grant is given instead of asking for access again", async () => {
+  it("says where to turn on what macOS keeps off instead of asking for access again", async () => {
     const onRequestSetup = vi.fn(async (_input: ComputerAppRequestInput) => undefined);
     const { container } = await mount({
       connections: [connection("read")],
@@ -134,14 +134,12 @@ describe("ComputerAppsSection", () => {
 
     expect(rowStatus(container)).toBe("Setup unfinished");
     expect(buttonTexts(container)).not.toContain("Send setup request");
-    expect(rowNote(container)).toBe(
-      "Messages needs Full Disk Access. Complete setup on Mac mini. In the Opensteer desktop app there, open Settings → Devices → Mac mini.",
-    );
+    expect(rowNote(container)).toBe("Off in macOS. Turn it on from Mac mini.");
     expect(button(container, "Manage")).not.toBeNull();
     expect(onRequestSetup).not.toHaveBeenCalled();
   });
 
-  it("says where sending is set up when reading already works", async () => {
+  it("says where to turn sending on when reading already works", async () => {
     const { container } = await mount({
       connections: [connection("read-write")],
       machine: machine({ apps: [sendPermissionRequired()] }),
@@ -150,9 +148,7 @@ describe("ComputerAppsSection", () => {
 
     expect(rowStatus(container)).toBe("Can read · Sending needs setup");
     expect(buttonTexts(container)).not.toContain("Send setup request");
-    expect(rowNote(container)).toBe(
-      "Messages needs Automation permission. Complete setup on Mac mini. In the Opensteer desktop app there, open Settings → Devices → Mac mini.",
-    );
+    expect(rowNote(container)).toBe("Off in macOS. Turn it on from Mac mini.");
   });
 
   it("asks the Mac to turn an app on from elsewhere", async () => {
@@ -266,7 +262,7 @@ describe("ComputerAppsSection", () => {
     expect(container.textContent).not.toContain("is ready");
   });
 
-  it("shows sending permission after approving a same-access request with ready reading", async () => {
+  it("goes on to what macOS keeps off from sending after approving a same-access request", async () => {
     const { container } = await mount({
       connections: [connection("read-write")],
       localApproval: localApproval(),
@@ -276,7 +272,8 @@ describe("ComputerAppsSection", () => {
 
     await click(button(container, "Finish setup"));
     await click(button(container, "Always allow"));
-    expect(container.textContent).toContain("Allow Messages on this Mac");
+    expect(container.textContent).toContain("Messages is off on Mac mini");
+    expect(button(container, "Turn on")).toBeDefined();
     expect(container.textContent).not.toContain("is ready");
   });
 
@@ -373,28 +370,33 @@ describe("ComputerAppsSection", () => {
     expect(button(container, "Always allow").disabled).toBe(false);
   });
 
-  it("opens this Mac's setup at the reading step, disclosing what Full Disk Access opens", async () => {
-    const reviewPermission = vi.fn(async () => undefined);
-    const { container } = await mount({
-      connections: [connection("read")],
-      localApproval: localApproval({ reviewPermission }),
-      machine: machine({ apps: [readPermissionRequired()] }),
-    });
+  it.each([
+    { access: "read", off: "Messages", status: readPermissionRequired, said: "Setup unfinished" },
+    {
+      access: "read-write",
+      off: "Messages",
+      status: sendPermissionRequired,
+      said: "Can read · Sending needs setup",
+    },
+  ] as const)(
+    "turns on what this Mac keeps off from an app allowed $access",
+    async ({ access, off, said, status }) => {
+      const turnOn = vi.fn();
+      const { container } = await mount({
+        connections: [connection(access)],
+        localApproval: localApproval({ turnOn }),
+        machine: machine({ apps: [status()] }),
+      });
 
-    expect(rowStatus(container)).toBe("Setup unfinished");
-    await click(button(container, "Finish setup"));
-    expect(container.textContent).toContain("Allow Messages on this Mac");
-    // Full Disk Access is the helper's, and it opens more than Messages.
-    expect(button(container, "Set up").title).toBe(
-      "Turns on Full Disk Access for Opensteer Apple Data, which opens protected files on Mac mini and reads only Messages for the agents you approve.",
-    );
-    await click(button(container, "Set up"));
-    expect(reviewPermission).toHaveBeenCalledWith({
-      access: "read",
-      definitionId: "apple-messages",
-      remedy: "full-disk-access",
-    });
-  });
+      expect(rowStatus(container)).toBe(said);
+      await click(button(container, "Finish setup"));
+      expect(container.textContent).toContain(`${off} is off on Mac mini`);
+      expect(turnOn).not.toHaveBeenCalled();
+      await click(button(container, "Turn on"));
+      // The app and how much of it: the desktop knows which permissions that takes.
+      expect(turnOn.mock.calls).toEqual([[{ access, definitionId: "apple-messages" }]]);
+    },
+  );
 
   it("lets this Mac turn off an approval whose setup is unfinished, as elsewhere", async () => {
     // Real Mac: Calendar's row offered only Finish setup here, where the web offered Manage
@@ -419,93 +421,6 @@ describe("ComputerAppsSection", () => {
         type: "integration.disconnect",
       }),
     );
-  });
-
-  it("moves from ready reading to the Automation permission step for sending", async () => {
-    const reviewPermission = vi.fn(async () => undefined);
-    const { container } = await mount({
-      connections: [connection("read-write")],
-      localApproval: localApproval({ reviewPermission }),
-      machine: machine({ apps: [sendPermissionRequired()] }),
-    });
-
-    expect(rowStatus(container)).toBe("Can read · Sending needs setup");
-    await click(button(container, "Finish setup"));
-    expect(container.textContent).toContain("Allow Messages on this Mac");
-    await click(button(container, "Set up"));
-    expect(reviewPermission).toHaveBeenCalledWith({
-      access: "read-write",
-      definitionId: "apple-messages",
-      remedy: "automation",
-    });
-  });
-
-  it("finishes enabled Messages setup through the Contacts remedy", async () => {
-    const reviewPermission = vi.fn(async () => undefined);
-    const status = readPermissionRequired();
-    const { container } = await mount({
-      connections: [connection("read")],
-      localApproval: localApproval({ reviewPermission }),
-      machine: machine({
-        apps: [
-          {
-            ...status,
-            operations: status.operations.map((operation) =>
-              operation.state === "permission-required"
-                ? {
-                    ...operation,
-                    remedy: "contacts",
-                    detail:
-                      "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data.",
-                  }
-                : operation,
-            ),
-          },
-        ],
-      }),
-    });
-    expect(rowStatus(container)).toBe("Setup unfinished");
-    await click(button(container, "Finish setup"));
-    await click(button(container, "Set up"));
-    expect(reviewPermission).toHaveBeenCalledWith({
-      access: "read",
-      definitionId: "apple-messages",
-      remedy: "contacts",
-    });
-  });
-
-  it("asks macOS for an app's own grant at the Contacts permission step", async () => {
-    const reviewPermission = vi.fn(async () => undefined);
-    const { container } = await mount({
-      connections: [{ ...connection("read"), definitionId: "apple-contacts" }],
-      definition: contacts(),
-      localApproval: localApproval({ reviewPermission }),
-      machine: machine({
-        apps: [
-          {
-            definitionId: "apple-contacts",
-            operations: [
-              {
-                detail: "Reading Contacts needs macOS access to Contacts.",
-                operation: "search_contacts",
-                remedy: "contacts",
-                state: "permission-required",
-              },
-            ],
-          },
-        ],
-      }),
-    });
-
-    expect(rowStatus(container)).toBe("Setup unfinished");
-    await click(button(container, "Finish setup"));
-    expect(container.textContent).toContain("Allow Contacts on this Mac");
-    await click(button(container, "Set up"));
-    expect(reviewPermission).toHaveBeenCalledWith({
-      access: "read",
-      definitionId: "apple-contacts",
-      remedy: "contacts",
-    });
   });
 
   it("allows offline revocation while blocking local increases", async () => {
@@ -772,7 +687,7 @@ function localApproval(
 ): ComputerAppLocalApproval {
   return {
     approveAccess: async () => true,
-    reviewPermission: async () => undefined,
+    turnOn: () => undefined,
     ...overrides,
   };
 }
@@ -811,33 +726,13 @@ function messages(): IntegrationDefinitionSummary {
 }
 
 /** An app the Mac's helper serves, which reads only and needs one grant. */
-function contacts(): IntegrationDefinitionSummary {
-  return {
-    ...messages(),
-    computerApp: {
-      accessLabels: { read: "Can read", readWrite: "Can read" },
-      accessLevels: ["read"],
-      accessSummaries: {
-        read: "Allows finding and reading contacts.",
-        readWrite: "Allows finding and reading contacts.",
-      },
-      operations: [{ effect: "read", name: "search_contacts" }],
-      platforms: ["darwin"],
-    },
-    description: "Find and read Contacts through an enrolled Mac.",
-    id: "apple-contacts",
-    name: "Contacts",
-    provider: "apple-contacts",
-  } as unknown as IntegrationDefinitionSummary;
-}
-
 function ready(): NonNullable<MachineSummary["apps"]>[number] {
   return appStatus(readyOperation(), readyOperation("send_message"));
 }
 
 function readPermissionRequired(): NonNullable<MachineSummary["apps"]>[number] {
   return appStatus({
-    detail: "Messages needs Full Disk Access.",
+    detail: "Messages is off on this Mac.",
     operation: "query_messages",
     remedy: "full-disk-access",
     state: "permission-required",
@@ -846,7 +741,7 @@ function readPermissionRequired(): NonNullable<MachineSummary["apps"]>[number] {
 
 function sendPermissionRequired(): NonNullable<MachineSummary["apps"]>[number] {
   return appStatus(readyOperation(), {
-    detail: "Messages needs Automation permission.",
+    detail: "Sending messages is off on this Mac.",
     operation: "send_message",
     remedy: "automation",
     state: "permission-required",

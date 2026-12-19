@@ -187,6 +187,11 @@ export { providerCatalogV2MigrationName } from "./provider-catalog-v2-migration.
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 export { requestReceiptsMigrationName } from "./request-receipts-migration.js";
+import {
+  applyDevicePermissionRequests,
+  devicePermissionRequestsMigrationName,
+} from "./device-permission-requests-migration.js";
+export { devicePermissionRequestsMigrationName };
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
 export { uiReviewMigrationName } from "./ui-review-migration.js";
@@ -1898,6 +1903,7 @@ export function migrationProvider(options?: {
                 },
               },
               [providerCatalogV2MigrationName]: { up: applyProviderCatalogV2 },
+              [devicePermissionRequestsMigrationName]: { up: applyDevicePermissionRequests },
             }
           : {}),
       };

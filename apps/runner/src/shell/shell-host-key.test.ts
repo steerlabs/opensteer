@@ -21,64 +21,36 @@ describe("shell module preparation", () => {
     await writeFile(helper, "#!/bin/sh\nexit 0\n");
     await chmod(helper, 0o700);
     const runKeygen = vi.fn(async () => canonicalHostKey);
-    const probe = vi.fn(async () => true);
 
     await expect(
       prepareShellModule({
         dataDirectory: directory,
         helperBinary: helper,
         platform: "darwin",
-        probeFullDiskAccess: probe,
         runKeygen,
       }),
     ).resolves.toMatchObject({
-      descriptor: { fullDiskAccess: true, platform: "darwin", hostPublicKey: canonicalHostKey },
+      descriptor: { platform: "darwin", hostPublicKey: canonicalHostKey },
     });
     const linux = await prepareShellModule({
       dataDirectory: directory,
       helperBinary: helper,
       platform: "linux",
-      probeFullDiskAccess: probe,
       runKeygen,
     });
     expect(linux?.descriptor).toEqual({ hostPublicKey: canonicalHostKey, platform: "linux" });
-    // Linux has no such gate, so the key is absent rather than false: the Host
-    // tells "no gate exists" from "the gate is closed" by that absence alone.
-    expect(linux?.descriptor).not.toHaveProperty("fullDiskAccess");
-    expect(probe).toHaveBeenCalledTimes(1);
     await expect(
       prepareShellModule({
         dataDirectory: directory,
         helperBinary: helper,
         platform: "win32",
-        probeFullDiskAccess: probe,
         runKeygen,
       }),
     ).resolves.toMatchObject({
       descriptor: { platform: "win32", hostPublicKey: canonicalHostKey },
       hostKeyPath: join(directory, "shell", "shell_host_ed25519"),
     });
-    expect(probe).toHaveBeenCalledTimes(1);
     expect(runKeygen).toHaveBeenLastCalledWith(helper, join(directory, "shell"));
-  });
-
-  it("refuses to advertise shell when the macOS full access probe fails", async () => {
-    const directory = await temporaryDirectory();
-    const helper = join(directory, "helper");
-    await writeFile(helper, "#!/bin/sh\nexit 0\n");
-    await chmod(helper, 0o700);
-
-    await expect(
-      prepareShellModule({
-        dataDirectory: directory,
-        helperBinary: helper,
-        platform: "darwin",
-        probeFullDiskAccess: async () => {
-          throw new Error("the helper is broken");
-        },
-        runKeygen: async () => canonicalHostKey,
-      }),
-    ).rejects.toThrow("the helper is broken");
   });
 
   it("does not advertise when the helper is absent", async () => {

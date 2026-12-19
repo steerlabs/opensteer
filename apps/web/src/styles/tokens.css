@@ -33,10 +33,8 @@
   --scrim-strong: rgb(0 0 0 / 72%);
   --scrim-light: rgb(0 0 0 / 32%);
   --mask-ink: #000;
-  /* These are drawings of macOS permission UI, not Opensteer controls. */
-  --macos-control: #4a4a4c;
-  --macos-surface: #2c2c2e;
-  --macos-blue: #0a84ff;
+  /* macOS's own red, in drawings of its windows. */
+  --macos-red: #ff5a50;
   --ember: #e6beb0;
   --ember-bright: #f1cabe;
   --green: #71c6a5;

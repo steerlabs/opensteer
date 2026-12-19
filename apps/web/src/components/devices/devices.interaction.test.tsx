@@ -141,7 +141,16 @@ function Shell({ setup }: { readonly setup: Awaited<ReturnType<typeof attach>> }
     );
   if (device.step)
     return (
-      <ShellContext value={{ hostClient: setup.host, snapshot } as unknown as ShellContext}>
+      <ShellContext
+        value={
+          {
+            desktopBridge: setup.bridge,
+            desktopDeployment: setup.deployment,
+            hostClient: setup.host,
+            snapshot,
+          } as unknown as ShellContext
+        }
+      >
         <SetUpThisMac bridge={setup.bridge} device={device} />
       </ShellContext>
     );
@@ -189,7 +198,7 @@ function button(name: string): HTMLButtonElement {
   return found as HTMLButtonElement;
 }
 
-it("adds a new Mac in one screen, binds this session, then asks macOS only for what is missing", async () => {
+it("adds a new Mac in one screen, binds this session, then offers to turn on what macOS keeps off", async () => {
   const setup = await attach({ remote: "connect", runnerId: null });
   await render(setup);
   await waitForText("Add this computer to", "the setup step");
@@ -210,15 +219,32 @@ it("adds a new Mac in one screen, binds this session, then asks macOS only for w
   if (!sessions.ok) throw new Error(sessions.error.message);
   expect(sessions.data.sessions.find((session) => session.current)?.deviceId).toBe(joined?.id);
 
-  await act(async () => button("Open Opensteer").click());
+  // The preview's Mac has Screen Recording on already.
+  const turnOn = vi.spyOn(setup.bridge, "turnOnPermissions");
+  await act(async () => button("Turn on").click());
+  expect(turnOn).toHaveBeenCalledWith({ permissions: ["accessibility"] });
+  // Allowing it in macOS is the only press it takes: the step sees it and goes on from there.
+  await vi.waitFor(() => button("Continue"), { timeout: 3_000 });
+  await act(async () => button("Continue").click());
   await waitForText("Sign out and remove this computer", "the workspace");
+});
+
+it("leaves macOS for later when it is skipped", async () => {
+  const setup = await attach({ remote: "connect", runnerId: null });
+  const turnOn = vi.spyOn(setup.bridge, "turnOnPermissions");
+  await render(setup);
+  await waitForText("Add this computer to", "the setup step");
+  await act(async () => button("Add this computer").click());
+  await waitForText("Allow Computer Use", "the macOS step");
+  await act(async () => button("Skip for now").click());
+  await waitForText("Sign out and remove this computer", "the workspace");
+  expect(turnOn).not.toHaveBeenCalled();
 });
 
 it("shows Added in place when macOS already allows what was chosen", async () => {
   const setup = await attach({ remote: "connect", runnerId: null, rules: true });
-  setup.bridge.computerUsePermissionsGet = async () => ({
-    accessibility: "granted",
-    screenRecording: "granted",
+  setup.bridge.devicePermissions = async () => ({
+    permissions: { accessibility: "granted", "screen-recording": "granted" },
   });
   await render(setup);
   await waitForText("What agents can use on this computer", "the access picker");
@@ -363,7 +389,7 @@ it("asks macOS for nothing in a setup picked up again after apps were turned off
   await vi.waitFor(() =>
     expect(container().querySelector(".join-access__summary")?.textContent).toBe("Custom"),
   );
-  expect(container().textContent).not.toContain("macOS needs");
+  expect(container().textContent).not.toContain("Allow Computer Use");
   await act(async () => button("Open Opensteer").click());
   await waitForText("Sign out and remove this computer", "the workspace");
 });
@@ -385,7 +411,7 @@ it("asks macOS for nothing when Other apps is Off and no app is allowed", async 
   });
   await act(async () => button("Add this computer").click());
   await waitForText("Added", "the computer added in place");
-  expect(container().textContent).not.toContain("macOS needs");
+  expect(container().textContent).not.toContain("Allow Computer Use");
 });
 
 it("offers no macOS permission until it knows what the computer allows", async () => {
@@ -410,24 +436,35 @@ it("offers no macOS permission until it knows what the computer allows", async (
     root!.render(
       <MemoryRouter>
         <ShellContext
-          value={{ hostClient: client, snapshot: client!.getSnapshot() } as unknown as ShellContext}
+          value={
+            {
+              desktopBridge: bridge,
+              hostClient: client,
+              snapshot: client!.getSnapshot(),
+            } as unknown as ShellContext
+          }
         >
           <SetUpThisMac bridge={bridge} device={device} />
         </ShellContext>
       </MemoryRouter>,
     ),
   );
+  const offered = () =>
+    [...container().querySelectorAll("button")].some(
+      (element) => element.textContent === "Turn on" && !element.disabled,
+    );
+  const untilOffered = () => vi.waitFor(() => expect(offered()).toBe(true), { timeout: 3_000 });
   await waitForText("Couldn't load access settings.", "the failed read");
-  expect(container().textContent).not.toContain("Open System Settings");
+  expect(offered()).toBe(false);
   reads.mockRestore();
   await act(async () => button("Try again").click());
-  await waitForText("Open System Settings", "the macOS step");
+  await untilOffered();
   // Nor once a later read fails: what it last read may no longer hold.
   const later = vi.spyOn(client!, "getAccess").mockRejectedValue(new Error("No answer"));
   await act(async () => accessRead(client!).refresh());
   await waitForText("Couldn't load access settings.", "the failed refresh");
   expect(container().textContent).toContain("Allow Computer Use");
-  expect(container().textContent).not.toContain("Open System Settings");
+  expect(offered()).toBe(false);
   // Nor while a retry hasn't answered yet.
   let fail = () => undefined as void;
   later.mockImplementation(
@@ -435,19 +472,18 @@ it("offers no macOS permission until it knows what the computer allows", async (
   );
   await act(async () => button("Try again").click());
   expect(container().textContent).toContain("Allow Computer Use");
-  expect(container().textContent).not.toContain("Open System Settings");
+  expect(offered()).toBe(false);
   await act(async () => fail());
   await waitForText("Couldn't load access settings.", "the failed retry");
   later.mockRestore();
   await act(async () => button("Try again").click());
-  await waitForText("Open System Settings", "the macOS step again");
+  await untilOffered();
 });
 
 it("says when it can't read what an added computer allows, and reads it again", async () => {
   const setup = await attach({ remote: "connect", runnerId: null, rules: true });
-  setup.bridge.computerUsePermissionsGet = async () => ({
-    accessibility: "granted",
-    screenRecording: "granted",
+  setup.bridge.devicePermissions = async () => ({
+    permissions: { accessibility: "granted", "screen-recording": "granted" },
   });
   // Every choice saves; the read that follows the last one, which turns it on, fails.
   const { getAccess, setAccess } = setup.host;
@@ -507,35 +543,26 @@ it("keeps what was turned off on a computer already on, on a Home without access
   const before = await retryOnceTurnedOn(setup, { apps: false, reach: "nobody" });
   await waitForText("Added", "the computer added in place");
   expect(joinedComputer(setup).access).toEqual(before);
-  expect(container().textContent).not.toContain("macOS needs");
+  expect(container().textContent).not.toContain("Allow Computer Use");
 });
 
-it.each([
-  {
-    on: "files",
-    switches: { apps: false, reach: "owner" },
-    title: "Allow Full Disk Access",
-    asks: ["Full Disk Access"],
-  },
-  {
-    on: "apps",
-    switches: { apps: true, reach: "nobody" },
-    title: "Allow Computer Use",
-    asks: ["Accessibility", "Screen Recording"],
-  },
-] as const)(
-  "asks macOS only for $on where only $on is on, on a Home without access rules",
-  async ({ asks, switches, title }) => {
-    const setup = await attach({ remote: "connect", runnerId: null });
-    setup.bridge.checkFullDiskAccess = async () => ({ granted: false });
-    const before = await retryOnceTurnedOn(setup, switches);
-    await waitForText(title, "the macOS step");
-    expect(joinedComputer(setup).access).toEqual(before);
-    expect(
-      [...container().querySelectorAll(".setup-row__title")].map((row) => row.textContent),
-    ).toEqual(asks);
-  },
-);
+it("asks macOS only for what apps take, on a Home without access rules", async () => {
+  const setup = await attach({ remote: "connect", runnerId: null });
+  const before = await retryOnceTurnedOn(setup, { apps: true, reach: "nobody" });
+  await waitForText("Allow Computer Use", "the macOS step");
+  expect(joinedComputer(setup).access).toEqual(before);
+  expect(
+    [...container().querySelectorAll(".setup-row__title")].map((row) => row.textContent),
+  ).toEqual(["See your apps", "Click and type"]);
+});
+
+it("asks macOS for nothing up front where only files are on: a task asks if it needs more", async () => {
+  const setup = await attach({ remote: "connect", runnerId: null });
+  const before = await retryOnceTurnedOn(setup, { apps: false, reach: "owner" });
+  await waitForText("Added", "the computer added in place");
+  expect(joinedComputer(setup).access).toEqual(before);
+  expect(container().textContent).not.toContain("Full Disk Access");
+});
 
 it("opens the workspace with the fix when Home's Remote access is off, minting nothing", async () => {
   const setup = await attach({ remote: "off", runnerId: null });

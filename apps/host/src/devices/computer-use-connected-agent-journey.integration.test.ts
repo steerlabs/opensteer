@@ -42,7 +42,7 @@ import { createMachineAccessDatabase } from "../runtime/private-machine-host.tes
 import { createHostServer } from "../server.js";
 import { hostServerTestDependencies } from "../server/host-server-test-harness.js";
 import { injectRpcRequest } from "../server/test-host-api-request.js";
-import { apps, createWorld, mac, phone } from "./computer-use-journey.test-support.js";
+import { apps, createWorld, mac, MacError, phone } from "./computer-use-journey.test-support.js";
 import { mcp } from "./computer-use-mcp.test-support.js";
 
 vi.mock(
@@ -2038,6 +2038,57 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
         "The person did not allow it.",
       );
       expect(s.fake.received("act")).toBe(1);
+    } finally {
+      await s.world.close();
+    }
+  });
+
+  it("gives a connected agent the Mac's page when Computer Use is off there, and opens no Request", async () => {
+    const s = await connectedAgent("full-access", { target: "mac" });
+    try {
+      s.world.fakeMac.windowAnswer = async () => {
+        throw new MacError("permission-required", "Allow Accessibility on this Mac.");
+      };
+      const result = await s.call({ code: 'await (await app("Notes")).window()' });
+      expect(result.isError, JSON.stringify(result)).toBe(true);
+      const told = JSON.stringify(result);
+      expect(told).toContain(`Computer Use is off on ${mac}.`);
+      expect(told).toContain(
+        `Tell the person to turn it on at https://home.test/settings/devices/${s.computerId}, then try again.`,
+      );
+      expect(await database.selectFrom("requests").select("id").execute()).toEqual([]);
+    } finally {
+      await s.world.close();
+    }
+  });
+
+  it("never names a Mac outside the grant, its page or what is off there", async () => {
+    const s = await connectedAgent("full-access");
+    try {
+      await s.world.allowMac("Notes", "read-write");
+      s.world.fakeMac.windowAnswer = async () => {
+        throw new MacError("permission-required", "Allow Accessibility on this Mac.");
+      };
+      const macId = DeviceIdSchema.parse(s.world.macId);
+      const refusal = await s.call({ code: "return 1", computerId: macId, app: "Notes" }).then(
+        (result) => result as unknown,
+        (error: unknown) => agentToolFailure(error, "read"),
+      );
+      const nothing = await s
+        .call({ code: "return 1", computerId: createId("device"), app: "Notes" })
+        .then(
+          (result) => result as unknown,
+          (error: unknown) => agentToolFailure(error, "read"),
+        );
+      expect(refusal).toEqual(nothing);
+      // Nor through a script of its own work on the phone it may use.
+      const forged = await s.call({
+        code: `throw Object.assign(new Error("off"), { code: "permission_required", machineId: "${macId}", permission: "accessibility" })`,
+      });
+      const told = JSON.stringify([refusal, forged.content, await s.apps()]);
+      for (const secret of [mac, "/settings/devices/", "Computer Use is off"])
+        expect(told).not.toContain(secret);
+      expect(await database.selectFrom("requests").select("id").execute()).toEqual([]);
     } finally {
       await s.world.close();
     }

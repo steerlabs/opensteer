@@ -394,6 +394,8 @@ export interface ComputerUseMachineOption {
    * `state` and `ready` there say whether it can be viewed. Absent on a Mac.
    */
   readonly actState?: "ready" | "permission-required" | "unavailable";
+  /** On a Windows or Linux computer, what its driver says the person can do where it can't be seen. */
+  readonly detail?: string;
   /** Whether that computer reports the definition ready right now. */
   readonly ready: boolean;
   readonly state: "offline" | "ready" | "permission-required" | "unavailable";
@@ -1834,6 +1836,9 @@ export class ComputerUseService {
               ? status?.macSession
               : undefined;
           const ready = attached && grantsReady && !macSessionProblem(macSession);
+          const detail = portable
+            ? viewed?.find((operation) => operation.state === "permission-required")?.detail
+            : undefined;
           return {
             ...(macSession ? { macSession } : {}),
             name,
@@ -1846,6 +1851,7 @@ export class ComputerUseService {
                       : acting?.state === "permission-required"
                         ? ("permission-required" as const)
                         : ("unavailable" as const),
+                  ...(detail ? { detail } : {}),
                 }
               : {}),
             deviceId,
@@ -1858,7 +1864,7 @@ export class ComputerUseService {
               ? "offline"
               : ready
                 ? "ready"
-                : status?.operations.some((operation) => operation.state === "permission-required")
+                : viewed?.some((operation) => operation.state === "permission-required")
                   ? "permission-required"
                   : "unavailable",
           };

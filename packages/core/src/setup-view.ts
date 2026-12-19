@@ -1,5 +1,5 @@
-import type { DeviceFacts, DevicePermissionKey, DevicePermissionState } from "./device-facts.js";
-import { devicePermissionLabel } from "./device-facts.js";
+import type { DeviceFacts, DevicePermissionKey } from "./device-facts.js";
+import { computerUseMacPermissions } from "./mac-permissions.js";
 
 /** `mac`: the person's own computer holds the Home, whatever it runs. `linux`: a Linux server. */
 export type SetupHomeKind = "mac" | "cloud" | "linux";
@@ -80,10 +80,14 @@ export interface SetupView {
   readonly sections: readonly SetupViewSection[];
 }
 
-const MAC_ON_DEMAND_PERMISSIONS: readonly DevicePermissionKey[] = [
-  "accessibility",
-  "screen-recording",
-  "full-disk-access",
+/** What a Mac's own system keeps off until its person turns it on, by what each is for. */
+const macPermissionRows: readonly {
+  readonly id: string;
+  readonly title: string;
+  readonly permissions: readonly DevicePermissionKey[];
+}[] = [
+  { id: "apps", title: "Computer Use", permissions: computerUseMacPermissions },
+  { id: "files", title: "Files and commands", permissions: ["full-disk-access"] },
 ];
 
 function isMacMachine(machine: SetupViewMachineInput): boolean {
@@ -108,39 +112,6 @@ function isPhoneMachine(machine: SetupViewMachineInput): boolean {
   if (machine.isPhone) return true;
   const platform = machine.platform?.toLowerCase() ?? "";
   return platform === "ios" || platform === "android";
-}
-
-function formatMacPermission(state: DevicePermissionState | undefined): {
-  readonly status: SetupRowStatus;
-  readonly statusLabel: string;
-  readonly detail: string;
-} {
-  switch (state) {
-    case "granted":
-      return {
-        status: "ready",
-        statusLabel: "Allowed",
-        detail: "Allowed in System Settings",
-      };
-    case "needs_restart":
-      return {
-        status: "attention",
-        statusLabel: "Restart Opensteer",
-        detail: "Allowed in System Settings; reopen Opensteer to apply",
-      };
-    case "stale":
-      return {
-        status: "attention",
-        statusLabel: "Needs re-toggle",
-        detail: "Toggle off and back on in System Settings after an update",
-      };
-    default:
-      return {
-        status: "on-demand",
-        statusLabel: "Asked when needed",
-        detail: "Asked the first time a task needs it",
-      };
-  }
 }
 
 /**
@@ -394,17 +365,14 @@ export function computeSetupView(input: SetupViewInput): SetupView {
   const askedWhenNeededRows: SetupViewRow[] = [];
   for (const mac of macMachines) {
     const permissions = mac.facts?.permissions ?? {};
-    for (const permission of MAC_ON_DEMAND_PERMISSIONS) {
-      const formatted = formatMacPermission(permissions[permission]);
+    for (const row of macPermissionRows) {
+      const on = row.permissions.every((key) => permissions[key] === "granted");
       askedWhenNeededRows.push({
-        id: `perm:${mac.id}:${permission}`,
-        title:
-          macMachines.length > 1
-            ? `${devicePermissionLabel(permission)} · ${mac.name}`
-            : devicePermissionLabel(permission),
-        detail: formatted.detail,
-        status: formatted.status,
-        statusLabel: formatted.statusLabel,
+        id: `perm:${mac.id}:${row.id}`,
+        title: macMachines.length > 1 ? `${row.title} · ${mac.name}` : row.title,
+        detail: on ? "On in macOS" : "A task asks the first time it needs it",
+        status: on ? "ready" : "on-demand",
+        statusLabel: on ? "On" : "Asked when needed",
         target: "device",
         deviceId: mac.id,
         locationNote: macNote,

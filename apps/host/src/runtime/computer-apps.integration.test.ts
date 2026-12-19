@@ -640,11 +640,8 @@ integration("computer apps", () => {
       closers.unshift(() => gateway.close());
       // 1. Full access not yet allowed: its tools are listed, and its namespace says why once.
       const calendarNamespace = () => gateway.call("plugin_search", { namespace: calendarSlug });
-      const fullAccess =
-        "Calendar needs macOS full access to calendars for Opensteer Apple Data on Studio Mac.";
-      await waitForCondition(async () =>
-        JSON.stringify(await calendarNamespace()).includes("needs macOS full access"),
-      );
+      const off = "Calendar is off on Studio Mac.";
+      await waitForCondition(async () => JSON.stringify(await calendarNamespace()).includes(off));
       const blocked = await calendarNamespace();
       record("calendar before its grant", blocked);
       expect((blocked.items as unknown[]).length).toBeGreaterThan(0);
@@ -652,27 +649,25 @@ integration("computer apps", () => {
       // of its own as well (this task holds Calendar for reading), says that one, as its call does.
       const items = blocked.items as { path: string; blocked?: { message: string } }[];
       expect(items.find(({ path }) => path.endsWith(".list_events"))?.blocked).toBeUndefined();
-      expect(items.filter((item) => item.blocked?.message === fullAccess)).toEqual([]);
+      expect(items.filter((item) => item.blocked?.message === off)).toEqual([]);
       expect(blocked).toMatchObject({
         namespaces: [
           {
             blocked: {
-              code: "unavailable",
-              message: fullAccess,
-              next: "The person finishes this on Studio Mac. Tell them what the message says, and continue without Calendar on Studio Mac until then.",
+              code: "permission_required",
+              message: off,
+              next: "Use plugin_call. Opensteer asks the person to turn it on, then the call runs.",
             },
           },
         ],
         unavailableApps: [],
       });
-      expect(JSON.stringify(blocked).split(fullAccess).length - 1).toBe(1);
+      expect(JSON.stringify(blocked).split(off).length - 1).toBe(1);
 
       // 2. The person allows it on the Mac.
       helper.grants.calendars = "granted";
       helper.grants.reminders = "granted";
-      await waitForCondition(
-        async () => !JSON.stringify(await calendarNamespace()).includes("needs macOS full access"),
-      );
+      await waitForCondition(async () => !JSON.stringify(await calendarNamespace()).includes(off));
       const calendarSearch = await calendarNamespace();
       record("calendar once allowed", calendarSearch.items);
 

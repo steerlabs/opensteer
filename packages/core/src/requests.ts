@@ -3,7 +3,11 @@ import {
   isPhoneDisplayDefinitionId,
   PhoneDisplayDefinitionIdSchema,
 } from "./devices.js";
-import { DeviceCapabilitySwitchSchema, DeviceNeedSchema } from "./device-facts.js";
+import {
+  DeviceCapabilitySwitchSchema,
+  DeviceNeedSchema,
+  osPermissionNeed,
+} from "./device-facts.js";
 import { z } from "zod";
 import { AgentOperationTargetViewSchema } from "./agent-work.js";
 import { BrowserSiteSchema } from "./browser-sources.js";
@@ -53,6 +57,7 @@ export const RequestKindSchema = z.enum([
   "browser.sign-in",
   "browser.password-sign-in",
   "integration.access",
+  // Only a released Home still sends it: `person.question` with `device-needs` took its place.
   "machine.full-disk-access",
   "device.access",
   "computer.app.access",
@@ -496,13 +501,6 @@ const requestPayloadVariants = [
     requestedConnectionId: IntegrationIdentifierSchema.nullable(),
     requestedServerId: IntegrationIdentifierSchema.nullable(),
   }),
-  /**
-   * An agent needs macOS Full Disk Access on one lent Mac. The machine's name
-   * is copied in at creation so the card and the continuation read the name the
-   * person knows, even after the computer is renamed or removed. It resolves
-   * from the machine's own report of the grant, never from a tap: nobody can
-   * mark it fulfilled from a phone, only decline it.
-   */
   z.strictObject({
     kind: z.literal("machine.full-disk-access"),
     machineId: DeviceIdSchema,
@@ -660,6 +658,7 @@ export type RequestSettlementMode = z.infer<typeof RequestSettlementModeSchema>;
 export const RequestExternalActionSchema = z.object({
   kind: z.enum([
     "open-url",
+    // Only a released Home still sends these two, with `pane`: nothing offers them now.
     "open-system-settings",
     "restart-app",
     "sign-in-engine",
@@ -1453,28 +1452,13 @@ export function deriveRequestSettlement(
   if (request.mode === "live") return { mode: "engine-live" };
   switch (request.payload.kind) {
     case "machine.full-disk-access": {
-      const deviceId = request.payload.machineId;
-      const deviceName = request.payload.machineName;
+      const { machineId: deviceId, machineName: deviceName } = request.payload;
       return {
         mode: "device-report",
         subjectKind: "device-needs",
         deviceId,
         deviceName,
-        needs: [
-          {
-            kind: "os-permission",
-            deviceId,
-            deviceName,
-            permission: "full-disk-access",
-            state: "denied",
-            settledOn: "device",
-          },
-        ],
-        externalAction: {
-          kind: "open-system-settings",
-          label: "Open System Settings",
-          pane: "full-disk-access",
-        },
+        needs: [osPermissionNeed({ deviceId, deviceName }, "full-disk-access", "denied")],
       };
     }
     case "device.access": {

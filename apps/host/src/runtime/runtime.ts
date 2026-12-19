@@ -384,7 +384,7 @@ import { uiUpdateCause, type StartUiUpdateTask } from "../ui/ui-updates.js";
 import { newTaskSelection } from "../agents/new-task-selection.js";
 import { HostStaticDistribution } from "../server/static-distribution.js";
 import { machineAccessNotifier, notifyComputerPresence } from "../shell/machine-access-events.js";
-import { MachineFullDiskAccessService } from "../shell/machine-full-disk-access-service.js";
+import { DeviceNeedAsk } from "../devices/device-need-ask.js";
 import { ShellHub } from "../shell/shell-hub.js";
 import { AutomationFailureService } from "../triggers/automation-failure-service.js";
 import { FiringInterruptLoop } from "../triggers/firing-interrupt-loop.js";
@@ -950,14 +950,6 @@ export async function createHostRuntime(
           followSharedApps();
         }
         browserTabsChanged(notice.changedTabs);
-        if (
-          notice.changedScopes.size > 0 &&
-          [...notice.changedScopes].some(
-            (scope) => scope.startsWith("thread:") || scope.startsWith("needs-you"),
-          )
-        ) {
-          void deviceAskReconciler?.pruneSettledPushedAsks().catch(reportMutationFailure);
-        }
         options.onPersonalCommit?.();
       },
       suspend: (scopes) => realtime.suspendAuthority(scopes),
@@ -1043,7 +1035,6 @@ export async function createHostRuntime(
       // Disconnect's commit follows it, the cleanup worker driven and woken.
       onRevoked: (userId) => {
         void driveConnectionCleanups();
-        void deviceAskReconciler?.pruneSettledPushedAsks().catch(reportMutationFailure);
         realtime.publishConnectionsChanged(userId);
       },
       onFirstUse: (userId) => realtime.publishConnectionsChanged(userId),
@@ -2886,6 +2877,7 @@ export async function createHostRuntime(
         ? { computerReplTime: { workerEntry: options.replWorkerEntry } }
         : {}),
       listConnections,
+      deviceLink: (id) => `${linkOrigin()}/settings/devices/${id}`,
       computerDriver: (id, definitionId) => deviceDrivers.resolve(id, definitionId),
       runnerSleeping: (id) => runnerRegistry?.isRunnerSleeping(id) ?? false,
       onDeviceTargetAcquired: (target) => tabs!.acquired(target),
@@ -3314,23 +3306,12 @@ export async function createHostRuntime(
           }
           catalogConvergence?.wake();
         },
-        onShellFullDiskAccess: async (identity, value) => {
-          const changed = await store.setRunnerShellFullDiskAccess(
-            identity.runnerId,
-            value,
-            identity.connectionGeneration,
-          );
-          if (changed && value) await machineFullDiskAccess.fulfillForMachine(identity.runnerId);
-        },
         onDeviceFacts: async (identity, facts) => {
           const result = await store.recordDeviceFacts(
             identity.runnerId,
             facts,
             identity.connectionGeneration,
           );
-          if (result.changed && facts.permissions["full-disk-access"] === "granted") {
-            await machineFullDiskAccess.fulfillForMachine(identity.runnerId);
-          }
           await deviceAskReconciler?.reconcileRunner(identity.runnerId);
           if (result.changed) void runnerChanged(true);
         },
@@ -3815,14 +3796,8 @@ export async function createHostRuntime(
               .reconcile(identity.runnerId)
               .catch((error) => app.log.warn({ err: error }, "App reconciliation failed"));
             notices.notify({ runnerId: identity.runnerId });
-            // macOS applies a Full Disk Access grant only once the app has quit
-            // and reopened, so the grant usually arrives as a fresh registration
-            // whose descriptor already says so — never as a change message.
-            if (identity.modules.shell?.fullDiskAccess === true) {
-              await machineFullDiskAccess.fulfillForMachine(identity.runnerId);
-            }
             void deviceAskReconciler
-              ?.onRunnerRegistered(identity.runnerId)
+              ?.reconcileRunner(identity.runnerId)
               .catch(reportMutationFailure);
             let backgroundRevalidationStarted = false;
             try {
@@ -4209,12 +4184,14 @@ export async function createHostRuntime(
           integrations.computerUseVersion === 2
         );
       },
-      homeName: async () => config.deploymentName?.trim() || "Opensteer",
       onSettled: () => {
         notifyIntegrationContinuations();
         void runnerChanged(true);
       },
+      onError: reportMutationFailure,
     });
+    // Permissions asked for before this Home last stopped are still being waited for.
+    deviceAskReconciler.watch();
     const openHomeAuthAskForFailedRun = async (
       runId: RunId,
       code: string,
@@ -4731,9 +4708,22 @@ export async function createHostRuntime(
         }
       },
     });
-    const machineFullDiskAccess = new MachineFullDiskAccessService({
-      probe: (runnerId) => runners.probeFullDiskAccess(runnerId),
+    const requestHold = new RequestHold({
       store,
+      continuations,
+      onStopped: () => {
+        wakeExecutionCoordinator();
+      },
+      onError: (error) => app.log.error({ err: error }, "A Request hold could not read"),
+    });
+    const deviceNeedAsk = new DeviceNeedAsk({
+      database,
+      requests: store.requests,
+      hold: requestHold,
+      longHold: (caller) => longRequestHold(caller.claims.runId),
+      asked: () => deviceAskReconciler?.watch(),
+      caughtUp: (deviceId, permissions, signal) =>
+        devices.permissionsCaughtUp(deviceId, permissions, signal),
     });
     const placeContext = new PlaceContextService({
       browser,
@@ -4853,7 +4843,7 @@ export async function createHostRuntime(
       browserSources,
       savedLogins,
       deviceAccess: deviceAccessService,
-      machineFullDiskAccess,
+      needAsk: deviceNeedAsk,
       browser,
       canRunHarness: (environmentId, driverKind) =>
         runners.canRunHarness(environmentId, driverKind),
@@ -5065,6 +5055,8 @@ export async function createHostRuntime(
       access: () => accessAsk,
       service: pluginService,
       localProviders: providerNames,
+      needAsk: deviceNeedAsk,
+      devices,
       authority: pluginAuthority,
       executions: pluginExecutions,
       agentWork: () => agentWork,
@@ -5175,14 +5167,6 @@ export async function createHostRuntime(
       requests: () => commandRequestsForTools,
       secretDigestKey: commandSecretDigestKey,
       counted: countedForSeal,
-    });
-    const requestHold = new RequestHold({
-      store,
-      continuations,
-      onStopped: () => {
-        wakeExecutionCoordinator();
-      },
-      onError: (error) => app.log.error({ err: error }, "A Request hold could not read"),
     });
     const tabTools = new TabToolHandlers(tabs, agentWork, (owner, grant) =>
       grantedDeviceApprovals(store.database, owner, grant),
@@ -5318,10 +5302,7 @@ export async function createHostRuntime(
           devices,
           access: accessAsk,
           agentWork,
-          store,
-          deviceAsks: deviceAskReconciler,
-          requestHold,
-          longRequestHold: (caller) => longRequestHold(caller.claims.runId),
+          needAsk: deviceNeedAsk,
         }),
         triggers: triggerTools,
       }),
@@ -5570,7 +5551,6 @@ export async function createHostRuntime(
         resourceRevisions,
         ...(options.onPersonalScopeCut ? { onPersonalScopeCut: options.onPersonalScopeCut } : {}),
         deviceAccess: deviceAccessService,
-        machineFullDiskAccess,
         requestResponseVault: integrationVault,
         runToolTokens,
         agentTools,
@@ -6222,6 +6202,7 @@ export async function createHostRuntime(
         });
         // First: a removal under way uses the hubs closed below.
         leaseKeeper?.close();
+        deviceAskReconciler?.close();
         await step("connector", () => managedConnector?.close());
         mainComputerChange?.close();
         await step("temporary computers", () => temporaryComputers.close());
@@ -6314,6 +6295,7 @@ export async function createHostRuntime(
     exportCredentialKey?.fill(0);
     exportCredentialKey = undefined;
     leaseKeeper?.close();
+    deviceAskReconciler?.close();
     await managedConnector?.close();
     mainComputerChange?.close();
     await closeTemporaryComputers?.();

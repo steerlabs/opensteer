@@ -229,7 +229,7 @@ export function RuleRow({
     <>
       {mark}
       <span className="card__row-body">{lines}</span>
-      {summary ? <span className="rule-summary">{summary}</span> : null}
+      {summary && !children ? <span className="rule-summary">{summary}</span> : null}
       {children}
       {onClick || to ? <Icon name={open ? "chevron-down" : "chevron-right"} /> : null}
     </>

@@ -126,7 +126,7 @@ it.each(["ios", "android"] as const)(
 it("restores the customized draft and sends the rules before enabling after a conflict", async () => {
   const { save, add, ask, file, mount, deviceId } = await open();
   await tap("customize");
-  await tap("Plugins", state.sheet);
+  await tap("plugins", state.sheet);
   await tap("apple-calendar", state.sheet);
   await tap("refuse", state.sheet);
   await act(async () => state.sheet!.sheet!.onClose());
@@ -166,7 +166,7 @@ it("restores the customized draft and sends the rules before enabling after a co
 it("stops before enabling the phone when a restriction it saved is cleared elsewhere", async () => {
   const { deviceId } = await open();
   await tap("customize");
-  await tap("Plugins", state.sheet);
+  await tap("plugins", state.sheet);
   await tap("apple-calendar", state.sheet);
   await tap("refuse", state.sheet);
   await act(async () => state.sheet!.sheet!.onClose());

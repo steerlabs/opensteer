@@ -49,8 +49,9 @@ export function devicePluginSections(
   device: AccessDeviceView,
   open: OpenAccess,
   query = "",
+  options: Parameters<typeof devicePluginsView>[3] = {},
 ): Section[] {
-  const page = devicePluginsView(view, device, query);
+  const page = devicePluginsView(view, device, query, options);
   return [
     note("about", page.note ?? page.lead),
     ...page.groups.map((group): Section => ({
@@ -102,12 +103,16 @@ export function pluginSections(
     connections?: readonly AgentConnection[] | undefined;
     setupDeviceId?: string;
     localRows?: (deviceId: string) => Row[];
+    here?: string | null;
+    permissionsOf?: NonNullable<Parameters<typeof pluginAccessView>[2]>["permissionsOf"];
   },
 ): Section[] {
   const { view, disabled, save } = editor;
   const page = pluginAccessView(view, plugin, {
     ...(options.connections ? { connections: options.connections } : {}),
     ...(options.setupDeviceId ? { setupDeviceId: options.setupDeviceId } : {}),
+    ...(options.permissionsOf ? { permissionsOf: options.permissionsOf } : {}),
+    here: options.here ?? null,
   });
   const initial = options.source
     ? accessTargetKey({ kind: "plugin", pluginId: plugin.pluginId, source: options.source })
@@ -143,11 +148,7 @@ export function pluginSections(
           label: needs.title,
           ...(needs.detail ? { detail: needs.detail } : {}),
         });
-      if (
-        source.target.source.kind === "device" &&
-        source.decision === "allow" &&
-        (!source.needs || source.needsPermission)
-      )
+      if (source.target.source.kind === "device" && source.decision === "allow" && !source.needs)
         rows.push(...(options.localRows?.(source.target.source.deviceId) ?? []));
     }
     sections.push({

@@ -306,7 +306,6 @@ import {
   normalizeTelemetryDriverKind,
   normalizeTelemetryProvider,
 } from "@opensteer/control-plane-protocol/telemetry";
-import type { MachineFullDiskAccessService } from "./shell/machine-full-disk-access-service.js";
 
 import type {
   RunnerAuxiliaryPeer,
@@ -583,7 +582,6 @@ export interface HostServerDependencies {
   readonly pluginData?: { observe(pluginId: string, listener: () => void): () => void };
   readonly authenticator: HostAuthenticator;
   readonly deviceAccess: DeviceAccessService;
-  readonly machineFullDiskAccess: MachineFullDiskAccessService;
   readonly browser: BrowserService;
   readonly tabs: TabService;
   readonly tabPreviews?: TabPreviewService;
@@ -609,7 +607,7 @@ export interface HostServerDependencies {
   readonly wakeDispatch?: () => void;
   readonly deviceAsks?: Pick<
     import("./devices/device-ask-reconciler.js").DeviceAskReconciler,
-    "reconcileDevice" | "pushDeviceAsk" | "clearDeviceAsk"
+    "reconcileDevice"
   >;
   readonly computerViews?: ComputerViewService;
   readonly displayStreams?: DisplayStreamHub;
@@ -3255,23 +3253,11 @@ export async function createHostServer(
                     if (failure) throw new OpensteerError({ code: "conflict", message: failure });
                   },
                 });
-                if (
-                  pending.settlement?.subjectKind === "device-needs" &&
-                  pending.settlement.deviceId
-                ) {
-                  await dependencies.deviceAsks?.clearDeviceAsk(
-                    pending.settlement.deviceId,
-                    pending.id,
-                  );
-                }
                 if (answered.request.status !== "pending") {
                   dependencies.integrations.continuations.notify();
                 }
                 return;
               }
-              case "machine.full-disk-access":
-                await dependencies.machineFullDiskAccess.decline(input);
-                return;
               // Allow uses integration.computer.setup.respond to consume exact
               // owner-reviewed setup. This generic path only declines.
               case "computer.app.access":
@@ -3285,6 +3271,11 @@ export async function createHostServer(
                 throw new OpensteerError({
                   code: "internal",
                   message: "Harness Requests must be live",
+                });
+              case "machine.full-disk-access":
+                throw new OpensteerError({
+                  code: "internal",
+                  message: "This Home keeps Full Disk Access Requests as device needs",
                 });
             }
 
@@ -4214,7 +4205,7 @@ export async function createHostServer(
           resources: personalResources,
           ...(dependencies.liveText ? { liveText: dependencies.liveText } : {}),
           refreshOwner: () => dependencies.ownerProfile?.refreshSoon(),
-          probeMachines: () => dependencies.runners.probeFullDiskAccess(),
+          probeMachines: () => dependencies.runners.lookAtDevices(),
           // What each connected agent with open work is doing now and where, and where agents are
           // working, as this socket attaches.
           attachedNotices: (userId) => [

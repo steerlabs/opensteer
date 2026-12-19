@@ -8,12 +8,14 @@ import { ProductToolsTestClient } from "../mcp/product-tools.test-support.js";
 import {
   AssignmentSummarySchema,
   createId,
+  DeviceIdSchema,
   ModelSelectionSchema,
   OpensteerError,
   PendingRequestSchema,
   type EnvironmentId,
   type HarnessInstanceId,
   type Message,
+  type Request,
   type Run,
   type Thread,
   type ThreadAccessMode,
@@ -24,6 +26,7 @@ import type { CommandService } from "@opensteer/orchestration";
 import { HarnessInstanceCatalogSchema, type HarnessInstanceCatalog } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 import type { BrowserService } from "../browser/browser-service.js";
+import type { DeviceNeeds } from "../devices/device-need-ask.js";
 import { type RunToolTokenService } from "./run-tool-tokens.js";
 const mockActivityReader = vi.hoisted(() => ({
   read: null as null | ((input: { threadId: Thread["id"]; limit: number }) => Promise<unknown>),
@@ -754,44 +757,74 @@ describe("Product tool handlers", () => {
     expect(enqueueThreadInput).not.toHaveBeenCalled();
   });
 
-  it("sends Full Disk Access requests to their service without device admission", async () => {
-    const current = thread(currentThreadId, nativeHarnessId, "Client", null, {});
-    const request = vi.fn(async () => ({
-      kind: "machine.full-disk-access" as const,
-      replayed: false,
-      requestId: createId("request"),
-      status: "pending" as const,
-    }));
-    const { claims, service, admitRunToolCall } = makeService({
-      machineFullDiskAccess: {
-        request,
-      },
-      commands: {
-        delegateThread: vi.fn(),
-        enqueueThreadInput: vi.fn(),
-      },
-      messages: [],
-      threads: [current],
+  describe("Full Disk Access", () => {
+    const reached = DeviceIdSchema.parse(createId("runner"));
+    function makeAsk(options: { on?: boolean } = {}) {
+      const needs = { deviceId: reached } as DeviceNeeds;
+      const permission = vi.fn(async () => (options.on ? null : needs));
+      const open = vi.fn(async () => ({
+        replayed: false,
+        request: { id: createId("request"), status: "pending" } as Request,
+      }));
+      const { claims, service, store, admitRunToolCall } = makeService({
+        needAsk: { open, permission },
+        commands: { delegateThread: vi.fn(), enqueueThreadInput: vi.fn() },
+        messages: [],
+        threads: [thread(currentThreadId, nativeHarnessId, "Client", null, {})],
+      });
+      Object.assign(store, {
+        getRunnerHomeDeviceId: async () => DeviceIdSchema.parse(claims.runnerId),
+        listReachableMachines: async () => [{ deviceId: reached, runnerId: reached }],
+      });
+      const callId = crypto.randomUUID();
+      const ask = (computerId: string) =>
+        service.handle("run-token", {
+          type: "access.request",
+          requestId: callId,
+          ask: { kind: "computer", computerId, access: "full_disk_access" },
+          reason: "Read Mail",
+        });
+      return { admitRunToolCall, ask, callId, claims, needs, open, permission };
+    }
+
+    it("asks in the task for a computer it reaches, and for its own", async () => {
+      const { admitRunToolCall, ask, callId, claims, needs, open, permission } = makeAsk();
+      expect(await ask(reached)).toMatchObject({
+        type: "access.request.result",
+        result: { kind: "person.question", status: "pending" },
+      });
+      expect(permission).toHaveBeenLastCalledWith(reached, "full-disk-access");
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ kind: "run", claims }),
+        needs,
+        {
+          id: mcpToolCallId(`run:${claims.runId}`, callId, "operation", "access_request"),
+          reason: "Read Mail",
+        },
+      );
+      expect(admitRunToolCall).not.toHaveBeenCalled();
+
+      await ask(claims.runnerId);
+      expect(permission).toHaveBeenLastCalledWith(claims.runnerId, "full-disk-access");
     });
-    const callId = crypto.randomUUID();
-    const computerId = createId("runner");
-    expect(
-      await service.handle("run-token", {
-        type: "access.request",
-        requestId: callId,
-        ask: { kind: "computer", computerId, access: "full_disk_access" },
-        reason: "Read Mail",
-      }),
-    ).toMatchObject({
-      type: "access.request.result",
+
+    it("opens nothing where it is already on, and says so", async () => {
+      const { ask, open } = makeAsk({ on: true });
+      await expect(ask(reached)).rejects.toMatchObject({
+        code: "bad_request",
+        message: expect.stringContaining("already on"),
+      });
+      expect(open).not.toHaveBeenCalled();
     });
-    expect(request).toHaveBeenCalledWith({
-      callId: mcpToolCallId(`run:${claims.runId}`, callId, "operation", "access_request"),
-      computerId,
-      reason: "Read Mail",
-      claims,
+
+    it("answers for a computer the task can't reach as for one that does not exist", async () => {
+      const { ask, open, permission } = makeAsk();
+      const refusal = await ask(createId("runner")).catch((error: unknown) => error);
+      expect(refusal).toMatchObject({ blocked: { code: "not_found" } });
+      expect(String(refusal)).not.toContain(reached);
+      expect(permission).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
     });
-    expect(admitRunToolCall).not.toHaveBeenCalled();
   });
 
   it("uses Run-stable command idempotency after durable exact-request admission", async () => {
@@ -1028,9 +1061,7 @@ function makeService(options: {
   personShow?: ConstructorParameters<typeof ProductToolsTestClient>[0]["personShow"];
   browserSources?: ConstructorParameters<typeof ProductToolsTestClient>[0]["browserSources"];
   savedLogins?: ConstructorParameters<typeof ProductToolsTestClient>[0]["savedLogins"];
-  machineFullDiskAccess?: ConstructorParameters<
-    typeof ProductToolsTestClient
-  >[0]["machineFullDiskAccess"];
+  needAsk?: ConstructorParameters<typeof ProductToolsTestClient>[0]["needAsk"];
   admitRunToolCall?: ReturnType<typeof vi.fn>;
   assertAccessMode?: ConstructorParameters<typeof ProductToolsTestClient>[0]["assertAccessMode"];
   browser?: Partial<
@@ -1458,6 +1489,7 @@ function makeService(options: {
     authenticate,
     claims,
     listEnvironmentsForUser,
+    store,
     service: new ProductToolsTestClient({
       ...(options.personShow
         ? {
@@ -1471,9 +1503,7 @@ function makeService(options: {
         useSavedLogin: unexpectedBrowserRequest,
         useCard: unexpectedBrowserRequest,
       },
-      machineFullDiskAccess: options.machineFullDiskAccess ?? {
-        request: vi.fn(),
-      },
+      needAsk: options.needAsk ?? { open: vi.fn(), permission: vi.fn() },
       browser: {
         createProfile: options.browser?.createProfile ?? unexpectedBrowserRequest,
         closeAgentSession: options.browser?.closeAgentSession ?? unexpectedBrowserRequest,

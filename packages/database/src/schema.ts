@@ -1471,7 +1471,6 @@ export interface AgentControlRequestTable {
   action:
     | "assignment.cancel"
     | "device.access.request"
-    | "machine.full-disk-access.request"
     | "browser.access.request"
     | "browser.profile.create"
     | "browser.profile.list"
@@ -1498,7 +1497,6 @@ export interface AgentControlRequestTable {
     | "person.show"
     | "assignment.cancel"
     | "device.access.request"
-    | "machine.full-disk-access.request"
     | "browser.access.request"
     | "browser.profile.create"
     | "browser.profile.list"

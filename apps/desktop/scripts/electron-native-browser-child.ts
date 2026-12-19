@@ -1379,29 +1379,21 @@ function bridgeOptions(
     },
     localVisibility: { getSnapshot: () => true, subscribe },
     agentPhone: { readArtifact: async () => null, chooseUsbDevice: unavailable },
-    computerApps: {
-      dragIcon: unavailable,
-
-      setup: {
-        begin: unavailable,
+    computerUse: { onActivationError: unavailable },
+    permissions: {
+      read: unavailable,
+      subscribe,
+      turnOn: unavailable,
+      guide: {
         close: unavailable,
+        current: () => null,
+        dragIcon: unavailable,
         dragItem: () => null,
-        open: unavailable,
-        showAgain: unavailable,
-        status: unavailable,
+        fit: unavailable,
+        shows: () => false,
+        subscribe,
       },
     },
-    computerUse: {
-      onActivationError: unavailable,
-
-      closePermissionsPanel: unavailable,
-      openPermissionsPanel: unavailable,
-      verifyBundledHelper: unavailable,
-      openSystemSettings: unavailable,
-      permissions: unavailable,
-      requestPermissions: unavailable,
-    },
-    fullDiskAccess: { check: unavailable, closePanel: unavailable, request: unavailable },
     passwords: {
       open: unavailable,
       status: unavailable,

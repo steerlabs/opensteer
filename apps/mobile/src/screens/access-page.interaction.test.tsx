@@ -267,6 +267,20 @@ it("changes, finds and opens the plugins on the device in view", async () => {
   );
 });
 
+it("says which plugins macOS keeps off, and where to turn them on", async () => {
+  const { host, plugins, air } = await setup();
+  const machine = host.getSnapshot().machines.find(({ id }) => id === air.deviceId)!;
+  Object.assign(machine, { facts: { permissions: { calendars: "denied", contacts: "granted" } } });
+  await plugins();
+  await shows("Calendar");
+  expect(get("Calendar")).toMatchObject({
+    value: "allow",
+    thing: { detail: "Off in macOS. Turn it on from MacBook Air." },
+  });
+  for (const on of ["Contacts", "Reminders"])
+    expect(get(on)).toMatchObject({ value: "allow", thing: { detail: null } });
+});
+
 it("rolls back a cancelled presence check, and says when sign-in is required", async () => {
   const { host, open } = await setup();
   await open("files");

@@ -1406,6 +1406,9 @@ describe("DeviceService computer use gateway", () => {
       readonly runnerConnected?: boolean;
       readonly attached?: boolean;
       readonly settleRefusal?: ComputerUseError;
+      /** What else the inventory says of the computer, such as its state. */
+      readonly machine?: object;
+      readonly macOperations?: MachineAppStatus["operations"];
     } = {},
   ) {
     const runnerId = createId("runner");
@@ -1560,7 +1563,9 @@ describe("DeviceService computer use gateway", () => {
     const queue = new MutationQueue();
     const sent: unknown[] = [];
     const computerApps = {
-      appStatus: vi.fn(() => null),
+      appStatus: vi.fn(() =>
+        input.macOperations ? { definitionId: "macos-app", operations: input.macOperations } : null,
+      ),
       attached: vi.fn(() => input.attached ?? true),
       withRunnerAdmission: async <Result>(
         _runnerId: Parameters<ComputerAppHub["withRunnerAdmission"]>[0],
@@ -1709,6 +1714,7 @@ describe("DeviceService computer use gateway", () => {
                   ready: true,
                   state: "ready",
                   appApproval: "ask",
+                  ...input.machine,
                   apps: [
                     {
                       name: notes.displayName,
@@ -2150,35 +2156,91 @@ describe("DeviceService computer use gateway", () => {
   it.each([
     ["a paused phone", "This phone is paused. Resume it in the Opensteer Agent Phone app."],
     ["a task that may only look", "This task may look at the phone but not operate it."],
-  ])("normalizes a phone permission failure for %s", async (_name, sentence) => {
-    const { callable, service } = guiFixture({
-      phone: true,
-      settleRefusal: new ComputerUseError("permission-required", sentence),
+  ])(
+    "says a phone's own sentence for %s, with no permission to ask for",
+    async (_name, sentence) => {
+      const { callable, runnerId, service } = guiFixture({
+        phone: true,
+        settleRefusal: new ComputerUseError("permission-required", sentence),
+      });
+
+      await expect(operate(service, callable, {}, runCaller(context))).rejects.toMatchObject({
+        code: "forbidden",
+        reason: "unavailable",
+        message: sentence,
+        details: { machineId: runnerId, capability: "apps" },
+      });
+    },
+  );
+
+  describe("a Mac that keeps Computer Use off", () => {
+    const refused = new ComputerUseError("permission-required", "macOS did not allow it.");
+    const act = { actions: [{ keys: "Escape", type: "key" }], observationId: "obs-1" };
+
+    // Its own answer decides, whether or not its status had said so yet.
+    it.each([
+      ["act", "accessibility", "ready"],
+      ["observe", "screen-recording", "ready"],
+      ["act", "accessibility", "permission-required"],
+      ["observe", "screen-recording", "permission-required"],
+    ] as const)("names what %s lacks: %s (status %s)", async (operation, permission, state) => {
+      const { callable, runnerId, service } = guiFixture({
+        operation,
+        machine: { state },
+        settleRefusal: refused,
+      });
+
+      const call = operate(service, callable, operation === "act" ? act : {}, runCaller(context));
+
+      await expect(call).rejects.toMatchObject({
+        code: "forbidden",
+        reason: "permission_required",
+        message: "Computer Use is off on Alex's Mac.",
+        next: "Use computer_use. Opensteer asks the person to turn it on, then the call runs.",
+        details: { machineId: runnerId, capability: "apps", permission },
+      });
     });
 
-    await expect(operate(service, callable, {}, runCaller(context))).rejects.toMatchObject({
-      code: "forbidden",
-      reason: "permission_required",
-      message: "Pixel 7 needs computer-use permissions.",
-      next: expect.any(String),
+    it("names the one permission its status says is missing", async () => {
+      const { callable, service } = guiFixture({
+        operation: "act",
+        settleRefusal: refused,
+        macOperations: ["act", "observe"].map((operation) => ({
+          detail: null,
+          operation,
+          remedy: "screen-recording" as const,
+          state: "permission-required" as const,
+        })),
+      });
+
+      await expect(operate(service, callable, act, runCaller(context))).rejects.toMatchObject({
+        details: { permission: "screen-recording" },
+      });
     });
   });
 
-  it("normalizes an app permission failure with the Mac identity", async () => {
-    const { callable, service } = guiFixture({
-      settleRefusal: new ComputerUseError(
-        "permission-required",
-        "Notes needs Accessibility permission.",
-      ),
-    });
+  it.each(["linux", "win32"])(
+    "says what a %s computer's driver said, with no permission to ask for",
+    async (platform) => {
+      const sentence = "The screen sharing portal was declined.";
+      const { callable, runnerId, service } = guiFixture({
+        machine: { platform },
+        settleRefusal: new ComputerUseError("permission-required", sentence),
+      });
 
-    await expect(operate(service, callable, {}, runCaller(context))).rejects.toMatchObject({
-      code: "forbidden",
-      reason: "permission_required",
-      message: "Alex's Mac needs computer-use permissions.",
-      next: expect.any(String),
-    });
-  });
+      const call = operate(service, callable, {}, runCaller(context));
+
+      await expect(call).rejects.toMatchObject({
+        code: "forbidden",
+        reason: "unavailable",
+        message: sentence,
+      });
+      await expect(call).rejects.toHaveProperty("details", {
+        machineId: runnerId,
+        capability: "apps",
+      });
+    },
+  );
 
   it("names the Mac whose Opensteer is too old for window-addressed computer use", async () => {
     const { callable, service } = guiFixture({

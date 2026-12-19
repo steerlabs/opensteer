@@ -26,14 +26,15 @@ import { desktopPanelOptions } from "./auxiliary-window.js";
 type Receiver = DesktopPointSubscription & { sender: WebContents; frame: Electron.WebFrameMain };
 interface Options {
   settings: Pick<DesktopPointSettings, "state">;
-  computer: Pick<ComputerUseService, "permissions" | "requestPermissions" | "pickPoint">;
+  computer: Pick<ComputerUseService, "permissions" | "pickPoint">;
   home: () => DeploymentId | null;
   admits: (origin: string) => boolean;
   locked: () => boolean;
   prepare: () => Promise<void>;
   show: () => void;
   workspaceFocused: () => boolean;
-  openSettings: () => Promise<void>;
+  /** Takes the person through Screen Recording, as Turn on does anywhere else. */
+  turnOnScreenRecording: () => Promise<void>;
 }
 
 function clamp(value: number, min: number, max: number) {
@@ -298,14 +299,7 @@ export class DesktopPoint {
           buttons: ["Continue", "Cancel"],
           cancelId: 1,
         });
-        if (response !== 0 || !current()) return;
-        const permissions = await this.options.computer.requestPermissions("screen-recording");
-        if (!current()) return;
-        if (permissions.screenRecording !== "granted") {
-          await this.options.openSettings();
-          return;
-        }
-        return this.options.computer.pickPoint();
+        if (response === 0 && current()) await this.options.turnOnScreenRecording();
       });
       if (!crop || !current()) return;
       const panel = this.#panel ? undefined : randomUUID();

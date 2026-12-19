@@ -139,6 +139,18 @@ const detail = (pluginId: string) => (
   <PluginDetailScreen route={{ params: { deploymentId: "dep_fixture", pluginId } } as never} />
 );
 
+it("says on a plugin's page which Mac keeps it off in macOS, and where to turn it on", async () => {
+  const client = await host(true);
+  const [studio, air] = (await client.getAccess()).devices;
+  const machine = client.getSnapshot().machines.find(({ id }) => id === air!.deviceId)!;
+  Object.assign(machine, { facts: { permissions: { calendars: "denied" } } });
+  await render(detail("apple-calendar"));
+  await until(() => has(undefined, air!.name), "the plugin's devices loaded");
+  const source = (label: string) => row(page(), (candidate) => candidate.label === label);
+  expect(source(air!.name)).toMatchObject({ detail: `Off · Turn it on from ${air!.name}.` });
+  expect(source(studio!.name)).toMatchObject({ detail: "Ask first · All tools" });
+});
+
 it("finishes a manual webhook setup with the secret and field the service gave", async () => {
   await host();
   await render(detail("plg_linear"));

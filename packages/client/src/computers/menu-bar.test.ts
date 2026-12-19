@@ -639,6 +639,27 @@ describe("This Mac and Stop everything", () => {
   });
 });
 
+it("says macOS blocks something allowed on this Mac only once this Mac has said so", () => {
+  const reads = (fullDiskAccess: boolean | null, reach: "nobody" | "owner" = "owner") => {
+    const machine = thisMac();
+    const access = { ...machine.access!, policy: { ...machine.access!.policy, reach } };
+    return menuBarStatus({
+      ...base,
+      thisMac: {
+        deploymentId: "dep_office",
+        machine: { ...machine, access, fullDiskAccess },
+        devicesAvailable: true,
+      },
+    }).thisMac?.switches[0]?.detail;
+  };
+  const blocked = menuBarWords("menubar.switch.needsMacos");
+  expect(reads(false)).toBe(blocked);
+  expect(reads(null)).not.toBe(blocked);
+  expect(reads(true)).not.toBe(blocked);
+  // Files are off for agents, so macOS blocks nothing they were given.
+  expect(reads(false, "nobody")).not.toBe(blocked);
+});
+
 it("keeps quit's activity lines for its question", () => {
   expect(
     menuBarActivity({

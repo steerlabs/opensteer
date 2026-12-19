@@ -1,8 +1,6 @@
 import { MemoryRouter } from "react-router";
 import { AgentTranscript } from "./components/agent-activity.js";
 import { ComputerAppsSection } from "./components/computer-apps/computer-apps-section.js";
-import { ComputerAppSetupPanel } from "./desktop/computer-app-setup-panel.js";
-import { ComputerUsePermissionsPanel } from "./desktop/computer-use-permissions-panel.js";
 import "@fontsource-variable/inter/wght.css";
 import "@fontsource-variable/fraunces/wght.css";
 import "./styles/index.css";
@@ -13,10 +11,6 @@ import type { ComputerAppSetupRequest } from "@opensteer/integration-core/comput
 import type { IntegrationConnectionSummary } from "@opensteer/integration-core/models";
 import type { IntegrationDefinitionSummary } from "@opensteer/integration-core/adapter";
 import type { MachineSummary } from "@opensteer/protocol";
-import type {
-  DesktopComputerAppSetup,
-  DesktopComputerAppSetupStep,
-} from "@opensteer/protocol/desktop";
 import { createRoot } from "react-dom/client";
 
 /**
@@ -34,10 +28,8 @@ import { createRoot } from "react-dom/client";
  * `?slow` and `?fail` for the busy and refused states of every action, or
  * `?key-error` on unregistered to show a failed desktop-key registration.
  *
- * `?panel=approve|task|long|messages|policy|permissions|setup` renders one of the desktop's
- * native panels instead, at the size its window has, and `?panel=transcript`
- * a Thread's turn while it uses Slack on this Mac: a look, a few batches of
- * actions, one that stopped partway, and a call still waiting for its answer,
+ * `?panel=transcript` renders a Thread's turn while it uses Slack on this Mac: a look, a few
+ * batches of actions, one that stopped partway, and a call still waiting for its answer,
  * under the line that says so with its Stop. Add `&conversation` to read it as a
  * conversation does, `&viewer=member` to read it as someone who does not own
  * the Mac, and `&state=settled` for the turn once it has replied.
@@ -425,65 +417,6 @@ if (panel === "transcript") {
       </MemoryRouter>,
     );
   rerenderScenario();
-} else if (panel === "setup") {
-  // `&state=offer|full-disk-access|wrong-app|not-listed|ask|away|done`, and
-  // `&target=contacts` for an app whose one grant is a question.
-  const state = params.get("state") ?? "full-disk-access";
-  const contacts = params.get("target") === "contacts";
-  const step = (
-    grant: DesktopComputerAppSetupStep["grant"],
-    kind: DesktopComputerAppSetupStep["kind"],
-    stepState: DesktopComputerAppSetupStep["state"],
-  ): DesktopComputerAppSetupStep => ({ grant, kind, state: stepState });
-  const steps: DesktopComputerAppSetupStep[] = contacts
-    ? [step("contacts", "ask", state === "done" ? "done" : "current")]
-    : state === "ask"
-      ? [step("full-disk-access", "settings", "done"), step("automation", "ask", "current")]
-      : state === "done"
-        ? [step("full-disk-access", "settings", "done"), step("automation", "ask", "done")]
-        : [step("full-disk-access", "settings", "current"), step("automation", "ask", "waiting")];
-  const setup: DesktopComputerAppSetup = {
-    appIconPng: null,
-    appName: "Opensteer",
-    definitionId: contacts ? "apple-contacts" : "apple-messages",
-    helperReachable: state !== "away",
-    phase: state === "offer" ? "offer" : state === "done" ? "done" : "steps",
-    steps,
-    targetName: contacts ? "Contacts" : "Messages",
-    thisAppHasFullDiskAccess: state === "wrong-app",
-  };
-  root.render(
-    <div style={{ height: 252, margin: "40px auto", position: "relative", width: 312 }}>
-      <ComputerAppSetupPanel
-        bridge={{
-          closeComputerAppSetup: async () => undefined,
-          computerAppSetupBegin: async () => undefined,
-          computerAppSetupShowAgain: async () => undefined,
-          computerAppSetupStartDrag: async () => undefined,
-          computerAppSetupStatus: async () => ({ setup }),
-        }}
-      />
-    </div>,
-  );
-} else if (panel === "permissions") {
-  root.render(
-    <div style={{ height: 380, margin: "40px auto", width: 500 }}>
-      <ComputerUsePermissionsPanel
-        bridge={{
-          closeComputerUsePermissionsPanel: async () => undefined,
-          computerUseOpenSystemSettings: async () => undefined,
-          computerUsePermissionsGet: async () => ({
-            accessibility: "denied",
-            screenRecording: "granted",
-          }),
-          computerUsePermissionsRequest: async () => ({
-            accessibility: "denied",
-            screenRecording: "granted",
-          }),
-        }}
-      />
-    </div>,
-  );
 } else {
   rerenderScenario = () =>
     root.render(
@@ -496,13 +429,7 @@ if (panel === "transcript") {
             </p>
             <ComputerAppsSection
               hostConnected
-              computerUseLocal={
-                view === "local"
-                  ? {
-                      openPermissions: async () => ({ opened: true }),
-                    }
-                  : null
-              }
+              computerUseLocal={view === "local" ? { turnOn: () => undefined } : null}
               connections={connections}
               definitions={[definition]}
               hostClient={hostClient}

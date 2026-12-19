@@ -77,11 +77,8 @@ function device(deviceId: DeviceId, name: string): AccessDeviceView {
       : null,
     screen: mac ? null : { decision: "ask", own: null },
     files: mac ? { alwaysOn: main, folders: [], runTasks: main, rule: "allow", own: null } : null,
-    needs:
-      deviceId === air
-        ? { title: "Finish Computer Use setup", detail: "Needs Accessibility on MacBook Air" }
-        : null,
     agents: [],
+    needs: null,
     plugins: mac
       ? macPlugins
       : ["apple-calendar", "apple-contacts", "apple-reminders", "iphone-photos"],

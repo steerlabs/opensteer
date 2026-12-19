@@ -1,5 +1,5 @@
 import { personTaskReader } from "@opensteer/database";
-import { DeviceIdSchema, OpensteerError } from "@opensteer/core";
+import { OpensteerError } from "@opensteer/core";
 import { sql } from "kysely";
 import {
   createId,
@@ -1652,7 +1652,7 @@ describeStore("managed memory passes", (it) => {
       ).resolves.toEqual([]);
       const opened = await f.store.requests.create({
         callId: `question-${mode}`,
-        kind: mode === "live" ? "harness.input" : "machine.full-disk-access",
+        kind: mode === "live" ? "harness.input" : "browser.access",
         mode,
         originatingRunId: admitted.run.id,
         originatingThreadId: light.anchorThreadId,
@@ -1664,10 +1664,9 @@ describeStore("managed memory passes", (it) => {
                 kind: "harness.input",
               }
             : {
-                kind: "machine.full-disk-access",
-                machineId: DeviceIdSchema.parse(base.runnerId),
-                machineName: "Memory computer",
-                reason: "Read files",
+                kind: "browser.access",
+                reason: "Read a page",
+                suggestion: { kind: "user_choice" },
               },
         presentation:
           mode === "live"
@@ -1686,8 +1685,8 @@ describeStore("managed memory passes", (it) => {
                 kind: "external",
                 title: "Choose access",
                 subject: {
-                  kind: "machine",
-                  id: base.runnerId,
+                  kind: "thread",
+                  id: light.anchorThreadId,
                 },
               },
       });

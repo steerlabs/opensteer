@@ -145,26 +145,15 @@ describe("Plugin access", () => {
     });
     expect(single.heading).toBe("Computer");
   });
-  it("marks only permission needs as eligible for OS setup, never update notices", () => {
-    const calendar = plugin("Calendar");
-    const withNeeds = {
-      ...calendar,
-      sources: calendar.sources.map((source, index) => ({
-        ...source,
-        needs:
-          index === 0
-            ? { kind: "permission" as const, title: "Allow Calendar on Studio Mac", detail: null }
-            : index === 1
-              ? { kind: "update" as const, title: "Update Opensteer on this Mac", detail: null }
-              : { title: "Plugin unavailable", detail: null },
-      })),
+  it("says what a plugin needs first only where it is allowed", () => {
+    const needs = { title: "Update Opensteer on this Mac to use this here", detail: null };
+    const withNeeds = (name: string) => {
+      const item = plugin(name);
+      return { ...item, sources: item.sources.map((source) => ({ ...source, needs })) };
     };
-    const page = pluginAccessView(view, withNeeds);
-    expect(page.sources.map((s) => ({ title: s.needs?.title, perm: s.needsPermission }))).toEqual([
-      { title: "Allow Calendar on Studio Mac", perm: true },
-      { title: "Update Opensteer on this Mac", perm: false },
-      { title: "Plugin unavailable", perm: false },
-    ]);
+    expect(pluginAccessView(view, withNeeds("Calendar")).sources[0]?.needs).toEqual(needs);
+    // Messages is set to Don’t allow on this Mac, so there is nothing to do for it.
+    expect(pluginAccessView(view, withNeeds("Messages")).sources[0]?.needs).toBeNull();
   });
   it("keeps the other account and tool choice intact and writes only the field changed", () => {
     const page = pluginAccessView(view, gmail, { connections: agents });

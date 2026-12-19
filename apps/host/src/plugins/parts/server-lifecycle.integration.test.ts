@@ -2276,6 +2276,7 @@ it("settles the owner's unconfirmed server write as unknown and replays its rece
         throw new Error("This is a server tool");
       },
       localDeviceAccessBlocked: async () => undefined,
+      deviceLink: () => undefined,
       localDiscoveryFacts: () => ({
         connectionFor: async () => null,
         localServers: async () => [],
@@ -2385,6 +2386,7 @@ it("finds and calls a server's tools by its exact provider ID behind more plugin
         throw new Error("This is a server tool");
       },
       localDeviceAccessBlocked: async () => undefined,
+      deviceLink: () => undefined,
       localDiscoveryFacts: () => ({
         connectionFor: async () => null,
         localServers: async () => [],

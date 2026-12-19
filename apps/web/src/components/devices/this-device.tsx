@@ -1,5 +1,6 @@
 import { allowsApps } from "../access/access-panel-model.js";
 import { AlreadyOn, applySetupRules } from "../access/setup.js";
+import { computerUseNeedsMacos } from "../first-run/computer-use-step.js";
 import type { AccessView } from "@opensteer/client/access";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { deviceAccess, type DeviceInitialAccess, type MachineSummary } from "@opensteer/protocol";
@@ -31,7 +32,6 @@ import {
   deviceNotificationsOn,
   type DeviceSetupStep,
 } from "./device-preferences.js";
-import { missingMacosGrant, readMacosGrants } from "./macos-permission-rows.js";
 
 /** What another computer offers when it joins; the Host fixes the exact ceiling. */
 export const localEnrollmentModules = [
@@ -270,15 +270,9 @@ export function useThisDeviceLifecycle(input: {
           hostClient.getSnapshot().machines.find((entry) => entry.id === result.runnerId),
         );
         const apps = target ? allowsApps(target) : allowed?.apps === true;
-        const files = !target && allowed?.files === true;
-        const grants =
-          localStatus?.platform === "macos" && (apps || files)
-            ? await readMacosGrants(bridge)
-            : null;
-        const macos =
-          (apps && missingMacosGrant(grants, "apps")) ||
-          (files && missingMacosGrant(grants, "files"));
-        goTo(macos ? "macos" : "ready");
+        const asks =
+          apps && localStatus?.platform === "macos" && (await computerUseNeedsMacos(bridge));
+        goTo(asks ? "macos" : "ready");
       } finally {
         setSettingUp(false);
       }

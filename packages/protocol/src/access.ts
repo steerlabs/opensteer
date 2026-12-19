@@ -156,11 +156,12 @@ const decisionView = z.object({
   own: AccessDecisionSchema.nullable(),
 });
 
-/** Allowed, but the device or the account still needs something from the person. */
+/** Allowed, but the person has something to do first. */
 const needsView = z
   .object({
     title: z.string(),
     detail: z.string().nullable(),
+    /** Only a released Home still sends it. */
     kind: z.enum(["permission", "update"]).optional(),
   })
   .nullable();
@@ -205,6 +206,7 @@ export const AccessDeviceViewSchema = z.object({
     .nullable(),
   /** The plugins that come with it, by plugin ID. */
   plugins: z.array(pluginId).max(100),
+  /** Null from this Home, and read only by released apps: a device's own facts say what it needs. */
   needs: needsView,
   agents: agentsView,
 });
@@ -216,6 +218,10 @@ export const AccessPluginSourceViewSchema = decisionView.extend({
   /** What a connected agent's grant names to be given it; null where it can't be given. */
   grantTarget: AgentGrantPluginTargetViewSchema.nullable(),
   tools: ToolScopeViewSchema,
+  /**
+   * Allowed, but the person has something to do first. What macOS keeps off isn't said here: it is
+   * one of the device's own facts.
+   */
   needs: needsView,
   agents: agentsView,
 });

@@ -5,7 +5,14 @@ import type {
   IntegrationAccess,
   IntegrationDefinitionSummaryView,
 } from "@opensteer/integration-core";
-import { isPhoneDisplayDefinitionId, sameOwner, type WorkOwner } from "@opensteer/core";
+import {
+  isPhoneDisplayDefinitionId,
+  sameOwner,
+  type DevicePermissionKey,
+  type MacPermission,
+  type WorkOwner,
+} from "@opensteer/core";
+import { offInMacos, turnOnFrom } from "../host/device-permissions.js";
 import {
   computerTargetId,
   deviceReasonLabel,
@@ -18,7 +25,6 @@ import {
   computerUseSessionAppKey,
   computerUseSessionApps,
   deviceAllowed,
-  type ComputerUsePermissionPane,
   type ComputerUsePermissions,
   type ComputerUseSessionSummary,
   type MachineComputerUse,
@@ -77,22 +83,6 @@ export function computerUseIntroduction(viewer: {
     : `Let agents see and operate apps on ${viewer.here ? "this Mac" : viewer.machineName} while you keep using it.`;
 }
 
-export const macosAccessibilityLabel = "macOS Accessibility";
-export const macosScreenRecordingLabel = "macOS Screen Recording";
-/** How the macOS Privacy & Security lists name the helper. */
-export const computerUseHelperName = "Opensteer Computer Use";
-/** How they name the helper that reads Messages, Calendar, Contacts and Reminders. */
-export const appleDataHelperName = "Opensteer Apple Data";
-/** Why the setup panel opens by itself once after an update moved this Mac's data grants. */
-export const appleDataMovedSentence = `Opensteer now keeps access to Apple data in ${appleDataHelperName}; allow it again to keep using Messages, Calendar, Contacts and Reminders.`;
-
-export type ComputerUseGrant = "accessibility" | "screen-recording";
-
-export const computerUseGrantLabel: Readonly<Record<ComputerUseGrant, string>> = {
-  accessibility: macosAccessibilityLabel,
-  "screen-recording": macosScreenRecordingLabel,
-};
-
 /** The per-Mac App approvals policy, in the words of its two choices. */
 export const computerUseAppApprovalLabel: Readonly<Record<ComputerUseAppApproval, string>> = {
   ask: "Ask for each app",
@@ -136,20 +126,6 @@ export function computerUseApproveOn(_machineName: string): string {
   return "Review access";
 }
 
-/** Where the grants are given, for a surface that is not that Mac. */
-export function computerUseSetUpFrom(machineName: string): string {
-  return `Set up from ${machineName}`;
-}
-
-/**
- * The way to that Mac's own page, said right after `computerUseSetUpFrom`. A
- * browser on the Mac is "elsewhere" too: only the desktop app can open the
- * macOS panels, so the instruction names the app rather than a URL.
- */
-export function computerUseSetUpFromSteps(machineName: string): string {
-  return `In the Opensteer desktop app there, open Settings → Devices → ${machineName}.`;
-}
-
 /** A blocked app requires another owner approval. */
 export function computerUseUnblockOn(_viewer: ComputerUseViewer): string {
   return "Unblock";
@@ -164,18 +140,6 @@ export const computerUseConfirmApproval = "Review the approval to continue.";
 export function computerUseAddAppsOn(machineName: string): string {
   return `Add an app on ${machineName}, or allow a task’s request here.`;
 }
-
-/** Why each grant is asked for, beside its name. */
-export const computerUseGrantPurpose: Readonly<Record<ComputerUseGrant, string>> = {
-  accessibility: "So agents can operate it.",
-  "screen-recording": "So agents can see the app.",
-};
-
-/** Seeing comes before operating, on the page and in System Settings. */
-export const computerUseGrantOrder: readonly ComputerUseGrant[] = [
-  "screen-recording",
-  "accessibility",
-];
 
 /**
  * No Mac in this deployment can do computer use yet. The desktop app is what
@@ -219,8 +183,8 @@ export type ComputerUseState =
   | { readonly detail: string; readonly kind: "unavailable" }
   | {
       readonly kind: "permission-required";
-      /** The macOS grants missing; empty on Windows and Linux, which never have them. */
-      readonly missing: readonly ComputerUseGrant[];
+      /** What macOS keeps off; empty on Windows and Linux, which have nothing of the kind. */
+      readonly missing: readonly MacPermission[];
       readonly permissions: ComputerUsePermissions | null;
       /** What a Windows or Linux computer needs, in its driver's words. */
       readonly detail?: string | undefined;
@@ -374,8 +338,7 @@ export function computerUseState(machine: MachineSummary): ComputerUseState {
   }
   if (report.state === "permission-required") {
     const permissions = report.permissions;
-    // Seeing comes before operating, on the page and in System Settings.
-    const missing: ComputerUseGrant[] = [];
+    const missing: MacPermission[] = [];
     if (permissions?.screenRecording !== "granted") missing.push("screen-recording");
     if (permissions?.accessibility !== "granted") missing.push("accessibility");
     return { kind: "permission-required", missing, permissions };
@@ -427,9 +390,7 @@ export function computerUseStatusLine(view: ComputerUseView, viewer: ComputerUse
           view.state.detail ?? "Computer use needs a setting changed on this computer.",
           viewer,
         );
-      return view.state.missing.length === 2
-        ? `Needs ${macosScreenRecordingLabel} and ${macosAccessibilityLabel}.`
-        : `Needs ${computerUseGrantLabel[view.state.missing[0] ?? "accessibility"]}.`;
+      return viewer.here ? `${offInMacos}.` : `${offInMacos}. ${turnOnFrom(viewer.machineName)}`;
     case "ready": {
       if (view.sessions.length > 0) {
         const held = new Map(
@@ -458,46 +419,18 @@ export interface ComputerUseDesktopRemedyStep {
   readonly title: string;
   readonly steps: string;
   /**
-   * Present when the desktop itself can raise the prompt that grants it — a Wayland portal's
-   * consent dialog — from a button on that computer: `permissions.request` with this pane asks
-   * the driver for exactly this remedy. Absent for what only the person's settings can change.
+   * What Turn on asks for on that computer, where its desktop has a prompt of its own: a Wayland
+   * portal's sharing question. Absent for what only the person's settings can change.
    */
-  readonly request?: ComputerUseDesktopRemedyRequest;
+  readonly turnOn?: readonly DevicePermissionKey[];
 }
-
-/** The button that asks the desktop for one remedy's own prompt, on the computer itself. */
-export interface ComputerUseDesktopRemedyRequest {
-  /** What `permissions.request` names: seeing (`screen-recording`) or operating (`accessibility`). */
-  readonly pane: ComputerUsePermissionPane;
-  readonly label: string;
-  readonly busyLabel: string;
-}
-
-/**
- * The remedies whose OS prompt a driver can raise on request: xdg-desktop-portal's consent
- * dialogs. The pane is the one part of the work each unblocks, which is how the driver picks it.
- */
-const desktopRemedyRequests: Partial<
-  Record<PermissionRemedyCode, ComputerUseDesktopRemedyRequest>
-> = {
-  "linux-portal-screencast": {
-    pane: "screen-recording",
-    label: "Open the sharing prompt",
-    busyLabel: "Opening…",
-  },
-  "linux-portal-remote-desktop": {
-    pane: "accessibility",
-    label: "Open the control prompt",
-    busyLabel: "Opening…",
-  },
-};
 
 /**
  * What a Windows or Linux driver's remedies ask of the person, in the order they matter. A
  * Mac's grants are its own steps (`missing`), so a macOS code is never listed here.
  */
 const desktopRemedySteps: Partial<
-  Record<PermissionRemedyCode, { readonly title: string; readonly steps: string }>
+  Record<PermissionRemedyCode, Omit<ComputerUseDesktopRemedyStep, "code">>
 > = {
   "desktop-session-locked": {
     title: "Unlock this computer",
@@ -536,11 +469,12 @@ const desktopRemedySteps: Partial<
     title: "Allow screen sharing",
     steps:
       "When the desktop asks whether Opensteer may share the screen, choose Share. It asks once each session.",
+    turnOn: ["screen-recording"],
   },
   "linux-portal-remote-desktop": {
-    title: "Allow remote control",
+    title: "View only on Wayland",
     steps:
-      "When the desktop asks whether Opensteer may control the screen, allow it so agents can operate apps.",
+      "Agents can see apps here but not use them: Wayland can’t tell when you take back your mouse. Sign in to an X11 session to let them.",
   },
   "linux-x11-xtest-unavailable": {
     title: "Turn on X11 input",
@@ -565,8 +499,7 @@ export function computerUseDesktopRemedies(
   const named = new Set(desktop.remedyCodes);
   return desktopRemedyOrder.flatMap((code) => {
     const step = desktopRemedySteps[code];
-    const request = desktopRemedyRequests[code];
-    return named.has(code) && step ? [{ code, ...step, ...(request ? { request } : {}) }] : [];
+    return named.has(code) && step ? [{ code, ...step }] : [];
   });
 }
 
@@ -718,7 +651,7 @@ export function computerUseMachineLine(machine: MachineSummary, hostConnected: b
       return "Not set up";
     case "permission-required":
       // A Windows or Linux computer needs a setting of its own desktop, never a macOS grant.
-      return computerUseOnDesktop(machine) ? "Needs permissions" : "Needs macOS permissions";
+      return computerUseOnDesktop(machine) ? "Needs permissions" : offInMacos;
     case "ready": {
       const sessions = machine.computerUse?.sessions ?? [];
       if (sessions.length === 0) {
@@ -969,28 +902,21 @@ function phoneUseMachineLine(machine: MachineSummary): string {
 }
 
 /**
- * Where a `computer.app.access` Request is answered. Mac approval happens on
- * that Mac; phone access is an owner command available from any client.
+ * What allowing a task's `computer.app.access` Request lets it do. Only a Mac is operated in the
+ * background: elsewhere acting takes the person's own mouse and keyboard, which they should know.
  */
-export function computerAppAccessApproval(input: {
+export function computerAppAccessNote(input: {
+  readonly access: IntegrationAccess;
   readonly definitionId: "android-phone" | "iphone-screen" | "macos-app";
-  readonly machines: readonly Pick<MachineSummary, "id" | "name">[];
-  readonly onThatMac: boolean;
   readonly deviceId: string;
-}): { readonly approveOn: string; readonly detail: string } {
-  const name = input.machines.find(({ id }) => id === input.deviceId)?.name;
-  if (isPhoneDisplayDefinitionId(input.definitionId)) {
-    const where = name ?? "that phone";
-    return {
-      approveOn: "Allow on this device",
-      detail: `You can give agents access to ${where} here.`,
-    };
-  }
-  const where = input.onThatMac ? "this Mac" : (name ?? "that Mac");
-  return {
-    approveOn: "Allow on this device",
-    detail: `You can give agents access to ${where} here.`,
-  };
+  readonly machines: readonly Pick<MachineSummary, "computerUse" | "id">[];
+}): string {
+  const machine = input.machines.find(({ id }) => id === input.deviceId);
+  return input.access === "read-write" &&
+    !isPhoneDisplayDefinitionId(input.definitionId) &&
+    machine?.computerUse?.desktop
+    ? "It will use your mouse and keyboard."
+    : `${computerUseAccessLabel[input.access]}.`;
 }
 
 /** What a Mac's computer use block reads beyond the machine the snapshot carries. */

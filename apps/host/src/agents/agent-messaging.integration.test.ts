@@ -85,9 +85,12 @@ integration("agent-to-agent messaging round trip", () => {
         throw new Error("Unexpected saved login");
       },
     },
-    machineFullDiskAccess: {
-      request: async () => {
-        throw new Error("Unexpected full access request");
+    needAsk: {
+      permission: async () => {
+        throw new Error("Unexpected permission request");
+      },
+      open: async () => {
+        throw new Error("Unexpected permission request");
       },
     },
     browser: {

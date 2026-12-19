@@ -1,14 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { DeviceIdSchema } from "./devices.js";
 import {
+  osPermissionNeed,
+  needPermission,
+  DeviceNeedSchema,
+  deviceNeedsKey,
+  type DevicePermissionsMap,
   DeviceFactsSchema,
   areAllDeviceNeedsMet,
   deviceFactsChanged,
+  devicePermissionsOff,
   emptyDeviceFacts,
+  fullDiskAccessOf,
   hasReportedDeviceFacts,
   isDeviceNeedMet,
   mergeDeviceFacts,
+  type DeviceFacts,
   type DeviceNeed,
+  type DevicePermissionKey,
 } from "./device-facts.js";
 import { createId } from "./ids.js";
 
@@ -159,5 +168,77 @@ describe("device-facts", () => {
     expect(hasReportedDeviceFacts(emptyDeviceFacts)).toBe(false);
     expect(hasReportedDeviceFacts({ permissions: {} })).toBe(false);
     expect(hasReportedDeviceFacts({ permissions: { accessibility: "granted" } })).toBe(true);
+  });
+
+  it("tells Messages' own switch from Opensteer's in words a released app can read", () => {
+    const device = { deviceId, deviceName: "Studio Mac" };
+    const messages = osPermissionNeed(device, "messages", "denied");
+    const files = osPermissionNeed(device, "full-disk-access", "denied");
+    expect(messages.permission).toBe("full-disk-access");
+    expect(needPermission(DeviceNeedSchema.parse(messages) as typeof messages)).toBe("messages");
+    expect(needPermission(files)).toBe("full-disk-access");
+    expect(deviceNeedsKey([messages])).not.toBe(deviceNeedsKey([files]));
+    const only = (permissions: DevicePermissionsMap) => ({
+      deviceId,
+      online: true,
+      asleep: false,
+      switches: {},
+      facts: { ...emptyDeviceFacts, permissions },
+    });
+    expect(isDeviceNeedMet(messages, only({ "full-disk-access": "granted" }))).toBe(false);
+    expect(isDeviceNeedMet(messages, only({ messages: "granted" }))).toBe(true);
+    expect(isDeviceNeedMet(files, only({ messages: "granted" }))).toBe(false);
+  });
+
+  it("goes on only once the device says every permission a task asked for is on", () => {
+    const need = (permission: DevicePermissionKey): DeviceNeed =>
+      osPermissionNeed({ deviceId, deviceName: "Studio Mac" }, permission, "denied");
+    const asked = [need("screen-recording"), need("accessibility")];
+    const met = (facts: DeviceFacts | null) =>
+      areAllDeviceNeedsMet(asked, {
+        deviceId,
+        online: true,
+        asleep: false,
+        switches: {},
+        facts,
+      });
+    expect(met({ permissions: { "screen-recording": "granted", accessibility: "granted" } })).toBe(
+      true,
+    );
+    expect(met({ permissions: { "screen-recording": "granted", accessibility: "denied" } })).toBe(
+      false,
+    );
+    expect(met({ permissions: { "screen-recording": "granted", accessibility: "unknown" } })).toBe(
+      false,
+    );
+    expect(met({ permissions: { "screen-recording": "granted" } })).toBe(false);
+    expect(met(null)).toBe(false);
+  });
+
+  it("calls a permission off only where the device has said so", () => {
+    const wanted = ["screen-recording", "accessibility", "automation", "contacts"] as const;
+    expect(
+      devicePermissionsOff(
+        { "screen-recording": "granted", accessibility: "needs_restart", automation: "unknown" },
+        wanted,
+      ),
+    ).toEqual(["accessibility"]);
+    expect(
+      devicePermissionsOff({ contacts: "requestable", accessibility: "denied" }, wanted),
+    ).toEqual(["accessibility", "contacts"]);
+    expect(devicePermissionsOff({}, wanted)).toEqual([]);
+    expect(devicePermissionsOff(null, wanted)).toEqual([]);
+  });
+
+  it("never takes the switch that reads Messages for the one files and commands use", () => {
+    expect(fullDiskAccessOf({ permissions: { messages: "granted" } })).toBeNull();
+    expect(
+      fullDiskAccessOf({ permissions: { messages: "granted", "full-disk-access": "denied" } }),
+    ).toBe(false);
+    expect(
+      fullDiskAccessOf({ permissions: { messages: "denied", "full-disk-access": "granted" } }),
+    ).toBe(true);
+    expect(fullDiskAccessOf({ permissions: { "full-disk-access": "unknown" } })).toBeNull();
+    expect(fullDiskAccessOf(null)).toBeNull();
   });
 });

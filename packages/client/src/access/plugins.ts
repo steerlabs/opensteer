@@ -1,4 +1,4 @@
-import type { AccessDecision, ToolScope } from "@opensteer/core";
+import type { AccessDecision, DevicePermissionsMap, ToolScope } from "@opensteer/core";
 import { toolPickerView, toolsSummary } from "./tools.js";
 import { agentPluginSelection } from "./agent-plugins.js";
 import { draftFromGrant, connectionGrant } from "../host/connected-agent-view.js";
@@ -11,6 +11,7 @@ import {
   type AgentConnection,
 } from "@opensteer/protocol";
 import { accessCopy as words, accessList } from "./copy.js";
+import { pluginOffOnDevice } from "./off-on-device.js";
 
 export function pluginSourceTarget(plugin: AccessPluginView, { source }: AccessPluginSourceView) {
   return { kind: "plugin", pluginId: plugin.pluginId, source } as const;
@@ -89,6 +90,9 @@ export function pluginAccessView(
   options: {
     setupDeviceId?: string;
     connections?: readonly AgentConnection[];
+    here?: string | null;
+    /** What a device's own system allows, as it last said. */
+    permissionsOf?: (deviceId: string) => DevicePermissionsMap | null | undefined;
   } = {},
 ) {
   const sources = plugin.sources.flatMap((item) => {
@@ -96,15 +100,21 @@ export function pluginAccessView(
     if (options.setupDeviceId && id !== options.setupDeviceId) return [];
     const { off, ...rule } = pluginSourceRule(view, plugin, item);
     const { target, decision } = rule;
-    const needs = decision === "refuse" ? null : item.needs;
-    // Only a permission the device's own setup grants leads there; an update need is just said.
-    const needsPermission = needs?.kind === "permission";
     return [
       {
         ...rule,
         key: accessTargetKey(target),
         title: item.name,
-        detail: decision === "refuse" ? null : toolsSummary(plugin, item.tools),
+        ...pluginOffOnDevice(
+          {
+            summary: rule.summary,
+            detail: decision === "refuse" ? null : toolsSummary(plugin, item.tools),
+          },
+          plugin,
+          { decision, tools: item.tools },
+          id ? options.permissionsOf?.(id) : null,
+          { name: item.name, here: id !== null && id === options.here },
+        ),
         note: off ? words.sourceOff(item.name) : decision === "ask" ? words.ask : null,
         link: off
           ? {
@@ -112,8 +122,7 @@ export function pluginAccessView(
               destination: { page: "device", deviceId: off.deviceId } as const,
             }
           : null,
-        needs,
-        needsPermission,
+        needs: decision === "refuse" ? null : item.needs,
         picker: decision === "refuse" ? null : toolPickerView(plugin, item.tools),
         changeTools: (tools: ToolScope): AccessChange => ({ ...target, tools }),
         agents: item.agents,

@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import {
   accessCopy as words,
@@ -8,7 +8,6 @@ import {
   filesView,
   readAppPage,
   type AccessDeviceView,
-  type AccessDestination,
   type InstalledAppPage,
 } from "@opensteer/client/access";
 import { createClientRead } from "@opensteer/client/reads";
@@ -17,7 +16,12 @@ import { canRespondToRequests } from "@opensteer/client/host";
 import { useShell } from "../app-shell.js";
 import { AppMark } from "../computer-apps/app-icons.js";
 import { ComputerUseSessionRow } from "../computer-apps/computer-use-section.js";
-import { useHereId } from "../computers/here.js";
+import {
+  TurnOnButton,
+  useDesktopPermissions,
+  useIsHere,
+  usePermissionsOf,
+} from "../devices/device-permissions.js";
 import { deviceRoute } from "../devices/device-routes.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
@@ -46,22 +50,17 @@ import { DevicePluginRules } from "./plugins.js";
 
 type DeviceProps = { editor: Editor; device: AccessDeviceView };
 
-export function DeviceRules({
-  editor,
-  device,
-  setup,
-  remedy,
-}: {
-  setup?: (to: AccessDestination) => void;
-  remedy?: ReactNode;
-} & DeviceProps) {
-  const here = useHereId();
+export function DeviceRules({ editor, device }: DeviceProps) {
+  const here = useIsHere();
   const { snapshot } = useShell();
+  const desktop = useDesktopPermissions();
+  const permissionsOf = usePermissionsOf();
   const policy = snapshot.machines.find((m) => m.id === device.deviceId)?.access?.policy;
   const page = deviceAccessView(editor.view, device, {
-    here,
+    here: here(device.deviceId) ? device.deviceId : null,
     browser: policy?.browser !== false,
-    setup: !!setup,
+    computerUseOff: desktop?.computerUseOff,
+    permissions: permissionsOf(device.deviceId),
   });
   const p = page.preset;
   return (
@@ -97,36 +96,21 @@ export function DeviceRules({
       ) : null}
       {page.rows.length ? (
         <div className="card">
-          {page.rows.map(({ destination, ...row }) => (
+          {page.rows.map((row) => (
             <RuleRow
-              key={row.title}
-              {...row}
-              mark={
-                <Icon
-                  name={
-                    destination?.page === "apps"
-                      ? "cursor"
-                      : destination?.page === "plugins"
-                        ? "puzzle"
-                        : "folder"
-                  }
-                />
-              }
-              {...(destination
-                ? setup
-                  ? { onClick: () => setup(destination) }
-                  : { to: accessPath(destination) }
-                : {})}
-            />
+              key={row.id}
+              title={row.title}
+              detail={row.detail}
+              summary={row.summary}
+              mark={<Icon name={rowIcons[row.id]} />}
+              {...(row.destination ? { to: accessPath(row.destination) } : {})}
+            >
+              {row.turnOn ? <TurnOnButton name={row.title} permissions={row.turnOn} /> : null}
+            </RuleRow>
           ))}
         </div>
       ) : null}
       {page.browser ? <p className="settings-footnote">{page.browser}</p> : null}
-      {page.needs ? (
-        <div className="card rule-needs">
-          <SettingsRow {...page.needs} action={remedy} />
-        </div>
-      ) : null}
       {page.who ? (
         <p className="settings-footnote">
           {page.who.note} <RuleLink to={page.who.destination}>{page.who.label}</RuleLink>
@@ -136,10 +120,12 @@ export function DeviceRules({
   );
 }
 
+const rowIcons = { apps: "cursor", files: "folder", plugins: "puzzle" } as const;
+
 export function DeviceRulePage({ page }: { page: "apps" | "files" | "plugins" }) {
   const { deviceId } = useParams();
   const { hostClient, snapshot } = useShell();
-  const here = useHereId();
+  const isHere = useIsHere();
   const machine = snapshot.machines.find((m) => m.id === deviceId);
   return (
     <div className="device-page">
@@ -170,7 +156,7 @@ export function DeviceRulePage({ page }: { page: "apps" | "files" | "plugins" })
                 {page === "apps" ? (
                   <ComputerRules editor={editor} device={device} />
                 ) : (
-                  <FileRules editor={editor} device={device} local={here === deviceId} />
+                  <FileRules editor={editor} device={device} local={isHere(deviceId)} />
                 )}
               </>
             );

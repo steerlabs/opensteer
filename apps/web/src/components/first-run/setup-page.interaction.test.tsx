@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { accessRead } from "@opensteer/client/access";
 import type { ThreadPlacementOption } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
+import { desktopWithPermissions } from "../devices/device-permissions.test-support.js";
 import type { AddHarnessAccount } from "../account-sign-in-dialog.js";
 import { HomeSetupStep } from "../devices/home-setup-step.js";
 import { SetupPage } from "./setup-page.js";
@@ -255,7 +256,7 @@ function moreAi(): HTMLButtonElement {
   return found;
 }
 
-function desktopBridge(overrides: Record<string, unknown> = {}) {
+function desktopBridge(permission: "granted" | "denied" = "denied") {
   const access = {
     account: { available: true, status: "signed-in" },
     deployments: [],
@@ -264,10 +265,11 @@ function desktopBridge(overrides: Record<string, unknown> = {}) {
   return {
     access,
     bridge: {
-      computerUsePermissionsGet: vi.fn(async () => ({
-        accessibility: "denied",
-        screenRecording: "denied",
-      })),
+      ...desktopWithPermissions({
+        accessibility: permission,
+        "full-disk-access": "denied",
+        "screen-recording": permission,
+      }).bridge,
       getDeploymentAccessSnapshot: vi.fn(async () => access),
       linkPersonal: vi.fn(async () => undefined),
       onDeploymentAccessSnapshotChanged: vi.fn((listener: (snapshot: unknown) => void) => {
@@ -275,7 +277,6 @@ function desktopBridge(overrides: Record<string, unknown> = {}) {
         return () => state.accessListeners.delete(listener);
       }),
       onPasswordsStatusChanged: vi.fn(() => () => undefined),
-      openComputerUsePermissionsPanel: vi.fn(async () => ({ opened: true })),
       openExternalUrl: vi.fn(async () => ({ opened: true })),
       openNotificationSettings: vi.fn(async () => undefined),
       passwordsOpen: vi.fn(async () => undefined),
@@ -285,9 +286,7 @@ function desktopBridge(overrides: Record<string, unknown> = {}) {
       tailscaleShare: vi.fn(),
       tailscaleStatus: vi.fn(async () => ({ state: "not-installed" })),
       testNotification: vi.fn(async () => ({ outcome: "sent" })),
-      checkFullDiskAccess: vi.fn(async () => ({ granted: false })),
       unlinkPersonal: vi.fn(),
-      ...overrides,
     },
   };
 }
@@ -521,17 +520,12 @@ it("goes straight from the AI step into Home on a Mac without up-front permissio
 });
 
 /** The computer the agents run on, with a Home that keeps access rules. */
-async function onHomeWithRules(grants: "granted" | "denied") {
+async function onHomeWithRules(permission: "granted" | "denied") {
   const host = new MockHostClient({ accessRulesAvailable: true, latencyMs: 0 });
   await host.load();
   (shell as { hostClient: unknown }).hostClient = host;
   (shell as { snapshot: unknown }).snapshot = host.getSnapshot();
-  const { access, bridge } = desktopBridge({
-    computerUsePermissionsGet: vi.fn(async () => ({
-      accessibility: grants,
-      screenRecording: grants,
-    })),
-  });
+  const { access, bridge } = desktopBridge(permission);
   onThisMac(bridge, access);
   localStorage.setItem(`opensteer.setup.v1:${shell.snapshot.deploymentId}`, "permissions");
   await mount();
@@ -743,8 +737,8 @@ it("stops when a change made on another device lands as Continue is pressed, and
   });
 });
 
-it("asks macOS for Computer Use after Continue only while it is still missing", async () => {
-  await onHomeWithRules("denied");
+it("offers to turn on Computer Use after Continue while macOS keeps it off, and can be skipped", async () => {
+  const { bridge } = await onHomeWithRules("denied");
   await act(async () => button("Continue").click());
   await act(async () => {
     await vi.waitFor(() => expect(container.textContent).toContain("Allow Computer Use"), loaded);
@@ -756,7 +750,8 @@ it("asks macOS for Computer Use after Continue only while it is still missing", 
   await act(async () => {
     await vi.waitFor(() => expect(container.textContent).toContain("Allow Computer Use"), loaded);
   });
-  await act(async () => button("Continue").click());
+  expect(bridge.turnOnPermissions).not.toHaveBeenCalled();
+  await act(async () => button("Skip for now").click());
   expect(homeNext).toHaveBeenCalledTimes(1);
 });
 
@@ -970,11 +965,16 @@ it("keeps what was chosen for this computer's plugins whichever preset is picked
   });
 });
 
+const turnOnOffered = () =>
+  [...container.querySelectorAll("button")].some(
+    (element) => element.textContent === "Turn on" && !element.disabled,
+  );
+
 it("asks macOS for nothing while it can't read what this computer allows", async () => {
   const { host } = await onHomeWithRules("denied");
   await act(async () => button("Continue").click());
   await act(async () => {
-    await vi.waitFor(() => expect(container.textContent).toContain("Open System Settings"), loaded);
+    await vi.waitFor(() => expect(turnOnOffered()).toBe(true), loaded);
   });
   const reads = vi.spyOn(host, "getAccess").mockRejectedValue(new Error("No answer"));
   await act(async () => accessRead(host).refresh());
@@ -982,7 +982,7 @@ it("asks macOS for nothing while it can't read what this computer allows", async
     await vi.waitFor(() => expect(button("Try again")).toBeTruthy(), loaded);
   });
   expect(container.textContent).toContain("Allow Computer Use");
-  expect(container.textContent).not.toContain("Open System Settings");
+  expect(turnOnOffered()).toBe(false);
   // Nor while a retry hasn't answered yet.
   let fail = () => undefined as void;
   reads.mockImplementation(
@@ -990,7 +990,7 @@ it("asks macOS for nothing while it can't read what this computer allows", async
   );
   await act(async () => button("Try again").click());
   expect(container.textContent).toContain("Allow Computer Use");
-  expect(container.textContent).not.toContain("Open System Settings");
+  expect(turnOnOffered()).toBe(false);
   await act(async () => fail());
   await act(async () => {
     await vi.waitFor(() => expect(button("Try again")).toBeTruthy(), loaded);
@@ -998,7 +998,7 @@ it("asks macOS for nothing while it can't read what this computer allows", async
   reads.mockRestore();
   await act(async () => button("Try again").click());
   await act(async () => {
-    await vi.waitFor(() => expect(container.textContent).toContain("Open System Settings"), loaded);
+    await vi.waitFor(() => expect(turnOnOffered()).toBe(true), loaded);
   });
 });
 
@@ -1015,10 +1015,7 @@ it("offers no macOS permission once the Home stops listing this computer", async
   });
   await act(async () => accessRead(host).refresh());
   await act(async () => {
-    await vi.waitFor(
-      () => expect(container.textContent).not.toContain("Open System Settings"),
-      loaded,
-    );
+    await vi.waitFor(() => expect(turnOnOffered()).toBe(false), loaded);
   });
   expect(container.textContent).toContain("What can agents use on this computer?");
 });
