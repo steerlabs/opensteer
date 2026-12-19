@@ -1,7 +1,13 @@
 import { useEffect, useRef } from "react";
 import type { DesktopForwardedKey, DesktopPersonalTabCommand } from "@opensteer/protocol/desktop";
 import { useLocation, useNavigate } from "react-router";
-import { tabAtShortcut, tabBeside, taskList, type HostClient } from "@opensteer/client/host";
+import {
+  workspaceBrowsers,
+  tabAtShortcut,
+  tabBeside,
+  taskList,
+  type HostClient,
+} from "@opensteer/client/host";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { fromLivePage, typingTarget } from "../../ui-utils.js";
 import { Dialog } from "../dialog.js";
@@ -298,7 +304,7 @@ export function useWorkspaceShortcuts({
           void act(
             hostClient,
             { label: "reopen the tab", done: "reopened", happened: "the tab reopened" },
-            () => hostClient.reopenTab(),
+            () => workspaceBrowsers(hostClient).reopenTab(),
           ).then((tab) => show({ kind: "tab", tabId: tab.tabId }), toastFailure(toast));
           return;
         }
@@ -350,9 +356,10 @@ export function useWorkspaceShortcuts({
             return false;
           const tabId = destinationPlaceKey(selection.destination);
           if (hostClient.getSnapshot().tabs.get(tabId)?.kind !== "page") return false;
-          const viewer = hostClient.tabViewer(tabId);
+          const controller = workspaceBrowsers(hostClient).forTab(tabId);
+          const viewer = controller.tabViewer(tabId);
           if (viewer?.kind !== "page") return false;
-          const url = hostClient.browserViewerSurface(viewer.sessionId, tabId)?.url;
+          const url = controller.getSnapshot(viewer.sessionId, tabId)?.url;
           if (!url || !/^https?:\/\//iu.test(url)) return false;
           void copyLink(url, toast);
           break;

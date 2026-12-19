@@ -19,6 +19,8 @@ import { DeviceIdSchema } from "@opensteer/core";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import {
+  workspaceBrowsers,
+  browserCapabilities,
   approvedAppItemKey,
   everyProfile,
   machineSelfRunnerId,
@@ -156,18 +158,21 @@ export function openWorkspaceWebLink(
   }
   const show = nav.beginPlaceOperation({ address: url });
   const release = preconnectPage(hostClient, target, hereId);
-  void hostClient.openTab(target, { typed: true }).then(
-    (tab) => {
-      if (!show.standing()) release?.();
-      show({ kind: "tab", tabId: tab.tabId });
-    },
-    // The start page explains a refusal and offers its way through (a computer, a profile);
-    // an outcome it cannot know is never repeated, only kept for the person to send again.
-    (error: unknown) => {
-      release?.();
-      show.launcher({ address: url, open: classifyClientFailure(error).kind === "rejection" });
-    },
-  );
+  void workspaceBrowsers(hostClient)
+    .forTarget(target)
+    .openTab(target, { typed: true })
+    .then(
+      (tab) => {
+        if (!show.standing()) release?.();
+        show({ kind: "tab", tabId: tab.tabId });
+      },
+      // The start page explains a refusal and offers its way through (a computer, a profile);
+      // an outcome it cannot know is never repeated, only kept for the person to send again.
+      (error: unknown) => {
+        release?.();
+        show.launcher({ address: url, open: classifyClientFailure(error).kind === "rejection" });
+      },
+    );
 }
 
 /* ---- New tab ---- */
@@ -667,8 +672,10 @@ export const StartPage = memo(function StartPage({
       cancelPreconnect.current = preconnectPage(hostClient, target, localMachineId);
       const tab =
         action.kind === "open-tab"
-          ? await hostClient.openTab(target)
-          : await hostClient.openTab(target, { typed: result.kind === "address" });
+          ? await workspaceBrowsers(hostClient).forTarget(target).openTab(target)
+          : await workspaceBrowsers(hostClient)
+              .forTarget(target)
+              .openTab(target, { typed: result.kind === "address" });
       if (!show.standing()) cancelPreconnect.current?.();
       cancelPreconnect.current = undefined;
       show({ kind: "tab", tabId: tab.tabId });
@@ -832,7 +839,9 @@ export const StartPage = memo(function StartPage({
                 <span className="start-page__refusal-actions">
                   {orderDevices(
                     snapshot.browserPlacements
-                      .filter((placement) => placement.available)
+                      .filter(
+                        (placement) => placement.available && browserCapabilities(placement).guest,
+                      )
                       .map((placement) => ({
                         ...placement,
                         id: placement.runnerId,
@@ -926,6 +935,10 @@ export const StartPage = memo(function StartPage({
       {pickerOpen && pickerRef.current ? (
         <BrowseWithMenu
           anchor={pickerRef.current}
+          extraProfiles={
+            snapshot.browserPlacements.length === 0 ||
+            snapshot.browserPlacements.some((p) => browserCapabilities(p).extraProfiles)
+          }
           choice={choice}
           firstRun={firstRun}
           onAddProfile={() => manageProfiles(true)}
@@ -1402,6 +1415,7 @@ function moveBetweenTiles(from: HTMLElement, key: string, root: HTMLElement | nu
 
 function BrowseWithMenu({
   anchor,
+  extraProfiles,
   choice,
   firstRun,
   onAddProfile,
@@ -1414,6 +1428,7 @@ function BrowseWithMenu({
   readonly choice: BrowserIdentityChoice;
   readonly firstRun: boolean;
   readonly onAddProfile: () => void;
+  readonly extraProfiles: boolean;
   readonly onClose: () => void;
   readonly onManage: () => void;
   readonly onPick: (identity: BrowserIdentityChoice) => void;
@@ -1453,15 +1468,19 @@ function BrowseWithMenu({
         })}
       </div>
       <div className="picker__section">
-        <button className="picker__row" onClick={onAddProfile} role="menuitem" type="button">
-          <span className="picker__check picker__check--icon">
-            <Icon name="plus" />
-          </span>
-          <span className="picker__label-stack">
-            <span className="picker__label">Add profile…</span>
-            {firstRun ? <span className="picker__detail">Or use your Chrome sign-ins</span> : null}
-          </span>
-        </button>
+        {extraProfiles ? (
+          <button className="picker__row" onClick={onAddProfile} role="menuitem" type="button">
+            <span className="picker__check picker__check--icon">
+              <Icon name="plus" />
+            </span>
+            <span className="picker__label-stack">
+              <span className="picker__label">Add profile…</span>
+              {firstRun ? (
+                <span className="picker__detail">Or use your Chrome sign-ins</span>
+              ) : null}
+            </span>
+          </button>
+        ) : null}
         {firstRun ? null : (
           <button className="picker__row" onClick={onManage} role="menuitem" type="button">
             <span className="picker__check picker__check--icon">
