@@ -23,7 +23,16 @@ export function embeddedMediaType(path: string) {
 export const isPlayableMedia = (type: string) =>
   Object.values<string>(transcriptMediaTypes).includes(type);
 export const visualCsp =
-  "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+  "sandbox allow-scripts allow-forms; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+
+/** The reading column on a computer, and the height a frame holds until its page reports one. */
+export const VISUAL_DESKTOP_WIDTH = 724;
+export const VISUAL_DEFAULT_HEIGHT = 320;
+/** What an agent may ask for, and how much of a page a screenshot shows. */
+export const VISUAL_MIN_HEIGHT = 80;
+export const VISUAL_MAX_HEIGHT = 2000;
+/** A frame fits its page up to here. It only stops a page that grows with its own frame. */
+export const VISUAL_MAX_FIT_HEIGHT = 20_000;
 
 /** Frames have no application bridge. Only accept constrained presentation events. */
 export function visualEvent(value: unknown) {
@@ -36,8 +45,9 @@ export function visualEvent(value: unknown) {
   )
     return {
       type: "height" as const,
-      height: Math.max(80, Math.min(2000, Math.ceil(value.height))),
+      height: Math.max(VISUAL_MIN_HEIGHT, Math.min(VISUAL_MAX_FIT_HEIGHT, Math.ceil(value.height))),
     };
+  if (value.type === "visual-escape") return { type: "escape" as const };
   if (
     value.type === "visual-link" &&
     "url" in value &&

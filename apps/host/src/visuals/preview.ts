@@ -1,11 +1,26 @@
 import { OpensteerError } from "@opensteer/core";
-import { visualCsp } from "@opensteer/shared/transcriptMedia";
+import {
+  VISUAL_DEFAULT_HEIGHT,
+  VISUAL_DESKTOP_WIDTH,
+  VISUAL_MAX_HEIGHT,
+  VISUAL_MIN_HEIGHT,
+  visualCsp,
+} from "@opensteer/shared/transcriptMedia";
+import { visualTheme } from "@opensteer/shared/visualTheme";
+import { visualFrame } from "./frame.js";
+import { composeVisual, visualHeightExpression } from "./runtime.js";
 
-/** A fresh, sandboxed browser. No personal browser context or network access. */
+// Adapted from T3 Code, MIT, Copyright (c) 2026 T3 Tools Inc. See THIRD_PARTY_NOTICES.md.
+const settled =
+  "document.fonts.ready.then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))";
+
+/**
+ * The document a conversation is served, on the conversation's ground. A fresh, sandboxed
+ * browser: no personal browser context or network access.
+ */
 export async function previewVisual(
   html: string,
-  width = 728,
-  theme: "light" | "dark" = "light",
+  width = VISUAL_DESKTOP_WIDTH,
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
@@ -17,6 +32,7 @@ export async function previewVisual(
     args: [
       "--disable-background-networking",
       "--disable-extensions",
+      "--hide-scrollbars",
       "--host-resolver-rules=MAP * ~NOTFOUND",
     ],
   };
@@ -39,7 +55,7 @@ export async function previewVisual(
     signal?.throwIfAborted();
     const context = await browser.newContext({
       viewport: { width, height: 600 },
-      colorScheme: theme,
+      colorScheme: "dark",
       acceptDownloads: false,
       offline: true,
     });
@@ -56,18 +72,25 @@ export async function previewVisual(
         ? route.fulfill({
             contentType: "text/html",
             headers: { "content-security-policy": visualCsp },
-            body: html,
+            body: visualFrame(composeVisual(html)),
           })
         : route.abort(),
     );
     await page.goto(url, { timeout: 6000 });
-    const dimensions = (await page.evaluate(
-      `(async()=>{await document.fonts.ready; return {contentHeight:Math.ceil(Math.max(document.body.scrollHeight,document.body.getBoundingClientRect().height)),missingImages:[...document.images].filter(i=>!i.naturalWidth).map(i=>i.alt||"Image").slice(0,20)}})()`,
+    // The document is transparent, so it stands on the ground it will have in the conversation.
+    await page.evaluate(
+      `document.documentElement.style.background=${JSON.stringify(visualTheme["--background"])}`,
+    );
+    const visual = page.mainFrame().childFrames()[0]!;
+    await visual.evaluate(settled);
+    const dimensions = (await visual.evaluate(
+      `({contentHeight:${visualHeightExpression(VISUAL_DEFAULT_HEIGHT)},missingImages:[...document.images].filter(i=>!i.naturalWidth).map(i=>i.alt||"Image").slice(0,20)})`,
     )) as { contentHeight: number; missingImages: string[] };
     await page.setViewportSize({
       width,
-      height: Math.min(2000, Math.max(80, dimensions.contentHeight)),
+      height: Math.min(VISUAL_MAX_HEIGHT, Math.max(VISUAL_MIN_HEIGHT, dimensions.contentHeight)),
     });
+    await visual.evaluate(settled);
     const shot = await page.screenshot({ type: "png", animations: "disabled", timeout: 6000 });
     const diagnostics = { ...dimensions, width, consoleMessages: messages };
     return {

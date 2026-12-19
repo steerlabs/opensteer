@@ -70,6 +70,7 @@
     "apps": "workspace:*"
   },
   "devDependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
     "@opensteer/agent-phone-setup": "workspace:*",
     "@opensteer/browser-runtime-core": "workspace:*",
     "@opensteer/browser-source-wire": "workspace:*",

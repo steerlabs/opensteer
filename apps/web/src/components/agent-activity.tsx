@@ -171,6 +171,7 @@ import { replyParts, type ReplyPart } from "@opensteer/shared/markdown";
 import {
   TranscriptHostClientContext,
   MessageAttachments,
+  visualMessageTitle,
 } from "./attachments/message-attachments.js";
 import { CopyMark } from "./copy-mark.js";
 import type { MarkdownProfile } from "./markdown.js";
@@ -660,7 +661,10 @@ export const AgentTranscript = memo(function AgentTranscript({
       setFocusedRowKey((current) => (current === key ? current : key));
     };
     const onFocusOut = (event: FocusEvent) => {
-      const next = (event.relatedTarget as HTMLElement | null)?.closest<HTMLElement>(
+      // It went into a frame, a visual open over the window among them, or to another window:
+      // the row is still the one being used.
+      if (event.relatedTarget === null) return;
+      const next = (event.relatedTarget as HTMLElement).closest<HTMLElement>(
         "[data-transcript-row]",
       );
       const key = next && node.contains(next) ? (next.dataset.transcriptRow ?? null) : null;
@@ -1445,7 +1449,9 @@ function ReplyBubble({
   const activity = useContext(ActivityOfTurn).get(turnKey ?? "");
   const activityPanelId = useOwnedActivity(turnKey);
   const [menuOpen, setMenuOpen] = useState(false);
-  const parts = useMemo(() => replyParts(message.body), [message.body]);
+  const visualTitle = visualMessageTitle(client, message);
+  const words = visualTitle === null ? message.body : "";
+  const parts = useMemo(() => replyParts(words), [words]);
   // More stays in view while what it opened is open.
   const holding = menuOpen || activityPanelId !== null;
   const className = ["reply", arrived ? "reply--arrived" : "", holding ? "reply--menu" : ""]
@@ -1478,10 +1484,13 @@ function ReplyBubble({
             streaming={message.streaming === true && index === parts.length - 1}
           />
         ))}
-        {parts.length === 0 ? <div className="reply__line">{more}</div> : null}
+        {parts.length === 0 && visualTitle === null ? (
+          <div className="reply__line">{more}</div>
+        ) : null}
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
-        <MessageAttachments attachments={message.attachments ?? []} />
+        <MessageAttachments attachments={message.attachments ?? []} visualTitle={visualTitle} />
+        {visualTitle === null ? null : <div className="reply__marks">{more}</div>}
       </div>
     </TranscriptRunContext.Provider>
   );
@@ -2190,10 +2199,11 @@ function Reply({
   const { threadId } = useContext(Speakers);
   const message = useTranscriptMessage(client, threadId, preview, true);
   const streaming = wasStreaming || message.streaming === true;
+  const visualTitle = visualMessageTitle(client, message);
   return (
     <TranscriptRunContext.Provider value={message.runId ?? null}>
       <div aria-busy={streaming} className="msg--assistant__body" data-message-id={message.id}>
-        {message.body ? (
+        {message.body && visualTitle === null ? (
           <Suspense
             fallback={<p className="md-prose md-prose--plain">{readableMarkdown(message.body)}</p>}
           >
@@ -2203,8 +2213,8 @@ function Reply({
         {streaming ? <span aria-hidden className="stream-caret" /> : null}
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
-        <MessageAttachments attachments={message.attachments ?? []} />
-        {copyable && !streaming && message.body.trim() ? (
+        <MessageAttachments attachments={message.attachments ?? []} visualTitle={visualTitle} />
+        {copyable && !streaming && visualTitle === null && message.body.trim() ? (
           <div className="msg--assistant__marks">
             <CopyMark label="Copy reply" text={message.body} />
           </div>

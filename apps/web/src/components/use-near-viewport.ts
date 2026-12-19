@@ -14,7 +14,9 @@ export function useNearViewport(ref: RefObject<HTMLElement | null>): boolean {
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) setNear(true);
       },
-      { rootMargin: "100% 0px" },
+      // The root's margin reaches past the window alone. A transcript clips its rows at its own
+      // scrollport, which only `scrollMargin` reaches past; a browser without it ignores it.
+      { rootMargin: "100% 0px", scrollMargin: "100% 0px" },
     );
     observer.observe(element);
     return () => observer.disconnect();

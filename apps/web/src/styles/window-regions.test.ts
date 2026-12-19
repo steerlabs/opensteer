@@ -181,6 +181,9 @@ describe("layers over the window", () => {
     "sidebar-scrim": "the drawer's scrim",
     // The voice cursor's glide is a picture the pointer passes through.
     "voice-glide": "a picture",
+    // An open visual stays where it is in the document, since a frame that moves reloads. The
+    // titlebars stand down with it (visuals.css).
+    "transcript-visual__layer--open": "in the browser's top layer",
   };
 
   test("every fixed layer is drawn through WindowLayer", () => {

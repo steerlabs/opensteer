@@ -36,6 +36,7 @@ import { mockComputerUseToolRefs, mockComputerUseTurn, withToolStep } from "@ope
 import { MockHostClient } from "@opensteer/client/mock";
 import { scopedTranscriptFixture } from "@opensteer/client/test-support";
 import { ThreadIdSchema } from "@opensteer/core";
+import { visualMediaType } from "@opensteer/shared/transcriptMedia";
 import {
   TranscriptAppTabsContext,
   TranscriptSurfacesContext,
@@ -234,7 +235,8 @@ vi.mock("../ui/copy-mark.js", () => ({
   ),
 }));
 vi.mock("./attachment-views.js", async () => ({
-  MessageAttachments: () => null,
+  MessageAttachments: (props: { attachments: readonly unknown[]; title?: string }) =>
+    props.attachments.length === 0 ? null : <i data-attachments-title={props.title} />,
   TranscriptHostClientContext: (await import("react")).createContext<
     import("@opensteer/client/host").HostClient | null
   >(null),
@@ -562,6 +564,61 @@ describe("native transcript prose", () => {
     expect(copied()).toEqual([answer.body]);
   });
 
+  it.each([
+    ["a task", false],
+    ["a conversation", true],
+  ])(
+    "names a visual by its message's words in %s, and never draws them",
+    (_place, conversation) => {
+      const { container, render } = setup(conversation);
+      const message: MessageEntry = {
+        ...note,
+        direct: true,
+        author: {
+          kind: "agent",
+          displayName: "Opensteer",
+          threadId: createId("thread"),
+          runId: createId("run"),
+        },
+        body: "Revenue by region",
+        attachments: [
+          {
+            type: "artifact",
+            artifactId: createId("attachment"),
+            name: "Revenue by region.html",
+            mediaType: visualMediaType,
+            sizeBytes: 12,
+          },
+        ],
+      };
+      const mediaClient = (transcriptMediaAvailable: boolean) =>
+        ({ getSnapshot: () => ({ transcriptMediaAvailable }) }) as unknown as HostClient;
+      render([message], {}, true, (row) => (
+        <TranscriptHostClientContext value={mediaClient(true)}>{row}</TranscriptHostClientContext>
+      ));
+      expect(
+        container.querySelector("[data-attachments-title]")?.getAttribute("data-attachments-title"),
+      ).toBe("Revenue by region");
+      expect(container.textContent).not.toContain("Revenue by region");
+      expect(container.querySelector('[data-copy="Revenue by region"]')).toBeNull();
+      // Its words are gone from a conversation, but not what could be done by holding them.
+      expect(container.querySelector("[data-message-more]") !== null).toBe(conversation);
+      // When the Host cannot serve media, the message keeps its words beside the fallback file chip.
+      render([message], {}, true, (row) => (
+        <TranscriptHostClientContext value={mediaClient(false)}>{row}</TranscriptHostClientContext>
+      ));
+      expect(container.textContent).toContain("Revenue by region");
+      render(
+        [{ ...message, attachments: [{ ...message.attachments![0]!, mediaType: "text/csv" }] }],
+        {},
+        true,
+        (row) => (
+          <TranscriptHostClientContext value={mediaClient(true)}>{row}</TranscriptHostClientContext>
+        ),
+      );
+      expect(container.textContent).toContain("Revenue by region");
+    },
+  );
   it("windows a long open trace and reveals its earlier rows", () => {
     const { container, render } = setup();
     const notes = Array.from({ length: 32 }, (_, i) => ({

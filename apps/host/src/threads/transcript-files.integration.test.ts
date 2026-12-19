@@ -680,11 +680,16 @@ it("renders from a live task path once, then serves the immutable sandboxed atta
     f.assets.register(app);
     const served = await app.inject(asset.url);
     expect(served.statusCode).toBe(200);
-    expect(served.headers["content-security-policy"]).toContain("sandbox allow-scripts;");
+    expect(served.headers["content-security-policy"]).toContain(
+      "sandbox allow-scripts allow-forms;",
+    );
     expect(served.headers["content-security-policy"]).toContain("connect-src 'none'");
     expect(served.headers["content-security-policy"]).toContain("frame-ancestors 'self'");
     expect(served.headers["x-frame-options"]).toBeUndefined();
-    expect(served.body).toContain('sandbox="allow-scripts"');
+    expect(served.body).toContain('sandbox="allow-scripts allow-forms"');
+    // The stored page has only a marker; its theme and frame bridge come with each response.
+    expect(served.body).toContain("opensteer-visual-theme");
+    expect(served.body).toContain("visual-escape");
     expect(served.body).toContain("original");
     const partial = await app.inject({ url: asset.url, headers: { range: "bytes=0-12" } });
     expect(partial.statusCode).toBe(200);

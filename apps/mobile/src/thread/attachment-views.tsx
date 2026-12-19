@@ -1,5 +1,6 @@
 import { visualMediaType, isPlayableMedia } from "@opensteer/shared/transcriptMedia";
 import { TranscriptMedia } from "../markdown/transcript-media.js";
+import { TranscriptVisual } from "../markdown/transcript-visual.js";
 import { attachmentDetail } from "@opensteer/client/composer-shelf";
 import { clientIssue, clientIssueActions } from "@opensteer/client/feedback";
 import type { HostClient } from "@opensteer/client/host";
@@ -29,6 +30,8 @@ export const TranscriptHostClientContext = createContext<HostClient | null>(null
 export function MessageAttachments(props: {
   readonly align?: "start" | "end";
   readonly attachments: readonly ArtifactContentPart[];
+  /** The message's words, which name its visual rather than standing above it. */
+  readonly title?: string;
 }): ReactNode {
   const client = useContext(TranscriptHostClientContext);
   if (props.attachments.length === 0) return null;
@@ -36,10 +39,18 @@ export function MessageAttachments(props: {
     <View style={[styles.sent, props.align === "start" && styles.start]}>
       {props.attachments.map((part) => {
         const id = AttachmentIdSchema.safeParse(part.artifactId).data;
-        return id &&
-          (part.mediaType === visualMediaType || isPlayableMedia(part.mediaType)) &&
-          !(part.mediaType === "application/pdf" && Platform.OS === "android") &&
-          client?.getSnapshot().transcriptMediaAvailable ? (
+        const shown = id !== undefined && client?.getSnapshot().transcriptMediaAvailable === true;
+        if (shown && part.mediaType === visualMediaType)
+          return (
+            <TranscriptVisual
+              key={part.artifactId}
+              source={{ kind: "attachment", attachmentId: id }}
+              title={props.title?.trim() || part.name}
+            />
+          );
+        return shown &&
+          isPlayableMedia(part.mediaType) &&
+          !(part.mediaType === "application/pdf" && Platform.OS === "android") ? (
           <View key={part.artifactId} style={{ width: "100%", gap: space[6] }}>
             <TranscriptMedia
               title={part.name}
@@ -48,7 +59,7 @@ export function MessageAttachments(props: {
                 attachmentId: id,
               }}
             />
-            {part.mediaType !== visualMediaType && <SentChip client={client} part={part} />}
+            <SentChip client={client} part={part} />
           </View>
         ) : (
           <SentChip client={client} key={part.artifactId} part={part} />

@@ -1,5 +1,6 @@
 import { Readable } from "node:stream";
 import { visualFrame } from "../visuals/frame.js";
+import { composeVisual } from "../visuals/runtime.js";
 import { isPlayableMedia, visualMediaType, visualCsp } from "@opensteer/shared/transcriptMedia";
 import type { FastifyReply } from "fastify";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
@@ -389,7 +390,7 @@ export class AssetService {
     const visual = attachment && first.mediaType === visualMediaType;
     if (!visual && !isPlayableMedia(first.mediaType)) throw fileUnavailable();
     // An arbitrary byte slice must never become an executable HTML response.
-    const document = visual ? visualFrame(first.bytes) : null;
+    const document = visual ? visualFrame(composeVisual(first.bytes)) : null;
     const partial = range && !document;
     const policy = visual ? visualCsp : "default-src 'none'";
     reply.code(partial ? 206 : 200).headers({

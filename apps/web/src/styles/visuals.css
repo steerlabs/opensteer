@@ -1,0 +1,216 @@
+/* Interactive visuals in the conversation: pages with no surface of their own,
+   drawn on whatever ground the transcript stands on. The frame bleeds by its
+   internal 8px focus-ring gutter so its content aligns flush with prose. */
+
+.transcript-visual {
+  --visual-bleed: var(--space-8);
+
+  display: flex;
+  flex-direction: column;
+  width: calc(100% + 2 * var(--visual-bleed));
+  min-width: 0;
+  margin-inline: calc(-1 * var(--visual-bleed));
+}
+
+/* Docked transcripts keep a 6px pane inset; cap the bleed so nothing overflows sideways. */
+.workspace--work:not(.workspace--phone-stage) .transcript-visual {
+  --visual-bleed: var(--pane-inset);
+}
+
+.transcript-visual__frame {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.message-attachments:has(> li > .transcript-visual),
+.message-attachments > li:has(> .transcript-visual) {
+  width: 100%;
+}
+
+/* A visual that is the whole message starts where the message's words would. */
+.message-attachments:first-child:has(> li > .transcript-visual) {
+  margin-top: 0;
+}
+
+.transcript-visual__layer {
+  position: absolute;
+  inset: 0;
+}
+
+.transcript-visual__panel,
+.transcript-visual__page {
+  width: 100%;
+  height: 100%;
+}
+
+/* The frame's scheme has to match its page's, or the browser paints an opaque ground behind it. */
+.transcript-visual iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color-scheme: dark;
+}
+
+.transcript-visual--failed {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-10);
+  width: 100%;
+  margin-inline: 0;
+  color: var(--muted);
+  font-size: var(--text-lg);
+}
+
+/* A bare mark below the visual (never over its controls), matching .msg--assistant__marks. */
+.transcript-visual__marks {
+  display: flex;
+  height: 24px;
+  margin: calc(-1 * var(--space-4)) 0 0 calc(var(--visual-bleed) - 5px);
+}
+
+.transcript-visual__expand {
+  opacity: 0;
+}
+
+.transcript-visual:hover .transcript-visual__expand,
+.transcript-visual:focus-within .transcript-visual__expand {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .transcript-visual__expand {
+    opacity: 1;
+  }
+}
+
+/* ---- A link the page asks to open ----
+   It stays in view however tall the visual is, and moves nothing. */
+
+.transcript-visual__link-track {
+  position: absolute;
+  inset: 0;
+  z-index: var(--layer-raised);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding: var(--space-8);
+  pointer-events: none;
+}
+
+.transcript-visual__link {
+  position: sticky;
+  bottom: calc(var(--composer-overlap, 0px) + var(--space-8));
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  max-width: 100%;
+  padding: var(--space-6) var(--space-6) var(--space-6) var(--space-12);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-md);
+  background: var(--sheen) var(--fill-float);
+  box-shadow: var(--edge-plate), var(--lift-float);
+  color: var(--text-soft);
+  font-size: var(--text-md);
+  line-height: 1.4;
+  pointer-events: auto;
+  animation: rise-in var(--duration-fast) var(--ease-out);
+}
+
+/* Whole, so the reader sees where it goes; a very long one scrolls. */
+.transcript-visual__url {
+  min-width: 0;
+  max-height: 4.2em;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.transcript-visual__link > :is(.btn, .icon-btn) {
+  flex: none;
+}
+
+/* ---- Open over the window ----
+   The same element, in the browser's top layer: moved in the document, its
+   frame would reload. These rules also undo the browser's own popover box. */
+
+.transcript-visual__layer--open {
+  position: fixed;
+  z-index: var(--layer-dialog);
+  display: grid;
+  place-items: center;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: inherit;
+}
+
+.transcript-visual__layer--open > .transcript-visual__panel {
+  --ground: var(--surface);
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(92vw, 1176px);
+  height: auto;
+  max-height: min(86vh, calc(100vh - 120px));
+  overflow: hidden;
+  border: 1px solid var(--rim-sheet);
+  border-radius: var(--radius-lg);
+  background:
+    linear-gradient(var(--ground) 0 0) padding-box,
+    var(--light-sheet),
+    var(--ground);
+  box-shadow: var(--edge-sheet), var(--lift-dialog);
+  animation: dialog-in var(--duration-med) var(--ease-out);
+}
+
+.transcript-visual__header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-10);
+  padding: var(--space-10) var(--space-10) var(--space-10) var(--space-18);
+  border-bottom: 1px solid var(--line);
+}
+
+.transcript-visual__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transcript-visual__layer--open .transcript-visual__page {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  padding: var(--space-8);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.transcript-visual__layer--open .transcript-visual__link {
+  bottom: 0;
+}
+
+/* The open layer comes before some of the window's titlebars in the document, and the last
+   region over a point wins (desktop.css): they stand down, and its scrim keeps a band to
+   move the window by. */
+html.electron-shell:has(.transcript-visual__layer--open)
+  #root
+  :is(.sidebar__header, .topbar, .conv-header, .tab-strip, .place .surface-row) {
+  app-region: initial;
+}
