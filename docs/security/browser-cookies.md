@@ -33,12 +33,13 @@ Run `pnpm check:browser-boundary`. Root build and lint include this check. It re
 - Fastify loaded any other way (`import()`, `require`, a `createRequire` require, a re-export);
 - an HTTP listener from `node:http`, `node:https` or `node:http2` through any kind of import;
 - a raw listener for `request`, `checkContinue` or `checkExpectation` on a server;
+- a literal `upgrade` listener outside the seven reviewed Home files or beyond the reviewed count for a file;
 - a read of `rawHeaders` outside the one reviewed reader;
 - literal cookie writes, browser cookie APIs, literal Domain attributes and cross-domain analytics configuration.
 
 Its negative fixtures run before the source check.
 
-The script guards against known ways round the policy. It is not a proof. It reads source text, so it cannot see opaque generated code, dynamically built names, arbitrary raw socket bytes, dependency internals, reverse proxies or scripts injected by a hosting platform. WebSocket `upgrade` handlers on the Home's server receive the raw request outside Fastify. They keep their own authentication, and this check does not cover them. When someone finds a new way round, add it as a fixture and a rule. Keep any new transport or analytics library under review.
+The script guards against known ways round the policy. It is not a proof. It reads source text, so it cannot see opaque generated code, dynamically built names, arbitrary raw socket bytes, dependency internals, reverse proxies or scripts injected by a hosting platform. WebSocket `upgrade` handlers on the Home's server receive the raw request outside Fastify. The check counts literal listener registrations, including the app gateway’s outbound response handler. It cannot verify the authentication inside them. Review the Origin and credential checks whenever one changes. When someone finds a new way round, add it as a fixture and a rule. Keep any new transport or analytics library under review.
 
 ## Account rollout
 

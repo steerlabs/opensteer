@@ -13,6 +13,17 @@ const roots = new Map([
 // The one reviewed reader of raw request fields. It counts Authorization and Origin, and the
 // gate has already removed what it withheld from that list.
 const rawHeaderReaders = new Set(["apps/host/src/identity/request-credential-headers.ts"]);
+// Raw upgrades run outside Fastify. Review the credential and Origin checks before
+// adding a listener, including a second one in a file already on this list.
+const reviewedUpgradeListeners = new Map([
+  ["apps/host/src/server.ts", 1],
+  ["apps/host/src/server/connection-drain.ts", 1],
+  ["apps/host/src/server/runner-ingress.ts", 1],
+  ["apps/host/src/computer-use/computer-use-display-routes.ts", 1],
+  ["apps/host/src/media/media-routes.ts", 1],
+  ["apps/host/src/shell/shell-routes.ts", 1],
+  ["apps/host/src/plugins/plugin-page-gateway.ts", 2], // Server and upstream response.
+]);
 const listenerMethods = ["on", "once", "addListener", "prependListener", "prependOnceListener"];
 // Each of these events hands a listener the raw request, before any Fastify hook.
 const requestEvents = ["request", "checkContinue", "checkExpectation"];
@@ -43,7 +54,7 @@ export function checkSource(path, source, expectedPolicy) {
   const errors = [];
   if (
     !expectedPolicy &&
-    !/fastify|(?:node:)?https?2?["']|cookie|domain\s*=|posthog|rawHeaders|["'](?:request|checkContinue|checkExpectation)["']/iu.test(
+    !/fastify|(?:node:)?https?2?["']|cookie|domain\s*=|posthog|rawHeaders|["'`](?:request|checkContinue|checkExpectation|upgrade)["'`]/iu.test(
       source,
     )
   )
@@ -63,6 +74,7 @@ export function checkSource(path, source, expectedPolicy) {
       `${path}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1} ${message}`,
     );
   let servers = 0;
+  let upgrades = 0;
   // Default and namespace imports of the HTTP modules, by local name.
   const httpModules = new Set();
   const text = (node) => node?.getText(file);
@@ -128,13 +140,26 @@ export function checkSource(path, source, expectedPolicy) {
       fail(node, "Use the existing browser server");
     if (
       ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      listenerMethods.includes(node.expression.name.text) &&
       node.arguments[0] &&
-      ts.isStringLiteralLike(node.arguments[0]) &&
-      requestEvents.includes(node.arguments[0].text)
-    )
-      fail(node, "Answer browser requests through Fastify, after the cookie policy");
+      ts.isStringLiteralLike(node.arguments[0])
+    ) {
+      const callee = node.expression;
+      const method = ts.isPropertyAccessExpression(callee)
+        ? callee.name.text
+        : ts.isElementAccessExpression(callee) && ts.isStringLiteralLike(callee.argumentExpression)
+          ? callee.argumentExpression.text
+          : undefined;
+      if (listenerMethods.includes(method)) {
+        const event = node.arguments[0].text;
+        if (requestEvents.includes(event))
+          fail(node, "Answer browser requests through Fastify, after the cookie policy");
+        if (event === "upgrade") {
+          upgrades++;
+          if (upgrades > (reviewedUpgradeListeners.get(path) ?? 0))
+            fail(node, "Review authentication and Origin checks for this raw upgrade listener");
+        }
+      }
+    }
     if (
       ((ts.isPropertyAccessExpression(node) && node.name.text === "rawHeaders") ||
         (ts.isElementAccessExpression(node) &&

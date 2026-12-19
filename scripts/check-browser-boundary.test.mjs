@@ -44,3 +44,66 @@ test("the build rejects cookie writers, cookie domains and cross-domain analytic
     [],
   );
 });
+
+const file = "apps/control-plane/src/review/second-server.ts";
+const cases = {
+  "default import of node:http": `import http from "node:http";\nhttp.createServer((q, s) => s.end(q.headers.cookie)).listen(1);`,
+  "namespace import of node:https": `import * as https from "node:https";\nhttps.createServer({}, () => {}).listen(1);`,
+  "fastify through createRequire": `import { createRequire } from "node:module";\nconst make = createRequire(import.meta.url)("fastify");\nmake().get("/x", async (r) => r.headers.cookie);`,
+  "fastify re-exported under another name": `export { default as server } from "fastify";`,
+  "a raw handler on the wrapped instance": `export function add(app) { app.server.on("request", (q, s) => s.end(q.headers.cookie)); }`,
+  "the original Cookie field from rawHeaders": `export function read(request) { return request.raw.rawHeaders.join("\\n"); }`,
+};
+for (const [name, source] of Object.entries(cases))
+  test(`the boundary check refuses ${name}`, () => {
+    assert.notDeepEqual(checkSource(file, source), [], name);
+  });
+
+test("a new raw upgrade listener requires review and the diagnostic names its file", () => {
+  const path = "apps/host/src/new-socket.ts";
+  for (const source of [
+    'server.on("upgrade", bind);',
+    "server.prependOnceListener('upgrade', bind);",
+    'server["once"](`upgrade`, bind);',
+  ]) {
+    const errors = checkSource(path, source);
+    assert.equal(errors.length, 1);
+    assert.ok(errors[0].startsWith(path + ":1 "));
+    assert.match(errors[0], /upgrade/u);
+  }
+});
+
+test("a reviewed file cannot silently add another raw upgrade listener", () => {
+  const path = "apps/host/src/media/media-routes.ts";
+  const listen = 'app.server.on("upgrade", bind);';
+  assert.deepEqual(checkSource(path, listen), []);
+  assert.equal(checkSource(path, listen + listen).length, 1);
+  assert.equal(checkSource(path, 'app.server.on("request", bind);').length, 1);
+});
+
+const allowed = {
+  "an outbound request through a default import": [
+    file,
+    `import https from "node:https";\nhttps.request("https://example.test").end();`,
+  ],
+  "a named outbound import": [
+    file,
+    `import { request } from "node:http";\nrequest("http://127.0.0.1:1").end();`,
+  ],
+  "a reviewed WebSocket upgrade handler": [
+    "apps/host/src/server/runner-ingress.ts",
+    `export function add(app) { app.server.on("upgrade", () => {}); }`,
+  ],
+  "a type from fastify": [
+    file,
+    `export type { FastifyRequest } from "fastify";\nexport type Reply = import("fastify").FastifyReply;`,
+  ],
+  "Home's duplicate-credential count": [
+    "apps/host/src/identity/request-credential-headers.ts",
+    `export function count(request) { return request.raw.rawHeaders.length; }`,
+  ],
+};
+for (const [name, [path, source]] of Object.entries(allowed))
+  test(`the boundary check still allows ${name}`, () => {
+    assert.deepEqual(checkSource(path, source), [], name);
+  });
