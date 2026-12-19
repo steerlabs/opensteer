@@ -63,6 +63,7 @@ import {
   deleteAccountBody,
   differentAccountBody,
   installBody,
+  installRecheckPath,
   openingBody,
   openPhoneBody,
   personalLinkBody,
@@ -641,15 +642,17 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         void reply.header("cache-control", "no-store");
         const session = await readSession(request, reply);
         if (!session) return signInReturning(reply, portalInstallPath);
-        // A waiting page that reloads itself (its poll couldn't see the session) moves on here.
+        // Readiness is account-wide. Someone installing on another computer still needs the steps.
         const { destination } = await destinationFor(
           ControlPlaneAccountIdSchema.parse(session.accountId),
         );
-        if (destinationReady(destination)) return reply.redirect("/", 303);
+        const alreadyReady = destinationReady(destination);
+        if (alreadyReady && request.url === installRecheckPath) return reply.redirect("/", 303);
         const nonce = randomBytes(18).toString("base64url");
         return sendBrowserPage(reply, {
           body: installBody({
             account: signedIn(session),
+            alreadyReady,
             downloadUrl: dependencies.desktopDownloadUrl ?? null,
             nonce,
             platform: browserPlatform(request.headers),

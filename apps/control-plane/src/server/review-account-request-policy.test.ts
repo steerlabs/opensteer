@@ -1,5 +1,4 @@
-// Second read of feat/account-portal-request-policy (7601888dc). Tests marked FINDING fail on that
-// commit and say what its fix makes true (one fix commit per finding follows). Tests marked CHECK pass and back a claim in SECOND-READ.md.
+// Request-policy regressions at the Account and Portal boundaries.
 import { runInNewContext } from "node:vm";
 import { ControlPlaneAccountIdSchema } from "@opensteer/control-plane-protocol";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -123,7 +122,11 @@ async function runWaitingPage(app: FastifyInstance, body: string, headers: Recor
     return { ok: response.statusCode === 200, json: async () => response.json() };
   };
   runInNewContext(source!, {
-    document: { hidden: false, addEventListener: () => {} },
+    document: {
+      hidden: false,
+      addEventListener: () => {},
+      getElementById: () => ({ addEventListener: () => {} }),
+    },
     fetch,
     location,
     setTimeout: (callback: () => unknown) => void timers.push(callback),
@@ -132,23 +135,56 @@ async function runWaitingPage(app: FastifyInstance, body: string, headers: Recor
   return went.to;
 }
 
-it("FINDING 1: a waiting page in a browser without Fetch Metadata does not wait for ever", async () => {
+it("keeps install instructions on a second computer when another is already ready", async () => {
+  const app = waitingPortal({ ready: true });
+  for (const headers of [
+    asDocument,
+    {
+      ...asDocument,
+      "sec-fetch-site": "none",
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+    },
+  ]) {
+    const install = await app.inject({ url: "/install", headers });
+    expect(install.statusCode).toBe(200);
+    expect(install.body).toContain("Install Opensteer on this Mac");
+    expect(install.body).toContain("Download again");
+    expect(install.body).not.toContain("Waiting for Opensteer to open");
+    expect(install.body).not.toContain('fetch("/state"');
+  }
+});
+
+it("reloads the waiting phone page at the root without sending it to the install page", async () => {
+  const app = waitingPortal({ ready: false });
+  const phone = await app.inject({
+    url: "/",
+    headers: { ...asDocument, "user-agent": "Mozilla/5.0 (iPhone)" },
+  });
+  expect(await runWaitingPage(app, phone.body, asFetch)).toBe("reload");
+});
+
+it("moves an already waiting install page on when setup finishes, with or without Fetch Metadata", async () => {
   // Opensteer is not set up yet. The page reloads itself as a document and is still signed in.
   const setup = { ready: false };
   const app = waitingPortal(setup);
   const install = await app.inject({ url: "/install", headers: asDocument });
   expect(install.statusCode).toBe(200);
   expect(install.body).toContain("Waiting for Opensteer to open");
-  expect(await runWaitingPage(app, install.body, asFetch)).toBe("reload");
-  const again = await app.inject({ url: "/install", headers: asDocument });
+  const recheck = await runWaitingPage(app, install.body, asFetch);
+  expect(recheck).toBe("/install?waiting=1");
+  const again = await app.inject({ url: recheck!, headers: asDocument });
   expect(again.body).toContain("Waiting for Opensteer to open");
+  const signedOut = await app.inject({ url: recheck!, headers: { ...asDocument, cookie: "" } });
+  expect(signedOut.statusCode).toBe(303);
+  expect(signedOut.headers.location).toContain("return=%2Finstall");
   // A browser with Fetch Metadata keeps polling quietly and never reloads.
   expect(await runWaitingPage(app, install.body, asModernFetch)).toBeUndefined();
 
   // Opensteer becomes ready while the page waits. The reloaded page goes on to `/`, which opens it.
   setup.ready = true;
-  expect(await runWaitingPage(app, again.body, asFetch)).toBe("reload");
-  const reloaded = await app.inject({ url: "/install", headers: asDocument });
+  expect(await runWaitingPage(app, again.body, asFetch)).toBe(recheck);
+  const reloaded = await app.inject({ url: recheck!, headers: asDocument });
   expect(reloaded.statusCode).toBe(303);
   expect(reloaded.headers.location).toBe("/");
   const opening = await app.inject({ url: "/", headers: asDocument });

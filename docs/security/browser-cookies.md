@@ -15,20 +15,13 @@ Account, the portal and the Home install `withBrowserCookies` when constructing 
 
 ## Browsers without Fetch Metadata
 
-The rules above need Fetch Metadata for a same-origin read that is not a document. Chrome 76, Edge 79, Firefox 90 and Safari 16.4 send it. Every browser on iOS before 16.4 uses WebKit, so none of them send it. These older browsers still send `Origin` on a change. They still get their cookies on a document (the legacy `Accept: text/html` path). A `fetch` GET from these browsers has no `Origin` and no `Sec-Fetch-Site`, so it proceeds without cookies on Account and the portal. On HTTPS the Home has the same rule. This is the floor. Below it, a page script that reads with `fetch` cannot see the session.
+A same-origin script GET on HTTPS needs `Origin` or `Sec-Fetch-Site: same-origin` to use a cookie. Safari and iOS browsers before 16.4, Firefox before 90 and Chrome before 76 lack [Sec-Fetch-Site](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Site). On these browsers an HTML visit can still carry the session. A POST needs the matching Origin for an action. A script GET without either signal proceeds signed out, even on the same site. This also applies to a remote Home. The plain HTTP loopback exception above is unchanged.
 
-No page may leave a person waiting for ever below the floor. On Account and the portal, two page scripts use `fetch` and need the session:
+- A phone waiting at `/` and an install page waiting for the first computer poll `/state` after three seconds. A browser with the required headers polls quietly until the computer is ready. When the poll cannot see the session, the page waits ten more seconds and checks again by document navigation once visible. A signed-in person moves on to Opensteer or the computer chooser when ready. A signed-out person sees the welcome page or returns to sign-in.
+- A fresh visit to `/install` shows instructions even if another computer is already ready. In that case there is no polling or automatic redirect. Only a page that was waiting uses `/install?waiting=1` to check again. The server checks the session and the account's destination on each visit.
+- The personal link page posts to `/personal-host-link/…`. Its POSTs need the matching Origin. Other cookie-authenticated reads without the required headers can still ask the person to sign in or fail. The waiting-page fallback only covers those two pages.
 
-- The waiting pages (`/` with no Opensteer yet on a phone, and `/install`) poll `/state`. When the poll cannot see a session, `/state` answers `signedIn: false`. The page then reloads itself as a document every ten seconds while it is in view. The document carries the cookie. When Opensteer is ready, `/install` sends the person on to `/`, which opens it. A person who really is signed out gets the sign-in page.
-- The personal link page posts to `/personal-host-link/…`. A POST carries `Origin`, so this works in these browsers.
-
-No other Account or portal page reads with `fetch`. A new page script that does must turn "cannot see the session" into something a person can act on, such as a reload or a link.
-
-**Option, not taken here (for the owner).** When `Origin` and `Sec-Fetch-Site` are both missing, accept a GET read whose `Referer` has exactly the selected origin. The fallback would apply to the Home and Account alike, in `ownBrowserRequest`.
-
-- For: older browsers get their reads back, and no page needs its own fallback. A cross-site or sibling page cannot make a browser send a `Referer` on this origin. A missing `Referer` fails closed.
-- Against: it adds a policy concept, and it relies on a header that is often removed. Privacy tools, `Referrer-Policy: no-referrer` (which several Account pages set) and proxies all remove it, so it fails without a sign. It also changes the Home's rule, and a change about Account is not the place for that.
-- If the owner takes it, make it one change for both services. It needs a test for each `Referrer-Policy` that the pages set.
+A browser can send Site without [Sec-Fetch-Dest](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Dest). For example, Chrome 76–79 shipped Site before Dest. With Site present we require both navigation mode and document destination for the document exception. A direct visit or a return from another site can lose its session or fail the sign-in flow with partial headers. Use a current browser if the flow cannot finish. The HTML fallback applies only when Site is absent.
 
 ## Writing cookies
 
