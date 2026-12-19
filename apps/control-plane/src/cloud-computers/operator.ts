@@ -1,3 +1,4 @@
+import { readFleetRegistration } from "./fleet-egress.js";
 import { readFileSync } from "node:fs";
 import {
   BrowserPoolHostIdSchema,
@@ -14,7 +15,8 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
   list | show <id>
   suspend <id> <reason> | unsuspend <id> | delete <id>
   reissue-bootstrap <id>
-  egress-list | egress-add <url> <username> <password-file> [public-ip]
+  egress-list | egress-import <restricted-json-file> | egress-add <url> <username> <password-file> [public-ip]
+  egress-import JSON fields are endpointId, country, username, password and requiresCleartextAuth (boolean).
   egress-address <id> <public-ip|clear> | egress-remove <id>
   egress-rotate <id> <username> <password-file> | egress-assign <computer-id>
   backup-list | backup-add <json-file> | backup-rotate <id> <json-file> | backup-remove <id>
@@ -35,6 +37,8 @@ export async function runCloudComputerOperator(
 ): Promise<unknown> {
   let result: unknown;
   if (action === "list" && !subject) result = await store.operatorList();
+  else if (action === "egress-import" && subject && !args.length)
+    result = await store.fleetEgress.import(readFleetRegistration(subject));
   else if (action === "egress-list" && !subject) result = await store.listEgressEndpoints();
   else if (action === "backup-list" && !subject) result = await store.listBackupTargets();
   else if (action === "lease-show" && !subject) result = await store.provisionerLease();

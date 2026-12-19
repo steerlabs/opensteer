@@ -1,3 +1,4 @@
+import { FleetEgress } from "./fleet-egress.js";
 import type { WorkspaceProvider } from "./workspace-provider.js";
 import type {
   LinuxSshWakeRequest,
@@ -202,6 +203,7 @@ interface StoreOptions {
 }
 
 export class CloudComputerStore {
+  readonly fleetEgress: FleetEgress;
   readonly #db: Database;
   readonly #options: StoreOptions;
   readonly #now: () => Date;
@@ -214,6 +216,7 @@ export class CloudComputerStore {
     this.#db = database;
     this.#options = options;
     this.#now = options.now ?? (() => new Date());
+    this.fleetEgress = new FleetEgress(database, options.cipher);
     this.#pool = new BrowserPoolStore({
       db: database,
       config: options.config,
@@ -4157,6 +4160,9 @@ export class CloudComputerStore {
     const rows = await this.#db
       .selectFrom("cloudComputerEgressEndpoints")
       .select([
+        "country",
+        "requiresCleartextAuth",
+        "consentAt",
         "id",
         "url",
         "username",
@@ -4168,12 +4174,13 @@ export class CloudComputerStore {
       .where("retired", "=", false)
       .orderBy("id")
       .execute();
-    return rows.flatMap(({ sealedPassword, ...row }) => {
-      if (row.url === null || row.username === null) return [];
+    return rows.map(({ sealedPassword, username, ...row }) => {
+      if (row.url === null || username === null)
+        return { ...row, kind: "fleet" as const, invalidReason: undefined };
       const password = this.#options.cipher.open(`egress:${row.id}`, 1, sealedPassword);
       const invalidReason = egressEndpointInvalidReason({
         url: row.url,
-        username: row.username,
+        username,
         password,
       });
       return {
