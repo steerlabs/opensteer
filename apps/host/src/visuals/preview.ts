@@ -1,4 +1,4 @@
-import { refused } from "@opensteer/core";
+import { OpensteerError } from "@opensteer/core";
 import { visualCsp } from "@opensteer/shared/transcriptMedia";
 
 /** A fresh, sandboxed browser. No personal browser context or network access. */
@@ -20,15 +20,18 @@ export async function previewVisual(
       "--host-resolver-rules=MAP * ~NOTFOUND",
     ],
   };
-  const browser = await chromium
-    .launch(launch)
-    .catch(() => chromium.launch({ ...launch, channel: "chrome" }))
-    .catch(() => {
-      throw refused(
-        "conflict",
-        "Chrome or Chromium is unavailable for preview. html_render still works.",
-      );
+  const executablePath = process.env.OPENSTEER_CHROMIUM_EXECUTABLE?.trim();
+  const browser = await (
+    executablePath
+      ? chromium.launch({ ...launch, executablePath })
+      : chromium.launch(launch).catch(() => chromium.launch({ ...launch, channel: "chrome" }))
+  ).catch((cause: unknown) => {
+    throw new OpensteerError({
+      code: "conflict",
+      message: "Chrome or Chromium is unavailable for preview. html_render still works.",
+      cause,
     });
+  });
   const close = () => void browser.close().catch(() => undefined);
   const timer = setTimeout(close, 15_000);
   signal?.addEventListener("abort", close, { once: true });

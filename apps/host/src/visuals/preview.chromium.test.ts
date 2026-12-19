@@ -10,6 +10,19 @@ import { expect, it, vi } from "vitest";
 import { prepareVisual } from "./document.js";
 import { previewVisual } from "./preview.js";
 
+it("reports a missing configured browser without launching another installation", async () => {
+  const missing = chromium.executablePath() + ".missing";
+  vi.stubEnv("OPENSTEER_CHROMIUM_EXECUTABLE", missing);
+  try {
+    await expect(previewVisual("<p>Test</p>")).rejects.toMatchObject({
+      code: "conflict",
+      cause: { message: expect.stringContaining(missing) },
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("renders a real isolated PNG with JavaScript but no network", async () => {
   const html = await prepareVisual(
     {
@@ -69,7 +82,10 @@ it("runs signed visuals under the Home frame policy without allowing outside nav
       .type("text/html")
       .send('<iframe sandbox="allow-scripts" src="' + url.url + '"></iframe>');
   });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({
+    executablePath: process.env.OPENSTEER_CHROMIUM_EXECUTABLE?.trim() || chromium.executablePath(),
+    chromiumSandbox: true,
+  });
   try {
     const origin = await app.listen({ host: "127.0.0.1", port: 0 });
     const page = await browser.newPage();

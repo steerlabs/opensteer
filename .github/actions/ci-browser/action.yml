@@ -14,19 +14,29 @@ runs:
     # again makes every test shard depend on live Ubuntu package mirrors.
     - shell: bash
       run: pnpm exec playwright-core install chromium
-    - name: Verify pinned Chromium starts on this runner
+    # Use the same executable for the startup check and the suites.
+    - shell: bash
+      run: echo "OPENSTEER_CHROMIUM_EXECUTABLE=$(node -p 'require("playwright-core").chromium.executablePath()')" >> "$GITHUB_ENV"
+    - name: Verify pinned Chromium starts with its sandbox
       shell: bash
       run: |
+        # Ubuntu's Chrome profile only covers the system installation. Allow
+        # this exact Playwright binary to create its sandbox's user namespace.
+        if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns && $(< /proc/sys/kernel/apparmor_restrict_unprivileged_userns) == 1 ]]; then
+          sudo -n apparmor_parser -a -K <<EOF
+        abi <abi/4.0>,
+        profile opensteer-ci-chromium "$OPENSTEER_CHROMIUM_EXECUTABLE" flags=(unconfined) {
+          userns,
+        }
+        EOF
+        fi
         node --input-type=module <<'JS'
         import { chromium } from 'playwright-core';
         const browser = await chromium.launch({
-          executablePath: chromium.executablePath(),
+          executablePath: process.env.OPENSTEER_CHROMIUM_EXECUTABLE,
+          chromiumSandbox: true,
           headless: true,
           timeout: 15_000,
         });
         await browser.close();
         JS
-    # Suites must use the same pinned browser we verified, rather than falling
-    # back to the runner image's Chrome or Chromium.
-    - shell: bash
-      run: echo "OPENSTEER_CHROMIUM_EXECUTABLE=$(node -p 'require("playwright-core").chromium.executablePath()')" >> "$GITHUB_ENV"
