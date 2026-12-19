@@ -6,9 +6,10 @@ import {
 } from "./engine-resources.js";
 import { firstToGoUnderMemoryPressure, memoryKills } from "./memory-pressure.js";
 import { PluginSkillCache } from "./plugin-skill-cache.js";
+import { ensurePrivateDirectory } from "@opensteer/shared/privateFiles";
 import { fork, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { hkdfSync, randomUUID } from "node:crypto";
+import { createHash, hkdfSync, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { z } from "zod";
@@ -74,6 +75,7 @@ export type PluginAnswer = {
 };
 export interface PluginServiceOptions {
   readonly databaseUrl: string;
+  readonly releaseVersion?: string | undefined;
   /** V8's old space for the engine in MiB (OPENSTEER_PLUGIN_ENGINE_OLD_SPACE_MB); 1,024 unset. */
   readonly engineOldSpaceMb?: number;
   readonly dataDirectory: string;
@@ -159,6 +161,21 @@ const engineFlags = (oldSpaceMb = 1024) => [
   `--max-old-space-size=${oldSpaceMb}`,
   "--max-semi-space-size=16",
 ];
+
+// Node needs the cache before linking the engine's static imports. Keep it outside
+// the transferable plugins directory and private to this Home and installed release.
+async function engineEnvironment(options: PluginServiceOptions, env = process.env) {
+  if (!options.releaseVersion || env.NODE_DISABLE_COMPILE_CACHE === "1") return env;
+  const release = createHash("sha256").update(options.releaseVersion).digest("hex");
+  const cache = join(options.dataDirectory, `plugin-engine-cache-${release}`);
+  try {
+    await ensurePrivateDirectory(cache);
+    return { ...env, NODE_COMPILE_CACHE: cache };
+  } catch {
+    // The cache is disposable. Node also ignores unreadable or invalid entries.
+    return { ...env, NODE_COMPILE_CACHE: undefined };
+  }
+}
 
 type BeforeSend = (engine: EngineProcess | null) => Promise<void>;
 
@@ -452,11 +469,13 @@ export class PluginService {
       process.platform === "win32" && path
         ? await windowsEngineTemp(this.#config.directory)
         : undefined;
+    const env = await engineEnvironment(this.#options, temp?.env);
     if (this.#closed) return temp?.remove();
-    const supervisor = path ? superviseEngine(path, entry, execArgv, temp?.env) : undefined;
+    const supervisor = path ? superviseEngine(path, entry, execArgv, env) : undefined;
     const child =
       supervisor?.child ??
       fork(entry, [], {
+        env,
         execArgv,
         detached: process.platform !== "win32",
         stdio: ["ignore", "ignore", "ignore", "ipc"],

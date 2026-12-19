@@ -1687,9 +1687,7 @@ it("delivers task icon and color on shell snapshots and live updates for unopene
     await vi.waitFor(() => {
       const snapshot = client!.getSnapshot();
       expect(snapshot.threads.find((thread) => thread.id === taskId)).toBeUndefined();
-      const row = [...taskList(snapshot).pinned, ...taskList(snapshot).open].find(
-        ({ threadId }) => threadId === taskId,
-      );
+      const row = taskList(snapshot).open.find(({ threadId }) => threadId === taskId);
       expect(row).toMatchObject({ threadId: taskId, icon: "plane", color: expectedColor });
     });
 
@@ -1704,9 +1702,7 @@ it("delivers task icon and color on shell snapshots and live updates for unopene
     await vi.waitFor(() => {
       const snapshot = client!.getSnapshot();
       expect(snapshot.threads.find((thread) => thread.id === taskId)).toBeUndefined();
-      const row = [...taskList(snapshot).pinned, ...taskList(snapshot).open].find(
-        ({ threadId }) => threadId === taskId,
-      );
+      const row = taskList(snapshot).open.find(({ threadId }) => threadId === taskId);
       expect(row).toMatchObject({ threadId: taskId, icon: "rocket", color: expectedColor });
     });
   } finally {

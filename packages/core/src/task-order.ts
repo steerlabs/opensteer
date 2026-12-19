@@ -1,12 +1,12 @@
 import { z } from "zod";
 
 /**
- * Where a task, or a group of them, stands in its person's list. Pinned tasks come first, then the
- * list itself, which its groups stand in among the tasks in none; a group's own tasks list inside
- * it. Within each, rows list in ascending key order, compared as plain strings (code units here,
- * `collate "C"` in the Home's database), ties by id the same way. Nothing reorders a list but its
- * person: a new task or group takes the key of the top at the moment it is made, and either moves
- * only when they place it, which writes its key alone.
+ * Where a task, or a group of them, stands in its person's list. Pinned comes first, then the
+ * rest; in both, groups stand among the tasks, and a group's own tasks list inside it. Within each,
+ * rows list in ascending key order, compared as plain strings (code units here, `collate "C"` in
+ * the Home's database), ties by id the same way. Nothing reorders a list but its person: a new task
+ * or group takes the key of the top at the moment it is made, and either moves only when they place
+ * it, which writes its key alone.
  *
  * A key is lowercase hex digits that never ends in "0", so a key always fits between any two, and
  * before any one.

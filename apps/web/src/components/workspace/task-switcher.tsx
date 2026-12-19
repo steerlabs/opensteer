@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import {
   listedRowThreadId,
+  listItemRows,
   sameTaskListSource,
   taskAttention,
   taskList,
@@ -68,8 +69,8 @@ export function TaskSwitcher({
     <div aria-label="Switch task" className="task-switcher" role="group">
       <div className="task-switcher__list">
         {/* In the list's own order: a task asking the person shows its badge, not a new place. */}
-        {section("Pinned", list.pinned)}
-        {section("Recent", list.open)}
+        {section("Pinned", listItemRows(list.pinned))}
+        {section("Recent", listItemRows(list.items))}
       </div>
       <button
         aria-keyshortcuts="Meta+N"
@@ -125,14 +126,14 @@ function TaskSwitcherRow({
 }
 
 /** The person's own task list, worked out again only when what it is drawn from changed. */
-function personTasks(): (snapshot: HostSnapshot) => Pick<TaskList, "pinned" | "open"> {
+function personTasks(): (snapshot: HostSnapshot) => Pick<TaskList, "pinned" | "items"> {
   let source: HostSnapshot | null = null;
-  let list: Pick<TaskList, "pinned" | "open"> = { pinned: [], open: [] };
+  let list: Pick<TaskList, "pinned" | "items"> = { pinned: [], items: [] };
   return (snapshot) => {
     if (source === null || !sameTaskListSource(source, snapshot)) {
       source = snapshot;
-      const next = taskList(snapshot);
-      list = { pinned: next.pinned, open: next.open };
+      const { pinned, items } = taskList(snapshot);
+      list = { pinned, items };
     }
     return list;
   };

@@ -17,6 +17,7 @@ import { createDatabase } from "./connection.js";
 import { seedPersonalFixture } from "./personal-fixture.test-support.js";
 import { readPersonalSettings } from "./personal-settings-store.js";
 import { readPersonalTaskPage } from "./personal-task-store.js";
+import { listQuietTasks } from "./quiet-tasks.js";
 import { threadPathLinks } from "./store-primitives.js";
 import { setThreadDone } from "./task-done.js";
 import {
@@ -87,8 +88,8 @@ async function fixture() {
   };
   const group = async (name: string, threadId?: ThreadId) =>
     (await createTaskGroup(database, { ownerId: userId, name, threadId })).group.id;
-  const move = (groupId: TaskGroupId, after: ThreadId | TaskGroupId | null) =>
-    moveTaskGroup(database, { ownerId: userId, groupId, after });
+  const move = (groupId: TaskGroupId, after: ThreadId | TaskGroupId | null, pinned = false) =>
+    moveTaskGroup(database, { ownerId: userId, groupId, pinned, after });
   const names = async () => (await readTaskGroups(database, userId)).map(({ name }) => name);
   let commands = 0;
   const key = () => `command:${++commands}`;
@@ -117,19 +118,23 @@ async function fixture() {
       .filter((task) => !task.pinned && task.groupId === groupId)
       .map(({ id }) => titles.get(id));
   };
-  /** The person's list below Pinned, as a client draws it: `Sales[c a]` is a group and its tasks. */
-  const list = async () => {
-    const page = await readPersonalTaskPage(database, { viewerId: userId, window: "recent" });
-    const open = page.tasks.filter((task) => !task.pinned);
-    const groups = (await readTaskGroups(database, userId)).map(({ id, name, orderKey }) => {
-      const held = open.filter(({ groupId }) => groupId === id).map((task) => titles.get(task.id));
-      return { id, orderKey: orderKey!, shown: `${name}[${held.join(" ")}]` };
-    });
-    const loose = open
-      .filter(({ groupId }) => groupId === null)
+  /** Pinned, or the rest, as a client draws it: `Sales[c a]` is a group and its tasks. */
+  const drawn = async (pinned: boolean) => {
+    const { tasks } = await readPersonalTaskPage(database, { viewerId: userId, window: "recent" });
+    const groups = (await readTaskGroups(database, userId))
+      .filter((group) => group.pinned === pinned)
+      .map(({ id, name, orderKey }) => {
+        const held = tasks.filter((task) => !task.pinned && task.groupId === id);
+        const shown = `${name}[${held.map((task) => titles.get(task.id)).join(" ")}]`;
+        return { id, orderKey: orderKey!, shown };
+      });
+    const loose = tasks
+      .filter((task) => task.pinned === pinned && (pinned || task.groupId === null))
       .map(({ id, orderKey }) => ({ id, orderKey, shown: titles.get(id) }));
     return [...loose, ...groups].toSorted(compareOrderKeys).map(({ shown }) => shown);
   };
+  const list = () => drawn(false);
+  const pins = () => drawn(true);
   const groupOf = async (threadId: ThreadId) =>
     (
       await database
@@ -170,6 +175,7 @@ async function fixture() {
     make,
     move,
     names,
+    pins,
     place,
     published,
     section,
@@ -365,8 +371,9 @@ it("stands a group in the person's list among their tasks, and moves it with the
 });
 
 it("makes a group where the task it is made from stands, holding it", async () => {
-  const { database, group, groupOf, key, list, make, place, published, sequence, userId } =
-    await fixture();
+  const fixed = await fixture();
+  const { database, group, groupOf, key, list, make, pins, place, published, userId } = fixed;
+  const { sequence } = fixed;
   const [a, b, c, d] = [await make("a"), await make("b"), await make("c"), await make("d")];
   const before = await sequence();
   const sales = await group("Sales", b);
@@ -397,13 +404,22 @@ it("makes a group where the task it is made from stands, holding it", async () =
   const hiring = await group("Hiring", b);
   expect(await list()).toEqual(["d", "Sales[c]", "Hiring[b]", "a"]);
   expect(await keyed(b, hiring)).toBe(true);
-  // From a Pinned task: the top of the list, and it leaves Pinned.
-  await place(a, { pinned: true });
-  expect(await keyed(a, await group("Ops", a))).toBe(true);
-  expect(await list()).toEqual(["Ops[a]", "d", "Sales[c]", "Hiring[b]"]);
+  // From a Pinned task: its place in Pinned, whatever group it keeps for when it is unpinned.
+  await place(a, { pinned: true, groupId: sales });
+  const p = await make("p");
+  await place(p, { pinned: true });
+  expect(await pins()).toEqual(["p", "a"]);
+  const ops = await group("Ops", a);
+  expect(await keyed(a, ops)).toBe(true);
+  expect(await pins()).toEqual(["p", "Ops[a]"]);
+  expect(await list()).toEqual(["d", "Sales[c]", "Hiring[b]"]);
+  // From a task in a pinned group: directly below that group, in Pinned too.
+  await place(p, { groupId: ops, after: a });
+  await group("Legal", p);
+  expect(await pins()).toEqual(["Ops[a]", "Legal[p]"]);
   // A name already theirs is that group, and the task goes to its top.
   await group("SALES", d);
-  expect(await list()).toEqual(["Ops[a]", "Sales[d c]", "Hiring[b]"]);
+  expect(await list()).toEqual(["Sales[d c]", "Hiring[b]"]);
 
   await setThreadDone(database, threadPathLinks, {
     threadId: d,
@@ -414,7 +430,96 @@ it("makes a group where the task it is made from stands, holding it", async () =
   await expect(group("Later", d)).rejects.toMatchObject({ code: "conflict" });
   await expect(group("Later", createId("thread"))).rejects.toMatchObject({ code: "not_found" });
   expect(await groupOf(d)).toBe(sales);
-  expect(await list()).toEqual(["Ops[a]", "Sales[c]", "Hiring[b]"]);
+  expect(await list()).toEqual(["Sales[c]", "Hiring[b]"]);
+});
+
+it("pins a group among the pinned tasks, in one order, and takes it out to the top of the rest", async () => {
+  const fixed = await fixture();
+  const { database, file, group, groupOf, list, make, move, names, pins, place } = fixed;
+  const { published, sequence, settingsRevision, userId } = fixed;
+  const [a, b, c, p, q] = [
+    await make("a"),
+    await make("b"),
+    await make("c"),
+    await make("p"),
+    await make("q"),
+  ];
+  const [sales, ops] = [await group("Sales"), await group("Ops")];
+  await file(a, sales);
+  await place(q, { pinned: true });
+  await place(p, { pinned: true });
+  expect(await pins()).toEqual(["p", "q"]);
+
+  // It goes above, between or below the tasks pinned there, and writes no task: pinning a group
+  // pins none of what it holds.
+  const before = await sequence();
+  const { taskGroups } = await move(sales, p, true);
+  expect(taskGroups.map(({ name, pinned }) => [name, pinned])).toEqual([
+    ["Sales", true],
+    ["Ops", false],
+  ]);
+  expect(await pins()).toEqual(["p", "Sales[a]", "q"]);
+  expect(await list()).toEqual(["Ops[]", "c", "b"]);
+  expect(await published(before)).toEqual([]);
+  expect(BigInt(await settingsRevision())).toBeGreaterThan(BigInt(before));
+  await move(ops, sales, true);
+  expect(await pins()).toEqual(["p", "Sales[a]", "Ops[]", "q"]);
+  await move(sales, null, true);
+  expect(await pins()).toEqual(["Sales[a]", "p", "Ops[]", "q"]);
+  expect(await names()).toEqual(["Sales", "Ops"]);
+
+  // A task goes in it, or beside it: pinned itself there, as nothing else is.
+  await place(c, { groupId: sales, after: a });
+  await place(b, { pinned: true, after: sales });
+  expect(await pins()).toEqual(["Sales[a c]", "b", "p", "Ops[]", "q"]);
+  const fresh = await make("fresh", { groupId: sales });
+  expect(await pins()).toEqual(["Sales[fresh a c]", "b", "p", "Ops[]", "q"]);
+  // A task pinned out of it keeps it as its group, and stands above it until unpinned.
+  await place(a, { pinned: true });
+  expect(await pins()).toEqual(["a", "Sales[fresh c]", "b", "p", "Ops[]", "q"]);
+  expect(await groupOf(a)).toBe(sales);
+  await place(a, { pinned: false });
+  expect(await pins()).toEqual(["Sales[a fresh c]", "b", "p", "Ops[]", "q"]);
+
+  // What it goes below is in the section it goes to, so a stale list is refused.
+  await expect(move(ops, sales)).rejects.toMatchObject({
+    code: "conflict",
+    message: "Your list changed: that group is no longer in your list.",
+    retryable: true,
+  });
+  await expect(move(ops, fresh, true)).rejects.toMatchObject({
+    code: "conflict",
+    message: "Your list changed: that task is no longer pinned.",
+  });
+  await expect(place(q, { after: sales, groupId: null })).rejects.toMatchObject({
+    code: "conflict",
+  });
+
+  // Out of Pinned it stands above everything else there, as an unpinned task does.
+  await place(q, { groupId: null });
+  await move(sales, null);
+  expect(await pins()).toEqual(["b", "p", "Ops[]"]);
+  expect(await list()).toEqual(["Sales[a fresh c]", "q"]);
+  // Where it already stands, it keeps its key.
+  const standing = async () => (await readTaskGroups(database, userId))[0]!.orderKey;
+  const key = await standing();
+  await move(ops, p, true);
+  expect(await standing()).toBe(key);
+});
+
+it("counts a pinned group's tasks as quiet like any group's", async () => {
+  const { database, file, group, make, move, place } = await fixture();
+  await database.updateTable("personalSettings").set({ quietTaskDays: 1 }).execute();
+  const sales = await group("Sales");
+  const [inside, pinned] = [await make("in"), await make("p")];
+  await file(inside, sales);
+  await move(sales, null, true);
+  await place(pinned, { pinned: true });
+  const quiet = await listQuietTasks(database, {
+    now: new Date(Date.now() + 3 * 86_400_000),
+    limit: 10,
+  });
+  expect(quiet.map(({ threadId }) => threadId)).toEqual([inside]);
 });
 
 it("gives tasks and groups fresh keys together when a place has none left", async () => {
@@ -450,8 +555,8 @@ it("gives tasks and groups fresh keys together when a place has none left", asyn
 
 it("deletes a group and leaves its open tasks where it stood, in their order", async () => {
   const fixed = await fixture();
-  const { database, file, group, groupOf, list, make, move, names, place, published } = fixed;
-  const { sequence, settingsRevision, userId } = fixed;
+  const { database, file, group, groupOf, list, make, move, names, pins, place } = fixed;
+  const { published, sequence, settingsRevision, userId } = fixed;
   const [a, b, c, d, e] = [
     await make("a"),
     await make("b"),
@@ -478,10 +583,58 @@ it("deletes a group and leaves its open tasks where it stood, in their order", a
   // The answer says which settings it is, so a client can tell it from a read before or after it.
   expect(answer.asOfSequence).toBe(await settingsRevision());
   expect(BigInt(answer.asOfSequence)).toBeGreaterThan(BigInt(before));
+  // Pinned, it leaves them at the top of the rest: its person pinned the group, not its tasks.
+  const ops = (await readTaskGroups(database, userId))[0]!.id;
+  for (const task of [a, c, e]) await place(task, { groupId: ops });
+  await move(ops, pinned, true);
+  expect(await pins()).toEqual(["p", "Ops[e c a]"]);
+  expect(await list()).toEqual(["d", "b"]);
+  await deleteTaskGroup(database, { ownerId: userId, groupId: ops });
+  expect(await pins()).toEqual(["p"]);
+  expect(await list()).toEqual(["e", "c", "a", "d", "b"]);
+  // A task made after still lands above them.
+  await make("new");
+  expect(await list()).toEqual(["new", "e", "c", "a", "d", "b"]);
   // A retry whose answer was lost finds it gone.
   const gone = await sequence();
   await remove();
-  expect(await names()).toEqual(["Ops"]);
+  expect(await names()).toEqual([]);
   expect(await published(gone)).toEqual([]);
   expect(b).toBeDefined();
+});
+
+it("deletes a pinned group cleanly in lock order even when ungrouping respaces another group", async () => {
+  const { database, file, group, list, make, move, pins, userId } = await fixture();
+  const a = await make("a");
+  await make("b");
+  const [first, second] = [await group("First"), await group("Second")].toSorted() as [
+    TaskGroupId,
+    TaskGroupId,
+  ];
+  const label = async (id: TaskGroupId) =>
+    (
+      await database
+        .selectFrom("taskGroups")
+        .select("name")
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow()
+    ).name;
+  const [firstName, secondName] = [await label(first), await label(second)];
+  // `first` has the lower primary key and is deleted while `second` is respaced in the same
+  // transaction; lock order requires locking `task_groups` rows in ascending primary-key order.
+  await file(a, first);
+  await move(first, null, true);
+  const minKey = `${"0".repeat(taskOrderKeyMaxLength - 1)}1`;
+  await database
+    .updateTable("taskGroups")
+    .set({ orderKey: minKey })
+    .where("id", "=", second)
+    .execute();
+  expect(await pins()).toEqual([`${firstName}[a]`]);
+
+  await deleteTaskGroup(database, { ownerId: userId, groupId: first });
+
+  expect((await readTaskGroups(database, userId)).map(({ id }) => id)).toEqual([second]);
+  expect(await pins()).toEqual([]);
+  expect(await list()).toEqual(["a", `${secondName}[]`, "b"]);
 });

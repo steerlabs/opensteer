@@ -1044,8 +1044,7 @@ describe("NewTaskPane drawn as Home", () => {
     ).toBeGreaterThan(0);
     await render(homeRoot());
     // None of them is drawn, by title or otherwise.
-    for (const row of [...shared.pinned, ...shared.open])
-      expect(container.textContent).not.toContain(row.title);
+    for (const row of shared.open) expect(container.textContent).not.toContain(row.title);
     // Done and Scheduled are at the end of the sidebar's Recent, not here.
     expect(container.querySelector('[aria-label="Scheduled"]')).toBeNull();
     expect(container.querySelector('[aria-label^="Done"]')).toBeNull();

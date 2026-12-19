@@ -1758,17 +1758,17 @@
   }
 }
 
-/* When Done tasks went there: lined up with the titles below. */
+/* A label over part of the list, Pinned or a day of Done: it starts where the rows' marks do. */
 .side-day__title {
   margin: 0;
-  padding: var(--space-10) var(--space-10) var(--space-4) 38px;
+  padding: var(--space-10) var(--space-10) var(--space-4);
   color: var(--muted);
   font-size: var(--text-xs);
   font-weight: var(--weight-medium);
 }
 
 .side-day:first-child .side-day__title {
-  padding-top: var(--space-2);
+  padding-top: var(--space-6);
 }
 
 /* Where Pinned ends and the rest of the list begins: a hairline, inset as the

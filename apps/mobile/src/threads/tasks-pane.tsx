@@ -158,6 +158,7 @@ export function TasksPane(props: {
   const searching = query.trim() !== "";
   const list = useMemo(() => taskList(snapshot), [snapshot]);
   const available = snapshot.taskGroupsAvailable === true && !doneOnly;
+  const groupsPinnable = snapshot.taskGroupPinsAvailable === true;
   const {
     collapsed,
     toggle,
@@ -208,17 +209,22 @@ export function TasksPane(props: {
       null,
       searching ? shown : undefined,
     );
-    append("Pinned", pinned, "open");
-    // Below Pinned, tasks and groups in the person's order.
-    if (rest.length > 0) rows.push({ key: "section:Recent", kind: "section", title: "Recent" });
-    rest.forEach((entry, index) => {
-      const afterGroup = rest[index - 1]?.kind === "group";
-      if (entry.kind === "task") rows.push({ ...task(entry.row, "open"), afterGroup });
-      else {
-        rows.push(entry);
-        for (const row of entry.rows) rows.push({ ...task(row, "open"), grouped: true });
-      }
-    });
+    // Pinned and the rest are alike: tasks and groups in the person's order.
+    for (const [title, entries] of [
+      ["Pinned", pinned],
+      ["Recent", rest],
+    ] as const) {
+      if (entries.length === 0) continue;
+      rows.push({ key: `section:${title}`, kind: "section", title });
+      entries.forEach((entry, index) => {
+        const afterGroup = entries[index - 1]?.kind === "group";
+        if (entry.kind === "task") rows.push({ ...task(entry.row, "open"), afterGroup });
+        else {
+          rows.push(entry);
+          for (const row of entry.rows) rows.push({ ...task(row, "open"), grouped: true });
+        }
+      });
+    }
     append("Done", list.done.filter(shown), "done");
   }
   if (rows.length === 0) {
@@ -299,7 +305,15 @@ export function TasksPane(props: {
             </View>
           );
         case "group":
-          return <TaskGroupHeader {...item.header} live={live} toggle={toggle} select={select} />;
+          return (
+            <TaskGroupHeader
+              {...item.header}
+              live={live}
+              pinnable={groupsPinnable}
+              toggle={toggle}
+              select={select}
+            />
+          );
         case "section":
           return (
             <View style={styles.section}>
@@ -333,7 +347,19 @@ export function TasksPane(props: {
         }
       }
     },
-    [hostClient, live, select, toggle, menuFor, moveTask, onOpenTask, origins, rowWidth, warmTask],
+    [
+      groupsPinnable,
+      hostClient,
+      live,
+      select,
+      toggle,
+      menuFor,
+      moveTask,
+      onOpenTask,
+      origins,
+      rowWidth,
+      warmTask,
+    ],
   );
 
   return (

@@ -108,6 +108,7 @@ import {
   ListOptions,
   TaskGroupHeader,
   useTaskGroups,
+  type TaskEntry,
 } from "../threads/task-groups.js";
 import { moveToGroupItem, sameMobileTaskList, useTaskPlaceMenus } from "../threads/task-place.js";
 import { useContentInsets, usePaneClearance, useTopBand } from "../ui/pane.js";
@@ -175,6 +176,8 @@ interface SidebarModel {
   /** The Home keeps the person's own order, so a row can be pinned and arranged. */
   readonly arranges: boolean;
   readonly groupsAvailable: boolean;
+  /** The Home takes a whole group into Pinned. */
+  readonly groupsPinnable: boolean;
   readonly quietScope: string | null;
   readonly selectedRowId: string | null;
 }
@@ -231,6 +234,7 @@ function useSidebarModel(
     const model = {
       arranges: tasksArrangeable(snapshot),
       groupsAvailable: snapshot.taskGroupsAvailable === true,
+      groupsPinnable: snapshot.taskGroupPinsAvailable === true,
       done: doneTaskList(snapshot),
       list,
       loaded: snapshot.tasks !== null,
@@ -590,7 +594,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   // The Thread in front has its draft in front of the reader already.
   const active = visible || docked;
   const list = model?.list ?? null;
-  const shown = useMemo(() => (list === null ? [] : [...list.pinned, ...list.open]), [list]);
+  const shown = useMemo(() => (list === null ? [] : list.open), [list]);
   const arrange = useCallback(() => {
     if (deploymentId !== null) actions.onArrangeTasks(deploymentId);
   }, [actions, deploymentId]);
@@ -616,6 +620,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     [groupViews, retained.ref],
   );
   const groupsAvailable = model?.groupsAvailable === true;
+  const groupsPinnable = model?.groupsPinnable === true;
   const arranges = model?.arranges === true;
   const {
     collapsed,
@@ -851,6 +856,38 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             {taskRow(task, "open", nested, menuFor(task), branch)}
           </Animated.View>
         );
+        // A group is drawn alike in Pinned and below it.
+        const listed = (entry: TaskEntry, at: number) =>
+          entry.kind === "task" ? (
+            listedRow(entry.row, at)
+          ) : (
+            <Animated.View
+              key={entry.key}
+              layout={move}
+              style={styles.taskGroup}
+              ref={(view: ViewInstance | null) => {
+                if (view) groupViews.set(entry.header.id, view);
+                else groupViews.delete(entry.header.id);
+              }}
+            >
+              <TaskGroupHeader
+                {...entry.header}
+                plain
+                pinnable={groupsPinnable}
+                rowWidth={nested ? undefined : rowWidth}
+                onArrange={arranges ? arrange : undefined}
+                live={rowLive}
+                toggle={toggle}
+                select={select}
+              />
+              {entry.rows.map((task, index) =>
+                listedRow(task, rowArrives.length, {
+                  active: entry.header.current,
+                  last: index === entry.rows.length - 1,
+                }),
+              )}
+            </Animated.View>
+          );
         return (
           <View>
             {waitingModel ? (
@@ -863,7 +900,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                 {pinned.length === 0 ? null : (
                   <>
                     {heading("Pinned")}
-                    {pinned.map((task, index) => listedRow(task, index))}
+                    {pinned.map((entry, index) => listed(entry, index))}
                   </>
                 )}
                 {heading("Recent")}
@@ -876,37 +913,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                     </AppText>
                   </Arrive>
                 ) : null}
-                {rest.map((entry, index) =>
-                  entry.kind === "task" ? (
-                    listedRow(entry.row, pinned.length + index)
-                  ) : (
-                    <Animated.View
-                      key={entry.key}
-                      layout={move}
-                      style={styles.taskGroup}
-                      ref={(view: ViewInstance | null) => {
-                        if (view) groupViews.set(entry.header.id, view);
-                        else groupViews.delete(entry.header.id);
-                      }}
-                    >
-                      <TaskGroupHeader
-                        {...entry.header}
-                        plain
-                        rowWidth={nested ? undefined : rowWidth}
-                        onArrange={arranges ? arrange : undefined}
-                        live={rowLive}
-                        toggle={toggle}
-                        select={select}
-                      />
-                      {entry.rows.map((task, at) =>
-                        listedRow(task, rowArrives.length, {
-                          active: entry.header.current,
-                          last: at === entry.rows.length - 1,
-                        }),
-                      )}
-                    </Animated.View>
-                  ),
-                )}
+                {rest.map((entry, index) => listed(entry, pinned.length + index))}
                 {!loaded.list.hasMore ? null : (
                   <Pressable
                     accessibilityRole="button"
@@ -996,6 +1003,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       arranges,
       createGroup,
       groupsAvailable,
+      groupsPinnable,
       toggle,
       select,
       selectedRowId,

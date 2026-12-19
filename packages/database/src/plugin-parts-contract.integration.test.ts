@@ -39,6 +39,7 @@ import {
   unifiedPhonesMigrationName,
   browserSessionAccountGrantMigrationName,
   taskGroupOrderMigrationName,
+  taskGroupPinsMigrationName,
   usageLimitRecoveryMigrationName,
   messagePhaseMigrationName,
   requestReceiptsMigrationName,
@@ -363,6 +364,7 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
     { migrationName: taskGroupOrderMigrationName, direction: "Up", status: "Success" },
     { migrationName: usageLimitRecoveryMigrationName, direction: "Up", status: "Success" },
     { migrationName: messagePhaseMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
     { migrationName: requestReceiptsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
@@ -437,6 +439,7 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: taskGroupOrderMigrationName, direction: "Up", status: "Success" },
     { migrationName: usageLimitRecoveryMigrationName, direction: "Up", status: "Success" },
     { migrationName: messagePhaseMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
     { migrationName: requestReceiptsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);

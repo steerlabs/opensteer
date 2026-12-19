@@ -49,6 +49,7 @@ import {
   phoneLayoutsMigrationName,
   taskArrangementMigrationName,
   taskGroupOrderMigrationName,
+  taskGroupPinsMigrationName,
   harnessAuthRefusalMigrationName,
   waitingInputEditsMigrationName,
 } from "./migrations.js";
@@ -3612,6 +3613,20 @@ it("stands each group where it showed, last and in its order, as a task stands (
   ]);
   // Clients that cached groups without a place read again.
   expect(await epoch()).not.toBe(before);
+});
+
+it("pins none of the groups a person has, and keeps each where it stands (0223)", async () => {
+  await startBefore(taskGroupPinsMigrationName);
+  const person = await seedPersonalFixture(database, "/tmp/opensteer-task-group-pins");
+  const sales = createId("taskGroup");
+  await sql`insert into task_groups(id,owner_id,name,order_key)
+    values(${sales},${person.userId},'Sales','8')`.execute(database);
+
+  await migrateToLatest(database);
+
+  expect(await readTaskGroups(database, person.userId)).toEqual([
+    { id: sales, name: "Sales", pinned: false, orderKey: "8" },
+  ]);
 });
 
 it("lists every task where it showed, newest asked first, and orders the open list by place (0209)", async () => {

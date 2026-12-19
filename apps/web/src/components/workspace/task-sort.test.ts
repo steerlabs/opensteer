@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { TaskListItem, TaskRow } from "@opensteer/client/host";
+import type { TaskListItem, TaskPlacement, TaskRow } from "@opensteer/client/host";
 import {
   draftRowKey,
   pinnedEndKey,
@@ -17,13 +17,14 @@ type Entry = string | [string, "done"];
 /** A group of tasks by name; collapsed when its name starts with `-`. */
 type Group = Record<string, Entry[]>;
 /**
- * A list of tasks by name: Pinned, then the rest in order, tasks and groups among each other.
+ * A list of tasks by name: Pinned, then the rest, each in order, tasks and groups among each other.
  */
 const listOf = (
-  pinned: string[],
+  pinned: (Entry | Group)[],
   rest: (Entry | Group)[],
   openThreadId: string | null = null,
   draft: { readonly groupId: string | null } | null = null,
+  groupsPinnable = true,
 ): readonly TaskSortRow[] => {
   const rows = (entries: readonly Entry[], groupId: string | null = null) =>
     entries.map(
@@ -35,17 +36,22 @@ const listOf = (
         }) as TaskRow,
     );
   const collapsed = new Set<string>();
-  const items = rest.map((entry): TaskListItem => {
-    if (typeof entry === "string" || Array.isArray(entry)) {
-      const [row] = rows([entry]);
-      return { kind: "task", id: row!.threadId, row: row! };
-    }
-    const [[name, entries]] = Object.entries(entry) as [[string, Entry[]]];
-    const id = name.replace("-", "");
-    if (name.startsWith("-")) collapsed.add(id);
-    return { kind: "group", id, group: { id, name: id, rows: rows(entries, id) } };
-  });
-  return taskSortRows({ pinned: rows(pinned), items }, { collapsed, draft, openThreadId });
+  const part = (entries: (Entry | Group)[], isPinned: boolean) =>
+    entries.map((entry): TaskListItem => {
+      if (typeof entry === "string" || Array.isArray(entry)) {
+        const [row] = rows([entry]);
+        return { kind: "task", id: row!.threadId, row: row! };
+      }
+      const [[name, held]] = Object.entries(entry) as [[string, Entry[]]];
+      const id = name.replace("-", "");
+      if (name.startsWith("-")) collapsed.add(id);
+      const group = { id, name: id, pinned: isPinned, rows: rows(held, id) };
+      return { kind: "group", id, group };
+    });
+  return taskSortRows(
+    { pinned: part(pinned, true), items: part(rest, false) },
+    { collapsed, draft, groupsPinnable, openThreadId },
+  );
 };
 const keys = (rows: readonly TaskSortRow[]) => rows.map(({ key }) => key);
 const pick = (list: readonly TaskSortRow[], key: string) => {
@@ -55,8 +61,7 @@ const pick = (list: readonly TaskSortRow[], key: string) => {
 };
 /** A slot's place: `pinned`, `recent` or its group, and the row above it; a heading as `>group`. */
 const place = ({ onto, to }: TaskSlot) => {
-  if (to.kind === "group") return `after:${to.after ?? "none"}`;
-  const { after, groupId, pinned } = to.placement;
+  const { after, groupId, pinned }: TaskPlacement = to.placement;
   return onto === null
     ? `${pinned ? "pinned" : (groupId ?? "recent")}:${after ?? "top"}`
     : `>${onto}`;
@@ -374,7 +379,7 @@ describe("with groups", () => {
     ]);
   });
 
-  it("lifts a whole group, its tasks folded under its heading, to any place in the rest", () => {
+  it("lifts a whole group, its tasks folded under its heading, to any place in Pinned or the rest", () => {
     const list = listOf(
       ["p"],
       ["a", { sales: ["s", "t"] }, { hiring: [] }, "b", { "-ops": ["o"] }],
@@ -393,42 +398,142 @@ describe("with groups", () => {
       "ops",
     ]);
     const slots = taskSlots(lifted, null);
-    // Never in Pinned, nor between a group's heading and its tasks.
+    // Never above the Pinned heading, nor between a group's heading and its tasks.
     expect(slots.map(place)).toEqual([
-      "after:none",
-      "after:a",
-      "after:sales",
-      "after:b",
-      "after:ops",
+      "pinned:top",
+      "pinned:p",
+      "recent:top",
+      "recent:a",
+      "recent:sales",
+      "recent:b",
+      "recent:ops",
     ]);
     expect(slots.map((slot) => slot.words)).toEqual([
+      "In Pinned, 1 of 2",
+      "In Pinned, 2 of 2",
       "In Recent, 1 of 5",
       "In Recent, 2 of 5",
       "In Recent, 3 of 5",
       "In Recent, 4 of 5",
       "In Recent, 5 of 5",
     ]);
-    expect(taskHomeSlot(lifted, slots)).toBe(2);
-    expect(taskSlotMove(lifted, slots, 2)).toBeNull();
-    expect(taskSlotMove(lifted, slots, 0)).toEqual({
+    expect(taskHomeSlot(lifted, slots)).toBe(4);
+    expect(taskSlotMove(lifted, slots, 4)).toBeNull();
+    expect(taskSlotMove(lifted, slots, 1)).toEqual({
       kind: "group",
       groupId: "hiring",
-      after: null,
+      placement: { pinned: true, after: "p" },
     });
-    expect(taskSlotMove(lifted, slots, 3)).toEqual({
+    expect(taskSlotMove(lifted, slots, 2)).toEqual({
       kind: "group",
       groupId: "hiring",
-      after: "b",
+      placement: { pinned: false, after: null },
+    });
+    expect(taskSlotMove(lifted, slots, 5)).toEqual({
+      kind: "group",
+      groupId: "hiring",
+      placement: { pinned: false, after: "b" },
     });
     expect(keys(pick(list, "sales").rows)).not.toContain("s");
     // Alone, it has nowhere else to go.
-    expect(places(listOf([], [{ sales: ["s"] }]), "sales")).toEqual(["after:none"]);
+    expect(places(listOf([], [{ sales: ["s"] }]), "sales")).toEqual(["recent:top"]);
     // A Done task is passed over: below it is below the open row above it.
     expect(places(listOf([], ["a", ["x", "done"], { sales: [] }]), "sales")).toEqual([
-      "after:none",
-      "after:a",
-      "after:a",
+      "recent:top",
+      "recent:a",
+      "recent:a",
     ]);
+    // A Home that pins no group is never asked to.
+    const unpinnable = listOf(["p"], ["a", { sales: ["s"] }], null, null, false);
+    expect(places(unpinnable, "sales")).toEqual(["recent:top", "recent:a"]);
+    expect(places(unpinnable, "a")).toContain("pinned:p");
+  });
+
+  it("draws and moves a pinned group as it does one in the rest", () => {
+    const list = listOf(
+      ["p", { sales: ["s", "t"] }, "q", { "-ops": ["o"] }],
+      ["a", { hiring: [] }],
+    );
+    expect(keys(list)).toEqual([
+      pinnedHeadingKey,
+      "p",
+      "sales",
+      "s",
+      "t",
+      "q",
+      "ops",
+      pinnedEndKey,
+      "a",
+      "hiring",
+      "hiring:empty",
+    ]);
+    // A task goes between what is pinned, or into a group there, which pins it not.
+    expect(places(list, "a")).toEqual([
+      "pinned:top",
+      "pinned:p",
+      "sales:top",
+      "sales:s",
+      "sales:t",
+      "pinned:sales",
+      "pinned:q",
+      ">ops",
+      "pinned:ops",
+      "recent:top",
+      "hiring:top",
+      "recent:hiring",
+    ]);
+    expect(words(list, "a")).toEqual([
+      "In Pinned, 1 of 5",
+      "In Pinned, 2 of 5",
+      "In sales, 1 of 3",
+      "In sales, 2 of 3",
+      "In sales, 3 of 3",
+      "In Pinned, 3 of 5",
+      "In Pinned, 4 of 5",
+      "In ops, 1 of 2",
+      "In Pinned, 5 of 5",
+      "In Recent, 1 of 2",
+      "In hiring, 1 of 1",
+      "In Recent, 2 of 2",
+    ]);
+    const a = pick(list, "a");
+    const drop = (at: number) => taskSlotMove(a, taskSlots(a, null), at);
+    expect(drop(5)).toMatchObject({ placement: { pinned: true, after: "sales" } });
+    expect(drop(4)).toMatchObject({ placement: { pinned: false, groupId: "sales", after: "t" } });
+
+    // Out of a pinned group it can stay in Pinned, pinned itself, or leave for the rest.
+    expect(places(list, "t").slice(2, 5)).toEqual(["sales:top", "sales:s", "pinned:sales"]);
+    // The group itself moves within Pinned and out of it, and stays put in its own place.
+    const sales = pick(list, "sales");
+    const slots = taskSlots(sales, null);
+    expect(slots.map(place)).toEqual([
+      "pinned:top",
+      "pinned:p",
+      "pinned:q",
+      "pinned:ops",
+      "recent:top",
+      "recent:a",
+      "recent:hiring",
+    ]);
+    expect(slots[0]!.words).toBe("In Pinned, 1 of 4");
+    expect(slots[4]!.words).toBe("In Recent, 1 of 3");
+    expect(taskHomeSlot(sales, slots)).toBe(1);
+    expect(taskSlotMove(sales, slots, 1)).toBeNull();
+    expect(taskSlotMove(sales, slots, 2)).toEqual({
+      kind: "group",
+      groupId: "sales",
+      placement: { pinned: true, after: "q" },
+    });
+    // The last of Pinned and the first of the rest are two places, either side of the line.
+    const ops = pick(list, "ops");
+    const opsSlots = taskSlots(ops, null);
+    const home = taskHomeSlot(ops, opsSlots);
+    expect(place(opsSlots[home]!)).toBe("pinned:q");
+    expect(taskSlotMove(ops, opsSlots, home + 1)).toEqual({
+      kind: "group",
+      groupId: "ops",
+      placement: { pinned: false, after: null },
+    });
   });
 
   it("stands a collapsed heading's place on the heading, clear of the gaps beside it", () => {

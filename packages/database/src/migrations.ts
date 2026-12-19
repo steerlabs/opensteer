@@ -153,8 +153,10 @@ export const browserSessionAccountGrantMigrationName = "0218_browser_session_acc
 import { applyUnifiedPhones, unifiedPhonesMigrationName } from "./unified-phones-migration.js";
 export { unifiedPhonesMigrationName } from "./unified-phones-migration.js";
 import { applyTaskGroupOrder, taskGroupOrderMigrationName } from "./task-group-order-migration.js";
+import { applyTaskGroupPins, taskGroupPinsMigrationName } from "./task-group-pins-migration.js";
 import { applyTaskGroups, taskGroupsMigrationName } from "./task-groups-migration.js";
 export { taskGroupOrderMigrationName } from "./task-group-order-migration.js";
+export { taskGroupPinsMigrationName } from "./task-group-pins-migration.js";
 export const usageLimitRecoveryMigrationName = "0221_usage_limit_recovery";
 export const messagePhaseMigrationName = "0222_message_phase";
 export { taskGroupsMigrationName } from "./task-groups-migration.js";
@@ -1795,6 +1797,7 @@ export function migrationProvider(options?: {
                   `.execute(database);
                 },
               },
+              [taskGroupPinsMigrationName]: { up: applyTaskGroupPins },
               [requestReceiptsMigrationName]: { up: applyRequestReceipts },
             }
           : {}),

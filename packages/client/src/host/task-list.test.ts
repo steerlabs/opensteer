@@ -32,7 +32,10 @@ import {
   sameTaskRow,
   taskList,
   taskAfter,
+  listItemRows,
   taskGroupStep,
+  taskOutOfGroup,
+  taskPlacementNow,
   taskStep,
   taskAttention,
   taskRowLabel,
@@ -257,15 +260,13 @@ describe("taskList", () => {
         },
       );
       const list = taskList(source);
-      const row = [...list.pinned, ...list.open][0];
+      const row = list.open[0];
       expect(row).toMatchObject({
         threadId: ancestor.thread.id,
         tone: "needs-you",
         line: "Choose an option",
       });
-      expect(
-        [...list.pinned, ...list.open].some(({ threadId }) => threadId === worker.thread.id),
-      ).toBe(false);
+      expect(list.open.some(({ threadId }) => threadId === worker.thread.id)).toBe(false);
     },
   );
 
@@ -395,7 +396,7 @@ describe("taskList", () => {
       ),
     );
     const quiet = Object.fromEntries(
-      [...list.pinned, ...list.open, ...list.done].map((row) => [row.title, row.quiet]),
+      [...list.open, ...list.done].map((row) => [row.title, row.quiet]),
     );
     expect(quiet).toEqual({
       "Finished, seen": true,
@@ -489,12 +490,12 @@ describe("taskList", () => {
 describe("taskAfter", () => {
   const rows = (...ids: string[]) => ids.map((id) => ({ threadId: id }) as TaskRow);
 
-  it("goes down across Pinned into the list, up from the bottom, and nowhere from the last task", () => {
-    const list = { pinned: rows("a", "b"), open: rows("c") };
+  it("goes down the list, up from the bottom, and nowhere from the last task", () => {
+    const list = { open: rows("a", "b", "c") };
     expect(taskAfter(list, "a")).toBe("b");
     expect(taskAfter(list, "b")).toBe("c");
     expect(taskAfter(list, "c")).toBe("b");
-    expect(taskAfter({ pinned: [], open: rows("a") }, "a")).toBeNull();
+    expect(taskAfter({ open: rows("a") }, "a")).toBeNull();
     expect(taskAfter(list, "unlisted")).toBeNull();
   });
 });
@@ -712,8 +713,8 @@ it("moves only where its person puts it, ties by id, and merges freshest copies"
   expect(titlesOf([asked, lowered])).toEqual(["Edited", "B"]);
   expect(titlesOf([{ ...a, thread: { ...a.thread, orderKey: "9" } }, b])).toEqual(["B", "A"]);
   const list = taskList(snapshot([a, b, placed(3, "Pinned", "f", true)]));
-  expect(titles(list.pinned)).toEqual(["Pinned"]);
-  expect(titles(list.open)).toEqual(["A", "B"]);
+  expect(titles(listItemRows(list.pinned))).toEqual(["Pinned"]);
+  expect(titles(list.open)).toEqual(["Pinned", "A", "B"]);
   expect(mergeTaskEntries([a, b], [changed]).map(({ thread }) => thread.title)).toEqual([
     "Edited",
     "B",
@@ -754,10 +755,9 @@ it("keeps an asking task visible when its decision is outside the loaded page", 
   const task = entry(999, "Waiting for approval", "idle", 1, 1);
   const state = snapshot([{ ...task, thread: { ...task.thread, pendingRequests: 1 } }]);
   const rows = taskList({ ...state, needsYou: { ...base.needsYou!, entries: [] } });
-  expect(
-    [...rows.pinned, ...rows.open, ...rows.done].find((row) => row.threadId === task.thread.id)
-      ?.tone,
-  ).toBe("needs-you");
+  expect([...rows.open, ...rows.done].find((row) => row.threadId === task.thread.id)?.tone).toBe(
+    "needs-you",
+  );
 });
 
 describe("taskWaitingReason", () => {
@@ -924,8 +924,7 @@ describe("where the person answers what waits on them", () => {
     const { snapshot } = await home();
     expect(snapshot.waitingRequests.some(agentAsk)).toBe(true);
     const asks = new Map(taskAttention(snapshot).map((ask) => [ask.threadId, ask]));
-    const { pinned, open } = taskList(snapshot);
-    const listed = [...pinned, ...open].find((row) => asks.has(row.threadId))!;
+    const listed = taskList(snapshot).open.find((row) => asks.has(row.threadId))!;
     expect(attentionTarget(snapshot)).toEqual({
       kind: "task",
       threadId: listed.threadId,
@@ -1026,8 +1025,8 @@ describe("where the person answers what waits on them", () => {
   it("never lists a connected agent's work in Tasks or Done", async () => {
     const { before, snapshot } = await home();
     const rows = (source: HostSnapshot) => {
-      const { pinned, open, done } = taskList(source);
-      return [...pinned, ...open, ...done].map(({ threadId }) => threadId);
+      const { open, done } = taskList(source);
+      return [...open, ...done].map(({ threadId }) => threadId);
     };
     expect(rows(snapshot)).toEqual(rows(before));
     expect(snapshot.threads.map(({ id }) => id)).toEqual(before.threads.map(({ id }) => id));
@@ -1039,24 +1038,24 @@ describe("arranging the list", () => {
     ({ threadId, pinned: false, groupId: null, done: false, ...extra }) as TaskRow;
   const ungrouped = [row("a"), row("done", { done: true }), row("b"), row("c")];
   const sales = ["s1", "s2"].map((id) => row(id, { groupId: "sales" }));
+  const ops = [row("o1", { groupId: "ops" })];
   const groups = [
-    { id: "sales", name: "Sales", rows: sales },
-    { id: "empty", name: "Hiring", rows: [] },
+    { id: "ops", name: "Ops", pinned: true, rows: ops },
+    { id: "sales", name: "Sales", pinned: false, rows: sales },
+    { id: "empty", name: "Hiring", pinned: false, rows: [] },
   ];
   const item = (row: TaskRow): TaskListItem => ({ kind: "task", id: row.threadId, row });
   const [a, done, b, c] = ungrouped.map(item);
-  const [salesItem, emptyItem] = groups.map((group): TaskListItem => ({
+  const [opsItem, salesItem, emptyItem] = groups.map((group): TaskListItem => ({
     kind: "group",
     id: group.id,
     group,
   }));
-  // a, done, Sales [s1 s2], b, c, Hiring []
-  const list = {
-    pinned: [row("p1", { pinned: true }), row("p2", { pinned: true, groupId: "sales" })],
-    items: [a!, done!, salesItem!, b!, c!, emptyItem!],
-    open: [ungrouped[0]!, ungrouped[1]!, ...sales, ungrouped[2]!, ungrouped[3]!],
-    groups,
-  };
+  const pins = [row("p1", { pinned: true }), row("p2", { pinned: true, groupId: "sales" })];
+  // Pinned: p1, Ops [o1], p2. The rest: a, done, Sales [s1 s2], b, c, Hiring []
+  const pinned = [item(pins[0]!), opsItem!, item(pins[1]!)];
+  const items = [a!, done!, salesItem!, b!, c!, emptyItem!];
+  const list = { pinned, items, open: listItemRows([...pinned, ...items]), groups };
   const recent = { pinned: false, groupId: null };
 
   it("steps a task within its own section, past a whole group as one row, and not past either end", () => {
@@ -1065,8 +1064,12 @@ describe("arranging the list", () => {
     expect(taskStep(list, "b", 1)).toEqual({ ...recent, after: "c" });
     expect(taskStep(list, "c", 1)).toEqual({ ...recent, after: "empty" });
     expect(taskStep(list, "a", -1)).toBeNull();
-    expect(taskStep(list, "p2", -1)).toEqual({ pinned: true, after: null });
+    expect(taskStep(list, "p1", 1)).toEqual({ pinned: true, after: "ops" });
+    expect(taskStep(list, "p2", -1)).toEqual({ pinned: true, after: "p1" });
+    expect(taskStep(list, "p2", 1)).toBeNull();
     expect(taskStep(list, "p1", -1)).toBeNull();
+    // A task in a pinned group is in that group, not in Pinned.
+    expect(taskStep(list, "o1", -1)).toBeNull();
     expect(taskStep(list, "s1", 1)).toEqual({
       pinned: false,
       groupId: "sales",
@@ -1078,14 +1081,31 @@ describe("arranging the list", () => {
     expect(taskStep(list, "missing", 1)).toBeNull();
   });
 
-  it("steps a group among the tasks in none and the other groups, and not past either end", () => {
+  it("keeps a task where it stands, in Pinned, a group or the rest", () => {
+    expect(taskPlacementNow(list, "p2")).toEqual({ pinned: true, after: "ops" });
+    expect(taskPlacementNow(list, "a")).toEqual({ ...recent, after: null });
+    expect(taskPlacementNow(list, "b")).toEqual({ ...recent, after: "sales" });
+    expect(taskPlacementNow(list, "s2")).toEqual({ pinned: false, groupId: "sales", after: "s1" });
+    expect(taskPlacementNow(list, "done")).toBeNull();
+  });
+
+  it("steps a group within Pinned or the rest, whichever it is in, and not past either end", () => {
     // Nothing lands beside a Done row, which the Home no longer lists.
-    expect(taskGroupStep(list, "sales", -1)).toBeNull();
-    expect(taskGroupStep(list, "sales", 1)).toBe("b");
-    expect(taskGroupStep(list, "empty", -1)).toBe("b");
-    expect(taskGroupStep(list, "empty", 1)).toBeUndefined();
-    expect(taskGroupStep({ items: [salesItem!, a!] }, "sales", -1)).toBeUndefined();
-    expect(taskGroupStep(list, "gone", 1)).toBeUndefined();
+    expect(taskGroupStep(list, "sales", -1)).toEqual({ pinned: false, after: null });
+    expect(taskGroupStep(list, "sales", 1)).toEqual({ pinned: false, after: "b" });
+    expect(taskGroupStep(list, "empty", -1)).toEqual({ pinned: false, after: "b" });
+    expect(taskGroupStep(list, "empty", 1)).toBeNull();
+    expect(taskGroupStep({ ...list, items: [salesItem!, a!] }, "sales", -1)).toBeNull();
+    expect(taskGroupStep(list, "gone", 1)).toBeNull();
+    expect(taskGroupStep(list, "ops", -1)).toEqual({ pinned: true, after: null });
+    expect(taskGroupStep(list, "ops", 1)).toEqual({ pinned: true, after: "p2" });
+    expect(taskGroupStep({ ...list, pinned: [opsItem!] }, "ops", 1)).toBeNull();
+  });
+
+  it("takes a task out of its group: below it, or atop the rest when the group is pinned", () => {
+    expect(taskOutOfGroup(list, "sales")).toEqual({ ...recent, after: "sales" });
+    expect(taskOutOfGroup(list, "ops")).toEqual({ ...recent, after: null });
+    expect(taskOutOfGroup(list, "gone")).toEqual({ ...recent, after: null });
   });
 
   it("shows each unanswered placement where it was put, in the order they were made", () => {
@@ -1100,7 +1120,7 @@ describe("arranging the list", () => {
         ...snapshot(tied),
         taskPlacements: new Map(placements.map(([index, placement]) => [id(index), placement])),
       });
-      return [titles(list.pinned), titles(list.open)];
+      return [list.pinned, list.items].map((part) => titles(listItemRows(part)));
     };
     expect(shown()).toEqual([[], ["A", "B", "C", "D"]]);
     expect(shown([0, { pinned: false, after: id(2) }])).toEqual([[], ["B", "C", "A", "D"]]);
@@ -1138,20 +1158,27 @@ describe("arranging the list", () => {
         taskGroups,
         taskPlacements,
       });
-      const open = list.items.map((item) =>
-        item.kind === "task" ? item.row.title : `${item.group.name}[${titles(item.group.rows)}]`,
-      );
-      // The tasks as they are drawn are those of the rows, and the groups theirs.
+      const [pinned, open] = [list.pinned, list.items].map((part) =>
+        part.map((item) =>
+          item.kind === "task" ? item.row.title : `${item.group.name}[${titles(item.group.rows)}]`,
+        ),
+      ) as [string[], string[]];
+      // The tasks as they are drawn are those of both parts' rows, and the groups theirs.
       expect(titles(list.open).join()).toBe(
-        open
+        [...pinned, ...open]
           .map((shown) => shown.replace(/^.*\[(.*)\]$/u, "$1"))
           .filter(Boolean)
           .join(),
       );
       expect(list.groups.map(({ name }) => name)).toEqual(
-        list.items.flatMap((item) => (item.kind === "group" ? [item.group.name] : [])),
+        [...list.pinned, ...list.items].flatMap((item) =>
+          item.kind === "group" ? [item.group.name] : [],
+        ),
       );
-      return { pinned: titles(list.pinned), open };
+      for (const [part, isPinned] of [[list.pinned, true] as const, [list.items, false] as const])
+        for (const item of part)
+          if (item.kind === "group") expect(item.group.pinned).toBe(isPinned);
+      return { pinned, open };
     };
 
     it("stands each group among the tasks in none, by its own place, with its tasks inside", () => {
@@ -1183,6 +1210,40 @@ describe("arranging the list", () => {
         pinned: ["A"],
         open: ["C", "D", "Sales[B]", "Hiring[]"],
       });
+    });
+
+    it("stands a pinned group among the Pinned tasks, by its own place, with its tasks inside", () => {
+      const held = { ...sales, pinned: true, orderKey: "5" };
+      const members = [
+        { groupId: sales.id },
+        { pinned: true, orderKey: "4" },
+        { pinned: true, orderKey: "6", groupId: sales.id },
+        { groupId: sales.id, orderKey: "9" },
+      ];
+      expect(listed(members, [held, hiring])).toEqual({
+        pinned: ["B", "Sales[A,D]", "C"],
+        open: ["Hiring[]"],
+      });
+      const place = (groupId: string, pinned: boolean, after: string | null) =>
+        listed(members, [held, hiring], new Map([[groupId, { pinned, after }]]));
+      // Moved within Pinned, out of it, and into it, at once and with its tasks.
+      expect(place(sales.id, true, id(2)).pinned).toEqual(["B", "C", "Sales[A,D]"]);
+      expect(place(sales.id, false, hiring.id)).toEqual({
+        pinned: ["B", "C"],
+        open: ["Hiring[]", "Sales[A,D]"],
+      });
+      expect(place(hiring.id, true, sales.id)).toEqual({
+        pinned: ["B", "Sales[A,D]", "Hiring[]", "C"],
+        open: [],
+      });
+      // A task goes directly below a pinned group, and into it.
+      const task = (placement: TaskPlacement) =>
+        listed(members, [held, hiring], new Map([[id(1), placement]])).pinned;
+      expect(task({ pinned: true, after: sales.id })).toEqual(["Sales[A,D]", "B", "C"]);
+      expect(task({ pinned: false, groupId: sales.id, after: id(0) })).toEqual([
+        "Sales[A,B,D]",
+        "C",
+      ]);
     });
 
     it("lists a task whose group is gone with those in none", () => {
@@ -1239,8 +1300,8 @@ describe("arranging the list", () => {
         { unread: [2] },
       ),
     );
-    expect(titles(list.pinned)).toEqual(["Pinned"]);
-    expect(list.open).toEqual([
+    expect(titles(listItemRows(list.pinned))).toEqual(["Pinned"]);
+    expect(listItemRows(list.items)).toEqual([
       expect.objectContaining({ title: "Done and unread", pinned: false }),
     ]);
   });

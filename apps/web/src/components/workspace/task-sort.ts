@@ -1,4 +1,11 @@
-import type { TaskList, TaskPlacement, TaskRow, TaskSection } from "@opensteer/client/host";
+import type {
+  TaskGroupPlacement,
+  TaskList,
+  TaskListItem,
+  TaskPlacement,
+  TaskRow,
+  TaskSection,
+} from "@opensteer/client/host";
 import { sortRest, type SortGeometry, type SortRest, type SortSlot } from "./row-sort.js";
 import type { SortPick, SortPlan } from "./use-row-sort.js";
 
@@ -13,8 +20,8 @@ const pinnedSection: TaskSection = { pinned: true, groupId: null };
 const recentSection: TaskSection = { pinned: false, groupId: null };
 
 /**
- * The task list as drawn, and as drag-and-drop sees it: the Pinned heading, its tasks and the
- * line under them while anything is pinned, then the rest in the person's order, tasks and groups
+ * The task list as drawn, and as drag-and-drop sees it: the Pinned heading, what is pinned and the
+ * line under it while anything is, then the rest. Both are in the person's order, tasks and groups
  * among each other, each group's heading over its tasks. Every row moves out of the way of a
  * lifted one; only an open task or a group lifts.
  */
@@ -25,8 +32,8 @@ export type TaskSortRow =
       readonly task: TaskRow;
       readonly section: TaskSection;
       /**
-       * Its place in its section, from 1: in Pinned, in its group (counting those a collapsed
-       * group hides), or among the tasks and groups of the rest.
+       * Its place in its section, from 1: in its group (counting those a collapsed group hides),
+       * or among the tasks and groups of Pinned or the rest.
        */
       readonly place: number;
     }
@@ -37,6 +44,9 @@ export type TaskSortRow =
       readonly key: string;
       readonly groupId: string;
       readonly name: string;
+      readonly pinned: boolean;
+      /** Its Home takes it into Pinned. */
+      readonly pinnable: boolean;
       /** How many tasks it holds, drawn or not. */
       readonly count: number;
       /** Those it does not draw while collapsed. */
@@ -44,7 +54,7 @@ export type TaskSortRow =
       readonly collapsed: boolean;
       /** The collapsed header represents the task open on this device. */
       readonly current: boolean;
-      /** Its place among the tasks and groups of the rest, from 1. */
+      /** Its place among the tasks and groups of Pinned or the rest, from 1. */
       readonly place: number;
     }
   /** The line an open group holding no task draws in place of one. */
@@ -61,20 +71,19 @@ type TaskSortTask = Extract<TaskSortRow, { kind: "task" }>;
 
 type TaskSlotPlace =
   | { readonly kind: "task"; readonly placement: TaskPlacement }
-  /** Directly below a task or group of the rest, or first. */
-  | { readonly kind: "group"; readonly after: string | null };
+  | { readonly kind: "group"; readonly placement: TaskGroupPlacement };
 
-/** Where a lifted row can land: a task in a section, or a whole group in the rest. */
+/** Where a lifted row can land: a task in a section, or a whole group in Pinned or the rest. */
 export interface TaskSlot extends SortSlot {
   readonly to: TaskSlotPlace;
   /** Where that is, in words, for the live region. */
   readonly words: string;
 }
 
-/** A drop: one task to a place in a section, or one group to a place in the rest. */
+/** A drop: one task to a place in a section, or one group to a place in Pinned or the rest. */
 export type TaskMove =
   | { readonly kind: "task"; readonly threadId: string; readonly placement: TaskPlacement }
-  | { readonly kind: "group"; readonly groupId: string; readonly after: string | null };
+  | { readonly kind: "group"; readonly groupId: string; readonly placement: TaskGroupPlacement };
 
 /** A collapsed group has one row, even when it contains the current task, or will. */
 export function taskSortRows(
@@ -82,12 +91,15 @@ export function taskSortRows(
   {
     collapsed,
     draft = null,
+    groupsPinnable = false,
     openThreadId,
     showPinned = false,
   }: {
     readonly collapsed: ReadonlySet<string>;
     /** The task being written, and the group it will start in; null while none is. */
     readonly draft?: { readonly groupId: string | null } | null;
+    /** The Home takes groups into Pinned (`taskGroupPinsAvailable`). */
+    readonly groupsPinnable?: boolean;
     readonly openThreadId: string | null;
     readonly showPinned?: boolean;
   },
@@ -99,20 +111,12 @@ export function taskSortRows(
     section,
     place: index + 1,
   });
-  return [
-    ...(showPinned || list.pinned.length
-      ? [
-          { kind: "heading", key: pinnedHeadingKey } as const,
-          ...list.pinned.map((row, index) => task(row, pinnedSection, index)),
-          { kind: "rule", key: pinnedEndKey } as const,
-        ]
-      : []),
-    ...(draft && draft.groupId === null ? [draftRow(null)] : []),
-    ...list.items.flatMap((item, index): TaskSortRow[] => {
-      if (item.kind === "task") return [task(item.row, recentSection, index)];
-      const { id, name, rows } = item.group;
+  const part = (items: readonly TaskListItem[], root: TaskSection) =>
+    items.flatMap((item, index): TaskSortRow[] => {
+      if (item.kind === "task") return [task(item.row, root, index)];
+      const { id, name, pinned, rows } = item.group;
       const folded = collapsed.has(id);
-      const section = { pinned: false, groupId: id };
+      const section: TaskSection = { pinned: false, groupId: id };
       const writing = draft?.groupId === id;
       const shown = folded
         ? []
@@ -123,6 +127,8 @@ export function taskSortRows(
           key: id,
           groupId: id,
           name,
+          pinned,
+          pinnable: groupsPinnable,
           count: rows.length,
           hidden: folded ? rows : [],
           collapsed: folded,
@@ -131,7 +137,17 @@ export function taskSortRows(
         },
         ...(shown.length || folded ? shown : [emptyRow(id)]),
       ];
-    }),
+    });
+  return [
+    ...(showPinned || list.pinned.length
+      ? [
+          { kind: "heading", key: pinnedHeadingKey } as const,
+          ...part(list.pinned, pinnedSection),
+          { kind: "rule", key: pinnedEndKey } as const,
+        ]
+      : []),
+    ...(draft && draft.groupId === null ? [draftRow(null)] : []),
+    ...part(list.items, recentSection),
   ];
 }
 
@@ -147,9 +163,21 @@ const draftRow = (groupId: string | null): TaskSortRow => ({
   groupId,
 });
 
-/** Whether a row stands in the rest: a task in no group, or a group's heading. */
-const ofTheRest = (row: TaskSortRow): row is TaskSortTask | GroupRow =>
-  row.kind === "group" || (row.kind === "task" && !row.section.pinned && !row.section.groupId);
+const sameSection = (left: TaskSection, right: TaskSection) =>
+  left.pinned === right.pinned && left.groupId === right.groupId;
+
+/** The section a task or a group's heading stands in; null for any other row. */
+const sectionOf = (row: TaskSortRow): TaskSection | null =>
+  row.kind === "task"
+    ? row.section
+    : row.kind === "group"
+      ? row.pinned
+        ? pinnedSection
+        : recentSection
+      : null;
+
+/** The section inside a group, wherever the group stands. */
+const inside = ({ groupId }: GroupRow): TaskSection => ({ pinned: false, groupId });
 
 /** Whether a row is drawn under a group's heading as part of it. */
 const underGroup = (row: TaskSortRow | undefined): boolean => groupOver(row) !== null;
@@ -163,13 +191,13 @@ export const groupOver = (row: TaskSortRow | undefined): string | null =>
       : null;
 
 /**
- * Every place the row at `from` can land. A group lands anywhere in the rest, between its tasks
- * and groups. A task lands in any gap of any section, never above the Pinned heading; at the
- * foot of a group it lands first inside it, then, half a row on, just after it; onto the heading
- * of a group that shows nothing, it goes atop that group. Each gap says where in its section the
- * task goes, as the row above it there; a Done task still listed is passed over, since only open
- * tasks hold places, and so is the task being written, which nothing lands above. Without geometry
- * (the keyboard) every `y` is 0.
+ * Every place the row at `from` can land, never above the Pinned heading. A group lands anywhere
+ * in Pinned or the rest, between the tasks and groups there. A task lands in any gap of any
+ * section; at the foot of a group it lands first inside it, then, half a row on, just after it;
+ * onto the heading of a group that shows nothing, it goes atop that group. Each gap says where in
+ * its section the row goes, as the row above it there; a Done task still listed is passed over,
+ * since only open tasks hold places, and so is the task being written, which nothing lands above.
+ * Without geometry (the keyboard) every `y` is 0.
  */
 export function taskSlots(
   { rows, from }: SortPick<TaskSortRow>,
@@ -185,43 +213,71 @@ export function taskSlots(
       : [];
 }
 
+/** Where a gap puts a row in one section: below which row there, and its place, from 1. */
+interface Spot {
+  readonly section: TaskSection;
+  readonly after: string | null;
+  readonly place: number;
+}
+
+const atop = (section: TaskSection): Spot => ({ section, after: null, place: 1 });
+
 /**
- * Where the row below `previous` stands in its section, once the lifted row has left its own
- * place there: the places below that close up by one.
+ * The spot once a gap is below `row` too: the same, unless the row stands in its section. Once the
+ * lifted row has left its own place there, the places below that close up by one.
  */
-const placeBelow = (
-  previous: TaskSortTask | GroupRow,
-  lifted: TaskSortTask | GroupRow,
-  same: boolean,
-) => previous.place + (same && previous.place > lifted.place ? 0 : 1);
+function below(spot: Spot, row: TaskSortRow, lifted: TaskSortTask | GroupRow): Spot {
+  if ((row.kind !== "task" && row.kind !== "group") || !standsIn(row, spot.section)) return spot;
+  const closed = standsIn(lifted, spot.section) && row.place > lifted.place;
+  return {
+    section: spot.section,
+    after: row.kind === "task" && row.task.done ? spot.after : row.key,
+    place: row.place + (closed ? 0 : 1),
+  };
+}
+
+const standsIn = (row: TaskSortRow, section: TaskSection): boolean => {
+  const own = sectionOf(row);
+  return own !== null && sameSection(own, section);
+};
+
+/** The spot in the first part a list draws: Pinned, when it has one, or the rest. */
+const firstPart = (rows: readonly TaskSortRow[]): Spot =>
+  atop(rows.some(({ kind }) => kind === "heading") ? pinnedSection : recentSection);
+
+/** The spot in the part a gap below `row` is in: the rest, from the line under Pinned on. */
+const partBelow = (part: Spot, row: TaskSortRow, lifted: TaskSortTask | GroupRow): Spot =>
+  row.kind === "rule" ? atop(recentSection) : below(part, row, lifted);
+
+/** Where a drop lands, in words: the section's name, the place, and how many it then holds. */
+const landingWords = (
+  rest: readonly TaskSortRow[],
+  { section, place }: Spot,
+  name = section.pinned ? "Pinned" : "Recent",
+  held = rest.filter((row) => standsIn(row, section)).length,
+) => `In ${name}, ${place} of ${held + 1}`;
 
 function groupSlots(
   rest: readonly TaskSortRow[],
   lifted: GroupRow,
   at: (gap: number) => number,
 ): TaskSlot[] {
-  const count = rest.filter(ofTheRest).length + 1;
   const slots: TaskSlot[] = [];
-  let after: string | null = null;
-  let place = 1;
+  let part = firstPart(rest);
   for (let gap = 0; gap <= rest.length; gap++) {
     const previous = rest[gap - 1];
     const next = rest[gap];
-    if (previous && ofTheRest(previous)) {
-      if (previous.kind === "group" || !previous.task.done) after = previous.key;
-      place = placeBelow(previous, lifted, true);
-    }
-    // Never in Pinned, above its heading, or between a group's heading and its tasks.
-    const inPinned =
-      previous?.kind === "heading" || (previous?.kind === "task" && previous.section.pinned);
-    if (inPinned || next?.kind === "heading" || next?.kind === "draft" || underGroup(next))
-      continue;
+    if (previous) part = partBelow(part, previous, lifted);
+    // Never above the Pinned heading, or between a group's heading and its tasks.
+    if (next?.kind === "heading" || next?.kind === "draft" || underGroup(next)) continue;
+    const { pinned } = part.section;
+    if (pinned && !lifted.pinnable) continue;
     slots.push({
       gap,
       onto: null,
       y: at(gap),
-      to: { kind: "group", after },
-      words: `In Recent, ${place} of ${count}`,
+      to: { kind: "group", placement: { pinned, after: part.after } },
+      words: landingWords(rest, part),
     });
   }
   return slots;
@@ -234,54 +290,43 @@ function placeSlots(
   { step, at, tops, heights }: SortRest,
   geometry: SortGeometry | null,
 ): TaskSlot[] {
-  const own = lifted.section;
-  const sameSection = ({ pinned, groupId }: TaskSection) =>
-    pinned === own.pinned && groupId === own.groupId;
-  // How many rows Pinned and the rest hold without the lifted one; a group's heading counts its own.
-  const pinnedCount = rest.filter((row) => row.kind === "task" && row.section.pinned).length;
-  const restCount = rest.filter(ofTheRest).length;
-  /** A task's place in a section: the row it goes below there, and its place, from 1. */
-  interface Spot {
-    after: string | null;
-    place: number;
-  }
-  const landing = (section: TaskSection, group: GroupRow | null, { after, place }: Spot) => {
-    const { pinned, groupId } = section;
-    const held = section.pinned
-      ? pinnedCount
-      : group
-        ? group.count - (sameSection(section) ? 1 : 0)
-        : restCount;
-    const name = group?.name ?? (pinned ? "Pinned" : "Recent");
+  const landing = (spot: Spot, group: GroupRow | null = null) => {
+    const { pinned, groupId } = spot.section;
+    const { after } = spot;
     return {
       // Pinned says nothing of the task's group, which is where it goes back to.
       to: {
         kind: "task" as const,
         placement: pinned ? { pinned, after } : { pinned, groupId, after },
       },
-      words: `In ${name}, ${place} of ${held + 1}`,
+      // A group counts its own tasks, drawn or not.
+      words: group
+        ? landingWords(
+            rest,
+            spot,
+            group.name,
+            group.count - (standsIn(lifted, spot.section) ? 1 : 0),
+          )
+        : landingWords(rest, spot),
     };
   };
   const slots: TaskSlot[] = [];
-  const pinned: Spot = { after: null, place: 1 };
-  const top: Spot = { after: null, place: 1 };
-  const inGroup: Spot = { after: null, place: 1 };
+  let part = firstPart(rest);
+  /** The group the gap is in or just after, and where in it the gap is. */
   let group: GroupRow | null = null;
+  let inGroup = part;
   for (let gap = 0; gap <= rest.length; gap++) {
     const previous = rest[gap - 1];
     const next = rest[gap];
-    if (previous?.kind === "task") {
-      const spot = previous.section.pinned ? pinned : previous.section.groupId ? inGroup : top;
-      if (!previous.task.done) spot.after = previous.key;
-      spot.place = placeBelow(previous, lifted, sameSection(previous.section));
-      if (spot === top) group = null;
-    } else if (previous?.kind === "group") {
-      top.after = previous.groupId;
-      top.place = placeBelow(previous, lifted, sameSection(recentSection));
+    if (previous) {
+      part = partBelow(part, previous, lifted);
+      inGroup = below(inGroup, previous, lifted);
+    }
+    if (previous?.kind === "group") {
       group = previous;
-      inGroup.after = null;
-      inGroup.place = 1;
-    } else if (previous?.kind === "rule") group = null;
+      inGroup = atop(inside(previous));
+    } else if (previous?.kind === "rule" || (previous?.kind === "task" && !underGroup(previous)))
+      group = null;
     if (next?.kind === "heading" || next?.kind === "draft") continue;
     const bare = next?.kind === "group" && next.collapsed ? next : null;
     // Hovering a bare heading holds the list still, so the heading stands where it always stood
@@ -290,31 +335,24 @@ function placeSlots(
       at(gap) +
       (previous?.kind === "group" && previous.collapsed && gap - 1 >= from ? step / 2 : 0) -
       (bare && gap < from ? step / 2 : 0);
-    const inPinned =
-      previous?.kind === "heading" || (previous?.kind === "task" && previous.section.pinned);
-    // Inside a group: below its heading, unless it shows nothing there, or below one of its tasks.
-    const inside =
-      group !== null &&
-      ((previous?.kind === "group" && !previous.collapsed) ||
-        (previous?.kind !== "empty" && underGroup(previous)));
-    // Just after a group: anywhere below it that is not one of its own rows.
-    const after = group !== null && !underGroup(next);
-    if (inPinned) slots.push({ gap, onto: null, y, ...landing(pinnedSection, null, pinned) });
-    else if (group === null)
-      slots.push({ gap, onto: null, y, ...landing(recentSection, null, top) });
+    if (group === null) slots.push({ gap, onto: null, y, ...landing(part) });
     else {
+      // In the group: below its heading, unless it shows nothing there, or below one of its tasks.
+      const within =
+        (previous?.kind === "group" && !previous.collapsed) ||
+        (previous?.kind !== "empty" && underGroup(previous));
+      // Just after it: anywhere below it that is not one of its own rows.
+      const after = !underGroup(next);
       // At a group's foot, both: the higher half of the gap is in it, the lower half after it.
-      const foot = inside && after ? step / 4 : 0;
+      const foot = within && after ? step / 4 : 0;
       // The group ends below its last row. The breathing room before the next
       // root row belongs outside, so it must not shift the in-group target.
       const margin =
-        inside && after && geometry && gap < rest.length
+        within && after && geometry && gap < rest.length
           ? tops[gap]! - tops[gap - 1]! - heights[gap - 1]! - geometry.rowGap
           : 0;
-      const section = { pinned: false, groupId: group.groupId };
-      if (inside)
-        slots.push({ gap, onto: null, y: y - foot - margin, ...landing(section, group, inGroup) });
-      if (after) slots.push({ gap, onto: null, y: y + foot, ...landing(recentSection, null, top) });
+      if (within) slots.push({ gap, onto: null, y: y - foot - margin, ...landing(inGroup, group) });
+      if (after) slots.push({ gap, onto: null, y: y + foot, ...landing(part) });
     }
     if (bare) {
       const box = geometry?.boxes[gap >= from ? gap + 1 : gap];
@@ -322,7 +360,7 @@ function placeSlots(
         gap: null,
         onto: bare.key,
         y: box ? box.top + box.height / 2 : 0,
-        ...landing({ pinned: false, groupId: bare.groupId }, bare, { after: null, place: 1 }),
+        ...landing(atop(inside(bare)), bare),
       });
     }
   }
@@ -348,11 +386,7 @@ export function taskHomeSlot(
     if (slot.gap !== from) return false;
     if (lifted.kind !== "task") return true;
     const section = slotSection(slot);
-    return (
-      section !== null &&
-      section.pinned === lifted.section.pinned &&
-      (section.pinned || section.groupId === lifted.section.groupId)
-    );
+    return section !== null && sameSection(section, lifted.section);
   });
 }
 
@@ -368,20 +402,14 @@ export function taskSlotMove(
   const target = slots[slot]?.to;
   const home = slots[taskHomeSlot(pick, slots)]?.to;
   const { key } = pick.rows[pick.from]!;
-  if (!target || !home) return null;
-  if (target.kind === "group")
-    return home.kind === "group" && target.after !== home.after
-      ? { kind: "group", groupId: key, after: target.after }
-      : null;
-  if (
-    home.kind === "task" &&
-    target.placement.pinned === home.placement.pinned &&
-    target.placement.groupId === home.placement.groupId &&
-    target.placement.after === home.placement.after
-  )
-    return null;
-  return { kind: "task", threadId: key, placement: target.placement };
+  if (!target || !home || samePlacement(target.placement, home.placement)) return null;
+  return target.kind === "group"
+    ? { kind: "group", groupId: key, placement: target.placement }
+    : { kind: "task", threadId: key, placement: target.placement };
 }
+
+const samePlacement = (left: TaskPlacement, right: TaskPlacement) =>
+  left.pinned === right.pinned && left.groupId === right.groupId && left.after === right.after;
 
 /** The task list's rules for drag-and-drop and ⌘↑/⌘↓: an open task moves, and so does a group. */
 export const taskSortPlan: SortPlan<readonly TaskSortRow[], TaskSortRow, TaskSlot, TaskMove> = {
