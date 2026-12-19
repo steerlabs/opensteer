@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import { expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
   agentToolAnnotations,
   agentTools,
@@ -223,6 +224,38 @@ it("gives every caller its own copy of the schema and keeps the shared one unwri
   }
   // Tool specs are frozen constants: no code can swap a tool's schema after first use.
   for (const tool of agentTools) expect(Object.isFrozen(tool)).toBe(true);
+});
+
+it("derives each source object's schema once, for the plan's hash and for every caller's copy", async () => {
+  // A fresh module starts with an empty cache; the shared module's conversion is counted.
+  vi.resetModules();
+  const { advertisedJsonSchema } = await import("@opensteer/shared/advertisedJsonSchema");
+  const fresh = await import("../agents/agent-tools-plan.js");
+  // The tools as the fresh module sees them: a reset graph holds new tool objects.
+  const { toolsFor: freshToolsFor } = await import("@opensteer/agent-tools");
+  const conversions = vi.mocked(advertisedJsonSchema);
+  conversions.mockClear();
+  const input = {
+    capabilities: { tabs: true, pages: true, computerUse: true, apps: true },
+    purpose: "task" as const,
+    accessMode: "full-access" as const,
+  };
+  const offered = freshToolsFor({ kind: "run", ...input, personalContext: true });
+  const sources = new Set(offered.map((tool) => tool.advertisedInputSchema ?? tool.input));
+  const first = fresh.agentToolsPlanForRun(input);
+  expect(conversions).toHaveBeenCalledTimes(sources.size);
+  // Repeated plans and repeated caller copies of the same tools convert nothing again.
+  expect(fresh.agentToolsPlanForRun(input).toolsRevision).toBe(first.toolsRevision);
+  for (const tool of offered) {
+    fresh.advertisedToolInputSchema(tool);
+    fresh.advertisedToolInputSchema(tool);
+  }
+  expect(conversions).toHaveBeenCalledTimes(sources.size);
+  // A different source object is converted once of its own, then reused.
+  const other = { input: z.object({ query: z.string() }) };
+  fresh.advertisedToolInputSchema(other);
+  fresh.advertisedToolInputSchema(other);
+  expect(conversions).toHaveBeenCalledTimes(sources.size + 1);
 });
 
 it("filters capability tools and invalidates a plan when driver reach changes", () => {
