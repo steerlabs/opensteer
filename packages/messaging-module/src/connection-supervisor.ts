@@ -21,23 +21,31 @@ export class ChannelConnectionSupervisor {
     { readonly descriptor: RuntimeConnectionDescriptor; readonly session: AdapterSession }
   >();
   readonly #host: ChannelHostClient;
+  readonly #onAssignedConnectionsChanged: ((hasConnections: boolean) => void) | undefined;
   #streamGeneration = 0;
 
-  constructor(host: ChannelHostClient, adapters: ChannelAdapterRegistry) {
+  constructor(
+    host: ChannelHostClient,
+    adapters: ChannelAdapterRegistry,
+    options: { readonly onAssignedConnectionsChanged?: (hasConnections: boolean) => void } = {},
+  ) {
     this.#host = host;
     this.#adapters = adapters;
+    this.#onAssignedConnectionsChanged = options.onAssignedConnectionsChanged;
   }
 
   async opened(generation: number): Promise<void> {
     if (generation <= this.#streamGeneration) {
       throw new Error("Messaging stream generations must increase");
     }
+    this.#onAssignedConnectionsChanged?.(false);
     await this.#closeSessions();
     this.#streamGeneration = generation;
   }
 
   async disconnected(generation: number): Promise<void> {
     if (generation !== this.#streamGeneration) return;
+    this.#onAssignedConnectionsChanged?.(false);
     await this.#closeSessions();
   }
 
@@ -100,6 +108,7 @@ export class ChannelConnectionSupervisor {
       this.#connections.set(connectionId, { descriptor, session });
       session.start();
     }
+    this.#onAssignedConnectionsChanged?.(desired.size > 0);
   }
 
   #assertCurrent(context: MessagingStreamContext): void {

@@ -61,6 +61,7 @@ const owners: readonly [string, () => { owner: Owner; read: ReturnType<typeof vi
         channels: {
           claimIngress: read,
           nextIngressDeadline: async () => null,
+          settleDeliveryLeases: async () => null,
           pruneHistory: async () => undefined,
         } as never,
         credentials: {} as never,
