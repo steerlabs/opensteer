@@ -6567,6 +6567,75 @@ describe("RunnerRuntime", () => {
     expect(driver.context?.instructions).toBe("Home rules.");
   });
 
+  it.each([
+    ["keeps", "Folder rules.", 1],
+    ["retires", "Changed folder rules.", 2],
+  ] as const)(
+    "%s a warm engine that reads its working folder's AGENTS.md as that file stays or changes",
+    async (_, nextFolderRules, engines) => {
+      const sessions: FakeHarnessSession[] = [];
+      const driver = new FakeHarnessDriver("test-driver", () => {
+        const session = Object.assign(new FakeHarnessSession(), {
+          releaseForReuse: async () => true,
+        });
+        vi.spyOn(session, "stop");
+        sessions.push(session);
+        return session;
+      });
+      driver.capabilities = {
+        ...fakeHarnessCapabilities,
+        readsWorkingFolderInstructions: true,
+        warmReuse: true,
+      };
+      const registry = new HarnessRegistry();
+      registry.registerDriver(driver);
+      const environmentId = createId("environment");
+      const containment = new ExecutionContainment({
+        bootId: "warm-instructions-test",
+        dataDirectory: testPrivateStateRoot,
+        listProcesses: async () => [],
+      });
+      vi.spyOn(containment, "liveRoots").mockResolvedValue(1);
+      let folderRules = "Folder rules.";
+      const runtime = configuredRuntime({
+        environmentId,
+        registry,
+        containment,
+        // The engine is handed only Agent home's rules; it reads the folder's itself.
+        workspacePrepare: async () => ({
+          instructions: `Home rules.\n\n${folderRules}`,
+          instructionsBeyondWorkingFolder: "Home rules.",
+          path: "/runner/runs/test/workspace",
+        }),
+      });
+      const put = vi.spyOn(WarmEnginePool.prototype, "put");
+      const sink: RunnerMessageSink = { send: async () => undefined };
+      const first = executeCommand(environmentId);
+      await reconcile(registry, first);
+      try {
+        await runtime.handleCommand(first, sink);
+        await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+        folderRules = nextFolderRules;
+        const second = RunnerCommandSchema.parse({
+          ...first,
+          commandId: createId("command"),
+          context: {
+            ...first.context,
+            providerSessionReference: "fake-provider-session",
+            runId: createId("run"),
+          },
+        }) as typeof first;
+        await runtime.handleCommand(second, sink);
+        await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+        expect(sessions).toHaveLength(engines);
+        expect(sessions[0]!.stop).toHaveBeenCalledTimes(engines - 1);
+      } finally {
+        await runtime.close();
+        put.mockRestore();
+      }
+    },
+  );
+
   it("normalizes a run, fences its session, and emits terminal status", async () => {
     const driver = new FakeHarnessDriver();
     const registry = new HarnessRegistry();
@@ -9839,9 +9908,7 @@ const fakeHarnessSources = [
 
 class FakeHarnessDriver implements HarnessDriver {
   readonly kind;
-  capabilities: typeof fakeHarnessCapabilities & {
-    readonly readsWorkingFolderInstructions?: true;
-  } = fakeHarnessCapabilities;
+  capabilities: HarnessCapabilities = fakeHarnessCapabilities;
   readonly accessModes = fakeHarnessAccessModes;
   readonly sources = fakeHarnessSources;
   readonly configSchema = z.strictObject({});

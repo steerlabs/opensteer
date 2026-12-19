@@ -5018,6 +5018,9 @@ export class RunnerRuntime {
         machineAccessPlan && isMachineAccessRoutes(machineAccessPlan)
           ? machineAccessPlan
           : undefined;
+      // A warm engine keeps the instructions files it read when it started, so
+      // reuse is keyed on all of them, the ones it reads itself included.
+      const everyInstruction = workspace.instructions ?? null;
       const instructions =
         (adapter.capabilities.readsWorkingFolderInstructions
           ? workspace.instructionsBeyondWorkingFolder
@@ -5029,7 +5032,7 @@ export class RunnerRuntime {
           attachmentDirectory: attachmentDirectory ?? null,
           baseEnvironment,
           context,
-          instructions,
+          instructions: everyInstruction,
           machineAccessLaunch,
           providerSessionReference,
           skills,
