@@ -543,9 +543,14 @@ async function panel(
   return { actions: chosen, container, draw };
 }
 
+const controlName = (button: HTMLButtonElement) =>
+  button.getAttribute("aria-label") ?? button.textContent ?? "";
+const controls = (container: HTMLElement) =>
+  [...container.querySelectorAll("button")].map(controlName);
+
 function control(container: HTMLElement, label: RegExp): HTMLButtonElement {
   const found = [...container.querySelectorAll("button")].filter((button) =>
-    label.test(button.getAttribute("aria-label") ?? button.textContent ?? ""),
+    label.test(controlName(button)),
   );
   if (found.length !== 1) throw new Error(`${found.length} controls named ${label}`);
   return found[0]!;
@@ -915,8 +920,8 @@ describe("the drawer's head and recent tasks", () => {
     const openRow = listItemRows(list.items).find((row) => !row.done)!;
     const menuOf = (threadId: string) =>
       container.querySelector<HTMLElement>(`[data-thread="${threadId}"]`)!.dataset["menu"];
-    expect(menuOf(pinnedRow.threadId)).toBe("Unpin,Move to group,Arrange Tasks…");
-    expect(menuOf(openRow.threadId)).toBe("Pin,Move to group,Arrange Tasks…,Move down");
+    expect(menuOf(pinnedRow.threadId)).toBe("Unpin,Add to group,Arrange Tasks…");
+    expect(menuOf(openRow.threadId)).toBe("Pin,Add to group,Arrange Tasks…,Move down");
     const place = vi.spyOn(host, "placeTask").mockResolvedValue();
     await act(async () => control(container, new RegExp(`^${openRow.title}: Pin$`, "u")).click());
     await vi.waitFor(() =>
@@ -1231,9 +1236,9 @@ describe("task groups", () => {
     expect(place("Sales")).toBeLessThan(place("Recent"));
     await press(container, /^Sales, 2 tasks/);
 
-    // A task taken out of it into no group goes atop Recent: its person pinned the group.
+    // A task removed from it goes atop Recent: its person pinned the group.
     await press(container, new RegExp(`^${second!.title}: Move to group$`));
-    await press(container, /^No group$/);
+    await press(container, /^Remove from group$/);
     await act(async () =>
       vi.waitFor(() => expect(taskList(host.getSnapshot()).items[0]!.id).toBe(second!.threadId)),
     );
@@ -1288,6 +1293,8 @@ describe("task groups", () => {
     const sales = await host.createTaskGroup("Sales");
     const task = taskList(host.getSnapshot()).open.find((row) => !row.done)!;
     const { container } = await panel({ host });
+    // Its menu's words follow the task in and out of a group, as what they offer does.
+    const add = () => press(container, new RegExp(`^${task.title}: Add to group$`));
     const move = () => press(container, new RegExp(`^${task.title}: Move to group$`));
     const placed = async (name: string | null) =>
       act(async () =>
@@ -1301,7 +1308,8 @@ describe("task groups", () => {
           expect(host.getSnapshot().taskPlacements).toBeUndefined();
         }),
       );
-    await move();
+    await add();
+    expect(controls(container)).not.toContain("Remove from group");
     await press(container, /^Sales$/);
     await placed("Sales");
     await move();
@@ -1318,11 +1326,11 @@ describe("task groups", () => {
     expect(host.getSnapshot().taskGroups?.[0]?.id).toBe(sales);
     expect(host.getSnapshot().taskGroups).toHaveLength(2);
     await move();
-    await press(container, /^No group$/);
+    await press(container, /^Remove from group$/);
     await placed(null);
     // A move that fails says so in the move list, and not on the name form after it.
     const failing = vi.spyOn(host, "placeTask").mockRejectedValueOnce(new Error("offline"));
-    await move();
+    await add();
     await press(container, /^Sales$/);
     await act(async () =>
       vi.waitFor(() =>
@@ -1332,6 +1340,31 @@ describe("task groups", () => {
     await press(container, /^New group…$/);
     expect(failing).toHaveBeenCalledOnce();
     expect(container.textContent).not.toContain("Couldn't confirm this task moved.");
+  });
+
+  it("keeps the move sheet's words while its move is made, though the list shows it at once", async () => {
+    const host = await start();
+    const [task, other] = taskList(host.getSnapshot()).open.filter((row) => !row.done);
+    // First of several before and after, so nothing but its group changes in its row's menu.
+    await host.createTaskGroup("Sales", other!.threadId);
+    const { container } = await panel({ host });
+    const place = host.placeTask.bind(host);
+    let answer!: () => void;
+    vi.spyOn(host, "placeTask").mockImplementationOnce(async (...input) => {
+      await place(...input);
+      await new Promise<void>((resolve) => (answer = resolve));
+    });
+    await press(container, new RegExp(`^${task!.title}: Add to group$`));
+    await press(container, /^Sales$/);
+    await act(async () => vi.waitFor(() => expect(answer).toBeDefined()));
+    // The row behind it is in the group already; the sheet offers what it did.
+    expect(controls(container)).toContain(`${task!.title}: Move to group`);
+    expect(controls(container)).toContain("New group…");
+    expect(controls(container)).not.toContain("Remove from group");
+    await act(async () => answer());
+    await act(async () =>
+      vi.waitFor(() => expect(controls(container)).not.toContain("New group…")),
+    );
   });
 
   it("brings a new group into view once the list has drawn it, and only when out of it", async () => {
@@ -1431,7 +1464,7 @@ describe("task groups", () => {
     });
     const { container } = await panel({ host });
     expect(container.querySelector('[aria-label="Task list options"]')).toBeNull();
-    expect(container.querySelector('[aria-label$="Move to group"]')).toBeNull();
+    expect(container.querySelector('[aria-label$=" to group"]')).toBeNull();
   });
 });
 

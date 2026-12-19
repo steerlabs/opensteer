@@ -1,6 +1,7 @@
 import type { ActionOutcome } from "@opensteer/client/actions";
 import {
   sameTaskListSource,
+  taskGroupOffer,
   taskList,
   taskStep,
   type TaskList,
@@ -25,8 +26,15 @@ export function sameMobileTaskList(left: HostSnapshot, right: HostSnapshot): boo
   );
 }
 
-export function moveToGroupItem(threadId: string, move: (threadId: string) => void): TaskMenuItem {
-  return { title: "Move to group", icon: "list.bullet", onPress: () => move(threadId) };
+export function taskGroupItem(
+  { groupId, threadId }: Pick<TaskRow, "groupId" | "threadId">,
+  open: (threadId: string) => void,
+): TaskMenuItem {
+  return {
+    title: taskGroupOffer(groupId).label,
+    icon: "list.bullet",
+    onPress: () => open(threadId),
+  };
 }
 
 const placeWords = { label: "move this task", done: "moved", happened: "this task moved" } as const;
@@ -112,7 +120,7 @@ export function useTaskPlaceMenus(
       const position = positions.get(row.threadId);
       const up = position && position.index > 0;
       const down = position && position.index + 1 < position.size;
-      const key = `${row.threadId}:${row.pinned}:${up}:${down}`;
+      const key = `${row.threadId}:${row.pinned}:${row.groupId !== null}:${up}:${down}`;
       const kept = menus.get(key);
       if (kept !== undefined) return kept;
       const menu: TaskMenuItem[] = [];
@@ -122,7 +130,7 @@ export function useTaskPlaceMenus(
           icon: row.pinned ? "pin.slash" : "pin",
           onPress: () => pin(hostClient, row),
         });
-      if (onMove) menu.push(moveToGroupItem(row.threadId, onMove));
+      if (onMove) menu.push(taskGroupItem(row, onMove));
       if (arranges && onArrange)
         menu.push({ title: "Arrange Tasks…", icon: "arrow.up.arrow.down", onPress: onArrange });
       if (up)

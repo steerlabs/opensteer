@@ -1,6 +1,7 @@
 import {
   canStartTaskOnComputer,
   folderName,
+  taskGroupOffer,
   type ExecutionComputer,
   type NewTaskPlacePart,
 } from "@opensteer/client/host";
@@ -40,8 +41,8 @@ export interface HomeGroupChoice {
 }
 
 /**
- * Where the task being written will go, read as one line: "In Sales on Mac mini", each name a
- * menu. The computer's state stands under it, also while there is nothing to choose.
+ * Where the task being written will go, read as one line: "Run on Mac mini in Sales", each name
+ * a menu. The computer's state stands under it, also while there is nothing to choose.
  */
 export function HomeContextLine(
   props: HomeComputerChoice &
@@ -73,7 +74,7 @@ export function HomeContextLine(
       options: [folderOptions(folder, props.onClearFolder)],
     },
     group: {
-      label: `Group: ${props.group?.name ?? "no group"}`,
+      label: props.group ? `Group: ${props.group.name}` : taskGroupOffer(null).label,
       hint: "Choose which group this task starts in",
       options: groupOptions(props),
     },
@@ -88,7 +89,6 @@ export function HomeContextLine(
         >
           {place.map((part) => {
             const menu = menus[part.kind];
-            const none = part.kind === "group" && props.group === null;
             return (
               <NativeMenu
                 accessibilityHint={menu.hint}
@@ -98,9 +98,16 @@ export function HomeContextLine(
                 options={menu.options}
               >
                 <View style={[styles.part, room !== null && { maxWidth: room }]}>
-                  {part.kind === "folder" ? (
+                  {part.name === null ? (
                     <>
-                      <AppText {...wordsProps}>{part.lead}</AppText>
+                      <Symbol name="plus" size={13} tint={color.muted} />
+                      <AppText {...wordsProps} numberOfLines={1} style={styles.words}>
+                        {menu.label}
+                      </AppText>
+                    </>
+                  ) : part.kind === "folder" ? (
+                    <>
+                      {part.lead === null ? null : <AppText {...wordsProps}>{part.lead}</AppText>}
                       <Symbol name="folder" size={15} tint={color.muted} />
                       {/* Its own name, as a title bar says it: its path is in its menu and in
                           what is read out. A name too long for the row keeps its start and end. */}
@@ -116,12 +123,14 @@ export function HomeContextLine(
                   ) : (
                     <AppText {...wordsProps} numberOfLines={1} style={styles.words}>
                       {`${part.lead} `}
-                      <AppText inline style={none ? undefined : styles.name}>
+                      <AppText inline style={styles.name}>
                         {part.name}
                       </AppText>
                     </AppText>
                   )}
-                  <Symbol name="chevron.down" size={12} tint={color.muted} />
+                  {part.name === null ? null : (
+                    <Symbol name="chevron.down" size={12} tint={color.muted} />
+                  )}
                 </View>
               </NativeMenu>
             );
@@ -157,16 +166,16 @@ const wordsProps = {
 
 function groupOptions(choice: HomeGroupChoice): readonly (readonly NativeMenuOption[])[] {
   const chosen = choice.group?.id ?? null;
-  const option = (id: string | null, label: string): NativeMenuOption => ({
-    id: id === null ? "none" : `group:${id}`,
-    label,
-    onPress: () => {
-      if (id !== chosen) choice.onGroup(id);
-    },
-    selected: id === chosen,
-  });
+  const { remove } = taskGroupOffer(chosen);
   return [
-    [...choice.groups.map(({ id, name }) => option(id, name)), option(null, "No group")],
+    choice.groups.map(({ id, name }) => ({
+      id: `group:${id}`,
+      label: name,
+      onPress: () => {
+        if (id !== chosen) choice.onGroup(id);
+      },
+      selected: id === chosen,
+    })),
     [
       {
         icon: "plus.square.on.square",
@@ -174,6 +183,7 @@ function groupOptions(choice: HomeGroupChoice): readonly (readonly NativeMenuOpt
         label: "New group…",
         onPress: choice.onNewGroup,
       },
+      ...(remove ? [{ id: "remove", label: remove, onPress: () => choice.onGroup(null) }] : []),
     ],
   ];
 }

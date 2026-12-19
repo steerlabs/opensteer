@@ -418,7 +418,7 @@ describe("where a new task goes", () => {
         .click(),
     );
 
-  it("says only the computer until there are groups, then offers every group and none", async () => {
+  it("says only the computer until there are groups, then offers every group and the way out", async () => {
     const { host, render } = await loadHome();
     const onGroup = vi.fn();
     await render(undefined, null, { onGroup });
@@ -429,25 +429,30 @@ describe("where a new task goes", () => {
       sales = await host.createTaskGroup("Sales");
       hiring = await host.createTaskGroup("Hiring");
     });
-    expect(line()).toMatch(/^In no group.*on /u);
-    expect(menu("Group: no group").map(({ label, selected }) => [label, selected])).toEqual([
+    expect(line()).toMatch(/^Run on .+Add to group$/u);
+    const computer = line()!.replace(/Add to group$/u, "");
+    expect(menu("Add to group").map(({ label, selected }) => [label, selected])).toEqual([
       ["Hiring", false],
       ["Sales", false],
-      ["No group", true],
       ["New group…", undefined],
     ]);
-    await choose("Group: no group", "No group");
     expect(onGroup).not.toHaveBeenCalled();
-    await choose("Group: no group", "Hiring");
+    await choose("Add to group", "Hiring");
     expect(onGroup).toHaveBeenLastCalledWith(hiring);
 
     await render(undefined, null, { groupId: sales, onGroup });
-    expect(line()).toMatch(/^In Sales.*on /u);
-    await choose("Group: Sales", "No group");
+    expect(line()).toBe(`${computer}in Sales`);
+    expect(menu("Group: Sales").map(({ label, selected }) => [label, selected])).toEqual([
+      ["Hiring", false],
+      ["Sales", true],
+      ["New group…", undefined],
+      ["Remove from group", undefined],
+    ]);
+    await choose("Group: Sales", "Remove from group");
     expect(onGroup).toHaveBeenLastCalledWith(null);
     // Deleted while the task is written, it holds nothing any more.
     await act(async () => host.deleteTaskGroup(sales));
-    expect(line()).toMatch(/^In no group/u);
+    expect(line()).toBe(`${computer}Add to group`);
   });
 
   it("starts the task in its group and folder on Send, then lets go of both", async () => {
@@ -459,8 +464,8 @@ describe("where a new task goes", () => {
     const onClearFolder = vi.fn();
     const onGroup = vi.fn();
     await render(undefined, null, { folder, groupId: sales, onClearFolder, onGroup });
-    // "in", then the folder's icon and its own name.
-    expect(line()).toMatch(/^In Sales.*on .*inacme$/u);
+    // The folder's icon and its own name, then the group.
+    expect(line()).toMatch(/^Run on .*acmein Sales$/u);
     // Its menu names the folder over its path, which the line leaves out.
     expect(menu(`Folder: ${folder}`)[0]).toMatchObject({ detail: folder, label: "acme" });
     expect(document.body.textContent).not.toMatch(/confirm|outside agent home/iu);
@@ -480,7 +485,7 @@ describe("where a new task goes", () => {
     const { render } = await loadHome();
     const onClearFolder = vi.fn();
     await render(undefined, null, { folder: "notes", onClearFolder });
-    expect(line()).toMatch(/^Run on .*innotes$/u);
+    expect(line()).toMatch(/^Run on .*notes$/u);
     await choose("Folder: notes", "notes");
     expect(onClearFolder).not.toHaveBeenCalled();
     await choose("Folder: notes", "Agent home");
@@ -492,7 +497,7 @@ describe("where a new task goes", () => {
     await host.createTaskGroup("Sales");
     const onGroup = vi.fn();
     await render(undefined, null, { onGroup });
-    await choose("Group: no group", "New group…");
+    await choose("Add to group", "New group…");
     await typeName("Finance");
     await create();
     expect(document.querySelector('[aria-label="New group"]')).toBeNull();

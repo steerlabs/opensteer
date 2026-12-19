@@ -1,11 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { TaskGroupView } from "@opensteer/core";
-import {
-  folderName,
-  newTaskPlace,
-  type HostClient,
-  type NewTaskPlacePart,
-} from "@opensteer/client/host";
+import { folderName, newTaskPlace, taskGroupOffer, type HostClient } from "@opensteer/client/host";
 import { ComputerMenu, chosenComputer, type ComputerPickerOptions } from "../computer-picker.js";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
@@ -29,8 +24,8 @@ interface TaskPlaceProps {
 }
 
 /**
- * Where the task being written will go, as the base its composer stands on: "In Sales on Mac
- * mini", each name a menu. Without a choice to offer, the composer stands alone, in the same
+ * Where the task being written will go, as the base its composer stands on: "Run on Mac mini
+ * in Sales", each name a menu. Without a choice to offer, the composer stands alone, in the same
  * element, so a line that arrives late never takes the words or the caret from under the person.
  */
 export function TaskPlace(props: TaskPlaceProps) {
@@ -43,7 +38,7 @@ export function TaskPlace(props: TaskPlaceProps) {
         <div aria-label="Where this task starts" className="task-place__line" role="group">
           {parts.map((part) => (
             <span className="task-place__part" key={part.kind}>
-              <span>{part.lead}</span>
+              {part.lead === null ? null : <span>{part.lead}</span>}
               {part.kind === "group" ? (
                 <GroupName {...props} name={part.name} />
               ) : part.kind === "computer" ? (
@@ -59,26 +54,27 @@ export function TaskPlace(props: TaskPlaceProps) {
   );
 }
 
-type NameProps = TaskPlaceProps & Pick<NewTaskPlacePart, "name">;
+type NameProps = TaskPlaceProps & { readonly name: string };
 
-/** One name of the line, and the menu it opens under itself. */
+/** One name of the line, or the offer of one, and the menu it opens under itself. */
 function PlaceName({
   children,
   className = "",
   icon,
   label,
-  name,
-  title = name,
-  words = name,
+  offer = false,
+  title,
+  words,
 }: {
   readonly children: (anchor: HTMLElement, close: () => void) => ReactNode;
   readonly className?: string;
   readonly icon?: ReactNode;
   readonly label: string;
-  readonly name: string;
+  /** Nothing is chosen: its words are what can be done, led by a plus, not a name to change. */
+  readonly offer?: boolean;
+  /** All of the name, where the line may not have the room for it. */
   readonly title?: string;
-  /** The name as the line draws it, where that is short of all of it. */
-  readonly words?: string;
+  readonly words: string;
 }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement | null>(null);
@@ -88,22 +84,29 @@ function PlaceName({
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label={label}
-        className={`task-place__name ${className}`}
+        className={`task-place__name ${offer ? "is-offer" : className}`}
         onClick={() => setOpen((value) => !value)}
         ref={anchor}
         title={title}
         type="button"
       >
-        {icon}
+        {offer ? <Icon name="plus" /> : icon}
         <span className="task-place__words">{words}</span>
-        <Icon name="chevron-down" />
+        {offer ? null : <Icon name="chevron-down" />}
       </button>
       {open && anchor.current ? children(anchor.current, () => setOpen(false)) : null}
     </>
   );
 }
 
-function GroupName({ group, groups, hostClient, name, onGroup }: NameProps) {
+/** The group's name, or while it is in none the offer of one: one button, so it keeps the focus. */
+function GroupName({
+  group,
+  groups,
+  hostClient,
+  name,
+  onGroup,
+}: TaskPlaceProps & { readonly name: string | null }) {
   const toast = useToast();
   const groupId = group?.id ?? null;
   // Moves on with every group chosen here, even the one the task is in, every group it is put in
@@ -138,8 +141,14 @@ function GroupName({ group, groups, hostClient, name, onGroup }: NameProps) {
     turn.current += 1;
     if (id !== groupId) onGroup(id);
   };
+  const words = name ?? taskGroupOffer(null).label;
   return (
-    <PlaceName className={group ? "" : "is-none"} label={`Group: ${name}`} name={name}>
+    <PlaceName
+      label={name === null ? words : `Group: ${name}`}
+      offer={name === null}
+      words={words}
+      {...(name === null ? {} : { title: name })}
+    >
       {(anchor, close) => (
         <GroupMenu
           anchor={anchor}
@@ -196,8 +205,8 @@ function ComputerName({ computer, name, startingEnvironmentIds }: NameProps) {
     <PlaceName
       className={unavailable ? "is-unavailable" : ""}
       label={label}
-      name={name}
       title={title}
+      words={name}
     >
       {(anchor, close) => <ComputerMenu {...computer} anchor={anchor} below onClose={close} />}
     </PlaceName>
@@ -214,7 +223,7 @@ function FolderName({ name, onClearFolder }: NameProps) {
       className="is-folder"
       icon={<Icon name="folder" />}
       label={`Folder: ${name}`}
-      name={name}
+      title={name}
       words={folderName(name)}
     >
       {(anchor, close) => (

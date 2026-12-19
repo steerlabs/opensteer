@@ -55,6 +55,7 @@ export * from "./task-list.js";
 export {
   taskGroupDeletion,
   taskGroupEmpty,
+  taskGroupOffer,
   taskGroupState,
   taskGroupWords,
   type TaskGroup,

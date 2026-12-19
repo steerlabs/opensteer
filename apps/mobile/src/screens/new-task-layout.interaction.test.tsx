@@ -770,10 +770,10 @@ describe("Home's composer", () => {
             const edges = frames.frame(line);
             const parts = [...line.children];
             expect(parts.map((part) => part.textContent)).toEqual([
-              "In Quarterly planning with the leadership team",
-              expect.stringMatching(/^on /u),
-              // "in", then the folder's icon and its own name.
-              `in${folderName(folder)}`,
+              expect.stringMatching(/^Run on /u),
+              // The folder's icon and its own name.
+              folderName(folder),
+              "in Quarterly planning with the leadership team",
             ]);
             for (const part of parts) {
               const frame = frames.frame(part);
@@ -790,7 +790,7 @@ describe("Home's composer", () => {
             );
             // The folder takes one row, as the computer does, however deep it is: its name stands
             // whole, and only a name longer than the row gives way to an ellipsis.
-            const [, computer, place] = parts;
+            const [computer, place] = parts;
             expect(frames.frame(place!).height).toBe(frames.frame(computer!).height);
             const name = [...place!.querySelectorAll('[data-rn="Text"]')].find(
               (element) => element.textContent === folderName(folder),
@@ -813,7 +813,8 @@ describe("Home's composer", () => {
           expect(bottom(bar) - line.y).toBeLessThanOrEqual(
             phone.window.height - keyboard - phone.insets.top,
           );
-          expect(reachable(typing, place.children[2]!, phone.window)).toBe(true);
+          for (const part of place.children)
+            expect(reachable(typing, part, phone.window)).toBe(true);
           expect(container.querySelector("textarea")).toBe(field);
         });
 

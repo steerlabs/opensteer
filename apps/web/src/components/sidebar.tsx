@@ -151,8 +151,8 @@ import { useMediaQuery } from "../ui-utils.js";
 import { useAutomations } from "./automations/use-automations.js";
 import { organizeInput, type SortRow } from "./workspace/tab-sort.js";
 import {
-  MoveToGroupRow,
   TaskGroupHeader,
+  TaskGroupMenuRow,
   TaskGroupNamer,
   TaskMoveHandle,
   type TaskMenuPoint,
@@ -1741,7 +1741,7 @@ const TaskRowItem = memo(function TaskRowItem({
             </button>
           ) : null}
           {placeable ? (
-            <MoveToGroupRow
+            <TaskGroupMenuRow
               groupId={row.groupId}
               hostClient={hostClient}
               onMove={(groupId) => {

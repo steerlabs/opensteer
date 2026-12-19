@@ -499,7 +499,7 @@ try {
 
   await check("a task's menu moves it to a group, and makes one where it stands", async () => {
     await menu(page, "task", a);
-    await page.getByRole("menuitem", { name: "Move to group" }).hover();
+    await page.getByRole("menuitem", { name: "Add to group" }).hover();
     await page.getByRole("menuitemradio", { name: "Sales" }).waitFor();
     await settle(page);
     await shot(page, "05-move-menu.png");
@@ -511,7 +511,7 @@ try {
       "not in Sales",
     );
     await menu(page, "task", b);
-    await page.getByRole("menuitem", { name: "Move to group" }).hover();
+    await page.getByRole("menuitem", { name: "Add to group" }).hover();
     await page.getByRole("menuitem", { name: "New group…" }).click();
     await shot(page, "06-new-group-from-task.png");
     const watch = await watchList(page);
@@ -726,18 +726,35 @@ try {
         return before?.dataset.motionKey ?? null;
       });
     const chosen: (string | null)[] = [await above()];
-    for (const [from, to] of [
-      ["Deals", "No group"],
-      ["no group", "Deals"],
+    // The line itself: its height, and where its first word and every name but the group's stand.
+    const standing = () =>
+      place.evaluate((line) => {
+        const box = line.getBoundingClientRect();
+        const names = [...line.querySelectorAll(".task-place__name")].slice(0, -1);
+        return JSON.stringify({
+          height: box.height,
+          names: names.map((name) => {
+            const { left, top, width } = name.getBoundingClientRect();
+            return [left - box.left, top - box.top, width];
+          }),
+        });
+      });
+    const lines = [await standing()];
+    for (const [from, role, to, file] of [
+      ["Group: Deals", "menuitem", "Remove from group", "15b-out-of-group.png"],
+      ["Add to group", "menuitemradio", "Deals", "15c-back-in-group.png"],
     ] as const) {
-      await place.getByRole("button", { name: `Group: ${from}` }).click();
-      const choice = page.getByRole("menuitemradio", { name: to, exact: true });
+      await place.getByRole("button", { name: from }).click();
+      const choice = page.getByRole(role, { name: to, exact: true });
       await choice.waitFor();
       const motion = await watchMotion(page);
       await choice.click();
       expectSmooth(await motion.jumps(), `choosing ${to}`);
       chosen.push(await above());
+      lines.push(await standing());
+      await shot(page, file);
     }
+    expectThat({ lines }, new Set(lines).size === 1, "choosing a group moved the rest of the line");
     expectThat(
       { chosen, sales },
       chosen[0] === sales && chosen[1] !== sales && chosen[2] === sales,
@@ -957,7 +974,7 @@ try {
     const key = (await last.last().getAttribute("data-motion-key"))!;
     await row(page, key).scrollIntoViewIfNeeded();
     await menu(page, "task", key);
-    await page.getByRole("menuitem", { name: "Move to group" }).hover();
+    await page.getByRole("menuitem", { name: "Add to group" }).hover();
     await page.getByRole("menuitem", { name: "New group…" }).click();
     await nameGroup(page, "Archive");
     await list.evaluate((element) => (element.scrollTop = 0));
@@ -971,7 +988,7 @@ try {
       });
     expectThat({ shown: await inSight() }, await inSight(), "the draft is not atop the list");
     const place = page.getByRole("group", { name: "Where this task starts" });
-    await place.getByRole("button", { name: "Group: no group" }).click();
+    await place.getByRole("button", { name: "Add to group" }).click();
     await page.getByRole("menuitemradio", { name: "Archive", exact: true }).click();
     await settle(page);
     await page.waitForTimeout(400);
