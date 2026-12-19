@@ -33,6 +33,8 @@ integration("An idle personal Host", () => {
   }, 120_000);
 
   it("runs no PostgreSQL statements for five minutes with a connected Runner", async () => {
+    // Saved before faking: the real time each fake-clock step is given below.
+    const realSetTimeout = globalThis.setTimeout;
     // Faked before the Host starts, so every timer it arms is on this clock;
     // shouldAdvanceTime lets startup run in real time.
     vi.useFakeTimers({
@@ -68,6 +70,8 @@ integration("An idle personal Host", () => {
     // One heartbeat interval at a time, with each heartbeat answered, until
     // two whole minutes pass with no statement: registration's tail (catalog
     // capture, watch reconcile, first passes) has finished.
+    // Each step also yields real time, so work already in flight lands in the step it belongs to:
+    // a tail must leave 8 steps of real time quiet to count as settled, and cannot outrun the window.
     const heartbeat = async () => {
       const before = renewals;
       await vi.advanceTimersByTimeAsync(15_000);
@@ -75,6 +79,7 @@ integration("An idle personal Host", () => {
         timeout: 10_000,
         interval: 50,
       });
+      await new Promise((resolve) => realSetTimeout(resolve, 50));
     };
     let quiet = 0;
     for (let interval = 0; interval < 40 && quiet < 8; interval++) {
