@@ -106,17 +106,26 @@ export class BrowserPreferences {
         }
         return null;
       }
-      // Migrate v1: keep profile picks, discard v1 Guest (previously written incidentally).
+      // Migrate v1: save v2 before removing v1; if saving fails, retain v1 and keep the choice in memory.
       const legacyKey = this.#legacyChoiceKey();
       const legacyRaw = legacyKey ? this.storage.getItem(legacyKey) : null;
       if (legacyRaw !== null && legacyKey) {
-        this.storage.removeItem(legacyKey);
         if (legacyRaw.length <= 512) {
           const parsed = browserIdentityChoiceSchema.safeParse(JSON.parse(legacyRaw));
           if (parsed.success && parsed.data.kind === "profile") {
-            this.storage.setItem(key, JSON.stringify(parsed.data));
+            try {
+              this.storage.setItem(key, JSON.stringify(parsed.data));
+              this.storage.removeItem(legacyKey);
+            } catch {
+              /* Storage may be full: keep v1 intact and retain the parsed choice in memory. */
+            }
             return parsed.data;
           }
+        }
+        try {
+          this.storage.removeItem(legacyKey);
+        } catch {
+          /* Ignore cleanup failures for discarded v1 Guests or corrupt entries. */
         }
       }
       return null;
@@ -131,7 +140,9 @@ export class BrowserPreferences {
     const stored = this.#readStoredChoice();
     if (stored !== undefined) {
       if (!sameBrowserChoice(this.#choice, stored)) this.#choice = stored;
-      this.#choiceLoaded = true;
+      // Only cache non-null reads: mobile file storage returns null while temporarily unreadable,
+      // and returning null directly is already referentially stable for React subscriptions.
+      if (stored !== null) this.#choiceLoaded = true;
     }
     return this.#choice;
   }
@@ -159,7 +170,7 @@ export class BrowserPreferences {
     const current = this.browserChoice;
     if (current?.kind !== "profile" || current.profileId !== profileId) return;
     this.#choice = null;
-    this.#choiceLoaded = true;
+    this.#choiceLoaded = false;
     try {
       const key = this.#choiceKey();
       if (key) this.storage?.removeItem(key);

@@ -7,6 +7,7 @@ import {
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
+import { useHostSelector } from "@opensteer/client/react";
 import { classifyHref, PageOpenUrlSchema } from "@opensteer/core";
 import { markdownLink } from "@opensteer/shared/markdownLinks";
 import { useNavigation } from "@react-navigation/native";
@@ -35,6 +36,13 @@ export function isInternalHref(href: string): boolean {
 /** This phone, as its menu names it beside the computers. */
 const hereName = Platform.OS === "ios" ? (Platform.isPad ? "iPad" : "iPhone") : "this phone";
 
+const watchBrowserInventory = (snapshot: HostSnapshot): true => {
+  void snapshot.browserProfiles;
+  void snapshot.browserPlacements;
+  void snapshot.machines;
+  return true;
+};
+
 /**
  * How links open in a conversation, and in what stands outside one (an app's
  * tab, a plugin's page): the same places, without a conversation's computer.
@@ -49,6 +57,7 @@ export function ConversationLinksProvider(props: {
 }): ReactNode {
   const { deploymentId, hostClient, onOpen, threadId } = props;
   const navigation = useNavigation();
+  useHostSelector(hostClient, watchBrowserInventory);
   const here = useBrowserHere(hostClient, deploymentId);
   const references = useReferenceNavigation();
   const links = useMemo((): ConversationLinks => {

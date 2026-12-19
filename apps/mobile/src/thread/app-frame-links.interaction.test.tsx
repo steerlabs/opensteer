@@ -54,7 +54,8 @@ const appView = vi.hoisted(() => ({
     reason: null,
   } as { view: { title: string; url: string } | null; failed: boolean; reason: string | null },
 }));
-vi.mock("@opensteer/client/react", () => ({
+vi.mock("@opensteer/client/react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@opensteer/client/react")>()),
   useAppView: () => ({ ...appView.shown, retry: () => undefined }),
 }));
 vi.mock("@react-navigation/native", () => ({

@@ -515,4 +515,66 @@ describe("BrowserPreferences v2", () => {
     expect(prefs.browserChoice).toEqual({ kind: "profile", profileId: personalId });
     unsub();
   });
+
+  it("retries reading when storage temporarily returns null (e.g. locked mobile file) and recovers once readable", () => {
+    let locked = true;
+    const raw = new Map<string, string>([
+      [v2Key, JSON.stringify({ kind: "profile", profileId: workId })],
+    ]);
+    const storage: BrowserPreferencesStorage = {
+      getItem: (key) => (locked ? null : (raw.get(key) ?? null)),
+      setItem: (key, value) => void raw.set(key, value),
+      removeItem: (key) => void raw.delete(key),
+      keys: () => (locked ? [] : [...raw.keys()]),
+    };
+    const prefs = new BrowserPreferences(storage);
+    prefs.setScope(scope);
+    expect(prefs.browserChoice).toBeNull();
+    locked = false;
+    expect(prefs.browserChoice).toEqual({ kind: "profile", profileId: workId });
+  });
+
+  it("preserves v1 key and retains parsed profile in memory if v2 setItem fails during migration", () => {
+    const raw = new Map<string, string>([
+      [v1Key, JSON.stringify({ kind: "profile", profileId: workId })],
+    ]);
+    const storage: BrowserPreferencesStorage = {
+      getItem: (key) => raw.get(key) ?? null,
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+      removeItem: (key) => void raw.delete(key),
+      keys: () => [...raw.keys()],
+    };
+    const prefs = new BrowserPreferences(storage);
+    prefs.setScope(scope);
+    expect(prefs.browserChoice).toEqual({ kind: "profile", profileId: workId });
+    expect(raw.has(v1Key)).toBe(true);
+  });
+
+  it("does not overwrite a new viewer's preference when createLocalProfile resolves after a viewer change", async () => {
+    const storage = memoryStorage();
+    const prefs = new BrowserPreferences(storage);
+    prefs.setScope({ deploymentId: "dep_1", userId: "usr_1" });
+    let currentViewer = { deploymentId: "dep_1", user: { id: "usr_1" } };
+    const dispatch = vi.fn(async () => {
+      // Simulate viewer switching while creation is in flight
+      currentViewer = { deploymentId: "dep_1", user: { id: "usr_2" } };
+      prefs.setScope({ deploymentId: "dep_1", userId: "usr_2" });
+      return {
+        type: "browser.profile.create" as const,
+        profile: { id: airProfileId, name: "MacBook Air", homeRunnerId: secondRunner },
+      };
+    });
+    await createLocalProfile(
+      {
+        dispatch: dispatch as never,
+        browserPreferences: prefs,
+        getSnapshot: () => currentViewer as never,
+      },
+      { runnerId: secondRunner, name: "MacBook Air" },
+      "idem-viewer-race",
+    );
+    expect(prefs.browserChoice).toBeNull();
+  });
 });

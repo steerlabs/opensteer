@@ -242,6 +242,11 @@ export function resolveBrowserChoice(input: {
   readonly preference: BrowserIdentityChoice | null;
 }): BrowserIdentityOpenInput | null {
   const { snapshot, here, preference } = input;
+  // Touch resource-backed fields before checking loadedResources so callers passing a
+  // resource-backed snapshot always initiate reads for browser-profile, browser-placement & machine.
+  void snapshot.browserProfiles;
+  void snapshot.browserPlacements;
+  void snapshot.machines;
   const connected = snapshot.connection === "connected";
   const ready = inventoryReady(snapshot);
 
@@ -415,16 +420,25 @@ export function localProfileOffer(
  * remembers it as this device's explicit preference.
  */
 export async function createLocalProfile(
-  client: Pick<HostClient, "dispatch" | "browserPreferences">,
+  client: Pick<HostClient, "dispatch" | "browserPreferences"> &
+    Partial<Pick<HostClient, "getSnapshot">>,
   offer: LocalProfileOffer,
   idempotencyKey: string,
 ): Promise<BrowserIdentityChoice> {
+  const before = client.getSnapshot?.();
+  const beforeDeploymentId = before?.deploymentId ?? null;
+  const beforeUserId = before?.user?.id ?? null;
   const profileId = await createDedicatedProfile(client, {
     name: offer.name,
     homeRunnerId: offer.runnerId,
     idempotencyKey,
   });
   const choice: BrowserIdentityChoice = { kind: "profile", profileId };
-  client.browserPreferences.pickBrowser(choice);
+  const after = client.getSnapshot?.();
+  const sameViewer =
+    !before ||
+    !after ||
+    (after.deploymentId === beforeDeploymentId && (after.user?.id ?? null) === beforeUserId);
+  if (sameViewer) client.browserPreferences.pickBrowser(choice);
   return choice;
 }
