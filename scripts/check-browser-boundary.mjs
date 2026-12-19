@@ -13,6 +13,10 @@ const roots = new Map([
 // The one reviewed reader of raw request fields. It counts Authorization and Origin, and the
 // gate has already removed what it withheld from that list.
 const rawHeaderReaders = new Set(["apps/host/src/identity/request-credential-headers.ts"]);
+// Only scripts/test-vm/capture-native-traces.sh in its VM directory. Ephemeral loopback port, no user requests or cookies.
+const reviewedHttpLoads = new Map([
+  ["apps/web/src/components/remote-editing/native-trace.cjs", 'require("node:http")'],
+]);
 // Raw upgrades run outside Fastify. Review the credential and Origin checks before
 // adding a listener, including a second one in a file already on this list.
 const reviewedUpgradeListeners = new Map([
@@ -28,6 +32,12 @@ const listenerMethods = ["on", "once", "addListener", "prependListener", "prepen
 // Each of these events hands a listener the raw request, before any Fastify hook.
 const requestEvents = ["request", "checkContinue", "checkExpectation"];
 const fastifyModule = (name) => name === "fastify" || name?.startsWith("fastify/");
+const httpModule = (name) => /^(?:node:)?http(?:s|2)?$/u.test(name);
+const createsRequire = (node) =>
+  node &&
+  ts.isCallExpression(node) &&
+  (ts.isIdentifier(node.expression) ? node.expression.text : node.expression.name?.text) ===
+    "createRequire";
 const scopes = [
   "apps/host/src",
   "apps/control-plane/src",
@@ -54,7 +64,7 @@ export function checkSource(path, source, expectedPolicy) {
   const errors = [];
   if (
     !expectedPolicy &&
-    !/fastify|(?:node:)?https?2?["']|cookie|domain\s*=|posthog|rawHeaders|["'`](?:request|checkContinue|checkExpectation|upgrade)["'`]/iu.test(
+    !/fastify|http(?:s|2)?["'`]|cookie|domain\s*=|posthog|rawHeaders|["'`](?:request|checkContinue|checkExpectation|upgrade)["'`]/iu.test(
       source,
     )
   )
@@ -75,6 +85,8 @@ export function checkSource(path, source, expectedPolicy) {
     );
   let servers = 0;
   let upgrades = 0;
+  let httpLoads = 0;
+  const loaders = new Set(["require"]);
   // Default and namespace imports of the HTTP modules, by local name.
   const httpModules = new Set();
   const text = (node) => node?.getText(file);
@@ -102,7 +114,7 @@ export function checkSource(path, source, expectedPolicy) {
           fail(node, "Unexpected browser server factory");
       }
       if (
-        /^(?:node:)?https?2?$/u.test(name) &&
+        httpModule(name) &&
         bindings &&
         ts.isNamedImports(bindings) &&
         bindings.elements.some(
@@ -114,7 +126,7 @@ export function checkSource(path, source, expectedPolicy) {
         )
       )
         fail(node, "Use the existing browser server");
-      if (/^(?:node:)?https?2?$/u.test(name)) {
+      if (httpModule(name)) {
         if (node.importClause?.name) httpModules.add(node.importClause.name.text);
         if (bindings && ts.isNamespaceImport(bindings)) httpModules.add(bindings.name.text);
       }
@@ -139,6 +151,18 @@ export function checkSource(path, source, expectedPolicy) {
     )
       fail(node, "Use the existing browser server");
     if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      createsRequire(node.initializer)
+    )
+      loaders.add(node.name.text);
+    if (
+      ts.isExternalModuleReference(node) &&
+      !node.parent.isTypeOnly &&
+      httpModule(node.expression.text)
+    )
+      fail(node, "Use the existing browser server");
+    if (
       ts.isCallExpression(node) &&
       node.arguments[0] &&
       ts.isStringLiteralLike(node.arguments[0])
@@ -149,11 +173,25 @@ export function checkSource(path, source, expectedPolicy) {
         : ts.isElementAccessExpression(callee) && ts.isStringLiteralLike(callee.argumentExpression)
           ? callee.argumentExpression.text
           : undefined;
+      // "fastify" can go through any loader, including a wrapper. "http" and "https"
+      // also occur as protocol names, so check them only at known loaders.
+      const first = node.arguments[0].text;
+      if (fastifyModule(first)) fail(node, "Use the existing browser server");
+      if (
+        httpModule(first) &&
+        (callee.kind === ts.SyntaxKind.ImportKeyword ||
+          (ts.isIdentifier(callee) && loaders.has(callee.text)) ||
+          method === "require" ||
+          createsRequire(callee))
+      ) {
+        httpLoads++;
+        if (httpLoads > 1 || reviewedHttpLoads.get(path) !== text(node))
+          fail(node, "Use the existing browser server");
+      }
       if (listenerMethods.includes(method)) {
-        const event = node.arguments[0].text;
-        if (requestEvents.includes(event))
+        if (requestEvents.includes(first))
           fail(node, "Answer browser requests through Fastify, after the cookie policy");
-        if (event === "upgrade") {
+        if (first === "upgrade") {
           upgrades++;
           if (upgrades > (reviewedUpgradeListeners.get(path) ?? 0))
             fail(node, "Review authentication and Origin checks for this raw upgrade listener");
@@ -183,14 +221,6 @@ export function checkSource(path, source, expectedPolicy) {
         fail(node, "Wrap Fastify at construction with the service cookie policy");
       servers++;
     }
-    // Any loader: import(), require(), a require made by createRequire, or a wrapper.
-    if (
-      ts.isCallExpression(node) &&
-      node.arguments[0] &&
-      ts.isStringLiteralLike(node.arguments[0]) &&
-      fastifyModule(node.arguments[0].text)
-    )
-      fail(node, "Use the existing browser server");
     if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
       if (/(?:^|;)\s*domain\s*=/iu.test(node.text) || /^\s*set-cookie\s*:/imu.test(node.text))
         fail(node, "Cookie domains and raw cookie header lines are forbidden");

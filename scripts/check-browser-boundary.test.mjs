@@ -59,6 +59,44 @@ for (const [name, source] of Object.entries(cases))
     assert.notDeepEqual(checkSource(file, source), [], name);
   });
 
+for (const loader of [
+  ...["http", "https", "http2"].flatMap((name) => [
+    `require("node:${name}")`,
+    `require("${name}")`,
+    `await import("node:${name}")`,
+  ]),
+  'createRequire(import.meta.url)("node:http")',
+])
+  test(`the boundary check refuses ${loader} and names its file`, () => {
+    const errors = checkSource(
+      file,
+      `const transport = ${loader};\ntransport.createServer(handler);`,
+    );
+    assert.equal(errors.length, 1);
+    assert.ok(errors[0].startsWith(file + ":1 "));
+    assert.match(errors[0], /browser server/u);
+  });
+
+test("the HTTP loader check covers bare imports and a saved createRequire loader", () => {
+  for (const source of [
+    "const http = await import(`http`);",
+    'import http = require("node:http");',
+    'const https = module.require("https");',
+    'const load = createRequire(import.meta.url); const http2 = load("http2");',
+  ])
+    assert.equal(checkSource(file, source).length, 1, source);
+});
+
+test("only the reviewed HTTP load in the native trace tool is allowed", () => {
+  const path = "apps/web/src/components/remote-editing/native-trace.cjs";
+  const load = 'const { createServer } = require("node:http");';
+  assert.deepEqual(checkSource(path, load), []);
+  assert.equal(checkSource(file, load).length, 1);
+  assert.equal(checkSource(path, load + '\nrequire("node:http");').length, 1);
+  assert.equal(checkSource(path, 'require("node:https");').length, 1);
+  assert.equal(checkSource(path, load + '\nserver.on("upgrade", bind);').length, 1);
+});
+
 test("a new raw upgrade listener requires review and the diagnostic names its file", () => {
   const path = "apps/host/src/new-socket.ts";
   for (const source of [
@@ -82,6 +120,10 @@ test("a reviewed file cannot silently add another raw upgrade listener", () => {
 });
 
 const allowed = {
+  "an HTTP type and a protocol name used as data": [
+    file,
+    'type Headers = import("node:http").IncomingHttpHeaders; const web = url.startsWith("http");',
+  ],
   "an outbound request through a default import": [
     file,
     `import https from "node:https";\nhttps.request("https://example.test").end();`,

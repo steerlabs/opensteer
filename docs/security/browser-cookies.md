@@ -27,17 +27,20 @@ A browser can send Site without [Sec-Fetch-Dest](https://developer.mozilla.org/e
 
 Use `writeCookies` from `@opensteer/shared/browserCookies` for Fetch headers, RPC and Fastify. Use `cookieHeaders` for an app proxy's raw response or upgrade. The writer rejects Domain attributes and ambiguous fields. Every HTTPS cookie needs a literal `__Host-` prefix, Secure and a single root path. The Fastify response hook also checks the configured transport. The provider's named logout confirmation is normalized to a root path before validation. Plain HTTP development names remain available. Keep private cookies HttpOnly.
 
-Run `pnpm check:browser-boundary`. Root build and lint include this check. It reads the service, identity, shared, marketing and web source trees. It refuses:
+Run `pnpm check:browser-boundary`. Root build and lint include this check. It reads the service, identity, shared, marketing and web source trees. It deliberately skips test files so tests can start isolated servers. The check rejects these patterns.
 
 - a Fastify server not wrapped at construction;
 - Fastify loaded any other way (`import()`, `require`, a `createRequire` require, a re-export);
-- an HTTP listener from `node:http`, `node:https` or `node:http2` through any kind of import;
+- HTTP server factories from static imports of `http`, `https` or `http2`, with or without `node:`;
+- literal loads of those modules through `require()`, `import()` or a loader made with `createRequire()`, except for the one reviewed call below;
 - a raw listener for `request`, `checkContinue` or `checkExpectation` on a server;
 - a literal `upgrade` listener outside the seven reviewed Home files or beyond the reviewed count for a file;
 - a read of `rawHeaders` outside the one reviewed reader;
 - literal cookie writes, browser cookie APIs, literal Domain attributes and cross-domain analytics configuration.
 
-Its negative fixtures run before the source check.
+Alongside the seven reviewed upgrade files, the checker allows one `require("node:http")` in `apps/web/src/components/remote-editing/native-trace.cjs`. Only `scripts/test-vm/capture-native-traces.sh` runs it, and the script refuses to run outside the test machine's working directory. The capture server uses an ephemeral loopback port, serves no user traffic and reads no cookies. The web build does not import it.
+
+The negative fixtures run before the source check.
 
 The script guards against known ways round the policy. It is not a proof. It reads source text, so it cannot see opaque generated code, dynamically built names, arbitrary raw socket bytes, dependency internals, reverse proxies or scripts injected by a hosting platform. WebSocket `upgrade` handlers on the Home's server receive the raw request outside Fastify. The check counts literal listener registrations, including the app gateway’s outbound response handler. It cannot verify the authentication inside them. Review the Origin and credential checks whenever one changes. When someone finds a new way round, add it as a fixture and a rule. Keep any new transport or analytics library under review.
 
