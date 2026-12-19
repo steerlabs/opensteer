@@ -54,6 +54,7 @@ vi.mock("@react-navigation/native", () => ({
 }));
 vi.mock("../ui/pane.js", () => ({ useContentInsets: () => geometry.insets }));
 vi.mock("../ui/glass.js", () => ({ GlassSurface: () => null, useLiquidGlass: () => false }));
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/choice-menu.js", () => ({ ChoiceMenu: () => null }));
 
@@ -83,8 +84,44 @@ function heldFlow(state: AccountSignInState): AccountSignInFlow {
   };
 }
 
+const ways = [
+  {
+    detail: "Sign in with your Claude Pro, Max, Team, or Enterprise account.",
+    kind: "browser-code",
+    label: "Claude account",
+    methodId: "subscription",
+  },
+  { kind: "browser-code", label: "Anthropic Console", methodId: "console" },
+  { kind: "browser-code", label: "Enterprise SSO", methodId: "sso" },
+  {
+    inputLabel: "Anthropic API key",
+    kind: "secret-input",
+    label: "Anthropic API key",
+    methodId: "key",
+  },
+] as const;
+
 const pendingView = { codeReplaced: false, kind: "pending", userCode: "" } as const;
 const states = {
+  browser: {
+    error: null,
+    harnessInstanceId: "account",
+    homeBrowser: null,
+    isLocalLoopback: false,
+    kind: "signing-in",
+    loopbackRelay: null,
+    methodId: "subscription",
+    methods: ways,
+    session: {
+      userCode: "",
+      view: {
+        ...pendingView,
+        inputKind: "code",
+        inputPrompt: "Paste code here if prompted",
+        verificationUrl: "https://claude.example.test/oauth",
+      },
+    },
+  },
   key: {
     error: null,
     harnessInstanceId: "account",
@@ -165,6 +202,18 @@ const cases = [
     words: "Enter this code on the page that opens.",
     act: "Copy code and open browser",
   },
+  {
+    name: "a page to sign in on",
+    state: states.browser,
+    words: "Sign in on the page that opens.",
+    act: "Open sign-in",
+  },
+  {
+    name: "the link to that page",
+    state: states.browser,
+    words: "Sign in with your Claude Pro, Max, Team, or Enterprise account.",
+    act: "Copy sign-in link",
+  },
 ] as const;
 
 describe("the sign-in step of the model picker", () => {
@@ -223,6 +272,12 @@ describe("the sign-in step of the model picker", () => {
             if (!action) throw new Error(`No ${sample.act}: ${container.textContent}`);
             expect(frames.frame(action).height).toBeGreaterThanOrEqual(43.5);
             expect(reachable(frames, action, window), `${sample.act} can't be reached`).toBe(true);
+            // Each way to sign in, the code to copy and the key's Show are full targets too.
+            for (const control of container.querySelectorAll("[data-pressable]"))
+              expect(
+                frames.frame(control).height,
+                `${control.textContent} is too small to tap`,
+              ).toBeGreaterThanOrEqual(43.5);
             const reach = frames.frame(action);
             expect(
               reach.x >= side.x - 0.5 && reach.x + reach.width <= side.x + side.width + 0.5,

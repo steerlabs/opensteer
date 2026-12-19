@@ -23,7 +23,15 @@ export const PiHarnessConfigSchema = z.preprocess(
     "shutdownGraceMs",
     "startupTimeoutMs",
   ]),
-  CompatibleEndpointConfigSchema,
+  CompatibleEndpointConfigSchema.extend({
+    /** Optional GitHub Enterprise Server host for GitHub Copilot accounts. */
+    enterpriseDomain: z
+      .string()
+      .trim()
+      .max(255)
+      .regex(/^[a-zA-Z0-9.-]+$/u, "Enter a valid hostname such as company.ghe.com")
+      .optional(),
+  }),
 );
 
 export type PiHarnessConfig = z.infer<typeof PiHarnessConfigSchema>;

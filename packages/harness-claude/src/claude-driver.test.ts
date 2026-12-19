@@ -4882,7 +4882,11 @@ describe("Claude Code sources", () => {
     }).inspect({ ...inspection, sourceId: "anthropic" });
     expect(subscription).toMatchObject({
       workerEligibility: { allowed: true },
-      setupMethods: [expect.objectContaining({ methodId: "claude-subscription" })],
+      setupMethods: [
+        expect.objectContaining({ methodId: "claude-subscription" }),
+        expect.objectContaining({ methodId: "claude-console" }),
+        expect.objectContaining({ methodId: "claude-sso" }),
+      ],
       connections: [expect.objectContaining({ authKind: "subscription" })],
       status: "ready",
     });
@@ -4993,6 +4997,135 @@ describe("Claude Code sources", () => {
     await session.stop();
     await observer.done;
     await adapter.close();
+  });
+
+  it("strips ambient proxy URLs and foreign cloud variables from isolated Anthropic profiles", async () => {
+    const directory = await temporaryDirectory();
+    const providerHome = join(directory, "isolated-claude");
+    await mkdir(providerHome, { recursive: true });
+    const providerState = {
+      ...testProviderState(providerHome, "isolated"),
+      continuationKey: "isolated:anthropic",
+    };
+    const sdk = new FakeSdk(
+      () => scriptedQuery([]),
+      [{ description: "Sonnet", displayName: "Claude Sonnet 4.6", value: "claude-sonnet-4-6" }],
+      { apiKeySource: "ANTHROPIC_API_KEY", apiProvider: "firstParty", subscriptionType: "none" },
+    );
+    const driver = new ClaudeHarnessDriver({ executable: fakeClaudeExecutable, sdk });
+    const auth = await driver.authenticate(
+      {
+        config: {},
+        environment: {},
+        providerState,
+        signal: AbortSignal.timeout(5_000),
+        sourceId: "anthropic",
+        workingDirectory: directory,
+      },
+      { methodId: "claude-api-key" },
+    );
+    expect(auth.status).toBe("pending");
+    if (auth.status === "pending") {
+      await auth.submit?.("sk-ant-isolated-secret");
+      await auth.result;
+    }
+
+    const inspected = await driver.inspect({
+      config: {},
+      environment: {
+        ANTHROPIC_BASE_URL: "https://ambient-proxy.invalid",
+        ANTHROPIC_AUTH_TOKEN: "ambient-proxy-token",
+        AWS_PROFILE: "ambient-aws",
+        AWS_REGION: "us-west-2",
+        ANTHROPIC_FOUNDRY_BASE_URL: "https://ambient.foundry.invalid",
+      },
+      providerState,
+      signal: AbortSignal.timeout(5_000),
+      sourceId: "anthropic",
+      workingDirectory: directory,
+    });
+    expect(inspected.status).toBe("ready");
+    const capturedEnv = sdk.inspections.at(-1)?.env;
+    expect(capturedEnv?.ANTHROPIC_API_KEY).toBe("sk-ant-isolated-secret");
+    expect(capturedEnv?.ANTHROPIC_BASE_URL).toBeUndefined();
+    expect(capturedEnv?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+    expect(capturedEnv?.AWS_PROFILE).toBeUndefined();
+    expect(capturedEnv?.AWS_REGION).toBeUndefined();
+    expect(capturedEnv?.ANTHROPIC_FOUNDRY_BASE_URL).toBeUndefined();
+  });
+
+  it("reports api-key authKind and logoutSupported for an isolated Foundry profile with a stored key", async () => {
+    const directory = await temporaryDirectory();
+    const providerHome = join(directory, "isolated-foundry");
+    await mkdir(providerHome, { recursive: true });
+    const providerState = {
+      ...testProviderState(providerHome, "isolated"),
+      continuationKey: "isolated:foundry",
+    };
+    const sdk = new FakeSdk(
+      () => scriptedQuery([]),
+      [{ description: "Sonnet", displayName: "Claude Sonnet 4.6", value: "claude-sonnet-4-6" }],
+      { apiProvider: "foundry" },
+    );
+    const driver = new ClaudeHarnessDriver({ executable: fakeClaudeExecutable, sdk });
+    const auth = await driver.authenticate(
+      {
+        config: { foundryResource: "contoso-foundry" },
+        environment: {},
+        providerState,
+        signal: AbortSignal.timeout(5_000),
+        sourceId: "foundry",
+        workingDirectory: directory,
+      },
+      { methodId: "claude-api-key" },
+    );
+    expect(auth.status).toBe("pending");
+    if (auth.status === "pending") {
+      await auth.submit?.("foundry-secret-key");
+      await auth.result;
+    }
+
+    const inspected = await driver.inspect({
+      config: { foundryResource: "contoso-foundry" },
+      environment: {},
+      providerState,
+      signal: AbortSignal.timeout(5_000),
+      sourceId: "foundry",
+      workingDirectory: directory,
+    });
+    expect(inspected.status).toBe("ready");
+    if (inspected.status === "ready") {
+      expect(inspected.connections?.[0]).toMatchObject({
+        authKind: "api-key",
+        logoutSupported: true,
+        status: "connected",
+      });
+    }
+    const beforeLogoutEnv = sdk.inspections.at(-1)?.env;
+    expect(beforeLogoutEnv?.CLAUDE_CODE_USE_FOUNDRY).toBe("1");
+    expect(beforeLogoutEnv?.ANTHROPIC_FOUNDRY_API_KEY).toBe("foundry-secret-key");
+
+    await driver.logout({
+      config: { foundryResource: "contoso-foundry" },
+      environment: {},
+      providerState,
+      signal: AbortSignal.timeout(5_000),
+      sourceId: "foundry",
+      workingDirectory: directory,
+    });
+    const afterLogout = await driver.inspect({
+      config: { foundryResource: "contoso-foundry" },
+      environment: {},
+      providerState,
+      signal: AbortSignal.timeout(5_000),
+      sourceId: "foundry",
+      workingDirectory: directory,
+    });
+    expect(sdk.inspections.at(-1)?.env?.ANTHROPIC_FOUNDRY_API_KEY).toBeUndefined();
+    if (afterLogout.status === "ready") {
+      expect(afterLogout.connections?.[0]?.authKind).toBe("cloud-identity");
+      expect(afterLogout.connections?.[0]?.logoutSupported).toBeUndefined();
+    }
   });
 });
 

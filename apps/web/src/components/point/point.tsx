@@ -37,7 +37,7 @@ import {
 import { useClientConnection, useHostSelector } from "@opensteer/client/react";
 import { useDesktopPointSettings } from "../../desktop/point-store.js";
 import { useShell } from "../app-shell.js";
-import { ExecutionControls } from "../execution-controls.js";
+import { ExecutionControls, useModelPickerActions } from "../execution-controls.js";
 import { useNewTaskExecution } from "../use-new-task-execution.js";
 import { FoldRow, FoldToFit } from "../fold-to-fit.js";
 import { Icon, type IconName } from "../icon.js";
@@ -364,6 +364,7 @@ function PointComposer({
 
   // ---- Where it runs: a new task's AI exactly as Home chooses it ----
   const { accessMode, controls, execution } = useNewTaskExecution(shell);
+  const pickerActions = useModelPickerActions(hostClient, shell.reportActionError);
   const { blocked: blockedSelection, selectedPlacement, selection } = execution;
   const task = tasks.find((row) => row.threadId === threadId);
   const thread = threadId ? heldThread(state, threadId) : null;
@@ -639,6 +640,7 @@ function PointComposer({
             {threadId === null ? (
               <ExecutionControls
                 {...controls}
+                {...pickerActions}
                 disabled={busy}
                 required={required}
                 returnFocusRef={field}

@@ -749,6 +749,29 @@ type HarnessModelOptionDescriptor =
  * by it to offer one model with several harnesses able to run it. Drivers are
  * responsible for normalizing their native slugs to the canonical pair.
  */
+export interface HarnessSubProvider {
+  readonly id: string;
+  readonly label: string;
+  readonly setupMethodId?: string;
+  readonly unavailableReason?: string;
+}
+
+export interface HarnessUpdateRequiredModel {
+  readonly displayName: string;
+  readonly minVersion: string;
+  readonly modelId: ModelSelection["modelId"];
+  readonly providerId: ModelSelection["providerId"];
+  readonly reason: string;
+}
+
+export interface HarnessDefaultModelAlias {
+  readonly label: string;
+  readonly modelId: ModelSelection["modelId"];
+  readonly providerId: ModelSelection["providerId"];
+}
+
+export type HarnessCatalogCompleteness = "complete" | "partial";
+
 export interface HarnessModelDescriptor {
   /**
    * Whether this model reads images. Omitted when the driver's own catalog
@@ -756,10 +779,12 @@ export interface HarnessModelDescriptor {
    * picture describes it in words instead of sending a block nothing renders.
    */
   readonly acceptsImages?: boolean;
+  readonly aliases?: readonly string[];
   readonly contextWindow?: number;
   readonly description?: string;
   readonly displayName: string;
   readonly isDefault: boolean;
+  readonly isLegacy?: boolean;
   readonly maxOutputTokens?: number;
   readonly modelId: ModelSelection["modelId"];
   /**
@@ -769,6 +794,9 @@ export interface HarnessModelDescriptor {
   readonly nativeModelId?: string;
   readonly options: readonly HarnessModelOptionDescriptor[];
   readonly providerId: ModelSelection["providerId"];
+  readonly releasedAt?: string;
+  readonly shortName?: string;
+  readonly subProviderId?: string;
   readonly unavailableReason?: string;
   /** The model's only blocker is an unknown context window a person can supply. */
   readonly needsContextWindow?: true;
@@ -886,6 +914,8 @@ export type HarnessInspectionResult =
       readonly status: "preparing";
     }
   | {
+      readonly completeness?: HarnessCatalogCompleteness;
+      readonly defaultAlias?: HarnessDefaultModelAlias;
       readonly detail?: string;
       readonly connections?: readonly HarnessObservedConnection[];
       readonly workerEligibility?: HarnessWorkerEligibility;
@@ -893,18 +923,22 @@ export type HarnessInspectionResult =
       readonly lightModel?: DelegationModelChoice | undefined;
       readonly setupMethods?: readonly HarnessSetupMethod[];
       readonly status: "ready";
+      readonly subProviders?: readonly HarnessSubProvider[];
+      readonly updateRequiredModels?: readonly HarnessUpdateRequiredModel[];
     }
   | {
       readonly detail: string;
       readonly connections?: readonly HarnessObservedConnection[];
       readonly setupMethods?: readonly HarnessSetupMethod[];
       readonly status: "authentication-required";
+      readonly subProviders?: readonly HarnessSubProvider[];
     }
   | {
       readonly detail: string;
       readonly connections?: readonly HarnessObservedConnection[];
       readonly setupMethods?: readonly HarnessSetupMethod[];
       readonly status: "unavailable";
+      readonly subProviders?: readonly HarnessSubProvider[];
       /** Inspection found a previously prepared installation missing or damaged. */
       readonly retryPreparation?: true;
     };

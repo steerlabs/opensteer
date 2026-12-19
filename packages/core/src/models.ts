@@ -261,6 +261,19 @@ export type HarnessId = z.infer<typeof HarnessIdSchema>;
 export const HarnessInstanceStateKindSchema = z.enum(["ambient", "isolated"]);
 export type HarnessInstanceStateKind = z.infer<typeof HarnessInstanceStateKindSchema>;
 
+/** Optional accent tint to distinguish multiple accounts of the same engine. */
+export const HarnessAccentColorSchema = z.enum([
+  "ember",
+  "blue",
+  "green",
+  "amber",
+  "violet",
+  "rose",
+  "teal",
+  "slate",
+]);
+export type HarnessAccentColor = z.infer<typeof HarnessAccentColorSchema>;
+
 /**
  * Monotonic fence for the runtime-affecting definition of a harness instance.
  * Presentation-only changes such as renaming an instance do not change it. The

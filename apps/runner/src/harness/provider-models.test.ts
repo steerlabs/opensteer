@@ -34,37 +34,72 @@ function futureCatalog() {
     providers: {
       ...bundled.providers,
       codex: [
-        { id: "model-new", name: "New model", minVersion: "0.400.0", aliases: ["alias"] },
+        {
+          id: "model-new",
+          name: "New model",
+          shortName: "New",
+          minVersion: "0.400.0",
+          releasedAt: "2026-12-10",
+          aliases: ["alias"],
+        },
         { id: "model-old", name: "Older model", minVersion: "0.399.0", legacy: true },
       ],
     },
   };
 }
 
-it("merges labels into live models without changing routes, options, availability or the account default", async () => {
+it("enriches live models with presentation fields and emits update-required models separately", async () => {
   const catalog = futureCatalog();
   const request = vi.fn(async () => Response.json(catalog));
   const models = await ProviderModels.open(directory, request);
   await models.refresh(new AbortController().signal);
   const custom = model("custom");
-  const reported = [custom, { ...model("alias"), isDefault: false }];
-  expect(models.annotate(native, reported, "0.100.0", false)).toEqual([
+  const reported = [
     custom,
-    { ...reported[1], displayName: "New model" },
-  ]);
+    { ...model("alias"), isDefault: false },
+    { ...model("model-old"), isDefault: false },
+  ];
+  expect(models.annotate(native, reported, "0.100.0", false)).toEqual({
+    models: [
+      custom,
+      {
+        ...reported[1],
+        aliases: ["alias"],
+        displayName: "New model",
+        releasedAt: "2026-12-10",
+        shortName: "New",
+      },
+      {
+        ...reported[2],
+        displayName: "Older model",
+        isLegacy: true,
+      },
+    ],
+    updateRequiredModels: [],
+  });
   expect(
     models.annotate({ ...native, sourceId: "compatible" }, [custom], "0.100.0", false),
-  ).toEqual([custom]);
-  expect(models.annotate(native, [custom], "0.400.0", false)).toEqual([custom]);
-  expect(models.annotate(native, [custom], undefined, false)).toEqual([custom]);
-  expect(models.annotate(native, [custom], "0.100.0", true)).toEqual([
-    custom,
-    expect.objectContaining({
-      isDefault: false,
-      modelId: "model-new",
-      unavailableReason: "Requires Codex 0.400.0 or later. Update Opensteer on this computer.",
-    }),
-  ]);
+  ).toEqual({ models: [custom], updateRequiredModels: [] });
+  expect(models.annotate(native, [custom], "0.400.0", false)).toEqual({
+    models: [custom],
+    updateRequiredModels: [],
+  });
+  expect(models.annotate(native, [custom], undefined, false)).toEqual({
+    models: [custom],
+    updateRequiredModels: [],
+  });
+  expect(models.annotate(native, [custom], "0.100.0", true)).toEqual({
+    models: [custom],
+    updateRequiredModels: [
+      {
+        displayName: "New model",
+        minVersion: "0.400.0",
+        modelId: "model-new",
+        providerId: "openai",
+        reason: "Requires Codex 0.400.0 or later. Update Opensteer on this computer.",
+      },
+    ],
+  });
 });
 
 it("coalesces requests, backs off failures, refuses stale metadata and works offline after restart", async () => {

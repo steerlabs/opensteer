@@ -69,6 +69,7 @@ const allowedEnvironmentNames = new Set([
 
 export interface PersonalUserEnvironmentPort {
   resolve(): Promise<Readonly<Record<string, string>>>;
+  refresh?(): Promise<Readonly<Record<string, string>>>;
 }
 
 export interface LoginShellProbeSpec {
@@ -174,6 +175,11 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
     return this.#resolved;
   }
 
+  refresh(): Promise<Readonly<Record<string, string>>> {
+    this.#resolved = this.#resolve();
+    return this.#resolved;
+  }
+
   async #resolve(): Promise<Readonly<Record<string, string>>> {
     if (this.#platform === "win32") return this.#resolveWindows();
     const account = this.#userInfo();
@@ -209,14 +215,25 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
     resolved.LOGNAME = account.username;
     resolved.USER = account.username;
     resolved.SHELL = shell;
-    // Official native CLI installers (Claude Code, Cursor) install into ~/.local/bin
-    // without editing shell profiles; include it when present so installed CLIs survive restarts.
+    // Official native CLI installers (Claude Code, Cursor, fx, etc.) install
+    // into home-relative directories like ~/.local/bin or ~/.fx/bin without
+    // editing login shell profiles; include every declared install directory
+    // that exists on disk so installed CLIs are always discovered.
     if (resolved.PATH && path.posix.isAbsolute(account.homedir)) {
-      const localBin = path.posix.join(account.homedir, ".local", "bin");
       const entries = resolved.PATH.split(":").filter(Boolean);
-      if (!entries.includes(localBin) && this.#isDirectory(localBin)) {
-        resolved.PATH = [...entries, localBin].join(":");
+      const installDirs = new Set<string>([".local/bin"]);
+      for (const entry of harnessCatalog) {
+        if ("installDirectories" in entry && entry.installDirectories) {
+          for (const dir of entry.installDirectories) installDirs.add(dir);
+        }
       }
+      for (const relativeDir of installDirs) {
+        const candidate = path.posix.join(account.homedir, relativeDir);
+        if (!entries.includes(candidate) && this.#isDirectory(candidate)) {
+          entries.push(candidate);
+        }
+      }
+      resolved.PATH = entries.join(":");
     }
     return requireUsablePath(resolved, "login shell");
   }

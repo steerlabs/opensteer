@@ -11,6 +11,7 @@ export function harnessView(harness: HarnessInstanceRecord) {
     .object({ models: HarnessModelSettingsMapSchema.optional() })
     .safeParse(harness.config);
   return {
+    ...(harness.accentColor ? { accentColor: harness.accentColor } : {}),
     ...(modelConfig.success && modelConfig.data.models
       ? { modelSettings: modelConfig.data.models }
       : {}),

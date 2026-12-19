@@ -1,16 +1,23 @@
 import { useModelAccess, useUnreadableResources } from "@opensteer/client/react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { useSearchParams } from "react-router";
-import { harnessDriverLabel } from "@opensteer/core";
+import { Link, useSearchParams } from "react-router";
+import {
+  emptyExecutionPreferences,
+  harnessDriverLabel,
+  type ExecutionPreferences,
+  type HarnessAccentColor,
+} from "@opensteer/core";
 import type {
   AutomaticModelsView,
   HarnessAuthKind,
-  HarnessSourceDescriptor,
+  HarnessObservedConnection,
   HostApiCommandInput,
   MachineSummary,
 } from "@opensteer/protocol";
 import {
+  accountAppearanceRequest,
   accountCreateRequest,
+  accountRefreshRequest,
   accountSource,
   aiComputers,
   aiEngineAccountRow,
@@ -21,21 +28,24 @@ import {
   backgroundModelRows,
   backgroundModelsFileError,
   backgroundModelsTitle,
+  currentConnectionUsage,
+  describeConnectionReset,
   directSource,
   engineGroups,
   engineInstallRequest,
   engineInstalled,
   engineStatus,
   engineUpdateRequest,
+  formatCatalogFreshnessLabel,
   getAutomaticModels,
   notUsedForBackgroundWork,
   isModelServerSource,
   modelServerKey,
   mutationIdempotencyKey,
   startHarnessAuthentication,
-  observedAccountConnection,
   unwrapRpcResult,
   type AddAccountChoice,
+  type AiComputer,
   type AiEngineAction,
   type AutomaticUpdatesView,
   type EngineGroup,
@@ -57,7 +67,6 @@ import { Icon } from "../../icon.js";
 import { Popover } from "../../popover.js";
 import { engineProviderId, ProviderLogo } from "../../provider-brand.js";
 import { useToast } from "../../toast.js";
-import { UsageMeter } from "../../usage-meter.js";
 import {
   SectionHeader,
   SettingsError,
@@ -67,11 +76,13 @@ import {
   SettingsUnreadable,
 } from "../primitives.js";
 import { useSettingsRead } from "../use-settings-read.js";
+import { AccentColorPicker, AccentDot } from "./accent-color-picker.js";
 import { AddAccountDialog } from "./add-account-dialog.js";
+import { AccountModels } from "./ai-account-models.js";
 import { ModelSettingsDialog } from "./model-settings-dialog.js";
 import {
-  ModelServersCard,
-  type ModelServerAccountRow,
+  ModelServersPanel,
+  useModelServers,
   type ModelServerConnection,
 } from "./model-servers-card.js";
 
@@ -80,8 +91,14 @@ type HarnessCatalog = EnvironmentSummary["harnessCatalogs"][number];
 const accountKinds = ["environment", "harness", "harness-catalog"] as const;
 
 export function AiEnginesSection() {
-  const { addHarnessAccount, hostClient, openHarnessAuthentication, placements, snapshot } =
-    useShell();
+  const {
+    addHarnessAccount,
+    hostClient,
+    openHarnessAuthentication,
+    placements,
+    snapshot,
+    startingEnvironmentIds,
+  } = useShell();
   const toast = useToast();
   const hereId = useHereId();
   const background = useSettingsRead(() => getAutomaticModels(hostClient), "automatic-models");
@@ -116,6 +133,8 @@ export function AiEnginesSection() {
         onAuthenticate={openHarnessAuthentication}
         onError={(message) => toast.error(message)}
         placements={placements}
+        preferences={snapshot.executionPreferences}
+        startingEnvironmentIds={startingEnvironmentIds}
         updatesAvailable={snapshot.harnessUpdateAvailable === true}
       >
         <ModelAccessSettings client={hostClient} />
@@ -244,9 +263,20 @@ function authKindLabel(authKind: HarnessAuthKind): string {
   }
 }
 
-type AiEngineRowState =
-  | { readonly id: string; readonly kind: "confirm-remove" | "confirm-sign-out" }
+/** What an account's inspector is in the middle of: renaming it, or a question before it goes. */
+type AccountEdit =
+  | { readonly id: string; readonly kind: "confirm-remove" }
+  | { readonly id: string; readonly kind: "confirm-sign-out"; readonly connectionSlot: string }
   | { readonly id: string; readonly kind: "rename"; readonly name: string };
+
+/** What the list has open beside it. An engine stands for its first account once it has one. */
+type Selection =
+  | { readonly kind: "account"; readonly id: string }
+  | { readonly kind: "engine"; readonly driverKind: string }
+  | { readonly kind: "servers" };
+
+/** Where focus waits beside the list: the open item's own name. */
+const detailTitleId = "ai-detail-title";
 
 export function AiEngineSettings({
   background = null,
@@ -260,6 +290,8 @@ export function AiEngineSettings({
   onAuthenticate,
   onError,
   placements,
+  preferences = emptyExecutionPreferences,
+  startingEnvironmentIds,
   updatesAvailable = false,
 }: {
   /** What runs Opensteer's own jobs; null where the Host can't say. */
@@ -272,9 +304,13 @@ export function AiEngineSettings({
   readonly hereId?: string | null;
   readonly machines?: readonly MachineSummary[];
   readonly onAddAccount: ((input: AddHarnessAccount) => void) | null;
-  readonly onAuthenticate: ((placement: ThreadPlacementOption) => void) | null;
+  readonly onAuthenticate:
+    ((placement: ThreadPlacementOption, options?: { readonly methodId?: string }) => void) | null;
   readonly onError: (message: string) => void;
   readonly placements: readonly ThreadPlacementOption[];
+  /** The person's favorite and hidden models. */
+  readonly preferences?: ExecutionPreferences;
+  readonly startingEnvironmentIds?: ReadonlySet<string> | undefined;
   readonly updatesAvailable?: boolean;
 }) {
   // A link from the composer names the computer it was about. The person's own
@@ -299,7 +335,12 @@ export function AiEngineSettings({
   // Accounts settings.json keeps out of background work.
   const notUsedForBackground: readonly string[] = background?.view?.excludedAccounts ?? [];
   const [shownEnvironmentId, setShownEnvironmentId] = useState<string | null>(environmentId);
-  const [rowState, setRowState] = useState<AiEngineRowState | null>(null);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  // On a narrow screen the list and what is open take turns.
+  const [opened, setOpened] = useState(false);
+  const rail = useRef<HTMLElement>(null);
+  const [edit, setEdit] = useState<AccountEdit | null>(null);
+  const [refreshing, setRefreshing] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   // The engine whose "Add account" needs a choice or a field before it can
   // create anything; null while no dialog is open.
@@ -313,15 +354,27 @@ export function AiEngineSettings({
   // computer takes over (including via ?location= navigation or Back/Forward).
   if (shownEnvironmentId !== environmentId) {
     setShownEnvironmentId(environmentId);
-    setRowState(null);
+    setSelection(null);
+    setOpened(false);
+    setEdit(null);
     setAdding(null);
     setConfiguringModels(null);
   }
-  const [justAdded, setJustAdded] = useState<string | null>(null);
+  const open = (next: Selection) => {
+    setEdit(null);
+    setSelection(next);
+    setOpened(true);
+  };
+  // Where the list gives way to what it opened, focus goes along and comes back.
+  const wasOpened = useRef(false);
   useEffect(() => {
-    if (justAdded === null) return;
-    document.querySelector(".settings-account.is-just-added")?.scrollIntoView({ block: "nearest" });
-  }, [justAdded]);
+    if (opened === wasOpened.current) return;
+    wasOpened.current = opened;
+    if (opened) {
+      if (rail.current && getComputedStyle(rail.current).display === "none")
+        document.getElementById(detailTitleId)?.focus();
+    } else rail.current?.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+  }, [opened]);
   // A server found or typed in connects in the background. Its first catalog
   // says whether it wants a key, its models, or nothing more.
   const [signInAfterCreate, setSignInAfterCreate] = useState<HarnessSummary | null>(null);
@@ -340,6 +393,7 @@ export function AiEngineSettings({
   const serverProfiles = environment
     ? profiles.filter((profile) => isModelServerSource(accountSource(environment, profile)))
     : [];
+  const servers = useModelServers(client, environment, serverProfiles);
   const engines = environment
     ? engineGroups(
         environment,
@@ -444,6 +498,7 @@ export function AiEngineSettings({
 
   /** Runs one profile operation with shared pending/error handling. */
   const run = (key: string, operation: () => Promise<unknown>, onDone?: () => void) => {
+    if (pending) return;
     setPending(key);
     void runAction(client, {
       label: "change this account",
@@ -461,8 +516,10 @@ export function AiEngineSettings({
     target: EnvironmentSummary,
     engine: Pick<EngineGroup, "driverKind" | "engineName">,
     choice: AddAccountChoice,
+    accentColor: HarnessAccentColor | null = null,
   ) =>
     accountCreateRequest({
+      accentColor,
       choice,
       driverKind: engine.driverKind,
       engineName: engine.engineName,
@@ -470,16 +527,21 @@ export function AiEngineSettings({
       harnesses,
     });
 
-  const startAdding = (engine: EngineGroup, choice: AddAccountChoice, continued: boolean) => {
+  const startAdding = (
+    engine: EngineGroup,
+    choice: AddAccountChoice,
+    continued: boolean,
+    accentColor: HarnessAccentColor | null = null,
+  ) => {
     if (!environment || !onAddAccount) return;
-    setRowState(null);
+    setEdit(null);
     onAddAccount({
       continued,
-      onAdded: setJustAdded,
+      onAdded: (id) => open({ id, kind: "account" }),
       ...(engine.sources.length > 1
         ? { otherSources: () => setAdding({ continued: true, engine }) }
         : {}),
-      request: createRequest(environment, engine, choice),
+      request: createRequest(environment, engine, choice, accentColor),
       title: `Add ${engine.engineName} account`,
       whereLabel: computerName,
     });
@@ -495,7 +557,7 @@ export function AiEngineSettings({
     // a retry lands on the account the first attempt created and a different
     // choice is never mistaken for a replay of it.
     const attempt = `${environment.id}:${engine.driverKind}:${choice.source.sourceId}:${JSON.stringify(choice.fields)}`;
-    setRowState(null);
+    setEdit(null);
     const request =
       createAttempts.current.get(attempt) ?? createRequest(environment, engine, choice);
     createAttempts.current.set(attempt, request);
@@ -506,6 +568,7 @@ export function AiEngineSettings({
       }
       createAttempts.current.delete(attempt);
       setSignInAfterCreate(result.harness);
+      open({ id: result.harness.id, kind: "account" });
       options.onCreated();
     });
   };
@@ -574,15 +637,12 @@ export function AiEngineSettings({
     });
   };
 
-  const signOut = (profile: HarnessSummary, catalog: HarnessCatalog | undefined) => {
-    const connectionSlot = catalog?.connections.find(
-      (connection) => connection.status === "connected" && connection.logoutSupported,
-    )?.connectionSlot;
+  const signOut = (profile: HarnessSummary, connectionSlot: string) =>
     run(
       `logout:${profile.id}`,
       async () => {
         await client.dispatch({
-          ...(connectionSlot ? { connectionSlot } : {}),
+          connectionSlot,
           environmentId: profile.environmentId,
           harnessInstanceId: profile.id,
           idempotencyKey: mutationIdempotencyKey(`harness-logout:${profile.id}`),
@@ -590,9 +650,8 @@ export function AiEngineSettings({
         });
         await client.refresh();
       },
-      () => setRowState(null),
+      () => setEdit(null),
     );
-  };
 
   const refreshCatalog = async (profile: HarnessSummary) => {
     unwrapRpcResult(
@@ -602,6 +661,28 @@ export function AiEngineSettings({
       }),
     );
     await client.refresh();
+  };
+
+  /** Asks every account on this computer again, now, whatever was read a moment ago. */
+  const refreshAll = (environmentId: string) => {
+    setRefreshing(environmentId);
+    if (servers.manageable) servers.lookAgain();
+    void runAction(client, {
+      label: "refresh these accounts",
+      done: "refreshed",
+      happened: "these accounts were refreshed",
+      execute: async () => {
+        unwrapRpcResult(
+          await client.rpc["harness.catalog.refresh"](
+            accountRefreshRequest({ environmentId, force: true }),
+          ),
+        );
+        await client.refresh();
+      },
+    }).then((outcome) => {
+      if (outcome.kind !== "confirmed") onError(outcomeWords(outcome) ?? "");
+      setRefreshing(null);
+    });
   };
 
   useEffect(() => {
@@ -618,78 +699,69 @@ export function AiEngineSettings({
     return () => window.removeEventListener("focus", check);
   });
 
-  // An engine installed from the list leaves it for a card of its own. Focus
-  // waits on its name, and follows it to the card unless the person moved on.
-  const followingInstall = useRef<string | null>(null);
+  // A step's button goes away once it starts, and an installed engine's inspector may become its
+  // account's. Focus waits on the open item's name unless the person moved on.
+  const followingStep = useRef(false);
   useEffect(() => {
-    const driverKind = followingInstall.current;
-    if (driverKind === null) return;
-    const target = document.getElementById(engineFocusId(driverKind));
+    if (!followingStep.current) return;
     const active = document.activeElement;
-    if (active === target) return;
-    followingInstall.current = null;
-    if (target && (active === null || active === document.body))
-      target.focus({ preventScroll: true });
+    if (active !== null && active !== document.body) {
+      followingStep.current = active.id === detailTitleId;
+      return;
+    }
+    document.getElementById(detailTitleId)?.focus({ preventScroll: true });
   });
 
-  const selectAction = (
-    profile: HarnessSummary,
-    catalog: HarnessCatalog | undefined,
-    placement: ThreadPlacementOption | undefined,
-    action: AiEngineAction,
-  ) => {
-    switch (action.id) {
-      case "refresh-models":
-        run(`refresh:${profile.id}`, () => refreshCatalog(profile));
-        return;
-      case "models":
-        setConfiguringModels(profile.id);
-        return;
-      case "add-connection":
-      case "sign-in":
-        if (placement && onAuthenticate) onAuthenticate(placement);
-        return;
-      case "make-default":
-        run(`default:${profile.id}`, () =>
-          client.dispatch({
-            environmentId: profile.environmentId,
-            harnessInstanceId: profile.id,
-            idempotencyKey: mutationIdempotencyKey(`harness-default:${profile.id}`),
-            type: "harness.default.set",
-          }),
-        );
-        return;
-      case "rename":
-        setRowState({ id: profile.id, kind: "rename", name: profile.name });
-        return;
-      case "remove":
-        setRowState({ id: profile.id, kind: "confirm-remove" });
-        return;
-      case "sign-out":
-        if (profile.stateKind === "ambient") {
-          setRowState({ id: profile.id, kind: "confirm-sign-out" });
-          return;
-        }
-        signOut(profile, catalog);
-        return;
-      case "toggle-enabled":
-        run(`enabled:${profile.id}`, () =>
-          client.dispatch({
-            enabled: !profile.enabled,
-            environmentId: profile.environmentId,
-            harnessInstanceId: profile.id,
-            idempotencyKey: mutationIdempotencyKey(`harness-enabled:${profile.id}`),
-            type: "harness.enabled.set",
-          }),
-        );
-        return;
-    }
-  };
+  const makeDefault = (profile: HarnessSummary) =>
+    run(`default:${profile.id}`, () =>
+      client.dispatch({
+        environmentId: profile.environmentId,
+        harnessInstanceId: profile.id,
+        idempotencyKey: mutationIdempotencyKey(`harness-default:${profile.id}`),
+        type: "harness.default.set",
+      }),
+    );
+  const toggleEnabled = (profile: HarnessSummary) =>
+    run(`enabled:${profile.id}`, () =>
+      client.dispatch({
+        enabled: !profile.enabled,
+        environmentId: profile.environmentId,
+        harnessInstanceId: profile.id,
+        idempotencyKey: mutationIdempotencyKey(`harness-enabled:${profile.id}`),
+        type: "harness.enabled.set",
+      }),
+    );
+  const remove = (profile: HarnessSummary) =>
+    run(
+      `remove:${profile.id}`,
+      () =>
+        client.dispatch({
+          environmentId: profile.environmentId,
+          harnessInstanceId: profile.id,
+          idempotencyKey: mutationIdempotencyKey(`harness-delete:${profile.id}`),
+          type: "harness.delete",
+        }),
+      () => setEdit(null),
+    );
+  const recolor = (profile: HarnessSummary, accentColor: HarnessAccentColor | null) =>
+    run(`color:${profile.id}`, () =>
+      client.dispatch(
+        accountAppearanceRequest({
+          accentColor,
+          environmentId: profile.environmentId,
+          harnessInstanceId: profile.id,
+          name: profile.name,
+        }),
+      ),
+    );
 
-  const rename = (event: FormEvent<HTMLFormElement>, profile: HarnessSummary, name: string) => {
-    event.preventDefault();
+  const rename = (profile: HarnessSummary, name: string) => {
     const next = name.trim();
     if (!next || pending !== null) return;
+    if (next === profile.name) {
+      setEdit(null);
+      return;
+    }
     // Two accounts of one engine with one name would read the same wherever
     // an account is named, so the collision is refused here, where it is made.
     const taken = harnesses.some(
@@ -708,14 +780,14 @@ export function AiEngineSettings({
     run(
       `rename:${profile.id}`,
       () =>
-        client.dispatch({
-          environmentId: profile.environmentId,
-          harnessInstanceId: profile.id,
-          idempotencyKey: mutationIdempotencyKey(`harness-rename:${profile.id}`),
-          name: next,
-          type: "harness.rename",
-        }),
-      () => setRowState(null),
+        client.dispatch(
+          accountAppearanceRequest({
+            environmentId: profile.environmentId,
+            harnessInstanceId: profile.id,
+            name: next,
+          }),
+        ),
+      () => setEdit(null),
     );
   };
 
@@ -734,165 +806,6 @@ export function AiEngineSettings({
       </>
     );
   }
-
-  const chooseComputer = (id: string) => {
-    setPick({ id, linkedId });
-  };
-  const { accountsDetail, shortcut } = computers;
-
-  /** One account's row: its rename form while renaming, otherwise its facts and actions. */
-  const renderAccount = (
-    profile: HarnessSummary,
-    engineName: string,
-    unavailableReason: string | null,
-  ): ReactNode => {
-    const catalog = environment.harnessCatalogs.find(
-      (candidate) => candidate.harnessInstanceId === profile.id,
-    );
-    const placement = placements.find(
-      (candidate) =>
-        candidate.environmentId === environment.id && candidate.harnessInstanceId === profile.id,
-    );
-    const state = rowState?.id === profile.id ? rowState : null;
-    if (state?.kind === "rename") {
-      return (
-        <form
-          className="card__form settings-ai-engine-form"
-          key={profile.id}
-          onSubmit={(event) => rename(event, profile, state.name)}
-        >
-          <label className="field">
-            <span className="field__label">Name for this account</span>
-            <input
-              autoFocus
-              className="text-input"
-              disabled={pending !== null}
-              maxLength={120}
-              onChange={(event) => setRowState({ ...state, name: event.target.value })}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") setRowState(null);
-              }}
-              required
-              value={state.name}
-            />
-            <span className="field__hint">
-              For example, “Work” or “Personal”. Shown wherever this account is named.
-            </span>
-          </label>
-          <div className="settings-ai-engine-form__actions">
-            <button
-              className="btn btn--primary btn--small"
-              disabled={!state.name.trim() || pending !== null}
-              type="submit"
-            >
-              {pending === `rename:${profile.id}` ? "Saving…" : "Save name"}
-            </button>
-            <button
-              className="btn btn--ghost btn--small"
-              disabled={pending !== null}
-              onClick={() => setRowState(null)}
-              type="button"
-            >
-              Cancel
-            </button>
-          </div>
-        </form>
-      );
-    }
-    const source = accountSource(environment, profile);
-    const actions = aiEngineActions({
-      catalog,
-      environment,
-      profile,
-      setupOpenable: placement?.setupAvailable === true && onAuthenticate !== null,
-      source,
-    });
-    return (
-      <AccountRow
-        notUsedForBackground={notUsedForBackground.includes(profile.id)}
-        action={
-          state?.kind === "confirm-remove" ? (
-            <ConfirmActions
-              busy={pending === `remove:${profile.id}`}
-              disabled={pending !== null}
-              label="Remove"
-              onCancel={() => setRowState(null)}
-              onConfirm={() =>
-                run(
-                  `remove:${profile.id}`,
-                  () =>
-                    client.dispatch({
-                      environmentId: profile.environmentId,
-                      harnessInstanceId: profile.id,
-                      idempotencyKey: mutationIdempotencyKey(`harness-delete:${profile.id}`),
-                      type: "harness.delete",
-                    }),
-                  () => setRowState(null),
-                )
-              }
-              pendingLabel="Removing…"
-            />
-          ) : state?.kind === "confirm-sign-out" ? (
-            <ConfirmActions
-              busy={pending === `logout:${profile.id}`}
-              disabled={pending !== null}
-              label="Sign out"
-              onCancel={() => setRowState(null)}
-              onConfirm={() => signOut(profile, catalog)}
-              pendingLabel="Signing out…"
-            />
-          ) : (
-            <>
-              {actions.primary ? (
-                <button
-                  className="btn btn--primary btn--small"
-                  disabled={pending !== null}
-                  onClick={() =>
-                    actions.primary && selectAction(profile, catalog, placement, actions.primary)
-                  }
-                  type="button"
-                >
-                  {actions.primary.label}
-                </button>
-              ) : null}
-              {actions.menu.length > 0 ? (
-                <AiEngineRowMenu
-                  disabled={pending !== null}
-                  facts={aiEngineAccountFacts({
-                    catalog,
-                    engineName,
-                    profile,
-                    source,
-                    unavailableReason,
-                  })}
-                  items={actions.menu}
-                  label={`More actions for ${profile.name}`}
-                  onSelect={(action) => selectAction(profile, catalog, placement, action)}
-                />
-              ) : null}
-            </>
-          )
-        }
-        catalog={catalog}
-        confirming={
-          state?.kind === "confirm-remove"
-            ? profile.stateKind === "ambient"
-              ? `Remove this account from ${computerName}? The ${engineName} CLI on that computer keeps its sign-in — only Opensteer stops using it. An account an active Thread is using cannot be removed.`
-              : `Remove this account from ${computerName}? Its sign-in is deleted. An account an active Thread is using cannot be removed.`
-            : state?.kind === "confirm-sign-out"
-              ? `This account shares its sign-in with the ${engineName} CLI on that computer, so signing out here signs the CLI out too.`
-              : null
-        }
-        engineName={engineName}
-        environment={environment}
-        justAdded={justAdded === profile.id}
-        key={profile.id}
-        profile={profile}
-        source={source}
-        unavailableReason={unavailableReason}
-      />
-    );
-  };
 
   const pendingStep = (engine: EngineGroup) =>
     pending === `install:${environment.id}:${engine.driverKind}`
@@ -914,20 +827,341 @@ export function AiEngineSettings({
     environment,
     pending: pending?.startsWith(`automatic:${environment.id}:`) ? pending.endsWith(":true") : null,
   });
+  const addDisabled = pending !== null || signInAfterCreate !== null;
+  const stepEngine = (engine: EngineGroup, kind: "install" | "update") => {
+    followingStep.current = true;
+    document.getElementById(detailTitleId)?.focus({ preventScroll: true });
+    if (kind === "install") installEngine(engine);
+    else updateEngine(engine);
+  };
 
-  const serverAccounts: ModelServerAccountRow[] = serverProfiles.map((profile) => {
-    const advertised = environment.harnessDrivers.find(
-      (driver) => driver.driverKind === profile.driverKind,
+  /** Everything one account's row and inspector say, worked out once. */
+  const describe = (profile: HarnessSummary) => {
+    const engine = engines.find(({ driverKind }) => driverKind === profile.driverKind);
+    const catalog = environment.harnessCatalogs.find(
+      (candidate) => candidate.harnessInstanceId === profile.id,
     );
+    const source = accountSource(environment, profile);
+    const engineName = harnessDriverLabel(profile.driverKind);
+    const placement = placements.find(
+      (candidate) =>
+        candidate.environmentId === environment.id && candidate.harnessInstanceId === profile.id,
+    );
+    const { menu, primary } = aiEngineActions({
+      catalog,
+      environment,
+      profile,
+      setupOpenable: placement?.setupAvailable === true && onAuthenticate !== null,
+      source,
+    });
     return {
-      node: renderAccount(
+      actions: primary ? [primary, ...menu] : menu,
+      catalog,
+      engine,
+      engineName,
+      placement,
+      profile,
+      row: aiEngineAccountRow({
+        catalog,
+        engineName,
+        environment,
         profile,
-        harnessDriverLabel(profile.driverKind),
-        advertised?.readiness === "unavailable" ? advertised.reason : null,
-      ),
-      serverKey: modelServerKey(profile.endpoint?.runtime, profile.endpoint?.baseUrl ?? profile.id),
+        source,
+        unavailableReason: engine?.unavailableReason ?? null,
+      }),
+      source,
     };
-  });
+  };
+
+  const serversListed = servers.manageable || serverProfiles.length > 0;
+  /** What is open, or the first thing worth opening when that is gone. */
+  const resolve = (wanted: Selection | null): Selection | null => {
+    if (wanted?.kind === "account" && profiles.some(({ id }) => id === wanted.id)) return wanted;
+    if (wanted?.kind === "servers" && serversListed) return wanted;
+    if (wanted?.kind === "engine") {
+      const engine = engines.find(({ driverKind }) => driverKind === wanted.driverKind);
+      if (engine?.profiles[0]) return { id: engine.profiles[0].id, kind: "account" };
+      if (engine) return wanted;
+    }
+    const first = installed.find((engine) => engine.profiles.length > 0) ?? installed[0];
+    if (first) return resolve({ driverKind: first.driverKind, kind: "engine" });
+    if (serversListed) return { kind: "servers" };
+    return installable[0] ? { driverKind: installable[0].driverKind, kind: "engine" } : null;
+  };
+  const current = resolve(selection);
+  const currentProfile =
+    current?.kind === "account" ? profiles.find(({ id }) => id === current.id) : undefined;
+  const currentEngine =
+    current?.kind === "engine"
+      ? engines.find(({ driverKind }) => driverKind === current.driverKind)
+      : undefined;
+
+  const accountItem = (profile: HarnessSummary) => {
+    const { row } = describe(profile);
+    return (
+      <li key={profile.id}>
+        <RailItem
+          current={current?.kind === "account" && current.id === profile.id}
+          lead={<AccentDot color={profile.accentColor} />}
+          name={row.name}
+          onSelect={() => open({ id: profile.id, kind: "account" })}
+          status={accountRailStatus(row.status)}
+        />
+      </li>
+    );
+  };
+  const installation = (engine: EngineGroup) => (
+    <EngineInstallation
+      automatic={
+        engine.installation?.automaticUpdates !== undefined && automaticUpdates ? (
+          <AutomaticUpdatesSetting
+            busy={pending !== null}
+            onChange={setAutomaticUpdates}
+            view={automaticUpdates}
+          />
+        ) : null
+      }
+      busy={pending !== null}
+      key={engine.driverKind}
+      onStep={(kind) => stepEngine(engine, kind)}
+      status={statusOf(engine)}
+    />
+  );
+
+  const accountDetail = (profile: HarnessSummary) => {
+    const account = describe(profile);
+    const { actions, catalog, engine, engineName, placement, row } = account;
+    const offers = (id: AiEngineAction["id"]) => actions.find((action) => action.id === id);
+    const state = edit?.id === profile.id ? edit : null;
+    const busy = pending !== null;
+    const modelsAction = offers("models");
+    const status = engine ? statusOf(engine) : null;
+    return (
+      <>
+        <header className="ai-detail__head">
+          <EngineMark driverKind={profile.driverKind} server={row.server} />
+          <div className="ai-detail__heading">
+            {state?.kind === "rename" ? (
+              <RenameForm
+                busy={busy}
+                name={state.name}
+                onCancel={() => setEdit(null)}
+                onChange={(name) => setEdit({ ...state, name })}
+                onSave={() => rename(profile, state.name)}
+                saving={pending === `rename:${profile.id}`}
+              />
+            ) : (
+              <div className="ai-detail__title-row">
+                <h2 className="ai-detail__title" id={detailTitleId} tabIndex={-1}>
+                  {row.name}
+                </h2>
+                {offers("rename") ? (
+                  <button
+                    aria-label={`Rename ${row.name}`}
+                    className="icon-btn icon-btn--small"
+                    disabled={busy}
+                    onClick={() => setEdit({ id: profile.id, kind: "rename", name: profile.name })}
+                    title="Rename"
+                    type="button"
+                  >
+                    <Icon name="pencil" />
+                  </button>
+                ) : null}
+              </div>
+            )}
+            <p className="ai-detail__facts">
+              <StatusWord status={accountRailStatus(row.status)} />
+              {row.name !== engineName ? <span>{engineName}</span> : null}
+              {profile.isDefault ? <span>Default</span> : null}
+              {notUsedForBackground.includes(profile.id) ? (
+                <span>{notUsedForBackgroundWork}</span>
+              ) : null}
+            </p>
+          </div>
+          <div className="ai-detail__actions">
+            <AccountMenu
+              disabled={busy}
+              items={actions.filter(({ id }) => id === "make-default" || id === "remove")}
+              label={`More actions for ${row.name}`}
+              onSelect={(action) =>
+                action.id === "make-default"
+                  ? makeDefault(profile)
+                  : setEdit({ id: profile.id, kind: "confirm-remove" })
+              }
+            />
+            {offers("toggle-enabled") ? (
+              <input
+                aria-disabled={busy || undefined}
+                aria-label={`Use ${row.name}`}
+                checked={profile.enabled}
+                className="switch"
+                onChange={() => toggleEnabled(profile)}
+                role="switch"
+                type="checkbox"
+              />
+            ) : null}
+          </div>
+        </header>
+        {state?.kind === "confirm-remove" ? (
+          <ConfirmNotice
+            busy={busy}
+            label={pending === `remove:${profile.id}` ? "Removing…" : "Remove"}
+            onCancel={() => setEdit(null)}
+            onConfirm={() => remove(profile)}
+          >
+            {profile.stateKind === "ambient"
+              ? `Remove this account from ${computerName}? The ${engineName} CLI there stays signed in.`
+              : `Remove this account from ${computerName}? Its sign-in is deleted.`}{" "}
+            An account an active task is using can’t be removed.
+          </ConfirmNotice>
+        ) : null}
+        {offers("rename") ? (
+          <div className="ai-detail__color">
+            <span>Color</span>
+            <AccentColorPicker
+              disabled={busy}
+              onChange={(color) => recolor(profile, color)}
+              value={profile.accentColor ?? null}
+            />
+          </div>
+        ) : null}
+        <AccountConnection
+          account={account}
+          busy={busy}
+          confirming={
+            state?.kind === "confirm-sign-out" ? (
+              <ConfirmNotice
+                busy={busy}
+                label={pending === `logout:${profile.id}` ? "Signing out…" : "Sign out"}
+                onCancel={() => setEdit(null)}
+                onConfirm={() => signOut(profile, state.connectionSlot)}
+              >
+                This signs the {engineName} CLI on {computerName} out too.
+              </ConfirmNotice>
+            ) : null
+          }
+          onRefresh={() => run(`refresh:${profile.id}`, () => refreshCatalog(profile))}
+          onSignIn={(methodId) => {
+            if (placement && onAuthenticate)
+              onAuthenticate(placement, ...(methodId ? [{ methodId }] : []));
+          }}
+          onSignOut={(connectionSlot) => {
+            if (profile.stateKind === "ambient")
+              setEdit({ connectionSlot, id: profile.id, kind: "confirm-sign-out" });
+            else signOut(profile, connectionSlot);
+          }}
+          refreshing={pending === `refresh:${profile.id}`}
+        />
+        {catalog?.status === "ready" && (catalog.updateRequiredModels?.length ?? 0) > 0 ? (
+          <div className="notice notice--accent ai-detail__notice" role="status">
+            <div>{updateRequiredWords(engineName, catalog.updateRequiredModels)}</div>
+            {engine && status?.action?.kind === "update" ? (
+              <button
+                className="btn btn--small"
+                disabled={busy}
+                onClick={() => stepEngine(engine, "update")}
+                type="button"
+              >
+                Update
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {catalog?.status === "ready" && profile.enabled && placement ? (
+          <AccountModels
+            actions={
+              <span className="ai-detail__section-actions">
+                {modelsAction ? (
+                  <button
+                    className={`btn btn--small${actions[0] === modelsAction ? " btn--primary" : ""}`}
+                    onClick={() => setConfiguringModels(profile.id)}
+                    type="button"
+                  >
+                    {actions[0] === modelsAction ? modelsAction.label : "Context sizes"}
+                  </button>
+                ) : null}
+                {offers("refresh-models") ? (
+                  <button
+                    aria-label="Refresh models"
+                    className="icon-btn icon-btn--small"
+                    disabled={busy}
+                    onClick={() => run(`refresh:${profile.id}`, () => refreshCatalog(profile))}
+                    title="Refresh models"
+                    type="button"
+                  >
+                    {pending === `refresh:${profile.id}` ? (
+                      <span aria-hidden className="spinner" />
+                    ) : (
+                      <Icon name="reload" />
+                    )}
+                  </button>
+                ) : null}
+              </span>
+            }
+            catalog={catalog}
+            client={client}
+            onError={onError}
+            placement={placement}
+            preferences={preferences}
+          />
+        ) : modelsAction ? (
+          <section aria-label="Models" className="ai-detail__section">
+            <button
+              className="btn btn--small ai-detail__start"
+              onClick={() => setConfiguringModels(profile.id)}
+              type="button"
+            >
+              Context sizes
+            </button>
+          </section>
+        ) : null}
+        {engine && !row.server ? installation(engine) : null}
+      </>
+    );
+  };
+
+  const engineDetail = (engine: EngineGroup) => (
+    <>
+      <header className="ai-detail__head">
+        <EngineMark driverKind={engine.driverKind} />
+        <div className="ai-detail__heading">
+          <h2 className="ai-detail__title" id={detailTitleId} tabIndex={-1}>
+            {engine.engineName}
+          </h2>
+          <p className="ai-detail__facts">
+            {engineInstalled(engine) ? "No account" : "Not installed"}
+          </p>
+        </div>
+        {engine.addable ? (
+          <button
+            className="btn btn--primary"
+            disabled={addDisabled || statusOf(engine).working}
+            onClick={() => addAccount(engine)}
+            type="button"
+          >
+            Add account
+          </button>
+        ) : null}
+      </header>
+      {installation(engine)}
+    </>
+  );
+
+  // As old as its oldest answer, which for models kept through a failed check
+  // is the last time they were read, not the check.
+  const freshness = formatCatalogFreshnessLabel(
+    environment.harnessCatalogs
+      .map((catalog) => ({
+        capturedAt: catalog.capturedAt ?? null,
+        lastReadyAt: catalog.lastReadyAt ?? null,
+        retained: catalog.status === "ready" && catalog.retained === true,
+      }))
+      .flatMap((answer) => {
+        const read = (answer.retained ? answer.lastReadyAt : null) ?? answer.capturedAt;
+        return read ? [{ answer, read }] : [];
+      })
+      .sort((a, b) => Date.parse(a.read) - Date.parse(b.read))[0]?.answer,
+  );
 
   return (
     <>
@@ -936,9 +1170,9 @@ export function AiEngineSettings({
           continued={adding.continued}
           engineName={adding.engine.engineName}
           onClose={() => setAdding(null)}
-          onSubmit={(choice) => {
+          onSubmit={(choice, accentColor) => {
             setAdding(null);
-            startAdding(adding.engine, choice, true);
+            startAdding(adding.engine, choice, true, accentColor);
           }}
           sources={adding.engine.sources}
           whereLabel={computerName}
@@ -955,6 +1189,36 @@ export function AiEngineSettings({
           profile={configuringProfile}
         />
       ) : null}
+      <div className="ai-bar">
+        <ComputerTabs
+          computers={computers.options}
+          onSelect={(id) => setPick({ id, linkedId })}
+          selectedId={environment.id}
+          starting={startingEnvironmentIds}
+        />
+        <div className="ai-bar__actions">
+          {freshness ? <span className="ai-bar__checked">{freshness}</span> : null}
+          {environment.harnessAuthenticationAllowed ? (
+            <button
+              className="btn btn--ghost btn--small"
+              disabled={!environment.connected || refreshing !== null}
+              onClick={() => refreshAll(environment.id)}
+              type="button"
+            >
+              {refreshing === environment.id ? (
+                <span aria-hidden className="spinner" />
+              ) : (
+                <Icon name="reload" />
+              )}
+              Refresh all
+            </button>
+          ) : null}
+          <Link className="btn btn--ghost btn--small" to="/settings/devices">
+            <Icon name="devices" />
+            {computers.options.length > 1 ? "Computers" : "Connect device"}
+          </Link>
+        </div>
+      </div>
       {environment.kind === "main" && environment.managedWorkspace && !environment.connected ? (
         <p className="settings-footnote" role="status">
           {cloudAiOffline}
@@ -972,186 +1236,665 @@ export function AiEngineSettings({
           </button>
         </div>
       ) : null}
-      <SettingsGroup
-        action={
-          computers.options.length > 1 ? (
-            <SettingsSelect
-              label="Computer"
-              onChange={chooseComputer}
-              options={computers.options.map(({ id, label }) => ({ label, value: id }))}
-              value={environment.id}
-            />
-          ) : null
-        }
-        detail={
-          shortcut ? (
-            <>
-              {accountsDetail ? `${accountsDetail} · ` : null}
-              <button
-                className="settings-link"
-                onClick={() => chooseComputer(shortcut.id)}
-                type="button"
-              >
-                {shortcut.label}
-              </button>
-            </>
-          ) : (
-            accountsDetail
-          )
-        }
-        heading="AI accounts"
-        headingId="settings-ai-accounts"
-        plain
-      >
-        <div className="settings-engines">
-          {installed.map((engine) => (
-            <EngineCard
-              addDisabled={pending !== null || signInAfterCreate !== null}
-              busy={pending !== null}
-              engine={engine}
-              key={engine.driverKind}
-              onAdd={() => addAccount(engine)}
-              onStep={(kind) => (kind === "install" ? installEngine(engine) : updateEngine(engine))}
-              status={statusOf(engine)}
-            >
-              {engine.profiles.map((profile) =>
-                renderAccount(profile, engine.engineName, engine.unavailableReason),
-              )}
-            </EngineCard>
-          ))}
-          {installed.length === 0 ? (
-            <div className="card">
-              <p className="card__empty">
-                {environment.connected
-                  ? `${computerName} has no agents installed.`
-                  : `Reconnect ${computerName} to see its agents.`}
-              </p>
-            </div>
-          ) : null}
-          {installable.length > 0 ? (
-            <InstallableEngines
-              busy={pending !== null}
-              engines={installable}
-              onInstall={(engine) => {
-                followingInstall.current = engine.driverKind;
-                installEngine(engine);
-              }}
-              statusOf={statusOf}
-            />
-          ) : null}
+      {current === null ? (
+        <div className="card">
+          <p className="card__empty">
+            {environment.connected
+              ? `${computerName} has no agents installed.`
+              : `Reconnect ${computerName} to see its agents.`}
+          </p>
         </div>
-      </SettingsGroup>
-      {automaticUpdates ? (
-        <AutomaticUpdatesSetting
-          busy={pending !== null}
-          onChange={setAutomaticUpdates}
-          view={automaticUpdates}
-        />
-      ) : null}
-      <ModelServersCard
-        accounts={serverAccounts}
-        client={client}
-        computerName={computerName}
-        connecting={pending?.startsWith("connect:") ? pending.slice("connect:".length) : null}
-        disabled={pending !== null || signInAfterCreate !== null}
-        environment={environment}
-        onConnect={connectModelServer}
-        where={computers.serversDetail}
-      />
+      ) : (
+        <div className="ai-workbench" data-opened={opened || undefined}>
+          <nav aria-label="AI accounts" className="ai-rail" ref={rail}>
+            {installed.map((engine) => {
+              const status = statusOf(engine);
+              return (
+                <section
+                  aria-labelledby={`ai-engine-${engine.driverKind}`}
+                  className="ai-rail__group"
+                  key={engine.driverKind}
+                >
+                  <div className="ai-rail__head">
+                    <RailItem
+                      current={currentEngine === engine}
+                      head
+                      lead={<EngineMark driverKind={engine.driverKind} />}
+                      name={engine.engineName}
+                      nameId={`ai-engine-${engine.driverKind}`}
+                      onSelect={() => open({ driverKind: engine.driverKind, kind: "engine" })}
+                      status={engineRailStatus(status)}
+                    />
+                    {engine.addable ? (
+                      <button
+                        aria-label={`Add account for ${engine.engineName}`}
+                        className="icon-btn icon-btn--small"
+                        disabled={addDisabled || status.working}
+                        onClick={() => addAccount(engine)}
+                        title="Add account"
+                        type="button"
+                      >
+                        <Icon name="plus" />
+                      </button>
+                    ) : null}
+                  </div>
+                  {engine.profiles.length > 0 ? <ul>{engine.profiles.map(accountItem)}</ul> : null}
+                </section>
+              );
+            })}
+            {serversListed ? (
+              <section
+                aria-labelledby="ai-servers"
+                className="ai-rail__group ai-rail__group--apart"
+              >
+                <div className="ai-rail__head">
+                  <RailItem
+                    current={current.kind === "servers"}
+                    head
+                    lead={<EngineMark server />}
+                    name="Model servers"
+                    nameId="ai-servers"
+                    onSelect={() => open({ kind: "servers" })}
+                    status={
+                      servers.found.length > 0
+                        ? { label: `${servers.found.length} found`, tone: "accent" }
+                        : null
+                    }
+                  />
+                </div>
+                {serverProfiles.length > 0 ? <ul>{serverProfiles.map(accountItem)}</ul> : null}
+              </section>
+            ) : null}
+            {installable.length > 0 ? (
+              <section
+                aria-labelledby="ai-not-installed"
+                className="ai-rail__group ai-rail__group--apart"
+              >
+                <h3 className="ai-rail__label" id="ai-not-installed">
+                  Not installed
+                </h3>
+                <ul>
+                  {installable.map((engine) => {
+                    const status = statusOf(engine);
+                    return (
+                      <li className="ai-rail__head" key={engine.driverKind}>
+                        <RailItem
+                          current={currentEngine === engine}
+                          lead={<EngineMark driverKind={engine.driverKind} />}
+                          name={engine.engineName}
+                          onSelect={() => open({ driverKind: engine.driverKind, kind: "engine" })}
+                          status={
+                            status.working || status.tone === "bad"
+                              ? engineRailStatus(status)
+                              : null
+                          }
+                        />
+                        {status.action ? (
+                          <button
+                            aria-label={status.action.accessibleLabel}
+                            className="btn btn--ghost btn--small"
+                            disabled={pending !== null}
+                            onClick={() => {
+                              open({ driverKind: engine.driverKind, kind: "engine" });
+                              stepEngine(engine, "install");
+                            }}
+                            type="button"
+                          >
+                            {status.action.label}
+                          </button>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ) : null}
+          </nav>
+          <section aria-labelledby={detailTitleId} className="ai-detail">
+            <button
+              className="btn btn--ghost btn--small ai-detail__back"
+              onClick={() => setOpened(false)}
+              type="button"
+            >
+              <Icon name="chevron-left" />
+              All accounts
+            </button>
+            {currentProfile ? (
+              <div className="ai-detail__body" key={currentProfile.id}>
+                {accountDetail(currentProfile)}
+              </div>
+            ) : currentEngine ? (
+              <div className="ai-detail__body" key={currentEngine.driverKind}>
+                {engineDetail(currentEngine)}
+              </div>
+            ) : (
+              <div className="ai-detail__body">
+                <ModelServersPanel
+                  client={client}
+                  computerName={computerName}
+                  connecting={
+                    pending?.startsWith("connect:") ? pending.slice("connect:".length) : null
+                  }
+                  disabled={addDisabled}
+                  environment={environment}
+                  key={environment.id}
+                  mark={<EngineMark server />}
+                  onConnect={connectModelServer}
+                  servers={servers}
+                  titleId={detailTitleId}
+                />
+              </div>
+            )}
+          </section>
+        </div>
+      )}
       {children}
       {backgroundModels}
     </>
   );
 }
 
-/**
- * Where keyboard focus waits on an engine while a step runs: its card's
- * heading, or its name in the install list until it becomes a card.
- */
-function engineFocusId(driverKind: string) {
-  return `settings-engine-${driverKind}`;
+/** The computers whose accounts this page shows, and whether each is there. */
+function ComputerTabs({
+  computers,
+  onSelect,
+  selectedId,
+  starting,
+}: {
+  readonly computers: readonly AiComputer[];
+  readonly onSelect: (id: string) => void;
+  readonly selectedId: string;
+  readonly starting: ReadonlySet<string> | undefined;
+}) {
+  const words = (computer: AiComputer) => (
+    <>
+      <span
+        aria-hidden
+        className={`settings-engine__dot settings-engine__dot--${
+          computer.environment.connected ? "ok" : starting?.has(computer.id) ? "accent" : "quiet"
+        }`}
+      />
+      <span>{computer.name}</span>
+      {/* Its role and any trouble, which its label already says after its name. */}
+      <span className="ai-computer__note">
+        {starting?.has(computer.id) && !computer.environment.connected
+          ? " · Starting"
+          : computer.label.slice(computer.name.length)}
+      </span>
+    </>
+  );
+  if (computers.length === 1)
+    return <p className="ai-computer ai-computer--only">{words(computers[0]!)}</p>;
+  return (
+    <div aria-label="Computer" className="ai-bar__computers" role="group">
+      {computers.map((computer) => (
+        <button
+          aria-pressed={computer.id === selectedId}
+          className="ai-computer"
+          key={computer.id}
+          onClick={() => onSelect(computer.id)}
+          type="button"
+        >
+          {words(computer)}
+        </button>
+      ))}
+    </div>
+  );
 }
 
-/** The engine's lab mark, or a terminal for an engine no lab is named for. */
-function EngineMark({ driverKind }: { readonly driverKind: string }) {
-  const providerId = engineProviderId(driverKind);
+interface RailStatus {
+  readonly label: string;
+  readonly tone: EngineStatus["tone"] | "warn";
+  readonly working?: boolean;
+}
+
+/** An account's state in the list's one or two words. */
+function accountRailStatus(status: ReturnType<typeof aiEngineAccountRow>["status"]): RailStatus {
+  switch (status?.label) {
+    case undefined:
+      return { label: "Ready", tone: "ok" };
+    case "Sign in required":
+      return { label: "Sign in", tone: "warn" };
+    case "Update available":
+      return { label: "Update", tone: "accent" };
+    case "Off":
+    case "Offline":
+    case "Preparing":
+    case "Starting":
+      return { label: status!.label, tone: "quiet" };
+    default:
+      return { label: status!.label, tone: status!.tone };
+  }
+}
+
+/** An engine says something in the list only when there is a step to take, or one under way. */
+function engineRailStatus(status: EngineStatus): RailStatus | null {
+  if (status.working) return { label: status.label ?? "Updating…", tone: "accent", working: true };
+  if (status.tone === "bad") return { label: "Failed", tone: "bad" };
+  return status.label === "Update available" ? { label: "Update", tone: "accent" } : null;
+}
+
+function StatusWord({ status }: { readonly status: RailStatus }) {
   return (
-    <span aria-hidden className="settings-engine__mark">
-      {providerId !== null ? <ProviderLogo providerId={providerId} /> : <Icon name="terminal" />}
+    <span className={`ai-status ai-status--${status.tone}`}>
+      {status.working ? (
+        <span aria-hidden className="spinner spinner--tiny" />
+      ) : (
+        <span aria-hidden className={`settings-engine__dot settings-engine__dot--${status.tone}`} />
+      )}
+      <span className="ai-status__label">{status.label}</span>
     </span>
   );
 }
 
-/**
- * One engine on this work location, as one card: its name over one status
- * line, and Add account always in the same place. Under them, only when there
- * is something to say, why a step failed and how to do it by hand; then the
- * engine's accounts, lined up under its name.
- */
-function EngineCard({
-  addDisabled,
-  busy,
-  children,
-  engine,
-  onAdd,
-  onStep,
+function RailItem({
+  current,
+  head = false,
+  lead,
+  name,
+  nameId,
+  onSelect,
   status,
 }: {
-  readonly addDisabled: boolean;
+  readonly current: boolean;
+  /** Names the engine the accounts under it belong to. */
+  readonly head?: boolean;
+  readonly lead: ReactNode;
+  readonly name: string;
+  readonly nameId?: string;
+  readonly onSelect: () => void;
+  readonly status: RailStatus | null;
+}) {
+  return (
+    <button
+      aria-current={current || undefined}
+      className={`ai-rail__item${head ? " ai-rail__item--head" : ""}`}
+      onClick={onSelect}
+      type="button"
+    >
+      {lead}
+      <span className="ai-rail__name" id={nameId} title={name}>
+        {name}
+      </span>
+      {status ? <StatusWord status={status} /> : null}
+    </button>
+  );
+}
+
+function RenameForm({
+  busy,
+  name,
+  onCancel,
+  onChange,
+  onSave,
+  saving,
+}: {
+  readonly busy: boolean;
+  readonly name: string;
+  readonly onCancel: () => void;
+  readonly onChange: (name: string) => void;
+  readonly onSave: () => void;
+  readonly saving: boolean;
+}) {
+  return (
+    <form
+      className="ai-detail__rename"
+      onSubmit={(event: FormEvent) => {
+        event.preventDefault();
+        onSave();
+      }}
+    >
+      <h2 className="visually-hidden" id={detailTitleId}>
+        Rename account
+      </h2>
+      <input
+        aria-label="Account name"
+        autoFocus
+        className="text-input"
+        disabled={busy}
+        maxLength={120}
+        onChange={(event) => onChange(event.target.value)}
+        onFocus={(event) => event.target.select()}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape") return;
+          event.stopPropagation();
+          onCancel();
+        }}
+        required
+        value={name}
+      />
+      <button className="btn btn--primary btn--small" disabled={busy || !name.trim()} type="submit">
+        {saving ? "Saving…" : "Save"}
+      </button>
+      <button
+        className="btn btn--ghost btn--small"
+        disabled={busy}
+        onClick={onCancel}
+        type="button"
+      >
+        Cancel
+      </button>
+    </form>
+  );
+}
+
+/** A question asked where its button was, before something is taken away. */
+function ConfirmNotice({
+  busy,
+  children,
+  label,
+  onCancel,
+  onConfirm,
+}: {
   readonly busy: boolean;
   readonly children: ReactNode;
-  readonly engine: EngineGroup;
-  readonly onAdd: () => void;
-  readonly onStep: (kind: "install" | "update") => void;
-  readonly status: EngineStatus;
+  readonly label: string;
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
 }) {
-  const headingId = engineFocusId(engine.driverKind);
-  const heading = useRef<HTMLHeadingElement>(null);
-  const [manualOpen, setManualOpen] = useState(false);
-  // The step's button goes away once it starts. Keep keyboard focus on this
-  // same engine and let its status line announce the progress.
-  const step = (kind: "install" | "update") => {
-    heading.current?.focus({ preventScroll: true });
-    onStep(kind);
-  };
-  // An engine with no account says why once, unless Add account says it.
-  const empty =
-    engine.profiles.length > 0 || engine.addable
-      ? null
-      : (engine.unavailableReason ?? `No ${engine.engineName} account on this computer.`);
   return (
-    <section aria-labelledby={headingId} className="card settings-engine">
-      <header className="settings-engine__head">
-        <EngineMark driverKind={engine.driverKind} />
-        <div className="settings-engine__heading">
-          <h3 className="settings-engine__title" id={headingId} ref={heading} tabIndex={-1}>
-            {engine.engineName}
-          </h3>
-          <EngineStatusLine
-            busy={busy}
-            manualId={`${headingId}-manual`}
-            manualOpen={manualOpen}
-            onManual={() => setManualOpen((open) => !open)}
-            onStep={step}
-            status={status}
-          />
-        </div>
-        {engine.addable ? (
+    <div className="notice ai-detail__confirm" role="group" aria-label="Confirm">
+      <div>{children}</div>
+      <span className="ai-detail__section-actions">
+        <button
+          autoFocus
+          className="btn btn--ghost btn--small"
+          disabled={busy}
+          onClick={onCancel}
+          type="button"
+        >
+          Cancel
+        </button>
+        <button
+          className="btn btn--destructive btn--small"
+          disabled={busy}
+          onClick={onConfirm}
+          type="button"
+        >
+          {label}
+        </button>
+      </span>
+    </div>
+  );
+}
+
+interface DescribedAccount {
+  readonly actions: readonly AiEngineAction[];
+  readonly catalog: HarnessCatalog | undefined;
+  readonly engineName: string;
+  readonly placement: ThreadPlacementOption | undefined;
+  readonly profile: HarnessSummary;
+  readonly row: ReturnType<typeof aiEngineAccountRow>;
+  readonly source: ReturnType<typeof accountSource>;
+}
+
+/** Who the account is signed in as and what is left of its plan, or the way to sign in. */
+function AccountConnection({
+  account: { actions, catalog, engineName, placement, profile, row, source },
+  busy,
+  confirming,
+  onRefresh,
+  onSignIn,
+  onSignOut,
+  refreshing,
+}: {
+  readonly account: DescribedAccount;
+  readonly busy: boolean;
+  readonly confirming: ReactNode;
+  readonly onRefresh: () => void;
+  readonly onSignIn: (methodId?: string) => void;
+  readonly onSignOut: (connectionSlot: string) => void;
+  readonly refreshing: boolean;
+}) {
+  const signIn = actions.some(({ id }) => id === "sign-in");
+  const retry = actions[0]?.id === "refresh-models" ? actions[0] : undefined;
+  const refused = catalog?.status === "ready" && profile.reportedSignedOut === true;
+  const methods = placement?.setupMethods ?? [];
+  const connected = (catalog?.connections ?? []).filter(({ status }) => status === "connected");
+  // A backend of this engine that is signed out on its own, such as one of fx's.
+  const signedOut = (
+    catalog && "subProviders" in catalog ? (catalog.subProviders ?? []) : []
+  ).filter(({ unavailableReason }) => unavailableReason !== undefined);
+  const shares =
+    profile.stateKind === "ambient" && !row.server ? `Shared with the ${engineName} CLI` : null;
+  return (
+    <section aria-labelledby="ai-detail-connection" className="ai-detail__section">
+      <header className="ai-detail__section-head">
+        <h3 id="ai-detail-connection">Connection</h3>
+        {actions.some(({ id }) => id === "add-connection") ? (
           <button
-            aria-label={`Add account for ${engine.engineName}`}
-            className="btn btn--small settings-engine__add"
-            disabled={addDisabled || status.working}
-            onClick={onAdd}
+            className="btn btn--ghost btn--small"
+            disabled={busy}
+            onClick={() => onSignIn()}
             type="button"
           >
-            <Icon name="plus" />
-            Add account
+            Add connection
           </button>
         ) : null}
       </header>
-      <EngineNotes manualId={`${headingId}-manual`} manualOpen={manualOpen} status={status} />
-      {children}
-      {empty !== null ? <p className="settings-engine__empty">{empty}</p> : null}
+      {signIn ? (
+        <div className="ai-sign-in">
+          <p>
+            {refused
+              ? `${engineName} refused the last sign-in.`
+              : `Sign in to use ${engineName} here.`}
+          </p>
+          <div className="ai-sign-in__ways">
+            <button
+              className="btn btn--primary"
+              disabled={busy}
+              onClick={() => onSignIn()}
+              type="button"
+            >
+              {refused ? "Re-authenticate" : "Sign in"}
+            </button>
+            {methods.length > 1
+              ? methods.map((method) => (
+                  <button
+                    className="settings-engine__chip"
+                    disabled={busy}
+                    key={method.methodId}
+                    onClick={() => onSignIn(method.methodId)}
+                    type="button"
+                  >
+                    {method.label}
+                  </button>
+                ))
+              : null}
+          </div>
+        </div>
+      ) : row.status ? (
+        <div className="ai-connection">
+          <p className={row.status.tone === "bad" ? "ai-connection__bad" : undefined}>
+            {row.status.detail}
+          </p>
+          {retry ? (
+            <button className="btn btn--small" disabled={busy} onClick={onRefresh} type="button">
+              {refreshing ? "Checking…" : retry.label}
+            </button>
+          ) : null}
+        </div>
+      ) : connected.length === 0 ? (
+        <div className="ai-connection">
+          <p>{row.line ?? shares ?? source?.label ?? "Ready"}</p>
+        </div>
+      ) : null}
+      {signIn || (row.status && row.status.label !== "Needs setup")
+        ? null
+        : connected.map((connection) => (
+            <div className="ai-connection" key={connection.connectionSlot}>
+              <div className="ai-connection__who">
+                <ConnectionFacts
+                  facts={
+                    row.server
+                      ? [row.line]
+                      : [
+                          connection.accountLabel,
+                          source?.kind === "first-party" || source === null ? null : source.label,
+                          connection.billingLabel ??
+                            (connection.authKind ? authKindLabel(connection.authKind) : null),
+                          shares,
+                        ]
+                  }
+                  fallback={connection.label}
+                />
+                {source?.quota === "windows" ? <UsageWindows connection={connection} /> : null}
+              </div>
+              {connection.logoutSupported && actions.some(({ id }) => id === "sign-out") ? (
+                <button
+                  className="btn btn--ghost btn--small"
+                  disabled={busy || confirming !== null}
+                  onClick={() => onSignOut(connection.connectionSlot)}
+                  type="button"
+                >
+                  Sign out
+                </button>
+              ) : null}
+            </div>
+          ))}
+      {confirming}
+      {signedOut.length > 0 ? (
+        <ul className="ai-backends">
+          {signedOut.map((backend) => {
+            const method = methods.find(({ methodId }) => methodId === backend.setupMethodId);
+            return (
+              <li key={backend.id}>
+                <span>
+                  <strong>{backend.label}</strong> {backend.unavailableReason}
+                </span>
+                {method && placement?.harnessAuthenticationAllowed ? (
+                  <button
+                    aria-label={`Sign in to ${backend.label}`}
+                    className="btn btn--small"
+                    disabled={busy}
+                    onClick={() => onSignIn(method.methodId)}
+                    type="button"
+                  >
+                    Sign in
+                  </button>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
+function ConnectionFacts({
+  facts,
+  fallback,
+}: {
+  readonly facts: readonly (string | null | undefined)[];
+  readonly fallback: string;
+}) {
+  const [first = fallback, ...rest] = [...new Set(facts.filter(Boolean))] as string[];
+  return (
+    <p>
+      <strong>{first}</strong>
+      {rest.length > 0 ? <span>{rest.join(" · ")}</span> : null}
+    </p>
+  );
+}
+
+/** Every limit the account's plan reported that has not reset since: how full, and until when. */
+function UsageWindows({ connection }: { readonly connection: HarnessObservedConnection }) {
+  const usage = currentConnectionUsage(connection);
+  if (!usage) return null;
+  if (usage.windows.length === 0)
+    return usage.limitReached ? <p className="ai-usage__out">Limit reached</p> : null;
+  return (
+    <dl className="ai-usage">
+      {usage.windows.map((window, index) => {
+        const percent = Math.round(window.usedPercent);
+        const tone = percent >= 95 ? " usage-meter--out" : percent >= 75 ? " usage-meter--low" : "";
+        const resets = describeConnectionReset({
+          ...connection,
+          usage: { ...connection.usage!, windows: [window] },
+        });
+        return (
+          <div key={`${window.label}:${index}`}>
+            <dt>{window.label}</dt>
+            <dd>
+              <span aria-hidden className={`usage-meter${tone}`}>
+                <span className="usage-meter__fill" style={{ width: `${percent}%` }} />
+              </span>
+              <span>
+                {percent}% used{resets ? ` · resets ${resets}` : null}
+              </span>
+            </dd>
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
+
+/** Which newer models wait on a newer engine, in one sentence. */
+function updateRequiredWords(
+  engineName: string,
+  models: Extract<HarnessCatalog, { status: "ready" }>["updateRequiredModels"],
+): string {
+  const [first] = models;
+  if (models.length === 1 && first)
+    return `${first.displayName} needs ${engineName} ${first.minVersion} or later.`;
+  return `${models.map((model) => model.displayName).join(", ")} need a newer ${engineName}.`;
+}
+
+/** The engine's lab mark; a terminal for an engine no lab is named for, and a server for one. */
+function EngineMark({
+  driverKind,
+  server = false,
+}: {
+  readonly driverKind?: string;
+  readonly server?: boolean;
+}) {
+  const providerId = driverKind && !server ? engineProviderId(driverKind) : null;
+  return (
+    <span aria-hidden className="ai-mark">
+      {providerId !== null ? (
+        <ProviderLogo providerId={providerId} />
+      ) : (
+        <Icon name={server ? "server" : "terminal"} />
+      )}
+    </span>
+  );
+}
+
+/** The version this computer runs, the one step to change it, and whether that happens by itself. */
+function EngineInstallation({
+  automatic,
+  busy,
+  onStep,
+  status,
+}: {
+  readonly automatic: ReactNode;
+  readonly busy: boolean;
+  readonly onStep: (kind: "install" | "update") => void;
+  readonly status: EngineStatus;
+}) {
+  const [manualOpen, setManualOpen] = useState(false);
+  const { action, label, manual, version } = status;
+  if (label === null && version === null && action === null && manual === null) return null;
+  return (
+    <section
+      aria-labelledby="ai-detail-installation"
+      className="ai-detail__section ai-installation"
+    >
+      <header className="ai-detail__section-head">
+        <h3 id="ai-detail-installation">Installation</h3>
+      </header>
+      <EngineStatusLine
+        busy={busy}
+        manualId="ai-installation-manual"
+        manualOpen={manualOpen}
+        onManual={() => setManualOpen((open) => !open)}
+        onStep={onStep}
+        status={status}
+      />
+      <EngineNotes manualId="ai-installation-manual" manualOpen={manualOpen} status={status} />
+      {automatic}
     </section>
   );
 }
@@ -1287,151 +2030,6 @@ function ManualStep({ manual }: { readonly manual: EngineManualStep }) {
 }
 
 /**
- * Engines this computer could run once installed, folded into one line so the
- * engines in use lead the page. An install under way, or one that failed,
- * keeps the list open so its progress stays in view.
- */
-function InstallableEngines({
-  busy,
-  engines,
-  onInstall,
-  statusOf,
-}: {
-  readonly busy: boolean;
-  readonly engines: readonly EngineGroup[];
-  readonly onInstall: (engine: EngineGroup) => void;
-  readonly statusOf: (engine: EngineGroup) => EngineStatus;
-}) {
-  const [open, setOpen] = useState(false);
-  const rows = engines.map((engine) => ({ engine, status: statusOf(engine) }));
-  const expanded = open || rows.some(({ status }) => status.working || status.tone === "bad");
-  return (
-    <section aria-labelledby="settings-engines-more-title" className="card settings-engines__more">
-      <button
-        aria-controls="settings-engines-more"
-        aria-expanded={expanded}
-        className="settings-engines__toggle"
-        onClick={() => setOpen(!expanded)}
-        type="button"
-      >
-        <span className="settings-engines__toggle-text">
-          <span id="settings-engines-more-title">
-            {engines.length === 1
-              ? "1 more engine you can install"
-              : `${engines.length} more engines you can install`}
-          </span>{" "}
-          <span className="settings-engines__toggle-names">
-            {engines.map((engine) => engine.engineName).join(", ")}
-          </span>
-        </span>
-        <Icon name="chevron-right" />
-      </button>
-      <div hidden={!expanded} id="settings-engines-more">
-        {rows.map(({ engine, status }) => (
-          <InstallableEngine
-            busy={busy}
-            engine={engine}
-            key={engine.driverKind}
-            onInstall={() => onInstall(engine)}
-            status={status}
-          />
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function InstallableEngine({
-  busy,
-  engine,
-  onInstall,
-  status,
-}: {
-  readonly busy: boolean;
-  readonly engine: EngineGroup;
-  readonly onInstall: () => void;
-  readonly status: EngineStatus;
-}) {
-  const [commandOpen, setCommandOpen] = useState(false);
-  const name = useRef<HTMLSpanElement>(null);
-  const { action, manual } = status;
-  const focusId = engineFocusId(engine.driverKind);
-  const commandId = `${focusId}-install`;
-  const line = status.working ? status.label : (status.detail ?? status.label);
-  // Install goes away once it starts: keep focus on this engine, whose status
-  // announces the progress.
-  const install = () => {
-    name.current?.focus({ preventScroll: true });
-    onInstall();
-  };
-  return (
-    <div className="settings-engines__installable">
-      <div className="card__row">
-        <EngineMark driverKind={engine.driverKind} />
-        <span className="card__row-body">
-          <span className="card__row-title" id={focusId} ref={name} tabIndex={-1}>
-            {engine.engineName}
-          </span>
-          <span
-            className={`card__row-detail${status.tone === "bad" ? " settings-engine__detail--bad" : ""}`}
-            role="status"
-          >
-            {status.working ? <span aria-hidden className="spinner spinner--tiny" /> : null}
-            {line}
-          </span>
-        </span>
-        <span className="card__row-actions">
-          {action ? (
-            <button
-              aria-label={action.accessibleLabel}
-              className="btn btn--small"
-              disabled={busy}
-              onClick={install}
-              type="button"
-            >
-              {action.label}
-            </button>
-          ) : null}
-          {manual && !manual.open && manual.command !== null ? (
-            <button
-              aria-controls={commandId}
-              aria-expanded={commandOpen}
-              className="btn btn--small btn--ghost"
-              onClick={() => setCommandOpen((open) => !open)}
-              type="button"
-            >
-              {manual.label}
-            </button>
-          ) : manual && manual.url !== null ? (
-            <ExternalLink
-              aria-label={`How to install ${engine.engineName}`}
-              className="btn btn--small btn--ghost"
-              href={manual.url}
-            >
-              {manual.label}
-              <Icon name="external-link" />
-            </ExternalLink>
-          ) : null}
-        </span>
-      </div>
-      {manual?.command != null ? (
-        <div
-          className="settings-engines__command"
-          hidden={!(manual.open || commandOpen)}
-          id={commandId}
-        >
-          <CopyBlock
-            className="settings-engine__command"
-            label={manual.lead}
-            value={manual.command}
-          />
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-/**
  * The computer's one automatic-updates switch, which covers every engine
  * Opensteer can keep current by itself and names them.
  */
@@ -1445,207 +2043,44 @@ function AutomaticUpdatesSetting({
   readonly view: AutomaticUpdatesView;
 }) {
   return (
-    <SettingsGroup heading={null} headingId="settings-engine-updates">
-      <SettingsRow
-        action={
-          <label className="settings-switch-target">
-            <input
-              aria-describedby="settings-engine-updates-detail"
-              aria-disabled={busy || undefined}
-              aria-label={view.title}
-              checked={view.enabled}
-              className="switch"
-              disabled={!view.changeable}
-              onChange={(event) => {
-                if (!busy) onChange(event.currentTarget.checked);
-              }}
-              role="switch"
-              type="checkbox"
-            />
-          </label>
-        }
-        className="settings-engine-updates"
-        detail={<span id="settings-engine-updates-detail">{view.description}</span>}
-        title={view.title}
-      />
-    </SettingsGroup>
+    <div className="ai-updates">
+      <div>
+        <span>{view.title}</span>
+        <p id="ai-updates-detail">{view.description}</p>
+      </div>
+      <label className="settings-switch-target">
+        <input
+          aria-describedby="ai-updates-detail"
+          aria-disabled={busy || undefined}
+          aria-label={view.title}
+          checked={view.enabled}
+          className="switch"
+          disabled={!view.changeable}
+          onChange={(event) => {
+            if (!busy) onChange(event.currentTarget.checked);
+          }}
+          role="switch"
+          type="checkbox"
+        />
+      </label>
+    </div>
   );
 }
 
-/**
- * How an account came to be signed in and what it offers: true, but rarely what
- * a person came to the row for, so it waits behind the row's menu.
- */
-export function aiEngineAccountFacts({
-  catalog,
-  engineName,
-  profile,
-  source,
-  unavailableReason,
-}: {
-  readonly catalog: HarnessCatalog | undefined;
-  readonly engineName: string;
-  readonly profile: HarnessSummary;
-  readonly source: HarnessSourceDescriptor | null;
-  readonly unavailableReason: string | null;
-}): readonly string[] {
-  if (isModelServerSource(source)) return [];
-  const connection = catalog ? observedAccountConnection(catalog.connections) : null;
-  const origin = [
-    source === null
-      ? // An engine the Runner cannot run advertises no sources at all, so the
-        // account's source is missing for a reason the status line already
-        // gives; only a source an available engine dropped is worth naming.
-        unavailableReason !== null
-        ? null
-        : "A source this agent no longer offers here"
-      : source.kind === "first-party"
-        ? null
-        : source.kind === "compatible-endpoint" && connection
-          ? `${source.label} · ${connection.label}`
-          : source.label,
-    connection?.authKind !== undefined ? authKindLabel(connection.authKind) : null,
-    profile.stateKind === "ambient"
-      ? `Shares the ${engineName} CLI’s sign-in on this computer`
-      : "Its own sign-in, kept on this computer",
-  ]
-    .filter((part): part is string => part !== null)
-    .join(" · ");
-  if (catalog?.status !== "ready" || !profile.enabled) return [origin];
-  const needingContext = catalog.models.filter((model) => model.needsContextWindow).length;
-  const models = [
-    `${catalog.models.length} ${catalog.models.length === 1 ? "model" : "models"}`,
-    needingContext > 0
-      ? `${needingContext} ${needingContext === 1 ? "needs" : "need"} a context size`
-      : null,
-    catalog.capturedAt ? `Updated ${new Date(catalog.capturedAt).toLocaleString()}` : null,
-  ]
-    .filter((part): part is string => part !== null)
-    .join(" · ");
-  return [origin, models];
-}
-
-/**
- * One account of an engine: who it is and how much plan is left. A chip appears
- * only when something needs attention, and a confirmation replaces the facts
- * with the question.
- */
-function AccountRow({
-  action,
-  catalog,
-  confirming,
-  engineName,
-  environment,
-  justAdded,
-  notUsedForBackground,
-  profile,
-  source,
-  unavailableReason,
-}: {
-  readonly notUsedForBackground: boolean;
-  readonly action: ReactNode;
-  readonly catalog: HarnessCatalog | undefined;
-  readonly confirming: string | null;
-  readonly engineName: string;
-  readonly environment: EnvironmentSummary;
-  readonly justAdded: boolean;
-  readonly profile: HarnessSummary;
-  readonly source: HarnessSourceDescriptor | null;
-  readonly unavailableReason: string | null;
-}) {
-  const account = aiEngineAccountRow({
-    catalog,
-    engineName,
-    environment,
-    profile,
-    source,
-    unavailableReason,
-  });
-  return (
-    <SettingsRow
-      action={action}
-      className={`settings-account settings-ai-engine-row${confirming ? " is-confirming" : ""}${justAdded ? " is-just-added" : ""}`}
-      detail={
-        confirming ??
-        (account.line !== null || account.connection ? (
-          <span className="settings-account__facts">
-            {account.line !== null ? (
-              <span className="settings-account__line">{account.line}</span>
-            ) : null}
-            {account.connection && source?.quota === "windows" ? (
-              <UsageMeter connection={account.connection} />
-            ) : null}
-          </span>
-        ) : undefined)
-      }
-      title={
-        <>
-          {account.name}
-          {profile.isDefault ? <span className="chip chip--accent">Default</span> : null}
-          {notUsedForBackground ? (
-            <span className="chip chip--muted">{notUsedForBackgroundWork}</span>
-          ) : null}
-          {account.status ? (
-            <span className={`chip chip--${account.status.tone}`}>{account.status.label}</span>
-          ) : null}
-        </>
-      }
-    />
-  );
-}
-
-function ConfirmActions({
-  busy,
+function AccountMenu({
   disabled,
-  label,
-  onCancel,
-  onConfirm,
-  pendingLabel,
-}: {
-  readonly busy: boolean;
-  readonly disabled: boolean;
-  readonly label: string;
-  readonly onCancel: () => void;
-  readonly onConfirm: () => void;
-  readonly pendingLabel: string;
-}) {
-  return (
-    <>
-      <button
-        className="btn btn--danger btn--small"
-        disabled={disabled}
-        onClick={onConfirm}
-        type="button"
-      >
-        {busy ? pendingLabel : label}
-      </button>
-      <button
-        className="btn btn--ghost btn--small"
-        disabled={disabled}
-        onClick={onCancel}
-        type="button"
-      >
-        Cancel
-      </button>
-    </>
-  );
-}
-
-function AiEngineRowMenu({
-  disabled,
-  facts,
   items,
   label,
   onSelect,
 }: {
   readonly disabled: boolean;
-  readonly facts: readonly string[];
   readonly items: readonly AiEngineAction[];
   readonly label: string;
   readonly onSelect: (action: AiEngineAction) => void;
 }) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLButtonElement | null>(null);
+  if (items.length === 0) return null;
   return (
     <>
       <button
@@ -1683,13 +2118,6 @@ function AiEngineRowMenu({
               </span>
             </button>
           ))}
-          {facts.length > 0 ? (
-            <div className="settings-row-menu__facts">
-              {facts.map((fact) => (
-                <p key={fact}>{fact}</p>
-              ))}
-            </div>
-          ) : null}
         </Popover>
       ) : null}
     </>

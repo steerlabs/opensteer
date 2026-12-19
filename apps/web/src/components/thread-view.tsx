@@ -77,7 +77,7 @@ import { useRunPage, useThreadInputQueue, useWaitingInputs } from "@opensteer/cl
 import { fromLivePage, useMediaQuery, usePageVisible, useWindowInForeground } from "../ui-utils.js";
 import { AgentTranscript, ConversationActivity } from "./agent-activity.js";
 import { useShell, type ShellContext } from "./app-shell.js";
-import { ExecutionControls } from "./execution-controls.js";
+import { ExecutionControls, useModelPickerActions } from "./execution-controls.js";
 import {
   applyThreadExecution,
   reviewExecutionSwitch,
@@ -397,6 +397,7 @@ const ThreadView = memo(function ThreadView({
     reportActionError,
     startingEnvironmentIds,
   } = shell;
+  const pickerActions = useModelPickerActions(hostClient, reportActionError);
   // This task's handed-out work, its questions and its browsers, and nothing of anyone else's.
   const scope = useThreadScope(hostClient, thread.id, entries);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -1837,6 +1838,7 @@ const ThreadView = memo(function ThreadView({
                     controls={
                       <ExecutionControls
                         disabled={!canRespond}
+                        {...pickerActions}
                         onAuthenticate={openHarnessAuthentication ?? undefined}
                         onRefresh={refreshHarnessCatalog}
                         onApply={applyExecution}
@@ -1919,6 +1921,7 @@ const ThreadView = memo(function ThreadView({
                           startedByOther: thread.startedByOther,
                         }}
                         disabled={!canRespond || thread.status === "archived" || updatingExecution}
+                        {...pickerActions}
                         onAuthenticate={openHarnessAuthentication ?? undefined}
                         onRefresh={refreshHarnessCatalog}
                         onApply={applyExecution}

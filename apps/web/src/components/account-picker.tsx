@@ -52,14 +52,16 @@ export function AccountFix({
   );
 }
 
+/** The rail's last row: where accounts are added and looked after. */
 export function ManageAccountsLink({ environmentId }: { readonly environmentId: string }) {
   return (
     <Link
-      className="picker__manage"
+      aria-label="Manage accounts"
+      className="execution-menu__manage"
       to={`/settings/ai?location=${encodeURIComponent(environmentId)}`}
     >
-      Manage accounts
-      <Icon name="chevron-right" />
+      <Icon name="plus" />
+      <span>Manage accounts</span>
     </Link>
   );
 }

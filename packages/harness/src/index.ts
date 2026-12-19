@@ -1,3 +1,4 @@
+export * from "./catalog-normalizer.js";
 export * from "./cli-logout.js";
 export * from "./worker-sign-in.js";
 export * from "./worker-engine-check.js";
@@ -28,6 +29,7 @@ export * from "./secret-authentication.js";
 export * from "./session-directory.js";
 export * from "./session-registry.js";
 export * from "./skill-catalog.js";
+export * from "./sub-providers.js";
 export * from "./subagent-nodes.js";
 export * from "./thread-title.js";
 export * from "./title-process.js";

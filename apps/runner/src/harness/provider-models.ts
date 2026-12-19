@@ -1,28 +1,64 @@
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
-import { ModelIdSchema, ModelProviderIdSchema } from "@opensteer/core";
+import { harnessDriverLabel, ModelIdSchema, ModelProviderIdSchema } from "@opensteer/core";
 import {
   meetsMinimumVersion,
   type HarnessInstanceDefinition,
   type HarnessModelDescriptor,
+  type HarnessUpdateRequiredModel,
 } from "@opensteer/harness";
-import { maxHarnessModelsPerCatalog } from "@opensteer/protocol";
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import { ensurePrivateDirectory } from "@opensteer/shared/privateFiles";
-import { modelMetadataPath, modelMetadataSchema, type ModelMetadata } from "./model-metadata.js";
+import {
+  modelMetadataPath,
+  modelMetadataSchema,
+  type MetadataProvider,
+  type ModelMetadata,
+  type ModelMetadataRow,
+} from "./model-metadata.js";
 import bundled from "./provider-models.json" with { type: "json" };
 
 const url = `https://raw.githubusercontent.com/steerlabs/opensteer/main/${modelMetadataPath}`;
 const hour = 60 * 60_000;
 const minimumInterval = 5 * 60_000;
-const engineNames = { codex: "Codex", claude: "Claude Code", antigravity: "Antigravity" };
+const maxUpdateRequiredModels = 64;
 
-function hintFor(kind: string) {
-  return kind === "claude" || kind === "codex" || kind === "antigravity" ? kind : undefined;
+const supportedMetadataProviders = new Set<MetadataProvider>([
+  "codex",
+  "claude",
+  "antigravity",
+  "grok",
+  "muse",
+  "kiro",
+  "cursor",
+]);
+
+function metadataProviderFor(kind: string): MetadataProvider | undefined {
+  return supportedMetadataProviders.has(kind as MetadataProvider)
+    ? (kind as MetadataProvider)
+    : undefined;
 }
 
-/** Metadata is advisory. Never block provider discovery on a network request. */
+export interface AnnotatedCatalogModels {
+  readonly models: readonly HarnessModelDescriptor[];
+  readonly updateRequiredModels: readonly HarnessUpdateRequiredModel[];
+}
+
+function mergeAliases(
+  existing: readonly string[] | undefined,
+  fromManifest: readonly string[] | undefined,
+): readonly string[] | undefined {
+  if (!existing?.length && !fromManifest?.length) return undefined;
+  const merged = [...new Set([...(existing ?? []), ...(fromManifest ?? [])])].slice(0, 24);
+  return merged.length > 0 ? merged : undefined;
+}
+
+/**
+ * Advisory presentation & version-requirement metadata for AI engines.
+ * Never blocks provider discovery on a network request and never alters
+ * routing IDs, capabilities, or execution options.
+ */
 export class ProviderModels {
   #data: ModelMetadata = modelMetadataSchema.parse(bundled);
   readonly #directory: string;
@@ -54,6 +90,10 @@ export class ProviderModels {
       Date.parse(candidate.updatedAt) > Date.parse(this.#data.updatedAt) &&
       Date.parse(candidate.updatedAt) <= Date.now() + minimumInterval
     );
+  }
+
+  #rowsFor(provider: MetadataProvider): readonly ModelMetadataRow[] {
+    return this.#data.providers[provider] ?? [];
   }
 
   refresh(signal: AbortSignal, onDemand = false): Promise<boolean> {
@@ -97,61 +137,108 @@ export class ProviderModels {
   }
 
   updateHint(kind: string, version: string) {
-    const provider = hintFor(kind);
+    const provider = metadataProviderFor(kind);
     if (!provider) return undefined;
-    const model = this.#data.providers[provider].find(
+    const model = this.#rowsFor(provider).find(
       (m) => !m.legacy && m.minVersion && !meetsMinimumVersion(version, m.minVersion),
     );
     return model
-      ? `${model.name} requires ${engineNames[provider]} ${model.minVersion} or later.`
+      ? `${model.name} requires ${harnessDriverLabel(provider)} ${model.minVersion} or later.`
       : undefined;
   }
 
-  /** Keep the native IDs, routes, defaults and capabilities. Only explain
-   * absent models when the engine itself is too old to list them. */
+  /**
+   * Enriches live models with presentation metadata (`displayName`, `shortName`,
+   * `isLegacy`, `releasedAt`, `aliases`) and reports missing newer models
+   * separately in `updateRequiredModels` without ever injecting unrunnable rows
+   * into `models[]`.
+   */
   annotate(
     definition: Pick<HarnessInstanceDefinition, "driverKind" | "sourceId">,
     models: readonly HarnessModelDescriptor[],
     version: string | undefined,
     bundledRuntime: boolean,
-  ): readonly HarnessModelDescriptor[] {
-    const kind = hintFor(definition.driverKind);
-    if (
-      !kind ||
-      (kind === "codex" && definition.sourceId !== "openai") ||
-      (kind === "claude" && definition.sourceId !== "anthropic")
-    )
-      return models;
-    const rows = this.#data.providers[kind];
-    const ids = new Set<string>();
-    const result = models.map((model) => {
+    existingUpdateRequired: readonly HarnessUpdateRequiredModel[] = [],
+  ): AnnotatedCatalogModels {
+    const kind = metadataProviderFor(definition.driverKind);
+    const rows = kind ? this.#rowsFor(kind) : [];
+    const firstParty =
+      kind === "codex"
+        ? definition.sourceId === "openai"
+        : kind === "claude"
+          ? definition.sourceId === "anthropic"
+          : true;
+
+    if (!kind || rows.length === 0 || !firstParty) {
+      return { models, updateRequiredModels: existingUpdateRequired };
+    }
+
+    const matchedIds = new Set<string>();
+    const annotatedModels = models.map((model): HarnessModelDescriptor => {
       const row =
-        rows.find((r) => model.modelId === r.id) ??
-        rows.find((r) => r.aliases?.includes(model.modelId));
+        rows.find((candidate) => model.modelId === candidate.id) ??
+        rows.find((candidate) => candidate.aliases?.includes(model.modelId));
       if (!row) return model;
-      ids.add(row.id);
+      matchedIds.add(row.id);
+
       const displayName = model.displayName === model.modelId ? row.name : model.displayName;
-      return displayName === model.displayName ? model : { ...model, displayName };
+      const shortName = model.shortName ?? row.shortName;
+      const isLegacy = model.isLegacy ?? (row.legacy ? true : undefined);
+      const releasedAt = model.releasedAt ?? row.releasedAt;
+      const aliases = mergeAliases(model.aliases, row.aliases);
+
+      if (
+        displayName === model.displayName &&
+        shortName === model.shortName &&
+        isLegacy === model.isLegacy &&
+        releasedAt === model.releasedAt &&
+        aliases === model.aliases
+      ) {
+        return model;
+      }
+      return {
+        ...model,
+        displayName,
+        ...(shortName !== undefined ? { shortName } : {}),
+        ...(isLegacy !== undefined ? { isLegacy } : {}),
+        ...(releasedAt !== undefined ? { releasedAt } : {}),
+        ...(aliases !== undefined ? { aliases } : {}),
+      };
     });
-    if (!version || kind === "antigravity" || !result.length) return result;
+
+    const updateRequiredModels: HarnessUpdateRequiredModel[] = [...existingUpdateRequired];
+    if (!version || kind === "antigravity" || annotatedModels.length === 0) {
+      return { models: annotatedModels, updateRequiredModels };
+    }
+
+    const providerId = ModelProviderIdSchema.parse(definition.sourceId);
+    const engineLabel = harnessDriverLabel(kind);
+    const seenUpdateIds = new Set(
+      updateRequiredModels.map((entry) => `${entry.providerId}/${entry.modelId}`),
+    );
+
     for (const row of rows) {
       if (
-        ids.has(row.id) ||
+        matchedIds.has(row.id) ||
         row.legacy ||
         !row.minVersion ||
         meetsMinimumVersion(version, row.minVersion) ||
-        result.length >= maxHarnessModelsPerCatalog
-      )
+        updateRequiredModels.length >= maxUpdateRequiredModels
+      ) {
         continue;
-      result.push({
-        providerId: ModelProviderIdSchema.parse(definition.sourceId),
-        modelId: ModelIdSchema.parse(row.id),
+      }
+      const key = `${providerId}/${row.id}`;
+      if (seenUpdateIds.has(key)) continue;
+      seenUpdateIds.add(key);
+      updateRequiredModels.push({
         displayName: row.name,
-        options: [],
-        isDefault: false,
-        unavailableReason: `Requires ${engineNames[kind]} ${row.minVersion} or later. Update ${bundledRuntime ? "Opensteer" : engineNames[kind]} on this computer.`,
+        minVersion: row.minVersion,
+        modelId: ModelIdSchema.parse(row.id),
+        providerId,
+        reason: `Requires ${engineLabel} ${row.minVersion} or later. Update ${bundledRuntime ? "Opensteer" : engineLabel} on this computer.`,
       });
     }
-    return result;
+
+    return { models: annotatedModels, updateRequiredModels };
   }
 }

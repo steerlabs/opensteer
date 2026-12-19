@@ -1,7 +1,12 @@
 import { acpAcceptsImages } from "../session-capabilities.js";
 import { z } from "zod";
 import { OpensteerError } from "@opensteer/core";
-import { Deferred, type HarnessProcessLaunch } from "@opensteer/harness";
+import {
+  Deferred,
+  type HarnessDefaultModelAlias,
+  type HarnessModelDescriptor,
+  type HarnessProcessLaunch,
+} from "@opensteer/harness";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { normalizeAcpUpdate } from "../adapter.js";
@@ -32,9 +37,26 @@ const listedModels = z.object({
   models: z.array(z.object({ model_id: z.string(), model_name: z.string().nullish() })),
 });
 
-export async function kiroCatalog(launch: HarnessProcessLaunch, signal: AbortSignal) {
+const effortLabels: Readonly<Record<string, string>> = {
+  none: "None",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra High",
+  max: "Max",
+};
+
+export interface KiroCatalogResult {
+  readonly defaultAlias?: HarnessDefaultModelAlias;
+  readonly models: readonly HarnessModelDescriptor[];
+}
+
+export async function kiroCatalog(
+  launch: HarnessProcessLaunch,
+  signal: AbortSignal,
+): Promise<KiroCatalogResult> {
   const status = await cliOutput(launch, ["whoami", "--format", "json"], signal);
-  if (/"account"\s*:\s*null/u.test(status.stdout)) return [];
+  if (/"account"\s*:\s*null/u.test(status.stdout)) return { models: [] };
   // --list-models starts a login if signed out. Never run it on an inconclusive check.
   if (status.code !== 0 || !status.stdout.trim())
     throw new OpensteerError({
@@ -82,7 +104,7 @@ export async function kiroCatalog(launch: HarnessProcessLaunch, signal: AbortSig
       })),
     },
   };
-  return discoverModels(snapshot, "kiro", [], "kiro").map((entry) => {
+  const models = discoverModels(snapshot, "kiro", [], "kiro").map((entry) => {
     const model = init ? { ...entry, acceptsImages: init.acceptsImages } : entry;
     const efforts = effortFor(model.nativeModelId ?? model.modelId);
     if (!efforts.length) return model;
@@ -94,11 +116,20 @@ export async function kiroCatalog(launch: HarnessProcessLaunch, signal: AbortSig
           id: "effort",
           type: "select" as const,
           label: "Reasoning effort",
-          values: efforts.map((value) => ({ value, label: value })),
+          values: efforts.map((value) => ({ value, label: effortLabels[value] ?? value })),
         },
       ],
     };
   });
+  const defaultModel = models.find((entry) => entry.isDefault);
+  const defaultAlias = defaultModel
+    ? {
+        label: `Default (${defaultModel.displayName})`.slice(0, 160),
+        modelId: defaultModel.modelId,
+        providerId: defaultModel.providerId,
+      }
+    : undefined;
+  return { ...(defaultAlias ? { defaultAlias } : {}), models };
 }
 
 export function kiroTasks(call: AcpToolCall): AcpNormalizedUpdate[] {

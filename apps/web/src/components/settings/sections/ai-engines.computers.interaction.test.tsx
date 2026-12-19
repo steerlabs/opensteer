@@ -11,7 +11,8 @@ import { MockHostClient } from "@opensteer/client/mock";
  * How Settings → AI could show another computer's accounts than the reader thinks:
  * - it opens on the computer whose random id sorts first, or stays there once the rest load;
  * - a link from the composer, or the next one, is ignored;
- * - the choice, its state or the way between two computers is missing or goes to the wrong one;
+ * - the choice or its state is missing, or goes to the wrong one;
+ * - Refresh all asks another computer, or is answered from what was read a moment ago;
  * - Model servers and Background models don't say which computer they are about.
  */
 
@@ -50,6 +51,7 @@ interface Setup {
   readonly only?: readonly string[];
   readonly environment?: (environment: Environment) => Environment;
   readonly machine?: (machine: Machine) => Machine;
+  readonly starting?: readonly string[];
 }
 
 async function mount({
@@ -58,6 +60,7 @@ async function mount({
   only = [macBookId, studioId, mainId],
   environment = (value) => value,
   machine = (value) => value,
+  starting = [],
 }: Setup = {}) {
   const client = new MockHostClient();
   clients.push(client);
@@ -82,6 +85,7 @@ async function mount({
       openHarnessAuthentication: vi.fn(),
       placements: threadPlacementOptions(environments, snapshot.harnesses),
       snapshot: { ...snapshot, environments, machines: snapshot.machines.map(machine) },
+      startingEnvironmentIds: new Set(starting),
     };
     await act(async () =>
       root.render(
@@ -92,27 +96,38 @@ async function mount({
     );
   };
   await render(only);
-  const select = () => container.querySelector<HTMLSelectElement>('select[aria-label="Computer"]');
+  const tabs = () => [...container.querySelectorAll<HTMLButtonElement>("button.ai-computer")];
   const group = (id: string) => container.querySelector(`section[aria-labelledby="${id}"]`);
+  const named = (button: Element) => button.textContent ?? "";
   return {
+    client,
     container,
-    detail: () =>
-      group("settings-ai-accounts")?.querySelector(".settings-group__detail")?.textContent ?? null,
-    choose: async (id: string) =>
-      act(async () => {
-        select()!.value = id;
-        select()!.dispatchEvent(new Event("change", { bubbles: true }));
-      }),
+    /** The computer shown, as its tab names it. */
+    chosen: () =>
+      tabs()
+        .filter((tab) => tab.getAttribute("aria-pressed") === "true")
+        .map(named),
+    choose: async (name: string) =>
+      act(async () =>
+        tabs()
+          .find((tab) => named(tab).startsWith(name))!
+          .click(),
+      ),
     follow: async (id: string) => act(async () => navigate?.(`/settings/ai?location=${id}`)),
     note: () => group("background-models")?.querySelector(".settings-footnote")?.textContent,
-    options: () => [...(select()?.options ?? [])].map(({ text }) => text),
+    options: () => tabs().map(named),
     render,
-    select,
-    servers: () =>
-      group("settings-model-servers")?.querySelector(".settings-engine__status")?.textContent ??
-      null,
-    shortcut: () =>
-      container.querySelector<HTMLButtonElement>(".settings-group__detail .settings-link"),
+    /** Where a model server would be looked for, once Model servers is open. */
+    servers: async () => {
+      const item = [...container.querySelectorAll<HTMLButtonElement>(".ai-rail__item")].find(
+        (candidate) => candidate.textContent?.startsWith("Model servers"),
+      );
+      if (!item) return null;
+      await act(async () => item.click());
+      return container.querySelector(".ai-detail .ai-detail__facts")?.textContent ?? null;
+    },
+    /** The one computer there is to show, with nothing to choose. */
+    only: () => container.querySelector("p.ai-computer")?.textContent ?? null,
   };
 }
 
@@ -143,7 +158,7 @@ const tasksOff = (...ids: readonly string[]): Pick<Setup, "environment" | "machi
 describe("the computer Settings → AI opens on", () => {
   it("is the main one though the Home sent another first", async () => {
     const page = await mount();
-    expect(page.select()?.value).toBe(mainId);
+    expect(page.chosen()).toEqual(["Mac mini (Main)"]);
     expect(page.options()).toEqual(["Mac mini (Main)", "Alex's MacBook Pro", "Studio iMac"]);
     expect(page.container.textContent).toContain("OpenRouter");
     expect(page.container.textContent).not.toContain("Work location");
@@ -154,19 +169,18 @@ describe("the computer Settings → AI opens on", () => {
     expect(page.container.textContent).toContain("No computer is attached to this Opensteer yet.");
     await page.render([macBookId]);
     await page.render([macBookId, studioId, mainId]);
-    expect(page.select()?.value).toBe(mainId);
-    expect(page.detail()).toBe("Main computer · Online");
+    expect(page.chosen()).toEqual(["Mac mini (Main)"]);
   });
 
   it("is the one a link names, until the person picks another or follows the next link", async () => {
     const page = await mount({ link: studioId });
-    expect(page.select()?.value).toBe(studioId);
-    await page.choose(macBookId);
-    expect(page.select()?.value).toBe(macBookId);
+    expect(page.chosen()).toEqual(["Studio iMac"]);
+    await page.choose("Alex's MacBook Pro");
+    expect(page.chosen()).toEqual(["Alex's MacBook Pro"]);
     await page.follow(mainId);
-    expect(page.select()?.value).toBe(mainId);
+    expect(page.chosen()).toEqual(["Mac mini (Main)"]);
     await page.follow(studioId);
-    expect(page.select()?.value).toBe(studioId);
+    expect(page.chosen()).toEqual(["Studio iMac"]);
   });
 
   it("opens on an offline Cloud Computer main computer and keeps its offline guidance", async () => {
@@ -182,22 +196,21 @@ describe("the computer Settings → AI opens on", () => {
             }
           : value,
     });
-    expect(page.select()?.value).toBe(mainId);
-    expect(page.detail()).toBe("Main computer · Offline");
+    expect(page.chosen()[0]).toMatch(/Main/);
+    expect(page.chosen()[0]).toMatch(/Offline/);
     expect(page.container.textContent).toContain("Cloud Computer is offline");
   });
 
   it("can be one whose tasks were turned off, which says so", async () => {
     const page = await mount({ ...tasksOff(studioId), link: studioId });
-    expect(page.select()?.value).toBe(studioId);
-    expect(page.options()).toContain("Studio iMac · Tasks turned off");
-    expect(page.detail()).toBe("Tasks turned off");
-    await page.choose(mainId);
+    expect(page.chosen()).toEqual(["Studio iMac · Tasks turned off"]);
+    await page.choose("Mac mini");
     expect(page.options()).toEqual(["Mac mini (Main)", "Alex's MacBook Pro"]);
   });
 
   it("closes computer-specific dialogs when navigation changes computers", async () => {
     const page = await mount({ link: macBookId });
+    await page.servers();
     const addServer = [...page.container.querySelectorAll("button")].find(
       (button) => button.textContent === "Add a server",
     );
@@ -208,7 +221,7 @@ describe("the computer Settings → AI opens on", () => {
     // Browser Back/Forward changing ?location= closes the open server dialog so a
     // check run on one computer can never be submitted against another.
     await page.follow(mainId);
-    expect(page.select()?.value).toBe(mainId);
+    expect(page.chosen()).toEqual(["Mac mini (Main)"]);
     expect(document.querySelector('[aria-labelledby="add-model-server-title"]')).toBeNull();
 
     // Navigating back to the first computer keeps the dialog closed.
@@ -220,42 +233,31 @@ describe("the computer Settings → AI opens on", () => {
 describe("choosing between computers", () => {
   it("says which one it is showing down the whole page", async () => {
     const page = await mount({ environment: away(studioId) });
-    expect(page.detail()).toBe("Main computer · Online");
-    expect(page.servers()).toBe("On Mac mini");
+    expect(await page.servers()).toBe("On Mac mini");
     const note = "Runs on Mac mini (Main). Ask your agent to change these.";
     expect(page.note()).toBe(note);
 
-    await page.choose(studioId);
-    expect(page.options()).toContain("Studio iMac · Offline");
-    expect(page.detail()).toBe("Offline");
+    await page.choose("Studio iMac");
+    expect(page.chosen()).toEqual(["Studio iMac · Offline"]);
     expect(page.note()).toBe(note);
     expect(page.container.textContent).not.toContain("Ready");
 
-    await page.choose(macBookId);
-    expect(page.servers()).toBe("On Alex's MacBook Pro");
-    expect(page.shortcut()).toBeNull();
+    await page.choose("Alex's MacBook Pro");
+    expect(await page.servers()).toBe("On Alex's MacBook Pro");
   });
 
-  it("goes to this Mac and back in one press each", async () => {
+  it("says a computer that is being started is starting, not offline", async () => {
+    const page = await mount({ environment: away(studioId), starting: [studioId] });
+    expect(page.options()).toContain("Studio iMac · Starting");
+  });
+
+  it("names the one the person is at", async () => {
     const page = await mount({ here: runners.macBook });
     expect(page.options()).toEqual([
       "Mac mini (Main)",
       "Alex's MacBook Pro (This Mac)",
       "Studio iMac",
     ]);
-    const link = page.shortcut();
-    expect(link?.textContent).toBe("Switch to this Mac");
-    await act(async () => link?.click());
-    expect(page.select()?.value).toBe(macBookId);
-    expect(page.detail()).toBe("This Mac · Online · Back to Main");
-    // The same button stays, so a keyboard keeps its place.
-    expect(page.shortcut()).toBe(link);
-    await act(async () => link?.click());
-    expect(page.select()?.value).toBe(mainId);
-    expect(page.detail()).toBe("Main computer · Online · Switch to this Mac");
-
-    await page.choose(studioId);
-    expect(page.shortcut()?.textContent).toBe("Switch to this Mac");
   });
 
   it("calls a Windows computer this computer", async () => {
@@ -267,34 +269,74 @@ describe("choosing between computers", () => {
           : value,
     });
     expect(page.options()).toContain("Alex's MacBook Pro (This computer)");
-    expect(page.shortcut()?.textContent).toBe("Switch to this computer");
   });
 
-  it("offers no shortcut on the main computer", async () => {
-    const page = await mount({ here: runners.main });
-    expect(page.shortcut()).toBeNull();
-    await page.choose(macBookId);
-    expect(page.shortcut()).toBeNull();
+  it("leads to the computers themselves", async () => {
+    const page = await mount();
+    const link = page.container.querySelector<HTMLAnchorElement>('a[href="/settings/devices"]');
+    expect(link?.textContent).toBe("Computers");
+  });
+});
+
+describe("Refresh all", () => {
+  const refreshButton = (container: HTMLElement) =>
+    [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent === "Refresh all",
+    );
+
+  it("asks every account on the computer shown again, past the Home's freshness floor", async () => {
+    const page = await mount({ link: macBookId });
+    const gate = Promise.withResolvers<void>();
+    const original = page.client.rpc;
+    const refresh = vi.fn(async (input: { environmentId: string }) => {
+      await gate.promise;
+      return original["harness.catalog.refresh"](input as never);
+    });
+    Object.defineProperty(page.client, "rpc", {
+      value: new Proxy(original, {
+        get: (target, key) =>
+          key === "harness.catalog.refresh" ? refresh : Reflect.get(target, key),
+      }),
+    });
+
+    await act(async () => refreshButton(page.container)!.click());
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ environmentId: macBookId, force: true });
+    // It waits by itself; the rest of the page stays usable.
+    expect(refreshButton(page.container)!.disabled).toBe(true);
+    expect(
+      page.container
+        .querySelector<HTMLInputElement>(".ai-detail .switch")!
+        .hasAttribute("aria-disabled"),
+    ).toBe(false);
+    await act(async () => gate.resolve());
+    expect(refreshButton(page.container)!.disabled).toBe(false);
+  });
+
+  it("says when the computer was last asked, by its oldest answer", async () => {
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const page = await mount({
+      environment: (value) => ({
+        ...value,
+        harnessCatalogs: value.harnessCatalogs.map((catalog, index) => ({
+          ...catalog,
+          capturedAt: ago(index === 1 ? 7 : 2),
+        })),
+      }),
+    });
+    expect(page.container.querySelector(".ai-bar__checked")?.textContent).toBe("Checked 7m ago");
+  });
+
+  it("is not offered for an offline computer's accounts to fail at", async () => {
+    const page = await mount({ environment: away(studioId), link: studioId });
+    expect(refreshButton(page.container)!.disabled).toBe(true);
   });
 });
 
 describe("only the main computer running tasks", () => {
-  it("says nothing more on that computer or in a browser", async () => {
-    for (const here of [runners.main, undefined]) {
-      const page = await mount({ ...tasksOff(studioId, macBookId), ...(here ? { here } : {}) });
-      expect(page.select()).toBeNull();
-      expect(page.detail()).toBeNull();
-      expect(page.servers()).toBeNull();
-      expect(page.note()).toBe("Ask your agent to change these.");
-    }
-  });
-
-  it("says whose accounts these are from another computer", async () => {
+  it("names it, with nothing to choose", async () => {
     const page = await mount({ ...tasksOff(studioId, macBookId), here: runners.macBook });
-    expect(page.select()).toBeNull();
-    expect(page.detail()).toBe("On Mac mini (Main)");
-    expect(page.shortcut()).toBeNull();
-    expect(page.servers()).toBe("On Mac mini");
+    expect(page.options()).toEqual([]);
+    expect(page.only()).toBe("Mac mini (Main)");
     expect(page.note()).toBe("Runs on Mac mini (Main). Ask your agent to change these.");
   });
 });

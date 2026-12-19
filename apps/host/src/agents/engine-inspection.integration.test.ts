@@ -140,9 +140,9 @@ await import(${JSON.stringify(new URL(fixture, "file:").href)});
         );
       },
     };
-    // Drive real durable convergence at successive ticks, including beyond the
-    // ready-catalog freshness window, without waiting an hour of wall time.
-    for (const age of [40_000, 80_000, 120_000, 3_600_000]) {
+    // Drive real durable convergence within the 2-minute auth retry window:
+    // no premature recheck fires while inside the window.
+    for (const age of [40_000, 80_000]) {
       await reconcileHarnessCatalogs({
         catalogs: active.host.store,
         connectedEnvironmentIds: [active.environmentId],
@@ -154,6 +154,16 @@ await import(${JSON.stringify(new URL(fixture, "file:").href)});
     }
     expect(convergenceRequests).toBe(0);
     expect(await readFile(capture, "utf8")).toBe(beforeIdle);
+    // Once the 2-minute auth retry window elapses, convergence rechecks so
+    // external CLI sign-ins are discovered without restarting the app.
+    await reconcileHarnessCatalogs({
+      catalogs: active.host.store,
+      connectedEnvironmentIds: [active.environmentId],
+      runners: inspector,
+      now: Date.now() + 180_000,
+      signal: AbortSignal.timeout(10_000),
+    });
+    expect(convergenceRequests).toBe(1);
     // Both a logged-out status and an auth refusal from status are normal.
     for (const scenario of ["logged-out", "status-auth-required"]) {
       await writeFile(state, scenario);

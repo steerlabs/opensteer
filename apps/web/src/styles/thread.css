@@ -2064,19 +2064,53 @@ fieldset.action-panel {
   padding: 0;
   overflow: hidden;
 }
+/* Room for the settings beside the models, whichever AI is being browsed. */
+.popover.popover--execution:has(.execution-menu[data-settable]) {
+  width: min(756px, calc(100vw - 2 * var(--space-10)));
+}
 .execution-menu {
   display: flex;
   height: min(480px, 80dvh);
+  container: execution-menu / inline-size;
 }
 .execution-menu__engines {
   display: flex;
   flex: 0 0 152px;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-8) var(--space-6);
+  min-height: 0;
   border-right: 1px solid var(--line);
   background: color-mix(in srgb, var(--text) 2%, transparent);
+}
+.execution-menu__tabs {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+  padding: var(--space-8) var(--space-6);
   overflow-y: auto;
+}
+.execution-menu__manage {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-10);
+  margin: 0 var(--space-6) var(--space-6);
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-xs);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.execution-menu__manage:hover {
+  color: var(--text);
+  background-color: var(--fill-quiet);
+}
+.execution-menu__manage svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
 }
 .execution-menu__engine {
   display: flex;
@@ -2102,11 +2136,52 @@ fieldset.action-panel {
   color: var(--text);
   background-color: var(--fill-quiet);
 }
-.execution-menu__engine > svg,
-.execution-menu__engine .provider-logo {
+.execution-menu__engine > .execution-menu__mark {
+  position: relative;
+  display: grid;
+  flex: none;
+}
+.execution-menu__mark svg {
   width: 16px;
   height: 16px;
+}
+/* The colour a person gave an account, to tell it from the engine's others. */
+.execution-accent {
   flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.execution-accent[data-accent="ember"] {
+  --accent: var(--ember);
+}
+.execution-accent[data-accent="blue"] {
+  --accent: var(--tab-group-blue);
+}
+.execution-accent[data-accent="green"] {
+  --accent: var(--green);
+}
+.execution-accent[data-accent="amber"] {
+  --accent: var(--amber);
+}
+.execution-accent[data-accent="violet"] {
+  --accent: var(--tab-group-purple);
+}
+.execution-accent[data-accent="rose"] {
+  --accent: var(--tab-group-pink);
+}
+.execution-accent[data-accent="teal"] {
+  --accent: var(--tab-group-cyan);
+}
+.execution-accent[data-accent="slate"] {
+  --accent: var(--muted);
+}
+.execution-menu__mark .execution-accent {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  box-shadow: 0 0 0 2px var(--fill-float);
 }
 .execution-menu__engine small {
   color: var(--muted);
@@ -2116,8 +2191,7 @@ fieldset.action-panel {
 .execution-menu__engine.is-unavailable {
   color: var(--muted);
 }
-.execution-menu__engine.is-unavailable > svg,
-.execution-menu__engine.is-unavailable .provider-logo {
+.execution-menu__engine.is-unavailable .execution-menu__mark svg {
   opacity: 0.5;
 }
 .execution-menu__heading {
@@ -2149,10 +2223,236 @@ fieldset.action-panel {
   min-height: 0;
 }
 .execution-menu__scroll {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   padding: var(--space-6);
   overflow: auto;
+}
+.execution-menu__scroll > .picker__setup {
+  margin-left: var(--space-12);
+}
+.execution-menu__search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+.execution-menu__search .picker__search {
+  flex: 1;
+  min-width: 0;
+  border-bottom: 0;
+}
+.execution-menu__search input::-webkit-search-cancel-button {
+  display: none;
+}
+.execution-menu__refresh {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-6);
+  min-height: var(--control-height-sm);
+  margin-right: var(--space-6);
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-xs);
+  color: var(--muted-dim);
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+}
+.execution-menu__refresh:hover:not(:disabled) {
+  color: var(--text-soft);
+  background-color: var(--fill-quiet);
+}
+.execution-menu__refresh svg {
+  width: 12px;
+  height: 12px;
+}
+.execution-menu__refresh .spinner {
+  width: 12px;
+  height: 12px;
+}
+/* The computer an account that cannot run is on. */
+.execution-menu__where {
+  display: block;
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+/* The models still run, but the AI last refused this account's sign-in. */
+.execution-menu__attention {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-6) var(--space-6) var(--space-16);
+  border-bottom: 1px solid var(--line);
+  color: var(--amber);
+  font-size: var(--text-sm);
+}
+/* Whose models these are, when the AI has more than one account. */
+.execution-menu__accounts {
+  display: flex;
+  flex: none;
+  gap: var(--space-4);
+  padding: var(--space-6);
+  border-bottom: 1px solid var(--line);
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+.execution-menu__accounts::-webkit-scrollbar {
+  display: none;
+}
+.execution-menu__accounts button {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-6);
+  max-width: 200px;
+  min-height: var(--control-height-sm);
+  padding: 0 var(--space-10);
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.execution-menu__accounts button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.execution-menu__accounts button:hover {
+  color: var(--text);
+}
+.execution-menu__accounts button[aria-pressed="true"] {
+  border-color: var(--rim-selected);
+  background: var(--sheen) var(--fill-plate-hover);
+  box-shadow: var(--edge-plate);
+  color: var(--text);
+}
+.execution-menu__accounts button.is-unavailable {
+  opacity: 0.6;
+}
+/* One highlight, shared by the pointer and the keyboard. */
+.execution-model {
+  position: relative;
+}
+.execution-model .picker__row:hover:not(:disabled):not(.picker__row--off) {
+  background-color: transparent;
+}
+.execution-model .picker__row[aria-checked="true"],
+.execution-model .picker__row[aria-checked="true"]:hover:not(:disabled):not(.picker__row--off) {
+  background-color: var(--fill-match);
+}
+.execution-model[data-active] > button,
+.execution-model[data-active] > .picker__row:hover:not(:disabled):not(.picker__row--off) {
+  color: var(--text);
+  background-color: var(--fill-quiet);
+}
+.execution-model .picker__row.has-star {
+  padding-right: 38px;
+}
+.execution-model__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+}
+.execution-model__new {
+  flex: none;
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-full);
+  background: var(--ember-wash);
+  color: var(--ember);
+  font-size: var(--text-3xs);
+  font-weight: var(--weight-medium);
+  line-height: 15px;
+}
+.execution-model > button.execution-model__star {
+  position: absolute;
+  inset: 0 var(--space-6) 0 auto;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin: auto 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--muted-dim);
+}
+/* Offered on the row being looked at; a favorite always shows its star. */
+@media (hover: hover) {
+  .execution-model:not([data-active])
+    > .execution-model__star:not(:focus-visible, [aria-pressed="true"]) {
+    opacity: 0;
+  }
+}
+.execution-model > button.execution-model__star:hover {
+  color: var(--text);
+}
+.execution-model__star svg {
+  width: 13px;
+  height: 13px;
+}
+.execution-model > button.execution-model__star[aria-pressed="true"] {
+  color: var(--ember);
+}
+.execution-model__star[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+.execution-menu__group,
+.execution-menu__fold {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  width: 100%;
+  min-height: 32px;
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-xs);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-align: left;
+}
+.execution-menu__group .provider-logo {
+  width: 13px;
+  height: 13px;
+}
+.execution-menu__count {
+  margin-left: auto;
+  color: var(--muted-dim);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+}
+.execution-menu__group > svg:last-child {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+.execution-menu__group[aria-expanded="true"] {
+  color: var(--text-soft);
+}
+.execution-menu__group[aria-expanded="true"] > svg:last-child {
+  transform: rotate(90deg);
+}
+.execution-menu__group.is-signed-out {
+  align-items: flex-start;
+}
+.execution-menu__group.is-signed-out .provider-logo {
+  margin-top: 1px;
+  opacity: 0.5;
+}
+.execution-menu__group small {
+  color: var(--muted-dim);
+  font-size: var(--text-xs);
+  line-height: 1.35;
+}
+.execution-menu__notice {
+  flex: none;
+  margin: 0;
+  padding: var(--space-8) var(--space-16);
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--text-xs);
 }
 /* A model's name is the row; its description is a quiet second line that
    never outgrows it, so a list reads as names. */
@@ -2194,12 +2494,21 @@ fieldset.action-panel {
 }
 /* Settings are one line each, a name on the left and its control on the
    right, so the band stays short and every row lines up with the next. */
-.execution-menu__settings {
+.execution-menu__options {
   flex: none;
   max-height: 50%;
-  padding: var(--space-6) var(--space-16);
   border-top: 1px solid var(--line);
   overflow: auto;
+}
+.execution-menu__options-title {
+  display: none;
+}
+.execution-menu__settings {
+  padding: var(--space-6) var(--space-16);
+}
+.execution-menu__settings .execution-menu__back {
+  width: 100%;
+  padding-inline: var(--space-10);
 }
 .execution-setting__row {
   display: flex;
@@ -2413,7 +2722,8 @@ fieldset.action-panel {
 }
 @media (prefers-reduced-motion: reduce) {
   .slider *,
-  .slider__value > span {
+  .slider__value > span,
+  .execution-menu__group > svg:last-child {
     transition: none;
   }
 }
@@ -2479,6 +2789,90 @@ fieldset.action-panel {
 .execution-menu__exhausted {
   color: var(--red-text);
 }
+/* Where the menu is wide enough, the settings stand beside the models: a pick
+   on the left is tuned on the right without either moving. */
+@container execution-menu (min-width: 660px) {
+  .execution-menu__pane:has(> .execution-menu__options) {
+    display: grid;
+    grid-template:
+      "search options" auto
+      "accounts options" auto
+      "attention options" auto
+      "models options" minmax(0, 1fr)
+      "notice options" auto
+      "bottom bottom" auto
+      / minmax(0, 1fr) 240px;
+  }
+  .execution-menu__search {
+    grid-area: search;
+  }
+  .execution-menu__accounts {
+    grid-area: accounts;
+  }
+  .execution-menu__attention {
+    grid-area: attention;
+  }
+  .execution-menu__pane > .execution-menu__scroll {
+    grid-area: models;
+  }
+  .execution-menu__notice {
+    grid-area: notice;
+  }
+  .execution-menu__bottom {
+    grid-area: bottom;
+  }
+  .execution-menu__options {
+    grid-area: options;
+    max-height: none;
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+  .execution-menu__options-title {
+    display: block;
+    margin: 0;
+    padding: var(--space-12) var(--space-16) var(--space-4);
+    overflow: hidden;
+    color: var(--text);
+    font-size: var(--text-lg);
+    font-weight: var(--weight-strong);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* A narrow column gives the slider and any hint a line of their own. */
+  .execution-menu__options .execution-setting__row {
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
+    padding: var(--space-6) 0;
+  }
+  .execution-menu__options .execution-setting__row > .slider {
+    flex: 1 0 100%;
+    order: 1;
+  }
+  .execution-menu__options .slider__value {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+  }
+  .execution-menu__options .execution-setting__hint {
+    flex: 1 0 100%;
+    order: 1;
+    white-space: normal;
+  }
+}
+/* Narrower, the settings are a band under the models they belong to, and one
+   opened setting takes the menu until it is left. */
+@container execution-menu (max-width: 659.98px) {
+  .execution-menu__pane:not([data-view="choice"]) > .execution-menu__options[data-away],
+  .execution-menu__pane[data-view="choice"]
+    > :not(.execution-menu__options, .execution-menu__bottom) {
+    display: none;
+  }
+  .execution-menu__pane[data-view="choice"] > .execution-menu__options {
+    flex: 1;
+    max-height: none;
+    border-top: 0;
+  }
+}
 .exec-pill .exec-pill__label {
   color: var(--text-soft);
 }
@@ -2503,8 +2897,9 @@ fieldset.action-panel {
 }
 /* A phone, or a narrow window: the same menu as a sheet from the bottom, the
    AIs as a row of chips the next of which peeks past the edge. */
-@media (max-width: 599px) {
-  .popover.popover--execution {
+@media (max-width: 640px) {
+  .popover.popover--execution,
+  .popover.popover--execution:has(.execution-menu[data-settable]) {
     top: auto !important;
     bottom: 0;
     left: 0 !important;
@@ -2519,11 +2914,16 @@ fieldset.action-panel {
   .popover.popover--execution .execution-menu__engines {
     flex: none;
     flex-direction: row;
-    gap: var(--space-6);
-    padding: var(--space-12);
+    align-items: center;
     border-right: 0;
     border-bottom: 1px solid var(--line);
     background: transparent;
+  }
+  .popover.popover--execution .execution-menu__tabs {
+    flex-direction: row;
+    gap: var(--space-6);
+    min-width: 0;
+    padding: var(--space-12);
     overflow: auto hidden;
     scrollbar-width: none;
     mask-image: linear-gradient(
@@ -2532,11 +2932,22 @@ fieldset.action-panel {
       transparent
     );
   }
-  .popover.popover--execution .execution-menu__engines::-webkit-scrollbar {
+  .popover.popover--execution .execution-menu__tabs::-webkit-scrollbar {
     display: none;
   }
-  .popover.popover--execution .execution-menu__engines > div {
+  .popover.popover--execution .execution-menu__tabs > * {
     flex: none;
+  }
+  .popover.popover--execution .execution-menu__manage {
+    display: grid;
+    place-items: center;
+    width: var(--touch-target);
+    height: var(--touch-target);
+    margin: 0 var(--space-4) 0 0;
+    padding: 0;
+  }
+  .popover.popover--execution .execution-menu__manage span {
+    display: none;
   }
   .popover.popover--execution .execution-menu__heading {
     display: none;
@@ -2551,7 +2962,7 @@ fieldset.action-panel {
     border: 1px solid transparent;
     box-shadow: var(--edge-plate);
   }
-  .popover.popover--execution .execution-menu__engine > span {
+  .popover.popover--execution .execution-menu__engine > span:not(.execution-menu__mark) {
     flex-direction: row;
     align-items: baseline;
     gap: var(--space-6);
@@ -2565,7 +2976,13 @@ fieldset.action-panel {
   .popover.popover--execution .execution-menu__in-use {
     margin-left: 0;
   }
+  /* The field is already a finger tall; the room goes to the models. */
+  .popover.popover--execution .picker__search {
+    padding-block: 0;
+  }
   .popover.popover--execution .execution-menu .picker__row,
+  .popover.popover--execution .execution-menu__group,
+  .popover.popover--execution .execution-menu__fold,
   .popover.popover--execution .execution-menu__back,
   .popover.popover--execution .execution-menu__bottom,
   .popover.popover--execution .execution-setting__row {

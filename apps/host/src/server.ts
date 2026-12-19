@@ -322,9 +322,13 @@ import {
 import type { ContinuationService } from "./agents/continuation-service.js";
 import {
   HarnessCatalogReconciliationOwner,
+  ensureDefaultHarnesses,
+  harnessCatalogAuthRetryMs,
+  harnessCatalogRevalidateFloorMs,
   harnessInspectionDefinition,
   inspectAndRecordHarnessCatalogs,
   type HarnessCatalogInventoryStore,
+  type HarnessInspectionDefinitions,
 } from "./agents/harness-catalogs.js";
 import type { RunnerAuthenticator } from "./agents/runner-authenticator.js";
 import type { AttachmentService } from "./attachments/attachment-service.js";
@@ -1966,25 +1970,103 @@ export async function createHostServer(
       return rpcSuccess(envelope);
     },
     "harness.catalog.refresh": async (input, context) => {
-      const target = await admitHarnessAuthentication(requireRpcSession(context).user.id, input);
-      if (!dependencies.runners.identityForEnvironment(target.environment.id)) {
+      const userId = requireRpcSession(context).user.id;
+      // Single-account refreshes and explicit `force: true` always bypass the
+      // 15s stale-while-revalidate floor; only environment-wide passive
+      // revalidations (e.g. opening the model picker) coalesce inside it.
+      const force = input.force === true || input.harnessInstanceId !== undefined;
+      let environmentId: EnvironmentId;
+      let targetHarnesses: HarnessInspectionDefinitions;
+      if (input.harnessInstanceId !== undefined) {
+        const target = await admitHarnessAuthentication(userId, {
+          environmentId: input.environmentId,
+          harnessInstanceId: input.harnessInstanceId,
+        });
+        environmentId = target.environment.id;
+        targetHarnesses = [target.harness];
+      } else {
+        const environment = await admitHarnessManagement(userId, input.environmentId);
+        environmentId = environment.id;
+        const runnerIdentity = dependencies.runners.identityForEnvironment(environmentId);
+        if (!runnerIdentity) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "Reconnect this computer before refreshing its models",
+            retryable: true,
+          });
+        }
+        if (force && runnerIdentity.modules.agents) {
+          await ensureDefaultHarnesses(
+            dependencies.store,
+            environmentId,
+            runnerIdentity.modules.agents,
+          );
+        }
+        const instances = await dependencies.store.listHarnessInstances({
+          environmentIds: [environment.id],
+        });
+        targetHarnesses = instances
+          .filter((instance) => instance.enabled && instance.removedAt === null)
+          .map(harnessInspectionDefinition);
+      }
+      if (!dependencies.runners.identityForEnvironment(environmentId)) {
         throw new OpensteerError({
           code: "conflict",
           message: "Reconnect this computer before refreshing its models",
           retryable: true,
         });
       }
-      // The wait ends before the client's own, so the person reads a sentence
-      // rather than a transport failure.
+      if (targetHarnesses.length === 0) return rpcSuccess({});
+      const existing = await dependencies.store.listHarnessCatalogs(
+        [environmentId],
+        targetHarnesses.map((entry) => entry.id),
+      );
+      const existingById = new Map(existing.map((record) => [record.harnessInstanceId, record]));
+      // Non-forced environment-wide revalidation (e.g. picker open) respects the
+      // 15-second freshness floor and the auth-required backoff window so bursts
+      // across tabs/devices share cached results without hammering signed-out CLIs.
+      let toInspect = targetHarnesses;
+      if (!force) {
+        const nowMs = Date.now();
+        toInspect = targetHarnesses.filter((entry) => {
+          const record = existingById.get(entry.id);
+          if (!record) return true;
+          if (record.catalog.status === "authentication-required") {
+            const retryAt =
+              dependencies.runners.harnessCatalogRetryAt?.(environmentId, record.catalog) ??
+              record.capturedAt.getTime() + harnessCatalogAuthRetryMs;
+            return nowMs >= retryAt;
+          }
+          return nowMs - record.capturedAt.getTime() >= harnessCatalogRevalidateFloorMs;
+        });
+        if (toInspect.length === 0) return rpcSuccess({});
+      }
+      // Non-destructive for ready catalogs (keep models on screen while
+      // refreshing and retain last-good models on a single transient probe error);
+      // for non-ready catalogs on an explicit refresh, discard any superseded
+      // prompt first so a failed replacement never leaves a stale sign-in/error lingering.
       const deadline = AbortSignal.timeout(interactiveRunnerRequestTimeoutMs);
       try {
-        harnessCatalogs.clearPreservedReadyCatalog?.(target.harness.id);
-        await dependencies.store.discardHarnessCatalog(target.environment.id, target.harness.id);
+        if (force) {
+          for (const target of toInspect) {
+            dependencies.runners.resetHarnessCatalogBackoff?.(environmentId, target.id);
+            const record = existingById.get(target.id);
+            if (record && record.catalog.status !== "ready") {
+              harnessCatalogs.clearPreservedReadyCatalog?.(target.id);
+              await dependencies.store.discardHarnessCatalog(environmentId, target.id);
+            } else {
+              harnessCatalogs.clearPreservedReadyCatalog?.(target.id, undefined, {
+                clearRetained: false,
+              });
+            }
+          }
+        }
         await inspectAndRecordHarnessCatalogs({
           catalogs: harnessCatalogs,
-          environmentId: target.environment.id,
+          environmentId,
           fresh: true,
-          harnesses: [target.harness],
+          harnesses: toInspect,
+          ...(force ? {} : { priority: "background" as const }),
           runners: dependencies.runners,
           signal: AbortSignal.any([context.signal, deadline]),
         });
@@ -2415,6 +2497,7 @@ export async function createHostServer(
           });
         }
         const harness = await dependencies.store.createHarnessInstance({
+          ...(command.accentColor === undefined ? {} : { accentColor: command.accentColor }),
           config: validatedHarnessSourceConfig(source, command.config),
           driverKind: command.driverKind,
           environmentId: environment.id,

@@ -100,18 +100,60 @@ export async function withAgent<T>(
 
 export async function cliOutput(launch: HarnessProcessLaunch, args: string[], signal: AbortSignal) {
   signal.throwIfAborted();
+  const timeout = AbortSignal.timeout(8_000);
   const child = spawnSupervised({
     ...launch,
     args,
-    signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+    signal: AbortSignal.any([signal, timeout]),
     stdin: "closed",
     maxOutputBytes: 1024 * 1024,
     abortGraceMs: 200,
   });
-  child.child.stderr.resume();
-  const [stdout, exit] = await Promise.all([collectStreamText(child.stdout), child.exited]);
+  const [stdout, stderr, exit] = await Promise.all([
+    collectStreamText(child.stdout),
+    collectStreamText(child.stderr).catch(() => ""),
+    child.exited,
+  ]);
   signal.throwIfAborted();
-  return { stdout, code: exit.code };
+  return { stdout, stderr, code: exit.code, timedOut: timeout.aborted };
+}
+
+export type CliJsonProbeResult =
+  | { readonly ok: true; readonly value: unknown }
+  | {
+      readonly ok: false;
+      readonly kind: "command-failed" | "invalid-json" | "timeout";
+      readonly code: number | null;
+      readonly detail: string;
+    };
+
+export async function cliJsonResult(
+  launch: HarnessProcessLaunch,
+  args: string[],
+  signal: AbortSignal,
+): Promise<CliJsonProbeResult> {
+  const { stdout, stderr, code, timedOut } = await cliOutput(launch, args, signal);
+  if (timedOut) {
+    return { ok: false, kind: "timeout", code, detail: `Command timed out: ${args.join(" ")}` };
+  }
+  if (code !== 0) {
+    const detail = (
+      stderr.trim() ||
+      stdout.trim() ||
+      `Exited with status ${code ?? "unknown"}`
+    ).slice(0, 400);
+    return { ok: false, kind: "command-failed", code, detail };
+  }
+  try {
+    return { ok: true, value: JSON.parse(stdout) };
+  } catch {
+    return {
+      ok: false,
+      kind: "invalid-json",
+      code,
+      detail: `Invalid JSON output from ${args.join(" ")}`,
+    };
+  }
 }
 
 export async function cliJson(
@@ -119,13 +161,8 @@ export async function cliJson(
   args: string[],
   signal: AbortSignal,
 ): Promise<unknown> {
-  const { stdout, code } = await cliOutput(launch, args, signal);
-  if (code !== 0) return;
-  try {
-    return JSON.parse(stdout);
-  } catch {
-    return undefined;
-  }
+  const result = await cliJsonResult(launch, args, signal);
+  return result.ok ? result.value : undefined;
 }
 
 export async function checkInstalledVersion(

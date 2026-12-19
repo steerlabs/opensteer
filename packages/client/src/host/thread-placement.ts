@@ -8,15 +8,20 @@ import {
   harnessDriverLabel,
   ModelSelectionSchema,
   sameProviderContinuationIdentity,
+  type HarnessAccentColor,
   type ModelSelection,
   type ProviderContinuationIdentity,
   type ThreadAccessMode,
 } from "@opensteer/core";
 import type {
+  HarnessCatalogCompleteness,
+  HarnessDefaultModelAlias,
   HarnessModelDescriptor,
   HarnessObservedConnection,
   HarnessSetupMethod,
   HarnessSourceDescriptor,
+  HarnessSubProvider,
+  HarnessUpdateRequiredModel,
 } from "@opensteer/protocol";
 
 type ThreadPlacementAvailability =
@@ -43,11 +48,19 @@ export interface ThreadPlacementOption {
    * silence, so a control reads null the same way: nothing is ruled out.
    */
   readonly accessModes: readonly ThreadAccessMode[] | null;
+  /** Optional user-chosen accent color for distinguishing accounts of the same engine. */
+  readonly accentColor?: HarnessAccentColor | null | undefined;
   /** The name the person gave this account of the engine. */
   readonly accountName: string;
   readonly available: boolean;
   readonly availability: ThreadPlacementAvailability;
+  /** ISO timestamp when this account's catalog was last observed by the Host, if ever. */
+  readonly capturedAt?: string | null | undefined;
+  /** Whether the engine reported a full catalog or a partial subset (e.g. one backend failed). */
+  readonly completeness?: HarnessCatalogCompleteness | undefined;
   readonly continuationIdentity: ProviderContinuationIdentity | null;
+  /** Optional dynamic "Default (<model>)" alias declared by the engine (e.g. fx, kiro). */
+  readonly defaultAlias?: HarnessDefaultModelAlias | null | undefined;
   /** Whether nothing-chosen defaults may use it; only an explicit `false` says no. */
   readonly automaticEligible?: boolean;
   /** The account new Threads and freshly picked models use for this engine here. */
@@ -61,9 +74,13 @@ export interface ThreadPlacementOption {
   /** Host-authoritative permission for signing this engine in on this exact work location. */
   readonly harnessAuthenticationAllowed: boolean;
   readonly harnessInstanceId: string;
+  /** ISO timestamp when this account last produced a ready catalog, if ever. */
+  readonly lastReadyAt?: string | null | undefined;
   readonly models: readonly HarnessModelDescriptor[];
   readonly observedConnections: readonly HarnessObservedConnection[];
   readonly modelSelection: ModelSelection;
+  /** True when the listed models are retained from the last good catalog during a transient error. */
+  readonly retained?: boolean | undefined;
   /**
    * The provider refused this account's sign-in though its computer still reads it ready: a run
    * there fails until a sign-in or a run proves otherwise, so it is no account to move work to.
@@ -79,6 +96,10 @@ export interface ThreadPlacementOption {
    */
   readonly source: HarnessSourceDescriptor | null;
   readonly sourceId: string;
+  /** Sub-providers declared by multi-backend or multi-lab engines (including signed-out ones). */
+  readonly subProviders?: readonly HarnessSubProvider[] | undefined;
+  /** Newer models advertised by the manifest that require upgrading the engine CLI first. */
+  readonly updateRequiredModels?: readonly HarnessUpdateRequiredModel[] | undefined;
   readonly whereLabel: string;
 }
 
@@ -247,7 +268,16 @@ function placementOption(
   const catalog = environment.harnessCatalogs.find(
     (candidate) => candidate.harnessInstanceId === harness.id,
   );
+  const catalogSubProviders =
+    catalog && "subProviders" in catalog && Array.isArray(catalog.subProviders)
+      ? catalog.subProviders
+      : [];
+  const catalogUpdateRequiredModels =
+    catalog?.status === "ready" && Array.isArray(catalog.updateRequiredModels)
+      ? catalog.updateRequiredModels
+      : [];
   const base = {
+    accentColor: harness.accentColor ?? null,
     accessModes:
       advertised && advertised.readiness !== "unavailable" ? advertised.accessModes : null,
     accountName: accountDisplayName({
@@ -258,7 +288,11 @@ function placementOption(
     ...(harness.automaticEligible === undefined
       ? {}
       : { automaticEligible: harness.automaticEligible }),
+    capturedAt: catalog?.capturedAt ?? null,
+    completeness:
+      catalog?.status === "ready" ? (catalog.completeness ?? "complete") : ("complete" as const),
     continuationIdentity: null,
+    defaultAlias: catalog?.status === "ready" ? (catalog.defaultAlias ?? null) : null,
     defaultAccount: harness.isDefault,
     driverKind: harness.driverKind,
     engineName: harnessDriverLabel(harness.driverKind),
@@ -266,12 +300,16 @@ function placementOption(
     environmentKind: environment.kind,
     harnessAuthenticationAllowed: environment.harnessAuthenticationAllowed,
     harnessInstanceId: harness.id,
+    lastReadyAt: catalog?.lastReadyAt ?? null,
+    retained: catalog?.status === "ready" && catalog.retained === true,
     ...(harness.reportedSignedOut ? { reportedSignedOut: true } : {}),
     setupAvailable: false,
     observedConnections: [],
     setupMethods: [],
     source,
     sourceId: harness.sourceId,
+    subProviders: catalogSubProviders,
+    updateRequiredModels: catalogUpdateRequiredModels,
     whereLabel: workLocationLabel(environment, localRunner),
   } as const;
   const unavailableSelection = ModelSelectionSchema.parse({
@@ -372,6 +410,9 @@ function placementOption(
     models: catalog.models,
   });
   if (runnableModels.length === 0) {
+    const allModelsUnavailable =
+      catalog.models.length > 0 &&
+      catalog.models.every((model) => Boolean(model.unavailableReason));
     return {
       ...base,
       availability: "unavailable",
@@ -379,7 +420,11 @@ function placementOption(
       // A size only the person can supply is a setting to visit, not a fault.
       detail: catalog.models.some((model) => model.needsContextWindow)
         ? "Its models need a context size. Add one in AI services on the web or desktop app."
-        : (catalog.models[0]?.unavailableReason ?? "This AI engine did not report any models"),
+        : catalogUpdateRequiredModels.length > 0
+          ? `Update ${base.engineName} to use its newer models.`
+          : allModelsUnavailable
+            ? catalog.models[0]!.unavailableReason!
+            : (catalog.detail ?? "This AI engine did not report any models"),
       models: catalog.models,
       observedConnections: catalog.connections,
       setupAvailable: catalog.setupMethods.length > 0,
@@ -393,6 +438,7 @@ function placementOption(
     available: true,
     continuationIdentity: catalog.continuationIdentity,
     detail:
+      (catalog.retained ? catalog.detail : undefined) ??
       advertised?.note ??
       (advertised?.readiness === "runtime-check" ? "Checked when work starts" : "Ready"),
     models: runnableModels,

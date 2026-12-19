@@ -8,9 +8,9 @@ import { useNavigation } from "@react-navigation/native";
 import type { ReactNode } from "react";
 import { useMobileState } from "../ui/mobile-client-context.js";
 import { AiSettingsForm } from "./settings-ai-form.js";
-import { useAiAccounts } from "./settings-ai-accounts.js";
+import { useAiAccounts, type AiSettingsAccounts } from "./settings-ai-accounts.js";
 import { useBackgroundModels } from "./settings-background-models.js";
-import type { AiAccountsForm, BackgroundModelsForm } from "./settings-form.types.js";
+import type { BackgroundModelsForm } from "./settings-form.types.js";
 import { SettingsPageLayout } from "./settings-page-layout.js";
 import { useShowTab } from "../tabs/viewer-open.js";
 export function AiSettingsController(): ReactNode {
@@ -24,10 +24,18 @@ export function AiSettingsController(): ReactNode {
   const modelAccess = useModelAccess(hostClient);
   const form = (
     backgroundModels: BackgroundModelsForm | null,
-    aiAccounts: AiAccountsForm | null,
+    aiAccounts: AiSettingsAccounts | null,
   ) => (
     <AiSettingsForm
-      aiAccounts={aiAccounts}
+      aiAccounts={
+        aiAccounts && {
+          ...aiAccounts,
+          onAddComputer: () => {
+            if (selection.deploymentId)
+              navigation.navigate("SettingsDevices", { deploymentId: selection.deploymentId });
+          },
+        }
+      }
       modelAccess={modelAccess}
       {...(hostClient ? { idleCompaction, usageLimitRecovery } : {})}
       onChooseModel={() => {
@@ -54,7 +62,7 @@ export function AiSettingsController(): ReactNode {
 function WithHost(props: {
   readonly children: (
     backgroundModels: BackgroundModelsForm | null,
-    aiAccounts: AiAccountsForm,
+    aiAccounts: AiSettingsAccounts,
   ) => ReactNode;
   readonly deploymentId: string | null;
   readonly host: HostClient;

@@ -18,6 +18,7 @@ import {
   ExecutionEnvironmentKindSchema,
   EnvironmentIdSchema,
   ExecutionPreferencesViewSchema,
+  HarnessAccentColorSchema,
   HarnessInstanceStateKindSchema,
   HarnessRuntimeRevisionSchema,
   IdentityConfigSchema,
@@ -63,6 +64,7 @@ export const HostBootstrapEnvironmentSchema = z.object({
 });
 
 export const HostBootstrapHarnessSchema = z.object({
+  accentColor: HarnessAccentColorSchema.nullable().optional(),
   modelSettings: HarnessModelSettingsMapViewSchema.optional(),
   config: z.unknown(),
   driverKind: z.string().min(1),

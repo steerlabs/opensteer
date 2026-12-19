@@ -134,6 +134,8 @@ describe("Expo engine/account/model journeys", () => {
       runQueue: [],
       executionPreferences: {
         accessMode: auto ? "auto" : "approval-required",
+        favorites: [],
+        hiddenModels: [],
         history: history.map((choice) => ExecutionSelectionSchema.parse(choice)),
       },
       threads: [
@@ -672,6 +674,10 @@ describe("Expo engine/account/model journeys", () => {
     expect(remember).toHaveBeenCalledExactlyOnceWith({
       selection: expect.objectContaining({ harnessInstanceId: cursor.harnessInstanceId }),
     });
+    // Models with options keep the sheet open so options can be adjusted in place.
+    if (navigation.goBack.mock.calls.length === 0) {
+      await press("Done");
+    }
     expect(navigation.goBack).toHaveBeenCalled();
   });
 
@@ -1199,5 +1205,114 @@ describe("Expo engine/account/model journeys", () => {
       }),
     });
     expect(document.body.textContent).not.toContain("The selected model or account changed");
+  });
+
+  /** Counts the quiet looks at each computer, by the computer. */
+  function watchRefresh() {
+    const refresh = vi.fn(async (_input: { environmentId: string; force?: boolean }) => ({
+      data: {},
+      ok: true,
+    }));
+    Object.assign(mobile.hostClient!, {
+      refresh: async () => undefined,
+      rpc: { "harness.catalog.refresh": refresh },
+    });
+    return refresh;
+  }
+
+  it("looks again once at each manageable computer the sheet comes to", async () => {
+    const home = base.environments.find(({ kind }) => kind === "main")!;
+    const laptop = base.environments.find(({ name }) => name === "Alex's MacBook Pro")!;
+    await mount(true);
+    await act(async () => root!.unmount());
+    const refresh = watchRefresh();
+    const open = async (environmentId: string) =>
+      act(async () =>
+        root!.render(
+          <NewThreadScreen
+            route={{ params: { deploymentId: "test-deployment", environmentId } }}
+          />,
+        ),
+      );
+    const reopen = () =>
+      (root = createRoot(document.body.appendChild(document.createElement("div"))));
+    const asked = () => refresh.mock.calls.map(([input]) => input.environmentId);
+
+    reopen();
+    await open(home.id);
+    await open(laptop.id);
+    await open(home.id);
+    expect(asked()).toEqual([home.id, laptop.id]);
+    for (const [input] of refresh.mock.calls) expect(input).not.toHaveProperty("force");
+
+    // A sheet opened again is a new look.
+    await act(async () => root!.unmount());
+    reopen();
+    await open(home.id);
+    expect(asked()).toEqual([home.id, laptop.id, home.id]);
+
+    // Another person's computer is not theirs to check.
+    refresh.mockClear();
+    await act(async () => root!.unmount());
+    snapshot = {
+      ...snapshot,
+      environments: snapshot.environments.map((environment) => ({
+        ...environment,
+        harnessAuthenticationAllowed: false,
+      })),
+    };
+    reopen();
+    await open(home.id);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("shows what a blocked account needs on its computer, and none of it in a search", async () => {
+    await mount();
+    const refresh = watchRefresh();
+    const failed = (connected: boolean) =>
+      move({
+        ...snapshot,
+        environments: snapshot.environments.map((environment) => ({
+          ...environment,
+          connected: connected && environment.connected,
+          harnessCatalogs: environment.harnessCatalogs.map((catalog) =>
+            catalog.harnessInstanceId === codex.harnessInstanceId
+              ? {
+                  connections: [],
+                  detail: "Codex stopped answering",
+                  driverKind: catalog.driverKind,
+                  harnessInstanceId: catalog.harnessInstanceId,
+                  models: [],
+                  setupMethods: [],
+                  status: "error",
+                }
+              : catalog,
+          ),
+        })),
+      } as HostSnapshot);
+    await act(async () => failed(true));
+    const row = () => document.querySelector<HTMLButtonElement>('[aria-label="Try again, Main"]');
+    expect(row()?.textContent).toContain("Codex stopped answering");
+    refresh.mockClear();
+    await act(async () => row()!.click());
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ harnessInstanceId: codex.harnessInstanceId }),
+    );
+
+    const field = document.querySelector<HTMLInputElement>('[aria-label="Search all AIs"]')!;
+    const search = async (query: string) =>
+      act(async () => {
+        field.value = query;
+        field.dispatchEvent(new window.Event("input", { bubbles: true }));
+      });
+    await search(cursor.models[0]!.displayName);
+    expect(row()).toBeNull();
+    expect(document.body.textContent).not.toContain("Codex stopped answering");
+    await search("");
+    expect(row()).not.toBeNull();
+
+    await act(async () => failed(false));
+    expect(row()).toBeNull();
+    expect(document.body.textContent).toContain("This work location is not connected");
   });
 });

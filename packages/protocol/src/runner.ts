@@ -834,6 +834,42 @@ const HarnessModelOptionViewSchema = z.discriminatedUnion("type", [
   z.object(HarnessModelOptionSchema.options[1].shape),
 ]);
 
+export const HarnessSubProviderSchema = z.strictObject({
+  id: z.string().trim().min(1).max(100),
+  label: z.string().trim().min(1).max(120),
+  setupMethodId: z
+    .string()
+    .regex(/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/)
+    .max(100)
+    .optional(),
+  unavailableReason: z.string().trim().min(1).max(500).optional(),
+});
+export const HarnessSubProviderViewSchema = z.object(HarnessSubProviderSchema.shape);
+export type HarnessSubProvider = z.infer<typeof HarnessSubProviderSchema>;
+
+export const HarnessUpdateRequiredModelSchema = z.strictObject({
+  displayName: z.string().trim().min(1).max(120),
+  minVersion: z.string().trim().min(1).max(64),
+  modelId: ModelIdSchema,
+  providerId: ModelProviderIdSchema,
+  reason: z.string().trim().min(1).max(500),
+});
+export const HarnessUpdateRequiredModelViewSchema = z.object(
+  HarnessUpdateRequiredModelSchema.shape,
+);
+export type HarnessUpdateRequiredModel = z.infer<typeof HarnessUpdateRequiredModelSchema>;
+
+export const HarnessDefaultModelAliasSchema = z.strictObject({
+  label: z.string().trim().min(1).max(160),
+  modelId: ModelIdSchema,
+  providerId: ModelProviderIdSchema,
+});
+export const HarnessDefaultModelAliasViewSchema = z.object(HarnessDefaultModelAliasSchema.shape);
+export type HarnessDefaultModelAlias = z.infer<typeof HarnessDefaultModelAliasSchema>;
+
+export const HarnessCatalogCompletenessSchema = z.enum(["complete", "partial"]);
+export type HarnessCatalogCompleteness = z.infer<typeof HarnessCatalogCompletenessSchema>;
+
 export const HarnessModelDescriptorSchema = z.strictObject({
   /**
    * Whether this model reads images. Absent means the engine's own catalog
@@ -842,10 +878,14 @@ export const HarnessModelDescriptorSchema = z.strictObject({
    * so a tool that has one describes it in words instead.
    */
   acceptsImages: z.boolean().optional(),
+  /** Search aliases (e.g., short lab slugs like "opus", "sonnet", "spark"). */
+  aliases: z.array(z.string().trim().min(1).max(120)).max(24).optional(),
   contextWindow: z.number().int().positive().max(10_000_000).optional(),
   description: z.string().trim().min(1).max(500).optional(),
   displayName: z.string().trim().min(1).max(120),
   isDefault: z.boolean(),
+  /** Legacy / superseded model folded behind "Show more" unless selected or searched. */
+  isLegacy: z.boolean().optional(),
   maxOutputTokens: z.number().int().positive().max(10_000_000).optional(),
   modelId: ModelIdSchema,
   /**
@@ -857,6 +897,12 @@ export const HarnessModelDescriptorSchema = z.strictObject({
   needsContextWindow: z.literal(true).optional(),
   options: z.array(HarnessModelOptionSchema).max(16),
   providerId: ModelProviderIdSchema,
+  /** ISO date or timestamp; clients derive a 7-day "New" badge deterministically. */
+  releasedAt: z.iso.date().or(IsoDateTimeSchema).optional(),
+  /** Compact display label for tight picker pills. */
+  shortName: z.string().trim().min(1).max(80).optional(),
+  /** References `catalog.subProviders[].id` for grouped multi-backend catalogs. */
+  subProviderId: z.string().trim().min(1).max(100).optional(),
   unavailableReason: z.string().trim().min(1).max(500).optional(),
 });
 export const HarnessModelDescriptorViewSchema = z.object({
@@ -1215,7 +1261,9 @@ const HarnessSetupCatalogViewFields = {
 export const HarnessInstanceCatalogSchema = z.discriminatedUnion("status", [
   z.strictObject({
     ...HarnessSetupCatalogFields,
+    completeness: HarnessCatalogCompletenessSchema.default("complete"),
     continuationIdentity: ProviderContinuationIdentitySchema,
+    defaultAlias: HarnessDefaultModelAliasSchema.optional(),
     driverKind: HarnessIdSchema,
     harnessInstanceId: HarnessInstanceIdSchema,
     lightModel: DelegationModelChoiceSchema.optional(),
@@ -1225,6 +1273,7 @@ export const HarnessInstanceCatalogSchema = z.discriminatedUnion("status", [
      * sign-in. The Home consumes this proof before storing the catalog. */
     signInAgeMs: z.int().nonnegative().optional(),
     steering: z.boolean().default(false),
+    subProviders: z.array(HarnessSubProviderSchema).max(64).default([]),
     /**
      * Projected continuation keys this profile's native session store answered
      * under before. They exist only so a Host can move Threads pinned to a
@@ -1234,6 +1283,7 @@ export const HarnessInstanceCatalogSchema = z.discriminatedUnion("status", [
       .array(ProviderContinuationIdentitySchema.shape.continuationKey)
       .max(256)
       .default([]),
+    updateRequiredModels: z.array(HarnessUpdateRequiredModelSchema).max(64).default([]),
     detail: z.string().trim().min(1).max(500).optional(),
   }),
   z.strictObject({
@@ -1242,6 +1292,7 @@ export const HarnessInstanceCatalogSchema = z.discriminatedUnion("status", [
     harnessInstanceId: HarnessInstanceIdSchema,
     models: z.array(HarnessModelDescriptorSchema).max(0),
     status: z.literal("authentication-required"),
+    subProviders: z.array(HarnessSubProviderSchema).max(64).default([]),
     detail: z.string().trim().min(1).max(500),
   }),
   z.strictObject({
@@ -1259,6 +1310,7 @@ export const HarnessInstanceCatalogSchema = z.discriminatedUnion("status", [
     harnessInstanceId: HarnessInstanceIdSchema,
     models: z.array(HarnessModelDescriptorSchema).max(0),
     status: z.enum(["unavailable", "error"]),
+    subProviders: z.array(HarnessSubProviderSchema).max(64).default([]),
     detail: z.string().trim().min(1).max(500),
   }),
 ]);
@@ -1267,20 +1319,29 @@ export const HarnessInstanceCatalogViewSchema = z.discriminatedUnion("status", [
     ...HarnessInstanceCatalogSchema.options[0].shape,
     ...HarnessSetupCatalogViewFields,
     capturedAt: IsoDateTimeSchema.optional(),
+    completeness: HarnessCatalogCompletenessSchema.default("complete"),
     continuationIdentity: ProviderContinuationIdentityViewSchema,
+    defaultAlias: HarnessDefaultModelAliasViewSchema.optional(),
+    lastReadyAt: IsoDateTimeSchema.optional(),
     lightModel: DelegationModelChoiceSchema.strip().optional(),
     models: z.array(HarnessModelDescriptorViewSchema).min(1).max(maxHarnessModelsPerCatalog),
+    retained: z.boolean().optional(),
+    subProviders: z.array(HarnessSubProviderViewSchema).max(64).default([]),
+    updateRequiredModels: z.array(HarnessUpdateRequiredModelViewSchema).max(64).default([]),
   }),
   z.object({
     ...HarnessInstanceCatalogSchema.options[1].shape,
     ...HarnessSetupCatalogViewFields,
     capturedAt: IsoDateTimeSchema.optional(),
+    lastReadyAt: IsoDateTimeSchema.optional(),
     models: z.array(HarnessModelDescriptorViewSchema).max(0),
+    subProviders: z.array(HarnessSubProviderViewSchema).max(64).default([]),
   }),
   z.object({
     ...HarnessInstanceCatalogSchema.options[2].shape,
     capturedAt: IsoDateTimeSchema.optional(),
     connections: z.array(HarnessObservedConnectionViewSchema).max(0).default([]),
+    lastReadyAt: IsoDateTimeSchema.optional(),
     models: z.array(HarnessModelDescriptorViewSchema).max(0),
     setupMethods: z.array(HarnessSetupMethodViewSchema).max(0).default([]),
   }),
@@ -1288,7 +1349,9 @@ export const HarnessInstanceCatalogViewSchema = z.discriminatedUnion("status", [
     ...HarnessInstanceCatalogSchema.options[3].shape,
     ...HarnessSetupCatalogViewFields,
     capturedAt: IsoDateTimeSchema.optional(),
+    lastReadyAt: IsoDateTimeSchema.optional(),
     models: z.array(HarnessModelDescriptorViewSchema).max(0),
+    subProviders: z.array(HarnessSubProviderViewSchema).max(64).default([]),
   }),
 ]);
 export type HarnessInstanceCatalog = z.infer<typeof HarnessInstanceCatalogSchema>;
@@ -2205,6 +2268,8 @@ export const RunnerChallengeSchema = z.object({
   usageWindowProviderIds: z.literal(true).optional(),
   /** Advertised by Hosts whose strict `runner.harness-catalog` schema accepts `reconciled`. */
   harnessCatalogReconciled: z.literal(true).optional(),
+  /** Advertised by Hosts whose strict catalog schema accepts v2 fields (`subProviders`, `updateRequiredModels`, `completeness`, `defaultAlias`, and model metadata). */
+  harnessCatalogV2: z.literal(true).optional(),
   /** Older Hosts strictly parse catalogs and cannot accept sign-in evidence. */
   catalogSignInAge: z.literal(true).optional(),
   /** Allows the Runner to refresh engine details on the existing connection. */

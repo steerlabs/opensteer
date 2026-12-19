@@ -1077,86 +1077,751 @@ label.machine-access__grant-head {
   font-size: var(--text-md);
 }
 
-.settings-ai-engine-form {
-  display: grid;
-  gap: 14px;
-}
-
-.settings-ai-engine-form__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-/* ---- AI engines ----
-   Each engine is its own card: its name over one status line, and Add
-   account always in the same place. Its accounts line up under the name. The
-   engines this computer could install fold into one quiet line at the end. */
-.settings-engines {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-10);
-}
-
-.settings-layout .settings-group--plain:has(> .settings-preferences > .settings-engines) {
-  gap: var(--space-8);
-}
-
-/* Every card here (an engine, the model servers, the engines to install)
-   shares one geometry: a mark, then everything else lined up with the name. */
-.settings-engine,
-.settings-engines__more {
-  --engine-mark: 32px;
-  --engine-indent: calc(var(--space-16) + var(--engine-mark) + var(--space-12));
-}
-
-.settings-engine__head {
+/* ---- AI accounts ----
+   The computer on top, its engines and accounts in a list, and the open one
+   beside them. Where there is no room for both, the list and what it opened
+   take turns. */
+.ai-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-10) var(--space-12);
-  padding: var(--space-14) var(--space-16);
+  justify-content: space-between;
+  gap: var(--space-8) var(--space-16);
 }
 
-.settings-engine__mark {
+.ai-bar__computers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.ai-computer {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+  min-height: var(--control-height);
+  padding: 0 var(--space-12);
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+button.ai-computer:hover {
+  background-color: var(--fill-quiet);
+  color: var(--text);
+}
+
+.ai-computer[aria-pressed="true"] {
+  border-color: var(--rim-selected);
+  background: var(--sheen) var(--fill-plate-hover);
+  box-shadow: var(--edge-plate);
+  color: var(--text);
+}
+
+.ai-computer--only {
+  margin: 0;
+  padding: 0;
+}
+
+.ai-computer__note {
+  margin-inline-start: calc(var(--space-6) * -1);
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.ai-computer__note:empty {
+  display: none;
+}
+
+.ai-bar__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+  margin-inline-start: auto;
+}
+
+.ai-bar__checked {
+  margin-inline-end: var(--space-6);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.ai-workbench {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-24);
+}
+
+.ai-rail {
+  position: sticky;
+  top: var(--space-16);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  min-width: 0;
+}
+
+.ai-rail ul,
+.ai-servers,
+.ai-backends,
+.ai-models__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ai-rail__group--apart {
+  padding-top: var(--space-12);
+  border-top: 1px solid var(--line);
+}
+
+.ai-rail__label {
+  margin: 0;
+  padding: 0 var(--space-8) var(--space-4);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.ai-rail__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ai-rail__head > .icon-btn {
+  color: var(--muted);
+}
+
+.ai-rail__item {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-8);
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-height);
+  padding: 0 var(--space-8);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  text-align: left;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.ai-rail__item:hover {
+  background-color: var(--fill-quiet);
+  color: var(--text);
+}
+
+.ai-rail__item[aria-current="true"] {
+  border-color: var(--rim-selected);
+  background: var(--sheen) var(--fill-plate-hover);
+  box-shadow: var(--edge-plate);
+  color: var(--text);
+}
+
+.ai-rail__item--head {
+  color: var(--text);
+  font-weight: var(--weight-bold);
+}
+
+.ai-rail__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-mark {
   display: grid;
   place-items: center;
-  width: var(--engine-mark);
-  height: var(--engine-mark);
+  width: 18px;
+  height: 18px;
   flex: none;
-  border: 1px solid var(--rim-plate);
-  border-radius: var(--radius-sm);
-  background: var(--fill-quiet);
   color: var(--text-soft);
 }
 
-.settings-engine__mark svg {
+.ai-mark svg,
+.ai-mark img {
   width: 16px;
   height: 16px;
 }
 
-.settings-engine__heading {
+/* The account's color sits in the column its engine's mark opens. */
+.accent-dot {
+  width: 8px;
+  height: 8px;
+  margin: 0 5px;
+  flex: none;
+  border-radius: var(--radius-full);
+}
+
+.accent-dot[data-accent] {
+  background: var(--accent);
+}
+
+[data-accent="ember"] {
+  --accent: var(--ember);
+}
+
+[data-accent="blue"] {
+  --accent: var(--blue);
+}
+
+[data-accent="green"] {
+  --accent: var(--green);
+}
+
+[data-accent="amber"] {
+  --accent: var(--amber);
+}
+
+[data-accent="violet"] {
+  --accent: color-mix(in srgb, var(--tab-group-purple) 75%, var(--text-soft));
+}
+
+[data-accent="rose"] {
+  --accent: color-mix(in srgb, var(--tab-group-pink) 75%, var(--text-soft));
+}
+
+[data-accent="teal"] {
+  --accent: color-mix(in srgb, var(--tab-group-cyan) 75%, var(--text-soft));
+}
+
+[data-accent="slate"] {
+  --accent: color-mix(in srgb, var(--tab-group-grey) 75%, var(--text-soft));
+}
+
+.accent-swatches {
   display: flex;
-  flex: 1 1 14rem;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.accent-swatch {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-full);
+}
+
+.accent-swatch::before {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  content: "";
+}
+
+.accent-swatch:hover:not(:disabled) {
+  background-color: var(--fill-quiet);
+}
+
+/* Drawn from the dot, so it stays round however tall the touch target is. */
+.accent-swatch[aria-pressed="true"]::before {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.accent-swatch:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+/* A state in a word or two. Ready needs no word beside a name: the dot says it. */
+.ai-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-normal);
+}
+
+.ai-status--warn {
+  color: var(--amber-text);
+}
+
+.ai-status--bad {
+  color: var(--red-text);
+}
+
+.ai-status--accent {
+  color: var(--ember-bright);
+}
+
+.ai-rail .ai-status--ok .ai-status__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.ai-detail {
+  min-width: 0;
+}
+
+.ai-detail__back {
+  display: none;
+}
+
+.ai-detail__body {
+  display: flex;
   flex-direction: column;
+  gap: var(--space-20);
+  min-width: 0;
+  padding: var(--space-20);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-md);
+  background: var(--sheen) var(--fill-match);
+  box-shadow: var(--edge-sheet);
+}
+
+.ai-detail__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+}
+
+.ai-detail__head > .ai-mark {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-sm);
+  background: var(--fill-quiet);
+}
+
+.ai-detail__head > .ai-mark svg,
+.ai-detail__head > .ai-mark img {
+  width: 18px;
+  height: 18px;
+}
+
+.ai-detail__heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.ai-detail__title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.ai-detail__title-row > .icon-btn {
+  color: var(--muted);
+}
+
+.ai-detail__title {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: var(--display-xs);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.015em;
+}
+
+/* Where focus waits when something opens: nothing to press, so no ring. */
+.ai-detail__title:focus {
+  outline: none;
+}
+
+.ai-detail__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-10);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+.ai-detail__facts .ai-status {
+  font-size: inherit;
+}
+
+.ai-detail__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.ai-detail__rename {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.ai-detail__rename .text-input {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+
+.ai-detail__color {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8) var(--space-16);
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+}
+
+.ai-detail__confirm,
+.ai-detail__notice {
+  align-items: center;
+}
+
+.ai-detail__confirm {
+  flex-wrap: wrap;
+}
+
+.ai-detail__confirm > :first-child {
+  flex: 1 1 16rem;
+}
+
+.ai-detail__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  min-width: 0;
+  padding-top: var(--space-16);
+  border-top: 1px solid var(--line);
+}
+
+.ai-detail__section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  min-height: var(--control-height-sm);
+}
+
+.ai-detail__section-head h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+}
+
+.ai-detail__count {
+  margin-inline-start: var(--space-2);
+  color: var(--muted);
+  font-weight: var(--weight-normal);
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-detail__section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.ai-detail__start {
+  align-self: flex-start;
+}
+
+.ai-sign-in p,
+.ai-connection p,
+.ai-usage__out {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  overflow-wrap: anywhere;
+}
+
+.ai-sign-in {
+  display: grid;
+  gap: var(--space-12);
+}
+
+.ai-sign-in__ways {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.ai-connection {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-12);
+}
+
+.ai-connection p {
+  display: grid;
   gap: var(--space-2);
   min-width: 0;
 }
 
-.settings-engine__title {
-  margin: 0;
+.ai-connection p > strong {
   color: var(--text);
-  font-size: var(--text-2xl);
-  font-weight: var(--weight-bold);
+  font-weight: var(--weight-medium);
 }
 
-/* Where focus waits while a step runs: nothing to press, so no ring. */
-.settings-engine__title:focus,
-.settings-engines__installable .card__row-title:focus {
-  outline: none;
+.ai-connection p > span {
+  color: var(--muted);
+  font-size: var(--text-md);
 }
 
-/* The state, the one version in use and at most one step, read as one line. */
+.ai-connection > .btn {
+  flex: none;
+}
+
+.ai-connection .ai-connection__bad {
+  color: var(--red-text);
+}
+
+.ai-connection__who {
+  display: grid;
+  flex: 1;
+  gap: var(--space-10);
+  min-width: 0;
+}
+
+.ai-usage {
+  display: grid;
+  gap: var(--space-8);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-usage > div {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-12);
+}
+
+.ai-usage dt {
+  color: var(--text-soft);
+}
+
+/* One measure for every window, so the bars compare and the words line up. */
+.ai-usage dd {
+  display: grid;
+  grid-template-columns: minmax(3rem, 14rem) 13.5rem;
+  align-items: center;
+  gap: var(--space-4) var(--space-12);
+  margin: 0;
+}
+
+.ai-backends {
+  display: grid;
+  gap: var(--space-8);
+}
+
+.ai-backends li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+.ai-backends strong {
+  color: var(--text-soft);
+  font-weight: var(--weight-medium);
+}
+
+.ai-servers {
+  display: grid;
+}
+
+.ai-servers > li {
+  align-items: center;
+  padding: var(--space-12) 0;
+  border-top: 1px solid var(--line);
+}
+
+.ai-servers__empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-16);
+  margin: 0;
+  padding-top: var(--space-16);
+  border-top: 1px solid var(--line);
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+}
+
+p.ai-servers__empty {
+  justify-content: flex-start;
+  gap: var(--space-8);
+}
+
+.ai-servers__empty p {
+  margin: 0;
+  max-width: 46ch;
+}
+
+.ai-servers__empty > .btn {
+  flex: none;
+}
+
+/* ---- An account's models ---- */
+.ai-search {
+  position: relative;
+  display: block;
+}
+
+.ai-search > svg {
+  position: absolute;
+  top: 50%;
+  left: var(--space-10);
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.ai-search > .text-input {
+  width: 100%;
+  padding-inline-start: calc(var(--space-10) * 2 + 14px);
+}
+
+.ai-models {
+  display: grid;
+  gap: var(--space-12);
+}
+
+.ai-models__group h4 {
+  margin: 0 0 var(--space-4);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.ai-models__empty,
+.add-account__none {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+.ai-models__more {
+  justify-self: start;
+  min-height: var(--control-height-sm);
+  color: var(--text-soft);
+  font-size: var(--text-md);
+}
+
+.ai-models__more:hover {
+  color: var(--text);
+}
+
+.ai-model {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: 34px;
+}
+
+.ai-model + .ai-model {
+  border-top: 1px solid var(--line);
+}
+
+.ai-model__body {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-8);
+  min-width: 0;
+}
+
+.ai-model__name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-lg);
+  text-overflow: ellipsis;
+}
+
+.ai-model__note {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.ai-model.is-hidden .ai-model__name {
+  color: var(--muted);
+}
+
+.ai-model__star,
+.eye-toggle {
+  color: var(--muted-dim);
+}
+
+.ai-model__star {
+  margin-inline-start: calc(var(--space-6) * -1);
+}
+
+.ai-model__star[aria-pressed="true"] {
+  color: var(--ember);
+}
+
+.ai-model__star[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+
+/* The same eye, struck through while it is closed. */
+.eye-toggle {
+  position: relative;
+}
+
+.eye-toggle[aria-pressed="true"]::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 17px;
+  height: 1.5px;
+  border-radius: var(--radius-full);
+  background: currentColor;
+  content: "";
+  transform: translate(-50%, -50%) rotate(-45deg);
+}
+
+.ai-pill {
+  padding: 0 var(--space-6);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-full);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.ai-pill--new {
+  border-color: var(--ember-line);
+  background: var(--ember-wash);
+  color: var(--ember-bright);
+}
+
+/* ---- An engine's version and the step that changes it ---- */
 .settings-engine__status {
   display: flex;
   flex-wrap: wrap;
@@ -1164,7 +1829,7 @@ label.machine-access__grant-head {
   gap: var(--space-4) var(--space-8);
   min-height: var(--control-height-sm);
   color: var(--text-soft);
-  font-size: var(--text-md);
+  font-size: var(--text-lg);
 }
 
 .settings-engine__dot {
@@ -1181,6 +1846,10 @@ label.machine-access__grant-head {
 
 .settings-engine__dot--accent {
   background: var(--ember);
+}
+
+.settings-engine__dot--warn {
+  background: var(--amber);
 }
 
 .settings-engine__dot--bad {
@@ -1205,8 +1874,7 @@ label.machine-access__grant-head {
   overflow-wrap: anywhere;
 }
 
-/* A status line's step: small and round, warm only when something new is
-   waiting or a step failed, so it never competes with Add account. */
+/* Small and round, warm only when something new is waiting or a step failed. */
 .settings-engine__chip {
   display: inline-flex;
   align-items: center;
@@ -1248,17 +1916,11 @@ label.machine-access__grant-head {
   opacity: 0.45;
 }
 
-.settings-engine__add {
-  flex: none;
-  margin-left: auto;
-}
-
-/* What went wrong and how to do it by hand: under the name, and only there
-   when there is something to say. */
+/* What went wrong and how to do it by hand, there only when there is
+   something to say. */
 .settings-engine__notes {
   display: grid;
   gap: var(--space-10);
-  padding: 0 var(--space-16) var(--space-14) var(--engine-indent);
 }
 
 .settings-engine__notes > [hidden] {
@@ -1310,193 +1972,40 @@ label.machine-access__grant-head {
   padding: 0 var(--space-12) var(--space-8);
 }
 
-.settings-engine__empty {
-  margin: 0;
-  padding: var(--space-12) var(--space-16) var(--space-14) var(--engine-indent);
-  border-top: 1px solid var(--line);
-  color: var(--muted-dim);
-  font-size: var(--text-md);
-  overflow-wrap: anywhere;
-}
-
-/* Accounts sit under the engine's name, one hairline apart. */
-.settings-layout .settings-engine > .card__row {
-  min-height: var(--touch-target);
-  padding-block: var(--space-8);
-  padding-inline-start: var(--engine-indent);
-  border-top: 1px solid var(--line);
-}
-
-.settings-engine .settings-account .card__row-body {
-  flex-direction: row;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: var(--space-4) var(--space-12);
-}
-
-.settings-engine .settings-account .card__row-title {
-  font-size: var(--text-lg);
-  overflow-wrap: anywhere;
-}
-
-.settings-engine .settings-account .card__row-detail {
-  min-width: 0;
-  margin-left: auto;
-}
-
-.settings-engine .settings-account:has(.usage-meter) .card__row-detail {
-  flex-basis: 100%;
-}
-
-.settings-engine > .card__form {
-  padding-inline-start: var(--engine-indent);
-  border-top: 1px solid var(--line);
-}
-
-/* Engines this computer could install: one quiet line, opened on request. */
-.settings-engines__more {
-  border-style: dashed;
-  background: transparent;
-  box-shadow: none;
-}
-
-.settings-engines__toggle {
+.ai-updates {
   display: flex;
   align-items: center;
-  gap: var(--space-12);
-  width: 100%;
-  min-height: var(--touch-target);
-  padding: var(--space-12) var(--space-16);
+  justify-content: space-between;
+  gap: var(--space-16);
   color: var(--text-soft);
   font-size: var(--text-lg);
-  text-align: left;
-  transition: background-color var(--duration-fast) var(--ease-out);
 }
 
-.settings-engines__toggle:hover {
-  background-color: var(--fill-quiet);
-}
-
-.settings-engines__toggle:focus-visible {
-  outline-offset: -2px;
-}
-
-.settings-engines__toggle-text {
-  display: flex;
-  flex: 1;
-  flex-wrap: wrap;
-  gap: var(--space-2) var(--space-8);
-  min-width: 0;
-}
-
-.settings-engines__toggle-names {
+.ai-updates p {
+  margin: var(--space-2) 0 0;
   color: var(--muted);
+  font-size: var(--text-md);
 }
 
-.settings-engines__toggle > svg {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  color: var(--muted);
-  transition: transform var(--duration-fast) var(--ease-out);
-}
-
-.settings-engines__toggle[aria-expanded="true"] > svg {
-  transform: rotate(90deg);
-}
-
-.settings-engines__installable {
-  border-top: 1px solid var(--line);
-}
-
-.settings-engines__installable .settings-engine__mark {
-  border-style: dashed;
-  background: transparent;
-  color: var(--muted);
-}
-
-.settings-engines__installable .card__row-detail {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-6);
-  white-space: normal;
-}
-
-.settings-engines__installable .card__row-actions .btn svg {
-  width: 13px;
-  height: 13px;
-}
-
-.settings-engines__command {
-  padding: 0 var(--space-16) var(--space-14) var(--engine-indent);
-}
-
-@media (max-width: 600px) {
-  .settings-engine,
-  .settings-engines__more {
-    --engine-indent: var(--space-16);
-  }
-}
-
-/* An account's detail is two facts stacked: who it signs in as and how much
-   plan is left, then how it came to be signed in. */
-.settings-account__facts {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  min-width: 0;
-}
-
-.settings-account__line {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.settings-account__origin {
-  color: var(--muted-dim);
-  font-size: var(--text-sm);
-}
-
-.settings-account .usage-meter {
-  max-width: 14rem;
-}
-
-.settings-account.is-just-added {
-  animation: account-added 2.4s var(--ease-out);
-}
-
-@keyframes account-added {
-  from {
-    background-color: var(--ember-wash);
-  }
-}
-
-.settings-row-menu__facts {
-  margin-top: var(--space-4);
-  padding: var(--space-8) var(--space-10) var(--space-4);
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
-.settings-row-menu__facts p {
-  margin: 0;
-}
-
-.settings-row-menu__facts p + p {
-  margin-top: var(--space-4);
-}
-
-/* "Add account": the source choice and its fields, one column. */
+/* "Add account": who it talks to, then what that source asks for. */
 .add-account {
   display: grid;
   gap: var(--space-14);
 }
 
-.add-account__sources {
+.add-account > .field__hint {
   margin: 0;
-  padding: 0;
+}
+
+.add-account__category {
+  margin: 0 0 var(--space-6);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.add-account .settings-choice-group,
+.add-account__agents {
   border: 1px solid var(--rim-plate);
   border-radius: var(--radius-md);
   overflow: hidden;
@@ -1504,25 +2013,168 @@ label.machine-access__grant-head {
   box-shadow: var(--edge-plate);
 }
 
-/* A legend draws on the fieldset's border by default; floated, it becomes the
-   first row of the list it introduces. */
-.add-account__sources legend {
-  float: left;
-  width: 100%;
-  padding: var(--space-10) var(--space-12) var(--space-4);
-}
-
-.add-account__sources .settings-choice {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-10);
+.add-account .settings-choice {
   padding: var(--space-10) var(--space-12);
-  cursor: pointer;
 }
 
-.add-account__sources .settings-choice + .settings-choice {
+.add-account .settings-choice + .settings-choice {
   border-top: 1px solid var(--line);
 }
+
+.add-account .settings-choice:focus-visible,
+.add-account__agent:focus-visible {
+  outline-offset: -2px;
+}
+
+.add-account__back {
+  margin-inline-end: auto;
+}
+
+.add-account__agents {
+  max-height: 236px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.add-account__agents[hidden] {
+  display: none;
+}
+
+.add-account__agent {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  width: 100%;
+  min-height: 36px;
+  padding: var(--space-4) var(--space-12);
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  text-align: left;
+}
+
+.add-account__agent + .add-account__agent {
+  border-top: 1px solid var(--line);
+}
+
+.add-account__agent:hover {
+  background-color: var(--fill-quiet);
+}
+
+.add-account__agent[aria-pressed="true"] {
+  background-color: var(--ember-wash);
+  color: var(--text);
+}
+
+.add-account__agent code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.add-account__agent > svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--ember);
+}
+
+/* The pane, not the window, decides: Settings is a dialog of its own width. */
+@container settings-pane (max-width: 640px) {
+  .ai-workbench {
+    display: block;
+  }
+
+  .ai-rail {
+    position: static;
+  }
+
+  .ai-workbench[data-opened] .ai-rail,
+  .ai-workbench:not([data-opened]) .ai-detail {
+    display: none;
+  }
+
+  .ai-rail__item {
+    min-height: var(--touch-target);
+  }
+
+  .ai-detail__back {
+    display: inline-flex;
+    margin: 0 0 var(--space-8) calc(var(--space-8) * -1);
+  }
+
+  .ai-bar__actions {
+    gap: 0;
+    margin-inline-start: calc(var(--space-10) * -1);
+  }
+
+  .ai-bar__checked {
+    margin-inline: var(--space-10) 0;
+  }
+
+  /* One row of computers, scrolled rather than stacked over the accounts. */
+  .ai-bar__computers {
+    flex-wrap: nowrap;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .ai-computer {
+    flex: none;
+  }
+}
+
+@container settings-pane (max-width: 420px) {
+  .ai-detail__body {
+    padding: var(--space-16) var(--space-14);
+  }
+
+  .ai-usage > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+  }
+
+  .ai-usage dd {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The name needs the room, and the line under it already says the engine. */
+  .ai-detail__head > .ai-mark {
+    display: none;
+  }
+
+  .ai-detail__color {
+    flex-wrap: wrap;
+  }
+}
+
+@media (pointer: coarse) {
+  .accent-swatches {
+    gap: 0;
+  }
+
+  .accent-swatch {
+    width: 34px;
+    height: 34px;
+  }
+
+  .accent-swatch::before {
+    width: 18px;
+    height: 18px;
+  }
+
+  .ai-computer,
+  .ai-rail__item,
+  .add-account__agent {
+    min-height: var(--touch-target);
+  }
+}
+
 /* A model server's models and the context size each runs with. The name
    leads and the size sits at the row's end, so a column of sizes reads down
    the right edge and a row still waiting on one stands out by its field. */
@@ -1624,7 +2276,7 @@ label.machine-access__grant-head {
   }
 }
 
-/* Per-row overflow menu for AI engine accounts. */
+/* An AI account's overflow menu. */
 .settings-row-menu {
   min-width: 200px;
 }
@@ -2121,19 +2773,6 @@ label.machine-access__grant-head {
 
   .option-row {
     padding: var(--space-12) var(--space-14);
-  }
-
-  /* An engine row's resting action is one icon button; keep it on the row
-     instead of wrapping to a mostly-empty second line. Confirm states carry
-     real buttons and stack like every other row. */
-  .settings-ai-engine-row:not(.is-confirming),
-  .settings-engine-updates {
-    flex-wrap: nowrap;
-  }
-
-  .settings-ai-engine-row:not(.is-confirming) .card__row-actions,
-  .settings-engine-updates .card__row-actions {
-    width: auto;
   }
 }
 
@@ -3126,25 +3765,6 @@ label.machine-access__grant-head {
 .settings-model-servers__choice {
   display: flex;
   width: 100%;
-}
-
-/* Nothing found, or nothing could be asked: what to do, then the one way to
-   try again. */
-.settings-model-servers__empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-12);
-}
-
-.settings-model-servers__empty p {
-  margin: 0;
-  max-width: 46ch;
-}
-
-/* A found server's line is what to do next, so it wraps rather than being cut. */
-.settings-model-server .settings-account__line {
-  white-space: normal;
 }
 
 /* A settings list that could not be loaded: its error, then Try again. */

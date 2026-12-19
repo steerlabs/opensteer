@@ -39,7 +39,14 @@ beforeAll(async () => {
 beforeEach(async () => {
   await owner.database
     .updateTable("personalSettings")
-    .set({ executionPreferences: { accessMode: "full-access", history: [] } })
+    .set({
+      executionPreferences: {
+        accessMode: "full-access",
+        favorites: [],
+        hiddenModels: [],
+        history: [],
+      },
+    })
     .execute();
 });
 afterAll(async () => {

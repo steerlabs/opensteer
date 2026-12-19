@@ -16,6 +16,7 @@ import {
 } from "@opensteer/core";
 import {
   assertFreshProviderSessionContext,
+  attachLabSubProviders,
   compatibleEndpointFailureDetail,
   CompatibleEndpointHttpError,
   compatibleEndpointHost,
@@ -406,6 +407,7 @@ export class OpencodeHarnessDriver implements HarnessDriver {
           status: "unavailable",
         };
       }
+      const grouped = attachLabSubProviders(models);
       return {
         connections: [
           {
@@ -417,7 +419,8 @@ export class OpencodeHarnessDriver implements HarnessDriver {
           },
         ],
         detail: `${opencodeConnectionLabel(source.label, config.baseUrl)} is ready`,
-        models,
+        models: grouped.models,
+        ...(grouped.subProviders.length > 0 ? { subProviders: grouped.subProviders } : {}),
         lightModel: opencodeLightModel(enabled, providerId, context.sourceId),
         setupMethods: opencodeSetupMethods(context.sourceId),
         workerEligibility: workerEligibility(apiKey === undefined ? "none" : "api-key"),

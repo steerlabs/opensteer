@@ -1,6 +1,6 @@
 import { workerEligibility, toolOutputWithImages } from "@opensteer/harness";
 import { backgroundLightModels, imageGenerationToolName } from "@opensteer/core";
-import { resolveLightModel } from "@opensteer/harness";
+import { attachLabSubProviders, resolveLightModel } from "@opensteer/harness";
 import { engineDiagnosticSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import { stat, mkdir, copyFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
@@ -299,6 +299,7 @@ export class CursorHarnessDriver implements HarnessDriver {
     const billingLabel = clampConnectionLabel(
       typeof about?.subscriptionTier === "string" ? about.subscriptionTier : undefined,
     );
+    const grouped = attachLabSubProviders(models);
     const result: HarnessInspectionResult = {
       connections: [
         {
@@ -314,8 +315,9 @@ export class CursorHarnessDriver implements HarnessDriver {
         },
       ],
       detail: `Cursor ${version} is signed in and ready`,
-      models,
-      lightModel: resolveLightModel(models, cursorLightModels),
+      models: grouped.models,
+      ...(grouped.subProviders.length > 0 ? { subProviders: grouped.subProviders } : {}),
+      lightModel: resolveLightModel(grouped.models, cursorLightModels),
       workerEligibility: workerEligibility("subscription"),
       status: "ready",
     };

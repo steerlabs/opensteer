@@ -4,7 +4,7 @@ import {
   type AccountSignInState,
   type AddAccountChoice,
 } from "@opensteer/client/host";
-import type { TabId } from "@opensteer/core";
+import type { HarnessAccentColor, TabId } from "@opensteer/core";
 import type { HarnessSetupMethod, HarnessSourceDescriptor } from "@opensteer/protocol";
 import { useFocusEffect } from "@react-navigation/native";
 import {
@@ -26,24 +26,21 @@ import {
   PrimaryButton,
   SecondaryButton,
 } from "../ui/primitives.js";
+import { sentence } from "../ui/sentence-parts.js";
 import { Sheet } from "../ui/sheet.js";
 import { SheetBar } from "../ui/sheet-bar.js";
 import { SheetScroll } from "../ui/sheet-scroll.js";
+import { Symbol } from "../ui/symbol.js";
 import { AddAccountFields, useAddAccountForm } from "./add-account-form.js";
-import { sentence } from "../ui/sentence-parts.js";
 
 const noSources: readonly HarnessSourceDescriptor[] = [];
 const noSubscribe = () => () => undefined;
 const noState = () => null;
 
-function alternativeLabel(method: HarnessSetupMethod): string {
-  return method.kind === "secret-input" ? "Use an API key instead" : `Use ${method.label} instead`;
-}
-
 export interface AccountSignInProps {
   /** Asked first, in this same sheet, when adding needs a choice or a field. */
   readonly choosing: {
-    readonly onContinue: (choice: AddAccountChoice) => void;
+    readonly onContinue: (choice: AddAccountChoice, accentColor: HarnessAccentColor | null) => void;
     readonly sources: readonly HarnessSourceDescriptor[];
   } | null;
   readonly flow: AccountSignInFlow | null;
@@ -130,17 +127,24 @@ function useAccountSignInView(props: AccountSignInProps): {
   const code = pending && pending.inputPrompt === undefined ? pending.userCode : null;
 
   const [opened, setOpened] = useState(false);
+  const [linkTaken, setLinkTaken] = useState(false);
   const [here, setHere] = useState(false);
   const [unopenedUrl, setUnopenedUrl] = useState<string | null>(null);
   const [value, setValue] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [secretShown, setSecretShown] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
+  const [linkFailed, setLinkFailed] = useState(false);
   const { copied, copy } = useCopy({ onFailure: () => setCopyFailed(true) });
+  const linkCopy = useCopy({ onFailure: () => setLinkFailed(true) });
 
   const methodId = signingIn?.methodId ?? null;
   useEffect(() => {
     setOpened(false);
+    setLinkTaken(false);
+    setLinkFailed(false);
     setHere(false);
+    setSecretShown(false);
     setUnopenedUrl(null);
     setValue("");
   }, [methodId]);
@@ -182,23 +186,31 @@ function useAccountSignInView(props: AccountSignInProps): {
   };
 
   const retry = flow ? <PrimaryButton label="Try again" onPress={() => flow.retry()} /> : null;
-  const alternatives =
-    flow && signingIn ? (
-      <>
-        {signingIn.methods
-          .filter((candidate) => candidate.methodId !== signingIn.methodId)
-          .map((candidate) => (
-            <SecondaryButton
-              key={candidate.methodId}
-              label={alternativeLabel(candidate)}
-              onPress={() => flow.chooseMethod(candidate.methodId)}
-            />
-          ))}
-        {props.onOtherSources ? (
-          <SecondaryButton label="Use another provider" onPress={props.onOtherSources} />
-        ) : null}
-      </>
-    ) : null;
+  /** For a browser this phone can't open: another profile, or another device. */
+  const copyLink = (url: string) => (
+    <>
+      <SecondaryButton
+        label={linkCopy.copied ? "Link copied" : "Copy sign-in link"}
+        onPress={() => {
+          setLinkFailed(false);
+          // Opened where this phone can't see it, so the page's answer is pasted here.
+          setLinkTaken(true);
+          setHere(true);
+          void linkCopy.copy(url);
+        }}
+      />
+      {linkFailed ? (
+        <View accessibilityLiveRegion="assertive" accessibilityRole="alert" style={styles.link}>
+          <AppText role="secondary" tone="danger">
+            Couldn’t copy. Select the link and copy it yourself.
+          </AppText>
+          <AppText role="secondary" selectable style={styles.linkText}>
+            {url}
+          </AppText>
+        </View>
+      ) : null}
+    </>
+  );
   const failure = signingIn?.error ?? (view?.kind === "failed" ? view.detail : null);
   const failed =
     failure === null ? null : <Notice detail={failure} title="Sign-in didn’t finish" />;
@@ -221,7 +233,8 @@ function useAccountSignInView(props: AccountSignInProps): {
         disabled={!form.complete}
         label={source?.kind === "compatible-endpoint" ? "Connect" : "Continue"}
         onPress={() => {
-          if (source && form.complete) choosing.onContinue(addAccountChoice(source, form.values));
+          if (source && form.complete)
+            choosing.onContinue(addAccountChoice(source, form.values), form.accent);
         }}
       />
     );
@@ -241,18 +254,12 @@ function useAccountSignInView(props: AccountSignInProps): {
     body = <Notice detail={state.message} title="Sign-in didn’t finish" />;
     footer = retry;
   } else if (failure !== null && !pending) {
-    body = (
-      <>
-        {failed}
-        {alternatives}
-      </>
-    );
+    body = failed;
     footer = retry;
   } else if (view?.kind === "disconnected") {
     body = (
       <>
         <Said>{`${whereLabel} is offline. Sign-in continues when it’s back.`}</Said>
-        {alternatives}
       </>
     );
   } else if (method?.kind === "secret-input") {
@@ -271,13 +278,24 @@ function useAccountSignInView(props: AccountSignInProps): {
             onSubmitEditing: submit,
             ...(method.inputPlaceholder ? { placeholder: method.inputPlaceholder } : {}),
             returnKeyType: "done",
-            secureTextEntry: true,
+            secureTextEntry: !secretShown,
             spellCheck: false,
             value,
           }}
           label={pending?.inputPrompt ?? method.inputLabel}
+          trailing={
+            <Pressable
+              accessibilityLabel={secretShown ? "Hide what you typed" : "Show what you typed"}
+              accessibilityRole="button"
+              onPress={() => setSecretShown((shown) => !shown)}
+              style={({ pressed }) => [styles.reveal, pressed && styles.pressed]}
+            >
+              <AppText role="secondaryMedium" tone="ember">
+                {secretShown ? "Hide" : "Show"}
+              </AppText>
+            </Pressable>
+          }
         />
-        {alternatives}
       </>
     );
     footer = (
@@ -293,26 +311,21 @@ function useAccountSignInView(props: AccountSignInProps): {
     body = (
       <>
         <AppText>Enter this code on the page that opens.</AppText>
-        <View style={styles.code}>
-          <AppText
-            accessibilityLabel="One-time code"
-            role="title"
-            selectable
-            style={styles.codeText}
-          >
+        <Pressable
+          accessibilityHint="Copies the code"
+          accessibilityLabel={copied ? "Copied" : `One-time code ${code}`}
+          accessibilityRole="button"
+          onPress={() => void copyCode(code)}
+          style={({ pressed }) => [styles.code, pressed && styles.pressed]}
+        >
+          {/* Selectable text takes the tap for itself, so only once copying has failed. */}
+          <AppText role="title" selectable={copyFailed} style={styles.codeText}>
             {code}
           </AppText>
-          <Pressable
-            accessibilityLabel={copied ? "Copied" : "Copy code"}
-            accessibilityRole="button"
-            onPress={() => void copyCode(code)}
-            style={({ pressed }) => [styles.copy, pressed && styles.copyPressed]}
-          >
-            <AppText role="secondaryMedium" tone="ember">
-              {copied ? "Copied" : "Copy"}
-            </AppText>
-          </Pressable>
-        </View>
+          <AppText role="secondaryMedium" tone="ember">
+            {copied ? "Copied" : "Copy"}
+          </AppText>
+        </Pressable>
         {copyFailed ? (
           <View accessibilityLiveRegion="assertive" accessibilityRole="alert">
             <AppText role="secondary" tone="danger">
@@ -326,7 +339,7 @@ function useAccountSignInView(props: AccountSignInProps): {
         {opened && failure === null ? (
           <Status>Waiting for you to finish in your browser…</Status>
         ) : null}
-        {alternatives}
+        {url === undefined || failure !== null ? null : copyLink(url)}
       </>
     );
     footer =
@@ -357,7 +370,7 @@ function useAccountSignInView(props: AccountSignInProps): {
             <SecondaryButton label="Open on this device" onPress={() => setHere(true)} />
           </>
         )}
-        {alternatives}
+        {copyLink(homeBrowser.url)}
       </>
     );
     footer = (
@@ -375,10 +388,14 @@ function useAccountSignInView(props: AccountSignInProps): {
     );
   } else if (pending) {
     const url = pending.verificationUrl;
-    const asking = opened || url === undefined;
+    const asking = opened || linkTaken || unopenedUrl !== null || url === undefined;
     body = (
       <>
-        <AppText>Sign in on the page that opens.</AppText>
+        <AppText>
+          {asking
+            ? "Sign in on that page, then paste what it gives you."
+            : "Sign in on the page that opens."}
+        </AppText>
         {failed}
         {couldNotOpen}
         {asking ? (
@@ -396,7 +413,7 @@ function useAccountSignInView(props: AccountSignInProps): {
             label={pending.inputPrompt ?? "Code"}
           />
         ) : null}
-        {alternatives}
+        {url === undefined || failure !== null ? null : copyLink(url)}
       </>
     );
     footer =
@@ -405,7 +422,10 @@ function useAccountSignInView(props: AccountSignInProps): {
       ) : asking ? (
         <View style={styles.footer}>
           {url === undefined ? null : (
-            <SecondaryButton label="Open again" onPress={() => void open(url)} />
+            <SecondaryButton
+              label={opened ? "Open again" : "Open sign-in"}
+              onPress={() => void open(url)}
+            />
           )}
           <PrimaryButton
             busy={submitting}
@@ -415,22 +435,33 @@ function useAccountSignInView(props: AccountSignInProps): {
           />
         </View>
       ) : (
-        <PrimaryButton label="Open sign-in page" onPress={() => void open(url)} />
+        <PrimaryButton label="Open sign-in" onPress={() => void open(url)} />
       );
   } else {
     body = (
       <>
         <Status>Getting ready…</Status>
-        {alternatives}
       </>
     );
   }
 
-  if (signingIn && props.onCancel) {
+  if (flow && signingIn) {
     body = (
       <>
+        {signingIn.methods.length > 1 ? (
+          <Methods
+            chosen={signingIn.methodId}
+            methods={signingIn.methods}
+            onChoose={flow.chooseMethod}
+          />
+        ) : null}
         {body}
-        <SecondaryButton label="Cancel sign-in" onPress={props.onCancel} />
+        {props.onOtherSources ? (
+          <SecondaryButton label="Another provider" onPress={props.onOtherSources} />
+        ) : null}
+        {props.onCancel ? (
+          <SecondaryButton label="Cancel sign-in" onPress={props.onCancel} />
+        ) : null}
       </>
     );
   }
@@ -482,6 +513,48 @@ export function AccountSignInAside(props: {
   );
 }
 
+/** Every way this account can sign in, the one in use checked and saying what it is for. */
+function Methods(props: {
+  readonly chosen: string;
+  readonly methods: readonly HarnessSetupMethod[];
+  readonly onChoose: (methodId: string) => void;
+}): ReactNode {
+  return (
+    <View accessibilityLabel="Sign in with" accessibilityRole="radiogroup" style={styles.methods}>
+      {props.methods.map((method, index) => {
+        const checked = method.methodId === props.chosen;
+        return (
+          <Pressable
+            accessibilityRole="radio"
+            accessibilityState={{ checked }}
+            key={method.methodId}
+            onPress={() => {
+              if (!checked) props.onChoose(method.methodId);
+            }}
+            style={({ pressed }) => [
+              styles.method,
+              index > 0 && styles.methodDivided,
+              pressed && styles.pressed,
+            ]}
+          >
+            <View style={styles.methodText}>
+              <AppText role={checked ? "bodyMedium" : "body"} tone={checked ? "default" : "soft"}>
+                {method.label}
+              </AppText>
+              {checked && method.detail ? (
+                <AppText role="secondary" tone="muted">
+                  {method.detail}
+                </AppText>
+              ) : null}
+            </View>
+            {checked ? <Symbol name="checkmark" size={15} tint={color.ember} /> : null}
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 function Said(props: { readonly children: string }): ReactNode {
   return (
     <View accessibilityLiveRegion="polite">
@@ -522,20 +595,39 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     gap: space[12],
-    paddingLeft: space[14],
-    paddingVertical: space[6],
+    minHeight: touchTarget + space[12],
+    paddingHorizontal: space[16],
+    paddingVertical: space[10],
   },
   codeText: { flex: 1, fontFamily: monoFontFamily },
-  copy: {
+  footer: { gap: space[8] },
+  link: { gap: space[6] },
+  linkText: { fontFamily: monoFontFamily },
+  method: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: space[12],
+    minHeight: touchTarget,
+    paddingHorizontal: space[16],
+    paddingVertical: space[10],
+  },
+  methodDivided: { borderTopColor: color.line, borderTopWidth: StyleSheet.hairlineWidth },
+  methods: {
+    borderColor: color.line,
+    borderRadius: radius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: "hidden",
+  },
+  methodText: { flex: 1, gap: space[2] },
+  pressed: { backgroundColor: color.surfacePressed },
+  reveal: {
     alignItems: "center",
     borderRadius: radius.xs,
     justifyContent: "center",
     minHeight: touchTarget,
     minWidth: touchTarget,
-    paddingHorizontal: space[12],
+    paddingHorizontal: space[10],
   },
-  copyPressed: { backgroundColor: color.surfacePressed },
-  footer: { gap: space[8] },
   status: { alignItems: "center", flexDirection: "row", gap: space[10] },
   statusText: { flexShrink: 1 },
 });

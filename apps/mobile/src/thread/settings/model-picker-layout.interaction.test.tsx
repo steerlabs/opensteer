@@ -72,7 +72,8 @@ vi.mock("../../ui/symbol.js", async () => {
 });
 vi.mock("./engine-mark.js", async () => {
   const { View } = (await import("../../../test-support/yoga-frames.js")).layoutReactNative;
-  return { EngineMark: () => <View style={{ height: 16, width: 16 }} /> };
+  const Mark = () => <View style={{ height: 16, width: 16 }} />;
+  return { AccentDot: Mark, EngineMark: Mark, ProviderMark: Mark, StarMark: Mark };
 });
 vi.mock("../composer-menu.js", () => ({ NativeMenu: () => null }));
 vi.mock("./reasoning-slider.js", () => ({ ReasoningSlider: () => null }));
@@ -80,7 +81,15 @@ vi.mock("./reasoning-slider.js", () => ({ ReasoningSlider: () => null }));
 const { SheetBar } = await import("../../ui/sheet-bar.js");
 const { SheetGroup, SheetScroll } = await import("../../ui/sheet-scroll.js");
 const { SearchField } = await import("../../ui/search-field.js");
-const { ConversationLink, EngineRail, PickerChoice } = await import("./model-picker-view.js");
+const {
+  ConversationLink,
+  EngineRail,
+  ModelChoice,
+  ModelsHeader,
+  OlderModels,
+  ProviderHeader,
+  RecoveryRow,
+} = await import("./model-picker-view.js");
 const { View } = (await import("../../../test-support/yoga-frames.js")).layoutReactNative;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -98,9 +107,23 @@ const engines = [
   { driverKind: "cursor", inUse: false, name: "Cursor", note: "Sign in", status: "signed-out" },
 ] as const;
 const models = ["Gemini 4 Neon", "Gemini 4 Carbon", "Orchestrator (Neon)"];
+const provider = {
+  expanded: true,
+  key: "provider:google",
+  older: [],
+  olderShown: false,
+  provider: {
+    count: 15,
+    id: "google",
+    label: "Google AI Studio",
+    setupMethodId: null,
+    unavailableReason: null,
+  },
+  rows: [],
+} as const;
 
 /** The picker's first page as iOS draws it in a form sheet: its own top inset zero. */
-async function draw(phone: LayoutPhone, fontScale: number) {
+async function draw(phone: LayoutPhone, fontScale: number, retained = false) {
   geometry.insets = { ...phone.insets, top: 0 };
   geometry.frame = { height: phone.window.height, width: phone.window.width };
   Object.assign(layoutWindow, phone.window, { fontScale });
@@ -118,17 +141,57 @@ async function draw(phone: LayoutPhone, fontScale: number) {
             placeholder="Search all AIs"
             value=""
           />
-          <EngineRail browsed="antigravity" engines={engines as never} onEngine={() => undefined} />
-          <SheetGroup label="Models">
+          <EngineRail
+            browsed="antigravity"
+            engines={engines as never}
+            favorites
+            onEngine={() => undefined}
+          />
+          <RecoveryRow
+            busy={false}
+            disabled={false}
+            onPress={() => undefined}
+            recovery={{
+              action: { kind: "sign-in", label: "Sign in" },
+              detail: "Sign in required",
+              placement: {} as never,
+              title: "Studio Mac",
+            }}
+          />
+          <ModelsHeader
+            disabled={false}
+            freshness={{
+              capturedAt: "2026-12-19T11:58:00.000Z",
+              completeness: "complete",
+              lastReadyAt: "2026-12-19T11:15:00.000Z",
+              retained,
+            }}
+            now={Date.parse("2026-12-19T12:00:00.000Z")}
+            onRefresh={() => undefined}
+            refreshing={false}
+          />
+          <SheetGroup>
+            <ProviderHeader
+              disabled={false}
+              onSignIn={() => undefined}
+              onToggle={() => undefined}
+              section={provider}
+            />
             {models.map((title, index) => (
-              <PickerChoice
+              <ModelChoice
                 detail={index === 2 ? "Plans, then hands each step to Neon" : null}
+                disabled={false}
+                favorite={index === 1}
+                isNew={index === 2}
                 key={title}
+                onFavorite={() => undefined}
                 onPress={() => undefined}
+                rowKey={title}
                 selected={index === 0}
                 title={title}
               />
             ))}
+            <OlderModels count={12} onPress={() => undefined} shown={false} />
           </SheetGroup>
           <ConversationLink
             access="Full access"
@@ -177,10 +240,33 @@ describe("the AI picker", () => {
         );
         // A row stands inside its group's plate, whose rim the column's edges hold.
         const plate = (row: Element) => row.parentElement!.parentElement!;
-        for (const row of rows) {
-          keepsToColumn(frames.frame(plate(row)), phone);
-          expect(inside(frames.frame(row), frames.frame(plate(row)))).toBe(true);
+        for (const [index, row] of rows.entries()) {
+          // A model shares its row with its star: each a full target, side by side.
+          const line = row.parentElement!;
+          keepsToColumn(frames.frame(plate(line)), phone);
+          expect(inside(frames.frame(row), frames.frame(plate(line)))).toBe(true);
+          const star = frames.frame(
+            container.querySelector(`[aria-label="Favorite ${models[index]!}"]`)!,
+          );
+          expect(Math.min(star.width, star.height)).toBeGreaterThanOrEqual(44);
+          expect(inside(star, frames.frame(plate(line)))).toBe(true);
+          expect(overlaps(star, frames.frame(row)), "the star covers its row").toBe(false);
         }
+        // What opens a provider, and what shows its older models, are rows like any other.
+        for (const label of ["Studio Mac", "Google AI Studio", "Show more (12)"]) {
+          const row = textElement(container, label).closest("[data-pressable]")!;
+          keepsToColumn(frames.frame(plate(row)), phone);
+          expect(frames.frame(row).height).toBeGreaterThanOrEqual(44);
+          expect(frames.cut(textElement(container, label)), `${label} is cut`).toBe(false);
+        }
+        // The list says how old it is at the column's end, whole.
+        expect(frames.cut(textElement(container, "Sign in")), "Sign in is cut").toBe(false);
+        const age = textElement(container, "Checked 2m ago");
+        expect(frames.cut(age)).toBe(false);
+        expect(frames.frame(age).x).toBeGreaterThan(column(phone).left);
+        expect(overlaps(frames.frame(age), frames.frame(textElement(container, "Models")))).toBe(
+          false,
+        );
         const conversation = container.querySelector('[aria-label="This conversation"]')!;
         keepsToColumn(frames.frame(plate(conversation)), phone);
 
@@ -200,10 +286,21 @@ describe("the AI picker", () => {
         );
         expect(rail.x).toBeCloseTo(phone.insets.left, 0);
         expect(rail.x + rail.width).toBeCloseTo(safeRight, 0);
+        expect(frames.cut(textElement(container, "Favorites")), "Favorites is cut").toBe(false);
         // Each agent's name is whole: a capsule never cuts what it is called.
         for (const engine of engines)
           expect(frames.cut(textElement(container, engine.name)), `${engine.name} is cut`).toBe(
             false,
           );
       });
+
+  for (const phone of layoutPhones)
+    it(`says a list kept after a failed check is saved, and since when, on ${phone.name}`, async () => {
+      const { container, frames } = await draw(phone, Math.max(...layoutTextSizes), true);
+      const age = textElement(container, "Saved models · from 45m ago");
+      expect(frames.cut(age)).toBe(false);
+      expect(overlaps(frames.frame(age), frames.frame(textElement(container, "Models")))).toBe(
+        false,
+      );
+    });
 });

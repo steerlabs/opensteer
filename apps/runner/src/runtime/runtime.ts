@@ -16,6 +16,7 @@ import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table
 import { RunFileError, type RunFileAccess } from "../attachments/run-files.js";
 import { AppServerManager } from "../apps/app-server-manager.js";
 import { VoiceCalls } from "../voice/voice-calls.js";
+import { AmbientCredentialWatcher } from "../harness/credential-watcher.js";
 import type { ProviderModels } from "../harness/provider-models.js";
 
 import { appHostingGuide, isOpensteerPersonalContextSkill } from "@opensteer/agent-tools";
@@ -48,6 +49,7 @@ import {
 } from "../workers/worker-placement.js";
 import { EngineChecks, engineCheckStopMs } from "../workers/engine-checks.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -57,6 +59,7 @@ import {
   executionNodeMessageMaxLength,
   createToolArguments,
   harnessCatalog,
+  harnessCatalogEntry,
   harnessRuntimeVersion,
   messageContentMaxSerializedBytes,
   messageTextPartMaxLength,
@@ -98,6 +101,8 @@ import {
   isHarnessLiveEvent,
   isOpenStopProven,
   LiveSessionDirectory,
+  normalizeReadyCatalogPayload,
+  normalizeSubProviders,
   type HarnessGenerateTextResult,
   type HarnessDurableEvent,
   type EngineInstallPlan,
@@ -676,6 +681,12 @@ export class RunnerRuntime {
   readonly #installationQueues = new KeyedMutationQueue();
   readonly #automaticUpdates: AutomaticEngineUpdates;
   #engineCheckTimer?: ReturnType<typeof setInterval>;
+  #credentialWatcher: AmbientCredentialWatcher | null = null;
+  readonly #ambientCredentialUpdatedAt = new Map<
+    HarnessInstanceId,
+    { readonly driverKind: HarnessId; readonly at: number }
+  >();
+  readonly #lastRunnableDrivers = new Set<HarnessId>();
   readonly #installationLifetime = new AbortController();
   readonly #installationTasks = new Set<Promise<void>>();
   readonly #hostTransport: HostTransport;
@@ -961,6 +972,12 @@ export class RunnerRuntime {
     this.#imageStore = createToolImageStore(this.#dataDirectory);
     this.#environmentId = options.environmentId;
     this.#harnesses = options.harnesses;
+    this.#ensureInstallDirectoriesOnPath();
+    for (const driver of this.#harnesses.listDrivers()) {
+      if (this.#harnesses.canRunDriver(driver.kind)) {
+        this.#lastRunnableDrivers.add(driver.kind);
+      }
+    }
     this.#providerModels = options.providerModels;
     this.#hostTransport = options.hostTransport;
     this.#pluginSync = options.pluginSync;
@@ -1753,6 +1770,9 @@ export class RunnerRuntime {
     authoritative = false,
   ): Promise<readonly HarnessInstanceCatalog[]> {
     this.#refreshModelMetadata(!authoritative);
+    if (!authoritative) {
+      await this.#recheckExternalDriverAvailability();
+    }
     // Reconciliation runs on every connect, so a failure here must degrade to
     // per-profile error catalogs: throwing would tear the Host socket down and
     // turn one broken profile into a permanent reconnect loop.
@@ -1807,6 +1827,10 @@ export class RunnerRuntime {
           if (result.status === "ready") void this.#engineChecks?.lookAhead();
           const connections = this.#sanitizeObservedConnections(definition, result.connections);
           if (result.status !== "ready") {
+            const normalizedSubProviders = normalizeSubProviders(
+              [],
+              result.subProviders,
+            ).subProviders;
             if (result.status === "authentication-required") {
               return HarnessInstanceCatalogSchema.parse({
                 connections,
@@ -1816,6 +1840,7 @@ export class RunnerRuntime {
                 models: [],
                 setupMethods: result.setupMethods ?? [],
                 status: "authentication-required",
+                subProviders: normalizedSubProviders,
               });
             }
             return HarnessInstanceCatalogSchema.parse({
@@ -1826,14 +1851,38 @@ export class RunnerRuntime {
               models: [],
               setupMethods: result.setupMethods ?? [],
               status: "unavailable",
+              subProviders: normalizedSubProviders,
             });
           }
           const runtime =
             this.#providerModels &&
-            (definition.driverKind === "codex" || definition.driverKind === "claude")
+            (definition.driverKind === "codex" ||
+              definition.driverKind === "claude" ||
+              definition.driverKind === "grok" ||
+              definition.driverKind === "muse" ||
+              definition.driverKind === "kiro" ||
+              definition.driverKind === "cursor")
               ? await this.#harnesses.catalogRuntime(definition, signal).catch(() => undefined)
               : undefined;
+          const annotated = this.#providerModels?.annotate(
+            definition,
+            result.models,
+            runtime?.version,
+            runtime?.bundled ?? false,
+            result.updateRequiredModels ?? [],
+          ) ?? {
+            models: result.models,
+            updateRequiredModels: result.updateRequiredModels ?? [],
+          };
+          const normalized = normalizeReadyCatalogPayload({
+            completeness: result.completeness ?? "complete",
+            ...(result.defaultAlias ? { defaultAlias: result.defaultAlias } : {}),
+            models: annotated.models,
+            subProviders: result.subProviders ?? [],
+            updateRequiredModels: annotated.updateRequiredModels,
+          });
           return HarnessInstanceCatalogSchema.parse({
+            completeness: normalized.completeness,
             connections,
             // The Runner owns the continuation identity, and it identifies the
             // native session store rather than the profile or the account
@@ -1843,20 +1892,16 @@ export class RunnerRuntime {
               continuationKey: providerState.continuationKey,
               driverKind: definition.driverKind,
             }),
+            ...(normalized.defaultAlias ? { defaultAlias: normalized.defaultAlias } : {}),
             ...(result.detail ? { detail: redactDetail(result.detail) } : {}),
             driverKind: definition.driverKind,
             harnessInstanceId: definition.id,
-            models:
-              this.#providerModels?.annotate(
-                definition,
-                result.models,
-                runtime?.version,
-                runtime?.bundled ?? false,
-              ) ?? result.models,
+            models: normalized.models,
             lightModel: result.lightModel,
             setupMethods: result.setupMethods ?? [],
             status: "ready",
             steering: this.#harnesses.driverCapabilities(definition.driverKind)?.steering ?? false,
+            subProviders: normalized.subProviders,
             supersededContinuationIdentities: supersededContinuationKeys.map(
               (continuationKey) =>
                 this.#projectContinuationIdentity({
@@ -1864,6 +1909,7 @@ export class RunnerRuntime {
                   driverKind: definition.driverKind,
                 }).continuationKey,
             ),
+            updateRequiredModels: normalized.updateRequiredModels,
           });
         } catch (error) {
           this.#logger?.error("AI engine inspection failed", {
@@ -2119,13 +2165,23 @@ export class RunnerRuntime {
 
   signInAgeMs(id: HarnessInstanceId, driver: HarnessId): number | undefined {
     const entry = this.#harnessAuthentications.get(id);
-    if (
-      entry?.signedInAt === undefined ||
-      entry.driverKind !== driver ||
-      entry.state.status !== "ready"
-    )
-      return;
-    const elapsed = Date.now() - entry.signedInAt;
+    const interactiveAt =
+      entry?.signedInAt !== undefined &&
+      entry.driverKind === driver &&
+      entry.state.status === "ready"
+        ? entry.signedInAt
+        : undefined;
+    const ambientEntry = this.#ambientCredentialUpdatedAt.get(id);
+    const ambientAt =
+      ambientEntry !== undefined && ambientEntry.driverKind === driver
+        ? ambientEntry.at
+        : undefined;
+    const signedInAt =
+      interactiveAt !== undefined && ambientAt !== undefined
+        ? Math.max(interactiveAt, ambientAt)
+        : (interactiveAt ?? ambientAt);
+    if (signedInAt === undefined) return;
+    const elapsed = Date.now() - signedInAt;
     return elapsed >= 0 ? elapsed : undefined;
   }
 
@@ -3032,16 +3088,31 @@ export class RunnerRuntime {
         this.#pendingHarnessCatalogInvalidations.add(harnessInstanceId);
       }
       if (failure) throw failure.error;
-      // Official native installers (Claude Code, Cursor) place binaries in ~/.local/bin,
-      // which may not have existed when a GUI Runner captured its login-shell PATH.
+      // Official native installers (Claude Code, Cursor, fx, etc.) place binaries
+      // in home-relative directories like ~/.local/bin or ~/.fx/bin that may not
+      // have existed when a GUI Runner captured its login-shell PATH.
       const userHome =
         process.platform === "win32" ? plan.environment.USERPROFILE : plan.environment.HOME;
       if (!this.#harnesses.canRunDriver(driverKind) && userHome) {
+        const entry = harnessCatalogEntry(driverKind);
+        const installDirs = [
+          ".local/bin",
+          ...(entry && "installDirectories" in entry && entry.installDirectories
+            ? entry.installDirectories
+            : []),
+        ];
         const currentPath = process.env.PATH ?? "";
         const entries = currentPath.split(delimiter).filter(Boolean);
-        const localBin = join(userHome, ".local", "bin");
-        if (!entries.includes(localBin)) {
-          process.env.PATH = [...entries, localBin].join(delimiter);
+        let added = false;
+        for (const relativeDir of new Set(installDirs)) {
+          const candidate = join(userHome, relativeDir);
+          if (!entries.includes(candidate)) {
+            entries.push(candidate);
+            added = true;
+          }
+        }
+        if (added) {
+          process.env.PATH = entries.join(delimiter);
           await this.#harnesses.invalidateDriver(driverKind);
         }
       }
@@ -3690,13 +3761,24 @@ export class RunnerRuntime {
     if (this.#connection !== sink) this.#replayBudget = undefined;
     this.#connection = sink;
     if (!this.#engineCheckTimer) {
+      this.#ensureInstallDirectoriesOnPath();
       this.#engineCheckTimer = setInterval(() => {
         if (!this.#connection || this.#draining) return;
+        this.#ensureInstallDirectoriesOnPath();
+        this.#credentialWatcher?.syncWatchers();
         this.#refreshModelMetadata();
+        void this.#recheckExternalDriverAvailability();
         for (const { kind } of this.#harnesses.listDrivers())
           this.#refreshDriverInstallation(kind, undefined, true);
       }, 30 * 60_000);
       this.#engineCheckTimer.unref?.();
+    }
+    if (!this.#credentialWatcher && process.env.VITEST !== "true") {
+      this.#credentialWatcher = new AmbientCredentialWatcher({
+        onChanged: (driverKind, kind) => {
+          void this.#invalidateAmbientDriver(driverKind, kind);
+        },
+      });
     }
     const answered = new Set<RunId>();
     const revoked: { readonly reason: string; readonly runId: RunId }[] = [];
@@ -4371,6 +4453,8 @@ export class RunnerRuntime {
     this.#stopLeaseWatchdog = undefined;
     this.#harnessAuthenticationLifetime.abort(new Error("Runner is shutting down"));
     clearInterval(this.#engineCheckTimer);
+    this.#credentialWatcher?.close();
+    this.#credentialWatcher = null;
     this.#installationLifetime.abort(new Error("Runner is shutting down"));
     const runs = [...this.#runs.values(), ...this.#settledRuns.values()];
     await Promise.allSettled([
@@ -6624,12 +6708,100 @@ export class RunnerRuntime {
     };
   }
 
+  #ensureInstallDirectoriesOnPath(): void {
+    const userHome = process.platform === "win32" ? process.env.USERPROFILE : process.env.HOME;
+    const currentPath = process.env.PATH ?? "";
+    if (!userHome || !currentPath.trim()) return;
+    const entries = currentPath.split(delimiter).filter(Boolean);
+    const installDirs = new Set<string>([".local/bin"]);
+    for (const entry of harnessCatalog) {
+      if ("installDirectories" in entry && entry.installDirectories) {
+        for (const dir of entry.installDirectories) installDirs.add(dir);
+      }
+    }
+    let added = false;
+    for (const relativeDir of installDirs) {
+      const candidate = join(userHome, relativeDir);
+      if (!entries.includes(candidate) && existsSync(candidate)) {
+        entries.push(candidate);
+        added = true;
+      }
+    }
+    if (added) {
+      process.env.PATH = entries.join(delimiter);
+    }
+  }
+
+  /**
+   * Re-checks any currently unavailable drivers after ensuring home-relative
+   * install directories (e.g. `~/.fx/bin`, `~/.local/bin`) are on `PATH`.
+   * When an externally installed CLI becomes runnable, triggers the safe
+   * engine-readiness refresh (`#notifyEnginesChanged`) so the Host can seed
+   * its default ambient account without restarting Desktop.
+   */
+  async recheckExternalDriverAvailability(driverKind?: HarnessId): Promise<boolean> {
+    return this.#recheckExternalDriverAvailability(driverKind);
+  }
+
+  async #recheckExternalDriverAvailability(driverKind?: HarnessId): Promise<boolean> {
+    if (this.#draining || this.#installationLifetime.signal.aborted) return false;
+    this.#ensureInstallDirectoriesOnPath();
+    const candidates = driverKind
+      ? this.#harnesses.listDrivers().filter((driver) => driver.kind === driverKind)
+      : this.#harnesses.listDrivers();
+    let changed = false;
+    for (const driver of candidates) {
+      const wasRunnable = this.#lastRunnableDrivers.has(driver.kind);
+      if (!wasRunnable) {
+        await this.#harnesses.invalidateDriver(driver.kind);
+        if (this.#harnesses.canRunDriver(driver.kind)) {
+          this.#lastRunnableDrivers.add(driver.kind);
+          changed = true;
+          this.#refreshDriverInstallation(driver.kind, undefined, true);
+        }
+      } else if (!this.#harnesses.canRunDriver(driver.kind)) {
+        this.#lastRunnableDrivers.delete(driver.kind);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.#notifyEnginesChanged();
+    }
+    return changed;
+  }
+
+  async #invalidateAmbientDriver(
+    driverKind: string,
+    kind: "credential" | "install" = "credential",
+  ): Promise<void> {
+    if (this.#draining || this.#installationLifetime.signal.aborted) return;
+    await this.#recheckExternalDriverAvailability(driverKind as HarnessId);
+    const affected: HarnessInstanceId[] = [];
+    const observedAt = Date.now();
+    for (const { definition } of this.#harnesses.listInstances()) {
+      if (definition.driverKind !== driverKind || definition.stateKind !== "ambient") continue;
+      affected.push(definition.id);
+      if (kind === "credential") {
+        this.#ambientCredentialUpdatedAt.set(definition.id, {
+          at: observedAt,
+          driverKind: definition.driverKind,
+        });
+      }
+      this.#harnesses.recycle(definition.id);
+      this.#pendingHarnessCatalogInvalidations.add(definition.id);
+    }
+    if (affected.length === 0) return;
+    await this.#publishPendingHarnessCatalogInvalidations();
+  }
+
   async #harnessEnvironment(driverKind: HarnessId): Promise<Readonly<Record<string, string>>> {
-    return harnessProcessEnvironment(
-      process.env,
-      this.#harnesses.environmentVariables(driverKind),
-      process.platform,
-    );
+    const catalogEntry = harnessCatalogEntry(driverKind);
+    const engineVariables = new Set<string>([
+      ...this.#harnesses.environmentVariables(driverKind),
+      ...(catalogEntry?.userEnvironmentVariables ?? []),
+      ...(catalogEntry?.secretEnvironmentVariables ?? []),
+    ]);
+    return harnessProcessEnvironment(process.env, engineVariables, process.platform);
   }
 }
 

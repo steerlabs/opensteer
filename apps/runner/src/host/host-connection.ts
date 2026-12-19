@@ -992,6 +992,7 @@ export class ReconnectingHostConnection {
       const {
         mcpClosedConfirmed,
         supportsHarnessCatalogReconciled,
+        supportsHarnessCatalogV2,
         supportsUsageWindowProviderIds,
         supportsCatalogSignInAge,
         welcome,
@@ -1003,7 +1004,7 @@ export class ReconnectingHostConnection {
       this.#authenticatedSocket = socket;
       authenticatedAt = performance.now();
       sink = new CausallyOrderedRunnerSink(
-        new WebSocketMessageSink(socket, this.#fence),
+        new WebSocketMessageSink(socket, this.#fence, supportsHarnessCatalogV2),
         (runId) => this.#refreshRunCredentials(socket, runId),
         welcome.acceptsAttemptStopState === true,
         welcome.acceptsAutomationScripts === true
@@ -1114,6 +1115,7 @@ export class ReconnectingHostConnection {
   ): Promise<{
     readonly mcpClosedConfirmed: boolean;
     readonly supportsHarnessCatalogReconciled: boolean;
+    readonly supportsHarnessCatalogV2: boolean;
     readonly supportsUsageWindowProviderIds: boolean;
     readonly supportsCatalogSignInAge: boolean;
     readonly welcome: Extract<HostToRunnerMessage, { readonly type: "host.welcome" }>;
@@ -1130,6 +1132,7 @@ export class ReconnectingHostConnection {
       throw new Error(runEventsUpdateReason);
     const supportsUsageWindowProviderIds = first.usageWindowProviderIds === true;
     const supportsHarnessCatalogReconciled = first.harnessCatalogReconciled === true;
+    const supportsHarnessCatalogV2 = first.harnessCatalogV2 === true;
     const descriptor = await this.#descriptor(expiresAt, signal, supportsHarnessCatalogReconciled);
     signal.throwIfAborted();
     if (Date.now() >= expiresAt) throw new Error("Host Runner challenge is expired");
@@ -1242,6 +1245,7 @@ export class ReconnectingHostConnection {
     return {
       mcpClosedConfirmed: first.mcpClosedConfirmed === true,
       supportsHarnessCatalogReconciled,
+      supportsHarnessCatalogV2,
       supportsUsageWindowProviderIds,
       supportsCatalogSignInAge: first.catalogSignInAge === true,
       welcome: response,
@@ -3689,13 +3693,19 @@ export class CausallyOrderedRunnerSink implements RunnerMessageSink {
 export class WebSocketMessageSink implements RunnerMessageSink {
   readonly #fence: RunnerConnectionFenceLedger;
   readonly #socket: WebSocket;
+  readonly #supportsHarnessCatalogV2: boolean;
   #closed = false;
   #queuedBytes = 0;
   #tail = Promise.resolve();
 
-  constructor(socket: WebSocket, fence: RunnerConnectionFenceLedger) {
+  constructor(
+    socket: WebSocket,
+    fence: RunnerConnectionFenceLedger,
+    supportsHarnessCatalogV2 = true,
+  ) {
     this.#fence = fence;
     this.#socket = socket;
+    this.#supportsHarnessCatalogV2 = supportsHarnessCatalogV2;
   }
 
   send(message: RunnerOperationalReport): Promise<void> {
@@ -3709,13 +3719,19 @@ export class WebSocketMessageSink implements RunnerMessageSink {
       let parsed = RunnerOperationalMessageSchema.parse(
         "fence" in message ? message : { ...this.#fence.fence, ...message },
       );
-      frame = serializeJsonFrame(parsed);
+      const wireMessage = (
+        value: ReturnType<typeof RunnerOperationalMessageSchema.parse>,
+      ): unknown =>
+        value.type === "runner.harness-catalog" && !this.#supportsHarnessCatalogV2
+          ? stripHarnessCatalogV2Message(value)
+          : value;
+      frame = serializeJsonFrame(wireMessage(parsed));
       if (
         parsed.type === "runner.harness-catalog" &&
         Buffer.byteLength(frame, "utf8") > maximumOutboundFrameBytes
       ) {
         parsed = fitHarnessCatalogFrame(parsed);
-        frame = serializeJsonFrame(parsed);
+        frame = serializeJsonFrame(wireMessage(parsed));
       }
     } catch (error) {
       this.#socket.close(1011, "Runner generated an invalid protocol message");
@@ -3786,6 +3802,7 @@ function fitHarnessCatalogFrame(
         models: [],
         setupMethods: [],
         status: "error",
+        subProviders: [],
       };
       return {
         index,
@@ -4090,6 +4107,55 @@ function stripUsageWindowProviderIds(catalog: HarnessInstanceCatalog): HarnessIn
       };
     }),
   };
+}
+
+/**
+ * Strips catalog v2 fields when talking to an older Host whose strict
+ * `HarnessInstanceCatalogSchema` and `HarnessModelDescriptorSchema` predate
+ * `harnessCatalogV2`. Applied AFTER local schema validation so Zod defaults
+ * (`subProviders`, `updateRequiredModels`, `completeness`) are not re-inserted
+ * onto the wire.
+ */
+function stripHarnessCatalogV2Message(
+  message: Extract<
+    ReturnType<typeof RunnerOperationalMessageSchema.parse>,
+    { readonly type: "runner.harness-catalog" }
+  >,
+): Record<string, unknown> {
+  return {
+    ...message,
+    catalogs: message.catalogs.map(stripHarnessCatalogV2),
+  };
+}
+
+function stripHarnessCatalogV2(catalog: HarnessInstanceCatalog): Record<string, unknown> {
+  if (catalog.status === "ready") {
+    const {
+      completeness: _completeness,
+      defaultAlias: _defaultAlias,
+      subProviders: _subProviders,
+      updateRequiredModels: _updateRequiredModels,
+      models,
+      ...rest
+    } = catalog;
+    return {
+      ...rest,
+      models: models.map((model) => {
+        const {
+          aliases: _aliases,
+          isLegacy: _isLegacy,
+          releasedAt: _releasedAt,
+          shortName: _shortName,
+          subProviderId: _subProviderId,
+          ...legacyModel
+        } = model;
+        return legacyModel;
+      }),
+    };
+  }
+  if (catalog.status === "preparing") return catalog;
+  const { subProviders: _subProviders, ...rest } = catalog;
+  return rest;
 }
 
 function safeErrorMessage(error: unknown): string {

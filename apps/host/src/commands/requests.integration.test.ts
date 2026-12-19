@@ -2351,6 +2351,7 @@ describeStore("command Requests at the Home", (it) => {
           harnessInstanceId: target.harnessInstanceId,
           models: [],
           status: "authentication-required",
+          subProviders: [],
           detail: "Sign in",
           connections: [],
           setupMethods: [
@@ -2432,6 +2433,7 @@ describeStore("command Requests at the Home", (it) => {
           harnessInstanceId: target.harnessInstanceId,
           models: [],
           status: "authentication-required",
+          subProviders: [],
           detail: "Sign in",
           connections: [],
           setupMethods: ["primary", "secondary"].map((connectionSlot) => ({

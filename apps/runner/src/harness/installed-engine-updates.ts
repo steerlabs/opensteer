@@ -81,6 +81,7 @@ export const installedEngineUpdateFacts: Record<
       : {
           homebrew: { formula: "fx-agent" },
           native: {
+            realPathEndsWith: "/.local/bin/fx",
             realPathIncludes: ["/.fx/bin/"],
             updateArgs: ["upgrade"],
             release: { url: "https://releases.fx.sh/latest.txt" },

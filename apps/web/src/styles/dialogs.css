@@ -875,8 +875,77 @@ button.agent-row:hover,
   margin-left: 0;
 }
 
-.account-sign-in__alternative + .account-sign-in__alternative {
-  margin-left: 0;
+/* The ways in, each one press from the other. */
+.account-sign-in__methods {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: var(--space-8);
+}
+
+.account-sign-in__methods > button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: var(--touch-target);
+  padding: var(--space-8) var(--space-12);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-sm);
+  background: var(--fill-quiet);
+  color: var(--text-soft);
+  font-size: var(--text-md);
+  text-align: left;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.account-sign-in__methods > button:hover {
+  background-color: var(--fill-plate-hover);
+  color: var(--text);
+}
+
+.account-sign-in__methods > button[aria-pressed="true"] {
+  border-color: var(--ember-line);
+  background: var(--sheen) var(--ember-wash);
+  box-shadow: var(--edge-plate);
+  color: var(--text);
+}
+
+.account-sign-in__methods svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.account-sign-in__link {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-8);
+}
+
+.account-sign-in__link > .btn {
+  margin-left: calc(var(--space-8) * -1);
+}
+
+.account-sign-in__link > .field {
+  width: 100%;
+}
+
+.account-sign-in__secret {
+  position: relative;
+  display: block;
+}
+
+.account-sign-in__secret > .text-input {
+  width: 100%;
+  padding-inline-end: calc(var(--control-height-sm) + var(--space-12));
+}
+
+.account-sign-in__secret > .eye-toggle {
+  position: absolute;
+  top: 50%;
+  right: var(--space-4);
+  transform: translateY(-50%);
 }
 
 @media (max-width: 30rem) {
@@ -890,7 +959,7 @@ button.agent-row:hover,
   animation: none;
 }
 
-/* Setup-method chooser: each method is one tappable row. */
+/* A choice that goes somewhere at once: one tappable row. */
 .settings-choice--button {
   width: 100%;
   align-items: center;

@@ -96,10 +96,25 @@ export interface HarnessCatalogEntry {
   readonly installed?: HarnessInstalledRuntimeDescriptor;
   /**
    * The variables a person's login shell may pass through to this engine. They
-   * point at an engine's configuration home or executable, a location and never
-   * a secret.
+   * point at an engine's configuration home, cloud region/project, or
+   * executable, never a secret.
    */
   readonly userEnvironmentVariables: readonly string[];
+  /**
+   * Secret or API-key variables scoped strictly to this engine's own process.
+   * Never exposed globally to other engines or returned across the Runner wire.
+   */
+  readonly secretEnvironmentVariables?: readonly string[];
+  /**
+   * User-home-relative directories where this engine's native installer places
+   * its CLI binary (e.g. `.fx/bin`, `.local/bin`). Appended when resolving PATH.
+   */
+  readonly installDirectories?: readonly string[];
+  /**
+   * User-home-relative credential or config files the Runner watches for
+   * ambient profiles so external CLI sign-ins immediately invalidate catalogs.
+   */
+  readonly credentialPaths?: readonly string[];
 }
 
 /** Array order is display order, everywhere an engine list is shown. */
@@ -120,7 +135,16 @@ export const harnessCatalog = [
       installUrl: "https://github.com/openai/codex",
       minimumVersion: "0.156.0",
     },
-    userEnvironmentVariables: ["CODEX_HOME"],
+    userEnvironmentVariables: [
+      "CODEX_HOME",
+      "CODEX_SQLITE_HOME",
+      "AWS_PROFILE",
+      "AWS_REGION",
+      "AWS_DEFAULT_REGION",
+      "GOOGLE_APPLICATION_CREDENTIALS",
+    ],
+    installDirectories: [".local/bin"],
+    credentialPaths: [".codex/auth.json", ".codex/config.toml"],
   },
   {
     kind: "claude",
@@ -139,7 +163,29 @@ export const harnessCatalog = [
       "CLAUDE_CODE_GIT_BASH_PATH",
       "CLAUDE_CODE_USE_POWERSHELL_TOOL",
       "OPENSTEER_CLAUDE_EXECUTABLE",
+      "ANTHROPIC_BASE_URL",
+      "AWS_PROFILE",
+      "AWS_REGION",
+      "AWS_DEFAULT_REGION",
+      "ANTHROPIC_BEDROCK_BASE_URL",
+      "ANTHROPIC_VERTEX_PROJECT_ID",
+      "CLOUD_ML_REGION",
+      "GOOGLE_APPLICATION_CREDENTIALS",
+      "ANTHROPIC_FOUNDRY_RESOURCE",
+      "ANTHROPIC_FOUNDRY_BASE_URL",
+      "AZURE_TENANT_ID",
+      "AZURE_CLIENT_ID",
     ],
+    secretEnvironmentVariables: [
+      "AWS_ACCESS_KEY_ID",
+      "AWS_SECRET_ACCESS_KEY",
+      "AWS_SESSION_TOKEN",
+      "AWS_BEARER_TOKEN_BEDROCK",
+      "ANTHROPIC_FOUNDRY_API_KEY",
+      "AZURE_CLIENT_SECRET",
+    ],
+    installDirectories: [".claude/local", ".local/bin"],
+    credentialPaths: [".claude/.credentials.json", ".claude/settings.json", ".claude.json"],
   },
   {
     kind: "grok",
@@ -152,13 +198,16 @@ export const harnessCatalog = [
       shape: "installed",
     },
     userEnvironmentVariables: ["GROK_HOME"],
+    installDirectories: [".local/bin"],
+    credentialPaths: [".grok/auth.json", ".grok/config.json"],
   },
   {
     kind: "antigravity",
     label: "Antigravity",
     brandProviderId: "google",
     runtime: { shape: "downloaded" },
-    userEnvironmentVariables: [],
+    userEnvironmentVariables: ["GOOGLE_APPLICATION_CREDENTIALS"],
+    credentialPaths: [".gemini/oauth_creds.json", ".gemini/settings.json"],
   },
   {
     kind: "muse",
@@ -171,6 +220,8 @@ export const harnessCatalog = [
       minimumVersion: "1.4.14",
     },
     userEnvironmentVariables: ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "MUSE_PROJECTS_HOME"],
+    installDirectories: [".local/bin"],
+    credentialPaths: [".config/muse/auth.json", ".local/share/muse/auth.json"],
   },
   {
     kind: "opencode",
@@ -196,6 +247,7 @@ export const harnessCatalog = [
       npmPackage: "@earendil-works/pi-coding-agent",
     },
     userEnvironmentVariables: ["PI_CODING_AGENT_DIR"],
+    credentialPaths: [".pi/agent/auth.json"],
   },
   {
     kind: "cursor",
@@ -207,7 +259,9 @@ export const harnessCatalog = [
       minimumVersion: "2026.09.10",
       shape: "installed",
     },
-    userEnvironmentVariables: ["CURSOR_CONFIG_DIR"],
+    userEnvironmentVariables: ["CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR"],
+    installDirectories: [".local/bin"],
+    credentialPaths: [".cursor/cli-config.json", ".config/cursor/auth.json"],
   },
   {
     kind: "kiro",
@@ -219,7 +273,10 @@ export const harnessCatalog = [
       minimumVersion: "2.27.0",
       shape: "installed",
     },
-    userEnvironmentVariables: [],
+    userEnvironmentVariables: ["AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION"],
+    secretEnvironmentVariables: ["KIRO_API_KEY"],
+    installDirectories: [".local/bin"],
+    credentialPaths: [".kiro/credentials.json", ".aws/sso/cache"],
   },
   {
     kind: "fx",
@@ -232,6 +289,14 @@ export const harnessCatalog = [
       shape: "installed",
     },
     userEnvironmentVariables: ["FX_HOME"],
+    secretEnvironmentVariables: [
+      "AI_GATEWAY_API_KEY",
+      "GEMINI_API_KEY",
+      "OPENAI_API_KEY",
+      "XAI_API_KEY",
+    ],
+    installDirectories: [".fx/bin", ".local/bin"],
+    credentialPaths: [".fx/auth.json", ".fx/credentials.json", ".fx/settings.json"],
   },
   {
     kind: "acp",

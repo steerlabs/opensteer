@@ -472,6 +472,7 @@ export class RunnerAuthenticator {
       proofFormatVersion: runnerProofFormatVersion,
       usageWindowProviderIds: true,
       harnessCatalogReconciled: true,
+      harnessCatalogV2: true,
       catalogSignInAge: true,
       harnessDriverUpdates: true,
       // Kept for 0.1.808: tells a Runner of this tree it may send `confirmed`. Removal order: this

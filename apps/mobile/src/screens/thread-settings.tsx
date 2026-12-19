@@ -2,8 +2,12 @@ import { canRespondToRequests } from "@opensteer/client/host";
 import { useThreadTranscript } from "@opensteer/client/react";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import {
+  accountRefreshRequest,
   canContinueThreadOnPlacement,
+  FAVORITES_BROWSER_ID,
+  modelSettings,
   routeOnAccount,
+  routePreferenceEntry,
   withSetting,
   accessModeOptions,
   connectionModeDescriptions,
@@ -27,7 +31,16 @@ import { voiceAccountEligible, voiceHistoryMode } from "@opensteer/client/voice"
 import type { ModelSelection, ThreadAccessMode } from "@opensteer/core";
 import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { BackHandler, Pressable, StyleSheet, View } from "react-native";
 import { space, touchTarget } from "../theme.js";
 import { firstMessageExecution } from "../thread/first-message.js";
@@ -36,9 +49,9 @@ import {
   finishFirstMessagePickerAttempt,
 } from "../thread/first-message-picker-attempt.js";
 import {
-  accountRecovery,
   buildThreadModelPicker,
   settingsDisabledReason,
+  type AccountRef,
   type AccountRow,
   type ModelRow,
   type PickerStep,
@@ -55,10 +68,18 @@ import { AppText, DisplayTitle, Notice, PrimaryButton, SecondaryButton } from ".
 import { SearchField } from "../ui/search-field.js";
 import { SheetGroup, SheetScroll } from "../ui/sheet-scroll.js";
 import {
+  AccountRail,
   ConversationLink,
   EngineRail,
-  ModelOptions,
+  ModelChoice,
+  modelOptionRows,
+  ModelsHeader,
+  OlderModels,
   PickerChoice,
+  ProviderHeader,
+  RecoveryRow,
+  UpdateRequired,
+  useRowBudget,
 } from "../thread/settings/model-picker-view.js";
 import { useAttachedHost } from "./deployment-gate.js";
 import { ConnectionSheetGate, DeploymentSheetGate } from "./sheet-gate.js";
@@ -158,15 +179,82 @@ interface PickerForUserProps {
 }
 
 const firstStep: PickerStep = { kind: "engines" };
+const noneShown: ReadonlySet<string> = new Set();
+
+function toggled(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
+  const next = new Set(set);
+  if (!next.delete(key)) next.add(key);
+  return next;
+}
+
+/** Where the reader is in the picker: looking around changes nothing the conversation runs on. */
+function usePickerBrowsing(conversation: boolean, onMove: () => void) {
+  const [step, setStep] = useState<PickerStep>(conversation ? { kind: "conversation" } : firstStep);
+  const [query, setQuery] = useState("");
+  const [expandedProviders, setExpandedProviders] = useState<ReadonlySet<string> | null>(null);
+  const [olderShown, setOlderShown] = useState<ReadonlySet<string>>(noneShown);
+  // A model with something to set keeps the sheet open for it, and Done is then the way out. Kept
+  // here, so it outlives the review a switch may stop for.
+  const [picked, setPicked] = useState(false);
+  // The computers whose models were looked at again since the sheet opened.
+  const revalidated = useRef<Set<string>>(new Set());
+  // The field keeps up with typing however many models there are to rank.
+  const ranked = useDeferredValue(query);
+  const goToStep = useCallback(
+    (next: PickerStep): void => {
+      setStep(next);
+      setQuery("");
+      setExpandedProviders(null);
+      setOlderShown(noneShown);
+      onMove();
+    },
+    [onMove],
+  );
+  return {
+    back: useCallback(() => goToStep(firstStep), [goToStep]),
+    build: useMemo(
+      () => ({ expandedProviders, olderShown, query: ranked, step }),
+      [expandedProviders, olderShown, ranked, step],
+    ),
+    goToStep,
+    markPicked: useCallback(() => setPicked(true), []),
+    picked,
+    query,
+    revalidated,
+    setQuery,
+    step,
+    toggleOlder: useCallback((key: string) => setOlderShown((shown) => toggled(shown, key)), []),
+    /** The menu decides what starts open; the first tap takes over from what it opened. */
+    toggleProvider: (picker: ThreadModelPicker, id: string): void =>
+      setExpandedProviders((chosen) =>
+        toggled(
+          chosen ??
+            new Set(
+              picker.menu.subProviderGroups
+                .filter(({ expanded }) => expanded)
+                .map(({ subProvider }) => subProvider.id),
+            ),
+          id,
+        ),
+      ),
+  };
+}
+type PickerBrowsing = ReturnType<typeof usePickerBrowsing>;
+
+/** Whether picking this model leaves something to set, so the sheet stays for it. */
+function hasSettings(route: ExecutionRoute): boolean {
+  return modelSettings(route.model, {}).length > 0;
+}
 
 function ModelPickerForUser(props: PickerForUserProps): ReactNode {
   const navigation = useNavigation();
   const client = useMobileClient();
-  const [step, setStep] = useState<PickerStep>(
-    props.conversation ? { kind: "conversation" } : firstStep,
-  );
-  const [query, setQuery] = useState("");
   const [failure, setFailure] = useState<string | null>(null);
+  const browsing = usePickerBrowsing(
+    props.conversation,
+    useCallback(() => setFailure(null), []),
+  );
+  const { back, step } = browsing;
   const [applyingKey, setApplyingKey] = useState<string | null>(null);
   // A choice that would start the AI fresh, held until the reader has read
   // what that means. Dismissing it changes nothing at all.
@@ -207,20 +295,11 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
       buildThreadModelPicker({
         placements,
         preferences: props.snapshot.executionPreferences,
-        query,
-        step,
+        ...browsing.build,
         subject: { kind: "thread", thread: props.thread },
       }),
-    [placements, props.snapshot.executionPreferences, props.thread, query, step],
+    [browsing.build, placements, props.snapshot.executionPreferences, props.thread],
   );
-
-  const goToStep = useCallback((next: PickerStep): void => {
-    setStep(next);
-    setQuery("");
-    setFailure(null);
-  }, []);
-
-  const back = useCallback(() => goToStep(firstStep), [goToStep]);
 
   // Bound to focus, so a picker under another screen never takes its back press.
   useFocusEffect(
@@ -445,11 +524,12 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
         setFailure(row.blockedReason);
         return;
       }
+      const settings = hasSettings(row.route);
       if (row.selected) {
-        close();
+        if (!settings) close();
         return;
       }
-      dispatchRoute(row.route, { busyKey: row.key, closeOnSuccess: true });
+      dispatchRoute(row.route, { busyKey: row.key, closeOnSuccess: !settings });
     },
     [close, dispatchRoute],
   );
@@ -632,14 +712,11 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
       onAccount={chooseAccount}
       onBack={step.kind === "engines" ? null : back}
       onChangeOption={changeOption}
-      onChangeQuery={setQuery}
       onClose={close}
       onDismissFailure={() => setFailure(null)}
       onModel={chooseModel}
-      onEngine={(driverKind) => goToStep({ kind: "engines", driverKind })}
-      onConversation={() => goToStep({ kind: "conversation" })}
+      browsing={browsing}
       picker={picker}
-      query={query}
       engineFixed={
         props.snapshot.voiceThreadId === props.threadId &&
         placements.every((placement) => placement.driverKind === placements[0]?.driverKind)
@@ -790,15 +867,12 @@ function ModelPickerList(
     readonly onAccount: (row: AccountRow) => void;
     readonly onBack: (() => void) | null;
     readonly onChangeOption: (id: string, value: boolean | string) => void;
-    readonly onChangeQuery: (query: string) => void;
     readonly onClose: () => void;
     readonly onDismissFailure: () => void;
     readonly onFailure: (failure: string | null) => void;
     readonly onModel: (row: ModelRow) => void;
-    readonly onEngine: (driverKind: string) => void;
-    readonly onConversation: () => void;
+    readonly browsing: PickerBrowsing;
     readonly picker: ThreadModelPicker;
-    readonly query: string;
   },
 ): ReactNode {
   const [refreshingKey, setRefreshingKey] = useState<string | null>(null);
@@ -820,31 +894,33 @@ function ModelPickerList(
     },
     { onCloseSheet: props.onClose },
   );
+  const signInTo = (placement: ThreadPlacementOption): void => {
+    if (props.disabledReason !== null) return;
+    setSignedIn(null);
+    props.onFailure(null);
+    accountSignIn.signIn(placementSignIn(placement));
+  };
   const chooseAccount = (row: AccountRow): void => {
     if (row.action.kind === "sign-in") {
-      if (props.disabledReason !== null) return;
-      setSignedIn(null);
-      props.onFailure(null);
-      accountSignIn.signIn(placementSignIn(row.placement));
+      signInTo(row.placement);
       return;
     }
     if (row.action.kind !== "refresh") {
       props.onAccount(row);
       return;
     }
+    checkAgain(row.key, row.placement, false);
+  };
+  const checkAgain = (key: string, account: AccountRef, force: boolean): void => {
     if (refreshing.current || props.disabledReason !== null) return;
     refreshing.current = true;
-    setRefreshingKey(row.key);
+    setRefreshingKey(key);
     props.onFailure(null);
-    void (async () => {
-      unwrapRpcResult(
-        await props.hostClient.rpc["harness.catalog.refresh"]({
-          environmentId: row.placement.environmentId,
-          harnessInstanceId: row.placement.harnessInstanceId,
-        }),
-      );
-      await props.hostClient.refresh();
-    })()
+    void refreshCatalogs(props.hostClient, {
+      environmentId: account.environmentId,
+      harnessInstanceId: account.harnessInstanceId,
+      ...(force ? { force } : {}),
+    })
       .catch((error: unknown) => {
         if (mounted.current)
           props.onFailure(
@@ -858,9 +934,37 @@ function ModelPickerList(
         if (mounted.current) setRefreshingKey(null);
       });
   };
+  const { browsing, picker } = props;
   const ready = useConnectionReady(props.hostClient.connection);
+  useQuietRefresh(props.hostClient, ready, picker.menu.account, browsing.revalidated);
+  const latest = useRef({ picker, props });
+  latest.current = { picker, props };
+  const rowFor = (key: string): ModelRow | undefined =>
+    latest.current.picker.models.find((row) => row.key === key);
+  const choose = useCallback((key: string): void => {
+    const row = rowFor(key);
+    if (row === undefined) return;
+    latest.current.props.browsing.markPicked();
+    latest.current.props.onModel(row);
+  }, []);
+  const favorite = useCallback((key: string): void => {
+    const row = rowFor(key);
+    if (row === undefined) return;
+    const { hostClient, onFailure } = latest.current.props;
+    void Haptics.selectionAsync();
+    void hostClient
+      .rememberExecution({
+        favorite: { entry: routePreferenceEntry(row.route), pinned: !row.favorite },
+      })
+      .catch((error: unknown) => {
+        if (mounted.current) onFailure(changeFailure(error));
+      });
+  }, []);
+  const budget = useRowBudget(
+    picker.models.length,
+    `${picker.menu.browsed?.driverKind ?? ""}/${picker.menu.account?.harnessInstanceId ?? ""}`,
+  );
   if (accountSignIn.step !== null) return accountSignIn.step;
-  const { picker } = props;
   // No AI to pick is the computer's to say: until it has, a picker with none only waits.
   if (!ready && picker.menu.ready.length === 0 && picker.menu.unavailable.length === 0)
     return (
@@ -874,7 +978,39 @@ function ModelPickerList(
   const disabled = props.disabledReason !== null || refreshingKey !== null;
   const access = accessModeOptions.find((o) => o.mode === props.accessMode);
   // A search spans every AI, so while one is typed the agents above it have nothing to narrow.
-  const searching = props.query.trim() !== "";
+  const searching = picker.menu.results !== null;
+  const fixed = props.engineFixed === true;
+  const { account, engineAccounts } = picker.menu;
+  const { recovery } = picker;
+  const openSettings = modelOptionRows({
+    applyingKey: props.applyingKey,
+    disabledReason: props.disabledReason,
+    onChange: props.onChangeOption,
+    onDone: browsing.picked ? props.onClose : null,
+    options: picker.options,
+  });
+  // The settings open under the row that is in force, while it is on show.
+  const settled = picker.models.find(({ selected }) => selected)?.key ?? null;
+  let left = budget;
+  const modelRows = (rows: readonly ModelRow[]): ReactNode[] => {
+    const drawn = rows.slice(0, Math.max(0, left));
+    left -= rows.length;
+    return drawn.flatMap((row) => [
+      <ModelChoice
+        detail={row.blockedReason ?? row.detail}
+        disabled={disabled || row.blockedReason !== null}
+        favorite={row.favorite}
+        isNew={row.isNew}
+        key={row.key}
+        onFavorite={row.alias ? null : favorite}
+        onPress={choose}
+        rowKey={row.key}
+        selected={row.selected}
+        title={row.title}
+      />,
+      ...(row.key === settled ? openSettings : []),
+    ]);
+  };
   // The bar is the list's held first child and the list is the sheet's own child, as
   // `SheetScroll` builds every sheet: iOS sizes that list to each detent, so anything pinned
   // beside it would stay where the smaller detent left it. What this conversation runs with is
@@ -952,85 +1088,150 @@ function ModelPickerList(
           <SearchField
             accessibilityHint="Narrows the models of every AI to those that match"
             label="Search all AIs"
-            onChange={props.onChangeQuery}
+            onChange={browsing.setQuery}
             placeholder="Search all AIs"
-            value={props.query}
+            value={browsing.query}
           />
-          {props.engineFixed === true || searching ? null : (
+          {fixed || searching ? null : (
             <EngineRail
-              browsed={picker.menu.browsed?.driverKind ?? null}
+              browsed={
+                picker.menu.browsingFavorites
+                  ? FAVORITES_BROWSER_ID
+                  : (picker.menu.browsed?.driverKind ?? null)
+              }
               engines={[...picker.menu.ready, ...picker.menu.unavailable]}
-              onEngine={props.onEngine}
+              favorites={picker.menu.favorites.length > 0}
+              onEngine={(driverKind) => browsing.goToStep({ kind: "engines", driverKind })}
             />
           )}
-          {picker.unavailableCurrent ? (
+          {!searching && account !== null && engineAccounts.length > 1 ? (
+            <AccountRail
+              accounts={engineAccounts}
+              browsed={account}
+              onAccount={(ref) =>
+                browsing.goToStep({ kind: "engines", driverKind: account.driverKind, account: ref })
+              }
+            />
+          ) : null}
+          {picker.unavailableCurrent && !searching ? (
             <Notice
               title={picker.unavailableCurrent.title}
               detail={picker.unavailableCurrent.detail}
               tone="neutral"
             />
           ) : null}
-          {picker.menu.blocked ? (
-            <View style={styles.blocked}>
-              <AppText role="secondary" tone="muted">
-                {picker.menu.blocked.detail}
-              </AppText>
-              <SecondaryButton
-                label={
-                  accountRecovery(picker.menu.blocked) === "sign-in" ? "Sign in" : "Check again"
-                }
-                disabled={disabled}
-                onPress={() => {
-                  const placement = picker.menu.blocked!;
-                  chooseAccount({
-                    key: placement.harnessInstanceId,
-                    placement,
-                    title: placement.accountName,
-                    detail: placement.detail,
-                    selected: false,
-                    exhausted: false,
-                    action: { kind: accountRecovery(placement), reason: placement.detail },
-                  });
-                }}
-              />
-            </View>
-          ) : null}
-          {searching && picker.models.length === 0 ? (
-            <AppText role="secondary" style={styles.empty} tone="muted">
-              No models match “{props.query.trim()}”.
-            </AppText>
-          ) : (
-            <SheetGroup label={searching ? "Matches" : "Models"}>
-              {picker.models.map((row) => (
-                <PickerChoice
-                  detail={row.blockedReason ?? row.detail}
-                  disabled={disabled || row.blockedReason !== null}
-                  key={row.key}
-                  onPress={() => props.onModel(row)}
-                  selected={row.selected}
-                  title={row.title}
-                />
-              ))}
-            </SheetGroup>
-          )}
-          {searching ? null : (
-            <ModelOptions
-              applyingKey={props.applyingKey}
-              disabledReason={props.disabledReason}
-              onChange={props.onChangeOption}
-              options={picker.options}
+          {recovery === null ? null : (
+            <RecoveryRow
+              busy={refreshingKey === "recovery"}
+              disabled={disabled}
+              onPress={() => {
+                if (recovery.action?.kind === "sign-in") signInTo(recovery.placement);
+                else checkAgain("recovery", recovery.placement, false);
+              }}
+              recovery={recovery}
             />
           )}
+          {searching || picker.menu.browsed === null ? null : (
+            <UpdateRequired
+              engineName={picker.menu.browsed.name}
+              models={picker.menu.updateRequiredModels}
+            />
+          )}
+          {searching && picker.models.length === 0 ? (
+            <AppText role="secondary" style={styles.empty} tone="muted">
+              No models match “{browsing.query.trim()}”.
+            </AppText>
+          ) : searching || picker.menu.browsingFavorites ? (
+            <SheetGroup label={searching ? "Matches" : "Favorites"}>
+              {picker.sections.flatMap(({ rows }) => modelRows(rows))}
+            </SheetGroup>
+          ) : (
+            <View style={styles.models}>
+              {account?.available ? (
+                <ModelsHeader
+                  disabled={props.disabledReason !== null}
+                  freshness={picker.menu.freshness}
+                  onRefresh={() => checkAgain("models", account, true)}
+                  refreshing={refreshingKey === "models"}
+                />
+              ) : null}
+              {picker.sections.map((section) => (
+                <SheetGroup key={section.key}>
+                  {section.provider === null ? null : (
+                    <ProviderHeader
+                      disabled={disabled}
+                      onSignIn={(methodId) => {
+                        if (account === null) return;
+                        setSignedIn(null);
+                        props.onFailure(null);
+                        accountSignIn.signIn({
+                          ...placementSignIn(account),
+                          selectMethod: (methods) =>
+                            methods.find((method) => method.methodId === methodId)?.methodId,
+                          title: `Sign in to ${section.provider!.label}`,
+                        });
+                      }}
+                      onToggle={() => browsing.toggleProvider(picker, section.provider!.id)}
+                      section={section}
+                    />
+                  )}
+                  {section.expanded ? modelRows(section.rows) : null}
+                  {section.expanded && section.olderShown ? modelRows(section.older) : null}
+                  {section.expanded && section.older.length > 0 ? (
+                    <OlderModels
+                      count={section.older.length}
+                      onPress={() => browsing.toggleOlder(section.key)}
+                      shown={section.olderShown}
+                    />
+                  ) : null}
+                </SheetGroup>
+              ))}
+            </View>
+          )}
+          {settled === null && !searching && openSettings.length > 0 ? (
+            <SheetGroup label="Settings">{openSettings}</SheetGroup>
+          ) : null}
           <ConversationLink
             access={access?.label ?? props.accessMode}
             account={picker.accounts.find((a) => a.selected)?.title ?? "Choose account"}
             locked={props.accessMode !== "full-access"}
-            onPress={props.onConversation}
+            onPress={() => browsing.goToStep({ kind: "conversation" })}
           />
         </>
       )}
     </SheetScroll>
   );
+}
+
+/** Looks again at what an account, or every account on a computer, offers. */
+async function refreshCatalogs(
+  hostClient: HostClient,
+  input: Parameters<typeof accountRefreshRequest>[0],
+): Promise<void> {
+  unwrapRpcResult(await hostClient.rpc["harness.catalog.refresh"](accountRefreshRequest(input)));
+  await hostClient.refresh();
+}
+
+/**
+ * Looks again once at each computer the reader comes to, under the list it already holds: the Home
+ * skips anything it checked in the last few seconds. Nobody asked for it, so its failure is
+ * nobody's news; the button beside the list is the one that reports.
+ */
+function useQuietRefresh(
+  hostClient: HostClient,
+  ready: boolean,
+  account: ThreadPlacementOption | null,
+  revalidated: RefObject<Set<string>>,
+): void {
+  const environmentId =
+    account?.harnessAuthenticationAllowed && account.availability !== "disconnected"
+      ? account.environmentId
+      : null;
+  useEffect(() => {
+    if (!ready || environmentId === null || revalidated.current.has(environmentId)) return;
+    revalidated.current.add(environmentId);
+    refreshCatalogs(hostClient, { environmentId }).catch(() => undefined);
+  }, [environmentId, hostClient, ready, revalidated]);
 }
 
 /**
@@ -1071,11 +1272,12 @@ function SubscribedNewThread(props: {
   const navigation = useNavigation();
   const client = useMobileClient();
   const [chosen, setChosen] = useState<ExecutionSelection | null>(null);
-  const [step, setStep] = useState<PickerStep>(
-    props.conversation ? { kind: "conversation" } : firstStep,
-  );
-  const [query, setQuery] = useState("");
   const [failure, setFailure] = useState<string | null>(null);
+  const browsing = usePickerBrowsing(
+    props.conversation,
+    useCallback(() => setFailure(null), []),
+  );
+  const { back, step } = browsing;
   const [applyingKey, setApplyingKey] = useState<string | null>(null);
   const working = useRef(false);
   const mounted = useRef(false);
@@ -1099,11 +1301,10 @@ function SubscribedNewThread(props: {
       buildThreadModelPicker({
         placements,
         preferences: pickerPreferences,
-        query,
-        step,
+        ...browsing.build,
         subject: { kind: "draft", selection: displayed },
       }),
-    [displayed, pickerPreferences, placements, query, step],
+    [browsing.build, displayed, pickerPreferences, placements],
   );
 
   const finishAttempt = useCallback(() => {
@@ -1147,13 +1348,6 @@ function SubscribedNewThread(props: {
     finishAttempt();
     navigation.goBack();
   }, [finishAttempt, navigation]);
-  const goToStep = useCallback((next: PickerStep): void => {
-    setStep(next);
-    setQuery("");
-    setFailure(null);
-  }, []);
-  const back = useCallback(() => goToStep(firstStep), [goToStep]);
-
   useFocusEffect(
     useCallback(() => {
       if (step.kind === "engines") return undefined;
@@ -1333,7 +1527,7 @@ function SubscribedNewThread(props: {
         setFailure(row.blockedReason);
         return;
       }
-      chooseRoute(row.route, { busyKey: row.key });
+      chooseRoute(row.route, { busyKey: row.key, keepOpen: hasSettings(row.route) });
     },
     [chooseRoute],
   );
@@ -1377,14 +1571,11 @@ function SubscribedNewThread(props: {
       onAccount={chooseAccount}
       onBack={step.kind === "engines" ? null : back}
       onChangeOption={changeOption}
-      onChangeQuery={setQuery}
       onClose={close}
       onDismissFailure={() => setFailure(null)}
       onModel={chooseModel}
-      onEngine={(driverKind) => goToStep({ kind: "engines", driverKind })}
-      onConversation={() => goToStep({ kind: "conversation" })}
+      browsing={browsing}
       picker={picker}
-      query={query}
     />
   );
 }
@@ -1442,9 +1633,9 @@ function UnavailableSheet(props: {
 }
 
 const styles = StyleSheet.create({
-  blocked: { gap: space[12] },
   empty: { paddingHorizontal: space[4], paddingVertical: space[16], textAlign: "center" },
   freshStart: { gap: space[8], paddingTop: space[8] },
+  models: { gap: space[6] },
   reviewActions: { gap: space[4], paddingTop: space[8] },
   reviewCancel: { alignItems: "center", justifyContent: "center", minHeight: touchTarget },
   reviewWords: { gap: space[12] },

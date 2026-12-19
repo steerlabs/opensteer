@@ -562,6 +562,7 @@ describe("NewTaskPane computer selection", () => {
           ? [{ kind: "device-code", label: "Sign in", methodId: "device-code" }]
           : [],
         status: "authentication-required",
+        subProviders: [],
       }));
       const create = vi.spyOn(host, "createThread");
       await render();

@@ -151,6 +151,102 @@ describe("when sign-in stops working", () => {
   });
 });
 
+const buttonNamed = (label: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+    (button) => (button.getAttribute("aria-label") ?? button.textContent) === label,
+  );
+
+describe("the ways in", () => {
+  it("shows each beside the others, and switches in one press", async () => {
+    const { flow } = await mount(deviceCode);
+    const ways = [
+      ...document.querySelectorAll<HTMLButtonElement>('[aria-label="Sign in with"] button'),
+    ];
+    expect(ways.map((way) => [way.textContent, way.getAttribute("aria-pressed")])).toEqual([
+      ["ChatGPT subscription", "true"],
+      ["API key", "false"],
+    ]);
+    // Pressing the one in use would throw its code away.
+    await act(async () => ways[0]!.click());
+    expect(flow.chooseMethod).not.toHaveBeenCalled();
+    await act(async () => ways[1]!.click());
+    expect(flow.chooseMethod).toHaveBeenCalledExactlyOnceWith("key");
+  });
+
+  it("stay there when one fails, beside Try again", async () => {
+    await mount({
+      ...deviceCode,
+      error: "The connection dropped.",
+      session: null,
+    } as AccountSignInState);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("connection dropped");
+    expect(document.querySelectorAll('[aria-label="Sign in with"] button')).toHaveLength(2);
+    expect(buttonNamed("Try again")).toBeDefined();
+  });
+
+  it("asks no question when there is only one", async () => {
+    await mount({
+      ...deviceCode,
+      methods: [{ kind: "device-code", label: "ChatGPT subscription", methodId: "subscription" }],
+    } as AccountSignInState);
+    expect(document.querySelector('[aria-label="Sign in with"]')).toBeNull();
+  });
+});
+
+describe("a key", () => {
+  it("is masked until the person asks to see it", async () => {
+    await mount({
+      ...deviceCode,
+      methodId: "key",
+      session: {
+        userCode: null,
+        view: {
+          codeReplaced: false,
+          inputKind: "secret",
+          inputPrompt: "OpenAI API key",
+          kind: "pending",
+          userCode: "",
+        },
+      },
+    } as unknown as AccountSignInState);
+    const input = document.querySelector<HTMLInputElement>("#account-sign-in-secret")!;
+    expect(document.querySelector(`label[for="${input.id}"]`)?.textContent).toBe("OpenAI API key");
+    expect(input.type).toBe("password");
+    const show = buttonNamed("Show what you typed")!;
+    await act(async () => show.click());
+    expect(input.type).toBe("text");
+    expect(show.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => show.click());
+    expect(input.type).toBe("password");
+  });
+});
+
+describe("the sign-in link", () => {
+  it("is copied in one press, for another browser or device", async () => {
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    await mount(deviceCode);
+    await act(async () => buttonNamed("Copy sign-in link")!.click());
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("https://auth.example.test/device");
+    expect(buttonNamed("Link copied")).toBeDefined();
+    // The code beside it was not what was copied.
+    expect(document.querySelector(".account-sign-in__copy")?.textContent).toBe("Copy");
+  });
+
+  it("stands there to be selected when the copy is refused", async () => {
+    const writeText = vi.fn(async () => {
+      throw new DOMException("Write permission denied.", "NotAllowedError");
+    });
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    vi.stubGlobal("document", Object.assign(document, { execCommand: () => false }));
+    await mount(deviceCode);
+    await act(async () => buttonNamed("Copy sign-in link")!.click());
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Sign-in link"]')?.value).toBe(
+      "https://auth.example.test/device",
+    );
+  });
+});
+
 describe("a way out", () => {
   it("cancels nothing by itself when an account is already here, and asks instead", async () => {
     const { flow } = await mount({
@@ -402,6 +498,22 @@ describe("Desktop loopback relay for remote Homes", () => {
     });
     expect(button("Finishing…").disabled).toBe(true);
     expect(document.body.textContent).toContain("Finishing sign-in…");
+  });
+
+  it("takes a copied link to where its answer is pasted, and back", async () => {
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const { flow } = await mount(
+      relayState({ error: null, status: "ready", url: authorizationUrl }),
+      { onShowTab: vi.fn() },
+    );
+    await act(async () => button("Copy sign-in link").click());
+    expect(writeText).toHaveBeenCalledWith(authorizationUrl);
+    // Opened elsewhere, the page cannot come back by itself.
+    expect(document.querySelector('input[autocomplete="one-time-code"]')).not.toBeNull();
+    expect(flow.startLoopbackRelay).not.toHaveBeenCalled();
+    await act(async () => button("Back to automatic sign-in").click());
+    expect(button("Open sign-in page")).toBeDefined();
   });
 
   it("offers Home browser and manual paste fallbacks when the local port is busy", async () => {

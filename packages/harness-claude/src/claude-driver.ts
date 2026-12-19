@@ -11,6 +11,7 @@ import {
   type HarnessWorkerSignInFailure,
   type HarnessLog,
   type HarnessModelDescriptor,
+  type HarnessSetupMethod,
   resolveLightModel,
 } from "@opensteer/harness";
 import { ClaudeWorkflowNodes } from "./workflow-nodes.js";
@@ -663,6 +664,7 @@ async function authenticateClaudeHarness(
   config: ClaudeHarnessConfig,
   context: HarnessAuthenticationContext,
   dependencies: ClaudeHarnessDependencies,
+  methodId: "claude-subscription" | "claude-console" | "claude-sso" = "claude-subscription",
 ): Promise<HarnessAuthenticationStart> {
   if (config.provider !== "anthropic") {
     throw new OpensteerError({
@@ -680,8 +682,14 @@ async function authenticateClaudeHarness(
   // is pending the same signal must settle the pending result as a cancel.
   let cancelSignIn = () => void process.terminate().catch(() => undefined);
   const abort = () => cancelSignIn();
+  const loginArgs =
+    methodId === "claude-console"
+      ? ["auth", "login", "--console"]
+      : methodId === "claude-sso"
+        ? ["auth", "login", "--sso"]
+        : ["auth", "login"];
   const process = (dependencies.spawnAuthenticationProcess ?? spawnClaudeAuthenticationProcess)({
-    args: ["auth", "login"],
+    args: loginArgs,
     cwd: context.workingDirectory,
     environment,
     ...(dependencies.nodeExecutable ? { nodeExecutable: dependencies.nodeExecutable } : {}),
@@ -811,25 +819,35 @@ function authenticateClaudeApiKey(
   config: ClaudeHarnessConfig,
   context: HarnessAuthenticationContext,
 ): HarnessAuthenticationStart {
-  if (config.provider !== "anthropic") {
+  if (
+    config.provider !== "anthropic" &&
+    config.provider !== "anthropic-compatible" &&
+    config.provider !== "foundry"
+  ) {
     throw new OpensteerError({
       code: "conflict",
-      message: "Anthropic API keys cannot be used with this Claude cloud-provider route",
+      message: "API keys cannot be used with this Claude cloud-provider route",
     });
   }
   if (context.providerState.kind !== "isolated") {
     throw new OpensteerError({
       code: "conflict",
-      message: "Add a private Claude profile to store an Anthropic API key",
+      message: "Add a private Claude profile to store an API key",
     });
   }
+  const inputLabel =
+    config.provider === "foundry"
+      ? "Azure AI Foundry API key"
+      : config.provider === "anthropic-compatible"
+        ? "Gateway API key"
+        : "Anthropic API key";
   return secretInputAuthentication({
     cancelledDetail: "Claude API-key setup was canceled",
     engineLabel: "Claude",
-    inputLabel: "Anthropic API key",
-    inputPlaceholder: "sk-ant-…",
+    inputLabel,
+    ...(config.provider === "anthropic" ? { inputPlaceholder: "sk-ant-…" } : {}),
     maximumLength: claudeProfileApiKeyMaxLength,
-    requiredMessage: "Anthropic API key is required",
+    requiredMessage: `${inputLabel} is required`,
     signal: context.signal,
     store: async (apiKey) => {
       await claudeProfileApiKey(context.providerState).write(apiKey);
@@ -983,16 +1001,53 @@ const claudeSources: readonly HarnessSourceDescriptor[] = [
     fields: [],
     kind: "first-party",
     label: "Anthropic",
-    // The driver reports no consumption windows today, so a usage bar on an
-    // Anthropic account would be an empty promise rather than a missing
-    // reading.
     quota: "none",
     sourceId: "anthropic",
     stateKinds: ["ambient", "isolated"],
   },
   {
+    detail: "Route Claude Code through an Anthropic-compatible gateway or corporate proxy.",
+    fields: [
+      {
+        detail: "Base URL set as ANTHROPIC_BASE_URL for this account.",
+        id: "baseUrl",
+        kind: "url",
+        label: "Gateway URL",
+        placeholder: "https://gateway.example.com",
+        required: true,
+      },
+    ],
+    kind: "compatible-endpoint",
+    label: "Anthropic-compatible gateway",
+    quota: "none",
+    sourceId: "anthropic-compatible",
+    stateKinds: ["isolated"],
+  },
+  {
     detail: "Signed in through this computer's AWS credentials.",
-    fields: [],
+    fields: [
+      {
+        id: "awsRegion",
+        kind: "text",
+        label: "AWS region",
+        placeholder: "us-east-1",
+        required: false,
+      },
+      {
+        id: "awsProfile",
+        kind: "text",
+        label: "AWS profile",
+        placeholder: "default",
+        required: false,
+      },
+      {
+        id: "baseUrl",
+        kind: "url",
+        label: "Bedrock endpoint URL",
+        placeholder: "https://bedrock-runtime.us-east-1.amazonaws.com",
+        required: false,
+      },
+    ],
     kind: "cloud-identity",
     label: "Amazon Bedrock",
     quota: "none",
@@ -1001,7 +1056,22 @@ const claudeSources: readonly HarnessSourceDescriptor[] = [
   },
   {
     detail: "Signed in through this computer's Google Cloud credentials.",
-    fields: [],
+    fields: [
+      {
+        id: "gcpProject",
+        kind: "text",
+        label: "Google Cloud project ID",
+        placeholder: "my-gcp-project",
+        required: false,
+      },
+      {
+        id: "gcpRegion",
+        kind: "text",
+        label: "Vertex AI region",
+        placeholder: "global",
+        required: false,
+      },
+    ],
     kind: "cloud-identity",
     label: "Google Vertex AI",
     quota: "none",
@@ -1009,8 +1079,23 @@ const claudeSources: readonly HarnessSourceDescriptor[] = [
     stateKinds: ["ambient", "isolated"],
   },
   {
-    detail: "Signed in through this computer's Azure credentials.",
-    fields: [],
+    detail: "Signed in through this computer's Azure credentials or a Foundry API key.",
+    fields: [
+      {
+        id: "foundryResource",
+        kind: "text",
+        label: "Foundry resource name",
+        placeholder: "my-foundry-resource",
+        required: false,
+      },
+      {
+        id: "baseUrl",
+        kind: "url",
+        label: "Foundry base URL",
+        placeholder: "https://my-resource.services.ai.azure.com/anthropic",
+        required: false,
+      },
+    ],
     kind: "cloud-identity",
     label: "Azure AI Foundry",
     quota: "none",
@@ -1029,6 +1114,8 @@ function claudeProviderForSource(sourceId: string): ClaudeHarnessConfig["provide
   switch (sourceId) {
     case "anthropic":
       return "anthropic";
+    case "anthropic-compatible":
+      return "anthropic-compatible";
     case "bedrock":
       return "bedrock";
     case "vertex":
@@ -1070,7 +1157,7 @@ async function inspectCloudTolerantly(
   signal: AbortSignal,
   inspect: () => Promise<ClaudeInspection>,
 ): Promise<ClaudeInspection | undefined> {
-  if (provider === "anthropic") return inspect();
+  if (provider === "anthropic" || provider === "anthropic-compatible") return inspect();
   try {
     return await inspect();
   } catch (error) {
@@ -1084,6 +1171,7 @@ async function inspectCloudTolerantly(
 
 function claudeCloudIdentityRequired(
   provider: ClaudeHarnessConfig["provider"],
+  setupMethods: readonly HarnessSetupMethod[] = [],
 ): HarnessInspectionResult {
   return {
     connections: [
@@ -1097,9 +1185,9 @@ function claudeCloudIdentityRequired(
     detail:
       cloudIdentityDetails[provider] ??
       "This computer has no cloud credentials for the configured Claude route",
-    // The machine's own credentials are the sign-in; there is nothing for
-    // Opensteer to set up on the person's behalf.
-    setupMethods: [],
+    // The machine's own credentials are the sign-in unless an isolated Foundry
+    // profile offers an API key setup method.
+    setupMethods,
     status: "authentication-required",
   };
 }
@@ -1116,11 +1204,23 @@ export class ClaudeHarnessDriver implements HarnessDriver {
   ] as const satisfies readonly ThreadAccessMode[];
   readonly capabilities = claudeHarnessCapabilities;
   readonly configSchema = ClaudeHarnessConfigSchema;
-  /** The last two are how a person points Claude Code at its Windows shell. */
+  /** Enterprise cloud & config variables inherited for Claude Code. */
   readonly environmentVariables = [
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_CODE_GIT_BASH_PATH",
     "CLAUDE_CODE_USE_POWERSHELL_TOOL",
+    "ANTHROPIC_BASE_URL",
+    "AWS_PROFILE",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "ANTHROPIC_VERTEX_PROJECT_ID",
+    "CLOUD_ML_REGION",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "ANTHROPIC_FOUNDRY_RESOURCE",
+    "ANTHROPIC_FOUNDRY_BASE_URL",
+    "AZURE_TENANT_ID",
+    "AZURE_CLIENT_ID",
   ] as const;
   /**
    * A Claude profile's provider home is its own session store: the CLI keeps
@@ -1151,11 +1251,16 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       throw new OpensteerError({ code: "bad_request", message: "Unknown Claude connection" });
     }
     const config = claudeConfigForSource(context.config, context.sourceId);
-    if (selection.methodId === "claude-subscription") {
+    if (
+      selection.methodId === "claude-subscription" ||
+      selection.methodId === "claude-console" ||
+      selection.methodId === "claude-sso"
+    ) {
       return authenticateClaudeHarness(
         config,
         context,
         await this.#runtimeDependencies(context.environment),
+        selection.methodId,
       );
     }
     if (selection.methodId === "claude-api-key") {
@@ -1171,6 +1276,13 @@ export class ClaudeHarnessDriver implements HarnessDriver {
     const config = claudeConfigForSource(context.config, context.sourceId);
     if (selection.connectionSlot && selection.connectionSlot !== "primary") {
       throw new OpensteerError({ code: "bad_request", message: "Unknown Claude connection" });
+    }
+    if (
+      (config.provider === "anthropic-compatible" || config.provider === "foundry") &&
+      context.providerState.kind === "isolated"
+    ) {
+      await removeClaudeProfileApiKey(context.providerState);
+      return;
     }
     if (config.provider !== "anthropic") {
       throw new OpensteerError({
@@ -1249,12 +1361,8 @@ export class ClaudeHarnessDriver implements HarnessDriver {
     if (context.signal.aborted) abort();
     else context.signal.addEventListener("abort", abort, { once: true });
     try {
-      const environment = {
-        ...(await claudeProviderEnvironment(
-          context.environment,
-          config.provider,
-          context.providerState,
-        )),
+      const environment: Record<string, string | undefined> = {
+        ...(await claudeProviderEnvironment(context.environment, config, context.providerState)),
         ...claudeUtilityEnvironment,
         CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
       };
@@ -1263,6 +1371,9 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       context.signal.throwIfAborted();
       const held = signInFile ? await holdClaudeStart(signInFile) : undefined;
       hold = held;
+      if (config.provider === "anthropic-compatible" && !environment["ANTHROPIC_API_KEY"]) {
+        return claudeAuthenticationRequired(config, context.providerState);
+      }
       const inspecting = inspectCloudTolerantly(config.provider, context.signal, () =>
         inspectModels(
           {
@@ -1279,7 +1390,14 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       );
       if (held) void inspecting.then(held.initialized, held.failed);
       const inspection = await (held ? Promise.race([inspecting, canceled.promise]) : inspecting);
-      if (!inspection) return claudeCloudIdentityRequired(config.provider);
+      if (!inspection) {
+        return claudeCloudIdentityRequired(
+          config.provider,
+          config.provider === "foundry" && context.providerState.kind === "isolated"
+            ? claudeSetupMethods(config, context.providerState)
+            : [],
+        );
+      }
       const { account, models } = inspection;
       if (config.provider === "anthropic" && !isClaudeAccountAuthenticated(account)) {
         return claudeAuthenticationRequired(config, context.providerState);
@@ -1287,21 +1405,32 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       // A cloud route authenticates outside the CLI, so an empty catalog is
       // the only evidence the machine's credentials did not reach the
       // provider.
-      if (config.provider !== "anthropic" && models.length === 0) {
-        return claudeCloudIdentityRequired(config.provider);
+      if (
+        config.provider !== "anthropic" &&
+        config.provider !== "anthropic-compatible" &&
+        models.length === 0
+      ) {
+        return claudeCloudIdentityRequired(
+          config.provider,
+          config.provider === "foundry" && context.providerState.kind === "isolated"
+            ? claudeSetupMethods(config, context.providerState)
+            : [],
+        );
       }
       const descriptors = claudeCatalogModels(models);
       if (descriptors.length === 0) {
         return { detail: "Claude did not report any available models", status: "unavailable" };
       }
-      const connection = claudeConnectionSummary(account, config.provider);
+      const hasStoredApiKey =
+        context.providerState.kind === "isolated" &&
+        (await claudeProfileApiKey(context.providerState).read()) !== undefined;
+      const connection = claudeConnectionSummary(account, config.provider, hasStoredApiKey);
       return {
         connections: [connection],
         detail: "Claude Code is signed in and ready",
         models: descriptors,
         lightModel: resolveLightModel(descriptors, claudeLightModels),
-        setupMethods:
-          config.provider === "anthropic" ? claudeSetupMethods(context.providerState) : [],
+        setupMethods: claudeSetupMethods(config, context.providerState),
         workerEligibility: workerEligibility(connection.authKind, { subscription: true }),
         status: "ready",
       };
@@ -1320,9 +1449,10 @@ export class ClaudeHarnessDriver implements HarnessDriver {
 function claudeConnectionSummary(
   account: AccountInfo | undefined,
   provider: ClaudeHarnessConfig["provider"],
+  hasStoredApiKey = false,
 ): HarnessObservedConnection {
   const accountLabel = clampConnectionLabel(account?.email ?? account?.organization);
-  const authKind = claudeAuthKind(account, provider);
+  const authKind = claudeAuthKind(account, provider, hasStoredApiKey);
   const billingLabel = clampConnectionLabel(
     account?.subscriptionType ??
       account?.tokenSource ??
@@ -1336,20 +1466,28 @@ function claudeConnectionSummary(
     ...(billingLabel ? { billingLabel: titleCase(billingLabel.replaceAll("_", " ")) } : {}),
     connectionSlot: "primary",
     label: "Claude Code",
-    ...(provider === "anthropic" ? { logoutSupported: true } : {}),
+    ...(provider === "anthropic" ||
+    provider === "anthropic-compatible" ||
+    (provider === "foundry" && hasStoredApiKey)
+      ? { logoutSupported: true }
+      : {}),
     status: "connected" as const,
   };
 }
 
 /**
  * How the connection is authorised, read from the account rather than from the
- * label the CLI happened to report: a cloud route is the machine's identity, a
- * plan is a person's subscription, and a key source is a key.
+ * label the CLI happened to report: a cloud route is the machine's identity
+ * (unless backed by an isolated stored API key), a plan is a person's
+ * subscription, and a key source is a key.
  */
 function claudeAuthKind(
   account: AccountInfo | undefined,
   provider: ClaudeHarnessConfig["provider"],
+  hasStoredApiKey = false,
 ): HarnessObservedConnection["authKind"] {
+  if (provider === "anthropic-compatible") return "api-key";
+  if (provider === "foundry" && hasStoredApiKey) return "api-key";
   if (provider !== "anthropic") return "cloud-identity";
   if (account?.subscriptionType !== undefined && account.subscriptionType !== "none") {
     return "subscription";
@@ -1365,10 +1503,24 @@ function claudeAuthKind(
 const claudeSubscriptionSetupMethods = [
   {
     connectionSlot: "primary",
-    detail: "Sign in through Anthropic's official Claude Code browser flow.",
+    detail: "Sign in with your Claude Pro, Max, Team, or Enterprise account.",
     kind: "browser-code",
-    label: "Claude subscription",
+    label: "Claude account",
     methodId: "claude-subscription",
+  },
+  {
+    connectionSlot: "primary",
+    detail: "Sign in through Anthropic Console for API billing.",
+    kind: "browser-code",
+    label: "Anthropic Console",
+    methodId: "claude-console",
+  },
+  {
+    connectionSlot: "primary",
+    detail: "Sign in through your organization's Enterprise SSO.",
+    kind: "browser-code",
+    label: "Enterprise SSO",
+    methodId: "claude-sso",
   },
 ] as const;
 
@@ -1382,7 +1534,35 @@ const claudeApiKeySetupMethod = {
   methodId: "claude-api-key",
 } as const;
 
-function claudeSetupMethods(providerState: HarnessProviderState) {
+const claudeGatewayApiKeySetupMethod = {
+  connectionSlot: "primary",
+  detail: "Store the gateway API key in this private Claude profile.",
+  inputLabel: "Gateway API key",
+  kind: "secret-input",
+  label: "Gateway API key",
+  methodId: "claude-api-key",
+} as const;
+
+const claudeFoundryApiKeySetupMethod = {
+  connectionSlot: "primary",
+  detail: "Store an Azure AI Foundry API key in this private Claude profile.",
+  inputLabel: "Azure AI Foundry API key",
+  kind: "secret-input",
+  label: "Foundry API key",
+  methodId: "claude-api-key",
+} as const;
+
+function claudeSetupMethods(
+  config: Pick<ClaudeHarnessConfig, "provider">,
+  providerState: HarnessProviderState,
+): readonly HarnessSetupMethod[] {
+  if (config.provider === "anthropic-compatible") {
+    return providerState.kind === "isolated" ? [claudeGatewayApiKeySetupMethod] : [];
+  }
+  if (config.provider === "foundry") {
+    return providerState.kind === "isolated" ? [claudeFoundryApiKeySetupMethod] : [];
+  }
+  if (config.provider !== "anthropic") return [];
   if (providerState.kind !== "isolated") return claudeSubscriptionSetupMethods;
   // The same macOS gate the Anthropic source's detail states up front.
   return process.platform === "darwin"
@@ -1394,7 +1574,7 @@ function claudeAuthenticationRequired(
   config: ClaudeHarnessConfig,
   providerState: HarnessProviderState,
 ): HarnessInspectionResult {
-  const setupMethods = config.provider === "anthropic" ? claudeSetupMethods(providerState) : [];
+  const setupMethods = claudeSetupMethods(config, providerState);
   return {
     connections: [
       {
@@ -1403,7 +1583,10 @@ function claudeAuthenticationRequired(
         status: "authentication-required",
       },
     ],
-    detail: "Sign in to Claude Code on this Runner before using the Claude engine",
+    detail:
+      config.provider === "anthropic-compatible"
+        ? "Enter your gateway API key to connect this Claude account."
+        : "Sign in to Claude Code on this Runner before using the Claude engine",
     setupMethods,
     status: "authentication-required",
   };
@@ -1543,7 +1726,7 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
     return backgroundTextResult(signal, async () => {
       const environment = await claudeProviderEnvironment(
         context.environment,
-        this.#config.provider,
+        this.#config,
         context.providerState,
       );
       return withBackgroundTextDirectory(context, signal, async (directory) => {
@@ -2246,10 +2429,10 @@ class ClaudeHarnessSession implements HarnessSession {
       active.usageBaseline = this.#ledger;
       active.usageBaselineKnown = !this.#live || this.#ledger !== undefined;
       const environment = this.#context.worker
-        ? buildClaudeEnvironment(active.environment, this.#config.provider)
+        ? buildClaudeEnvironment(active.environment, this.#config)
         : await claudeProviderEnvironment(
             active.environment,
-            this.#config.provider,
+            this.#config,
             this.#context.providerState,
           );
       // The Runner reads workflow progress through the account's transcript
@@ -4472,9 +4655,11 @@ export async function claudeWorkerLaunch(
 
 async function claudeProviderEnvironment(
   supplied: Readonly<Record<string, string>>,
-  provider: ClaudeHarnessConfig["provider"],
+  configOrProvider: ClaudeHarnessConfig | ClaudeHarnessConfig["provider"],
   providerState: HarnessProviderState,
 ): Promise<Record<string, string | undefined>> {
+  const config: ClaudeHarnessConfig =
+    typeof configOrProvider === "string" ? { provider: configOrProvider } : configOrProvider;
   const providerHome = providerState.providerHomeDirectory;
   if (providerState.kind === "isolated" && !providerHome) {
     throw new Error("Isolated Claude profile has no provider home");
@@ -4482,15 +4667,19 @@ async function claudeProviderEnvironment(
   if (providerState.kind === "isolated") {
     const environment = buildClaudeEnvironment(
       { ...supplied, CLAUDE_CONFIG_DIR: providerHome! },
-      provider,
+      config,
+      { isolated: true },
     );
-    if (provider === "anthropic") {
+    if (config.provider === "anthropic" || config.provider === "anthropic-compatible") {
       const apiKey = await claudeProfileApiKey(providerState).read();
       if (apiKey !== undefined) environment.ANTHROPIC_API_KEY = apiKey;
+    } else if (config.provider === "foundry") {
+      const apiKey = await claudeProfileApiKey(providerState).read();
+      if (apiKey !== undefined) environment.ANTHROPIC_FOUNDRY_API_KEY = apiKey;
     }
     return environment;
   }
-  return buildClaudeEnvironment(supplied, provider);
+  return buildClaudeEnvironment(supplied, config);
 }
 
 const claudeProfileApiKeyFileName = ".opensteer-anthropic-api-key";
@@ -4513,10 +4702,33 @@ async function removeClaudeProfileApiKey(providerState: HarnessProviderState): P
   await claudeProfileApiKey(providerState).remove();
 }
 
+const claudeBedrockEnvKeys = [
+  "AWS_PROFILE",
+  "AWS_REGION",
+  "AWS_DEFAULT_REGION",
+  "ANTHROPIC_BEDROCK_BASE_URL",
+] as const;
+const claudeVertexEnvKeys = [
+  "ANTHROPIC_VERTEX_PROJECT_ID",
+  "CLOUD_ML_REGION",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+] as const;
+const claudeFoundryEnvKeys = [
+  "ANTHROPIC_FOUNDRY_RESOURCE",
+  "ANTHROPIC_FOUNDRY_BASE_URL",
+  "ANTHROPIC_FOUNDRY_API_KEY",
+  "AZURE_TENANT_ID",
+  "AZURE_CLIENT_ID",
+] as const;
+
 function buildClaudeEnvironment(
   supplied: Readonly<Record<string, string>>,
-  provider: ClaudeHarnessConfig["provider"],
+  configOrProvider: ClaudeHarnessConfig | ClaudeHarnessConfig["provider"],
+  options?: { readonly isolated?: boolean },
 ): Record<string, string | undefined> {
+  const config: ClaudeHarnessConfig =
+    typeof configOrProvider === "string" ? { provider: configOrProvider } : configOrProvider;
+  const { provider } = config;
   assertProviderConfiguration(supplied, provider);
   const inherited: Record<string, string> = {};
   for (const key of inheritedEnvironmentKeys) {
@@ -4532,9 +4744,53 @@ function buildClaudeEnvironment(
   for (const flag of providerRouteFlags) {
     delete environment[flag];
   }
-  if (provider === "bedrock") environment.CLAUDE_CODE_USE_BEDROCK = "1";
-  if (provider === "vertex") environment.CLAUDE_CODE_USE_VERTEX = "1";
-  if (provider === "foundry") environment.CLAUDE_CODE_USE_FOUNDRY = "1";
+  // Isolate route-specific variables so foreign cloud or ambient proxy settings
+  // can never redirect credentials across accounts.
+  if (provider !== "bedrock") {
+    for (const key of claudeBedrockEnvKeys) delete environment[key];
+  }
+  if (provider !== "vertex") {
+    for (const key of claudeVertexEnvKeys) delete environment[key];
+  }
+  if (provider !== "foundry") {
+    for (const key of claudeFoundryEnvKeys) delete environment[key];
+  }
+  if (provider !== "anthropic" && provider !== "anthropic-compatible") {
+    delete environment.ANTHROPIC_BASE_URL;
+    delete environment.ANTHROPIC_AUTH_TOKEN;
+    delete environment.ANTHROPIC_API_KEY;
+    delete environment.CLAUDE_CODE_OAUTH_TOKEN;
+  }
+  if (options?.isolated) {
+    // An isolated profile must never inherit an ambient proxy URL or auth token
+    // (which could exfiltrate its stored API key to an unrelated endpoint).
+    delete environment.ANTHROPIC_BASE_URL;
+    delete environment.ANTHROPIC_AUTH_TOKEN;
+    delete environment.ANTHROPIC_FOUNDRY_API_KEY;
+    if (provider !== "anthropic") {
+      delete environment.ANTHROPIC_API_KEY;
+      delete environment.CLAUDE_CODE_OAUTH_TOKEN;
+    }
+  }
+  if (provider === "anthropic-compatible" && config.baseUrl) {
+    environment.ANTHROPIC_BASE_URL = config.baseUrl;
+  }
+  if (provider === "bedrock") {
+    environment.CLAUDE_CODE_USE_BEDROCK = "1";
+    if (config.awsRegion) environment.AWS_REGION = config.awsRegion;
+    if (config.awsProfile) environment.AWS_PROFILE = config.awsProfile;
+    if (config.baseUrl) environment.ANTHROPIC_BEDROCK_BASE_URL = config.baseUrl;
+  }
+  if (provider === "vertex") {
+    environment.CLAUDE_CODE_USE_VERTEX = "1";
+    if (config.gcpProject) environment.ANTHROPIC_VERTEX_PROJECT_ID = config.gcpProject;
+    if (config.gcpRegion) environment.CLOUD_ML_REGION = config.gcpRegion;
+  }
+  if (provider === "foundry") {
+    environment.CLAUDE_CODE_USE_FOUNDRY = "1";
+    if (config.foundryResource) environment.ANTHROPIC_FOUNDRY_RESOURCE = config.foundryResource;
+    if (config.baseUrl) environment.ANTHROPIC_FOUNDRY_BASE_URL = config.baseUrl;
+  }
 
   // An engine that updates or reports on its own while a Run uses it can end
   // that Run; Opensteer updates the engines it runs itself.
@@ -4556,7 +4812,7 @@ function assertProviderConfiguration(
   provider: ClaudeHarnessConfig["provider"],
 ): void {
   const selectedFlag =
-    provider === "anthropic"
+    provider === "anthropic" || provider === "anthropic-compatible"
       ? undefined
       : provider === "bedrock"
         ? "CLAUDE_CODE_USE_BEDROCK"
@@ -4572,7 +4828,11 @@ function assertProviderConfiguration(
       });
     }
   }
-  if (provider !== "anthropic" && (supplied.ANTHROPIC_API_KEY || supplied.ANTHROPIC_AUTH_TOKEN)) {
+  if (
+    provider !== "anthropic" &&
+    provider !== "anthropic-compatible" &&
+    (supplied.ANTHROPIC_API_KEY || supplied.ANTHROPIC_AUTH_TOKEN)
+  ) {
     throw new OpensteerError({
       code: "bad_request",
       message: `Anthropic API credentials conflict with configured Claude provider ${provider}`,

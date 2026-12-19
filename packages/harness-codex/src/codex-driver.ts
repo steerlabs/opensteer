@@ -4396,7 +4396,11 @@ function codexConnectionSummary(
   const billingLabel = rawBilling
     ? /api.?key/iu.test(rawBilling)
       ? "OpenAI API key"
-      : clampConnectionLabel(titleCase(rawBilling.replaceAll("_", " ")))
+      : rawBilling === "amazonBedrock"
+        ? "Amazon Bedrock"
+        : rawBilling === "gcp"
+          ? "Google Cloud Vertex AI"
+          : clampConnectionLabel(titleCase(rawBilling.replaceAll("_", " ")))
     : undefined;
   return {
     ...(accountLabel ? { accountLabel } : {}),
@@ -4413,7 +4417,7 @@ function codexConnectionSummary(
 /**
  * Codex names the account's own kind, so authorisation is read rather than
  * guessed from a plan label: a ChatGPT plan carries an identity and windows, a
- * key carries neither, and Bedrock is the machine's cloud identity.
+ * key carries neither, and Bedrock/Vertex are the machine's cloud identities.
  */
 function codexAuthKind(type: string | undefined): HarnessObservedConnection["authKind"] {
   switch (type) {
@@ -4422,6 +4426,7 @@ function codexAuthKind(type: string | undefined): HarnessObservedConnection["aut
     case "apiKey":
       return "api-key";
     case "amazonBedrock":
+    case "gcp":
       return "cloud-identity";
     default:
       return undefined;

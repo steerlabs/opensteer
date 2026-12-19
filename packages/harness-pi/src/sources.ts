@@ -272,7 +272,18 @@ export const piSources: readonly HarnessSourceDescriptor[] = piSourceTable.map((
             placeholder: "https://openrouter.ai/api/v1",
           },
         ]
-      : [],
+      : row.sourceId === "github-copilot"
+        ? [
+            {
+              detail: "Leave blank for github.com, or enter your GitHub Enterprise Server domain.",
+              id: "enterpriseDomain",
+              kind: "text" as const,
+              label: "GitHub Enterprise domain",
+              placeholder: "company.ghe.com",
+              required: false,
+            },
+          ]
+        : [],
   kind: row.kind,
   label: row.label,
   ...(row.sourceId === piCompatibleSourceId ? { modelSettings: true } : {}),

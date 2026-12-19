@@ -474,6 +474,8 @@ export class AdministrationService {
               : {
                   accessMode: command.accessMode,
                 }),
+            ...(command.favorite === undefined ? {} : { favorite: command.favorite }),
+            ...(command.hiddenModel === undefined ? {} : { hiddenModel: command.hiddenModel }),
             ...(selection === undefined
               ? {}
               : {
@@ -573,6 +575,7 @@ export class AdministrationService {
           id: command.harnessInstanceId,
           ...(command.type === "harness.rename"
             ? {
+                ...(command.accentColor === undefined ? {} : { accentColor: command.accentColor }),
                 name: command.name,
               }
             : {}),

@@ -397,7 +397,12 @@ export class PersonalResources {
               ) {
                 previous.models.push(...row.catalog.models);
               } else {
-                const catalog = { ...row.catalog, capturedAt: row.capturedAt.toISOString() };
+                const catalog = {
+                  ...row.catalog,
+                  capturedAt: row.capturedAt.toISOString(),
+                  ...(row.lastReadyAt ? { lastReadyAt: row.lastReadyAt.toISOString() } : {}),
+                  ...(row.retained && row.catalog.status === "ready" ? { retained: true } : {}),
+                };
                 list.push(
                   "models" in catalog ? { ...catalog, models: [...catalog.models] } : catalog,
                 );

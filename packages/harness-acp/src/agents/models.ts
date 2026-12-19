@@ -17,6 +17,8 @@ const isModel = (option: AcpSessionConfigOption) =>
 const isEffort = (option: AcpSessionConfigOption) =>
   option.category === "thought_level" ||
   /^(effortLevel|effort|reasoning[_-]?effort)$/iu.test(option.id);
+const isSpeed = (option: AcpSessionConfigOption) =>
+  option.category === "speed" || /^speed$/iu.test(option.id);
 const isMode = (option: AcpSessionConfigOption) =>
   option.category === "mode" || option.id === "mode";
 const isCopilotAccess = (option: AcpSessionConfigOption) => /^allow[_-]?all$/iu.test(option.id);
@@ -33,6 +35,7 @@ function managedByDriver(agent: AgentIntegration, option: AcpSessionConfigOption
 const validValue = (value: string) => value.trim().length > 0 && value.length <= 255;
 function optionKey(o: AcpSessionConfigOption) {
   if (isEffort(o)) return "effort";
+  if (isSpeed(o)) return "speed";
   if (isMode(o)) return "agent-mode";
   return (
     "acp-" +
@@ -248,6 +251,16 @@ export async function configureAgent(
     const entry = options.find(
       (o) => !managedByDriver(agent, o) && !isMode(o) && optionKey(o) === id,
     );
+    // fx's CLI catalog includes "auto" effort and "standard" speed defaults
+    // even when an ACP session only enumerates concrete overrides.
+    if (agent === "fx" && id === "effort" && value === "auto") {
+      if (entry?.options?.some((o) => o.value === "auto")) await write(entry, "auto");
+      continue;
+    }
+    if (agent === "fx" && id === "speed" && value === "standard") {
+      if (entry?.options?.some((o) => o.value === "standard")) await write(entry, "standard");
+      continue;
+    }
     if (
       !entry ||
       !(
@@ -284,6 +297,11 @@ export async function configureAgent(
   }
   if (agent === "fx" && selection.options.effort === undefined) {
     const effort = options.find(isEffort);
-    if (effort?.options?.some((o) => o.value === "medium")) await write(effort, "medium");
+    if (effort?.options?.some((o) => o.value === "auto")) await write(effort, "auto");
+    else if (effort?.options?.some((o) => o.value === "medium")) await write(effort, "medium");
+  }
+  if (agent === "fx" && selection.options.speed === undefined) {
+    const speed = options.find(isSpeed);
+    if (speed?.options?.some((o) => o.value === "standard")) await write(speed, "standard");
   }
 }

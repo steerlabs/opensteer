@@ -1,4 +1,6 @@
 import {
+  accountAppearanceRequest,
+  accountRefreshRequest,
   accountSource,
   aiComputers,
   aiEngineAccountRow,
@@ -6,54 +8,169 @@ import {
   automaticUpdatesRequest,
   automaticUpdatesView,
   cloudAiOffline,
+  currentConnectionUsage,
   engineGroups,
   engineInstallRequest,
   engineInstalled,
   engineStatus,
   engineUpdateRequest,
+  formatCatalogCheckedAge,
   mutationIdempotencyKey,
+  splitLegacyModels,
   unwrapRpcResult,
   type AiEngineAction,
   type EngineStatus,
+  type HarnessSummary,
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
 import { useHostSelector, useUnreadableResources } from "@opensteer/client/react";
-import type { TabId } from "@opensteer/core";
+import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
+import {
+  isModelFavorite,
+  isModelHidden,
+  rememberExecutionChoice,
+  type ExecutionChoice,
+  type ExecutionPreferences,
+  type HarnessAccentColor,
+  type ModelPreferenceEntry,
+  type TabId,
+} from "@opensteer/core";
+import type { HarnessModelDescriptor, HarnessObservedConnection } from "@opensteer/protocol";
 import * as Clipboard from "expo-clipboard";
 import { useState, type ReactNode } from "react";
-import { Alert, Linking } from "react-native";
+import { Alert, Linking, StyleSheet, View } from "react-native";
+import { space } from "../theme.js";
+import { accentColorValue } from "../thread/settings/provider-brand.js";
 import { notDone, settingsFooter, useScreenAction } from "../ui/client-feedback.js";
-import type { AiAccountAction, AiAccountsForm, AiEngineStatus } from "./settings-form.types.js";
+import { Field, PrimaryButton } from "../ui/primitives.js";
+import { Sheet } from "../ui/sheet.js";
+import { AccentField } from "./add-account-form.js";
+import type {
+  AiAccountRow,
+  AiAccountsForm,
+  AiEngineAccounts,
+  AiEngineStatus,
+} from "./settings-form.types.js";
 import { useAccountSignIn } from "./use-account-sign-in.js";
+
+/** Everything an account's row offers, with the words the web has for each. */
+export interface AccountAction {
+  readonly id: Exclude<AiEngineAction["id"], "models">;
+  readonly label: string;
+}
+
+/** One of a plan's limits, as what is left of it. */
+export interface AccountUsage {
+  readonly label: string;
+  /** Zero to one. */
+  readonly left: number;
+  /** "36% left · resets Tue 9:00 AM". */
+  readonly detail: string;
+  readonly low: boolean;
+}
+
+/** A model an account can run: whether it is a favorite, and whether the picker lists it. */
+export interface AccountModel {
+  readonly key: string;
+  readonly name: string;
+  /** Why it can't run, or which provider behind the engine it comes from. */
+  readonly detail: string | null;
+  readonly favorite: boolean;
+  readonly shown: boolean;
+  onFavorite(favorite: boolean): void;
+  onShow(shown: boolean): void;
+}
+
+/** An account's models, folded under their count until they are asked for. */
+export interface AccountModels {
+  readonly label: string;
+  readonly expanded: boolean;
+  /** Empty while folded. */
+  readonly rows: readonly AccountModel[];
+  /** The way to the rest of a long list. */
+  readonly more: { readonly label: string; onPress(): void } | null;
+  onToggle(): void;
+}
+
+export interface AccountRow extends Omit<AiAccountRow, "menu" | "primary"> {
+  /** The colour the person gave this account, to tell it from another at a glance. */
+  readonly accent?: string | null;
+  readonly menu: readonly AccountAction[];
+  readonly models?: AccountModels | null;
+  readonly primary: AccountAction | null;
+  readonly usage?: readonly AccountUsage[];
+}
+
+/** The computer whose accounts are shown, and looking at all of them again. */
+export interface AccountsComputer {
+  readonly name: string;
+  /** "Online · Checked 2m ago". */
+  readonly status: string;
+  readonly refreshable: boolean;
+  readonly refreshing: boolean;
+  onRefreshAll(): void;
+}
+
+export interface AiSettingsAccounts extends Omit<AiAccountsForm, "groups" | "onAction"> {
+  readonly computer?: AccountsComputer | null;
+  readonly groups: readonly (Omit<AiEngineAccounts, "rows"> & {
+    readonly rows: readonly AccountRow[];
+  })[];
+  onAction(harnessInstanceId: string, action: AccountAction): void;
+  /** Opens the way to connect another computer. */
+  onAddComputer?(): void;
+}
 
 interface AccountInput {
   readonly environmentId: string;
   readonly harnessInstanceId: string;
 }
 
+/** One account, or every account on a computer, looked at again. */
+interface RefreshInput {
+  readonly environmentId: string;
+  readonly force?: boolean;
+  readonly harnessInstanceId?: string;
+}
+
+interface AppearanceInput extends AccountInput {
+  /** Sent only when it was changed: a Home from before colours takes a name alone. */
+  readonly accentColor?: HarnessAccentColor | null;
+  readonly name: string;
+}
+
+/** `busyId` while every account on the computer is being looked at. */
+const everyAccount = "every-account";
+
 interface EngineInput {
   readonly driverKind: string;
   readonly environmentId: string;
 }
 
-type Accounts = Pick<HostSnapshot, "environments" | "harnesses" | "machines"> & {
+type Accounts = Pick<
+  HostSnapshot,
+  "environments" | "executionPreferences" | "harnesses" | "machines"
+> & {
   readonly harnessUpdateAvailable: boolean;
 };
 
 const selectAccounts = ({
   environments,
+  executionPreferences,
   harnesses,
   harnessUpdateAvailable,
   machines,
 }: HostSnapshot): Accounts => ({
   environments,
+  executionPreferences,
   harnesses,
   harnessUpdateAvailable: harnessUpdateAvailable === true,
   machines,
 });
 const sameAccounts = (left: Accounts, right: Accounts) =>
   left.environments === right.environments &&
+  left.executionPreferences === right.executionPreferences &&
   left.harnesses === right.harnesses &&
   left.machines === right.machines &&
   left.harnessUpdateAvailable === right.harnessUpdateAvailable;
@@ -110,16 +227,87 @@ export function engineStatusForm({
   };
 }
 
-function primaryAction(action: AiEngineAction | null): AiAccountAction | null {
-  return action?.id === "sign-in" || action?.id === "refresh-models"
-    ? { id: action.id, label: action.label }
-    : null;
+/** Setting a model's context size is a form the web has; a phone leaves it out. */
+function offered(action: AiEngineAction | null): readonly AccountAction[] {
+  if (action === null || action.id === "models") return [];
+  // The same sheet sets both.
+  return [{ id: action.id, label: action.id === "rename" ? "Name and color" : action.label }];
 }
 
-function menuAction(action: AiEngineAction): readonly AiAccountAction[] {
-  return action.id === "make-default" || action.id === "remove"
-    ? [{ id: action.id, label: action.label }]
-    : [];
+/** What is left of a plan, limit by limit, as far as anyone has looked. */
+export function accountUsage(
+  connection: HarnessObservedConnection | null,
+  now: number = Date.now(),
+): readonly AccountUsage[] {
+  const usage = connection === null ? null : currentConnectionUsage(connection, now);
+  return (usage?.windows ?? []).map((window) => {
+    const left = Math.min(100, Math.max(0, 100 - window.usedPercent));
+    const resets = window.resetsAt === null ? null : resetTime(window.resetsAt, now);
+    return {
+      detail: [
+        left === 0 ? "Limit reached" : `${String(Math.round(left))}% left`,
+        resets === null ? null : `resets ${resets}`,
+      ]
+        .filter((part) => part !== null)
+        .join(" · "),
+      label: window.label,
+      left: left / 100,
+      low: left <= 10,
+    };
+  });
+}
+
+/** A time alone today, then a weekday, then a date once a weekday could mean two. */
+function resetTime(resetsAt: string, now: number): string | null {
+  const reset = new Date(resetsAt);
+  if (Number.isNaN(reset.getTime())) return null;
+  const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(
+    reset,
+  );
+  if (reset.toDateString() === new Date(now).toDateString()) return time;
+  const week = reset.getTime() - now < 6 * 24 * 60 * 60 * 1_000;
+  const day = new Intl.DateTimeFormat(
+    undefined,
+    week ? { weekday: "short" } : { day: "numeric", month: "short" },
+  ).format(reset);
+  return `${day} ${time}`;
+}
+
+/** How many of an account's models are listed before the rest are asked for. */
+const listedModels = 10;
+
+type ModelChoice = Pick<ExecutionChoice, "favorite" | "hiddenModel">;
+
+/**
+ * Favorites and hidden models as the person just set them: each change stands over the Home's
+ * record until the Home answers, so a switch never springs back on a slow link.
+ */
+function useModelPreferences(
+  host: HostClient,
+  recorded: ExecutionPreferences,
+  onFailure: (message: string | null) => void,
+) {
+  const [pending, setPending] = useState<readonly ModelChoice[]>([]);
+  // A Home from before favorites sends neither list.
+  const saved = {
+    ...recorded,
+    favorites: recorded.favorites ?? [],
+    hiddenModels: recorded.hiddenModels ?? [],
+  };
+  return {
+    preferences: pending.reduce<ExecutionPreferences>(rememberExecutionChoice, saved),
+    remember: (choice: ModelChoice): void => {
+      onFailure(null);
+      setPending((choices) => [...choices, choice]);
+      void host
+        .rememberExecution(choice)
+        .catch((error: unknown) => {
+          const issue = clientIssue(error, { operation: "action", label: "change this" });
+          onFailure(issue === null ? null : presentClientIssue(issue).title);
+        })
+        .finally(() => setPending((choices) => choices.filter((held) => held !== choice)));
+    },
+  };
 }
 
 const accountKinds = ["environment", "harness", "harness-catalog"] as const;
@@ -130,25 +318,28 @@ export function useAiAccounts(
   showTab?: (tabId: TabId) => void,
 ): {
   readonly backgroundNote: string;
-  readonly form: AiAccountsForm;
+  readonly form: AiSettingsAccounts;
   readonly sheet: ReactNode;
 } {
-  const { environments, harnesses, harnessUpdateAvailable, machines } = useHostSelector(
-    host,
-    selectAccounts,
-    sameAccounts,
-  );
+  const { environments, executionPreferences, harnesses, harnessUpdateAvailable, machines } =
+    useHostSelector(host, selectAccounts, sameAccounts);
   const accountsRead = useUnreadableResources(host, accountKinds);
   const [requestedEnvironment, setRequestedEnvironment] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<string | null>(null);
   const [copyResult, setCopyResult] = useState<{ command: string; copied: boolean } | null>(null);
-  const [signInFailure, setSignInFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const { preferences, remember } = useModelPreferences(host, executionPreferences, setFailure);
+  const [openModels, setOpenModels] = useState<{
+    readonly accountId: string;
+    readonly all: boolean;
+  } | null>(null);
+  const [editing, setEditing] = useState<HarnessSummary | null>(null);
   const signIn = useAccountSignIn(
     host,
     (outcome) => {
       setConfirmation(outcome.kind === "done" ? outcome.message : null);
-      setSignInFailure(outcome.kind === "failed" ? outcome.message : null);
+      setFailure(outcome.kind === "failed" ? outcome.message : null);
     },
     showTab ? { showTab } : {},
   );
@@ -157,14 +348,14 @@ export function useAiAccounts(
     label: "refresh the models",
     done: "refreshed",
     happened: "the models were refreshed",
-    execute: async (input: AccountInput) => {
-      unwrapRpcResult(await host.rpc["harness.catalog.refresh"](input));
+    execute: async (input: RefreshInput) => {
+      unwrapRpcResult(await host.rpc["harness.catalog.refresh"](accountRefreshRequest(input)));
       // The new models arrive with the next snapshot; a failed reload doesn't undo the refresh.
       void host.refresh().catch(() => undefined);
     },
     // Refreshing a catalog changes nothing else, so checking is asking again.
     reconcile: async (input) => {
-      unwrapRpcResult(await host.rpc["harness.catalog.refresh"](input));
+      unwrapRpcResult(await host.rpc["harness.catalog.refresh"](accountRefreshRequest(input)));
       return { kind: "confirmed", value: undefined };
     },
   });
@@ -199,6 +390,60 @@ export function useAiAccounts(
       hasHarness(input.harnessInstanceId)
         ? notDone("removed")
         : { kind: "confirmed", value: undefined },
+  });
+  const appearance = useScreenAction(host, "harness-rename", {
+    label: "change the account",
+    done: "changed",
+    happened: "the account was changed",
+    execute: async (input: AppearanceInput) => {
+      await host.dispatch(accountAppearanceRequest(input));
+    },
+    reconcile: async (input) => {
+      const account = hasHarness(input.harnessInstanceId);
+      return account?.name === input.name &&
+        (input.accentColor === undefined || (account.accentColor ?? null) === input.accentColor)
+        ? { kind: "confirmed", value: undefined }
+        : notDone("changed");
+    },
+  });
+  const turn = useScreenAction(host, "harness-enabled", {
+    label: "change the account",
+    done: "changed",
+    happened: "the account was changed",
+    execute: async (input: AccountInput & { readonly enabled: boolean }) => {
+      await host.dispatch({
+        ...input,
+        idempotencyKey: mutationIdempotencyKey(`harness-enabled:${input.harnessInstanceId}`),
+        type: "harness.enabled.set",
+      });
+    },
+    reconcile: async (input) =>
+      hasHarness(input.harnessInstanceId)?.enabled === input.enabled
+        ? { kind: "confirmed", value: undefined }
+        : notDone("changed"),
+  });
+  const signOut = useScreenAction(host, "harness-sign-out", {
+    label: "sign out",
+    done: "signed out",
+    happened: "the account was signed out",
+    execute: async (input: AccountInput & { readonly connectionSlot: string }) => {
+      await host.dispatch({
+        ...input,
+        idempotencyKey: mutationIdempotencyKey(`harness-logout:${input.harnessInstanceId}`),
+        type: "harness.authentication.logout",
+      });
+      void host.refresh().catch(() => undefined);
+    },
+    reconcile: async (input) => {
+      const connection = host
+        .getSnapshot()
+        .environments.find((candidate) => candidate.id === input.environmentId)
+        ?.harnessCatalogs.find((catalog) => catalog.harnessInstanceId === input.harnessInstanceId)
+        ?.connections.find((candidate) => candidate.connectionSlot === input.connectionSlot);
+      return connection?.status === "connected"
+        ? notDone("signed out")
+        : { kind: "confirmed", value: undefined };
+    },
   });
   const engineDriver = (input: EngineInput) =>
     host
@@ -277,15 +522,20 @@ export function useAiAccounts(
     readonly enabled: boolean;
     readonly environmentId: string;
   } | null>(null);
-  const actionLine =
-    refreshModels.line ??
-    makeDefault.line ??
-    remove.line ??
-    engineUpdate.line ??
-    engineInstall.line ??
-    automaticUpdates.line;
-  const line = signInFailure
-    ? { text: signInFailure, tone: "danger" as const }
+  const actions = [
+    refreshModels,
+    makeDefault,
+    remove,
+    appearance,
+    turn,
+    signOut,
+    engineUpdate,
+    engineInstall,
+    automaticUpdates,
+  ];
+  const actionLine = actions.find((action) => action.line !== null)?.line ?? null;
+  const line = failure
+    ? { text: failure, tone: "danger" as const }
     : (settingsFooter(actionLine) ?? null);
   const computers = aiComputers({
     environments,
@@ -321,7 +571,13 @@ export function useAiAccounts(
         (candidate) => candidate.harnessInstanceId === profile.id,
       );
       const source = accountSource(environment!, profile);
+      const connection = catalog
+        ? (catalog.connections.find(({ status }) => status === "connected") ?? null)
+        : null;
+      const usage = profile.enabled ? accountUsage(connection) : [];
       return {
+        catalog,
+        usage,
         actions: aiEngineActions({
           catalog,
           environment: environment!,
@@ -331,7 +587,8 @@ export function useAiAccounts(
         }),
         profile,
         row: aiEngineAccountRow({
-          catalog,
+          // The bars say what is left; the line under the name need not say it again.
+          catalog: usage.length > 0 ? withoutUsage(catalog!) : catalog,
           engineName: engine.engineName,
           environment: environment!,
           profile,
@@ -357,26 +614,21 @@ export function useAiAccounts(
       })
     : null;
 
-  const run = (
+  const run = <Input,>(
     id: string,
-    action: { readonly run: (input: AccountInput) => Promise<unknown> },
-    input: AccountInput,
+    action: { readonly run: (input: Input) => Promise<unknown> },
+    input: Input,
   ): void => {
     if (busyId !== null) return;
     setBusyId(id);
     setConfirmation(null);
-    setSignInFailure(null);
+    setFailure(null);
     dismissAll();
     void action.run(input).finally(() => setBusyId(null));
   };
 
   function dismissAll(): void {
-    refreshModels.dismiss();
-    makeDefault.dismiss();
-    remove.dismiss();
-    engineUpdate.dismiss();
-    engineInstall.dismiss();
-    automaticUpdates.dismiss();
+    for (const action of actions) action.dismiss();
   }
 
   /** Runs one engine or computer action, with every other action waiting for it. */
@@ -385,7 +637,7 @@ export function useAiAccounts(
     setBusyId(id);
     setCopyResult(null);
     setConfirmation(null);
-    setSignInFailure(null);
+    setFailure(null);
     dismissAll();
     void operation().finally(() => {
       setBusyId(null);
@@ -393,7 +645,49 @@ export function useAiAccounts(
     });
   };
 
-  const onAction: AiAccountsForm["onAction"] = (harnessInstanceId, action) => {
+  const accountModels = (
+    profile: HarnessSummary,
+    catalog: (typeof groups)[number]["accounts"][number]["catalog"],
+  ): AccountModels | null => {
+    if (!profile.enabled || catalog?.status !== "ready" || catalog.models.length === 0) return null;
+    const entry = ({ modelId, providerId }: HarnessModelDescriptor): ModelPreferenceEntry => ({
+      driverKind: profile.driverKind as ModelPreferenceEntry["driverKind"],
+      modelId,
+      providerId,
+    });
+    const { models } = catalog;
+    const hidden = models.filter((model) => isModelHidden(preferences, entry(model))).length;
+    const open = openModels?.accountId === profile.id ? openModels : null;
+    // Superseded models come last, so a long list opens on what is current.
+    const { active, legacy } = splitLegacyModels(models, (model) => model.isLegacy === true);
+    const listed = open === null ? [] : [...active, ...legacy];
+    return {
+      expanded: open !== null,
+      label: `Models · ${hidden > 0 ? `${String(hidden)} hidden` : `${String(models.length)} visible`}`,
+      more:
+        open === null || open.all || models.length <= listedModels
+          ? null
+          : {
+              label: `Show all ${String(models.length)}`,
+              onPress: () => setOpenModels({ accountId: profile.id, all: true }),
+            },
+      onToggle: () => setOpenModels(open === null ? { accountId: profile.id, all: false } : null),
+      rows: (open?.all ? listed : listed.slice(0, listedModels)).map((model) => ({
+        detail:
+          model.unavailableReason ??
+          catalog.subProviders?.find(({ id }) => id === model.subProviderId)?.label ??
+          null,
+        favorite: isModelFavorite(preferences, entry(model)),
+        key: `${model.providerId}/${model.modelId}`,
+        name: model.displayName,
+        onFavorite: (pinned) => remember({ favorite: { entry: entry(model), pinned } }),
+        onShow: (shown) => remember({ hiddenModel: { entry: entry(model), hidden: !shown } }),
+        shown: !isModelHidden(preferences, entry(model)),
+      })),
+    };
+  };
+
+  const onAction: AiSettingsAccounts["onAction"] = (harnessInstanceId, action) => {
     if (!environment) return;
     const group = groups.find(({ accounts }) =>
       accounts.some(({ profile }) => profile.id === harnessInstanceId),
@@ -404,9 +698,23 @@ export function useAiAccounts(
     const environmentId = environment.id;
     switch (action.id) {
       case "sign-in":
+      case "add-connection": {
         setConfirmation(null);
-        setSignInFailure(null);
+        setFailure(null);
+        const held = new Set(
+          account.catalog?.connections.map(({ connectionSlot }) => connectionSlot) ?? [],
+        );
         signIn.signIn({
+          // A second connection goes in a slot nothing sits in, never over the first.
+          ...(action.id === "add-connection"
+            ? {
+                selectMethod: (methods) =>
+                  methods.find(
+                    ({ connectionSlot }) =>
+                      connectionSlot !== undefined && !held.has(connectionSlot),
+                  )?.methodId,
+              }
+            : {}),
           environmentId,
           harnessInstanceId,
           title:
@@ -416,6 +724,42 @@ export function useAiAccounts(
           whereLabel: computerName,
         });
         return;
+      }
+      case "rename":
+        setEditing(account.profile);
+        return;
+      case "toggle-enabled":
+        run(harnessInstanceId, turn, {
+          enabled: !account.profile.enabled,
+          environmentId,
+          harnessInstanceId,
+        });
+        return;
+      case "sign-out": {
+        const connected = (account.catalog?.connections ?? []).filter(
+          ({ logoutSupported, status }) => status === "connected" && logoutSupported === true,
+        );
+        Alert.alert(
+          `Sign out of ${account.row.name}?`,
+          account.profile.stateKind === "ambient"
+            ? `This also signs out the ${engineName} CLI on ${computerName}.`
+            : `Tasks on ${computerName} can’t use this account until you sign in again.`,
+          [
+            { style: "cancel", text: "Cancel" },
+            ...connected.map(({ connectionSlot, label }) => ({
+              onPress: () =>
+                run(harnessInstanceId, signOut, {
+                  connectionSlot,
+                  environmentId,
+                  harnessInstanceId,
+                }),
+              style: "destructive" as const,
+              text: connected.length > 1 ? `Sign out of ${label}` : "Sign out",
+            })),
+          ],
+        );
+        return;
+      }
       case "refresh-models":
         run(harnessInstanceId, refreshModels, { environmentId, harnessInstanceId });
         return;
@@ -472,20 +816,36 @@ export function useAiAccounts(
               ? null
               : (engine.unavailableReason ?? `No ${engine.engineName} account on this computer.`),
           name: engine.engineName,
-          rows: accounts.map(({ actions, profile, row }) => ({
+          rows: accounts.map(({ actions, catalog, profile, row, usage }) => ({
+            accent: accentColorValue(profile.accentColor),
             attention: row.status?.tone === "bad" ? "bad" : row.status ? "warn" : null,
             id: profile.id,
             isDefault: profile.isDefault,
             line: row.line,
-            menu: actions.menu.flatMap(menuAction),
+            menu: actions.menu.flatMap(offered),
+            models: accountModels(profile, catalog),
             name: row.name,
-            primary: primaryAction(actions.primary),
+            primary: offered(actions.primary)[0] ?? null,
+            usage,
           })),
           status,
         }),
       ),
       installable,
       automaticUpdates: automatic,
+      computer:
+        environment === null
+          ? null
+          : {
+              name: computerName,
+              onRefreshAll: () =>
+                run(everyAccount, refreshModels, { environmentId: environment.id, force: true }),
+              refreshable: environment.connected && busyId === null,
+              refreshing: busyId === everyAccount,
+              status: [environment.connected ? "Online" : "Offline", checkedAge(environment)]
+                .filter((part) => part !== null)
+                .join(" · "),
+            },
       locationId: environment?.id ?? null,
       locations:
         computers.options.length > 1
@@ -527,7 +887,7 @@ export function useAiAccounts(
         const engine = groups.find((group) => group.engine.driverKind === driverKind)?.engine;
         if (!engine || !environment) return;
         setConfirmation(null);
-        setSignInFailure(null);
+        setFailure(null);
         signIn.addAccount(engine, { ...environment, name: computerName });
       },
       onChooseLocation: (id) => {
@@ -535,6 +895,94 @@ export function useAiAccounts(
         setRequestedEnvironment(id);
       },
     },
-    sheet: signIn.sheet,
+    sheet:
+      editing === null ? (
+        signIn.sheet
+      ) : (
+        <AppearanceSheet
+          account={editing}
+          key={editing.id}
+          onClose={() => setEditing(null)}
+          onSave={(change) => {
+            setEditing(null);
+            run(editing.id, appearance, {
+              ...change,
+              environmentId: editing.environmentId,
+              harnessInstanceId: editing.id,
+            });
+          }}
+        />
+      ),
   };
 }
+
+/** How long ago the computer's accounts were last looked at: the one waiting longest speaks. */
+function checkedAge(environment: HostSnapshot["environments"][number]): string | null {
+  const checked = environment.harnessCatalogs
+    .flatMap(({ capturedAt }) => (capturedAt ? [capturedAt] : []))
+    .sort()[0];
+  const age = formatCatalogCheckedAge(checked);
+  return age === null ? null : `Checked ${age.toLocaleLowerCase()}`;
+}
+
+function withoutUsage<Catalog extends { readonly connections: readonly object[] }>(
+  catalog: Catalog,
+): Catalog {
+  return {
+    ...catalog,
+    connections: catalog.connections.map((connection) => ({ ...connection, usage: undefined })),
+  };
+}
+
+/** What the person calls an account, and the colour that tells it from the others. */
+function AppearanceSheet(props: {
+  readonly account: HarnessSummary;
+  readonly onClose: () => void;
+  readonly onSave: (change: {
+    readonly accentColor?: HarnessAccentColor | null;
+    readonly name: string;
+  }) => void;
+}): ReactNode {
+  const { account } = props;
+  const before = account.accentColor ?? null;
+  const [name, setName] = useState(account.name);
+  const [accent, setAccent] = useState(before);
+  const trimmed = name.trim();
+  const save = (): void => {
+    if (trimmed !== "")
+      props.onSave({ name: trimmed, ...(accent === before ? {} : { accentColor: accent }) });
+  };
+  return (
+    <Sheet
+      footer={
+        <PrimaryButton
+          disabled={trimmed === "" || (trimmed === account.name && accent === before)}
+          label="Save"
+          onPress={save}
+        />
+      }
+      onClose={props.onClose}
+      open
+      title="Name and color"
+    >
+      <View style={styles.appearance}>
+        <Field
+          input={{
+            autoCorrect: false,
+            maxLength: 120,
+            onChangeText: setName,
+            onSubmitEditing: save,
+            returnKeyType: "done",
+            value: name,
+          }}
+          label="Name"
+        />
+        <AccentField accent={accent} onChange={setAccent} />
+      </View>
+    </Sheet>
+  );
+}
+
+const styles = StyleSheet.create({
+  appearance: { gap: space[16], paddingHorizontal: space[20], paddingTop: space[12] },
+});

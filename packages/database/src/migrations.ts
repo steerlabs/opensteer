@@ -178,6 +178,11 @@ export const messagePhaseMigrationName = "0222_message_phase";
 export const interruptedRunsNotNewsMigrationName = "0224_interrupted_runs_are_not_news";
 export { taskGroupsMigrationName } from "./task-groups-migration.js";
 export const hostedBrowserTabsMigrationName = "0229_hosted_browser_tabs";
+import {
+  applyProviderCatalogV2,
+  providerCatalogV2MigrationName,
+} from "./provider-catalog-v2-migration.js";
+export { providerCatalogV2MigrationName } from "./provider-catalog-v2-migration.js";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 export { requestReceiptsMigrationName } from "./request-receipts-migration.js";
@@ -1878,6 +1883,7 @@ export function migrationProvider(options?: {
               [builtinToolsContractMigrationName]: { up: applyBuiltinToolsContract },
               [requestReceiptsMigrationName]: { up: applyRequestReceipts },
               [hostedBrowserTabsMigrationName]: { up: applyHostedBrowserTabs },
+              [providerCatalogV2MigrationName]: { up: applyProviderCatalogV2 },
             }
           : {}),
       };

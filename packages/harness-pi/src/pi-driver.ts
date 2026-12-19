@@ -41,6 +41,7 @@ import {
   HarnessSessionRegistry,
   TurnPublisher,
   assertFreshProviderSessionContext,
+  attachLabSubProviders,
   initialContinuationContextPrompt,
   boundedDenialNote,
   clampConnectionLabel,
@@ -450,6 +451,7 @@ export class PiHarnessDriver implements HarnessDriver {
           : row.credentials.includes("device-code")
             ? undefined
             : authKind;
+    const grouped = attachLabSubProviders(models);
     return {
       connections: [
         {
@@ -462,7 +464,8 @@ export class PiHarnessDriver implements HarnessDriver {
         },
       ],
       detail: `Pi is signed in to ${row.label} and ready`,
-      models,
+      models: grouped.models,
+      ...(grouped.subProviders.length > 0 ? { subProviders: grouped.subProviders } : {}),
       ...(isolated ? { setupMethods: piSetupMethods(row) } : {}),
       workerEligibility: workerEligibility(credentialKind),
       status: "ready",
@@ -2837,8 +2840,15 @@ async function startPiDeviceCodeLogin(
   );
   timer.unref?.();
 
+  const parsedConfig = PiHarnessConfigSchema.safeParse(context.config);
+  const enterpriseDomain =
+    row.sourceId === "github-copilot" && parsedConfig.success && parsedConfig.data.enterpriseDomain
+      ? parsedConfig.data.enterpriseDomain
+      : undefined;
   const login = (dependencies.spawnLoginProcess ?? spawnSupervised)({
-    args: [scriptPath, entryUrl, row.provider],
+    args: enterpriseDomain
+      ? [scriptPath, entryUrl, row.provider, enterpriseDomain]
+      : [scriptPath, entryUrl, row.provider],
     cwd: home,
     environment: await piProcessEnvironment(context.environment, context.providerState),
     executable: dependencies.nodeExecutable,
