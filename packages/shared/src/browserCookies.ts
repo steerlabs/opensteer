@@ -210,6 +210,34 @@ function cookiePairs(header: string, transition?: CookieTransition) {
   return pairs;
 }
 
+// A startup refusal names its route so an operator can fix it, and nothing else. Only an error
+// raised here is recognized: a loaded module cannot make one up, only pass one on.
+const refusals = new WeakMap<object, string>();
+const shown = (value: unknown) =>
+  String(value)
+    .replace(/[^\x21-\x7e]/gu, "?")
+    .slice(0, 160);
+
+function refuseRoute(text: string): never {
+  const error = new Error(text);
+  refusals.set(error, text);
+  throw error;
+}
+
+/** The route a registration refusal names, if this module raised it (directly or as a cause). */
+export function browserRouteRefusal(error: unknown): string | undefined {
+  try {
+    for (let depth = 0; depth < 8 && typeof error === "object" && error !== null; depth++) {
+      const text = refusals.get(error);
+      if (text) return text;
+      error = (error as { cause?: unknown }).cause;
+    }
+  } catch {
+    // A cause getter belongs to whoever threw. Its failure names nothing.
+  }
+  return undefined;
+}
+
 /** Wrap the root instance before any plugin or route can register. Public endpoints and
  * explicit bearer credentials remain usable, but a foreign request has no ambient authority.
  * Isolated app requests are hijacked by the app gateway before any Home handler runs. */
@@ -219,8 +247,8 @@ export function withBrowserCookies(
 ): FastifyInstance {
   const isolated = new WeakSet<FastifyRequest>();
   app.addHook("onRoute", (route) => {
-    if (!route.config?.browser)
-      throw new Error("Declare the browser policy on " + route.method + " " + route.url);
+    const where = shown([route.method].flat().join(",")) + " " + shown(route.url);
+    if (!route.config?.browser) refuseRoute("Declare the browser policy on " + where);
   });
   app.addHook("onRequest", async (request, reply) => {
     const surface = select(request);
