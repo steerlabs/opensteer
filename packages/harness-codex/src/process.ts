@@ -12,10 +12,15 @@ import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { OpensteerError } from "@opensteer/core";
 import {
+  createStderrTailCollector,
   spawnSupervised,
-  type SupervisedProcess,
+  waitForStderrTail,
+  type HarnessLog,
   type HarnessProcessLaunch,
   type HarnessProcessLaunchWrapper,
+  type ProviderProtocolLogger,
+  type StderrTailCollector,
+  type SupervisedProcess,
 } from "@opensteer/harness";
 import type { CodexLaunch } from "./codex-driver.js";
 import {
@@ -25,6 +30,7 @@ import {
   protocolError,
   requestKey,
   requireObject,
+  type CodexInboundMessage,
   type CodexMethodMessage,
   type CodexResponseMessage,
   type JsonObject,
@@ -38,12 +44,38 @@ interface PendingRequest {
   readonly timeout?: NodeJS.Timeout;
 }
 
+export type CodexProtocolFrame =
+  | {
+      readonly direction: "out";
+      readonly event: string;
+      readonly id?: JsonRpcId | undefined;
+      readonly data?: unknown;
+    }
+  | {
+      readonly direction: "in";
+      readonly event: string;
+      readonly id?: JsonRpcId | undefined;
+      readonly data?: unknown;
+    }
+  | {
+      readonly direction: "meta";
+      readonly event: string;
+      readonly data?: unknown;
+    }
+  | {
+      readonly direction: "stderr";
+      readonly line: string;
+    };
+
 export const codexTransportDefaults = {
+  initializeTimeoutMs: 30_000,
   // One shared app-server carries every task of an account.
   maxProtocolLineBytes: 128 * 1_024 * 1_024,
   maxStderrBytes: 1_024 * 1_024,
   maxWriteBufferBytes: 4 * 1_024 * 1_024,
-  requestTimeoutMs: 30_000,
+  // 120s matches T3 Code's app-server RPC deadline so slow optional user MCP
+  // servers do not trigger spurious server recycling.
+  requestTimeoutMs: 120_000,
   shutdownGraceMs: 5_000,
   startupTimeoutMs: 15_000,
 };
@@ -56,14 +88,17 @@ export interface CodexStdioClientOptions {
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
   readonly launch: CodexLaunch;
+  readonly log?: HarnessLog | undefined;
   readonly onFailure: (error: OpensteerError) => void;
   /** `bytes` is the message's size on the wire. */
   readonly onMethodMessage: (message: CodexMethodMessage, bytes: number) => void;
+  readonly onProtocolFrame?: ((frame: CodexProtocolFrame) => void) | undefined;
   /**
    * A request Codex has not answered in time. The request alone fails: one
    * slow answer says nothing certain of the other conversations on the process.
    */
   readonly onRequestTimeout?: (method: string, params: unknown, error: OpensteerError) => void;
+  readonly protocolLogger?: ProviderProtocolLogger | undefined;
   /** Values to keep out of stderr diagnostics besides credential-named variables. */
   readonly redactions?: () => readonly string[];
   readonly signal: AbortSignal;
@@ -79,14 +114,19 @@ interface ProcessExit {
   readonly signal: NodeJS.Signals | null;
 }
 
+const stderrFlushTimeoutMs = 250;
+
 export class CodexStdioClient {
   readonly #abortSignal: AbortSignal;
   readonly #child: ChildProcessWithoutNullStreams;
   readonly #process: SupervisedProcess;
   readonly #transport: CodexTransport;
   readonly #exit: Promise<ProcessExit>;
+  readonly #log: HarnessLog | undefined;
   readonly #onFailure: CodexStdioClientOptions["onFailure"];
   readonly #onMethodMessage: CodexStdioClientOptions["onMethodMessage"];
+  readonly #onProtocolFrame: CodexStdioClientOptions["onProtocolFrame"];
+  readonly #protocolLogger: ProviderProtocolLogger | undefined;
   #onStartupStep: CodexStdioClientOptions["onStartupStep"];
   #readConfig = false;
   readonly #onRequestTimeout: CodexStdioClientOptions["onRequestTimeout"];
@@ -94,11 +134,11 @@ export class CodexStdioClient {
   readonly #pending = new Map<string, PendingRequest>();
   readonly #timedOut = new Set<string>();
   readonly #spawned: Promise<void>;
-  readonly #stderr: ByteTail;
+  readonly #stderrCollector: StderrTailCollector;
+  readonly #stderrTail: ByteTail;
   readonly #stderrSecrets: readonly string[];
   readonly #diagnosticSecrets: string[];
   readonly #stdoutTask: Promise<void>;
-  readonly #stderrTask: Promise<void>;
   #closing = false;
   #abortListener: (() => void) | undefined;
   #closePromise: Promise<void> | undefined;
@@ -110,12 +150,14 @@ export class CodexStdioClient {
   private constructor(options: CodexStdioClientOptions) {
     this.#abortSignal = options.signal;
     this.#transport = { ...codexTransportDefaults, ...options.transport };
+    this.#log = options.log;
     this.#onFailure = options.onFailure;
     this.#onMethodMessage = options.onMethodMessage;
+    this.#onProtocolFrame = options.onProtocolFrame;
     this.#onRequestTimeout = options.onRequestTimeout;
+    this.#protocolLogger = options.protocolLogger;
     this.#onStartupStep = options.onStartupStep;
     this.#redactions = options.redactions;
-    this.#stderr = new ByteTail(this.#transport.maxStderrBytes);
     this.#stderrSecrets = engineDiagnosticSecrets(options.environment, 4);
     const launch: HarnessProcessLaunch = {
       args: [
@@ -135,6 +177,15 @@ export class CodexStdioClient {
     this.#diagnosticSecrets = [...networkCredentialSecrets(wrapped.environment)];
     this.#process = wrapped.start?.() ?? spawnSupervised(wrapped);
     this.#child = this.#process.child;
+    this.#stderrTail = new ByteTail(this.#transport.maxStderrBytes * 2);
+    this.#stderrCollector = createStderrTailCollector(this.#child.stderr, {
+      maxChars: Math.max(this.#transport.maxStderrBytes * 2, 16_384),
+      ...(this.#protocolLogger ? { protocolLogger: this.#protocolLogger } : {}),
+      onLine: (line) => {
+        this.#stderrTail.append(Buffer.from(`${line}\n`, "utf8"));
+        this.#emitProtocolFrame({ direction: "stderr", line });
+      },
+    });
 
     // A worker's supervised SSH connection has already emitted spawn and
     // completed its handshake by the time we send the app-server launch.
@@ -149,14 +200,27 @@ export class CodexStdioClient {
         const code = supervisedExitCode(status, process.platform);
         resolve({ code, signal });
         if (this.#closing || this.#failure) return;
-        const stderr = this.#stderrDiagnostic();
-        this.#fail(
-          new OpensteerError({
-            code: "harness_error",
-            details: { code, signal, ...(stderr ? { stderr } : {}) },
-            message: `Codex app-server exited unexpectedly (${formatExit(code, signal)})`,
-          }),
-        );
+        // Wait briefly for stderr EOF so fast-exiting child processes flush crash diagnostics.
+        void waitForStderrTail(
+          this.#stderrCollector,
+          stderrFlushTimeoutMs,
+          this.#transport.maxStderrBytes * 2,
+        ).then((rawTail) => {
+          if (this.#closing || this.#failure) return;
+          const stderr = this.#formatStderrDiagnostic(this.#rawStderrTail(rawTail));
+          this.#emitProtocolFrame({
+            direction: "meta",
+            event: "process_exited",
+            data: { code, signal },
+          });
+          this.#fail(
+            new OpensteerError({
+              code: "harness_error",
+              details: { code, signal, ...(stderr ? { stderr } : {}) },
+              message: `Codex app-server exited unexpectedly (${formatExit(code, signal)})`,
+            }),
+          );
+        });
       });
     });
     this.#child.on("error", (error) => {
@@ -168,7 +232,6 @@ export class CodexStdioClient {
       if (!this.#closing) this.#fail(toCodexProcessError(error, "Codex app-server input failed"));
     });
     this.#stdoutTask = this.#readStdout();
-    this.#stderrTask = this.#readStderr();
     if (options.signal.aborted) void this.close(0);
     else {
       this.#abortListener = () => void this.close();
@@ -212,7 +275,7 @@ export class CodexStdioClient {
   }
 
   stderrText(): string {
-    return this.redactDiagnostic(this.#stderr.toBuffer().toString("utf8")).trim();
+    return this.redactDiagnostic(this.#rawStderrTail()).trim();
   }
 
   registerDiagnosticSecret(value: string): void {
@@ -231,9 +294,16 @@ export class CodexStdioClient {
     return await this.#request(method, params, timeoutMs);
   }
 
-  /** Waits for provider startup under the client's lifecycle instead of an RPC deadline. */
+  /**
+   * Bounds provider startup `initialize` RPC with `initializeTimeoutMs` so a
+   * wedged handshake cannot hang indefinitely.
+   */
   async lifecycleRequest(method: string, params: unknown): Promise<unknown> {
-    return await this.#request(method, params);
+    return await this.#request(
+      method,
+      params,
+      method === "initialize" ? this.#transport.initializeTimeoutMs : undefined,
+    );
   }
 
   async #request(method: string, params: unknown, timeoutMs?: number | null): Promise<unknown> {
@@ -257,6 +327,11 @@ export class CodexStdioClient {
                 message: `Codex app-server request ${method} timed out after ${timeoutMs}ms`,
                 retryable: true,
               });
+              this.#emitProtocolFrame({
+                direction: "meta",
+                event: "request_timeout",
+                data: { method, timeoutMs },
+              });
               // A process that has not read a request in all that time
               // reads nothing more: every conversation on it has ended.
               if (!written) {
@@ -271,6 +346,12 @@ export class CodexStdioClient {
       timeout?.unref();
       pending = { method, reject, resolve, ...(timeout ? { timeout } : {}) };
       this.#pending.set(key, pending);
+    });
+    this.#emitProtocolFrame({
+      direction: "out",
+      event: method,
+      id,
+      data: method === "account/login/start" ? { redacted: true } : params,
     });
     // The deadline covers the write as well as the answer.
     this.#write({ id, method, params }).then(
@@ -305,16 +386,24 @@ export class CodexStdioClient {
 
   async notify(method: string, params: unknown): Promise<void> {
     this.#assertUsable();
+    this.#emitProtocolFrame({ direction: "out", event: method, data: params });
     await this.#write({ method, params });
   }
 
   async respond(id: JsonRpcId, result: unknown): Promise<void> {
     this.#assertUsable();
+    this.#emitProtocolFrame({ direction: "out", event: "response", id, data: { ok: true } });
     await this.#write({ id, result });
   }
 
   async respondError(id: JsonRpcId, code: number, message: string, data?: unknown): Promise<void> {
     this.#assertUsable();
+    this.#emitProtocolFrame({
+      direction: "out",
+      event: "response_error",
+      id,
+      data: { code, message },
+    });
     await this.#write({
       error: { code, ...(data === undefined ? {} : { data }), message },
       id,
@@ -339,7 +428,11 @@ export class CodexStdioClient {
     if (graceMs > 0) await Promise.race([this.#exit, delay(graceMs)]);
     await this.#process.terminate(graceMs === 0 ? 0 : 2_000);
     await this.#process.exited;
-    await Promise.allSettled([this.#stdoutTask, this.#stderrTask, this.#writeTail]);
+    await Promise.allSettled([
+      this.#stdoutTask,
+      this.#stderrCollector.waitForFlush(graceMs === 0 ? 0 : stderrFlushTimeoutMs),
+      this.#writeTail,
+    ]);
   }
 
   async #readStdout(): Promise<void> {
@@ -357,19 +450,36 @@ export class CodexStdioClient {
     }
   }
 
-  async #readStderr(): Promise<void> {
-    try {
-      for await (const chunk of this.#child.stderr) {
-        this.#stderr.append(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      }
-    } catch (error) {
-      this.#fail(toCodexProcessError(error, "Codex app-server stderr failed"));
-    }
-  }
-
   #processLine(line: Buffer): void {
-    const message = parseCodexMessage(line);
+    let message: CodexInboundMessage;
+    try {
+      message = parseCodexMessage(line);
+    } catch (error) {
+      // Never kill a shared `codex app-server` over stray non-JSON stdout lines
+      // (such as user extension/hook prints or CLI startup notices).
+      const preview = this.#formatStderrDiagnostic(
+        line.toString("utf8", 0, Math.min(line.byteLength, 240)),
+      );
+      const detail = error instanceof Error ? error.message : "Invalid JSON-RPC stdout line";
+      this.#log?.("warn", "codex.process.stray-stdout", {
+        bytes: line.byteLength,
+        detail,
+        preview,
+      });
+      this.#emitProtocolFrame({
+        direction: "meta",
+        event: "stray_stdout",
+        data: { bytes: line.byteLength, detail, preview },
+      });
+      return;
+    }
     if (isMethodMessage(message)) {
+      this.#emitProtocolFrame({
+        direction: "in",
+        event: message.method,
+        ...(message.id === undefined ? {} : { id: message.id }),
+        data: message.params,
+      });
       this.#onMethodMessage(message, line.byteLength);
       return;
     }
@@ -379,10 +489,27 @@ export class CodexStdioClient {
   #resolveResponse(message: CodexResponseMessage): void {
     const key = requestKey(message.id);
     const pending = this.#pending.get(key);
+    this.#emitProtocolFrame({
+      direction: "in",
+      event: pending ? `${pending.method}:response` : "response",
+      id: message.id,
+      data:
+        "error" in message && message.error !== undefined
+          ? { error: message.error }
+          : { result: pending?.method === "account/login/start" ? "[redacted]" : message.result },
+    });
     // A request that timed out was already failed alone; its late answer is moot.
     if (!pending) {
       if (this.#timedOut.delete(key)) return;
-      throw protocolError(`Codex app-server returned an unknown response id ${key}`);
+      // Log and ignore unknown JSON-RPC response IDs instead of terminating the
+      // entire shared `codex app-server` and every concurrent session on it.
+      this.#log?.("warn", "codex.process.unknown-response-id", { id: key });
+      this.#emitProtocolFrame({
+        direction: "meta",
+        event: "unknown_response_id",
+        data: { id: key },
+      });
+      return;
     }
     this.#pending.delete(key);
     if (pending.timeout) clearTimeout(pending.timeout);
@@ -391,6 +518,30 @@ export class CodexStdioClient {
       return;
     }
     pending.resolve(message.result);
+  }
+
+  #emitProtocolFrame(frame: CodexProtocolFrame): void {
+    if (this.#protocolLogger) {
+      switch (frame.direction) {
+        case "in":
+          this.#protocolLogger.logIncoming(frame.event, frame.data);
+          break;
+        case "out":
+          this.#protocolLogger.logOutgoing(frame.event, frame.data);
+          break;
+        case "meta":
+          this.#protocolLogger.logMeta(frame.event, frame.data);
+          break;
+        case "stderr":
+          // Already mirrored to this.#protocolLogger inside createStderrTailCollector.
+          break;
+      }
+    }
+    try {
+      this.#onProtocolFrame?.(frame);
+    } catch {
+      // Diagnostic telemetry must never destabilize transport handling.
+    }
   }
 
   async #write(message: JsonObject): Promise<void> {
@@ -459,8 +610,22 @@ export class CodexStdioClient {
     }
   }
 
+  #rawStderrTail(collectorTail?: string): string {
+    const byteTail = this.#stderrTail.toBuffer().toString("utf8").trim();
+    const fallback = (
+      collectorTail ?? this.#stderrCollector.tail(this.#transport.maxStderrBytes * 2)
+    ).trim();
+    if (this.#stderrCollector.ended) return byteTail || fallback;
+    if (!byteTail) return fallback;
+    return fallback.length > byteTail.length ? fallback : byteTail;
+  }
+
   #stderrDiagnostic(): string {
-    let stderr = this.stderrText();
+    return this.#formatStderrDiagnostic(this.#rawStderrTail());
+  }
+
+  #formatStderrDiagnostic(raw: string): string {
+    let stderr = this.redactDiagnostic(raw).trim();
     if (!stderr) return "";
     const secrets = [
       ...this.#stderrSecrets,

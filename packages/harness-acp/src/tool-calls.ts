@@ -18,12 +18,17 @@ export function isTerminalAcpToolCall(call: AcpToolCall): boolean {
 export function parseAcpToolCall(value: unknown): AcpToolCall | undefined {
   if (!isRecord(value) || typeof value.toolCallId !== "string" || !value.toolCallId.trim())
     return undefined;
+  const rawMeta = isRecord(value._meta) ? value._meta : undefined;
+  const meta =
+    isRecord(value.command_result) && !(rawMeta && "command_result" in rawMeta)
+      ? { ...rawMeta, command_result: value.command_result }
+      : rawMeta;
   return {
     id: value.toolCallId,
     ...(Array.isArray(value.content) ? { content: value.content } : {}),
     ...(typeof value.kind === "string" ? { kind: value.kind } : {}),
     ...(Array.isArray(value.locations) ? { locations: value.locations } : {}),
-    ...(isRecord(value._meta) ? { meta: value._meta } : {}),
+    ...(meta ? { meta } : {}),
     ...(typeof value.name === "string" ? { name: value.name } : {}),
     ...(value.rawInput !== undefined ? { rawInput: value.rawInput } : {}),
     ...(value.rawOutput !== undefined ? { rawOutput: value.rawOutput } : {}),

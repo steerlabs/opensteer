@@ -1,8 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { ModelSelectionSchema, ThreadAccessModeSchema } from "@opensteer/core";
-import { HarnessModelDescriptorSchema, type HarnessModelDescriptor } from "@opensteer/protocol";
+import {
+  ModelPreferenceEntrySchema,
+  ModelSelectionSchema,
+  ThreadAccessModeSchema,
+} from "@opensteer/core";
+import {
+  HarnessDefaultModelAliasSchema,
+  HarnessModelDescriptorSchema,
+  HarnessUpdateRequiredModelSchema,
+  type HarnessModelDescriptor,
+} from "@opensteer/protocol";
 import type { ExecutionSelection } from "./execution-preferences.js";
-import { executionAccounts, executionMenu } from "./execution-menu.js";
+import {
+  blockedPlacementRecovery,
+  executionAccounts,
+  executionMenu,
+  FAVORITES_BROWSER_ID,
+} from "./execution-menu.js";
 import { selectionForModel, type ThreadPlacementOption } from "./thread-placement.js";
 
 const now = Date.parse("2026-10-30T12:00:00Z");
@@ -102,7 +116,7 @@ describe("execution menu", () => {
     expect(menu.current).toBeNull();
   });
 
-  it("searches every AI and says where each match runs", () => {
+  it("searches every AI and says where each match runs without duplicating the engine name", () => {
     const menu = executionMenu({
       browsing: null,
       history: [],
@@ -111,7 +125,145 @@ describe("execution menu", () => {
       selection: onTerra,
     });
     expect(menu.results?.map((row) => [row.name, row.description])).toEqual([
-      ["Opus 5.5", "Claude Code · Claude Code"],
+      ["Opus 5.5", "Claude Code"],
+    ]);
+  });
+
+  it("supports favorites tab, sub-provider groups with signed-out hints, legacy fold, 7-day New badge, defaultAlias, updateRequiredModels, and hidden models", () => {
+    const fxRecent = HarnessModelDescriptorSchema.parse({
+      displayName: "Claude Opus 4.7",
+      isDefault: true,
+      modelId: "gateway/claude-opus-4-7",
+      options: [],
+      providerId: "anthropic",
+      releasedAt: "2026-10-28",
+      shortName: "Opus 4.7",
+      subProviderId: "gateway",
+    });
+    const fxLegacy = HarnessModelDescriptorSchema.parse({
+      displayName: "Claude Sonnet 3.5",
+      isDefault: false,
+      isLegacy: true,
+      modelId: "gateway/claude-sonnet-3-5",
+      options: [],
+      providerId: "anthropic",
+      subProviderId: "gateway",
+    });
+    const fxHidden = HarnessModelDescriptorSchema.parse({
+      displayName: "Hidden Model",
+      isDefault: false,
+      modelId: "gateway/hidden",
+      options: [],
+      providerId: "anthropic",
+      subProviderId: "gateway",
+    });
+    const fxFav = ModelPreferenceEntrySchema.parse({
+      driverKind: "fx",
+      modelId: "gateway/claude-opus-4-7",
+      providerId: "anthropic",
+    });
+    const fxHiddenEntry = ModelPreferenceEntrySchema.parse({
+      driverKind: "fx",
+      modelId: "gateway/hidden",
+      providerId: "anthropic",
+    });
+    const fx = placement({
+      accentColor: "violet",
+      capturedAt: "2026-10-30T11:58:00.000Z",
+      defaultAlias: HarnessDefaultModelAliasSchema.parse({
+        label: "Default (Claude Opus 4.7)",
+        modelId: "gateway/claude-opus-4-7",
+        providerId: "anthropic",
+      }),
+      driverKind: "fx",
+      engineName: "fx",
+      id: "fx-1",
+      lastReadyAt: "2026-10-30T11:50:00.000Z",
+      models: [fxRecent, fxLegacy, fxHidden],
+      retained: true,
+      subProviders: [
+        { id: "gateway", label: "Gateway" },
+        { id: "google", label: "Google", unavailableReason: "Run fx login google to sign in." },
+      ],
+      updateRequiredModels: [
+        HarnessUpdateRequiredModelSchema.parse({
+          displayName: "Claude Opus 5.5",
+          minVersion: "2.1.105",
+          modelId: "gateway/claude-opus-5-5",
+          providerId: "anthropic",
+          reason: "Requires fx 2.1.105 or later.",
+        }),
+      ],
+    });
+
+    const menu = executionMenu({
+      browsing: "fx",
+      favorites: [fxFav],
+      hiddenModels: [fxHiddenEntry],
+      history: [],
+      now,
+      placements: [codexPro, fx],
+      selection: onTerra,
+    });
+
+    expect(menu.browsed?.accentColor).toBe("violet");
+    expect(menu.defaultAlias?.name).toBe("Default (Claude Opus 4.7)");
+    expect(menu.defaultAlias?.isDefaultAlias).toBe(true);
+    expect(menu.favorites.map((f) => [f.name, f.isFavorite])).toEqual([["Claude Opus 4.7", true]]);
+    expect(menu.models.map((m) => m.name)).toEqual(["Claude Opus 4.7", "Claude Sonnet 3.5"]);
+    expect(menu.subProviderGroups).toHaveLength(2);
+    expect(menu.subProviderGroups[0]?.models.map((m) => [m.name, m.isNew])).toEqual([
+      ["Claude Opus 4.7", true],
+    ]);
+    expect(menu.subProviderGroups[0]?.legacyModels.map((m) => m.name)).toEqual([
+      "Claude Sonnet 3.5",
+    ]);
+    expect(menu.subProviderGroups[1]?.signedOut).toBe(true);
+    expect(menu.subProviderGroups[1]?.subProvider.unavailableReason).toBe(
+      "Run fx login google to sign in.",
+    );
+    expect(menu.legacyCount).toBe(1);
+    expect(menu.updateRequiredModels).toHaveLength(1);
+    expect(menu.freshness).toMatchObject({
+      capturedAt: "2026-10-30T11:58:00.000Z",
+      lastReadyAt: "2026-10-30T11:50:00.000Z",
+      retained: true,
+    });
+    // With showLegacy=false, legacy model is folded out of visibleItems.
+    expect(menu.visibleItems.map((m) => m.name)).toEqual([
+      "Default (Claude Opus 4.7)",
+      "Claude Opus 4.7",
+    ]);
+
+    // With showLegacy=true, legacy model appears in visibleItems.
+    const expanded = executionMenu({
+      browsing: "fx",
+      favorites: [fxFav],
+      hiddenModels: [fxHiddenEntry],
+      history: [],
+      now,
+      placements: [codexPro, fx],
+      selection: onTerra,
+      showLegacy: true,
+    });
+    expect(expanded.visibleItems.map((m) => m.name)).toEqual([
+      "Default (Claude Opus 4.7)",
+      "Claude Opus 4.7",
+      "Claude Sonnet 3.5",
+    ]);
+
+    // Browsing Favorites lists all runnable favorited routes across engines.
+    const favMenu = executionMenu({
+      browsing: FAVORITES_BROWSER_ID,
+      favorites: [fxFav],
+      history: [],
+      now,
+      placements: [codexPro, fx],
+      selection: onTerra,
+    });
+    expect(favMenu.browsingFavorites).toBe(true);
+    expect(favMenu.visibleItems.map((m) => [m.name, m.description])).toEqual([
+      ["Claude Opus 4.7", "fx · Gateway"],
     ]);
   });
 });
@@ -146,6 +298,89 @@ describe("conversation accounts", () => {
     const choices = executionAccounts([spent, codexPro, claude], choose(spent, terra, {}), now);
     expect(choices.map((choice) => choice.exhausted)).toEqual([true, false]);
     expect(executionAccounts([codexPro], onTerra, now)[0]?.exhausted).toBe(false);
+  });
+
+  it("hides defaultAlias when its target is hidden and never double-checks defaultAlias", () => {
+    const fxPlacement = placement({
+      defaultAlias: HarnessDefaultModelAliasSchema.parse({
+        label: "Default (GPT-6.1 Terra)",
+        modelId: terra.modelId,
+        providerId: terra.providerId,
+      }),
+      driverKind: "fx",
+      engineName: "fx",
+      id: "fx-1",
+      models: [terra, sol],
+    });
+    // When terra is selected, concrete terra is checked and defaultAlias is NOT checked.
+    const selectedMenu = executionMenu({
+      browsing: "fx",
+      history: [],
+      now,
+      placements: [fxPlacement],
+      selection: choose(fxPlacement, terra, {}),
+    });
+    expect(selectedMenu.defaultAlias?.checked).toBe(false);
+    expect(selectedMenu.visibleItems.filter((row) => row.checked)).toHaveLength(1);
+
+    // When sol is selected and terra is hidden, defaultAlias is hidden too.
+    const hiddenMenu = executionMenu({
+      browsing: "fx",
+      hiddenModels: [
+        ModelPreferenceEntrySchema.parse({
+          driverKind: "fx",
+          modelId: terra.modelId,
+          providerId: terra.providerId,
+        }),
+      ],
+      history: [],
+      now,
+      placements: [fxPlacement],
+      selection: choose(fxPlacement, sol, {}),
+    });
+    expect(hiddenMenu.defaultAlias).toBeNull();
+  });
+
+  it("classifies blocked placement recovery without futile refresh buttons and surfaces reportedSignedOut", () => {
+    const disconnected = placement({
+      availability: "disconnected",
+      driverKind: "claude",
+      engineName: "Claude Code",
+      id: "claude-offline",
+      models: [],
+      whereLabel: "Studio Mac",
+    });
+    expect(blockedPlacementRecovery(disconnected)).toEqual({
+      computerName: "Studio Mac",
+      detail: "Sign in to use this account",
+      kind: "info",
+      label: null,
+    });
+
+    const unpermitted = {
+      ...placement({
+        availability: "unavailable",
+        driverKind: "claude",
+        engineName: "Claude Code",
+        id: "claude-shared",
+        models: [],
+        whereLabel: "Shared Box",
+      }),
+      harnessAuthenticationAllowed: false,
+    };
+    expect(blockedPlacementRecovery(unpermitted)?.kind).toBe("info");
+
+    const signedOutReady = { ...codexPro, reportedSignedOut: true };
+    const menu = executionMenu({
+      browsing: "codex",
+      history: [],
+      now,
+      placements: [signedOutReady],
+      selection: choose(signedOutReady, terra, {}),
+    });
+    expect(menu.accountNeedsSignIn).toBe(true);
+    expect(menu.ready[0]?.reportedSignedOut).toBe(true);
+    expect(menu.ready[0]?.note).toBe("Sign in");
   });
 });
 
@@ -198,26 +433,37 @@ function connection(limitReached: boolean): ThreadPlacementOption["observedConne
 }
 
 function placement(input: {
+  accentColor?: ThreadPlacementOption["accentColor"];
   accountLabel?: string;
   availability?: ThreadPlacementOption["availability"];
+  capturedAt?: string | null;
   defaultAccount?: boolean;
+  defaultAlias?: ThreadPlacementOption["defaultAlias"];
   driverKind: string;
   engineName: string;
   environmentId?: string;
   id: string;
+  lastReadyAt?: string | null;
   limitReached?: boolean;
   models: HarnessModelDescriptor[];
+  retained?: boolean;
+  subProviders?: ThreadPlacementOption["subProviders"];
+  updateRequiredModels?: ThreadPlacementOption["updateRequiredModels"];
   whereLabel?: string;
 }): ThreadPlacementOption {
   const available = (input.availability ?? "configured") === "configured";
   const first = input.models[0];
   return {
+    accentColor: input.accentColor ?? null,
     accessModes: [...ThreadAccessModeSchema.options],
     accountName: input.engineName,
     availability: input.availability ?? "configured",
     available,
+    capturedAt: input.capturedAt ?? null,
+    completeness: "complete",
     continuationIdentity: null,
     defaultAccount: input.defaultAccount ?? true,
+    defaultAlias: input.defaultAlias ?? null,
     detail: available ? "Ready" : "Sign in to use this account",
     driverKind: input.driverKind,
     engineName: input.engineName,
@@ -225,6 +471,7 @@ function placement(input: {
     environmentKind: "main",
     harnessAuthenticationAllowed: true,
     harnessInstanceId: input.id,
+    lastReadyAt: input.lastReadyAt ?? null,
     models: input.models,
     modelSelection: first
       ? selectionForModel(first)
@@ -235,10 +482,13 @@ function placement(input: {
           accountLabel: input.accountLabel!,
         }))
       : [],
+    retained: input.retained ?? false,
     setupAvailable: false,
     setupMethods: [],
     source: null,
     sourceId: input.driverKind,
+    subProviders: input.subProviders ?? [],
+    updateRequiredModels: input.updateRequiredModels ?? [],
     whereLabel: input.whereLabel ?? "This Mac",
   };
 }

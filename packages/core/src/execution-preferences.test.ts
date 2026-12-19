@@ -98,6 +98,36 @@ describe("rememberExecutionChoice", () => {
       rememberExecutionChoice(withMode, { selection: selection("gpt-5.6-sol") }).accessMode,
     ).toBe("approval-required");
   });
+
+  it("pins, unpins, hides, and unhides models cleanly", () => {
+    const entry = {
+      driverKind: "codex" as const,
+      modelId: "gpt-6.3-astra" as const,
+      providerId: "openai" as const,
+    } as Parameters<typeof rememberExecutionChoice>[1]["favorite"] extends
+      { readonly entry: infer E } | undefined
+      ? E
+      : never;
+    const pinned = rememberExecutionChoice(emptyExecutionPreferences, {
+      favorite: { entry, pinned: true },
+    });
+    expect(pinned.favorites).toEqual([entry]);
+    expect(pinned.hiddenModels).toEqual([]);
+    const hidden = rememberExecutionChoice(pinned, {
+      hiddenModel: { entry, hidden: true },
+    });
+    expect(hidden.favorites).toEqual([]);
+    expect(hidden.hiddenModels).toEqual([entry]);
+    const repinned = rememberExecutionChoice(hidden, {
+      favorite: { entry, pinned: true },
+    });
+    expect(repinned.favorites).toEqual([entry]);
+    expect(repinned.hiddenModels).toEqual([]);
+    const unpinned = rememberExecutionChoice(repinned, {
+      favorite: { entry, pinned: false },
+    });
+    expect(unpinned.favorites).toEqual([]);
+  });
 });
 
 it("keeps limits across normal history updates and detects provider-wide expansion", () => {

@@ -1,6 +1,11 @@
 import { acpAcceptsImages } from "./session-capabilities.js";
 import { StringDecoder } from "node:string_decoder";
-import { toolOutputWithImages } from "@opensteer/harness";
+import {
+  createProviderProtocolLogger,
+  toolOutputWithImages,
+  type ProviderProtocolLogger,
+} from "@opensteer/harness";
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import {
   engineDiagnosticSecrets,
   networkCredentialSecrets,
@@ -54,7 +59,6 @@ import { sessionToolMetadata } from "./session-tool-metadata.js";
 import { isRecord } from "@opensteer/shared/isRecord";
 import type {
   AcpElicitationRequest,
-  AcpMcpServer,
   AcpPromptBlock,
   AcpPromptResult,
   AcpProtocolClient,
@@ -63,7 +67,15 @@ import {
   acpReadTextFileHandler,
   closeAcpSessionBestEffort,
   createAcpProtocolClient,
+  sessionOptions,
+  sniffImageMimeType,
 } from "./protocol.js";
+import {
+  createAcpMcpOverAcpBridge,
+  negotiateAcpMcpServers,
+  type AcpMcpOverAcpBridge,
+} from "./mcp-bridge.js";
+import { createAcpClientTerminals, type AcpClientTerminals } from "./terminals.js";
 import type {
   AcpElicitationResponse,
   AcpErrorContext,
@@ -76,6 +88,7 @@ import type {
   AcpPermissionRequest,
   AcpPromptOutcomeCheck,
   AcpProtocolVersion,
+  AcpSessionConfigOption,
   AcpSessionSnapshot,
   AcpToolCall,
 } from "./types.js";
@@ -145,10 +158,14 @@ interface ActiveTurn {
   readonly livePrompts: Set<number>;
   /** Prompts tracked for this turn (live or preserved while a follow-up steer is unconfirmed). */
   readonly prompts: Map<number, ActivePrompt>;
+  readonly promptWrittenDeferred: Deferred<void>;
   assistantHoldActive: boolean;
+  cancelTimer?: NodeJS.Timeout | undefined;
   guidanceTicket?: GuidanceTicket;
   heldAssistantCharacters: number;
+  inactivityTimer?: NodeJS.Timeout | undefined;
   interruptRequested: boolean;
+  lastProgressAt: number;
   nextPromptSequence: number;
   nextReasoningSegment: number;
   openAssistant: { sourceMessageId: string | null; text: string } | null;
@@ -197,7 +214,9 @@ type Negotiation = {
 type AdapterOptions =
   | AcpHarnessOptions
   | (Omit<AcpHarnessOptions, "policy" | "hooks"> & {
-      forSession(context: HarnessSessionContext): SessionConfiguration & Negotiation;
+      forSession(
+        context: HarnessSessionContext,
+      ): Promise<SessionConfiguration & Negotiation> | (SessionConfiguration & Negotiation);
     });
 
 /** Shared process and native-session owner for ACP engine drivers. */
@@ -248,12 +267,21 @@ export class AcpHarnessAdapter implements HarnessAdapter {
   async #open(context: HarnessSessionContext, mode: OpenMode): Promise<AcpHarnessSession> {
     const options =
       "forSession" in this.#options
-        ? { ...this.#options, ...this.#options.forSession(context) }
+        ? { ...this.#options, ...(await this.#options.forSession(context)) }
         : this.#options;
     return AcpHarnessSession.open(options, this.#dependencies, context, mode, (session) =>
       this.#sessions.release(session),
     );
   }
+}
+
+interface ReplayState {
+  candidateAvailableCommands?: readonly unknown[];
+  candidateConfigOptions?: readonly AcpSessionConfigOption[];
+  candidateModeId?: string;
+  lastActivityAt?: number;
+  readonly onActivity: () => void;
+  readonly sessionId: string;
 }
 
 class AcpHarnessSession implements HarnessSession {
@@ -262,6 +290,9 @@ class AcpHarnessSession implements HarnessSession {
   #steerMetadata: Readonly<Record<string, unknown>> | undefined;
   #context: HarnessSessionContext;
   readonly #client: AcpProtocolClient;
+  readonly #mcpBridge: AcpMcpOverAcpBridge;
+  readonly #terminals: AcpClientTerminals | undefined;
+  readonly #protocolLogger: ProviderProtocolLogger;
   readonly #onClose: (session: AcpHarnessSession) => void;
   readonly #options: AcpHarnessOptions;
   readonly #process: SupervisedProcess;
@@ -272,7 +303,10 @@ class AcpHarnessSession implements HarnessSession {
   readonly #sanitizer: AcpDiagnosticSanitizer;
   readonly #stderrDecoder = new StringDecoder("utf8");
   #stderr = "";
+  #stderrLineBuffer = "";
   #stderrDropped = 0;
+  #stderrEnded = false;
+  readonly #stderrFlushed = new Deferred<void>();
   readonly #lifetime = new AbortController();
   readonly #abortListener: () => void;
   #active: ActiveTurn | undefined;
@@ -282,7 +316,7 @@ class AcpHarnessSession implements HarnessSession {
   #processEnded = false;
   #expectedProcessExit = false;
   #providerSessionReference: string | undefined;
-  #replaying = false;
+  #replayState: ReplayState | undefined;
   readonly #stderrWaiters = new Set<() => void>();
   #stopPromise: Promise<void> | undefined;
   readonly #guidance = new GuidanceDelivery();
@@ -304,19 +338,57 @@ class AcpHarnessSession implements HarnessSession {
     this.#onClose = onClose;
     this.#publisher = new TurnPublisher();
     this.events = this.#publisher.events;
+    this.#protocolLogger = createProviderProtocolLogger({
+      directory: context.protocolLogDirectory,
+      driver: options.engineLabel,
+      secrets: sanitizer.secrets(),
+      sessionKey: context.threadId,
+    });
+    this.#mcpBridge = createAcpMcpOverAcpBridge({
+      authorization: `Bearer ${context.agentTools.token}`,
+      endpoint: context.agentTools.url,
+    });
+    this.#terminals =
+      options.policy.clientCapabilities.terminal === true
+        ? createAcpClientTerminals({
+            defaultCwd: () => this.#context.workspacePath,
+            environment: () => this.#context.environment,
+            shellCommands: true,
+            signal: () => this.#context.signal,
+            spawn: dependencies.spawn,
+            wrapProcessLaunch: (launch) => {
+              const wrapped = this.#context.wrapProcessLaunch(launch);
+              this.#sanitizer.addEnvironment(wrapped.environment);
+              return wrapped;
+            },
+          })
+        : undefined;
     this.#client = dependencies.createClient({
       handlers: {
         elicitation: (request, signal) => this.#elicitation(request, signal),
+        mcp: this.#mcpBridge,
         permission: (request, signal) => this.#permission(request, signal),
         readTextFile: (path, line, limit) =>
-          acpReadTextFileHandler([
-            this.#context.workspacePath,
-            ...this.#context.writableRoots,
-            ...(this.#context.attachmentDirectory ? [this.#context.attachmentDirectory] : []),
-          ])(path, line, limit),
+          acpReadTextFileHandler(
+            [
+              this.#context.workspacePath,
+              ...this.#context.writableRoots,
+              ...(this.#context.attachmentDirectory ? [this.#context.attachmentDirectory] : []),
+            ],
+            { cwd: this.#context.workspacePath },
+          )(path, line, limit),
+        ...(this.#terminals ? { terminal: this.#terminals } : {}),
         update: (sessionId, update) => this.#handleUpdate(sessionId, update),
       },
+      ...(options.policy.negotiateProtocol ? { negotiate: true } : {}),
       process,
+      protocolLogger: this.#protocolLogger,
+      ...(options.policy.rpcTimeoutMs !== undefined
+        ? { rpcTimeoutMs: options.policy.rpcTimeoutMs }
+        : {}),
+      ...(options.policy.sessionLoadTimeoutMs !== undefined
+        ? { sessionLoadTimeoutMs: options.policy.sessionLoadTimeoutMs }
+        : {}),
       ...(options.hooks.transformStdout
         ? { stdout: options.hooks.transformStdout(process.stdout) }
         : {}),
@@ -325,7 +397,14 @@ class AcpHarnessSession implements HarnessSession {
     this.#abortListener = () => void this.stop();
     context.signal.addEventListener("abort", this.#abortListener, { once: true });
     process.child.stderr.on("data", (chunk: Buffer | string) => this.#appendStderr(chunk));
-    process.child.stderr.on("end", () => this.#flushStderrDecoder());
+    const finishStderr = () => {
+      if (this.#stderrEnded) return;
+      this.#stderrEnded = true;
+      this.#flushStderrDecoder();
+      this.#stderrFlushed.resolve();
+    };
+    process.child.stderr.on("end", finishStderr);
+    process.child.stderr.on("close", finishStderr);
     // Nothing awaits this chain: a spawn error surfaces through initialize,
     // and a publish overflow has already latched the session unusable and
     // closed its stream with that error.
@@ -344,8 +423,15 @@ class AcpHarnessSession implements HarnessSession {
     let process: SupervisedProcess;
     try {
       const rawLaunch = await options.launch({ accessMode: context.accessMode, context });
-      sanitizer.addEnvironment(rawLaunch.environment);
-      const launch = context.wrapProcessLaunch(rawLaunch);
+      const withUnbuffered: typeof rawLaunch = {
+        ...rawLaunch,
+        environment: {
+          PYTHONUNBUFFERED: "1",
+          ...rawLaunch.environment,
+        },
+      };
+      sanitizer.addEnvironment(withUnbuffered.environment);
+      const launch = context.wrapProcessLaunch(withUnbuffered);
       sanitizer.addEnvironment(launch.environment);
       process = dependencies.spawn({
         ...launch,
@@ -373,7 +459,8 @@ class AcpHarnessSession implements HarnessSession {
     let inspection: AcpInspectionSnapshot | undefined;
     try {
       inspection = await session.#initialize();
-      options.onInitialized?.(options.policy.protocolVersion);
+      const negotiatedVersion: AcpProtocolVersion = inspection.protocolVersion === 2 ? 2 : 1;
+      options.onInitialized?.(negotiatedVersion);
       await session.#startOrResume(mode, inspection);
       session.#opening = false;
       return session;
@@ -435,6 +522,8 @@ class AcpHarnessSession implements HarnessSession {
       runSignal: run.signal,
       livePrompts: new Set(),
       prompts: new Map(),
+      promptWrittenDeferred: new Deferred<void>(),
+      lastProgressAt: Date.now(),
       nextPromptSequence: 0,
       nextReasoningSegment: 0,
       openAssistant: null,
@@ -504,6 +593,9 @@ class AcpHarnessSession implements HarnessSession {
         {
           onWritten: () => {
             active.promptWritten = true;
+            active.lastProgressAt = Date.now();
+            active.promptWrittenDeferred.resolve();
+            this.#startInactivityWatchdog(active);
             if (!active.started && !active.terminal) {
               run.onWorking?.();
             }
@@ -542,6 +634,8 @@ class AcpHarnessSession implements HarnessSession {
         }
       }
     } finally {
+      this.#clearTurnTimers(active);
+      active.promptWrittenDeferred.resolve();
       run.signal.removeEventListener("abort", abort);
       if (this.#active === active) this.#active = undefined;
       // A call belongs to the Run that announced it; the Host settles any it left open.
@@ -641,7 +735,23 @@ class AcpHarnessSession implements HarnessSession {
       if (outcomeFailure.discardAssistant) active.heldAssistant.length = 0;
       else this.#flushHeldAssistant(active);
       const failure = this.#sanitizeError(outcomeFailure.error);
-      this.#publisher.latchUnusable(failure);
+      if (failure.code === harnessSessionBrokenFailureCode) {
+        this.#publisher.latchUnusable(failure);
+      }
+      this.#fail(active, failure);
+      return;
+    }
+    if (result.error && !interrupted()) {
+      this.#flushHeldAssistant(active);
+      const failure = this.#classifyError(result.error, {
+        operation: "prompt",
+        providerSessionReference: this.providerSessionReference,
+        stderrBeforePrompt: this.#stderrBefore(entry.stderrStart),
+        stderrTail: this.#stderrSince(entry.stderrStart),
+      });
+      if (failure.code === harnessSessionBrokenFailureCode) {
+        this.#publisher.latchUnusable(failure);
+      }
       this.#fail(active, failure);
       return;
     }
@@ -750,6 +860,12 @@ class AcpHarnessSession implements HarnessSession {
         message: "ACP session has no active turn to steer",
       });
     }
+    if (this.#pending.size > 0) {
+      throw new OpensteerError({
+        code: "conflict",
+        message: "Cannot steer while an approval or input request is pending",
+      });
+    }
     if (input.signal?.aborted) {
       throw new OpensteerError({
         code: "conflict",
@@ -777,11 +893,15 @@ class AcpHarnessSession implements HarnessSession {
       active.terminal ||
       active.interruptRequested ||
       active.livePrompts.size === 0 ||
+      this.#pending.size > 0 ||
       input.signal?.aborted
     ) {
       throw new OpensteerError({
         code: "conflict",
-        message: "ACP turn ended before the steer could be delivered",
+        message:
+          this.#pending.size > 0
+            ? "Cannot steer while an approval or input request is pending"
+            : "ACP turn ended before the steer could be delivered",
       });
     }
     if (this.#options.hooks.queueSteer) {
@@ -802,6 +922,7 @@ class AcpHarnessSession implements HarnessSession {
           signal,
         );
         if (!active.terminal) {
+          active.lastProgressAt = Date.now();
           this.#flushAssistant(active);
           this.#flushReasoning(active);
           this.#resetReplies(active);
@@ -852,16 +973,22 @@ class AcpHarnessSession implements HarnessSession {
     active.livePrompts.add(sequence);
     const startedInBackground = active.phase === "background";
     active.pendingSteers += 1;
+    const written = new Deferred<void>();
     const promptPromise = this.#client.prompt(
       this.providerSessionReference,
       blocks,
       this.#lifetime.signal,
-      this.#steerMetadata ? { metadata: this.#steerMetadata } : undefined,
+      {
+        ...(this.#steerMetadata ? { metadata: this.#steerMetadata } : {}),
+        onWritten: () => {
+          active.lastProgressAt = Date.now();
+          written.resolve();
+        },
+      },
     );
-    // ACP v1 `session/prompt` stays open until the steered turn settles. Wait
-    // briefly so an immediate explicit JSON-RPC refusal rolls back cleanly; once
-    // the prompt is accepted without refusal, confirm delivery so the turn
-    // continues natively without cancel-and-restart.
+    // Write-fence admission: confirm prompt-based steering as soon as the
+    // JSON-RPC frame is flushed to stdin (yielding one microtask so any
+    // immediate refusal or write error wins before declaring admission).
     type SteerWindowOutcome =
       | { readonly kind: "resolved"; readonly result: AcpPromptResult }
       | { readonly kind: "rejected"; readonly error: unknown }
@@ -872,7 +999,6 @@ class AcpHarnessSession implements HarnessSession {
       const finish = (value: SteerWindowOutcome) => {
         if (done) return;
         done = true;
-        clearTimeout(timer);
         input.signal?.removeEventListener("abort", onAbort);
         resolve(value);
       };
@@ -884,11 +1010,15 @@ class AcpHarnessSession implements HarnessSession {
         }
         input.signal.addEventListener("abort", onAbort, { once: true });
       }
-      const timer = setTimeout(() => finish({ kind: "admitted" }), steerAdmissionWindowMs);
       void promptPromise.then(
         (result) => finish({ kind: "resolved", result }),
         (error: unknown) => finish({ kind: "rejected", error }),
       );
+      void written.promise.then(async () => {
+        await Promise.resolve();
+        finish({ kind: "admitted" });
+      });
+      void active.completion.promise.then(() => finish({ kind: "aborted" }));
     });
     active.pendingSteers -= 1;
 
@@ -1010,14 +1140,16 @@ class AcpHarnessSession implements HarnessSession {
     const parts = resolvedInputSequence(input.input, input.attachments);
     const blocks = await this.#inputBlocks(parts);
     const rewrite = this.#options.hooks.rewritePromptText;
-    if (!rewrite) return blocks;
-    return Promise.all(
-      blocks.map(async (block) =>
-        block.type === "text"
-          ? { ...block, text: await rewrite(block.text, this.#context) }
-          : block,
-      ),
-    );
+    const rewritten = rewrite
+      ? await Promise.all(
+          blocks.map(async (block) =>
+            block.type === "text"
+              ? { ...block, text: await rewrite(block.text, this.#context) }
+              : block,
+          ),
+        )
+      : blocks;
+    return filterEmptyPromptTextBlocks(rewritten);
   }
 
   async interrupt(): Promise<void> {
@@ -1062,6 +1194,7 @@ class AcpHarnessSession implements HarnessSession {
         throw invalidRequestResponse();
       }
       this.#pending.delete(requestId);
+      if (this.#active) this.#active.lastProgressAt = Date.now();
       interaction.settlement.resolve(response.optionId);
       return;
     }
@@ -1078,6 +1211,7 @@ class AcpHarnessSession implements HarnessSession {
       const optionId = interaction.respond(response.answers);
       if (optionId === null) throw invalidRequestResponse();
       this.#pending.delete(requestId);
+      if (this.#active) this.#active.lastProgressAt = Date.now();
       interaction.settlement.resolve(optionId);
       return;
     }
@@ -1089,6 +1223,7 @@ class AcpHarnessSession implements HarnessSession {
       });
     }
     this.#pending.delete(requestId);
+    if (this.#active) this.#active.lastProgressAt = Date.now();
     interaction.settlement.resolve(wire);
   }
 
@@ -1106,7 +1241,14 @@ class AcpHarnessSession implements HarnessSession {
         : {}),
       signal: this.#lifetime.signal,
     });
-    if (inspection.protocolVersion !== this.#options.policy.protocolVersion) {
+    if (this.#options.policy.negotiateProtocol) {
+      if (inspection.protocolVersion !== 1 && inspection.protocolVersion !== 2) {
+        throw new OpensteerError({
+          code: "harness_error",
+          message: `ACP engine negotiated unsupported protocol version ${inspection.protocolVersion}`,
+        });
+      }
+    } else if (inspection.protocolVersion !== this.#options.policy.protocolVersion) {
       throw new OpensteerError({
         code: "harness_error",
         message: `ACP engine negotiated protocol ${inspection.protocolVersion}, expected ${this.#options.policy.protocolVersion}`,
@@ -1126,12 +1268,26 @@ class AcpHarnessSession implements HarnessSession {
       )
         this.steer = (input) => this.#steer(input);
     }
+    let authenticated = false;
     if (this.#options.policy.eagerAuthentication) {
       const method = this.#options.hooks.authenticationMethod?.(this.#context, inspection);
-      if (method) await this.#client.authenticate(method, this.#lifetime.signal);
+      if (method) {
+        authenticated = true;
+        await this.#client.authenticate(method, this.#lifetime.signal);
+      }
     }
-    const servers = mcpServers(this.#context);
-    const metadata = sessionToolMetadata(inspection.agentInfo, servers);
+    const { servers } = await negotiateAcpMcpServers({
+      ...(this.#options.policy.acceptsUnadvertisedHttpMcp !== undefined
+        ? { acceptsUnadvertisedHttpMcp: this.#options.policy.acceptsUnadvertisedHttpMcp }
+        : {}),
+      authorization: `Bearer ${this.#context.agentTools.token}`,
+      bridgeDirectory: this.#context.threadStateDirectory,
+      endpoint: this.#context.agentTools.url,
+      inspection,
+    });
+    const toolMeta = sessionToolMetadata(inspection.agentInfo, servers);
+    const hookMeta = this.#options.hooks.sessionMetadata?.(inspection, servers, this.#context);
+    const metadata = toolMeta || hookMeta ? { ...toolMeta, ...hookMeta } : undefined;
     const environment = {
       additionalDirectories: this.#context.writableRoots.filter(
         (root) => root !== this.#context.workspacePath,
@@ -1140,10 +1296,11 @@ class AcpHarnessSession implements HarnessSession {
       mcpServers: servers,
       ...(metadata ? { metadata } : {}),
     };
-    let snapshot: AcpSessionSnapshot;
-    if (mode.type === "start") {
-      snapshot = await this.#client.newSession(environment, this.#lifetime.signal);
-    } else {
+
+    const openNativeSession = async (): Promise<AcpSessionSnapshot> => {
+      if (mode.type === "start") {
+        return this.#client.newSession(environment, this.#lifetime.signal);
+      }
       let resume = this.#options.policy.resume;
       if (resume === "discover") {
         const capabilities = inspection.agentCapabilities;
@@ -1161,40 +1318,126 @@ class AcpHarnessSession implements HarnessSession {
           });
         }
       }
-      this.#replaying = resume.suppressReplay;
-      try {
-        snapshot = await this.#client.resumeSession(
+      if (!resume.suppressReplay) {
+        return this.#client.resumeSession(
           mode.reference,
           environment,
           resume,
           this.#lifetime.signal,
         );
-      } catch (error) {
-        if (isBrokenAcpResumeRpcError(error, this.#lifetime.signal)) {
-          const classified = this.#classifyError(error, {
-            operation: "resume",
-            stderrTail: this.#stderrTail(),
-          });
-          if (classified.code === "harness_error") {
-            throw new OpensteerError({
-              cause: error,
-              code: harnessSessionBrokenFailureCode,
-              message: classified.message,
-              retryable: true,
-            });
-          }
-          throw classified;
+      }
+
+      const replayIdleEnabled =
+        this.#options.policy.sessionLoadReplayIdleReadiness ?? resume.method === "load";
+      const replayIdleGapMs =
+        this.#options.policy.sessionLoadReplayIdleGapMs ?? defaultSessionLoadReplayIdleGapMs;
+      let idleTimer: NodeJS.Timeout | undefined;
+      const idleReady = new Deferred<AcpSessionSnapshot>();
+      const clearIdleTimer = () => {
+        if (idleTimer !== undefined) {
+          clearTimeout(idleTimer);
+          idleTimer = undefined;
         }
-        throw error;
+      };
+      const replayState: ReplayState = {
+        onActivity: () => {
+          if (!replayIdleEnabled) return;
+          clearIdleTimer();
+          idleTimer = setTimeout(() => {
+            idleTimer = undefined;
+            this.#protocolLogger.logMeta("session.load.replay_idle_ready", {
+              sessionId: mode.reference,
+            });
+            idleReady.resolve({
+              configOptions: replayState.candidateConfigOptions ?? [],
+              metadata: {
+                ...(replayState.candidateAvailableCommands
+                  ? { availableCommands: replayState.candidateAvailableCommands }
+                  : {}),
+                replayIdleReady: true,
+              },
+              ...(replayState.candidateModeId
+                ? {
+                    modes: {
+                      availableModes: [],
+                      currentModeId: replayState.candidateModeId,
+                    },
+                  }
+                : {}),
+              sessionId: mode.reference,
+            });
+          }, replayIdleGapMs);
+          idleTimer.unref?.();
+        },
+        sessionId: mode.reference,
+      };
+      this.#replayState = replayState;
+      try {
+        const loadPromise = this.#client.resumeSession(
+          mode.reference,
+          environment,
+          resume,
+          this.#lifetime.signal,
+        );
+        const settled = await Promise.race([
+          loadPromise.then((value) => ({ provisional: false as const, value })),
+          idleReady.promise.then((value) => ({ provisional: true as const, value })),
+        ]);
+        if (settled.provisional) {
+          // Drain the late RPC cleanly without risking an unhandled rejection.
+          void loadPromise.catch(() => undefined);
+          return settled.value;
+        }
+        return mergeReplayMetadata(settled.value, replayState);
       } finally {
-        this.#replaying = false;
+        clearIdleTimer();
+        this.#replayState = undefined;
       }
-      if (snapshot.sessionId !== mode.reference) {
-        throw new OpensteerError({
-          code: "harness_error",
-          message: `ACP resumed ${snapshot.sessionId} instead of ${mode.reference}`,
+    };
+
+    let snapshot: AcpSessionSnapshot;
+    try {
+      snapshot = await openNativeSession();
+    } catch (error) {
+      if (!authenticated && isAuthRequiredRpcError(error) && !this.#lifetime.signal.aborted) {
+        const method =
+          this.#options.hooks.authenticationMethod?.(this.#context, inspection) ??
+          selectHeadlessAuthMethod(inspection);
+        if (method) {
+          authenticated = true;
+          this.#protocolLogger.logMeta("session.auto_authenticate", { method });
+          await this.#client.authenticate(method, this.#lifetime.signal);
+          snapshot = await openNativeSession();
+        } else {
+          throw error;
+        }
+      } else if (
+        mode.type === "resume" &&
+        isBrokenAcpResumeRpcError(error, this.#lifetime.signal)
+      ) {
+        const classified = this.#classifyError(error, {
+          operation: "resume",
+          stderrTail: this.#stderrTail(),
         });
+        if (classified.code === "harness_error") {
+          throw new OpensteerError({
+            cause: error,
+            code: harnessSessionBrokenFailureCode,
+            message: classified.message,
+            retryable: true,
+          });
+        }
+        throw classified;
+      } else {
+        throw error;
       }
+    }
+
+    if (mode.type === "resume" && snapshot.sessionId !== mode.reference) {
+      throw new OpensteerError({
+        code: "harness_error",
+        message: `ACP resumed ${snapshot.sessionId} instead of ${mode.reference}`,
+      });
     }
     if (!snapshot.sessionId.trim()) {
       throw new OpensteerError({ code: "harness_error", message: "ACP returned no session id" });
@@ -1211,7 +1454,11 @@ class AcpHarnessSession implements HarnessSession {
       return policy.configure(this.#client, snapshot, this.#context, signal);
     }
     const modeId = this.#options.policy.accessModeIds?.[this.#context.accessMode];
-    if (modeId && snapshot.modes?.availableModes.some((mode) => mode.id === modeId)) {
+    if (
+      modeId &&
+      snapshot.modes?.availableModes.some((mode) => mode.id === modeId) &&
+      snapshot.modes.currentModeId !== modeId
+    ) {
       await this.#client.setMode(sessionId, modeId, signal);
     }
     const selection = this.#context.modelSelection;
@@ -1242,11 +1489,14 @@ class AcpHarnessSession implements HarnessSession {
         message: `${this.#options.engineLabel} does not offer model ${modelId} in this session`,
       });
     }
-    const configured = await this.#client.setConfigOption(
-      sessionId,
-      { id: modelOption.id, type: "select", value: modelId },
-      signal,
-    );
+    const configured =
+      modelOption.currentValue === modelId
+        ? snapshot.configOptions
+        : await this.#client.setConfigOption(
+            sessionId,
+            { id: modelOption.id, type: "select", value: modelId },
+            signal,
+          );
     const effort = selection.options[policy.effortOptionId];
     const effortOption = configured.find((option) => option.category === policy.effortCategory);
     if (
@@ -1254,11 +1504,13 @@ class AcpHarnessSession implements HarnessSession {
       typeof effort === "string" &&
       effortOption.options?.some((option) => option.value === effort)
     ) {
-      await this.#client.setConfigOption(
-        sessionId,
-        { id: effortOption.id, type: "select", value: effort },
-        signal,
-      );
+      if (effortOption.currentValue !== effort) {
+        await this.#client.setConfigOption(
+          sessionId,
+          { id: effortOption.id, type: "select", value: effort },
+          signal,
+        );
+      }
     } else if (typeof effort === "string") {
       throw new OpensteerError({
         code: "bad_request",
@@ -1271,7 +1523,9 @@ class AcpHarnessSession implements HarnessSession {
     const blocks: AcpPromptBlock[] = [];
     for (const part of parts) {
       if (part.type === "text") {
-        blocks.push({ type: "text", text: part.text });
+        if (part.text.length > 0) {
+          blocks.push({ type: "text", text: part.text });
+        }
       } else {
         // A self-updating agent can change between inspection and launch.
         if (this.#options.policy.model.type === "discovered" && !this.#acceptsImages)
@@ -1281,9 +1535,10 @@ class AcpHarnessSession implements HarnessSession {
               "This agent did not advertise image input. Refresh the account or choose an image-capable agent.",
           });
         const bytes = await readVerifiedAttachmentBytes(part.attachment);
+        const mimeType = sniffImageMimeType(bytes) ?? part.attachment.attachment.mediaType;
         blocks.push({
           data: bytes.toString("base64"),
-          mimeType: part.attachment.attachment.mediaType,
+          mimeType,
           type: "image",
         });
       }
@@ -1331,11 +1586,38 @@ class AcpHarnessSession implements HarnessSession {
     );
     const stable = rewritten[0]!;
     const ticket = this.#guidance.prepare(stable.type === "text" ? stable.text : "");
-    return { blocks: ticket.send === undefined ? rewritten.slice(1) : rewritten, ticket };
+    const selected = ticket.send === undefined ? rewritten.slice(1) : rewritten;
+    return { blocks: filterEmptyPromptTextBlocks(selected), ticket };
   }
 
   #handleUpdate(sessionId: string, update: unknown): void {
-    if (this.#replaying) return;
+    const replay = this.#replayState;
+    if (replay) {
+      if (sessionId === replay.sessionId) {
+        replay.lastActivityAt = Date.now();
+        replay.onActivity();
+        if (isStartupMetadataUpdate(update)) {
+          if (
+            update.sessionUpdate === "config_option_update" &&
+            Array.isArray(update.configOptions)
+          ) {
+            replay.candidateConfigOptions = sessionOptions(update.configOptions);
+          } else if (
+            update.sessionUpdate === "current_mode_update" &&
+            typeof update.currentModeId === "string"
+          ) {
+            replay.candidateModeId = update.currentModeId;
+          } else if (
+            update.sessionUpdate === "available_commands_update" &&
+            Array.isArray(update.availableCommands)
+          ) {
+            replay.candidateAvailableCommands = update.availableCommands;
+          }
+          this.#options.hooks.normalizeUpdate?.(update, sessionId);
+        }
+      }
+      return;
+    }
     const normalized =
       this.#options.hooks.normalizeUpdate?.(update, sessionId) ?? normalizeAcpUpdate(update);
     for (const entry of normalized) {
@@ -1349,6 +1631,7 @@ class AcpHarnessSession implements HarnessSession {
     }
     const active = this.#active;
     if (!active || active.terminal) return;
+    active.lastProgressAt = Date.now();
     const foreign = sessionId !== this.#providerSessionReference;
     const sessionKey = active.childSessions.get(sessionId);
     if (foreign && !sessionKey) return;
@@ -1599,13 +1882,15 @@ class AcpHarnessSession implements HarnessSession {
       });
     }
     if (terminal) {
+      const cancelled =
+        merged.status === "cancelled" || this.#options.hooks.isCancelledToolCall?.(merged) === true;
       this.#publish({
         data: {
           callId: merged.id,
           ...(nodeId ? { nodeId } : {}),
-          isError: merged.status === "failed",
+          isError: !cancelled && merged.status === "failed",
           // A cancelled call never returned: what it did is unknown.
-          ...(merged.status === "cancelled" ? { outcome: "cancelled" as const } : {}),
+          ...(cancelled ? { outcome: "cancelled" as const } : {}),
           output: toolOutputWithImages(
             merged.rawOutput ?? merged.content,
             this.#context.imageStore,
@@ -1781,13 +2066,130 @@ class AcpHarnessSession implements HarnessSession {
     });
   }
 
+  #clearTurnTimers(active: ActiveTurn): void {
+    if (active.cancelTimer !== undefined) {
+      clearTimeout(active.cancelTimer);
+      active.cancelTimer = undefined;
+    }
+    if (active.inactivityTimer !== undefined) {
+      clearTimeout(active.inactivityTimer);
+      active.inactivityTimer = undefined;
+    }
+  }
+
+  #startInactivityWatchdog(active: ActiveTurn): void {
+    const timeoutMs = this.#options.policy.inactivityTimeoutMs ?? defaultInactivityTimeoutMs;
+    if (timeoutMs <= 0 || active.terminal) return;
+    if (active.inactivityTimer !== undefined) {
+      clearTimeout(active.inactivityTimer);
+      active.inactivityTimer = undefined;
+    }
+    const schedule = () => {
+      if (active.terminal || active.interruptRequested || this.#closed) return;
+      const now = Date.now();
+      const remaining = active.lastProgressAt + timeoutMs - now;
+      if (remaining > 0) {
+        const sleepMs = Math.min(remaining, maxInactivityCheckIntervalMs);
+        const scheduledAt = now;
+        active.inactivityTimer = setTimeout(() => {
+          active.inactivityTimer = undefined;
+          if (active.terminal || active.interruptRequested || this.#closed) return;
+          const wokeAt = Date.now();
+          // Absorb OS sleep/wake jumps so closing a laptop lid doesn't kill a live turn.
+          if (wokeAt - scheduledAt > sleepMs + sleepJumpThresholdMs) {
+            active.lastProgressAt = wokeAt;
+          }
+          schedule();
+        }, sleepMs);
+        active.inactivityTimer.unref?.();
+        return;
+      }
+      // Pause watchdog while waiting on user interactions, active tools, or active subagents.
+      if (this.#pending.size > 0 || active.tools.size > 0 || active.nodes.liveKeys().length > 0) {
+        active.lastProgressAt = Date.now();
+        schedule();
+        return;
+      }
+      void this.#retireInactiveTurn(active, timeoutMs);
+    };
+    schedule();
+  }
+
+  async #retireInactiveTurn(active: ActiveTurn, timeoutMs: number): Promise<void> {
+    if (active.terminal || active.interruptRequested || this.#closed) return;
+    this.#clearTurnTimers(active);
+    this.#protocolLogger.logMeta("turn.inactivity_timeout", {
+      sessionId: this.#providerSessionReference,
+      timeoutMs,
+    });
+    const check = this.#options.hooks.checkInactivityCompletion;
+    const outcome =
+      check && this.#providerSessionReference
+        ? await withTimeout(
+            Promise.resolve(
+              check({
+                assistantText: this.#heldAssistantText(active),
+                context: this.#context,
+                providerSessionReference: this.#providerSessionReference,
+              }),
+            ),
+            inactivityOutcomeCheckTimeoutMs,
+            {
+              timeoutError: () => new Error("Inactivity completion check timed out"),
+            },
+          ).catch(() => undefined)
+        : undefined;
+    if (active.terminal || active.interruptRequested || this.#closed) return;
+    this.#expectedProcessExit = true;
+    if (outcome === "completed") {
+      this.#flushHeldAssistant(active);
+      this.#publisher.latchUnusable(
+        new OpensteerError({
+          code: "timeout",
+          message: `${this.#options.engineLabel} stopped responding after finishing the turn.`,
+          retryable: true,
+        }),
+      );
+      this.#finish(active, "completed");
+      void this.#process.terminate(0).catch(() => undefined);
+      return;
+    }
+    if (outcome) {
+      if (outcome.discardAssistant) active.heldAssistant.length = 0;
+      else this.#flushHeldAssistant(active);
+      const failure = this.#sanitizeError(outcome.error);
+      this.#publisher.latchUnusable(failure);
+      this.#fail(active, failure);
+      void this.#process.terminate(0).catch(() => undefined);
+      return;
+    }
+    this.#flushHeldAssistant(active);
+    const minutes = Math.max(1, Math.round(timeoutMs / 60_000));
+    const timeoutError = new OpensteerError({
+      code: "timeout",
+      message: `${this.#options.engineLabel} sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}, so Opensteer stopped the turn and restarted the agent.`,
+      retryable: true,
+    });
+    this.#publisher.latchUnusable(timeoutError);
+    this.#fail(active, timeoutError);
+    void this.#process.terminate(0).catch(() => undefined);
+  }
+
   async #interruptActive(active: ActiveTurn): Promise<void> {
     if (active.terminal) return;
+    const cancelPolicy = this.#options.policy.cancel;
+    const cancelTimeoutMs =
+      cancelPolicy.behavior === "wait-for-prompt"
+        ? (cancelPolicy.timeoutMs ?? defaultCancelTimeoutMs)
+        : undefined;
+    if (cancelPolicy.behavior === "wait-for-prompt" && !active.promptWritten && cancelTimeoutMs) {
+      await withTimeout(active.promptWrittenDeferred.promise, cancelTimeoutMs, {
+        timeoutError: () => new Error("Prompt write fence timed out during cancel"),
+      }).catch(() => undefined);
+      if (active.terminal) return;
+    }
     try {
-      await this.#client.cancel(
-        this.providerSessionReference,
-        this.#options.policy.cancel.metadata,
-      );
+      await this.#client.cancel(this.providerSessionReference, cancelPolicy.metadata);
     } catch (error) {
       if (!this.#closed) {
         const failure = this.#classifyError(error, {
@@ -1797,7 +2199,7 @@ class AcpHarnessSession implements HarnessSession {
         this.#publisher.latchUnusable(failure);
       }
     }
-    if (this.#options.policy.cancel.behavior === "cancel-and-kill") {
+    if (cancelPolicy.behavior === "cancel-and-kill") {
       this.#expectedProcessExit = true;
       await this.#process.terminate(0);
       const heldDecision = await this.#settleHeldAssistant(active);
@@ -1810,7 +2212,32 @@ class AcpHarnessSession implements HarnessSession {
         this.#flushHeldAssistant(active);
         this.#finish(active, "interrupted");
       }
+      return;
     }
+    // `wait-for-prompt`: bound how long we wait for the agent to settle `session/prompt`
+    // after `session/cancel` so a hung engine can never deadlock cancellation forever.
+    if (active.terminal || active.cancelTimer !== undefined) return;
+    const timeout = cancelTimeoutMs ?? defaultCancelTimeoutMs;
+    active.cancelTimer = setTimeout(() => {
+      active.cancelTimer = undefined;
+      if (active.terminal) return;
+      this.#protocolLogger.logMeta("session.cancel_timeout", {
+        sessionId: this.#providerSessionReference,
+        timeoutMs: timeout,
+      });
+      this.#expectedProcessExit = true;
+      this.#publisher.latchUnusable(
+        new OpensteerError({
+          code: "timeout",
+          message: `${this.#options.engineLabel} did not finish cancellation within ${Math.max(1, Math.round(timeout / 1_000))}s; its process was stopped.`,
+          retryable: true,
+        }),
+      );
+      this.#flushHeldAssistant(active);
+      this.#finish(active, "interrupted");
+      void this.#process.terminate(0).catch(() => undefined);
+    }, timeout);
+    active.cancelTimer.unref?.();
   }
 
   async #stopBackgroundChildren(active: ActiveTurn): Promise<void> {
@@ -1834,6 +2261,7 @@ class AcpHarnessSession implements HarnessSession {
   async #permission(request: AcpPermissionRequest, signal: AbortSignal): Promise<string | null> {
     const active = this.#active;
     if (!active || active.terminal || active.interruptRequested) return null;
+    active.lastProgressAt = Date.now();
     const nodeKey =
       request.nodeKey ??
       (request.sessionId ? active.childSessions.get(request.sessionId) : undefined);
@@ -1931,6 +2359,7 @@ class AcpHarnessSession implements HarnessSession {
     if (!active || active.terminal || active.interruptRequested) {
       return { action: "cancel" };
     }
+    active.lastProgressAt = Date.now();
     if (request.mode !== "form") return { action: "decline" };
     const nodeKey = request.sessionId ? active.childSessions.get(request.sessionId) : undefined;
     if (request.sessionId && request.sessionId !== this.#providerSessionReference && !nodeKey) {
@@ -1993,6 +2422,7 @@ class AcpHarnessSession implements HarnessSession {
 
   #finish(active: ActiveTurn, status: "completed" | "interrupted"): void {
     if (!this.#publisher.claimTerminal(active)) return;
+    this.#clearTurnTimers(active);
     this.#flushTurn(active);
     this.#promoteClosingSegments(active);
     active.nodes.endAll(status === "completed" ? "completed" : "interrupted");
@@ -2004,6 +2434,7 @@ class AcpHarnessSession implements HarnessSession {
 
   #fail(active: ActiveTurn, error: OpensteerError): void {
     if (!this.#publisher.claimTerminal(active)) return;
+    this.#clearTurnTimers(active);
     this.#flushTurn(active);
     active.nodes.endAll("failed");
     this.#cancelPending("run-ended");
@@ -2033,18 +2464,49 @@ class AcpHarnessSession implements HarnessSession {
     this.#pending.clear();
   }
 
-  #processExited(exit: {
+  async #waitForStderrFlush(timeoutMs = stderrFlushTimeoutMs): Promise<void> {
+    if (this.#stderrEnded || timeoutMs <= 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      this.#stderrFlushed.promise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+  }
+
+  async #processExited(exit: {
     readonly code: number | null;
     readonly signal: NodeJS.Signals | null;
-  }): void {
+  }): Promise<void> {
     this.#processEnded = true;
+    if (this.#expectedProcessExit || this.#closed || this.#opening) {
+      this.#wakeStderrWaiters();
+      this.#protocolLogger.logMeta("process.exited", {
+        code: exit.code,
+        expected: this.#expectedProcessExit,
+        signal: exit.signal,
+      });
+      return;
+    }
+    await this.#waitForStderrFlush();
     this.#wakeStderrWaiters();
-    if (this.#expectedProcessExit) return;
-    if (this.#closed || this.#opening) return;
-    const error = new OpensteerError({
-      code: "harness_error",
-      message: `${this.#options.engineLabel} ACP process exited (${exit.code ?? exit.signal ?? "unknown"})`,
+    this.#protocolLogger.logMeta("process.exited", {
+      code: exit.code,
+      expected: this.#expectedProcessExit,
+      signal: exit.signal,
     });
+    if (this.#expectedProcessExit || this.#closed || this.#opening) return;
+    const tail = this.#stderrTail().trim();
+    const detail = tail ? `: ${tail}` : "";
+    const error = this.#sanitizeError(
+      new OpensteerError({
+        code: "harness_error",
+        message: `${this.#options.engineLabel} ACP process exited (${exit.code ?? exit.signal ?? "unknown"})${detail}`,
+      }),
+    );
     this.#publisher.latchUnusable(error);
     const active = this.#active;
     if (active && !active.terminal) {
@@ -2131,11 +2593,26 @@ class AcpHarnessSession implements HarnessSession {
 
   #flushStderrDecoder(): void {
     const trailing = this.#stderrDecoder.end();
-    if (!trailing) return;
-    this.#appendDecodedStderr(trailing);
+    if (trailing) this.#appendDecodedStderr(trailing);
+    if (this.#stderrLineBuffer.trim().length > 0) {
+      this.#protocolLogger.logStderr(this.#stderrLineBuffer);
+      this.#stderrLineBuffer = "";
+    }
   }
 
   #appendDecodedStderr(decoded: string): void {
+    // Mirror complete stderr lines into the rotating protocol logger.
+    this.#stderrLineBuffer += decoded;
+    let newline = this.#stderrLineBuffer.indexOf("\n");
+    while (newline !== -1) {
+      this.#protocolLogger.logStderr(this.#stderrLineBuffer.slice(0, newline));
+      this.#stderrLineBuffer = this.#stderrLineBuffer.slice(newline + 1);
+      newline = this.#stderrLineBuffer.indexOf("\n");
+    }
+    if (this.#stderrLineBuffer.length > 4_096) {
+      this.#protocolLogger.logStderr(this.#stderrLineBuffer.slice(0, 4_096));
+      this.#stderrLineBuffer = this.#stderrLineBuffer.slice(4_096);
+    }
     // Store raw incrementally-decoded UTF-8 text so prompt boundaries stay
     // exact and redaction always runs over complete text before any slice is
     // exposed. When evicting the ring buffer past 16 KiB, advance past any
@@ -2234,8 +2711,11 @@ class AcpHarnessSession implements HarnessSession {
       await closeAcpSessionBestEffort(this.#client, this.#providerSessionReference);
     }
     this.#client.close();
+    await Promise.allSettled([this.#mcpBridge.dispose(), this.#terminals?.dispose()]);
     await this.#process.terminate().catch(() => undefined);
     await this.#process.exited.catch(() => undefined);
+    await this.#waitForStderrFlush();
+    await this.#protocolLogger.close().catch(() => undefined);
 
     this.#publisher.closeStream();
     if (notifyOwner && this.#providerSessionReference) this.#onClose(this);
@@ -2271,7 +2751,13 @@ function acpFailure(error: OpensteerError): {
   };
 }
 
-const steerAdmissionWindowMs = 50;
+const defaultCancelTimeoutMs = 15_000;
+const defaultInactivityTimeoutMs = 15 * 60_000;
+const maxInactivityCheckIntervalMs = 60_000;
+const sleepJumpThresholdMs = 10_000;
+const inactivityOutcomeCheckTimeoutMs = 5_000;
+const defaultSessionLoadReplayIdleGapMs = 2_000;
+const stderrFlushTimeoutMs = 250;
 const maxPublicDiagnosticLength = 2_000;
 const suppressedDiagnosticMessage =
   "This Run failed; details were withheld because the error contained a credential.";
@@ -2395,6 +2881,10 @@ class AcpDiagnosticSanitizer {
       .filter((secret) => !this.#networkSecrets.has(secret))
       .sort((left, right) => right.length - left.length);
     return [...networkList, ...diagnosticList];
+  }
+
+  secrets(): readonly string[] {
+    return this.#orderedLiterals();
   }
 
   advancePastCutSecret(raw: string, cutIndex: number): number {
@@ -2575,15 +3065,53 @@ function isTurnActivityUpdate(update: AcpNormalizedUpdate): boolean {
   );
 }
 
-function mcpServers(context: HarnessSessionContext): readonly AcpMcpServer[] {
-  return [
-    {
-      headers: [{ name: "Authorization", value: `Bearer ${context.agentTools.token}` }],
-      name: "opensteer",
-      type: "http",
-      url: context.agentTools.url,
-    },
-  ];
+function filterEmptyPromptTextBlocks(blocks: readonly AcpPromptBlock[]): readonly AcpPromptBlock[] {
+  return blocks.filter((block) => block.type !== "text" || block.text.length > 0);
+}
+
+function isAuthRequiredRpcError(error: unknown): boolean {
+  return isRecord(error) && error.code === -32000;
+}
+
+function selectHeadlessAuthMethod(inspection: AcpInspectionSnapshot): string | undefined {
+  return inspection.authMethods.find((method) => !method.terminal && !method.environment)?.id;
+}
+
+function isStartupMetadataUpdate(
+  update: unknown,
+): update is Readonly<Record<string, unknown>> & { readonly sessionUpdate: string } {
+  if (!isRecord(update) || typeof update.sessionUpdate !== "string") return false;
+  return (
+    update.sessionUpdate === "config_option_update" ||
+    update.sessionUpdate === "current_mode_update" ||
+    update.sessionUpdate === "available_commands_update"
+  );
+}
+
+function mergeReplayMetadata(
+  snapshot: AcpSessionSnapshot,
+  replay: ReplayState,
+): AcpSessionSnapshot {
+  const configOptions =
+    snapshot.configOptions.length > 0
+      ? snapshot.configOptions
+      : (replay.candidateConfigOptions ?? []);
+  const modes =
+    replay.candidateModeId !== undefined
+      ? snapshot.modes
+        ? { ...snapshot.modes, currentModeId: replay.candidateModeId }
+        : { availableModes: [], currentModeId: replay.candidateModeId }
+      : snapshot.modes;
+  const metadata =
+    replay.candidateAvailableCommands !== undefined && !("availableCommands" in snapshot.metadata)
+      ? { ...snapshot.metadata, availableCommands: replay.candidateAvailableCommands }
+      : snapshot.metadata;
+  return {
+    ...snapshot,
+    configOptions,
+    metadata,
+    ...(modes ? { modes } : {}),
+  };
 }
 
 function pendingRequest(

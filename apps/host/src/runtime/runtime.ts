@@ -199,9 +199,6 @@ import { PluginHomeTools } from "../plugins/plugin-home-tools.js";
 import { TaskQuestionNotices } from "../threads/task-question-notices.js";
 
 import {
-  harnessCatalogEntry,
-  harnessDriverLabel,
-  HarnessIdSchema,
   HarnessInstanceIdSchema,
   OpensteerError,
   sameStringSet,
@@ -296,6 +293,7 @@ import { HostCommandDispatcher } from "../agents/dispatcher.js";
 import {
   RunnerStartupCatalogRetryScheduler,
   createStartupReadyCatalogStore,
+  ensureDefaultHarnesses,
   harnessInspectionDefinition,
   recaptureInvalidatedHarnessCatalog,
   createHarnessCatalogConvergence,
@@ -3875,6 +3873,7 @@ export async function createHostRuntime(
                           setupMethods: [],
                           models: [],
                           status: "unavailable",
+                          subProviders: [],
                           detail:
                             "Agents are stopped on this computer. Resume them on this computer to continue.",
                         }));
@@ -6348,84 +6347,7 @@ function requiredService<Value>(value: Value | undefined, label: string): Value 
   return value;
 }
 
-/**
- * Gives a work location one profile per driver the first time its Runner
- * advertises one, so a person who just attached a computer finds their existing
- * CLIs already listed instead of an empty settings page.
- *
- * "The first time" is load-bearing. Seeding reads tombstones as well as live
- * rows, because a removed profile is a decision: without that, retiring the
- * seeded profile only made it come back on the next reconnect, and there was no
- * way to say no permanently. A driver the Runner reports as unavailable is also
- * skipped — seeding a row that can only ever report an error helps nobody.
- */
-export async function ensureDefaultHarnesses(
-  store: Pick<OpensteerStore, "createHarnessInstance" | "listHarnessInstances">,
-  environmentId: EnvironmentId,
-  runner: {
-    readonly harnessDrivers: readonly {
-      readonly driverKind: string;
-      readonly readiness?: string;
-      readonly sources?: readonly {
-        readonly sourceId: string;
-        readonly fields?: readonly {
-          readonly required?: boolean | undefined;
-          readonly defaultValue?: string | undefined;
-        }[];
-        readonly stateKinds: readonly ("ambient" | "isolated")[];
-      }[];
-    }[];
-  },
-): Promise<void> {
-  const everExisted = await store.listHarnessInstances({
-    environmentIds: [environmentId],
-    includeRemoved: true,
-  });
-  for (const driver of runner.harnessDrivers) {
-    if (driver.readiness === "unavailable") continue;
-    // Inspecting a downloaded engine installs it. Wait for someone to add
-    // an account before fetching a runtime on a newly connected computer.
-    if (harnessCatalogEntry(driver.driverKind)?.runtime.shape === "downloaded") continue;
-    // An account has to name a source, and only the engine can say which ones
-    // it drives. A driver that declares none is one this Host cannot seed an
-    // account for, so it waits rather than inventing an answer.
-    const source = driver.sources?.[0];
-    // A registry entry or endpoint must be chosen by the owner. Never invent a
-    // selection or trigger an installation just because a Runner connected.
-    if (!source || source.fields?.some((field) => field.required !== false && !field.defaultValue))
-      continue;
-    const sourceId = source.sourceId;
-    // The person's own sign-in where this computer offers it: an engine that
-    // runs the person's own install offers it only where that install is, so
-    // a computer without one starts with an Opensteer-managed account instead.
-    const stateKind = (["ambient", "isolated"] as const).find((kind) =>
-      source.stateKinds.includes(kind),
-    );
-    if (!stateKind) continue;
-    if (
-      everExisted.some(
-        (instance) =>
-          instance.driverKind === driver.driverKind &&
-          (stateKind === "isolated" || instance.stateKind === "ambient"),
-      )
-    ) {
-      continue;
-    }
-    // The seeded profile is simply the engine, under the name people know it
-    // by from the CLI they installed. It carries no suffix because it is not a
-    // variant of anything: a work location can hold several accounts of one
-    // engine, and which of them is primary is `isDefault`, which the store
-    // awards to the first profile of the pair.
-    await store.createHarnessInstance({
-      config: {},
-      driverKind: HarnessIdSchema.parse(driver.driverKind),
-      environmentId,
-      name: harnessDriverLabel(driver.driverKind),
-      sourceId,
-      stateKind,
-    });
-  }
-}
+export { ensureDefaultHarnesses };
 
 /**
  * Apps open on an origin of their own: `*.localhost` beside a loopback Host, or a Remote access

@@ -864,7 +864,7 @@ function fakeClient(
     closeSession: (): Promise<void> =>
       scenario === "close-hang" ? new Promise(() => undefined) : Promise.resolve(),
     initialize: async () => ({
-      agentCapabilities: {},
+      agentCapabilities: { mcpCapabilities: { http: true } },
       authMethods: [],
       metadata: {},
       protocolVersion: 1,
@@ -1472,8 +1472,9 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           );
           return {
             ...base,
-            prompt: async (_sessionId, blocks) => {
+            prompt: async (_sessionId, blocks, _signal, promptOptions) => {
               receivedPrompts.push(blocks);
+              promptOptions?.onWritten?.();
               return receivedPrompts.length === 1 ? firstPrompt.promise : secondPrompt.promise;
             },
           };
@@ -1740,8 +1741,9 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           );
           return {
             ...base,
-            prompt: async () => {
+            prompt: async (_sessionId, _blocks, _signal, promptOptions) => {
               promptCalls += 1;
+              promptOptions?.onWritten?.();
               return promptCalls === 1 ? firstPrompt.promise : secondPrompt.promise;
             },
           };
@@ -2213,7 +2215,10 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
     };
 
     const makeAdapter = (
-      promptImpl: (call: number) => Promise<{ readonly stopReason: string }>,
+      promptImpl: (
+        call: number,
+        onWritten?: () => void,
+      ) => Promise<{ readonly stopReason: string }>,
       onHandlers?: (handlers: AcpProtocolHandlers) => void,
     ) =>
       new AcpHarnessAdapter(
@@ -2286,9 +2291,9 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
                 metadata: {},
                 sessionId: "new-session",
               }),
-              prompt: async () => {
+              prompt: async (_sessionId, _blocks, _signal, promptOptions) => {
                 calls += 1;
-                return promptImpl(calls);
+                return promptImpl(calls, promptOptions?.onWritten);
               },
             };
           }) as typeof import("./protocol.js").createAcpProtocolClient,
@@ -2316,8 +2321,9 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
       let handlers: AcpProtocolHandlers | undefined;
       let calls = 0;
       const adapter = makeAdapter(
-        (call) => {
+        (call, onWritten) => {
           calls = call;
+          onWritten?.();
           return call === 1 ? first.promise : second.promise;
         },
         (h) => {
@@ -2329,18 +2335,20 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
       const executing = session.execute({ ...f.turn("initial"), environment: context.environment });
       await vi.waitFor(() => expect(calls).toBe(1));
 
-      const followUp = steerInput("silent steer");
-      const steerPromise = session.steer!({ input: followUp });
-      await vi.waitFor(() => expect(calls).toBe(2));
       handlers!.update("new-session", {
         content: { text: "still talking", type: "text" },
         sessionUpdate: "agent_message_chunk",
       });
-      // Accepted without refusal after the admission window: steer() confirms delivery
-      // and flushes pre-steer text durably so Runner can emit `message.injected` immediately.
+      const followUp = steerInput("silent steer");
+      const steerPromise = session.steer!({ input: followUp });
+      await vi.waitFor(() => expect(calls).toBe(2));
+      // Accepted via write-fence: steer() confirms delivery and flushes
+      // pre-steer text durably so Runner can emit `message.injected` immediately.
       await expect(steerPromise).resolves.toBeUndefined();
       expect(observed.events.some((event) => event.type === "message.injected")).toBe(false);
-      expect(observed.events.some((event) => event.type === "assistant.message")).toBe(true);
+      await vi.waitFor(() =>
+        expect(observed.events.some((event) => event.type === "assistant.message")).toBe(true),
+      );
 
       first.resolve({ stopReason: "cancelled" });
       second.resolve({ stopReason: "end_turn" });
@@ -3069,7 +3077,7 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           return {
             ...base,
             initialize: async () => ({
-              agentCapabilities: {},
+              agentCapabilities: { mcpCapabilities: { http: true } },
               authMethods: [],
               metadata: {},
               protocolVersion: 2,
@@ -4083,8 +4091,9 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
           );
           return {
             ...base,
-            prompt: async () => {
+            prompt: async (_sessionId, _blocks, _signal, promptOptions) => {
               calls += 1;
+              promptOptions?.onWritten?.();
               return calls === 1 ? firstPrompt.promise : secondPrompt.promise;
             },
           };
@@ -4925,9 +4934,10 @@ describe("ACP reply-ended and background phase", () => {
       readonly code: number | null;
       readonly signal: NodeJS.Signals | null;
     }>();
+    const fakeStderr = new PassThrough();
     const fakeProc: SupervisedProcess = {
       child: {
-        stderr: new PassThrough(),
+        stderr: fakeStderr,
         stdin: new Writable({
           write(_chunk, _encoding, callback) {
             callback();
@@ -4939,6 +4949,7 @@ describe("ACP reply-ended and background phase", () => {
       stderr: (async function* () {})(),
       stdout: (async function* () {})(),
       terminate: async () => {
+        fakeStderr.end();
         processExited.resolve({ code: 1, signal: null });
       },
     };
@@ -6086,9 +6097,11 @@ describe("ACP reply-ended and background phase", () => {
       });
       await steering;
 
-      expect(
-        observed.events.filter((event) => event.type === "run.phase").map((e) => e.data.phase),
-      ).toEqual(["background", "turn", "background"]);
+      await vi.waitFor(() =>
+        expect(
+          observed.events.filter((event) => event.type === "run.phase").map((e) => e.data.phase),
+        ).toEqual(["background", "turn", "background"]),
+      );
 
       for (const prompt of f.activePrompts) prompt.deferred.resolve({ stopReason: "end_turn" });
       await running;

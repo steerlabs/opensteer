@@ -110,6 +110,10 @@ try {
       );
       await page.keyboard.press("Escape");
       await menu.getByRole("menuitemradio", { name: "GPT Mini", exact: true }).click();
+      // Picking a model with reasoning options keeps the menu open and moves focus
+      // to options; pressing Escape steps back to models and closes the menu.
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
       await menu.waitFor({ state: "hidden" });
       expectThat(
         {},

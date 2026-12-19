@@ -10,9 +10,9 @@ import { AiEngineSettings } from "./ai-engines.js";
 
 /**
  * The engines as a work location actually reports them, through the mock
- * Runner rather than a hand-built environment: each installed engine as one
- * card with one status line, the engines this computer could install folded
- * into one line, and the computer's one automatic-updates switch.
+ * Runner rather than a hand-built environment: each installed engine in the
+ * list with its accounts, the engines this computer could install after them,
+ * and what the open one says about its version, its step and its updates.
  */
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -140,12 +140,32 @@ const pipe =
   (driver: Driver): Driver =>
     edits.reduce((next, edit) => edit(next), driver);
 
-function engineCard(container: HTMLElement, driverKind: string): HTMLElement {
-  const card = container.querySelector<HTMLElement>(
-    `[aria-labelledby="settings-engine-${driverKind}"]`,
+/** Opens an engine from the list — its first account, once it has one — and returns what it shows. */
+async function openEngine(container: HTMLElement, engineName: string): Promise<HTMLElement> {
+  const item = railItems(container).find(
+    (candidate) => candidate.querySelector(".ai-rail__name")?.textContent === engineName,
   );
-  if (!card) throw new Error(`No ${driverKind} card`);
-  return card;
+  if (!item) throw new Error(`${engineName} is not listed`);
+  await act(async () => item.click());
+  return detail(container);
+}
+
+function detail(container: HTMLElement): HTMLElement {
+  const open = container.querySelector<HTMLElement>(".ai-detail");
+  if (!open) throw new Error("Nothing is open");
+  return open;
+}
+
+const railItems = (container: HTMLElement) => [
+  ...container.querySelectorAll<HTMLButtonElement>(".ai-rail__item"),
+];
+
+async function chooseComputer(container: HTMLElement, name: string) {
+  const computer = [...container.querySelectorAll<HTMLButtonElement>(".ai-computer")].find(
+    (candidate) => candidate.textContent?.startsWith(name),
+  );
+  if (!computer) throw new Error(`${name} is not offered`);
+  await act(async () => computer.click());
 }
 
 /** What a screen reader says for a node: its text, without what is hidden from it. */
@@ -179,19 +199,11 @@ function automaticSwitch(container: HTMLElement): HTMLInputElement | null {
   );
 }
 
-function installList(container: HTMLElement) {
-  const toggle = container.querySelector<HTMLButtonElement>(".settings-engines__toggle");
-  const list = container.querySelector<HTMLElement>("#settings-engines-more");
-  if (!toggle || !list) throw new Error("No list of engines to install");
-  return { list, toggle };
-}
-
-function installRow(container: HTMLElement, engineName: string): HTMLElement {
-  const row = [...container.querySelectorAll<HTMLElement>(".settings-engines__installable")].find(
-    (candidate) => candidate.querySelector(".card__row-title")?.textContent === engineName,
-  );
-  if (!row) throw new Error(`No install row for ${engineName}`);
-  return row;
+/** The part of the list that names the engines this computer could install. */
+function notInstalled(container: HTMLElement): HTMLElement {
+  const group = container.querySelector<HTMLElement>('[aria-labelledby="ai-not-installed"]');
+  if (!group) throw new Error("No engines to install");
+  return group;
 }
 
 describe("the engines a work location reports", () => {
@@ -199,25 +211,37 @@ describe("the engines a work location reports", () => {
     const { container } = await mount();
 
     expect(
-      [...container.querySelectorAll(".settings-engine__title")].map((node) => node.textContent),
+      [...container.querySelectorAll(".ai-rail__item--head .ai-rail__name")].map(
+        (node) => node.textContent,
+      ),
     ).toEqual(["Codex", "Claude Code", "OpenCode", "Pi", "Cursor", "Model servers"]);
+  });
+
+  it("opens the first account, and marks in the list which one is open", async () => {
+    const { container } = await mount();
+    const current = () =>
+      railItems(container)
+        .filter((item) => item.getAttribute("aria-current") === "true")
+        .map((item) => item.closest("section")?.getAttribute("aria-labelledby"));
+    expect(current()).toEqual(["ai-engine-codex"]);
+    await openEngine(container, "Pi");
+    expect(current()).toEqual(["ai-engine-pi"]);
+    expect(container.querySelector("#ai-detail-title")?.textContent).toBe("xAI");
   });
 
   it("switches the account list and available actions with the work location", async () => {
     const { container } = await mountAll();
-    const location = container.querySelector<HTMLSelectElement>('select[aria-label="Computer"]')!;
-    expect(engineCard(container, "cursor").textContent).not.toContain("not installed");
-    await act(async () => {
-      location.value = "env_00000000-0000-4000-8000-000000000002";
-      location.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(engineCard(container, "cursor").textContent).toContain("Cursor's CLI is not installed");
-    expect(engineCard(container, "cursor").querySelector(".settings-engine__add")).toBeNull();
+    expect((await openEngine(container, "Cursor")).textContent).not.toContain("not installed");
+    await chooseComputer(container, "Studio iMac");
+    expect((await openEngine(container, "Cursor")).textContent).toContain(
+      "Cursor's CLI is not installed",
+    );
+    expect(button(container, "Add account for Cursor")).toBeNull();
   });
 
   it("says a bundled engine comes with Opensteer, with no step to take", async () => {
     const { container } = await mount();
-    const card = engineCard(container, "pi");
+    const card = await openEngine(container, "Pi");
     expect(statusLine(card)).toMatch(/^Included with Opensteer \d+\.\d+\.\d+$/);
     expect(chips(card)).toEqual([]);
     expect(card.querySelector(".settings-engine__dot--ok")).not.toBeNull();
@@ -225,7 +249,7 @@ describe("the engines a work location reports", () => {
 
   it("offers an update on the status line and keeps the engine in view while it runs", async () => {
     const { client, container, environment } = await mount();
-    const card = engineCard(container, "codex");
+    const card = await openEngine(container, "Codex");
     // The person's own CLI, not Opensteer's bundled copy beside it.
     expect(statusLine(card)).toBe("Update available 0.163.0 to 0.166.0");
     const update = button(card, "Update Codex to 0.166.0");
@@ -249,8 +273,8 @@ describe("the engines a work location reports", () => {
     expect(card.querySelector(".settings-engine__status .spinner")).not.toBeNull();
     expect(chips(card)).toEqual([]);
     // The chip went away, so focus stays with its engine rather than the page.
-    expect(document.activeElement).toBe(card.querySelector("#settings-engine-codex"));
-    expect(card.querySelector<HTMLButtonElement>(".settings-engine__add")?.disabled).toBe(true);
+    expect(document.activeElement).toBe(card.querySelector("#ai-detail-title"));
+    expect(button(container, "Add account for Codex")?.disabled).toBe(true);
 
     await act(async () => refreshed.resolve());
     expect(
@@ -260,8 +284,21 @@ describe("the engines a work location reports", () => {
   });
 
   it("offers the engine's own check where there is no release to compare with", async () => {
-    const { client, container } = await mount();
-    const card = engineCard(container, "cursor");
+    const { client, container } = await mount((driver) => {
+      if (driver.driverKind !== "cursor" || driver.readiness === "unavailable") return driver;
+      const { managedRuntime: _, ...rest } = driver;
+      return {
+        ...rest,
+        installation: {
+          latestVersion: null,
+          manualCommand: "agent update",
+          scope: "all" as const,
+          update: "unknown" as const,
+          version: "2026.09.15-d2fe57e",
+        },
+      };
+    });
+    const card = await openEngine(container, "Cursor");
     // No state to claim: the version alone, its build hash left to the tooltip.
     expect(card.querySelector(".settings-engine__label")).toBeNull();
     expect(statusLine(card)).toBe("Version 2026.09.15");
@@ -283,50 +320,56 @@ describe("the engines a work location reports", () => {
 
   it("lists every source an engine offers, each with what it talks to", async () => {
     const { container } = await mount();
-    const add = button(engineCard(container, "opencode"), "Add account for OpenCode");
-    if (!add) throw new Error("OpenCode has no Add account button");
-    await act(async () => add.click());
+    await act(async () => button(container, "Add account for OpenCode")!.click());
 
-    const choices = [...document.querySelectorAll(".add-account__sources .settings-choice")];
-    expect(
-      choices.map((node) => node.querySelector(".settings-choice__title")?.textContent),
-    ).toEqual(["OpenCode Zen", "OpenCode Go", "OpenAI", "Anthropic", "OpenRouter"]);
+    const titles = (scope: ParentNode) =>
+      [...scope.querySelectorAll(".settings-choice__title")].map((node) => node.textContent);
+    const groups = [...document.querySelectorAll(".add-account section")];
+    expect(groups.map((group) => [group.querySelector("h3")?.textContent, titles(group)])).toEqual([
+      ["Direct", ["OpenAI", "Anthropic"]],
+      ["Gateways", ["OpenCode Zen", "OpenCode Go", "OpenRouter"]],
+    ]);
     // A source's own sentence is what tells it apart from the lab beside it.
-    expect(choices[1]?.textContent).toContain("The OpenCode Go plan, billed by OpenCode.");
+    expect(document.querySelector(".add-account")?.textContent).toContain(
+      "The OpenCode Go plan, billed by OpenCode.",
+    );
     // A model server is added under Model servers, where the computer finds it.
     expect(document.body.textContent).not.toContain("Ollama, LM Studio, oMLX");
-    // One flat group with one question: nothing here groups by `kind`.
-    expect(document.querySelectorAll(".add-account__sources")).toHaveLength(1);
-    expect(document.querySelectorAll(".add-account__sources legend")).toHaveLength(1);
   });
 
   it("offers no account to add for an engine whose only sign-in is the CLI's own", async () => {
-    const { container } = await mount();
+    const { container } = await mount((driver) =>
+      driver.driverKind === "cursor" && driver.readiness !== "unavailable" && driver.sources
+        ? {
+            ...driver,
+            sources: driver.sources.map((source) => ({
+              ...source,
+              stateKinds: ["ambient" as const],
+            })),
+          }
+        : driver,
+    );
 
-    // Cursor's one source is `ambient`: the credential lives in this
-    // computer's keychain, so there is nothing for Opensteer to add.
-    expect(engineCard(container, "cursor").querySelector(".settings-engine__add")).toBeNull();
+    // An engine whose only source is `ambient` keeps credentials in this
+    // computer's local CLI store, so there is nothing for Opensteer to add.
+    expect(button(container, "Add account for Cursor")).toBeNull();
   });
 
   it("gives an account the Runner's own reason when its engine cannot run here", async () => {
     const { container } = await mountAll();
-    const location = container.querySelector<HTMLSelectElement>('select[aria-label="Computer"]')!;
-    await act(async () => {
-      location.value = "env_00000000-0000-4000-8000-000000000002";
-      location.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    const card = engineCard(container, "cursor");
+    await chooseComputer(container, "Studio iMac");
+    const card = await openEngine(container, "Cursor");
 
     expect(card.textContent).toContain(
       "Cursor's CLI is not installed on this computer. Install it from https://cursor.com/install",
     );
-    expect(card.querySelector(".chip--bad")?.textContent).toBe("Needs attention");
+    expect(spoken(card.querySelector(".ai-status--bad"))).toBe("Needs attention");
     // The engine advertises no sources at all here, which is not the same as
     // an engine that dropped the one this account names.
     expect(card.textContent).not.toContain("no longer offers");
   });
 
-  it("offers Install on the card of an engine whose accounts wait for it", async () => {
+  it("offers Install with an engine's accounts when they wait for it", async () => {
     const { client, container, environment } = await mount((driver) =>
       driver.driverKind === "claude"
         ? {
@@ -340,7 +383,7 @@ describe("the engines a work location reports", () => {
           }
         : driver,
     );
-    const card = engineCard(container, "claude");
+    const card = await openEngine(container, "Claude Code");
     expect(statusLine(card)).toBe("Not installed");
     expect(card.textContent).toContain("Opensteer can install it on this computer.");
     const dispatch = vi.spyOn(client, "dispatch").mockResolvedValue({
@@ -361,30 +404,21 @@ describe("the engines a work location reports", () => {
 });
 
 describe("the engines this computer could install", () => {
-  it("folds them into one line that opens on request", async () => {
+  it("lists them last, each opening on how to install it", async () => {
     const { container } = await mount();
-    const { list, toggle } = installList(container);
-    expect(spoken(toggle)).toBe("2 more engines you can install Grok, Kiro");
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle.getAttribute("aria-controls")).toBe(list.id);
-    expect(list.hidden).toBe(true);
-    // Never a card of their own: the engines in use lead the page.
-    expect(container.querySelector('[aria-labelledby="settings-engine-grok"]')).toBeNull();
+    const group = notInstalled(container);
+    expect(railItems(group).map(spoken)).toEqual(["Grok", "Kiro"]);
+    // Nothing Opensteer can run for them, so the list offers no step it would refuse.
+    expect(button(group, "Install Grok")).toBeNull();
 
-    await act(async () => toggle.click());
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(list.hidden).toBe(false);
-    const grok = installRow(container, "Grok");
-    expect(grok.querySelector('[role="status"]')?.textContent).toBe(
+    const grok = await openEngine(container, "Grok");
+    expect(grok.querySelector("#ai-detail-title")?.textContent).toBe("Grok");
+    expect(grok.querySelector(".settings-engine__notes")?.textContent).toContain(
       "Install it yourself. Opensteer finds it within a minute.",
     );
     // No command to run, so the maker's own install page.
-    const guide = grok.querySelector<HTMLAnchorElement>('a[aria-label="How to install Grok"]');
-    expect(guide?.href).toMatch(/^https:\/\//);
-    expect(button(grok, "Install Grok")).toBeNull();
-
-    await act(async () => toggle.click());
-    expect(list.hidden).toBe(true);
+    await act(async () => button(grok, "How to install")?.click());
+    expect(grok.querySelector<HTMLAnchorElement>(".settings-link")?.href).toMatch(/^https:\/\//);
   });
 
   it("shows a command to copy, on request, for an engine installed by hand", async () => {
@@ -394,8 +428,7 @@ describe("the engines this computer could install", () => {
         ? { ...driver, install: { manualCommand: command, status: "manual" as const } }
         : driver,
     );
-    await act(async () => installList(container).toggle.click());
-    const kiro = installRow(container, "Kiro");
+    const kiro = await openEngine(container, "Kiro");
     const how = button(kiro, "How to install");
     if (!how) throw new Error("Kiro's How to install button missing");
     const panel = document.getElementById(how.getAttribute("aria-controls")!)!;
@@ -407,26 +440,33 @@ describe("the engines this computer could install", () => {
     expect(panel.querySelector("code")?.textContent).toBe(command);
   });
 
-  it("installs one in place and keeps it in view while it installs", async () => {
-    const { client, container, environment } = await mount((driver) =>
-      driver.driverKind === "grok"
-        ? { ...driver, install: { status: "available" as const } }
-        : driver,
-    );
-    const { list, toggle } = installList(container);
-    await act(async () => toggle.click());
+  const grokInstallable = (driver: Driver): Driver =>
+    driver.driverKind === "grok"
+      ? ({ ...driver, install: { status: "available" as const } } as Driver)
+      : driver;
+  const grokInstalled = (driver: Driver): Driver =>
+    driver.driverKind === "grok"
+      ? ({
+          ...driver,
+          installation: {
+            latestVersion: null,
+            scope: "all",
+            update: "unknown",
+            version: "1.0.0",
+          },
+        } as Driver)
+      : driver;
+
+  it("installs one in a press from the list and shows it installing", async () => {
+    const { client, container, environment } = await mount(grokInstallable);
     const dispatch = vi.spyOn(client, "dispatch").mockResolvedValue({
       install: { status: "installing" },
       type: "harness.install",
     } as never);
     const refreshed = Promise.withResolvers<void>();
     vi.spyOn(client, "refresh").mockReturnValue(refreshed.promise);
-    const grok = installRow(container, "Grok");
-    expect(grok.querySelector('[role="status"]')?.textContent).toBe(
-      "Opensteer can install it on this computer.",
-    );
 
-    await act(async () => button(grok, "Install Grok")?.click());
+    await act(async () => button(notInstalled(container), "Install Grok")?.click());
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         driverKind: "grok",
@@ -434,81 +474,46 @@ describe("the engines this computer could install", () => {
         type: "harness.install",
       }),
     );
-    expect(grok.querySelector('[role="status"]')?.textContent).toBe("Installing…");
-    expect(button(grok, "Install Grok")).toBeNull();
-    // Closing the list would hide the install's progress, so it stays open.
-    await act(async () => toggle.click());
-    expect(list.hidden).toBe(false);
+    expect(detail(container).querySelector("#ai-detail-title")?.textContent).toBe("Grok");
+    expect(statusLine(detail(container))).toBe("Installing…");
+    expect(railItems(notInstalled(container)).map(spoken)).toContain("GrokInstalling…");
+    expect(button(container, "Install Grok")).toBeNull();
     await act(async () => refreshed.resolve());
   });
 
-  it("keeps keyboard focus on an engine installed from the list, then on the card it becomes", async () => {
-    const { client, container, rerender } = await mount((driver) =>
-      driver.driverKind === "grok"
-        ? { ...driver, install: { status: "available" as const } }
-        : driver,
-    );
-    await act(async () => installList(container).toggle.click());
+  it("keeps keyboard focus on an engine installed from the list, then once it is installed", async () => {
+    const { client, container, rerender } = await mount(grokInstallable);
     vi.spyOn(client, "dispatch").mockResolvedValue({
       install: { status: "installing" },
       type: "harness.install",
     } as never);
     vi.spyOn(client, "refresh").mockResolvedValue(undefined as never);
-    const grok = installRow(container, "Grok");
-    const install = button(grok, "Install Grok")!;
+    const install = button(notInstalled(container), "Install Grok")!;
     install.focus();
 
     await act(async () => install.click());
     // Install went away; focus waits on the engine's name while its status reports progress.
+    expect(document.activeElement).toBe(container.querySelector("#ai-detail-title"));
     expect(document.activeElement?.textContent).toBe("Grok");
-    expect(grok.contains(document.activeElement)).toBe(true);
 
-    await rerender((driver) =>
-      driver.driverKind === "grok"
-        ? {
-            ...driver,
-            installation: {
-              latestVersion: null,
-              scope: "all",
-              update: "unknown",
-              version: "1.0.0",
-            },
-          }
-        : driver,
-    );
-    expect(document.activeElement).toBe(engineCard(container, "grok").querySelector("h3"));
+    await rerender(grokInstalled);
+    expect(document.activeElement).toBe(container.querySelector("#ai-detail-title"));
+    expect(document.activeElement?.textContent).toBe("Grok");
   });
 
   it("leaves focus where the person moved it while an engine installed", async () => {
-    const { client, container, rerender } = await mount((driver) =>
-      driver.driverKind === "grok"
-        ? { ...driver, install: { status: "available" as const } }
-        : driver,
-    );
-    const toggle = installList(container).toggle;
-    await act(async () => toggle.click());
+    const { client, container, rerender } = await mount(grokInstallable);
     vi.spyOn(client, "dispatch").mockResolvedValue({
       install: { status: "installing" },
       type: "harness.install",
     } as never);
     vi.spyOn(client, "refresh").mockResolvedValue(undefined as never);
-    await act(async () => button(installRow(container, "Grok"), "Install Grok")!.click());
-    toggle.focus();
+    await act(async () => button(notInstalled(container), "Install Grok")!.click());
+    const elsewhere = railItems(container)[0]!;
+    elsewhere.focus();
 
-    await rerender((driver) =>
-      driver.driverKind === "grok"
-        ? {
-            ...driver,
-            installation: {
-              latestVersion: null,
-              scope: "all",
-              update: "unknown",
-              version: "1.0.0",
-            },
-          }
-        : driver,
-    );
-    expect(document.activeElement).toBe(toggle);
+    await rerender(grokInstalled);
+    expect(document.activeElement).toBe(elsewhere);
   });
 
   it("opens on a failed install with the reason, Try again and the command to run", async () => {
@@ -530,19 +535,17 @@ describe("the engines this computer could install", () => {
           : driver,
       { harness: (harness) => harness.driverKind !== "cursor" },
     );
-    const { list, toggle } = installList(container);
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(list.hidden).toBe(false);
-    const cursor = installRow(container, "Cursor");
-    const reason = cursor.querySelector('[role="status"]');
+    expect(railItems(notInstalled(container)).map(spoken)).toContain("CursorFailed");
+    const cursor = await openEngine(container, "Cursor");
+    const reason = cursor.querySelector(".settings-engine__detail");
     expect(reason?.textContent).toBe(
       "Could not install because curl is not available on this computer.",
     );
     expect(reason?.classList).toContain("settings-engine__detail--bad");
     // The command stands whole and copyable, never folded into a sentence.
-    const panel = cursor.querySelector<HTMLElement>(".settings-engines__command");
-    expect(panel?.hidden).toBe(false);
-    expect(panel?.querySelector("code")?.textContent).toBe(command);
+    const code = cursor.querySelector(".settings-engine__command code");
+    expect(code?.closest("[hidden]")).toBeNull();
+    expect(code?.textContent).toBe(command);
     expect(cursor.textContent).not.toContain("Install it from https://cursor.com/install");
 
     const dispatch = vi.spyOn(client, "dispatch").mockResolvedValue({
@@ -561,18 +564,14 @@ describe("the engines this computer could install", () => {
 describe("an installed engine's version and updates", () => {
   it("shows pending update progress only on the computer being updated", async () => {
     const { client, container } = await mount(undefined, { secondComputer: true });
-    const card = engineCard(container, "codex");
-    const location = container.querySelector<HTMLSelectElement>('select[aria-label="Computer"]')!;
+    const card = await openEngine(container, "Codex");
     const gate = Promise.withResolvers<void>();
     vi.spyOn(client, "refresh").mockReturnValue(gate.promise);
     try {
       await act(async () => button(card, "Update Codex to 0.166.0")!.click());
       expect(statusLine(card)).toBe("Updating to 0.166.0… 0.163.0");
-      await act(async () => {
-        location.value = client.getSnapshot().environments[1]!.id;
-        location.dispatchEvent(new Event("change", { bubbles: true }));
-      });
-      expect(statusLine(engineCard(container, "codex"))).toBe(
+      await chooseComputer(container, client.getSnapshot().environments[1]!.name);
+      expect(statusLine(await openEngine(container, "Codex"))).toBe(
         "Update available 0.163.0 to 0.166.0",
       );
     } finally {
@@ -582,10 +581,10 @@ describe("an installed engine's version and updates", () => {
 
   it("holds account changes while its engine updates, but not the computer's preference", async () => {
     const { container } = await mount(withInstallation("codex", { update: "updating" }));
-    const card = engineCard(container, "codex");
+    const card = await openEngine(container, "Codex");
     expect(statusLine(card)).toBe("Updating to 0.166.0… 0.163.0");
     expect(chips(card)).toEqual([]);
-    expect(card.querySelector<HTMLButtonElement>(".settings-engine__add")?.disabled).toBe(true);
+    expect(button(container, "Add account for Codex")?.disabled).toBe(true);
     // The preference changes no running update, so nothing holds it.
     expect(automaticSwitch(container)?.disabled).toBe(false);
   });
@@ -662,7 +661,7 @@ describe("an installed engine's version and updates", () => {
       const label = JSON.stringify(options);
       expect(automaticSwitch(container)?.disabled, label).toBe(true);
       expect(automaticSwitch(container)?.checked, label).toBe(true);
-      const card = engineCard(container, "codex");
+      const card = await openEngine(container, "Codex");
       expect(statusLine(card), label).toBe("Update available 0.163.0 to 0.166.0");
       expect(button(card, "Update Codex to 0.166.0"), label).toBeNull();
       const dispatch = vi.spyOn(client, "dispatch");
@@ -675,10 +674,10 @@ describe("an installed engine's version and updates", () => {
 
   it("offers no update where the Home can't take one", async () => {
     const { container } = await mount(undefined, { updatesAvailable: false });
-    const card = engineCard(container, "codex");
+    const card = await openEngine(container, "Codex");
     expect(statusLine(card)).toBe("Update available 0.163.0 to 0.166.0");
     expect(chips(card)).toEqual([]);
-    expect(chips(engineCard(container, "cursor"))).toEqual([]);
+    expect(chips(await openEngine(container, "Cursor"))).toEqual([]);
   });
 
   it("keeps a failed update's reason beside Try again and the command to run by hand", async () => {
@@ -689,7 +688,7 @@ describe("an installed engine's version and updates", () => {
         update: "failed",
       }),
     );
-    const card = engineCard(container, "codex");
+    const card = await openEngine(container, "Codex");
     expect(statusLine(card)).toBe("Update failed 0.163.0");
     expect(card.querySelector(".settings-engine__label--bad")).not.toBeNull();
     expect(card.querySelector(".settings-engine__detail--bad")?.textContent).toBe(
@@ -715,14 +714,11 @@ describe("an installed engine's version and updates", () => {
         }),
       ),
     );
-    const card = engineCard(container, "codex");
+    const card = await openEngine(container, "Codex");
     expect(statusLine(card)).toBe("Update available 0.163.0 to 0.166.0");
     expect(chips(card)).toEqual(["How to update"]);
-    // The computer's switch names only what it can keep current.
-    const input = automaticSwitch(container)!;
-    expect(document.getElementById(input.getAttribute("aria-describedby")!)?.textContent).toBe(
-      "When a new version of Claude Code comes out, Opensteer waits a day, then updates it while no agent is working.",
-    );
+    // No switch here: it would not cover this copy.
+    expect(automaticSwitch(container)).toBeNull();
 
     const how = button(card, "How to update")!;
     const panel = document.getElementById(how.getAttribute("aria-controls")!)!;
@@ -735,6 +731,13 @@ describe("an installed engine's version and updates", () => {
       "Installed with Homebrew. To update it, run",
     );
     expect(panel.querySelector("code")?.textContent).toBe("brew upgrade codex");
+
+    // The computer's switch names only what it can keep current.
+    await openEngine(container, "Claude Code");
+    const input = automaticSwitch(container)!;
+    expect(document.getElementById(input.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "When a new version of Claude Code comes out, Opensteer waits a day, then updates it while no agent is working.",
+    );
   });
 
   it("explains a blocked copy and clears the message after a successful retry", async () => {
@@ -742,7 +745,7 @@ describe("an installed engine's version and updates", () => {
     const { container } = await mount(
       withInstallation("codex", { manualCommand, update: "manual" }),
     );
-    const card = engineCard(container, "codex");
+    const card = await openEngine(container, "Codex");
     await act(async () => button(card, "How to update")?.click());
     const copyButton = card.querySelector<HTMLButtonElement>(".settings-engine__command button")!;
     const copy = vi.fn().mockRejectedValueOnce(new Error("blocked")).mockResolvedValue(undefined);
@@ -762,7 +765,7 @@ describe("an installed engine's version and updates", () => {
   it("says once why an update matters for the models", async () => {
     const hint = "Update Codex to use the newest models.";
     const { container } = await mount(withInstallation("codex", { modelUpdateHint: hint }));
-    const card = engineCard(container, "codex");
+    const card = await openEngine(container, "Codex");
     expect(card.querySelectorAll(".settings-engine__hint")).toHaveLength(1);
     expect(card.querySelector(".settings-engine__hint")?.textContent).toBe(hint);
     expect(card.textContent?.split(hint)).toHaveLength(2);

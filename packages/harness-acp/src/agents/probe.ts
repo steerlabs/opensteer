@@ -1,16 +1,18 @@
 import { acpAcceptsImages, fxSteering } from "../session-capabilities.js";
 import { harnessMinimumVersion, OpensteerError } from "@opensteer/core";
-
 import {
-  meetsMinimumVersion,
   collectStreamText,
+  createStderrTailCollector,
+  meetsMinimumVersion,
   spawnSupervised,
+  waitForStderrTail,
   type HarnessProcessLaunch,
+  type ProviderProtocolLogger,
 } from "@opensteer/harness";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
-  createAcpProtocolClient,
   closeAcpSessionBestEffort,
+  createAcpProtocolClient,
   type AcpProtocolClient,
   type AcpProtocolHandlers,
 } from "../protocol.js";
@@ -38,8 +40,11 @@ export function needsLogin(error: unknown, useCode = true) {
 
 export class AgentInitializationError extends Error {}
 
-// Negotiation can restart an incompatible process. Never repeat a session creation,
-// an authentication attempt, or any other operation once initialize has succeeded.
+/**
+ * Launches a single ACP child process, negotiates v1/v2 in-place on the same
+ * connection without respawning, captures redacted stderr diagnostics with a
+ * 250ms EOF flush on failure, and cleans up the process deterministically.
+ */
 export async function withAgent<T>(
   launch: HarnessProcessLaunch,
   signal: AbortSignal,
@@ -50,68 +55,155 @@ export async function withAgent<T>(
     version: AcpProtocolVersion,
   ) => Promise<T>,
   loginElicitation?: AcpProtocolHandlers["elicitation"],
+  options?: { readonly protocolLogger?: ProviderProtocolLogger },
 ): Promise<T> {
-  const versions: readonly AcpProtocolVersion[] = preferred === 1 ? [1, 2] : [2, 1];
-  for (const version of versions) {
-    signal.throwIfAborted();
-    const child = spawnSupervised({ ...launch, signal, output: "raw", abortGraceMs: 200 });
-    child.child.stderr.resume();
-    const client = createAcpProtocolClient({
-      process: child,
-      version,
-      handlers: {
-        permission: async () => null,
-        elicitation: loginElicitation ?? (async () => ({ action: "decline" })),
-        update: () => undefined,
-        readTextFile: async () => {
-          throw new OpensteerError({
-            code: "forbidden",
-            message: "Agent inspection cannot read files.",
-          });
-        },
-      },
-    });
-    try {
-      let info: AcpInspectionSnapshot;
-      try {
-        info = await client.initialize({
-          capabilities: loginElicitation
-            ? { ...clientCapabilities, elicitation: false, urlElicitation: true }
-            : { ...clientCapabilities, elicitation: false },
-          info: clientInfo,
-          deadlineMs: initializeDeadlineMs,
-          signal,
+  signal.throwIfAborted();
+  const initialVersion: AcpProtocolVersion = preferred === 1 ? 1 : 2;
+  const child = spawnSupervised({
+    ...launch,
+    abortGraceMs: 200,
+    environment: {
+      PYTHONUNBUFFERED: "1",
+      ...launch.environment,
+    },
+    output: "raw",
+    signal,
+  });
+  const stderrCollector = createStderrTailCollector(
+    child.stderr,
+    options?.protocolLogger ? { protocolLogger: options.protocolLogger } : undefined,
+  );
+  const client = createAcpProtocolClient({
+    handlers: {
+      elicitation: loginElicitation ?? (async () => ({ action: "decline" })),
+      permission: async () => null,
+      readTextFile: async () => {
+        throw new OpensteerError({
+          code: "forbidden",
+          message: "Agent inspection cannot read files.",
         });
-        if (info.protocolVersion !== version) throw new Error("Unsupported ACP version");
-      } catch (error) {
-        if (signal.aborted || needsLogin(error)) throw error;
-        if (version === versions[0]) continue;
-        throw new AgentInitializationError("ACP initialization failed.", { cause: error });
+      },
+      update: () => undefined,
+    },
+    negotiate: true,
+    process: child,
+    ...(options?.protocolLogger ? { protocolLogger: options.protocolLogger } : {}),
+    version: initialVersion,
+  });
+  try {
+    let info: AcpInspectionSnapshot;
+    try {
+      info = await client.initialize({
+        capabilities: loginElicitation
+          ? { ...clientCapabilities, elicitation: false, urlElicitation: true }
+          : { ...clientCapabilities, elicitation: false },
+        deadlineMs: initializeDeadlineMs,
+        info: clientInfo,
+        signal,
+      });
+      if (info.protocolVersion !== 1 && info.protocolVersion !== 2) {
+        throw new Error(`Unsupported ACP version ${info.protocolVersion}`);
       }
-      return await use(client, info, version);
-    } finally {
-      client.close();
-      await child.terminate(100);
-      await child.exited;
+    } catch (error) {
+      const stderrTail = await waitForStderrTail(stderrCollector, 250);
+      if (signal.aborted || needsLogin(error)) throw error;
+      if (stderrTail && needsLogin({ message: stderrTail }, false)) {
+        throw new OpensteerError({
+          cause: error,
+          code: "unauthorized",
+          message: stderrTail,
+        });
+      }
+      const suffix = stderrTail ? ` (${stderrTail.slice(0, 400)})` : "";
+      throw new AgentInitializationError(`ACP initialization failed.${suffix}`, { cause: error });
     }
+    const negotiatedVersion: AcpProtocolVersion = info.protocolVersion === 2 ? 2 : 1;
+    try {
+      return await use(client, info, negotiatedVersion);
+    } catch (error) {
+      const stderrTail = await waitForStderrTail(stderrCollector, 250);
+      if (
+        !signal.aborted &&
+        !needsLogin(error) &&
+        stderrTail &&
+        needsLogin({ message: stderrTail }, false)
+      ) {
+        throw new OpensteerError({
+          cause: error,
+          code: "unauthorized",
+          message: stderrTail,
+        });
+      }
+      throw error;
+    }
+  } finally {
+    client.close();
+    await child.terminate(100).catch(() => undefined);
+    await child.exited.catch(() => undefined);
+    await stderrCollector.waitForFlush(100);
   }
-  throw new Error("No compatible ACP version");
 }
 
 export async function cliOutput(launch: HarnessProcessLaunch, args: string[], signal: AbortSignal) {
   signal.throwIfAborted();
+  const timeout = AbortSignal.timeout(8_000);
   const child = spawnSupervised({
     ...launch,
-    args,
-    signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
-    stdin: "closed",
-    maxOutputBytes: 1024 * 1024,
     abortGraceMs: 200,
+    args,
+    environment: {
+      PYTHONUNBUFFERED: "1",
+      ...launch.environment,
+    },
+    maxOutputBytes: 1024 * 1024,
+    signal: AbortSignal.any([signal, timeout]),
+    stdin: "closed",
   });
-  child.child.stderr.resume();
-  const [stdout, exit] = await Promise.all([collectStreamText(child.stdout), child.exited]);
+  const [stdout, stderr, exit] = await Promise.all([
+    collectStreamText(child.stdout),
+    collectStreamText(child.stderr).catch(() => ""),
+    child.exited,
+  ]);
   signal.throwIfAborted();
-  return { stdout, code: exit.code };
+  return { code: exit.code, stderr, stdout, timedOut: timeout.aborted };
+}
+
+export type CliJsonProbeResult =
+  | { readonly ok: true; readonly value: unknown }
+  | {
+      readonly code: number | null;
+      readonly detail: string;
+      readonly kind: "command-failed" | "invalid-json" | "timeout";
+      readonly ok: false;
+    };
+
+export async function cliJsonResult(
+  launch: HarnessProcessLaunch,
+  args: string[],
+  signal: AbortSignal,
+): Promise<CliJsonProbeResult> {
+  const { stdout, stderr, code, timedOut } = await cliOutput(launch, args, signal);
+  if (timedOut) {
+    return { code, detail: `Command timed out: ${args.join(" ")}`, kind: "timeout", ok: false };
+  }
+  if (code !== 0) {
+    const detail = (
+      stderr.trim() ||
+      stdout.trim() ||
+      `Exited with status ${code ?? "unknown"}`
+    ).slice(0, 400);
+    return { code, detail, kind: "command-failed", ok: false };
+  }
+  try {
+    return { ok: true, value: JSON.parse(stdout) };
+  } catch {
+    return {
+      code,
+      detail: `Invalid JSON output from ${args.join(" ")}`,
+      kind: "invalid-json",
+      ok: false,
+    };
+  }
 }
 
 export async function cliJson(
@@ -119,13 +211,8 @@ export async function cliJson(
   args: string[],
   signal: AbortSignal,
 ): Promise<unknown> {
-  const { stdout, code } = await cliOutput(launch, args, signal);
-  if (code !== 0) return;
-  try {
-    return JSON.parse(stdout);
-  } catch {
-    return undefined;
-  }
+  const result = await cliJsonResult(launch, args, signal);
+  return result.ok ? result.value : undefined;
 }
 
 export async function checkInstalledVersion(
@@ -165,7 +252,7 @@ export async function inspectAgent(
         if (needsLogin(error)) return undefined;
         throw error;
       });
-    if (!session) return { version, methods: info.authMethods, models: undefined };
+    if (!session) return { methods: info.authMethods, models: undefined, version };
     try {
       const acceptsImages = acpAcceptsImages(info);
       const models = discoverModels(session, id, custom, integration).map((model) => ({
@@ -173,11 +260,11 @@ export async function inspectAgent(
         acceptsImages,
       }));
       return {
-        version,
+        logoutSupported: canLogout(info, version),
         methods: info.authMethods,
         models,
         steering: integration === "fx" && fxSteering(info),
-        logoutSupported: canLogout(info, version),
+        version,
       };
     } finally {
       await closeAcpSessionBestEffort(client, session.sessionId);

@@ -4061,6 +4061,8 @@ export class HttpHostClient {
       const command = clientCommandSchema.parse({
         ...(choice.allowedModels === undefined ? {} : { allowedModels: choice.allowedModels }),
         ...(choice.accessMode ? { accessMode: choice.accessMode } : {}),
+        ...(choice.favorite ? { favorite: choice.favorite } : {}),
+        ...(choice.hiddenModel ? { hiddenModel: choice.hiddenModel } : {}),
         idempotencyKey: mutationIdempotencyKey("execution-preferences"),
         ...(choice.selection ? { selection: choice.selection } : {}),
         type: "execution.preferences.remember",

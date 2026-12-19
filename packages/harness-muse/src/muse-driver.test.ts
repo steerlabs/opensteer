@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ModelSelectionSchema, createId, type HarnessInstanceId } from "@opensteer/core";
 import {
+  spawnSupervised,
   type HarnessEvent,
   type HarnessInput,
   type HarnessRunInput,
@@ -16,10 +17,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { museModelDescriptors } from "./model-catalog.js";
 import {
   MuseHarnessDriver,
+  formatMuseUserInputAnswers,
   museToolIdentity,
   museUsageLimitResetAt,
   readMuseAccount,
 } from "./muse-driver.js";
+import {
+  MuseRequestTimeoutError,
+  defaultMuseInterruptTimeoutMs,
+  defaultMuseRequestTimeoutMs,
+  type MuseHost,
+} from "./protocol.js";
 
 const fakeMuse = fileURLToPath(new URL("./test-fixtures/fake-muse.mjs", import.meta.url));
 const temporaryDirectories: string[] = [];
@@ -1317,10 +1325,19 @@ describe("Muse Code sessions", () => {
   });
 });
 
-async function setup(scenario: string, supplied: Readonly<Record<string, string>> = {}) {
+async function setup(
+  scenario: string,
+  supplied: Readonly<Record<string, string>> = {},
+  options: {
+    readonly interruptTimeoutMs?: number;
+    readonly protocolLog?: boolean;
+    readonly requestTimeoutMs?: number;
+  } = {},
+) {
   const directory = await mkdtemp(join(tmpdir(), "osmuse-"));
   temporaryDirectories.push(directory);
   const capture = join(directory, "capture.jsonl");
+  const protocolLogDirectory = options.protocolLog ? join(directory, "protocol-logs") : undefined;
   const workspacePath = join(directory, "workspace");
   await mkdir(workspacePath, { recursive: true });
   const harnessInstanceId = createId("harnessInstance") as HarnessInstanceId;
@@ -1365,6 +1382,7 @@ async function setup(scenario: string, supplied: Readonly<Record<string, string>
       providerId: "meta",
     }),
     platformGuide: "Opensteer platform guide.",
+    ...(protocolLogDirectory ? { protocolLogDirectory } : {}),
     providerState,
     signal: new AbortController().signal,
     skills: undefined,
@@ -1375,10 +1393,21 @@ async function setup(scenario: string, supplied: Readonly<Record<string, string>
     writableRoots: [workspacePath],
   };
   await mkdir(context.threadStateDirectory, { recursive: true });
-  const driver = new MuseHarnessDriver({ arguments: [fakeMuse], executable: process.execPath });
+  const driver = new MuseHarnessDriver({
+    arguments: [fakeMuse],
+    executable: process.execPath,
+    ...(options.interruptTimeoutMs === undefined
+      ? {}
+      : { interruptTimeoutMs: options.interruptTimeoutMs }),
+    ...(options.requestTimeoutMs === undefined
+      ? {}
+      : { requestTimeoutMs: options.requestTimeoutMs }),
+  });
   return {
     context,
+    directory,
     driver,
+    protocolLogDirectory,
     inspection: {
       config: {},
       environment,
@@ -1502,6 +1531,36 @@ function observe(stream: AsyncIterable<HarnessEvent>) {
         check();
       });
     },
+    async waitForMatching<T extends HarnessEvent>(
+      predicate: (event: HarnessEvent) => event is T,
+    ): Promise<T> {
+      return new Promise((resolve, reject) => {
+        const deadline = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `Timed out waiting for matching event; saw ${events.map((event) => event.type).join(", ")}`,
+              ),
+            ),
+          10_000,
+        );
+        const check = () => {
+          const event = events.find(predicate);
+          if (event) {
+            clearTimeout(deadline);
+            resolve(event);
+            return;
+          }
+          if (error) {
+            clearTimeout(deadline);
+            reject(error);
+            return;
+          }
+          setImmediate(check);
+        };
+        check();
+      });
+    },
   };
 }
 
@@ -1543,5 +1602,666 @@ describe("Muse tool identity", () => {
       });
     }
     expect(museToolIdentity("shell", tools)).toEqual({ namespace: "muse", name: "shell" });
+  });
+});
+
+describe("Muse Code typed MSP RPC surface", () => {
+  it("enforces generated MSP payload types at compile time and keeps read-only queries free of commandId", async () => {
+    // Compile-time type assertions verified by `tsc --noEmit`:
+    const checkTypes = (host: MuseHost) => {
+      void host.startTurn({
+        // @ts-expect-error invalid ifBusy variant must be rejected at compile time
+        ifBusy: "reject",
+        input: [{ text: "hi", type: "text" }],
+        sessionId: "s1",
+      });
+      void host.command("session/setApprovalMode", {
+        // @ts-expect-error invalid ApprovalMode enum variant must be rejected
+        mode: "invalidMode",
+        sessionId: "s1",
+      });
+      // @ts-expect-error model/list is a query, never a command
+      void host.command("model/list", {});
+      // @ts-expect-error item/readOutput is a read-only query, never a command
+      void host.command("item/readOutput", { itemId: "i1", outputRef: "r1", sessionId: "s1" });
+      // @ts-expect-error turn/start is a command, never a query
+      void host.request("turn/start", { input: [], sessionId: "s1" });
+    };
+    expect(typeof checkTypes).toBe("function");
+
+    // Runtime check: workflow item/readOutput is sent as a read-only query with no commandId.
+    const fixture = await setup("workflow");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    try {
+      await session.execute(fixture.turn("review"));
+      const readOutputs = (await fixture.messages()).filter(
+        (entry) => entry.message?.method === "item/readOutput",
+      );
+      expect(readOutputs.length).toBeGreaterThan(0);
+      for (const entry of readOutputs) {
+        expect(entry.message?.params).not.toHaveProperty("commandId");
+      }
+    } finally {
+      await session.stop();
+      await adapter.close();
+    }
+  });
+});
+
+describe("Muse Code bounded RPC and interrupt timeouts", () => {
+  it("defaults to 30s RPC timeout and a bounded 2-5s interrupt timeout", () => {
+    expect(defaultMuseRequestTimeoutMs).toBe(30_000);
+    expect(defaultMuseInterruptTimeoutMs).toBeGreaterThanOrEqual(2_000);
+    expect(defaultMuseInterruptTimeoutMs).toBeLessThanOrEqual(5_000);
+  });
+
+  it("times out inspect(model/list) instead of hanging when Muse does not answer", async () => {
+    const fixture = await setup("hang-model-list", {}, { requestTimeoutMs: 120 });
+    await expect(
+      withTimeout(fixture.driver.inspect(fixture.inspection), 2_000, {
+        timeoutError: () => new Error("inspect(model/list) hung past bounded timeout"),
+      }),
+    ).rejects.toThrow(MuseRequestTimeoutError);
+  });
+
+  it("times out a wedged session command, closes the host, and blocks reuse/rebind", async () => {
+    const fixture = await setup("hang-set-model", {}, { requestTimeoutMs: 120 });
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      await withTimeout(session.execute(fixture.turn("hello")), 2_000, {
+        timeoutError: () => new Error("session command hung past bounded timeout"),
+      });
+      expect((await observer.waitFor("run.failed")).data.message).toMatch(/timed out/iu);
+      expect(session.usable).toBe(false);
+      expect(await session.releaseForReuse?.()).toBe(false);
+      expect(() => session.rebind?.(fixture.context)).toThrow(/timed out/iu);
+      await expect(session.execute(fixture.turn("again"))).rejects.toThrow(/timed out/iu);
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
+  it.each(["hang-interrupt", "hang-interrupt-unconfirmed"] as const)(
+    "bounds interrupt() and settles the active turn when host does not complete (%s)",
+    async (scenario) => {
+      const fixture = await setup(scenario, {}, { interruptTimeoutMs: 120 });
+      const adapter = await fixture.driver.create({
+        config: {},
+        instanceId: fixture.context.harnessInstanceId,
+        sourceId: "meta",
+      });
+      const session = await adapter.startSession(fixture.context);
+      const observer = observe(session.events);
+      const running = session.execute(fixture.turn("begin"));
+      try {
+        await observer.waitFor("run.started");
+        await withTimeout(session.interrupt(), 2_000, {
+          timeoutError: () => new Error(`interrupt() hung in ${scenario}`),
+        });
+        await withTimeout(running, 2_000, {
+          timeoutError: () => new Error(`execute() hung after interrupt() in ${scenario}`),
+        });
+        expect(await observer.waitFor("run.interrupted")).toMatchObject({
+          data: { status: "interrupted" },
+        });
+        expect(session.usable).toBe(false);
+        expect(await session.releaseForReuse?.()).toBe(false);
+        expect(() => session.rebind?.(fixture.context)).toThrow();
+      } finally {
+        await session.stop();
+        await observer.done;
+        await adapter.close();
+      }
+    },
+  );
+});
+
+describe("Muse Code connection close, malformed notifications, and diagnostics", () => {
+  it("fails an active turn cleanly on connection.closed even if the child process stays alive", async () => {
+    const fixture = await setup("stdout-eof-hang");
+    let terminated = false;
+    const context: HarnessSessionContext = {
+      ...fixture.context,
+      wrapProcessLaunch: (launch) => ({
+        ...launch,
+        start: (signal) => {
+          const real = spawnSupervised({
+            ...launch,
+            output: "raw",
+            ...(signal ? { signal } : {}),
+          });
+          // Simulate a sudden stdout EOF while the child process remains running (exited never resolves until terminated).
+          const severedStdout = (async function* () {
+            for await (const chunk of real.stdout) {
+              yield chunk;
+              if (chunk.toString("utf8").includes('"method":"turn/started"')) {
+                return;
+              }
+            }
+          })();
+          return {
+            ...real,
+            stdout: severedStdout,
+            terminate: async (graceMs) => {
+              terminated = true;
+              await real.terminate(graceMs);
+            },
+          };
+        },
+      }),
+    };
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(context);
+    const observer = observe(session.events);
+    try {
+      await withTimeout(session.execute(fixture.turn("disconnect")), 2_000, {
+        timeoutError: () => new Error("Muse hung after stdout EOF / connection.closed"),
+      });
+      const failed = await observer.waitFor("run.failed");
+      expect(failed.data.message).toContain("connection closed unexpectedly");
+      expect(failed.data.message).toContain("transport pipe severed");
+      expect(session.usable).toBe(false);
+      expect(await session.releaseForReuse?.()).toBe(false);
+      expect(() => session.rebind?.(context)).toThrow(/connection closed unexpectedly/iu);
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+    expect(terminated).toBe(true);
+  });
+
+  it("guards malformed notifications without breaking the SDK read loop and logs redacted protocol frames", async () => {
+    const fixture = await setup("malformed-notification", {}, { protocolLog: true });
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      await withTimeout(session.execute(fixture.turn("resilient")), 2_000, {
+        timeoutError: () => new Error("Malformed notification broke the read loop"),
+      });
+      expect(await observer.waitFor("assistant.message")).toMatchObject({
+        data: { content: [{ text: "Recovered after malformed notifications", type: "text" }] },
+      });
+      expect(await observer.waitFor("run.completed")).toBeTruthy();
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+    const logPath = join(
+      fixture.protocolLogDirectory!,
+      `events.muse.${fixture.context.threadId}.log`,
+    );
+    const logText = await readFile(logPath, "utf8");
+    expect(logText).toContain("notification.malformed");
+    expect(logText).toContain('"event":"turn/start"');
+    expect(logText).not.toContain("agent-tools-token");
+  });
+
+  it("retains redacted stderr tail in crash failures and protocol logs", async () => {
+    const fixture = await setup(
+      "host-death-stderr",
+      { HTTPS_PROXY: "http://alice:top-secret@proxy.invalid:8080" },
+      { protocolLog: true },
+    );
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      await withTimeout(session.execute(fixture.turn("crash")), 2_000, {
+        timeoutError: () => new Error("Host death with stderr hung"),
+      });
+      const failed = await observer.waitFor("run.failed");
+      expect(failed.data.message).toContain("exited during the turn (7)");
+      expect(failed.data.message).toContain("fatal crash via http://[REDACTED]@proxy.invalid:8080");
+      expect(failed.data.message).not.toContain("top-secret");
+      expect(session.usable).toBe(false);
+      expect(() => session.rebind?.(fixture.context)).toThrow(/exited during the turn/iu);
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+    const logPath = join(
+      fixture.protocolLogDirectory!,
+      `events.muse.${fixture.context.threadId}.log`,
+    );
+    const logText = await readFile(logPath, "utf8");
+    expect(logText).toContain('"dir":"stderr"');
+    expect(logText).not.toContain("top-secret");
+  });
+
+  it("includes redacted stderr tail when Muse crashes during startup initialize", async () => {
+    const fixture = await setup("startup-crash-stderr", {
+      HTTPS_PROXY: "http://alice:startup-secret@proxy.invalid:8080",
+    });
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    try {
+      let caught: unknown;
+      try {
+        await adapter.startSession(fixture.context);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      const message = (caught as Error).message;
+      expect(message).toContain("startup fatal via http://[REDACTED]@proxy.invalid:8080");
+      expect(message).not.toContain("startup-secret");
+    } finally {
+      await adapter.close();
+    }
+  });
+});
+
+describe("Muse Code MSP lifecycle, approvals, and userInput parity", () => {
+  it("fails the turn, closes the host, and blocks reuse on view/gap for the active session", async () => {
+    const fixture = await setup("view-gap");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      await withTimeout(session.execute(fixture.turn("gap")), 2_000, {
+        timeoutError: () => new Error("view/gap did not fail active turn"),
+      });
+      expect((await observer.waitFor("run.failed")).data.message).toMatch(/delivery gap/iu);
+      expect(session.usable).toBe(false);
+      expect(await session.releaseForReuse?.()).toBe(false);
+      expect(() => session.rebind?.(fixture.context)).toThrow(/delivery gap/iu);
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
+  it("rejects session/resume when history.noneReason is projectionUnavailable", async () => {
+    const fixture = await setup("projection-unavailable-resume");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    try {
+      await expect(
+        adapter.resumeSession("019a1111-1111-7111-8111-111111111111", fixture.context),
+      ).rejects.toMatchObject({
+        code: "harness_error",
+        message: expect.stringMatching(/live view is unavailable/iu),
+      });
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("fails the active turn on session/viewHealthChanged projectionUnavailable", async () => {
+    const fixture = await setup("projection-unavailable-push");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      await withTimeout(session.execute(fixture.turn("health")), 2_000, {
+        timeoutError: () => new Error("projectionUnavailable push did not settle turn"),
+      });
+      expect((await observer.waitFor("run.failed")).data.message).toMatch(
+        /live view is unavailable/iu,
+      );
+      expect(session.usable).toBe(false);
+      expect(() => session.rebind?.(fixture.context)).toThrow(/live view is unavailable/iu);
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
+  it("refreshes pending approval choices on same-stage approval/updated while ignoring untracked updates", async () => {
+    const fixture = await setup("approval-updated-same-stage");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession({
+      ...fixture.context,
+      accessMode: "approval-required",
+    });
+    const observer = observe(session.events);
+    const running = session.execute(fixture.turn("update approval"));
+    try {
+      const opened = await observer.waitFor("request.opened");
+      await observer.waitFor("reasoning.completed");
+      expect(observer.events.filter((event) => event.type === "request.opened")).toHaveLength(1);
+      await session.resolveRequest(opened.data.request.id, {
+        kind: "choice",
+        optionId: "refreshed-choice",
+      });
+      await withTimeout(running, 2_000, {
+        timeoutError: () => new Error("Turn did not complete after refreshed approval"),
+      });
+      expect(await observer.waitFor("run.completed")).toBeTruthy();
+      expect(await session.releaseForReuse?.()).toBe(true);
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
+  it("clears pending approval by native ID on external approval/resolved so session stays reusable", async () => {
+    const fixture = await setup("approval-resolved-external");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession({
+      ...fixture.context,
+      accessMode: "approval-required",
+    });
+    const observer = observe(session.events);
+    try {
+      await withTimeout(session.execute(fixture.turn("external resolve")), 2_000, {
+        timeoutError: () => new Error("Turn did not complete after external approval/resolved"),
+      });
+      const opened = await observer.waitFor("request.opened");
+      expect(observer.events).toContainEqual({
+        data: { reason: "source-closed", requestId: opened.data.request.id },
+        type: "request.cancelled",
+      });
+      await expect(
+        session.resolveRequest(opened.data.request.id, {
+          kind: "choice",
+          optionId: "approve-once",
+        }),
+      ).rejects.toMatchObject({ code: "not_found" });
+      expect(await session.releaseForReuse?.()).toBe(true);
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
+  it("clears pending userInput by native ID on external userInput/settled", async () => {
+    const fixture = await setup("user-input-settled-external");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      await withTimeout(session.execute(fixture.turn("external settle")), 2_000, {
+        timeoutError: () => new Error("Turn did not complete after external userInput/settled"),
+      });
+      const opened = await observer.waitFor("request.opened");
+      expect(observer.events).toContainEqual({
+        data: { reason: "source-closed", requestId: opened.data.request.id },
+        type: "request.cancelled",
+      });
+      await expect(
+        session.resolveRequest(opened.data.request.id, {
+          answers: { q1: ["Yes"] },
+          kind: "form",
+        }),
+      ).rejects.toMatchObject({ code: "not_found" });
+      expect(await session.releaseForReuse?.()).toBe(true);
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
+  it("handles multi-stage approvals (terminal: false) without clearing pending state prematurely or duplicating stage 2", async () => {
+    const fixture = await setup("multi-stage-approval");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession({
+      ...fixture.context,
+      accessMode: "approval-required",
+    });
+    const observer = observe(session.events);
+    const running = session.execute(fixture.turn("pipeline"));
+    try {
+      const stage0 = await observer.waitFor("request.opened");
+      await session.resolveRequest(stage0.data.request.id, {
+        kind: "choice",
+        optionId: "approve-stage-0",
+      });
+      // Re-answering the already-decided stage 0 while awaiting stage 1 is rejected.
+      await expect(
+        session.resolveRequest(stage0.data.request.id, {
+          kind: "choice",
+          optionId: "approve-stage-0",
+        }),
+      ).rejects.toMatchObject({ code: "not_found" });
+      // Wait for stage 1 opened from approval/updated (deduplicated against re-sent approval/request).
+      const stage1 = await observer.waitForMatching(
+        (event): event is Extract<HarnessEvent, { type: "request.opened" }> =>
+          event.type === "request.opened" && event.data.request.id !== stage0.data.request.id,
+      );
+      await observer.waitFor("reasoning.completed");
+      expect(observer.events.filter((event) => event.type === "request.opened")).toHaveLength(2);
+      await session.resolveRequest(stage1.data.request.id, {
+        kind: "choice",
+        optionId: "approve-stage-1",
+      });
+      await withTimeout(running, 2_000, {
+        timeoutError: () => new Error("Multi-stage approval turn did not finish"),
+      });
+      expect(await observer.waitFor("run.completed")).toBeTruthy();
+      expect(await session.releaseForReuse?.()).toBe(true);
+      const decisions = (await fixture.messages())
+        .filter((entry) => entry.message?.method === "approval/decide")
+        .map((entry) => entry.message?.params);
+      expect(decisions).toEqual([
+        expect.objectContaining({
+          approvalId: "multi-1",
+          choiceId: "approve-stage-0",
+          requirementId: { approvalId: "multi-1", sourceIndex: 0 },
+        }),
+        expect.objectContaining({
+          approvalId: "multi-1",
+          choiceId: "approve-stage-1",
+          requirementId: { approvalId: "multi-1", sourceIndex: 1 },
+        }),
+      ]);
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
+  it("clears a terminal:false multi-stage approval cleanly when approval/resolved arrives before stage 2", async () => {
+    const fixture = await setup("multi-stage-approval-resolved-midway");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession({
+      ...fixture.context,
+      accessMode: "approval-required",
+    });
+    const observer = observe(session.events);
+    const running = session.execute(fixture.turn("midway"));
+    try {
+      const stage0 = await observer.waitFor("request.opened");
+      await session.resolveRequest(stage0.data.request.id, {
+        kind: "choice",
+        optionId: "approve-stage-0",
+      });
+      await withTimeout(running, 2_000, {
+        timeoutError: () => new Error("Midway-resolved multi-stage approval did not finish"),
+      });
+      expect(await observer.waitFor("run.completed")).toBeTruthy();
+      // Stage 0 was already answered by the user, so no spurious request.cancelled is emitted.
+      expect(observer.events.filter((event) => event.type === "request.cancelled")).toHaveLength(0);
+      expect(await session.releaseForReuse?.()).toBe(true);
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
+  it("partitions mixed option + custom userInput answers accurately and rejects empty/invalid answers", async () => {
+    const questions = [
+      {
+        header: "Mode",
+        id: "q1",
+        options: [{ label: "Alpha" }, { label: "Beta" }],
+        question: "Pick a mode",
+        selection: { mode: "single" as const },
+      },
+      {
+        header: "Flags",
+        id: "q2",
+        options: [{ label: "One" }, { label: "Two" }, { label: "Three" }],
+        question: "Pick flags",
+        selection: { maxSelections: 2, minSelections: 1, mode: "multiple" as const },
+      },
+    ];
+
+    // Mixed option + custom note for single & multiple, plus deduplication.
+    expect(
+      formatMuseUserInputAnswers(questions, {
+        q1: ["Alpha", "strict mode"],
+        q2: ["One", "Two", "One", "line 1", "line 2"],
+      }),
+    ).toEqual([
+      { note: "strict mode", questionId: "q1", selectedLabel: "Alpha" },
+      { note: "line 1\nline 2", questionId: "q2", selectedLabels: ["One", "Two"] },
+    ]);
+
+    // Pure custom freeText (including multiple lines).
+    expect(
+      formatMuseUserInputAnswers(questions, {
+        q1: ["custom only"],
+        q2: ["custom a", "custom b"],
+      }),
+    ).toEqual([
+      { freeText: "custom only", questionId: "q1" },
+      { freeText: "custom a\ncustom b", questionId: "q2" },
+    ]);
+
+    // Empty [] / missing / whitespace-only answers are rejected with bad_request.
+    for (const invalid of [
+      { q1: [], q2: ["One"] },
+      { q1: ["   "], q2: ["One"] },
+      { q2: ["One"] },
+    ]) {
+      expect(() => formatMuseUserInputAnswers(questions, invalid)).toThrow(/nonempty answer/iu);
+    }
+
+    // Over-500-char custom text or note is rejected.
+    expect(() =>
+      formatMuseUserInputAnswers(questions, {
+        q1: ["Alpha", "x".repeat(501)],
+        q2: ["One"],
+      }),
+    ).toThrow(/at most 500 characters/iu);
+
+    // Invalid selection counts are rejected (single > 1, multiple > maxSelections).
+    expect(() =>
+      formatMuseUserInputAnswers(questions, {
+        q1: ["Alpha", "Beta"],
+        q2: ["One"],
+      }),
+    ).toThrow(/selection count is invalid/iu);
+    expect(() =>
+      formatMuseUserInputAnswers(questions, {
+        q1: ["Alpha"],
+        q2: ["One", "Two", "Three"],
+      }),
+    ).toThrow(/selection count is invalid/iu);
+
+    // End-to-end session check: bad_request keeps the prompt live, valid mixed submission succeeds.
+    const fixture = await setup("user-input-mixed");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    const running = session.execute(fixture.turn("ask"));
+    try {
+      const opened = await observer.waitFor("request.opened");
+      await expect(
+        session.resolveRequest(opened.data.request.id, {
+          answers: { q1: [], q2: ["One"] },
+          kind: "form",
+        }),
+      ).rejects.toMatchObject({ code: "bad_request" });
+      await session.resolveRequest(opened.data.request.id, {
+        answers: {
+          q1: ["Alpha", "strict mode"],
+          q2: ["One", "Two", "extra note"],
+        },
+        kind: "form",
+      });
+      await withTimeout(running, 2_000, {
+        timeoutError: () => new Error("userInput/answer turn did not finish"),
+      });
+      const wire = (await fixture.messages()).find(
+        (entry) => entry.message?.method === "userInput/answer",
+      )?.message?.params;
+      expect(wire).toMatchObject({
+        answers: [
+          { note: "strict mode", questionId: "q1", selectedLabel: "Alpha" },
+          { note: "extra note", questionId: "q2", selectedLabels: ["One", "Two"] },
+        ],
+        userInputId: "inp-mix-1",
+      });
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
   });
 });

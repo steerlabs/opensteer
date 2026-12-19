@@ -1,88 +1,178 @@
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, join, sep } from "node:path";
+import type {
+  McpServerConfig,
+  ModelListItem,
+  ModelParameterValue,
+  ModelSelection as CursorSdkModelSelection,
+} from "@cursor/sdk";
 import {
   ModelIdSchema,
   ModelProviderIdSchema,
-  OpensteerError,
   canonicalModelReference,
   type ModelSelection,
 } from "@opensteer/core";
-import { reasoningEffortLabel, type HarnessModelDescriptor } from "@opensteer/harness";
+import {
+  attachLabSubProviders,
+  reasoningEffortLabel,
+  type HarnessModelDescriptor,
+  type HarnessObservedUsage,
+  type HarnessObservedUsageWindow,
+  type HarnessSubProvider,
+} from "@opensteer/harness";
+import { z } from "zod";
 
-/**
- * Cursor's CLI names models with one flat id per variant: the reasoning
- * effort, the thinking mode and the "fast" pool are suffixes baked into the
- * id, and `--model` accepts nothing else. The bracketed parameter form the
- * CLI's own tip advertises (`claude-opus-4-8[effort=high]`) is refused in
- * print mode — verified 2026-09-17 against 2026.09.15-d2fe57e, which answered
- * "Cannot use this model: claude-4.6-opus[thinking=true,effort=high]" and
- * exited 1 before contacting a model. So the driver never synthesizes an id:
- * it groups the listing into one descriptor per base id and keeps the exact
- * listed id for every combination it offers.
- *
- * The suffix order is not uniform either — `claude-opus-4-8-thinking-high`
- * and `claude-4.6-opus-high-thinking` are both in one listing — so suffixes
- * are stripped from the end in any order and the tuple, not the spelling, is
- * the key.
- */
-export interface CursorModelVariant {
-  readonly displayName: string;
-  readonly effort: string | undefined;
-  readonly fast: boolean;
-  readonly id: string;
-  /** The listing marks exactly one id `(default)`. */
-  readonly isListedDefault: boolean;
-  readonly thinking: boolean;
+export const defaultCursorBackendUrl = "https://api.cursor.com";
+export const defaultCursorApiEndpoint = "https://api2.cursor.sh";
+const catalogRequestTimeoutMs = 15_000;
+const usageRequestTimeoutMs = 10_000;
+
+const CursorSdkUserSchema = z.object({
+  apiKeyName: z.string().optional(),
+  createdAt: z.string().optional(),
+  userEmail: z.string().optional(),
+  userFirstName: z.string().optional(),
+  userId: z.number().optional(),
+  userLastName: z.string().optional(),
+});
+
+const CursorSdkModelParamValueSchema = z.object({
+  id: z.string(),
+  value: z.string(),
+});
+
+const CursorSdkModelParameterSchema = z.object({
+  displayName: z.string().optional(),
+  id: z.string(),
+  values: z.array(
+    z.object({
+      displayName: z.string().optional(),
+      value: z.string(),
+    }),
+  ),
+});
+
+const CursorSdkModelVariantSchema = z.object({
+  description: z.string().optional(),
+  displayName: z.string(),
+  isDefault: z.boolean().optional(),
+  isMaxMode: z.boolean().optional(),
+  params: z.array(CursorSdkModelParamValueSchema),
+});
+
+export const CursorSdkModelItemSchema = z.object({
+  aliases: z.array(z.string()).optional(),
+  description: z.string().optional(),
+  displayName: z.string(),
+  id: z.string(),
+  parameters: z.array(CursorSdkModelParameterSchema).optional(),
+  variants: z.array(CursorSdkModelVariantSchema).optional(),
+});
+
+const CursorSdkModelsResponseSchema = z.object({
+  items: z.array(CursorSdkModelItemSchema),
+});
+
+const CursorApiErrorBodySchema = z.object({
+  code: z.string().optional(),
+  error: z
+    .object({
+      code: z.string().optional(),
+      message: z.string().optional(),
+    })
+    .optional(),
+  message: z.string().optional(),
+});
+
+export type CursorSdkUserInfo = z.infer<typeof CursorSdkUserSchema>;
+
+export interface CursorSdkCatalogSnapshot {
+  readonly models: readonly ModelListItem[];
+  readonly user?: CursorSdkUserInfo;
 }
 
-export interface CursorModelBase {
-  readonly baseId: string;
-  /** The variant a selection that names no options resolves to: the first listed. */
-  readonly defaultVariant: CursorModelVariant;
-  readonly variants: readonly CursorModelVariant[];
+export class CursorSdkCatalogError extends Error {
+  readonly authenticationFailure: boolean;
+  readonly code?: string;
+  readonly status?: number;
+
+  constructor(options: {
+    readonly authenticationFailure: boolean;
+    readonly cause?: unknown;
+    readonly code?: string;
+    readonly message?: string;
+    readonly status?: number;
+  }) {
+    super(
+      options.message ??
+        (options.authenticationFailure
+          ? "Cursor SDK authentication failed."
+          : "Cursor SDK catalog request failed."),
+      options.cause === undefined ? undefined : { cause: options.cause },
+    );
+    this.name = "CursorSdkCatalogError";
+    this.authenticationFailure = options.authenticationFailure;
+    if (options.code !== undefined) this.code = options.code;
+    if (options.status !== undefined) this.status = options.status;
+  }
+
+  get planRequired(): boolean {
+    return this.code === "plan_required";
+  }
+
+  get accountBlocked(): boolean {
+    return this.status === 403 && !this.planRequired;
+  }
 }
 
-export interface CursorModelListing {
-  readonly bases: readonly CursorModelBase[];
+export interface CursorSdkCatalogClient {
+  readCatalog(options: {
+    readonly apiKey: string;
+    readonly backendUrl?: string;
+    readonly signal: AbortSignal;
+  }): Promise<CursorSdkCatalogSnapshot>;
+  readUsageLimits?(options: {
+    readonly apiEndpoint?: string;
+    readonly apiKey: string;
+    readonly signal: AbortSignal;
+  }): Promise<HarnessObservedUsage | undefined>;
 }
 
-/** The effort a value of `default` stands for: the id with no effort suffix. */
-export const cursorDefaultEffortValue = "default";
+const providerOptionIdBySdkParam: Readonly<Record<string, string>> = {
+  context: "contextWindow",
+  fast: "fastMode",
+};
 
-/**
- * Longest first, because `gpt-5.5-extra-high` and `gpt-5.6-sol-xhigh` are both
- * in one listing and a shortest-match strip would leave a phantom base
- * `gpt-5.5-extra`.
- */
-const cursorEffortTokens = [
-  "extra-high",
-  "minimal",
-  "medium",
-  "xhigh",
-  "none",
-  "high",
-  "low",
-  "max",
-] as const;
+const sdkParamIdByProviderOption: Readonly<Record<string, string>> = {
+  contextWindow: "context",
+  fastMode: "fast",
+};
 
-/** How the picker orders efforts, weakest first. */
-const cursorEffortOrder = [
-  cursorDefaultEffortValue,
-  "none",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "extra-high",
-  "max",
-];
+export function cursorSdkProviderOptionId(sdkParamId: string): string {
+  return providerOptionIdBySdkParam[sdkParamId] ?? sdkParamId;
+}
 
-/**
- * Cursor's own older spellings of Anthropic ids. The canonical pair has to
- * match what every other engine reports for the same model, and Cursor kept
- * `claude-4.6-opus` where Anthropic says `claude-opus-4-6`; the newer entries
- * in the same listing (`claude-opus-4-8`) already agree, so this is a closed
- * table of the legacy ones rather than a rewriting rule.
- */
+export function cursorSdkParameterId(optionId: string): string {
+  return sdkParamIdByProviderOption[optionId] ?? optionId;
+}
+
+function cursorSdkParameterPriority(sdkParamId: string): number {
+  switch (sdkParamId) {
+    case "effort":
+    case "reasoning":
+      return 0;
+    case "context":
+      return 1;
+    case "fast":
+      return 2;
+    case "thinking":
+      return 3;
+    default:
+      return 4;
+  }
+}
+
 const cursorLegacyModelIds: Readonly<Record<string, string>> = {
   "claude-4-sonnet": "claude-sonnet-4",
   "claude-4.5-opus": "claude-opus-4-5",
@@ -91,104 +181,10 @@ const cursorLegacyModelIds: Readonly<Record<string, string>> = {
   "claude-4.6-sonnet": "claude-sonnet-4-6",
 };
 
-export function canonicalCursorModelId(baseId: string): string {
-  return cursorLegacyModelIds[baseId] ?? baseId;
+export function canonicalCursorModelId(id: string): string {
+  return cursorLegacyModelIds[id] ?? id;
 }
 
-/** Words the display name repeats from the id's option suffixes. */
-const cursorDisplayOptionWords = new Set([
-  "extra",
-  "fast",
-  "high",
-  "low",
-  "max",
-  "medium",
-  "minimal",
-  "none",
-  "thinking",
-  "xhigh",
-]);
-
-/**
- * Parses `agent models`. The listing is a heading, one `<id> - <display name>`
- * line per variant, and a closing tip; the id nearest the top of a base's
- * group is the one a selection with no options resolves to, because that is
- * the order Cursor itself presents them in.
- */
-export function parseCursorModelListing(output: string): CursorModelListing {
-  const bases = new Map<string, CursorModelVariant[]>();
-  const seenIds = new Set<string>();
-  for (const rawLine of output.split("\n")) {
-    const line = rawLine.trim();
-    const match = /^(\S+) - (.+)$/u.exec(line);
-    if (!match) continue;
-    const id = match[1];
-    const rawName = match[2];
-    if (!id || !rawName || id.startsWith("-")) continue;
-    if (seenIds.has(id)) continue;
-    seenIds.add(id);
-    // The tip line ends with an example invocation, never an id definition.
-    if (line.startsWith("Tip:")) continue;
-    const isListedDefault = rawName.endsWith(" (default)");
-    const displayName = rawName.replace(/ \((?:default|current)\)$/u, "").trim();
-    const decomposed = decomposeCursorModelId(id);
-    const variants = bases.get(decomposed.baseId) ?? [];
-    variants.push({ ...decomposed, displayName, id, isListedDefault });
-    bases.set(decomposed.baseId, variants);
-  }
-  return {
-    bases: [...bases].flatMap(([baseId, variants]) => {
-      const defaultVariant = variants[0];
-      return defaultVariant ? [{ baseId, defaultVariant, variants }] : [];
-    }),
-  };
-}
-
-export function decomposeCursorModelId(id: string): {
-  readonly baseId: string;
-  readonly effort: string | undefined;
-  readonly fast: boolean;
-  readonly thinking: boolean;
-} {
-  let baseId = id;
-  let effort: string | undefined;
-  let fast = false;
-  let thinking = false;
-  for (;;) {
-    if (!fast && baseId.endsWith("-fast")) {
-      fast = true;
-      baseId = baseId.slice(0, -"-fast".length);
-      continue;
-    }
-    if (!thinking && baseId.endsWith("-thinking")) {
-      thinking = true;
-      baseId = baseId.slice(0, -"-thinking".length);
-      continue;
-    }
-    const token = effort
-      ? undefined
-      : cursorEffortTokens.find(
-          (candidate) => baseId.endsWith(`-${candidate}`) && baseId.length > candidate.length + 1,
-        );
-    if (token) {
-      effort = token;
-      baseId = baseId.slice(0, -(token.length + 1));
-      continue;
-    }
-    return { baseId, effort, fast, thinking };
-  }
-}
-
-/**
- * The model families whose makers document image input, by canonical lab.
- *
- * `agent models` states no modalities, and Cursor lists text-only models
- * beside vision ones (GLM, for one), so a listed model is not evidence that it
- * reads a screenshot. Only a family known to read images says so; everything
- * else stays silent, which the Host reads as no images. Codex-Spark is a
- * text-only GPT, and Cursor's own models (placed under xAI with its Grok
- * builds) are not Grok 4.
- */
 const cursorVisionFamilies: ReadonlyMap<string, RegExp> = new Map([
   ["anthropic", /^claude-/u],
   ["google", /^gemini-/u],
@@ -200,281 +196,658 @@ function cursorModelReadsImages(providerId: string, modelId: string): boolean {
   return cursorVisionFamilies.get(providerId)?.test(modelId) ?? false;
 }
 
-/**
- * One descriptor per base id. Most bases form a complete Cartesian product,
- * so their reasoning, thinking and fast controls can be shown independently.
- * A sparse base cannot be represented by independent controls without making
- * invalid combinations selectable; it gets one exact variant control instead.
- * Every value still carries an id Cursor itself listed.
- */
-export function cursorModelDescriptors(
-  listing: CursorModelListing,
-  sourceId: string,
-): readonly HarnessModelDescriptor[] {
-  const descriptors = listing.bases.flatMap((base) => {
-    const canonicalId = canonicalCursorModelId(base.baseId);
-    const reference = canonicalModelReference(canonicalId, sourceId);
-    const modelId = ModelIdSchema.safeParse(reference.modelId);
-    const providerId = ModelProviderIdSchema.safeParse(reference.providerId);
-    // One unplaceable id is Cursor's problem, never the catalog's: the rest of
-    // the listing is still exactly what this account can run.
-    if (!modelId.success || !providerId.success) return [];
-    return [
-      {
-        ...(cursorModelReadsImages(providerId.data, modelId.data) ? { acceptsImages: true } : {}),
-        displayName: cursorBaseDisplayName(base.defaultVariant),
-        isDefault: base.variants.some((variant) => variant.isListedDefault),
-        modelId: modelId.data,
-        nativeModelId: base.baseId,
-        options: cursorModelOptions(base),
-        providerId: providerId.data,
-      },
-    ];
-  });
-  return descriptors.some((descriptor) => descriptor.isDefault)
-    ? descriptors
-    : descriptors.map((descriptor, index) => ({ ...descriptor, isDefault: index === 0 }));
+function toTitleCaseWords(value: string): string {
+  return value
+    .split(/[\s_-]+/gu)
+    .filter((word) => word.length > 0)
+    .map((word) => `${word[0]?.toUpperCase() ?? ""}${word.slice(1).toLowerCase()}`)
+    .join(" ");
 }
 
-function cursorModelOptions(base: CursorModelBase): HarnessModelDescriptor["options"] {
-  if (!cursorVariantsFormCartesianProduct(base.variants)) {
-    const labels = base.variants.map(cursorVariantLabel);
-    const labelCounts = new Map<string, number>();
-    for (const label of labels) labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
-    return [
-      {
-        defaultValue: base.defaultVariant.id,
-        id: "variant",
-        label: "Configuration",
-        type: "select",
-        values: base.variants.map((variant, index) => ({
-          label:
-            (labelCounts.get(labels[index] ?? "") ?? 0) > 1
-              ? `${labels[index]} (${variant.id})`
-              : (labels[index] ?? variant.id),
-          value: variant.id,
-        })),
-      },
-    ];
-  }
+function defaultSdkParameterValue(model: ModelListItem, paramId: string): string | undefined {
+  return model.variants
+    ?.find((variant) => variant.isDefault)
+    ?.params.find((param) => param.id === paramId)?.value;
+}
+
+function parseContextTokens(raw: unknown): number | undefined {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  const match = /^(\d+)([km])$/iu.exec(text);
+  if (!match?.[1] || !match[2]) return undefined;
+  const tokens = Number(match[1]) * (match[2].toLowerCase() === "m" ? 1_000_000 : 1_000);
+  return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined;
+}
+
+function cursorOptionsFromSdkModel(model: ModelListItem): HarnessModelDescriptor["options"] {
+  const seen = new Set<string>();
   const options: HarnessModelDescriptor["options"][number][] = [];
-  const efforts = [
-    ...new Set(base.variants.map((variant) => variant.effort ?? cursorDefaultEffortValue)),
-  ].sort((left, right) => effortRank(left) - effortRank(right));
-  if (efforts.length > 1) {
-    options.push({
-      defaultValue: base.defaultVariant.effort ?? cursorDefaultEffortValue,
-      id: "effort",
-      label: "Reasoning",
-      type: "select",
-      values: efforts.map((value) => ({ label: cursorEffortLabel(value), value })),
+  const sortedParams = (model.parameters ?? [])
+    .map((parameter, index) => ({ index, parameter }))
+    .sort(
+      (left, right) =>
+        cursorSdkParameterPriority(left.parameter.id) -
+          cursorSdkParameterPriority(right.parameter.id) || left.index - right.index,
+    );
+  for (const { parameter } of sortedParams) {
+    const rawId = parameter.id.trim();
+    const optionId = cursorSdkProviderOptionId(rawId);
+    if (!rawId || !optionId || seen.has(optionId)) continue;
+    seen.add(optionId);
+    const values = parameter.values.flatMap((entry) => {
+      const value = entry.value.trim();
+      if (!value) return [];
+      const label =
+        entry.displayName?.trim() ||
+        (rawId === "effort" || rawId === "reasoning" ? reasoningEffortLabel(value) : value);
+      return [{ label, value }];
     });
-  }
-  if (new Set(base.variants.map((variant) => variant.thinking)).size > 1) {
-    options.push({
-      defaultValue: base.defaultVariant.thinking,
-      id: "thinking",
-      label: "Thinking",
-      type: "toggle",
-    });
-  }
-  if (new Set(base.variants.map((variant) => variant.fast)).size > 1) {
-    options.push({
-      defaultValue: base.defaultVariant.fast,
-      id: "fast",
-      label: "Fast",
-      type: "toggle",
-    });
+    if (values.length === 0) continue;
+    const label = parameter.displayName?.trim() || toTitleCaseWords(optionId);
+    const defaultValue = defaultSdkParameterValue(model, rawId);
+    const lowered = new Set(values.map((entry) => entry.value.toLowerCase()));
+    if (values.length === 2 && lowered.has("true") && lowered.has("false")) {
+      options.push({
+        defaultValue: defaultValue === "true",
+        id: optionId,
+        label,
+        type: "toggle",
+      });
+    } else {
+      options.push({
+        ...(defaultValue !== undefined && values.some((entry) => entry.value === defaultValue)
+          ? { defaultValue }
+          : values[0]
+            ? { defaultValue: values[0].value }
+            : {}),
+        id: optionId,
+        label,
+        type: "select",
+        values,
+      });
+    }
   }
   return options;
 }
 
-function cursorVariantsFormCartesianProduct(variants: readonly CursorModelVariant[]): boolean {
-  const efforts = new Set(variants.map((variant) => variant.effort ?? cursorDefaultEffortValue));
-  const thinking = new Set(variants.map((variant) => variant.thinking));
-  const fast = new Set(variants.map((variant) => variant.fast));
-  const tuples = new Set(
-    variants.map(
-      (variant) =>
-        `${variant.effort ?? cursorDefaultEffortValue}\0${String(variant.thinking)}\0${String(variant.fast)}`,
+export function cursorModelDescriptorsFromSdk(
+  sdkModels: readonly ModelListItem[],
+  sourceId: string,
+): {
+  readonly models: readonly HarnessModelDescriptor[];
+  readonly subProviders: readonly HarnessSubProvider[];
+} {
+  const seenIds = new Set<string>();
+  const descriptors: HarnessModelDescriptor[] = [];
+  for (const sdkModel of sdkModels) {
+    const id = sdkModel.id.trim();
+    const displayName = sdkModel.displayName.trim();
+    if (!id || !displayName || seenIds.has(id)) continue;
+    seenIds.add(id);
+    const canonicalId = canonicalCursorModelId(id);
+    const reference = canonicalModelReference(canonicalId, sourceId);
+    const modelId = ModelIdSchema.safeParse(reference.modelId);
+    const providerId = ModelProviderIdSchema.safeParse(reference.providerId);
+    if (!modelId.success || !providerId.success) continue;
+    const options = cursorOptionsFromSdkModel(sdkModel);
+    const contextOption = options.find((opt) => opt.id === "contextWindow");
+    const defaultContextTokens =
+      contextOption?.type === "select" ? parseContextTokens(contextOption.defaultValue) : undefined;
+    const aliases = sdkModel.aliases?.map((alias) => alias.trim()).filter(Boolean) ?? [];
+    const isDefault = id === "default" || id === "auto" || aliases.includes("default");
+    descriptors.push({
+      ...(cursorModelReadsImages(providerId.data, modelId.data) ? { acceptsImages: true } : {}),
+      ...(aliases.length > 0 ? { aliases } : {}),
+      ...(defaultContextTokens === undefined ? {} : { contextWindow: defaultContextTokens }),
+      ...(sdkModel.description?.trim() ? { description: sdkModel.description.trim() } : {}),
+      displayName,
+      isDefault,
+      modelId: modelId.data,
+      nativeModelId: id,
+      options,
+      providerId: providerId.data,
+    });
+  }
+  let assignedDefault = false;
+  const singleDefault = descriptors.map((descriptor) => {
+    if (!descriptor.isDefault) return descriptor;
+    if (assignedDefault) return { ...descriptor, isDefault: false };
+    assignedDefault = true;
+    return descriptor;
+  });
+  const normalized = assignedDefault
+    ? singleDefault
+    : singleDefault.map((descriptor, index) => ({ ...descriptor, isDefault: index === 0 }));
+  return attachLabSubProviders(normalized);
+}
+
+function cursorSdkMaxMode(
+  sdkModel: ModelListItem | undefined,
+  params: readonly ModelParameterValue[],
+): boolean {
+  if (params.length === 0) return false;
+  const matchingVariants = (sdkModel?.variants ?? []).filter((variant) =>
+    params.every((param) =>
+      variant.params.some(
+        (candidate) =>
+          candidate.id.trim() === param.id.trim() && candidate.value.trim() === param.value.trim(),
+      ),
     ),
   );
   return (
-    tuples.size === variants.length && tuples.size === efforts.size * thinking.size * fast.size
+    matchingVariants.length > 0 && matchingVariants.every((variant) => variant.isMaxMode === true)
   );
 }
 
-function cursorVariantLabel(variant: CursorModelVariant): string {
-  const parts = [
-    variant.effort === undefined ? undefined : cursorEffortLabel(variant.effort),
-    variant.thinking ? "Thinking" : undefined,
-    variant.fast ? "Fast" : undefined,
-  ].filter((part): part is string => part !== undefined);
-  return parts.length > 0 ? parts.join(" · ") : "Default";
-}
-
-function effortRank(value: string): number {
-  const index = cursorEffortOrder.indexOf(value);
-  return index === -1 ? cursorEffortOrder.length : index;
-}
-
-function cursorEffortLabel(value: string): string {
-  if (value === cursorDefaultEffortValue) return "Default";
-  if (value === "extra-high") return reasoningEffortLabel("xhigh");
-  return reasoningEffortLabel(value);
-}
-
 /**
- * The model's name without the words the variant's own suffixes contributed:
- * "Claude Opus 4.7 1M Low Thinking" describes one variant, while the
- * descriptor covers the whole base and its options carry those words already.
- * Only as many trailing words are removed as the id has option tokens, so a
- * name that merely ends in one of them keeps it.
+ * Translates an Opensteer `ModelSelection` to `@cursor/sdk`'s `ModelSelection`
+ * (`{ id, params?, maxMode? }`), matching T3 Code's `cursorSdkModelSelection`.
  */
-function cursorBaseDisplayName(variant: CursorModelVariant): string {
-  const note = /\s*(\([^)]*\))$/u.exec(variant.displayName);
-  let name = note ? variant.displayName.slice(0, note.index) : variant.displayName;
-  let budget =
-    (variant.fast ? 1 : 0) +
-    (variant.thinking ? 1 : 0) +
-    (variant.effort === undefined
-      ? 0
-      : variant.effort === "xhigh" || variant.effort === "extra-high"
-        ? 2
-        : 1);
-  while (budget > 0) {
-    const trailing = /\s+(\S+)$/u.exec(name);
-    if (!trailing?.[1] || !cursorDisplayOptionWords.has(trailing[1].toLowerCase())) break;
-    name = name.slice(0, trailing.index);
-    budget -= 1;
-  }
-  const trimmed = name.trim();
-  const base = trimmed.length > 0 ? trimmed : variant.displayName;
-  return note?.[1] ? `${base} ${note[1]}` : base;
-}
-
-/**
- * The exact `--model` argument for one selection. Every dimension the
- * selection leaves out takes the default variant's value, and a combination
- * the listing does not hold is refused rather than approximated: Cursor
- * answers an unknown id by exiting 1 with its whole catalog on stderr, which
- * is a Run that failed for no reason a reader could act on.
- */
-export function cursorModelArgument(
-  listing: CursorModelListing,
+export function cursorSdkModelSelection(
   selection: Pick<ModelSelection, "modelId" | "nativeModelId" | "options">,
-): string {
-  const requested = selection.nativeModelId ?? selection.modelId;
-  const base = listing.bases.find((candidate) => candidate.baseId === requested);
-  if (!base) {
-    const exact = listing.bases
-      .flatMap((candidate) => candidate.variants)
-      .find((variant) => variant.id === requested);
-    // A selection made before this account's catalog was last read may still
-    // name a full variant id; it is a model Cursor can run, so it is sent.
-    if (exact && Object.keys(selection.options).length === 0) return exact.id;
-    throw new OpensteerError({
-      code: "bad_request",
-      message: `Cursor does not offer the model ${requested}`,
-    });
+  descriptors: readonly HarnessModelDescriptor[] = [],
+  sdkModels: readonly ModelListItem[] = [],
+): CursorSdkModelSelection {
+  const requestedId = selection.nativeModelId ?? selection.modelId;
+  const descriptor = descriptors.find(
+    (item) => item.nativeModelId === requestedId || item.modelId === selection.modelId,
+  );
+  const explicitEntries = Object.entries(selection.options).filter(
+    ([, value]) => value !== undefined && value !== null,
+  );
+  const defaultEntries: Array<[string, string | boolean]> = [];
+  for (const opt of descriptor?.options ?? []) {
+    if (explicitEntries.some(([id]) => id === opt.id)) continue;
+    if (opt.id === "fastMode") continue;
+    if (opt.defaultValue !== undefined) defaultEntries.push([opt.id, opt.defaultValue]);
   }
-  const descriptors = cursorModelOptions(base);
-  const sparse = descriptors.length === 1 && descriptors[0]?.id === "variant";
-  if (sparse && selection.options.variant === undefined) {
-    const legacyOptions = new Set(["effort", "thinking", "fast"]);
-    const unknownOption = Object.keys(selection.options).find(
-      (option) => !legacyOptions.has(option),
+  const params: ModelParameterValue[] = [...explicitEntries, ...defaultEntries].map(
+    ([id, value]) => ({
+      id: cursorSdkParameterId(id),
+      value: String(value),
+    }),
+  );
+  const sdkModel = sdkModels.find(
+    (item) => item.id === requestedId || item.aliases?.includes(requestedId),
+  );
+  return {
+    id: requestedId === "auto" ? "default" : requestedId,
+    ...(params.length === 0 ? {} : { params }),
+    ...(cursorSdkMaxMode(sdkModel, params) ? { maxMode: true } : {}),
+  };
+}
+
+export function cursorContextWindowTokens(
+  selection: Pick<ModelSelection, "modelId" | "nativeModelId" | "options">,
+  descriptors: readonly HarnessModelDescriptor[],
+): number | undefined {
+  const explicit = parseContextTokens(selection.options.contextWindow);
+  if (explicit !== undefined) return explicit;
+  const requestedId = selection.nativeModelId ?? selection.modelId;
+  const descriptor = descriptors.find(
+    (item) => item.nativeModelId === requestedId || item.modelId === selection.modelId,
+  );
+  return descriptor?.contextWindow;
+}
+
+async function fetchJsonWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  parentSignal: AbortSignal,
+): Promise<Response> {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = AbortSignal.any([parentSignal, timeoutSignal]);
+  return fetchImpl(url, { ...init, signal });
+}
+
+export function createHttpCursorSdkCatalogClient(
+  fetchImpl: typeof fetch = globalThis.fetch,
+): CursorSdkCatalogClient {
+  const request = async (
+    baseUrl: string,
+    path: string,
+    apiKey: string,
+    signal: AbortSignal,
+  ): Promise<unknown> => {
+    let response: Response;
+    try {
+      response = await fetchJsonWithTimeout(
+        fetchImpl,
+        `${baseUrl}${path}`,
+        {
+          headers: { Authorization: `Bearer ${apiKey}` },
+          method: "GET",
+        },
+        catalogRequestTimeoutMs,
+        signal,
+      );
+    } catch (error) {
+      throw new CursorSdkCatalogError({ authenticationFailure: false, cause: error });
+    }
+    if (response.status < 200 || response.status >= 300) {
+      const body = await response.json().catch(() => undefined);
+      const parsed = CursorApiErrorBodySchema.safeParse(body);
+      const code = parsed.success ? (parsed.data.error?.code ?? parsed.data.code) : undefined;
+      const message = parsed.success
+        ? (parsed.data.error?.message ?? parsed.data.message)
+        : undefined;
+      throw new CursorSdkCatalogError({
+        authenticationFailure: response.status === 401,
+        ...(code ? { code } : {}),
+        message: message ?? `Cursor ${path} returned HTTP ${response.status}.`,
+        status: response.status,
+      });
+    }
+    return response.json();
+  };
+
+  return {
+    async readCatalog({ apiKey, backendUrl, signal }) {
+      const base = (backendUrl?.trim() || defaultCursorBackendUrl).replace(/\/$/u, "");
+      const readOnce = async (): Promise<CursorSdkCatalogSnapshot> => {
+        const [userResult, modelsRaw] = await Promise.all([
+          request(base, "/v1/me", apiKey, signal)
+            .then((raw) => CursorSdkUserSchema.parse(raw))
+            .catch((error: unknown) => {
+              if (error instanceof CursorSdkCatalogError && error.accountBlocked) return undefined;
+              throw error;
+            }),
+          request(base, "/v1/models", apiKey, signal),
+        ]);
+        const modelsParsed = CursorSdkModelsResponseSchema.parse(modelsRaw);
+        const models: ModelListItem[] = modelsParsed.items.map((item) => ({
+          ...(item.aliases ? { aliases: item.aliases } : {}),
+          ...(item.description !== undefined ? { description: item.description } : {}),
+          displayName: item.displayName,
+          id: item.id,
+          ...(item.parameters
+            ? {
+                parameters: item.parameters.map((param) => ({
+                  ...(param.displayName !== undefined ? { displayName: param.displayName } : {}),
+                  id: param.id,
+                  values: param.values.map((val) => ({
+                    ...(val.displayName !== undefined ? { displayName: val.displayName } : {}),
+                    value: val.value,
+                  })),
+                })),
+              }
+            : {}),
+          ...(item.variants
+            ? {
+                variants: item.variants.map((variant) => ({
+                  ...(variant.description !== undefined
+                    ? { description: variant.description }
+                    : {}),
+                  displayName: variant.displayName,
+                  ...(variant.isDefault !== undefined ? { isDefault: variant.isDefault } : {}),
+                  ...(variant.isMaxMode !== undefined ? { isMaxMode: variant.isMaxMode } : {}),
+                  params: variant.params,
+                })),
+              }
+            : {}),
+        }));
+        return {
+          models,
+          ...(userResult === undefined ? {} : { user: userResult }),
+        };
+      };
+      try {
+        return await readOnce();
+      } catch (error) {
+        if (
+          signal.aborted ||
+          (error instanceof CursorSdkCatalogError &&
+            (error.authenticationFailure || (error.status !== undefined && error.status < 500)))
+        ) {
+          throw error;
+        }
+        return await readOnce();
+      }
+    },
+
+    async readUsageLimits({ apiEndpoint, apiKey, signal }) {
+      const endpoint = (apiEndpoint?.trim() || defaultCursorApiEndpoint).replace(/\/$/u, "");
+      try {
+        const response = await fetchJsonWithTimeout(
+          fetchImpl,
+          `${endpoint}/aiserver.v1.DashboardService/GetCurrentPeriodUsage`,
+          {
+            body: "{}",
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              "connect-protocol-version": "1",
+              "content-type": "application/json",
+              "x-cursor-client-type": "cli",
+            },
+            method: "POST",
+          },
+          usageRequestTimeoutMs,
+          signal,
+        );
+        if (!response.ok) return undefined;
+        const payload = (await response.json()) as Record<string, unknown>;
+        return parseCursorUsageResponse(payload, new Date().toISOString());
+      } catch {
+        return undefined;
+      }
+    },
+  };
+}
+
+function clampPercent(value: number): number {
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+export function parseCursorUsageResponse(
+  payload: Record<string, unknown>,
+  observedAt: string,
+): HarnessObservedUsage | undefined {
+  const planUsage =
+    typeof payload.planUsage === "object" && payload.planUsage !== null
+      ? (payload.planUsage as Record<string, unknown>)
+      : undefined;
+  if (!planUsage) return undefined;
+  const billingCycleEnd =
+    typeof payload.billingCycleEnd === "string" || typeof payload.billingCycleEnd === "number"
+      ? Number(payload.billingCycleEnd)
+      : undefined;
+  const resetsAt =
+    billingCycleEnd !== undefined && Number.isFinite(billingCycleEnd) && billingCycleEnd > 0
+      ? new Date(billingCycleEnd).toISOString()
+      : null;
+  const fields: ReadonlyArray<readonly [string, string]> = [
+    ["totalPercentUsed", "Total"],
+    ["autoPercentUsed", "Auto"],
+    ["apiPercentUsed", "API"],
+  ];
+  const windows: HarnessObservedUsageWindow[] = [];
+  for (const [key, label] of fields) {
+    const raw = planUsage[key];
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      windows.push({
+        label,
+        resetsAt,
+        usedPercent: clampPercent(raw),
+      });
+    }
+  }
+  if (windows.length === 0) return undefined;
+  return {
+    limitReached: windows.some((window) => window.usedPercent >= 100),
+    observedAt,
+    windows,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Workspace `.cursor/mcp.json` JSONC expansion (ported from T3 Code)
+// ---------------------------------------------------------------------------
+
+const envTemplatePattern = /\$\{(?:env:([A-Za-z_][A-Za-z0-9_]*)|([^:}]+)(?::-([^}]*))?)\}/gu;
+const workspaceVarPattern =
+  /\$\{(?:workspaceFolder|workspaceFolderBasename|userHome|pathSeparator|\/)\}/u;
+const leadingWorkspaceVarPattern = /^\$\{(?:workspaceFolder|userHome)\}[\\/]/u;
+const scriptInterpreters = new Set(["node", "bun", "tsx", "python", "python3"]);
+
+const WorkspaceMcpConfigSchema = z.object({
+  mcpServers: z.record(
+    z.string(),
+    z.union([
+      z.object({
+        args: z.array(z.string()).optional(),
+        command: z.string(),
+        cwd: z.string().optional(),
+        env: z.record(z.string(), z.string()).optional(),
+        type: z.literal("stdio").optional(),
+      }),
+      z.object({
+        headers: z.record(z.string(), z.string()).optional(),
+        type: z.enum(["http", "sse"]).optional(),
+        url: z.string(),
+      }),
+    ]),
+  ),
+});
+
+function stripJsonCommentsAndTrailingCommas(text: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] ?? "";
+    const next = text[i + 1] ?? "";
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < text.length && text[i] !== "\n") i += 1;
+      if (i < text.length) out += "\n";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i += 1;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out.replace(/,\s*([}\]])/gu, "$1");
+}
+
+function parseJsonc(text: string): unknown {
+  try {
+    return JSON.parse(stripJsonCommentsAndTrailingCommas(text)) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function expandJsonVariables(value: unknown, resolve: (input: string) => string): unknown {
+  if (typeof value === "string") return resolve(value);
+  if (Array.isArray(value)) return value.map((item) => expandJsonVariables(item, resolve));
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, expandJsonVariables(v, resolve)]),
     );
-    if (unknownOption) throw cursorUnsupportedOption(requested, unknownOption);
-    assertLegacyCursorOptionTypes(requested, selection.options);
-    return resolveCursorTuple(base, requested, selection.options);
   }
-  const allowedOptions = new Set(descriptors.map((option) => option.id));
-  const unknownOption = Object.keys(selection.options).find(
-    (option) => !allowedOptions.has(option),
+  return value;
+}
+
+function needsWorkspaceExpansion(rawServer: unknown): boolean {
+  if (
+    typeof rawServer !== "object" ||
+    rawServer === null ||
+    "envFile" in rawServer ||
+    "enabledTools" in rawServer
+  ) {
+    return false;
+  }
+  const record = rawServer as Record<string, unknown>;
+  const command = typeof record.command === "string" ? record.command : undefined;
+  const cwd = typeof record.cwd === "string" ? record.cwd : undefined;
+  const args = Array.isArray(record.args) ? record.args : undefined;
+  if ([command, cwd].some((val) => typeof val === "string" && workspaceVarPattern.test(val))) {
+    return true;
+  }
+  if (
+    command &&
+    scriptInterpreters.has(command.replace(/^.*[\\/]/u, "").replace(/\.exe$/iu, "")) &&
+    args &&
+    typeof args[0] === "string" &&
+    leadingWorkspaceVarPattern.test(args[0])
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function cursorWorkspaceSlug(workspacePath: string): string {
+  return workspacePath
+    .replace(/[^a-zA-Z0-9]/gu, "-")
+    .replace(/-+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+}
+
+/**
+ * Reads `.cursor/mcp.json` entries that need workspace-variable expansion (which
+ * `@cursor/sdk` itself does not expand for inline stdio servers) while respecting
+ * `mcp-disabled.json` and only reading project `.cursor/mcp.json` when
+ * `includeProject` is true (`full-access`).
+ */
+export async function readCursorWorkspaceMcpServers(
+  workspaceRoot: string,
+  environment: Readonly<Record<string, string>>,
+  options: { readonly includeProject: boolean },
+): Promise<Record<string, McpServerConfig>> {
+  const userHome = environment.HOME?.trim() || environment.USERPROFILE?.trim() || homedir();
+  const dataDir = environment.CURSOR_DATA_DIR?.trim() || join(userHome, ".cursor");
+  const disabledPath = join(
+    dataDir,
+    "projects",
+    cursorWorkspaceSlug(workspaceRoot),
+    "mcp-disabled.json",
   );
-  if (unknownOption) throw cursorUnsupportedOption(requested, unknownOption);
-  const variant = optionString(selection.options.variant);
-  if (variant !== undefined) {
-    const exact = base.variants.find((candidate) => candidate.id === variant);
-    if (exact) return exact.id;
-    throw new OpensteerError({
-      code: "bad_request",
-      message: `Cursor does not offer the variant ${variant} for ${requested}`,
-    });
+  let disabled: Set<string> | undefined;
+  const loadDisabled = async (): Promise<Set<string>> => {
+    if (disabled !== undefined) return disabled;
+    try {
+      const raw = JSON.parse(await readFile(disabledPath, "utf8")) as unknown;
+      disabled = Array.isArray(raw)
+        ? new Set(raw.filter((item): item is string => typeof item === "string"))
+        : new Set();
+    } catch {
+      disabled = new Set();
+    }
+    return disabled;
+  };
+
+  const builtinVars = new Map<string, string>([
+    ["workspaceFolder", workspaceRoot],
+    ["workspaceFolderBasename", basename(workspaceRoot)],
+    ["userHome", userHome],
+    ["pathSeparator", sep],
+    ["/", sep],
+  ]);
+  const resolveVar = (input: string): string =>
+    input.replace(
+      envTemplatePattern,
+      (
+        full,
+        envName: string | undefined,
+        varName: string | undefined,
+        fallback: string | undefined,
+      ) => {
+        if (envName !== undefined) return environment[envName] ?? "";
+        if (varName !== undefined) {
+          return builtinVars.get(varName) ?? environment[varName] ?? fallback ?? full;
+        }
+        return full;
+      },
+    );
+
+  const candidates = [
+    ...(options.includeProject ? [join(workspaceRoot, ".cursor", "mcp.json")] : []),
+    join(userHome, ".cursor", "mcp.json"),
+  ];
+  const seen = new Set<string>();
+  const servers: Record<string, McpServerConfig> = {};
+
+  for (const configPath of candidates) {
+    let rawText: string;
+    try {
+      rawText = await readFile(configPath, "utf8");
+    } catch {
+      continue;
+    }
+    const rawDoc = parseJsonc(rawText);
+    if (typeof rawDoc !== "object" || rawDoc === null || !("mcpServers" in rawDoc)) continue;
+    const rawServers = (rawDoc as { mcpServers?: unknown }).mcpServers;
+    if (typeof rawServers !== "object" || rawServers === null) continue;
+    const expanded = WorkspaceMcpConfigSchema.safeParse(expandJsonVariables(rawDoc, resolveVar));
+    if (!expanded.success) continue;
+
+    for (const [name, config] of Object.entries(expanded.data.mcpServers)) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      if (
+        "command" in config &&
+        !name.startsWith("plugin-") &&
+        needsWorkspaceExpansion((rawServers as Record<string, unknown>)[name])
+      ) {
+        if ((await loadDisabled()).has(name)) continue;
+        servers[name] = {
+          ...(config.args ? { args: config.args } : {}),
+          command: config.command,
+          cwd: config.cwd ?? workspaceRoot,
+          ...(config.env ? { env: config.env } : {}),
+          type: "stdio",
+        };
+      }
+    }
   }
-  if (selection.options.variant !== undefined) {
-    throw cursorInvalidOptionValue(requested, "variant");
+  return servers;
+}
+
+/**
+ * Sniffs common raster image MIME types from magic bytes so mislabeled file
+ * extensions never trigger provider invalid-argument errors.
+ */
+export function sniffImageMimeType(bytes: Uint8Array): string | undefined {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return "image/png";
   }
-  for (const descriptor of descriptors) {
-    if (!(descriptor.id in selection.options)) continue;
-    const value = selection.options[descriptor.id];
-    const valid =
-      descriptor.type === "toggle"
-        ? typeof value === "boolean"
-        : typeof value === "string" &&
-          descriptor.values.some((candidate) => candidate.value === value);
-    if (!valid) throw cursorInvalidOptionValue(requested, descriptor.id);
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
   }
-  return resolveCursorTuple(base, requested, selection.options);
-}
-
-function resolveCursorTuple(
-  base: CursorModelBase,
-  requested: string,
-  options: Readonly<Record<string, unknown>>,
-): string {
-  const effort =
-    optionString(options.effort) ?? base.defaultVariant.effort ?? cursorDefaultEffortValue;
-  const thinking = optionBoolean(options.thinking) ?? base.defaultVariant.thinking;
-  const fast = optionBoolean(options.fast) ?? base.defaultVariant.fast;
-  const match = base.variants.find(
-    (variant) =>
-      (variant.effort ?? cursorDefaultEffortValue) === effort &&
-      variant.thinking === thinking &&
-      variant.fast === fast,
-  );
-  if (!match) {
-    throw new OpensteerError({
-      code: "bad_request",
-      message: `Cursor does not offer ${requested} with reasoning ${effort}, thinking ${String(thinking)}, fast ${String(fast)}`,
-    });
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
+    return "image/gif";
   }
-  return match.id;
-}
-
-function assertLegacyCursorOptionTypes(
-  requested: string,
-  options: Readonly<Record<string, unknown>>,
-): void {
-  const invalid = ["effort", "thinking", "fast"].find((id) => {
-    const value = options[id];
-    if (value === undefined) return false;
-    return id === "effort"
-      ? typeof value !== "string" || value.length === 0
-      : typeof value !== "boolean";
-  });
-  if (invalid) throw cursorInvalidOptionValue(requested, invalid);
-}
-
-function cursorUnsupportedOption(requested: string, option: string): OpensteerError {
-  return new OpensteerError({
-    code: "bad_request",
-    message: `Cursor does not offer the option ${option} for ${requested}`,
-  });
-}
-
-function cursorInvalidOptionValue(requested: string, option: string): OpensteerError {
-  return new OpensteerError({
-    code: "bad_request",
-    message: `Cursor does not accept the value of option ${option} for ${requested}`,
-  });
-}
-
-function optionString(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-function optionBoolean(value: unknown): boolean | undefined {
-  return typeof value === "boolean" ? value : undefined;
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  return undefined;
 }

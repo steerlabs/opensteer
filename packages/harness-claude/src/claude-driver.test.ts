@@ -369,7 +369,7 @@ describe("Claude Agent SDK harness", () => {
     expect(catalog.setupMethods?.map(({ methodId }) => methodId)).toEqual(
       process.platform === "darwin"
         ? ["claude-api-key"]
-        : ["claude-subscription", "claude-api-key"],
+        : ["claude-subscription", "claude-console", "claude-sso", "claude-api-key"],
     );
   });
 
@@ -568,10 +568,14 @@ describe("Claude Agent SDK harness", () => {
     expect(sdk.calls[0]?.options).toMatchObject({
       effort: "xhigh",
       model: "claude-opus-5[1m]",
-      settings: { fastMode: true },
+      settings: { fastMode: true, precomputeCompactionEnabled: false, showThinkingSummaries: true },
+      thinking: { type: "adaptive", display: "summarized" },
     });
     expect(sdk.calls[1]?.options.effort).toBeUndefined();
-    expect(sdk.calls[1]?.options.settings).toEqual({});
+    expect(sdk.calls[1]?.options.settings).toEqual({
+      precomputeCompactionEnabled: false,
+      showThinkingSummaries: true,
+    });
   });
 
   it("leaves runtime resolution to the SDK and enables no Claude sandbox for a private profile", async () => {
@@ -1858,7 +1862,10 @@ describe("Claude Agent SDK harness", () => {
       expect(options?.canUseTool).toBeTypeOf("function");
       // The person's own allow rules and hooks decide alongside the access mode.
       expect(options?.hooks).toBeUndefined();
-      expect(options?.settings).toEqual({});
+      expect(options?.settings).toEqual({
+        precomputeCompactionEnabled: false,
+        showThinkingSummaries: true,
+      });
       await session.stop();
       await adapter.close();
     },
@@ -4882,7 +4889,11 @@ describe("Claude Code sources", () => {
     }).inspect({ ...inspection, sourceId: "anthropic" });
     expect(subscription).toMatchObject({
       workerEligibility: { allowed: true },
-      setupMethods: [expect.objectContaining({ methodId: "claude-subscription" })],
+      setupMethods: [
+        expect.objectContaining({ methodId: "claude-subscription" }),
+        expect.objectContaining({ methodId: "claude-console" }),
+        expect.objectContaining({ methodId: "claude-sso" }),
+      ],
       connections: [expect.objectContaining({ authKind: "subscription" })],
       status: "ready",
     });
@@ -4993,6 +5004,135 @@ describe("Claude Code sources", () => {
     await session.stop();
     await observer.done;
     await adapter.close();
+  });
+
+  it("strips ambient proxy URLs and foreign cloud variables from isolated Anthropic profiles", async () => {
+    const directory = await temporaryDirectory();
+    const providerHome = join(directory, "isolated-claude");
+    await mkdir(providerHome, { recursive: true });
+    const providerState = {
+      ...testProviderState(providerHome, "isolated"),
+      continuationKey: "isolated:anthropic",
+    };
+    const sdk = new FakeSdk(
+      () => scriptedQuery([]),
+      [{ description: "Sonnet", displayName: "Claude Sonnet 4.6", value: "claude-sonnet-4-6" }],
+      { apiKeySource: "ANTHROPIC_API_KEY", apiProvider: "firstParty", subscriptionType: "none" },
+    );
+    const driver = new ClaudeHarnessDriver({ executable: fakeClaudeExecutable, sdk });
+    const auth = await driver.authenticate(
+      {
+        config: {},
+        environment: {},
+        providerState,
+        signal: AbortSignal.timeout(5_000),
+        sourceId: "anthropic",
+        workingDirectory: directory,
+      },
+      { methodId: "claude-api-key" },
+    );
+    expect(auth.status).toBe("pending");
+    if (auth.status === "pending") {
+      await auth.submit?.("sk-ant-isolated-secret");
+      await auth.result;
+    }
+
+    const inspected = await driver.inspect({
+      config: {},
+      environment: {
+        ANTHROPIC_BASE_URL: "https://ambient-proxy.invalid",
+        ANTHROPIC_AUTH_TOKEN: "ambient-proxy-token",
+        AWS_PROFILE: "ambient-aws",
+        AWS_REGION: "us-west-2",
+        ANTHROPIC_FOUNDRY_BASE_URL: "https://ambient.foundry.invalid",
+      },
+      providerState,
+      signal: AbortSignal.timeout(5_000),
+      sourceId: "anthropic",
+      workingDirectory: directory,
+    });
+    expect(inspected.status).toBe("ready");
+    const capturedEnv = sdk.inspections.at(-1)?.env;
+    expect(capturedEnv?.ANTHROPIC_API_KEY).toBe("sk-ant-isolated-secret");
+    expect(capturedEnv?.ANTHROPIC_BASE_URL).toBeUndefined();
+    expect(capturedEnv?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+    expect(capturedEnv?.AWS_PROFILE).toBeUndefined();
+    expect(capturedEnv?.AWS_REGION).toBeUndefined();
+    expect(capturedEnv?.ANTHROPIC_FOUNDRY_BASE_URL).toBeUndefined();
+  });
+
+  it("reports api-key authKind and logoutSupported for an isolated Foundry profile with a stored key", async () => {
+    const directory = await temporaryDirectory();
+    const providerHome = join(directory, "isolated-foundry");
+    await mkdir(providerHome, { recursive: true });
+    const providerState = {
+      ...testProviderState(providerHome, "isolated"),
+      continuationKey: "isolated:foundry",
+    };
+    const sdk = new FakeSdk(
+      () => scriptedQuery([]),
+      [{ description: "Sonnet", displayName: "Claude Sonnet 4.6", value: "claude-sonnet-4-6" }],
+      { apiProvider: "foundry" },
+    );
+    const driver = new ClaudeHarnessDriver({ executable: fakeClaudeExecutable, sdk });
+    const auth = await driver.authenticate(
+      {
+        config: { foundryResource: "contoso-foundry" },
+        environment: {},
+        providerState,
+        signal: AbortSignal.timeout(5_000),
+        sourceId: "foundry",
+        workingDirectory: directory,
+      },
+      { methodId: "claude-api-key" },
+    );
+    expect(auth.status).toBe("pending");
+    if (auth.status === "pending") {
+      await auth.submit?.("foundry-secret-key");
+      await auth.result;
+    }
+
+    const inspected = await driver.inspect({
+      config: { foundryResource: "contoso-foundry" },
+      environment: {},
+      providerState,
+      signal: AbortSignal.timeout(5_000),
+      sourceId: "foundry",
+      workingDirectory: directory,
+    });
+    expect(inspected.status).toBe("ready");
+    if (inspected.status === "ready") {
+      expect(inspected.connections?.[0]).toMatchObject({
+        authKind: "api-key",
+        logoutSupported: true,
+        status: "connected",
+      });
+    }
+    const beforeLogoutEnv = sdk.inspections.at(-1)?.env;
+    expect(beforeLogoutEnv?.CLAUDE_CODE_USE_FOUNDRY).toBe("1");
+    expect(beforeLogoutEnv?.ANTHROPIC_FOUNDRY_API_KEY).toBe("foundry-secret-key");
+
+    await driver.logout({
+      config: { foundryResource: "contoso-foundry" },
+      environment: {},
+      providerState,
+      signal: AbortSignal.timeout(5_000),
+      sourceId: "foundry",
+      workingDirectory: directory,
+    });
+    const afterLogout = await driver.inspect({
+      config: { foundryResource: "contoso-foundry" },
+      environment: {},
+      providerState,
+      signal: AbortSignal.timeout(5_000),
+      sourceId: "foundry",
+      workingDirectory: directory,
+    });
+    expect(sdk.inspections.at(-1)?.env?.ANTHROPIC_FOUNDRY_API_KEY).toBeUndefined();
+    if (afterLogout.status === "ready") {
+      expect(afterLogout.connections?.[0]?.authKind).toBe("cloud-identity");
+      expect(afterLogout.connections?.[0]?.logoutSupported).toBeUndefined();
+    }
   });
 });
 
@@ -6978,7 +7118,11 @@ describe("whose configuration Claude Code starts with", () => {
     const f = await openSession(sdk, { worker: { executable: fakeClaudeExecutable } });
     try {
       await send(f.session, "Hello");
-      expect(sdk.calls[0]?.options.settings).toEqual({ disableAllHooks: true });
+      expect(sdk.calls[0]?.options.settings).toEqual({
+        disableAllHooks: true,
+        precomputeCompactionEnabled: false,
+        showThinkingSummaries: true,
+      });
       expect(sdk.calls[0]?.options.settingSources).toEqual(["user", "project", "local"]);
     } finally {
       await f.adapter.close();
@@ -7023,7 +7167,10 @@ describe("whose configuration Claude Code starts with", () => {
         signal: new AbortController().signal,
       });
       expect(sdk.calls).toHaveLength(1);
-      expect(sdk.calls[0]?.options.settings).toEqual({});
+      expect(sdk.calls[0]?.options.settings).toEqual({
+        precomputeCompactionEnabled: false,
+        showThinkingSummaries: true,
+      });
       expect(received.at(-1)).toEqual(userInput("/compact"));
     } finally {
       await session.stop();
@@ -7090,7 +7237,11 @@ describe("whose configuration Claude Code starts with", () => {
       expect(options.skills).toBeUndefined();
       expect(options.projectConfigRoot).toBeUndefined();
       expect(options.hooks).toBeUndefined();
-      expect(options.settings).toEqual({});
+      expect(options.settings).toEqual({
+        precomputeCompactionEnabled: false,
+        showThinkingSummaries: true,
+      });
+      expect(options.thinking).toEqual({ type: "adaptive", display: "summarized" });
       expect(options.env).not.toHaveProperty("CLAUDE_CODE_DISABLE_AUTO_MEMORY");
       expect(options.env).not.toHaveProperty("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS");
       expect(options.env).not.toHaveProperty("CLAUDE_CODE_DISABLE_WORKFLOWS");

@@ -1410,7 +1410,9 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       }
     });
     const environmentStart = this.#startupStep("user-environment", () =>
-      this.#userEnvironment.resolve(),
+      this.#userEnvironment.refresh
+        ? this.#userEnvironment.refresh()
+        : this.#userEnvironment.resolve(),
     );
     const startComputerUse = () =>
       this.#startupStep("computer-use", async () => {

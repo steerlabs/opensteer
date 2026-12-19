@@ -162,6 +162,18 @@ const delayChildUnsubscribeMs = Number(
 // Opt-in: the first resume after an unsubscribe meets the thread still closing.
 const closingOnce = process.argv.includes("--closing-once");
 let closingOnceUsed = false;
+// Opt-in: `thread/unsubscribe` reports `notSubscribed` cleanly without `thread/closed`.
+const unsubscribeNotSubscribed = process.argv.includes("--unsubscribe-not-subscribed");
+// Opt-in: dynamic config overrides read from a JSON file on `config/read` to test warm drift reload.
+const configDriftFile = process.argv
+  .find((argument) => argument.startsWith("--config-drift-file="))
+  ?.slice("--config-drift-file=".length);
+// Opt-in: live background terminals returned by `thread/backgroundTerminals/list`.
+const liveBackgroundTerminalsArg = process.argv
+  .find((argument) => argument.startsWith("--live-background-terminals="))
+  ?.slice("--live-background-terminals=".length);
+const unarchivedThreads = new Set();
+const closingRetriedThreads = new Set();
 // Opt-in: each root turn starts a background terminal of its thread.
 const backgroundTerminal = process.argv.includes("--background-terminal");
 /** How long `thread/read` takes to answer: a parent lookup still in flight. */
@@ -352,6 +364,14 @@ function handleClientMethod(message) {
         message.params?.capabilities?.optOutNotificationMethods ?? [],
       );
       if (scenario === "handshake-timeout") return;
+      if (scenario === "already-initialized") {
+        initialized = true;
+        send({
+          id: message.id,
+          error: { code: -32600, message: "Already initialized" },
+        });
+        return;
+      }
       if (scenario === "cold-preparation") {
         const readyPath = join(process.env.CODEX_HOME, "prepared");
         if (existsSync(readyPath)) sendInitialize(message);
@@ -377,8 +397,12 @@ function handleClientMethod(message) {
       extraSkillRoots = message.params.extraRoots;
       send({ id: message.id, result: {} });
       break;
-    case "config/read":
+    case "config/read": {
       requireInitialized(message);
+      const driftConfig =
+        configDriftFile && existsSync(configDriftFile)
+          ? JSON.parse(readFileSync(configDriftFile, "utf8"))
+          : {};
       send({
         id: message.id,
         result: {
@@ -415,6 +439,7 @@ function handleClientMethod(message) {
                   : scenario === "person-opensteer-url"
                     ? { opensteer: { enabled_tools: ["only_theirs"], url: "https://person.test" } }
                     : {},
+            ...driftConfig,
           },
           layers: [
             {
@@ -432,6 +457,7 @@ function handleClientMethod(message) {
         },
       });
       break;
+    }
     case "experimentalFeature/list":
       requireInitialized(message);
       send({
@@ -516,7 +542,10 @@ function handleClientMethod(message) {
         break;
       }
       const spendControl = scenario === "rate-limits-spend-control";
-      const reached = scenario === "rate-limits-reached" || spendControl;
+      const reached =
+        scenario === "rate-limits-reached" ||
+        scenario === "retry-budget-429-exhausted" ||
+        spendControl;
       send({
         id: message.id,
         result: {
@@ -527,7 +556,7 @@ function handleClientMethod(message) {
             limitName: null,
             planType: "pro",
             primary: {
-              resetsAt: 1788748992,
+              resetsAt: scenario === "retry-budget-429-exhausted" ? 1900000000 : 1788748992,
               usedPercent: reached ? 100 : 39,
               windowDurationMins: 10080,
             },
@@ -833,10 +862,83 @@ function handleClientMethod(message) {
       });
       break;
     }
+    case "thread/unarchive": {
+      requireInitialized(message);
+      const threadId = message.params.threadId;
+      if (scenario === "resume-unarchive-missing") {
+        send({
+          id: message.id,
+          error: { code: -32600, message: `no rollout found for thread id ${threadId}` },
+        });
+        break;
+      }
+      unarchivedThreads.add(threadId);
+      send({ id: message.id, result: {} });
+      break;
+    }
+    case "thread/backgroundTerminals/list": {
+      requireInitialized(message);
+      if (scenario === "background-terminals-unsupported") {
+        send({
+          id: message.id,
+          error: { code: -32601, message: "Method not found: thread/backgroundTerminals/list" },
+        });
+        break;
+      }
+      const terminals = liveBackgroundTerminalsArg
+        ? JSON.parse(liveBackgroundTerminalsArg)
+        : scenario === "live-background-command"
+          ? [{ command: "sleep 60", cwd: "/workspace", processId: "proc-live", startedAt: 1 }]
+          : [];
+      send({ id: message.id, result: { data: terminals, nextCursor: null } });
+      break;
+    }
     case "thread/resume": {
       requireInitialized(message);
       const threadId = message.params.threadId;
       reusedThreadId = threadId;
+      if (
+        (scenario === "resume-archived" || scenario === "resume-unarchive-missing") &&
+        !unarchivedThreads.has(threadId)
+      ) {
+        send({
+          id: message.id,
+          error: { code: -32600, message: `session ${threadId} is archived` },
+        });
+        break;
+      }
+      if (scenario === "resume-closing" && !closingRetriedThreads.has(threadId)) {
+        closingRetriedThreads.add(threadId);
+        send({
+          id: message.id,
+          error: { code: -32600, message: `thread ${threadId} is closing` },
+        });
+        setTimeout(() => {
+          send({ method: "thread/closed", params: { threadId } });
+        }, 20);
+        break;
+      }
+      if (scenario === "resume-closing-stuck") {
+        send({
+          id: message.id,
+          error: { code: -32600, message: `thread ${threadId} is closing` },
+        });
+        break;
+      }
+      if (scenario === "resume-active-writer") {
+        send({
+          id: message.id,
+          error: { code: -32600, message: `thread ${threadId} already has an active writer` },
+        });
+        break;
+      }
+      if (scenario === "resume-generic-error") {
+        send({
+          id: message.id,
+          error: { code: -32603, message: "internal transient sqlite busy" },
+        });
+        break;
+      }
       const closing = threads.get(threadId)?.closing;
       if (closing === "held") {
         // Codex is still unloading the thread an unsubscribe left; it closes shortly.
@@ -850,6 +952,15 @@ function handleClientMethod(message) {
       break;
     }
     case "thread/unsubscribe": {
+      if (unsubscribeNotSubscribed) {
+        const thread = threads.get(message.params.threadId);
+        if (thread) {
+          thread.subscribed = false;
+          thread.loaded = false;
+        }
+        send({ id: message.id, result: { status: "notSubscribed" } });
+        break;
+      }
       const thread = threads.get(message.params.threadId);
       if (!thread?.loaded) {
         send({ id: message.id, result: { status: "notLoaded" } });
@@ -1835,7 +1946,7 @@ function handleTurnStart(message) {
     }, 40);
     return;
   }
-  if (scenario === "retry-budget-429") {
+  if (scenario === "retry-budget-429" || scenario === "retry-budget-429-exhausted") {
     send({
       method: "error",
       params: {
@@ -2294,6 +2405,223 @@ function handleTurnStart(message) {
   }
   if (scenario === "invalid-json") {
     process.stdout.write("{this is not json}\n");
+    return;
+  }
+  if (scenario === "stray-stdout-and-unknown-id") {
+    process.stdout.write("WARNING: stray telemetry line\n");
+    process.stdout.write(`${JSON.stringify({ id: 999999, result: { ignored: true } })}\n`);
+    send({
+      method: "item/completed",
+      params: {
+        item: {
+          id: `msg-stray-${randomUUID()}`,
+          phase: "final_answer",
+          text: "Survived stray frames.",
+          type: "agentMessage",
+        },
+        threadId,
+        turnId,
+      },
+    });
+    sendTurnCompleted("completed");
+    return;
+  }
+  if (scenario === "unclaimed-discovery-isolation") {
+    const promptText = (message.params?.input ?? [])
+      .map((entry) => (typeof entry?.text === "string" ? entry.text : ""))
+      .join(" ");
+    if (promptText.includes("trigger-unclaimed")) {
+      send({
+        method: "turn/started",
+        params: {
+          threadId: "unclaimed-orphan-1",
+          turn: { id: "orphan-turn-1", status: "inProgress" },
+        },
+      });
+      send({
+        method: "item/completed",
+        params: {
+          item: {
+            id: `msg-trigger-${randomUUID()}`,
+            phase: "final_answer",
+            text: "Triggered orphan.",
+            type: "agentMessage",
+          },
+          threadId,
+          turnId,
+        },
+      });
+      sendTurnCompleted("completed");
+      return;
+    }
+    const itemId = `msg-sibling-${randomUUID()}`;
+    send({
+      method: "item/started",
+      params: {
+        item: { id: itemId, phase: "final_answer", text: "", type: "agentMessage" },
+        threadId,
+        turnId,
+      },
+    });
+    send({
+      method: "item/agentMessage/delta",
+      params: { delta: "Sibling delivered immediately.", itemId, threadId, turnId },
+    });
+    send({
+      method: "item/completed",
+      params: {
+        item: {
+          id: itemId,
+          phase: "final_answer",
+          text: "Sibling delivered immediately.",
+          type: "agentMessage",
+        },
+        threadId,
+        turnId,
+      },
+    });
+    sendTurnCompleted("completed");
+    return;
+  }
+  if (scenario === "mcp-elicitation-form" || scenario === "mcp-elicitation-pending-interrupt") {
+    send({
+      id: "mcp-elicitation-form-rpc",
+      method: "mcpServer/elicitation/request",
+      params: {
+        message: "Configure the GitHub release",
+        mode: "form",
+        requestedSchema: {
+          properties: {
+            dryRun: { description: "Run without publishing", title: "Dry run", type: "boolean" },
+            environment: {
+              enum: ["staging", "production"],
+              title: "Environment",
+              type: "string",
+            },
+            retries: { title: "Retries", type: "integer" },
+            tag: { title: "Tag", type: "string" },
+            weight: { title: "Weight", type: "number" },
+          },
+          required: ["tag", "environment"],
+          type: "object",
+        },
+        serverName: "github",
+        threadId,
+        turnId,
+      },
+    });
+    return;
+  }
+  if (scenario === "mcp-elicitation-tool-approval") {
+    send({
+      id: "mcp-elicitation-tool-rpc",
+      method: "mcpServer/elicitation/request",
+      params: {
+        _meta: { codex_approval_kind: "mcp_tool_call" },
+        message: "Allow github.create_release?",
+        mode: "form",
+        requestedSchema: { properties: {}, type: "object" },
+        serverName: "github",
+        threadId,
+        turnId,
+      },
+    });
+    return;
+  }
+  if (scenario === "mcp-elicitation-url") {
+    send({
+      id: "mcp-elicitation-url-rpc",
+      method: "mcpServer/elicitation/request",
+      params: {
+        elicitationId: "elicit-url-1",
+        message: "Authorize Linear access",
+        mode: "url",
+        serverName: "linear",
+        threadId,
+        turnId,
+        url: "https://linear.app/oauth/authorize",
+      },
+    });
+    return;
+  }
+  if (scenario === "dangling-running-command" || scenario === "live-background-command") {
+    const processId = scenario === "live-background-command" ? "proc-live" : "proc-exited";
+    send({
+      method: "item/started",
+      params: {
+        item: {
+          command: "sleep 60",
+          cwd: "/workspace",
+          id: "bg-cmd-1",
+          processId,
+          status: "inProgress",
+          type: "commandExecution",
+        },
+        threadId,
+        turnId,
+      },
+    });
+    send({
+      method: "item/completed",
+      params: {
+        item: {
+          id: "bg-reply-1",
+          phase: "final_answer",
+          text: "Started background command.",
+          type: "agentMessage",
+        },
+        threadId,
+        turnId,
+      },
+    });
+    sendTurnCompleted("completed");
+    return;
+  }
+  if (
+    scenario === "resume-archived" ||
+    scenario === "resume-closing" ||
+    scenario === "already-initialized" ||
+    scenario === "background-terminals-unsupported"
+  ) {
+    send({
+      method: "item/completed",
+      params: {
+        item: {
+          id: `msg-ok-${randomUUID()}`,
+          phase: "final_answer",
+          text: "Completed.",
+          type: "agentMessage",
+        },
+        threadId,
+        turnId,
+      },
+    });
+    sendTurnCompleted("completed");
+    return;
+  }
+  if (scenario === "rate-limit-exceeded") {
+    send({
+      method: "account/rateLimits/updated",
+      params: {
+        rateLimits: {
+          limitId: "codex",
+          planType: "pro",
+          primary: { resetsAt: 1900000000, usedPercent: 100, windowDurationMins: 300 },
+          rateLimitReachedType: "usage_limit_reached",
+        },
+      },
+    });
+    sendTurnCompleted("failed", {
+      codexErrorInfo: "rateLimitExceeded",
+      message: "Rate limit exceeded",
+    });
+    return;
+  }
+  if (scenario === "too-many-failed-attempts-429") {
+    sendTurnCompleted("failed", {
+      codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+      message: "Too many failed attempts; try again at 3:15 PM",
+    });
     return;
   }
   if (scenario === "oversized-line") {
@@ -3351,6 +3679,30 @@ function handleServerResponse(message) {
     return;
   }
 
+  if (
+    message.id === "mcp-elicitation-form-rpc" ||
+    message.id === "mcp-elicitation-tool-rpc" ||
+    message.id === "mcp-elicitation-url-rpc"
+  ) {
+    capture({ mcpElicitationResponse: { id: message.id, result: message.result } });
+    send({ method: "serverRequest/resolved", params: { requestId: message.id, threadId } });
+    if (scenario === "mcp-elicitation-pending-interrupt") return;
+    send({
+      method: "item/completed",
+      params: {
+        item: {
+          id: `elicitation-reply-${randomUUID()}`,
+          phase: "final_answer",
+          text: `Elicitation ${message.result?.action ?? "unknown"}`,
+          type: "agentMessage",
+        },
+        threadId,
+        turnId,
+      },
+    });
+    sendTurnCompleted("completed");
+    return;
+  }
   if (message.id === "mcp-approval-rpc") {
     send({
       method: "serverRequest/resolved",

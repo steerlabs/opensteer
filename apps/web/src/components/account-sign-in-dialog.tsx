@@ -9,7 +9,7 @@ import type { HarnessSetupMethod, HostApiCommandInput } from "@opensteer/protoco
 import { copyText } from "@opensteer/shared/clipboard";
 import { Dialog } from "./dialog.js";
 import { ExternalLink } from "./external-link.js";
-import { Icon } from "./icon.js";
+import { Icon, type IconName } from "./icon.js";
 
 const copiedDwellMs = 2_000;
 
@@ -28,9 +28,14 @@ export interface AddHarnessAccount {
 
 type PendingView = Extract<HarnessAuthenticationView, { readonly kind: "pending" }>;
 
-function alternativeLabel(method: HarnessSetupMethod): string {
-  return method.kind === "secret-input" ? "Use an API key instead" : `Use ${method.label} instead`;
-}
+const methodIcons = {
+  "browser-code": "globe",
+  "device-code": "devices",
+  "local-import": "download",
+  "secret-input": "key",
+} as const satisfies Record<HarnessSetupMethod["kind"], IconName>;
+
+type CopyState = "idle" | "copied" | "failed";
 
 /**
  * Every way into an AI account, drawn from one flow: a code to enter, a page
@@ -67,36 +72,43 @@ export function AccountSignInDialog({
   const pending = view?.kind === "pending" ? view : null;
   const code = pending && pending.inputPrompt === undefined ? pending.userCode : null;
 
-  const [choosing, setChoosing] = useState(false);
   const [here, setHere] = useState(false);
   const [useHomeBrowser, setUseHomeBrowser] = useState(false);
   const [opened, setOpened] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
   const [value, setValue] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
+  const [secretShown, setSecretShown] = useState(false);
+  const [copy, setCopy] = useState<CopyState>("idle");
+  const [linkCopy, setLinkCopy] = useState<CopyState>("idle");
   const codeRef = useRef<HTMLElement | null>(null);
   const primaryRef = useRef<HTMLAnchorElement | null>(null);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const linkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const methodId = signingIn?.methodId ?? null;
   useEffect(() => {
-    setChoosing(false);
     setHere(false);
     setUseHomeBrowser(false);
     setOpened(false);
     setOpenError(null);
+    setSecretShown(false);
     setValue("");
   }, [methodId]);
   useEffect(() => {
     setCopy("idle");
   }, [code]);
+  const link = pending?.verificationUrl ?? null;
+  useEffect(() => {
+    setLinkCopy("idle");
+  }, [link]);
   useEffect(() => {
     if (pending && !opened) primaryRef.current?.focus({ preventScroll: true });
   }, [pending === null, opened]);
   useEffect(
     () => () => {
       if (copiedTimer.current !== null) clearTimeout(copiedTimer.current);
+      if (linkTimer.current !== null) clearTimeout(linkTimer.current);
     },
     [],
   );
@@ -124,6 +136,23 @@ export function AccountSignInDialog({
       }
     });
   };
+  /** For a browser this dialog cannot open: another profile, or another device. */
+  const copyLink = (onCopied?: () => void) =>
+    link === null ? null : (
+      <CopyLink
+        copy={linkCopy}
+        onCopy={() =>
+          void copyText(link).then((copied) => {
+            if (linkTimer.current !== null) clearTimeout(linkTimer.current);
+            setLinkCopy(copied ? "copied" : "failed");
+            if (!copied) return;
+            linkTimer.current = setTimeout(() => setLinkCopy("idle"), copiedDwellMs);
+            onCopied?.();
+          })
+        }
+        url={link}
+      />
+    );
   const submit = () => {
     if (!pending || value.length === 0 || submitting) return;
     setSubmitting(true);
@@ -158,24 +187,14 @@ export function AccountSignInDialog({
       Cancel
     </button>
   );
-  const otherMethods =
-    signingIn?.methods.filter((candidate) => candidate.methodId !== signingIn.methodId) ?? [];
-  const onlyMethod = !onOtherSources && otherMethods.length === 1 ? otherMethods[0] : undefined;
-  const alternatives = onlyMethod ? (
+  const methods = signingIn?.methods ?? [];
+  const otherProvider = onOtherSources ? (
     <button
       className="btn btn--ghost account-sign-in__alternative"
-      onClick={() => flow.chooseMethod(onlyMethod.methodId)}
+      onClick={onOtherSources}
       type="button"
     >
-      {alternativeLabel(onlyMethod)}
-    </button>
-  ) : otherMethods.length > 0 || onOtherSources ? (
-    <button
-      className="btn btn--ghost account-sign-in__alternative"
-      onClick={() => setChoosing(true)}
-      type="button"
-    >
-      Other ways to sign in
+      Another provider
     </button>
   ) : null;
 
@@ -183,45 +202,7 @@ export function AccountSignInDialog({
   let footer: ReactNode = cancel;
   const failure = signingIn?.error ?? (view?.kind === "failed" ? view.detail : null);
 
-  if (choosing && (signingIn || state.kind === "preparing")) {
-    footer = (
-      <>
-        <button className="btn btn--ghost" onClick={() => setChoosing(false)} type="button">
-          Back
-        </button>
-        {cancel}
-      </>
-    );
-    body = (
-      <div aria-label="Other ways to sign in" className="settings-choice-group" role="group">
-        {otherMethods.map((candidate) => (
-          <button
-            className="settings-choice settings-choice--button"
-            key={candidate.methodId}
-            onClick={() => flow.chooseMethod(candidate.methodId)}
-            type="button"
-          >
-            <span className="settings-choice__copy">
-              <span className="settings-choice__title">{candidate.label}</span>
-            </span>
-            <Icon name="chevron-right" />
-          </button>
-        ))}
-        {onOtherSources ? (
-          <button
-            className="settings-choice settings-choice--button"
-            onClick={onOtherSources}
-            type="button"
-          >
-            <span className="settings-choice__copy">
-              <span className="settings-choice__title">Another provider</span>
-            </span>
-            <Icon name="chevron-right" />
-          </button>
-        ) : null}
-      </div>
-    );
-  } else if (state.kind === "finishing") {
+  if (state.kind === "finishing") {
     footer = null;
     body = <Status>Signed in. Finishing up…</Status>;
   } else if (state.kind === "duplicate") {
@@ -261,7 +242,7 @@ export function AccountSignInDialog({
   } else if (failure !== null && !pending) {
     footer = (
       <>
-        {alternatives}
+        {otherProvider}
         {cancel}
         <button className="btn btn--primary" onClick={() => flow.retry()} type="button">
           Try again
@@ -283,7 +264,7 @@ export function AccountSignInDialog({
     const placeholder = method.inputPlaceholder;
     footer = (
       <>
-        {alternatives}
+        {otherProvider}
         {cancel}
         <button
           className="btn btn--primary"
@@ -309,21 +290,40 @@ export function AccountSignInDialog({
             {failure}
           </div>
         ) : null}
-        <label className="field">
-          <span className="field__label">{pending?.inputPrompt ?? method.inputLabel}</span>
-          <input
-            autoComplete="off"
-            autoFocus
-            className="text-input"
-            disabled={submitting}
-            onChange={(event) => setValue(event.target.value)}
-            spellCheck={false}
-            type="password"
-            value={value}
-            {...(placeholder ? { placeholder } : {})}
-          />
-          <span className="field__hint">Stored only on {whereLabel}.</span>
-        </label>
+        <div className="field">
+          <label className="field__label" htmlFor="account-sign-in-secret">
+            {pending?.inputPrompt ?? method.inputLabel}
+          </label>
+          <span className="account-sign-in__secret">
+            <input
+              aria-describedby="account-sign-in-secret-hint"
+              autoCapitalize="off"
+              autoComplete="off"
+              autoFocus
+              className="text-input"
+              disabled={submitting}
+              id="account-sign-in-secret"
+              onChange={(event) => setValue(event.target.value)}
+              spellCheck={false}
+              type={secretShown ? "text" : "password"}
+              value={value}
+              {...(placeholder ? { placeholder } : {})}
+            />
+            <button
+              aria-label="Show what you typed"
+              aria-pressed={secretShown}
+              className="icon-btn icon-btn--small eye-toggle"
+              onClick={() => setSecretShown(!secretShown)}
+              title={secretShown ? "Hide" : "Show"}
+              type="button"
+            >
+              <Icon name="eye" />
+            </button>
+          </span>
+          <span className="field__hint" id="account-sign-in-secret-hint">
+            Stored only on {whereLabel}.
+          </span>
+        </div>
       </form>
     );
   } else if (pending && code !== null) {
@@ -333,6 +333,7 @@ export function AccountSignInDialog({
         codeRef={codeRef}
         copy={copy}
         failure={failure}
+        link={copyLink()}
         onCopy={() => copyCode(code)}
         opened={opened}
         openError={openError}
@@ -341,7 +342,7 @@ export function AccountSignInDialog({
     );
     footer = (
       <>
-        {alternatives}
+        {otherProvider}
         {cancel}
         {failure !== null ? (
           <button className="btn btn--primary" onClick={() => flow.retry()} type="button">
@@ -363,7 +364,7 @@ export function AccountSignInDialog({
     const busy = relay.status === "active" || relay.status === "submitting";
     footer = (
       <>
-        {alternatives}
+        {otherProvider}
         {cancel}
         {relay.status === "failed" ? (
           <>
@@ -408,6 +409,8 @@ export function AccountSignInDialog({
         ) : relay.status === "active" && failure === null ? (
           <>
             <Status>Waiting for you to finish in your browser…</Status>
+            {/* This device is listening, so the copied link still finishes by itself here. */}
+            {copyLink()}
             <button
               className="btn btn--ghost btn--small account-sign-in__fallback"
               onClick={() => setHere(true)}
@@ -416,7 +419,10 @@ export function AccountSignInDialog({
               Didn’t finish automatically? Paste code or link
             </button>
           </>
-        ) : null}
+        ) : (
+          // Opened elsewhere, the page cannot come back by itself; its answer is pasted.
+          copyLink(() => setHere(true))
+        )}
       </div>
     );
   } else if (pending && signingIn?.homeBrowser && onShowTab && !here) {
@@ -430,7 +436,7 @@ export function AccountSignInDialog({
     };
     footer = (
       <>
-        {alternatives}
+        {otherProvider}
         {cancel}
         {/* One way in from here: that computer's browser. This device is offered only once
             that browser could not open the page, to paste back where it lands. */}
@@ -460,12 +466,13 @@ export function AccountSignInDialog({
             {failure ?? homeBrowser.error}
           </div>
         ) : null}
+        {copyLink(() => setHere(true))}
       </div>
     );
   } else if (pending && signingIn?.isLocalLoopback && pending.verificationUrl && !here) {
     footer = (
       <>
-        {alternatives}
+        {otherProvider}
         {cancel}
         {failure !== null ? (
           <button className="btn" onClick={() => flow.retry()} type="button">
@@ -490,6 +497,7 @@ export function AccountSignInDialog({
         {opened && failure === null ? (
           <Status>Waiting for you to finish in your browser…</Status>
         ) : null}
+        {copyLink(() => setOpened(true))}
         {opened || failure !== null ? (
           <button
             className="btn btn--ghost btn--small account-sign-in__fallback"
@@ -504,7 +512,7 @@ export function AccountSignInDialog({
   } else if (pending) {
     footer = (
       <>
-        {alternatives}
+        {otherProvider}
         {cancel}
         {failure !== null ? (
           <button className="btn" onClick={() => flow.retry()} type="button">
@@ -543,6 +551,7 @@ export function AccountSignInDialog({
             {failure ?? openError}
           </div>
         ) : null}
+        {copyLink(() => setOpened(true))}
         <label className="field">
           <span className="field__label">{pending.inputPrompt}</span>
           <input
@@ -555,13 +564,22 @@ export function AccountSignInDialog({
             value={value}
           />
         </label>
+        {here ? (
+          <button
+            className="btn btn--ghost btn--small account-sign-in__fallback"
+            onClick={() => setHere(false)}
+            type="button"
+          >
+            Back to automatic sign-in
+          </button>
+        ) : null}
       </form>
     );
   } else {
     if (signingIn) {
       footer = (
         <>
-          {alternatives}
+          {otherProvider}
           {cancel}
         </>
       );
@@ -586,7 +604,26 @@ export function AccountSignInDialog({
       onClose={onClose}
       title={title}
     >
-      <div className="account-sign-in">{body}</div>
+      <div className="account-sign-in">
+        {methods.length > 1 ? (
+          <div aria-label="Sign in with" className="account-sign-in__methods" role="group">
+            {methods.map((candidate) => (
+              <button
+                aria-pressed={candidate.methodId === methodId}
+                key={candidate.methodId}
+                onClick={() => {
+                  if (candidate.methodId !== methodId) flow.chooseMethod(candidate.methodId);
+                }}
+                type="button"
+              >
+                <Icon name={methodIcons[candidate.kind]} />
+                {candidate.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {body}
+      </div>
     </Dialog>
   );
 }
@@ -600,11 +637,46 @@ function Status({ children }: { readonly children: ReactNode }) {
   );
 }
 
+function CopyLink({
+  copy,
+  onCopy,
+  url,
+}: {
+  readonly copy: CopyState;
+  readonly onCopy: () => void;
+  readonly url: string;
+}) {
+  return (
+    <div className="account-sign-in__link">
+      <button className="btn btn--ghost btn--small" onClick={onCopy} type="button">
+        <Icon name={copy === "copied" ? "check" : "link"} />
+        {copy === "copied" ? "Link copied" : "Copy sign-in link"}
+      </button>
+      <span aria-live="polite" className="visually-hidden">
+        {copy === "copied" ? "Link copied" : ""}
+      </span>
+      {copy === "failed" ? (
+        <label className="field" role="alert">
+          <span className="account-sign-in__warning">Couldn’t copy. Copy it from here.</span>
+          <input
+            aria-label="Sign-in link"
+            className="text-input"
+            onFocus={(event) => event.target.select()}
+            readOnly
+            value={url}
+          />
+        </label>
+      ) : null}
+    </div>
+  );
+}
+
 function DeviceCode({
   code,
   codeRef,
   copy,
   failure,
+  link,
   onCopy,
   opened,
   openError,
@@ -612,8 +684,9 @@ function DeviceCode({
 }: {
   readonly code: string;
   readonly codeRef: React.RefObject<HTMLElement | null>;
-  readonly copy: "idle" | "copied" | "failed";
+  readonly copy: CopyState;
   readonly failure: string | null;
+  readonly link: ReactNode;
   readonly onCopy: () => void;
   readonly opened: boolean;
   readonly openError: string | null;
@@ -650,6 +723,7 @@ function DeviceCode({
           {failure ?? openError}
         </div>
       ) : null}
+      {link}
       {opened && failure === null ? (
         <Status>Waiting for you to finish in your browser…</Status>
       ) : null}

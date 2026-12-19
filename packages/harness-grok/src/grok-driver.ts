@@ -8,6 +8,7 @@ import {
   harnessCatalogEntry,
   harnessUsageLimitFailureCode,
   type HarnessInstanceId,
+  type ModelSelection,
   type ThreadAccessMode,
 } from "@opensteer/core";
 import {
@@ -18,11 +19,18 @@ import {
   validToolIdentity,
   type AcpInspectionSnapshot,
   type AcpNormalizedUpdate,
+  type AcpPermissionDisposition,
   type AcpPermissionRequest,
+  type AcpProtocolClient,
+  type AcpSessionConfigOption,
+  type AcpSessionSnapshot,
+  type AcpToolCall,
 } from "@opensteer/harness-acp";
 import {
   Deferred,
   collectStreamText,
+  createProviderProtocolLogger,
+  createStderrTailCollector,
   meetsMinimumVersion,
   profileHarnessProviderStoreScope,
   providerSecretFile,
@@ -30,6 +38,7 @@ import {
   runTitleProcess,
   secretInputAuthentication,
   spawnSupervised,
+  waitForStderrTail,
   withBackgroundTextDirectory,
   backgroundTextResult,
   type HarnessAdapter,
@@ -55,12 +64,23 @@ import {
   opensteerToolIdentity,
 } from "@opensteer/harness";
 import { readPrivateFileText } from "@opensteer/shared/atomicPrivateFile";
+import { isRecord } from "@opensteer/shared/isRecord";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { StringDecoder } from "node:string_decoder";
+import { stripVTControlCharacters } from "node:util";
 import { z } from "zod";
-import { isRecord } from "@opensteer/shared/isRecord";
 import { GrokHarnessConfigSchema } from "./config.js";
 import {
   completeGrokModelCatalog,
@@ -115,13 +135,37 @@ const grokAccessModes = [
   "full-access",
 ] as const satisfies readonly ThreadAccessMode[];
 
+const grokAccessModeIds: Readonly<Record<ThreadAccessMode, string>> = {
+  "approval-required": "default",
+  "auto-accept-edits": "default",
+  auto: "auto",
+  "full-access": "yolo",
+};
+
 const commandTimeoutMs = 30_000;
 const initializeTimeoutMs = 20_000;
+const grokRpcTimeoutMs = 60_000;
+const grokSessionLoadTimeoutMs = 90_000;
+const grokInactivityTimeoutMs = 15 * 60_000;
+export const defaultGrokCancelGraceMs = 2_000;
 
 export interface GrokHarnessDependencies {
+  readonly cancelGraceMs?: number;
   readonly executable: string;
   readonly fetch?: typeof fetch;
+  readonly protocolLogDirectory?: string;
+  readonly rpcTimeoutMs?: number;
   readonly spawn?: typeof spawnSupervised;
+}
+
+interface ResolvedGrokDependencies {
+  readonly cancelGraceMs: number;
+  readonly executable: string;
+  readonly fetch: typeof fetch;
+  readonly protocolLogDirectory: string | undefined;
+  readonly rpcTimeoutMs: number;
+  readonly sessionLoadTimeoutMs: number;
+  readonly spawn: typeof spawnSupervised;
 }
 
 export class GrokHarnessDriver implements HarnessDriver {
@@ -132,19 +176,16 @@ export class GrokHarnessDriver implements HarnessDriver {
   readonly configSchema = GrokHarnessConfigSchema;
   readonly environmentVariables = ["GROK_HOME"] as const;
   readonly providerStoreScope: HarnessProviderStoreScope = profileHarnessProviderStoreScope;
-  readonly #dependencies: Required<GrokHarnessDependencies>;
-  readonly #modelEfforts = new Map<
-    string,
-    ReadonlyMap<
-      string,
-      { readonly defaultValue: string | undefined; readonly values: readonly string[] }
-    >
-  >();
+  readonly #dependencies: ResolvedGrokDependencies;
 
   constructor(dependencies: GrokHarnessDependencies) {
     this.#dependencies = {
+      cancelGraceMs: dependencies.cancelGraceMs ?? defaultGrokCancelGraceMs,
       executable: dependencies.executable,
       fetch: dependencies.fetch ?? fetch,
+      protocolLogDirectory: dependencies.protocolLogDirectory,
+      rpcTimeoutMs: dependencies.rpcTimeoutMs ?? grokRpcTimeoutMs,
+      sessionLoadTimeoutMs: dependencies.rpcTimeoutMs ?? grokSessionLoadTimeoutMs,
       spawn: dependencies.spawn ?? spawnSupervised,
     };
   }
@@ -158,7 +199,7 @@ export class GrokHarnessDriver implements HarnessDriver {
       const output = await runGrokCommand(this.#dependencies, context, ["--version"]);
       version = parseGrokVersion(output.stdout);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      if (isNotFoundErrno(error)) {
         return {
           detail: `Grok is not installed. Install it from ${runtime.installUrl}`,
           status: "unavailable",
@@ -174,16 +215,18 @@ export class GrokHarnessDriver implements HarnessDriver {
     }
 
     const environment = await grokProcessEnvironment(context.environment, context.providerState);
+    const secrets = environment.apiKey ? [environment.apiKey] : [];
     const loggedIn = /you are logged in/iu;
     const signedOut = /not authenticated|not logged in/iu;
     const listModels = async () => {
       const list = () =>
-        runGrokCommand(this.#dependencies, context, ["models"], environment.values);
+        runGrokCommand(this.#dependencies, context, ["models"], environment.values, secrets);
       const { output } = await list();
-      if (environment.apiKey === undefined && !loggedIn.test(output) && signedOut.test(output)) {
-        return (await list()).output;
+      const cleaned = stripVTControlCharacters(output);
+      if (environment.apiKey === undefined && !loggedIn.test(cleaned) && signedOut.test(cleaned)) {
+        return stripVTControlCharacters((await list()).output);
       }
-      return output;
+      return cleaned;
     };
     // A subscription can briefly look signed out. Keep the CLI retry before skipping ACP.
     let listing =
@@ -205,15 +248,11 @@ export class GrokHarnessDriver implements HarnessDriver {
       this.#dependencies,
       context.workingDirectory,
       environment.values,
+      context.providerState.continuationKey,
+      secrets,
       context.signal,
     );
     const initializedModels = grokModelsFromInitializeMetadata(initialized.metadata);
-    const modelEfforts = new Map<
-      string,
-      { readonly defaultValue: string | undefined; readonly values: readonly string[] }
-    >();
-    rememberGrokEfforts(modelEfforts, initializedModels);
-    this.#modelEfforts.set(context.providerState.continuationKey, modelEfforts);
     listing ??= await listModels();
     // Only Grok's own "not logged in" blocks: wording it does not recognise is no proof, and a
     // run on an account that is signed out after all is refused by the provider, which says so.
@@ -323,32 +362,45 @@ export class GrokHarnessDriver implements HarnessDriver {
   async removeProfile(context: HarnessAuthenticationContext): Promise<void> {
     assertGrokSource(context.sourceId);
     if (context.providerState.kind !== "isolated") return;
-    await grokApiKey(context.providerState).remove();
+    const key = grokApiKey(context.providerState);
+    const hadApiKey = Boolean(await key.read());
+    await key.remove();
+    const home = grokHome(context.environment, context.providerState);
+    const authFile = join(home, "auth.json");
+    const hasSubscriptionAuth = await stat(authFile)
+      .then((entry) => entry.isFile())
+      .catch(() => false);
+    if (!hasSubscriptionAuth) {
+      // Pure API-key profile or uninstalled/unauthenticated profile: no CLI logout required.
+      return;
+    }
     const environment = await grokProcessEnvironment(context.environment, context.providerState, {
       includeApiKey: false,
     });
-    await runHarnessCliLogout({
-      engineLabel: "Grok",
-      process: this.#dependencies.spawn({
-        args: ["logout"],
-        cwd: context.workingDirectory,
-        environment: environment.values,
-        executable: this.#dependencies.executable,
-        signal: context.signal,
-      }),
-      timeoutMs: commandTimeoutMs,
-    });
+    try {
+      await runHarnessCliLogout({
+        engineLabel: "Grok",
+        process: this.#dependencies.spawn({
+          args: ["logout"],
+          cwd: context.workingDirectory,
+          environment: environment.values,
+          executable: this.#dependencies.executable,
+          signal: context.signal,
+        }),
+        timeoutMs: commandTimeoutMs,
+      });
+    } catch (error) {
+      context.signal.throwIfAborted();
+      if (!isNotFoundErrno(error) && !hadApiKey) throw error;
+    } finally {
+      await rm(authFile, { force: true }).catch(() => undefined);
+    }
   }
 
   async create(context: HarnessDriverCreateContext): Promise<HarnessAdapter> {
     assertGrokSource(context.sourceId);
     GrokHarnessConfigSchema.parse(context.config);
-    return new GrokHarnessAdapter(
-      context.instanceId,
-
-      this.#dependencies,
-      this.#modelEfforts,
-    );
+    return new GrokHarnessAdapter(context.instanceId, this.#dependencies);
   }
 }
 
@@ -396,91 +448,89 @@ function grokSignInRequired(providerState: HarnessProviderState): HarnessInspect
 class GrokHarnessAdapter implements HarnessAdapter {
   readonly capabilities = grokCapabilities;
   readonly instanceId: HarnessInstanceId;
-  readonly #dependencies: Required<GrokHarnessDependencies>;
+  readonly #dependencies: ResolvedGrokDependencies;
   readonly #delegate: AcpHarnessAdapter;
-  readonly #apiKeyStores = new Set<string>();
-  readonly #modelEfforts: ReadonlyMap<
-    string,
-    ReadonlyMap<
-      string,
-      { readonly defaultValue: string | undefined; readonly values: readonly string[] }
-    >
-  >;
 
-  constructor(
-    instanceId: HarnessInstanceId,
-
-    dependencies: Required<GrokHarnessDependencies>,
-    modelEfforts: ReadonlyMap<
-      string,
-      ReadonlyMap<
-        string,
-        { readonly defaultValue: string | undefined; readonly values: readonly string[] }
-      >
-    >,
-  ) {
+  constructor(instanceId: HarnessInstanceId, dependencies: ResolvedGrokDependencies) {
     this.instanceId = instanceId;
     this.#dependencies = dependencies;
-    this.#modelEfforts = modelEfforts;
-    this.#delegate = new AcpHarnessAdapter(instanceId, {
-      capabilities: grokCapabilities,
-      engineLabel: "Grok",
-      hooks: {
-        authenticationMethod: (context, inspection) =>
-          grokAuthenticationMethod(
-            inspection,
-            this.#apiKeyStores.has(context.providerState.continuationKey),
-          ),
-        classifyError: grokAcpError,
-        normalizeUpdate: normalizeGrokUpdate,
-        toolUpdates: grokToolSubagents,
-        toolIdentity: grokToolIdentity,
-        permissionChoices: grokPermissionChoices,
-        rewritePromptText: rewriteGrokSkillInvocation,
-      },
-      launch: async ({ accessMode, context }) => {
-        const environment = await grokProcessEnvironment(
-          context.environment,
-          context.providerState,
-        );
-        if (environment.apiKey) {
-          this.#apiKeyStores.add(context.providerState.continuationKey);
-        } else {
-          this.#apiKeyStores.delete(context.providerState.continuationKey);
-        }
-        return {
-          args: grokLaunchArguments(accessMode),
-          cwd: context.workspacePath,
-          environment: environment.values,
-          executable: dependencies.executable,
-        };
-      },
-
-      policy: {
-        accessModeIds: {
-          "approval-required": "default",
-          "auto-accept-edits": "default",
-          auto: "auto",
-          "full-access": "yolo",
+    const preparedEnvironments = new WeakMap<
+      HarnessSessionContext,
+      Awaited<ReturnType<typeof grokProcessEnvironment>>
+    >();
+    const spawnWithCancelGrace: typeof spawnSupervised = (options) =>
+      withGrokCancelGrace(dependencies.spawn(options), dependencies.cancelGraceMs);
+    this.#delegate = new AcpHarnessAdapter(
+      instanceId,
+      {
+        capabilities: grokCapabilities,
+        engineLabel: "Grok",
+        forSession: async (sessionContext) => {
+          const environment = await grokProcessEnvironment(
+            sessionContext.environment,
+            sessionContext.providerState,
+          );
+          preparedEnvironments.set(sessionContext, environment);
+          const hasApiKey = Boolean(environment.apiKey);
+          let liveInspection: AcpInspectionSnapshot | undefined;
+          const normalizeUpdate = createGrokUpdateNormalizer();
+          return {
+            hooks: {
+              authenticationMethod: (_context, inspection) =>
+                grokAuthenticationMethod(inspection, hasApiKey),
+              classifyError: grokAcpError,
+              normalizeUpdate,
+              permissionChoices: grokPermissionChoices,
+              permissionDisposition: grokPermissionDisposition,
+              rewritePromptText: rewriteGrokSkillInvocation,
+              sessionMetadata: (inspection) => {
+                liveInspection = inspection;
+                return undefined;
+              },
+              toolIdentity: grokToolIdentity,
+              toolUpdates: grokToolSubagents,
+            },
+            policy: {
+              accessModeIds: grokAccessModeIds,
+              cancel: {
+                behavior: "cancel-and-kill",
+                metadata: { cancelTrigger: "ctrl_c" },
+              },
+              clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
+              clientInfo: { name: "opensteer", version: "0.0.0" },
+              // Skip eager interactive authentication when XAI_API_KEY is supplied in env.
+              eagerAuthentication: !hasApiKey,
+              inactivityTimeoutMs: grokInactivityTimeoutMs,
+              initializeDeadlineMs: initializeTimeoutMs,
+              initializeMetadata: { clientType: "extension" },
+              model: {
+                configure: (client, snapshot, context, signal) =>
+                  configureGrokSession(client, snapshot, liveInspection, context, signal),
+                type: "discovered",
+              },
+              protocolVersion: 1,
+              resume: "discover",
+              rpcTimeoutMs: dependencies.rpcTimeoutMs,
+              sessionLoadReplayIdleReadiness: true,
+              sessionLoadTimeoutMs: dependencies.sessionLoadTimeoutMs,
+            },
+          };
         },
-        cancel: {
-          behavior: "cancel-and-kill",
-          metadata: { cancelTrigger: "ctrl_c" },
+        launch: async ({ accessMode, context }) => {
+          const environment =
+            preparedEnvironments.get(context) ??
+            (await grokProcessEnvironment(context.environment, context.providerState));
+          preparedEnvironments.delete(context);
+          return {
+            args: grokLaunchArguments(accessMode),
+            cwd: context.workspacePath,
+            environment: environment.values,
+            executable: dependencies.executable,
+          };
         },
-        clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
-        clientInfo: { name: "opensteer", version: "0.0.0" },
-        eagerAuthentication: true,
-        initializeDeadlineMs: initializeTimeoutMs,
-        initializeMetadata: { clientType: "extension" },
-        model: {
-          effortMetadataKey: "reasoningEffort",
-          effortOptionId: "effort",
-          type: "set-model",
-        },
-        protocolVersion: 1,
-        resume: { method: "load", suppressReplay: true },
       },
-    });
+      { spawn: spawnWithCancelGrace },
+    );
   }
 
   generateText(input: HarnessGenerateTextInput): Promise<HarnessGenerateTextResult> {
@@ -490,7 +540,7 @@ class GrokHarnessAdapter implements HarnessAdapter {
   }
 
   async startSession(context: HarnessSessionContext): Promise<HarnessSession> {
-    return this.#delegate.startSession(this.#resolvedContext(context));
+    return this.#delegate.startSession(context);
   }
 
   async resumeSession(
@@ -498,19 +548,34 @@ class GrokHarnessAdapter implements HarnessAdapter {
     context: HarnessSessionContext,
   ): Promise<HarnessSession> {
     await assertGrokSessionExists(providerSessionReference, context);
-    return this.#delegate.resumeSession(providerSessionReference, this.#resolvedContext(context));
+    return this.#delegate.resumeSession(providerSessionReference, context);
   }
 
   close(): Promise<void> {
     return this.#delegate.close();
   }
+}
 
-  #resolvedContext(context: HarnessSessionContext): HarnessSessionContext {
-    return withResolvedGrokEffort(
-      context,
-      this.#modelEfforts.get(context.providerState.continuationKey) ?? new Map(),
-    );
-  }
+/**
+ * Ensures `cancel-and-kill` gives Grok a bounded SIGTERM grace window to flush
+ * state and stop live background subagents instead of force-killing immediately
+ * with `terminate(0)`.
+ */
+export function withGrokCancelGrace(
+  process: SupervisedProcess,
+  graceMs: number = defaultGrokCancelGraceMs,
+): SupervisedProcess {
+  const minimumGraceMs = Math.max(0, graceMs);
+  return {
+    child: process.child,
+    exited: process.exited,
+    stderr: process.stderr,
+    stdout: process.stdout,
+    terminate: (requestedGraceMs?: number) =>
+      process.terminate(
+        requestedGraceMs === undefined ? undefined : Math.max(requestedGraceMs, minimumGraceMs),
+      ),
+  };
 }
 
 export function grokLaunchArguments(accessMode: ThreadAccessMode): readonly string[] {
@@ -527,6 +592,13 @@ export function grokLaunchArguments(accessMode: ThreadAccessMode): readonly stri
         message: "Grok does not support auto-accept-edits",
       });
   }
+}
+
+export function grokPermissionDisposition(
+  _request: AcpPermissionRequest,
+  context: Pick<HarnessSessionContext, "accessMode">,
+): AcpPermissionDisposition {
+  return context.accessMode === "full-access" ? "allow" : "ask";
 }
 
 export function grokPermissionChoices(request: AcpPermissionRequest) {
@@ -557,7 +629,7 @@ export function grokPermissionChoices(request: AcpPermissionRequest) {
  * name names it, and structured MCP fields name it better still.
  */
 export function grokToolIdentity(
-  call: import("@opensteer/harness-acp").AcpToolCall,
+  call: AcpToolCall,
   context?: Pick<HarnessSessionContext, "agentTools">,
 ) {
   if (acpMcpTool(call) || !call.title || !/^[\w.:-]+$/u.test(call.title)) return undefined;
@@ -568,10 +640,14 @@ export function grokToolIdentity(
   );
 }
 
+const uuidPattern = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const maxSubagentChunkBufferChars = 8_192;
+const maxTrackedSubagentIds = 512;
+const subagentStatePattern =
+  /\b(completed\s+successfully|cancelled|canceled|interrupted|failed|errored|error|crashed|timed\s+out|completed|finished|ended)\b/iu;
+
 // Adapted from T3 Code's xaiAcpExtension.ts (MIT).
-function grokToolSubagents(
-  call: import("@opensteer/harness-acp").AcpToolCall,
-): AcpNormalizedUpdate[] {
+function grokToolSubagents(call: AcpToolCall): AcpNormalizedUpdate[] {
   const input = isRecord(call.rawInput) ? call.rawInput : {};
   const raw = isRecord(call.rawOutput) ? call.rawOutput : {};
   const result = isRecord(raw.Result) ? raw.Result : isRecord(raw.result) ? raw.result : raw;
@@ -602,11 +678,12 @@ function grokToolSubagents(
     ["task", "cursortask", "spawn_subagent"].includes(variant ?? "") ||
     Boolean(input.subagent_type ?? input.subagentType);
   if (!poll && !spawn) return [];
-  const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
   const key =
     stringValue(result.task_id) ??
     stringValue(result.taskId) ??
-    output.match(new RegExp(`(?:Agent ID:|subagent_id:|===\\s*Task)\\s*(${uuid})`, "i"))?.[1] ??
+    output.match(
+      new RegExp(`(?:Agent ID:|subagent_id:|===\\s*Task)\\s*(${uuidPattern})`, "i"),
+    )?.[1] ??
     (poll
       ? (stringValue(input.task_id) ??
         stringValue(input.taskId) ??
@@ -614,7 +691,7 @@ function grokToolSubagents(
           ? stringValue(input.task_ids[0])
           : undefined))
       : undefined);
-  if (!key || !new RegExp(`^${uuid}$`, "i").test(key)) return [];
+  if (!key || !new RegExp(`^${uuidPattern}$`, "i").test(key)) return [];
   const ack =
     /subagent started in background/i.test(output) ||
     (/subagent_id:/i.test(output) && /get_command_or_subagent_output/i.test(output));
@@ -655,80 +732,163 @@ function grokToolSubagents(
   ];
 }
 
-export function normalizeGrokUpdate(update: unknown): readonly AcpNormalizedUpdate[] | undefined {
-  if (!isRecord(update) || typeof update.sessionUpdate !== "string") return undefined;
-  if (update.sessionUpdate === "subagent_spawned") {
-    const key = stringValue(update.subagent_id) ?? stringValue(update.child_session_id);
-    if (!key) return [{ kind: "ignore" }];
-    return [
-      {
-        key,
-        kind: "subagent",
-        ...(stringValue(update.model) ? { model: stringValue(update.model)! } : {}),
-        ...(stringValue(update.description) ? { prompt: stringValue(update.description)! } : {}),
-        ...(stringValue(update.child_session_id)
-          ? { sessionReference: stringValue(update.child_session_id)! }
-          : {}),
-        state: "started",
-        ...(stringValue(update.description) ? { title: stringValue(update.description)! } : {}),
-      },
-    ];
-  }
-  if (update.sessionUpdate === "subagent_finished") {
-    const key = stringValue(update.subagent_id) ?? stringValue(update.child_session_id);
-    if (!key) return [{ kind: "ignore" }];
-    const status = stringValue(update.status);
-    return [
-      {
-        key,
-        kind: "subagent",
-        ...(stringValue(update.output) || stringValue(update.error)
-          ? { result: stringValue(update.output) ?? stringValue(update.error)! }
-          : {}),
-        state:
-          status === "cancelled" ? "interrupted" : status === "failed" ? "failed" : "completed",
-      },
-    ];
-  }
-  if (
-    update.sessionUpdate === "agent_message_chunk" &&
-    isRecord(update.content) &&
-    typeof update.content.text === "string"
-  ) {
-    const text = update.content.text;
-    const match =
-      /Background subagent\s+["']?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})["']?/i.exec(
-        text,
-      );
-    if (match) {
-      let tail = text.slice((match.index ?? 0) + match[0].length).trimStart();
-      if (tail.startsWith("(")) {
-        let depth = 0;
-        for (let i = 0; i < tail.length; i++) {
-          if (tail[i] === "(") depth++;
-          if (tail[i] === ")" && --depth === 0) {
-            tail = tail.slice(i + 1);
+function extractBackgroundSubagentCompletions(
+  buffer: string,
+  emitted: Set<string>,
+): { readonly completions: readonly AcpNormalizedUpdate[]; readonly remainingBuffer: string } {
+  const headerPattern = new RegExp(`Background subagent\\s+["']?(${uuidPattern})["']?`, "giu");
+  const completions: AcpNormalizedUpdate[] = [];
+  let consumedUpTo = 0;
+  for (;;) {
+    const match = headerPattern.exec(buffer);
+    if (!match) break;
+    const key = match[1]!;
+    let cursor = match.index + match[0].length;
+    cursor += /^[ \t]*/u.exec(buffer.slice(cursor))?.[0].length ?? 0;
+    if (buffer[cursor] === "(") {
+      let depth = 0;
+      let closedAt = -1;
+      for (let i = cursor; i < buffer.length; i += 1) {
+        if (buffer[i] === "(") depth += 1;
+        else if (buffer[i] === ")") {
+          depth -= 1;
+          if (depth === 0) {
+            closedAt = i;
             break;
           }
         }
       }
-      tail = tail.trimStart().split("\n")[0] ?? "";
-      const state = /completed successfully/i.test(tail)
-        ? "completed"
-        : /cancelled|canceled|interrupted/i.test(tail)
-          ? "interrupted"
-          : /failed|errored|error|crashed|timed out/i.test(tail)
-            ? "failed"
-            : /completed|finished|ended/i.test(tail)
-              ? "completed"
-              : undefined;
-      if (state)
-        return [...normalizeAcpUpdate(update), { key: match[1]!, kind: "subagent", state }];
+      if (closedAt === -1) {
+        // Balanced parenthesized title is still streaming across chunks; wait before parsing.
+        break;
+      }
+      cursor = closedAt + 1;
+      cursor += /^[ \t]*/u.exec(buffer.slice(cursor))?.[0].length ?? 0;
     }
+    const rest = buffer.slice(cursor);
+    const newlineIndex = rest.indexOf("\n");
+    const line = newlineIndex === -1 ? rest : rest.slice(0, newlineIndex);
+    const stateMatch = subagentStatePattern.exec(line);
+    if (!stateMatch) {
+      if (newlineIndex !== -1) {
+        consumedUpTo = cursor + newlineIndex + 1;
+        headerPattern.lastIndex = consumedUpTo;
+        continue;
+      }
+      break;
+    }
+    const token = stateMatch[1]!.toLowerCase();
+    const state: "completed" | "failed" | "interrupted" =
+      token.startsWith("completed") || token === "finished" || token === "ended"
+        ? "completed"
+        : token === "cancelled" || token === "canceled" || token === "interrupted"
+          ? "interrupted"
+          : "failed";
+    const normalizedKey = key.toLowerCase();
+    if (!emitted.has(normalizedKey)) {
+      emitted.add(normalizedKey);
+      if (emitted.size > maxTrackedSubagentIds) {
+        const oldest = emitted.values().next().value;
+        if (oldest !== undefined) emitted.delete(oldest);
+      }
+      completions.push({ key, kind: "subagent", state });
+    }
+    consumedUpTo = cursor + stateMatch.index + stateMatch[0].length;
+    headerPattern.lastIndex = consumedUpTo;
   }
-  const nodeKey = stringValue(update.subagent_id) ?? stringValue(update.child_session_id);
-  if (nodeKey) return normalizeAcpUpdate(update).map((entry) => ({ ...entry, nodeKey }));
-  return undefined;
+  return {
+    completions,
+    remainingBuffer: buffer.slice(consumedUpTo),
+  };
+}
+
+/**
+ * Stateful per-session update normalizer that accumulates streamed
+ * `agent_message_chunk` fragments so background subagent completion notices
+ * split across arbitrary chunks are never dropped.
+ */
+export function createGrokUpdateNormalizer(): (
+  update: unknown,
+  sessionId?: string,
+) => readonly AcpNormalizedUpdate[] | undefined {
+  const chunkBuffers = new Map<string, string>();
+  const emittedSubagents = new Set<string>();
+  return (update: unknown, sessionId?: string): readonly AcpNormalizedUpdate[] | undefined => {
+    if (!isRecord(update) || typeof update.sessionUpdate !== "string") return undefined;
+    if (update.sessionUpdate === "subagent_spawned") {
+      const key = stringValue(update.subagent_id) ?? stringValue(update.child_session_id);
+      if (!key) return [{ kind: "ignore" }];
+      return [
+        {
+          key,
+          kind: "subagent",
+          ...(stringValue(update.model) ? { model: stringValue(update.model)! } : {}),
+          ...(stringValue(update.description) ? { prompt: stringValue(update.description)! } : {}),
+          ...(stringValue(update.child_session_id)
+            ? { sessionReference: stringValue(update.child_session_id)! }
+            : {}),
+          state: "started",
+          ...(stringValue(update.description) ? { title: stringValue(update.description)! } : {}),
+        },
+      ];
+    }
+    if (update.sessionUpdate === "subagent_finished") {
+      const key = stringValue(update.subagent_id) ?? stringValue(update.child_session_id);
+      if (!key) return [{ kind: "ignore" }];
+      emittedSubagents.add(key.toLowerCase());
+      const status = stringValue(update.status);
+      return [
+        {
+          key,
+          kind: "subagent",
+          ...(stringValue(update.output) || stringValue(update.error)
+            ? { result: stringValue(update.output) ?? stringValue(update.error)! }
+            : {}),
+          state:
+            status === "cancelled" ? "interrupted" : status === "failed" ? "failed" : "completed",
+        },
+      ];
+    }
+    if (
+      update.sessionUpdate === "agent_message_chunk" &&
+      isRecord(update.content) &&
+      typeof update.content.text === "string"
+    ) {
+      const nodeKey = stringValue(update.subagent_id) ?? stringValue(update.child_session_id);
+      const streamKey = `${sessionId ?? ""}:${nodeKey ?? ""}`;
+      const combined = `${chunkBuffers.get(streamKey) ?? ""}${update.content.text}`;
+      const { completions, remainingBuffer } = extractBackgroundSubagentCompletions(
+        combined,
+        emittedSubagents,
+      );
+      if (remainingBuffer.length > 0) {
+        chunkBuffers.set(
+          streamKey,
+          remainingBuffer.length > maxSubagentChunkBufferChars
+            ? remainingBuffer.slice(-maxSubagentChunkBufferChars)
+            : remainingBuffer,
+        );
+      } else {
+        chunkBuffers.delete(streamKey);
+      }
+      if (completions.length > 0) {
+        const base = normalizeAcpUpdate(update).map((entry) =>
+          nodeKey ? { ...entry, nodeKey } : entry,
+        );
+        return [...base, ...completions];
+      }
+    }
+    const nodeKey = stringValue(update.subagent_id) ?? stringValue(update.child_session_id);
+    if (nodeKey) return normalizeAcpUpdate(update).map((entry) => ({ ...entry, nodeKey }));
+    return undefined;
+  };
+}
+
+export function normalizeGrokUpdate(
+  update: unknown,
+  sessionId?: string,
+): readonly AcpNormalizedUpdate[] | undefined {
+  return createGrokUpdateNormalizer()(update, sessionId);
 }
 
 export function rewriteGrokSkillInvocation(
@@ -745,7 +905,7 @@ export function grokAcpError(
   error: unknown,
   context: { readonly operation?: string; readonly stderrTail: string },
 ): OpensteerError {
-  const source = `${error instanceof Error ? error.message : ""}\n${context.stderrTail}`;
+  const source = `${extractErrorMessage(error)}\n${context.stderrTail}`;
   const message = sanitizeGrokError(error);
   if (/rate[ _-]?limit|usage[ _-]?limit|quota|capacity.*exhaust/iu.test(source)) {
     return new OpensteerError({
@@ -754,18 +914,23 @@ export function grokAcpError(
       message,
     });
   }
-  if (/authentication required|not authenticated|not logged in|unauthori[sz]ed/iu.test(source)) {
+  if (
+    (isRecord(error) && error.code === -32000) ||
+    /authentication required|not authenticated|not logged in|unauthori[sz]ed/iu.test(source)
+  ) {
     return new OpensteerError({ code: "unauthorized", message: grokAuthenticationDetail });
   }
   return new OpensteerError({
     code: error instanceof OpensteerError ? error.code : "harness_error",
     message,
-    retryable: /timeout|timed out|overload|temporar|connection reset/iu.test(source),
+    retryable:
+      (error instanceof OpensteerError && error.retryable) ||
+      /timeout|timed out|overload|temporar|connection reset/iu.test(source),
   });
 }
 
 async function generateGrokText(
-  dependencies: Required<GrokHarnessDependencies>,
+  dependencies: ResolvedGrokDependencies,
   context: HarnessGenerateTextInput["context"],
   input: HarnessGenerateTextInput,
 ): Promise<string> {
@@ -829,12 +994,19 @@ async function generateGrokText(
 }
 
 async function inspectGrokAcp(
-  dependencies: Required<GrokHarnessDependencies>,
-
+  dependencies: ResolvedGrokDependencies,
   cwd: string,
   environment: Readonly<Record<string, string>>,
+  continuationKey: string,
+  secrets: readonly string[],
   signal: AbortSignal,
 ): Promise<AcpInspectionSnapshot> {
+  const protocolLogger = createProviderProtocolLogger({
+    directory: dependencies.protocolLogDirectory,
+    driver: "grok",
+    secrets,
+    sessionKey: `inspect-${continuationKey}`,
+  });
   const process = dependencies.spawn({
     args: ["agent", "stdio"],
     cwd,
@@ -843,8 +1015,10 @@ async function inspectGrokAcp(
     maxOutputBytes: 512 * 1_024,
     signal,
   });
-  const stderr = collectStreamText(process.stderr);
-  void stderr.catch(() => undefined);
+  const stderrCollector = createStderrTailCollector(process.stderr, {
+    protocolLogger,
+    secrets,
+  });
   const client = createAcpProtocolClient({
     handlers: {
       elicitation: async () => ({ action: "decline" }),
@@ -855,6 +1029,8 @@ async function inspectGrokAcp(
       update: () => undefined,
     },
     process,
+    protocolLogger,
+    rpcTimeoutMs: initializeTimeoutMs,
     version: 1,
   });
   try {
@@ -865,16 +1041,35 @@ async function inspectGrokAcp(
       metadata: { clientType: "extension" },
       signal,
     });
+  } catch (error) {
+    const stderrTail = await waitForStderrTail(stderrCollector);
+    if (signal.aborted) throw error;
+    const classified = grokAcpError(error, { operation: "initialize", stderrTail });
+    if (
+      stderrTail &&
+      !classified.message.includes(stderrTail) &&
+      classified.code !== "unauthorized"
+    ) {
+      throw new OpensteerError({
+        cause: error,
+        code: classified.code,
+        ...(classified.details ? { details: classified.details } : {}),
+        message: `${classified.message}: ${stderrTail}`,
+        retryable: classified.retryable,
+      });
+    }
+    throw classified;
   } finally {
     client.close();
-    await process.terminate(0).catch(() => undefined);
+    await process.terminate(500).catch(() => undefined);
     await process.exited.catch(() => undefined);
-    await stderr.catch(() => undefined);
+    await stderrCollector.waitForFlush(100);
+    await protocolLogger.close().catch(() => undefined);
   }
 }
 
 async function startGrokDeviceAuthentication(
-  dependencies: Required<GrokHarnessDependencies>,
+  dependencies: ResolvedGrokDependencies,
   context: HarnessAuthenticationContext,
 ): Promise<HarnessAuthenticationStart> {
   const environment = await grokProcessEnvironment(context.environment, context.providerState, {
@@ -892,16 +1087,22 @@ async function startGrokDeviceAuthentication(
   process.child.stdin.end();
   const challenge = new Deferred<{ readonly userCode: string; readonly verificationUrl: string }>();
   let text = "";
-  const accept = (chunk: Buffer) => {
-    text = `${text}${chunk.toString("utf8")}`.slice(-32 * 1_024);
+  const acceptText = (decoded: string) => {
+    if (!decoded) return;
+    text = `${text}${decoded}`.slice(-32 * 1_024);
     const parsed = parseGrokDeviceChallenge(text);
     if (parsed) challenge.resolve(parsed);
   };
-  const output = Promise.all([
-    drainGrokAuthenticationOutput(process.stdout, accept),
-    drainGrokAuthenticationOutput(process.stderr, accept),
-  ]);
-  void output.catch(() => undefined);
+  const stderrDecoder = new StringDecoder("utf8");
+  const stderrCollector = createStderrTailCollector(
+    tapStream(
+      process.stderr,
+      (chunk) => acceptText(stderrDecoder.write(chunk)),
+      () => acceptText(stderrDecoder.end()),
+    ),
+  );
+  const stdoutDone = drainGrokAuthenticationOutput(process.stdout, acceptText);
+  void stdoutDone.catch(() => undefined);
   let cancelled = false;
   const abort = () => {
     cancelled = true;
@@ -914,15 +1115,20 @@ async function startGrokDeviceAuthentication(
     grokAuthenticationTimeoutMs,
   );
   timer.unref?.();
-  const result: Promise<HarnessAuthenticationResult> = Promise.all([process.exited, output])
-    .then(([exit]) =>
-      exit.code === 0
-        ? ({ status: "ready" } as const)
-        : ({
-            detail: cancelled ? "Grok sign-in was canceled" : "Grok sign-in did not complete",
-            status: "failed",
-          } as const),
-    )
+  const result: Promise<HarnessAuthenticationResult> = Promise.all([
+    process.exited,
+    stdoutDone,
+    stderrCollector.waitForFlush(),
+  ])
+    .then(([exit, , stderrTail]) => {
+      if (exit.code === 0) return { status: "ready" } as const;
+      if (cancelled) return { detail: "Grok sign-in was canceled", status: "failed" } as const;
+      const suffix = stderrTail ? `: ${stripVTControlCharacters(stderrTail)}` : "";
+      return {
+        detail: `Grok sign-in did not complete${suffix}`,
+        status: "failed",
+      } as const;
+    })
     .finally(() => {
       clearTimeout(timer);
       context.signal.removeEventListener("abort", abort);
@@ -937,7 +1143,7 @@ async function startGrokDeviceAuthentication(
     cancel: async () => {
       cancelled = true;
       lifetime.abort(new Error("Grok sign-in canceled"));
-      await process.terminate(0).catch(() => undefined);
+      await process.terminate(500).catch(() => undefined);
     },
     challenge: { ...issued, kind: "device-code" },
     result,
@@ -945,31 +1151,66 @@ async function startGrokDeviceAuthentication(
   };
 }
 
+async function* tapStream(
+  stream: AsyncIterable<Buffer>,
+  onChunk: (chunk: Buffer) => void,
+  onEnd: () => void,
+): AsyncIterable<Buffer> {
+  try {
+    for await (const chunk of stream) {
+      onChunk(chunk);
+      yield chunk;
+    }
+  } finally {
+    onEnd();
+  }
+}
+
 async function drainGrokAuthenticationOutput(
   output: AsyncIterable<Buffer>,
-  accept: (chunk: Buffer) => void,
+  accept: (text: string) => void,
 ): Promise<void> {
-  for await (const chunk of output) accept(chunk);
+  const decoder = new StringDecoder("utf8");
+  for await (const chunk of output) accept(decoder.write(chunk));
+  const trailing = decoder.end();
+  if (trailing) accept(trailing);
 }
 
 export function parseGrokDeviceChallenge(
   output: string,
 ): { readonly userCode: string; readonly verificationUrl: string } | undefined {
-  const urlText = output.match(/https:\/\/accounts\.x\.ai\/oauth2\/device\?[^\s]+/u)?.[0];
-  if (!urlText) return undefined;
-  const url = new URL(urlText);
-  if (url.origin !== "https://accounts.x.ai" || url.pathname !== "/oauth2/device") return undefined;
-  const userCode = url.searchParams.get("user_code");
-  if (!userCode || !/^[A-Z0-9]{4}-[A-Z0-9]{4}$/u.test(userCode)) return undefined;
-  return { userCode, verificationUrl: url.toString() };
+  const cleaned = stripVTControlCharacters(output);
+  const urlMatch =
+    /https:\/\/accounts\.x\.ai\/oauth2\/device(?:\?[^\s"'<>]+)?(?=$|[\s"'<>),.;])/u.exec(cleaned);
+  if (!urlMatch) return undefined;
+  const rawUrl = urlMatch[0].replace(/[),.;]+$/u, "");
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return undefined;
+  }
+  if (url.origin !== "https://accounts.x.ai" || url.pathname !== "/oauth2/device") {
+    return undefined;
+  }
+  const queryCode = url.searchParams.get("user_code");
+  if (queryCode !== null) {
+    if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/u.test(queryCode)) return undefined;
+    return { userCode: queryCode, verificationUrl: url.toString() };
+  }
+  const standaloneCode =
+    /(?:^|[\r\n])[ \t]*([A-Z0-9]{4}-[A-Z0-9]{4})[ \t]*(?:$|[\r\n])/u.exec(cleaned)?.[1] ??
+    /\bcode\s*[:=]\s*([A-Z0-9]{4}-[A-Z0-9]{4})\b/iu.exec(cleaned)?.[1];
+  if (!standaloneCode) return undefined;
+  return { userCode: standaloneCode, verificationUrl: url.toString() };
 }
 
 async function runGrokCommand(
-  dependencies: Required<GrokHarnessDependencies>,
-
+  dependencies: ResolvedGrokDependencies,
   context: Pick<HarnessInspectionContext, "environment" | "signal" | "workingDirectory">,
   args: readonly string[],
   environment: Readonly<Record<string, string>> = context.environment,
+  secrets: readonly string[] = [],
 ): Promise<{ readonly output: string; readonly stderr: string; readonly stdout: string }> {
   const process = dependencies.spawn({
     args,
@@ -980,7 +1221,11 @@ async function runGrokCommand(
     signal: context.signal,
   });
   const stdout = collectStreamText(process.stdout);
-  const stderr = collectStreamText(process.stderr);
+  const stderrCollector = createStderrTailCollector(process.stderr, {
+    maxChars: 64 * 1_024,
+    maxLines: 512,
+    secrets,
+  });
   let exit: Awaited<SupervisedProcess["exited"]>;
   try {
     exit = await withTimeout(process.exited, commandTimeoutMs, {
@@ -989,15 +1234,26 @@ async function runGrokCommand(
         new OpensteerError({ code: "timeout", message: "Grok command timed out" }),
     });
   } catch (error) {
-    await process.terminate(0).catch(() => undefined);
-    await Promise.allSettled([stdout, stderr, process.exited]);
+    await process.terminate(500).catch(() => undefined);
+    await Promise.allSettled([stdout, stderrCollector.waitForFlush(), process.exited]);
+    if (error instanceof OpensteerError && error.code === "timeout") {
+      const stderrTail = stderrCollector.tail();
+      if (stderrTail) {
+        throw new OpensteerError({
+          code: "timeout",
+          message: `Grok command timed out: ${stderrTail}`,
+        });
+      }
+    }
     throw error;
   }
-  const [stdoutText, stderrText] = await Promise.all([stdout, stderr]);
+  const [stdoutText] = await Promise.all([stdout, stderrCollector.waitForFlush()]);
+  const stderrText = stderrCollector.lines().join("\n");
   if (exit.code !== 0) {
+    const stderrTail = await waitForStderrTail(stderrCollector);
     throw new OpensteerError({
       code: "harness_error",
-      message: `Grok command failed (exit ${exit.code ?? "unknown"})`,
+      message: `Grok command failed (exit ${exit.code ?? "unknown"})${stderrTail ? `: ${stderrTail}` : ""}`,
     });
   }
   return { output: `${stdoutText}\n${stderrText}`, stderr: stderrText, stdout: stdoutText };
@@ -1012,7 +1268,7 @@ export async function grokProcessEnvironment(
   readonly values: Readonly<Record<string, string>>;
 }> {
   const values = Object.fromEntries(
-    Object.entries(environment).filter(([name]) => name !== "XAI_API_KEY"),
+    Object.entries(environment).filter(([name]) => name.toUpperCase() !== "XAI_API_KEY"),
   );
   values.GROK_CLAUDE_AGENTS_ENABLED = "0";
   values.GROK_CLAUDE_HOOKS_ENABLED = "0";
@@ -1069,6 +1325,11 @@ const GrokSessionSummarySchema = z.looseObject({
   info: z.looseObject({ cwd: z.string(), id: z.string() }),
 });
 
+async function canonicalPath(target: string): Promise<string> {
+  const resolved = resolve(target);
+  return realpath(resolved).catch(() => resolved);
+}
+
 export async function assertGrokSessionExists(
   reference: string,
   context: HarnessSessionContext,
@@ -1076,31 +1337,29 @@ export async function assertGrokSessionExists(
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(reference)) {
     throw new OpensteerError({ code: "bad_request", message: "Invalid Grok session reference" });
   }
+  const workspaceResolved = resolve(context.workspacePath);
+  const workspaceCanonical = await canonicalPath(context.workspacePath);
   const sessions = join(grokHome(context.environment, context.providerState), "sessions");
-  const direct = join(
-    sessions,
-    encodeURIComponent(context.workspacePath),
-    reference,
-    "summary.json",
-  );
-  const candidates = [direct];
+  const candidateSet = new Set<string>([
+    join(sessions, encodeURIComponent(context.workspacePath), reference, "summary.json"),
+    join(sessions, encodeURIComponent(workspaceResolved), reference, "summary.json"),
+    join(sessions, encodeURIComponent(workspaceCanonical), reference, "summary.json"),
+  ]);
   const roots = await readdir(sessions, { withFileTypes: true }).catch(() => []);
   for (const entry of roots) {
-    if (!entry.isDirectory()) continue;
-    const candidate = join(sessions, entry.name, reference, "summary.json");
-    if (candidate !== direct) candidates.push(candidate);
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    candidateSet.add(join(sessions, entry.name, reference, "summary.json"));
   }
-  for (const summary of candidates) {
+  for (const summary of candidateSet) {
     const found = await stat(summary).catch(() => undefined);
     if (!found?.isFile() || found.size === 0 || found.size > 1024 * 1024) continue;
     const parsed = await readFile(summary, "utf8")
       .then((text) => GrokSessionSummarySchema.safeParse(JSON.parse(text) as unknown))
       .catch(() => undefined);
-    if (
-      parsed?.success &&
-      parsed.data.info.id === reference &&
-      resolve(parsed.data.info.cwd) === resolve(context.workspacePath)
-    ) {
+    if (!parsed?.success || parsed.data.info.id !== reference) continue;
+    const summaryResolved = resolve(parsed.data.info.cwd);
+    const summaryCanonical = await canonicalPath(parsed.data.info.cwd);
+    if (summaryResolved === workspaceResolved || summaryCanonical === workspaceCanonical) {
       return;
     }
   }
@@ -1110,27 +1369,141 @@ export async function assertGrokSessionExists(
   });
 }
 
-function grokAuthenticationMethod(
+export function grokAuthenticationMethod(
   inspection: AcpInspectionSnapshot,
   hasApiKey: boolean,
 ): string | undefined {
-  const ids = new Set(inspection.authMethods.map((method) => method.id));
-  const preferred = hasApiKey ? "xai.api_key" : "cached_token";
-  if (ids.has(preferred)) return preferred;
+  const nonInteractive = inspection.authMethods.filter((method) => !method.terminal);
+  const ids = new Set(nonInteractive.map((method) => method.id));
+  if (hasApiKey) {
+    // Never invoke interactive `grok.com` browser/device OAuth when authenticating with XAI_API_KEY.
+    if (ids.has("xai.api_key")) return "xai.api_key";
+    return nonInteractive.find((method) => method.environment)?.id;
+  }
+  if (ids.has("cached_token")) return "cached_token";
   if (ids.has("grok.com")) return "grok.com";
-  return inspection.authMethods[0]?.id;
+  return nonInteractive.find((method) => !method.environment)?.id;
+}
+
+const grokEffortOptionIdPattern = /^(?:effort|reasoning[_-]?effort|effortLevel)$/iu;
+
+function findGrokEffortConfigOption(
+  configOptions: readonly AcpSessionConfigOption[],
+): AcpSessionConfigOption | undefined {
+  return configOptions.find(
+    (option) =>
+      option.type === "select" &&
+      (option.category === "thought_level" || grokEffortOptionIdPattern.test(option.id)),
+  );
+}
+
+/**
+ * Resolves and validates the chosen reasoning effort against the running Grok
+ * process's live `initialize` `modelState` and session `configOptions` rather
+ * than relying on an in-memory cache that is empty after a Runner restart.
+ */
+export function resolveGrokEffortFromLiveSession(
+  selection: ModelSelection,
+  inspection: AcpInspectionSnapshot | undefined,
+  snapshot: AcpSessionSnapshot,
+): string | undefined {
+  const chosen = selection.options.effort;
+  if (typeof chosen !== "string" || !chosen.trim()) return undefined;
+  const nativeModelId = selection.nativeModelId ?? selection.modelId;
+  const liveEfforts = new Map<string, readonly string[]>();
+  for (const metadata of [inspection?.metadata, snapshot.metadata]) {
+    if (!metadata) continue;
+    for (const model of grokModelsFromInitializeMetadata(metadata)) {
+      const effort = model.options.find((option) => option.id === "effort");
+      liveEfforts.set(
+        model.modelId,
+        effort?.type === "select" ? effort.values.map((value) => value.value) : [],
+      );
+    }
+  }
+  const offeredForModel = liveEfforts.get(nativeModelId) ?? liveEfforts.get(selection.modelId);
+  if (offeredForModel !== undefined) {
+    return offeredForModel.includes(chosen) ? chosen : undefined;
+  }
+  const effortConfigOption = findGrokEffortConfigOption(snapshot.configOptions);
+  if (effortConfigOption?.options && effortConfigOption.options.length > 0) {
+    return effortConfigOption.options.some((option) => option.value === chosen)
+      ? chosen
+      : undefined;
+  }
+  return chosen;
+}
+
+async function configureGrokSession(
+  client: AcpProtocolClient,
+  snapshot: AcpSessionSnapshot,
+  inspection: AcpInspectionSnapshot | undefined,
+  context: HarnessSessionContext,
+  signal: AbortSignal,
+): Promise<void> {
+  const modeId = grokAccessModeIds[context.accessMode];
+  if (
+    modeId &&
+    snapshot.modes?.availableModes.some((mode) => mode.id === modeId) &&
+    snapshot.modes.currentModeId !== modeId
+  ) {
+    await client.setMode(snapshot.sessionId, modeId, signal);
+  }
+  const selection = context.modelSelection;
+  const modelId = selection.nativeModelId ?? selection.modelId;
+  const effort = resolveGrokEffortFromLiveSession(selection, inspection, snapshot);
+  await client.setModel(
+    snapshot.sessionId,
+    modelId,
+    effort ? { reasoningEffort: effort } : undefined,
+    signal,
+  );
+  const effortConfigOption = findGrokEffortConfigOption(snapshot.configOptions);
+  if (
+    effort &&
+    effortConfigOption &&
+    effortConfigOption.currentValue !== effort &&
+    (!effortConfigOption.options?.length ||
+      effortConfigOption.options.some((option) => option.value === effort))
+  ) {
+    try {
+      await client.setConfigOption(
+        snapshot.sessionId,
+        { id: effortConfigOption.id, type: "select", value: effort },
+        signal,
+      );
+    } catch (error) {
+      if (signal.aborted || !isMethodNotFoundRpcError(error)) throw error;
+    }
+  }
+}
+
+function isMethodNotFoundRpcError(error: unknown): boolean {
+  return isRecord(error) && error.code === -32601;
+}
+
+function isNotFoundErrno(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+  return "cause" in error ? isNotFoundErrno((error as { readonly cause?: unknown }).cause) : false;
+}
+
+function extractErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (isRecord(error) && typeof error.message === "string") return error.message;
+  return "";
 }
 
 function sanitizeGrokError(error: unknown): string {
   // Leave truncation to AcpHarnessSession after named-secret redaction so a
   // credential crossing character 2,000 cannot survive half-sliced.
-  if (error instanceof OpensteerError && error.message.trim()) return error.message;
-  if (error instanceof Error && error.message.trim()) return error.message;
+  const message = extractErrorMessage(error);
+  if (message.trim()) return message;
   return "Grok could not complete the request";
 }
 
 function parseGrokVersion(output: string): string {
-  return /\bgrok\s+(\d+\.\d+\.\d+)/iu.exec(output)?.[1] ?? "";
+  return /\bgrok\s+(\d+\.\d+\.\d+)/iu.exec(stripVTControlCharacters(output))?.[1] ?? "";
 }
 
 function grokInstalledRuntime() {
@@ -1217,23 +1590,6 @@ function stringValue(value: unknown): string | undefined {
   return typeof value === "string" && value ? value : undefined;
 }
 
-function rememberGrokEfforts(
-  target: Map<
-    string,
-    { readonly defaultValue: string | undefined; readonly values: readonly string[] }
-  >,
-  models: readonly import("@opensteer/harness").HarnessModelDescriptor[],
-): void {
-  for (const model of models) {
-    const effort = model.options.find((option) => option.id === "effort");
-    if (effort?.type !== "select") continue;
-    target.set(model.modelId, {
-      defaultValue: effort.defaultValue,
-      values: effort.values.map((value) => value.value),
-    });
-  }
-}
-
 export function withResolvedGrokEffort(
   context: HarnessSessionContext,
   catalog: ReadonlyMap<
@@ -1244,10 +1600,17 @@ export function withResolvedGrokEffort(
   const selected = context.modelSelection;
   const nativeModelId = selected.nativeModelId ?? selected.modelId;
   const offered = catalog.get(nativeModelId) ?? catalog.get(selected.modelId);
-  // A value the live catalog no longer lists runs at Grok's own default.
+  // A value the live catalog no longer lists runs at Grok's own default; when the
+  // catalog has no entry for this model yet, preserve the chosen effort instead of stripping it.
   const chosen = selected.options.effort;
   const effort =
-    typeof chosen === "string" && offered?.values.includes(chosen) ? chosen : undefined;
+    typeof chosen === "string" && chosen.trim()
+      ? offered
+        ? offered.values.includes(chosen)
+          ? chosen
+          : undefined
+        : chosen
+      : undefined;
   const options = { ...selected.options };
   delete options.thinking;
   if (effort) options.effort = effort;

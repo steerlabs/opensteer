@@ -1471,13 +1471,13 @@ const mockPiSources: HarnessSourceDescriptor[] = [
  */
 const mockCursorSources: HarnessSourceDescriptor[] = [
   {
-    detail: "Your Cursor plan, signed in with the Cursor CLI on this computer.",
+    detail: "Your Cursor account via the bundled Cursor Agent SDK.",
     fields: [],
     kind: "gateway",
     label: "Cursor",
-    quota: "none",
+    quota: "windows",
     sourceId: "cursor",
-    stateKinds: ["ambient"],
+    stateKinds: ["isolated", "ambient"],
   },
 ];
 const mockHarnessSourcesByDriver: Readonly<Record<string, readonly HarnessSourceDescriptor[]>> = {
@@ -3578,6 +3578,8 @@ async function executeMockCommand(
               ? {}
               : { allowedModels: command.allowedModels }),
             ...(command.accessMode ? { accessMode: command.accessMode } : {}),
+            ...(command.favorite ? { favorite: command.favorite } : {}),
+            ...(command.hiddenModel ? { hiddenModel: command.hiddenModel } : {}),
             ...(command.selection ? { selection: command.selection } : {}),
           }),
           type: command.type,
@@ -3611,6 +3613,7 @@ async function executeMockCommand(
               command.environmentId,
               command.harnessInstanceId,
               command.name,
+              command.accentColor,
             )),
             config: {},
           },
@@ -6264,6 +6267,8 @@ export class MockHostClient implements HostClient {
     const result = await this.dispatch({
       ...(choice.allowedModels === undefined ? {} : { allowedModels: choice.allowedModels }),
       ...(choice.accessMode ? { accessMode: choice.accessMode } : {}),
+      ...(choice.favorite ? { favorite: choice.favorite } : {}),
+      ...(choice.hiddenModel ? { hiddenModel: choice.hiddenModel } : {}),
       idempotencyKey: `mock-execution-preferences:${crypto.randomUUID()}`,
       ...(choice.selection ? { selection: choice.selection } : {}),
       type: "execution.preferences.remember",
@@ -10704,6 +10709,7 @@ class MockHostState {
 
   async createHarnessInstance(
     input: CreateHarnessInstanceInput & {
+      readonly accentColor?: HarnessSummary["accentColor"];
       readonly config?: Readonly<Record<string, string>> | undefined;
       readonly sourceId: string;
     },
@@ -10742,6 +10748,7 @@ class MockHostState {
       config[field.id] = value;
     }
     const harness: HarnessSummary = {
+      ...(input.accentColor !== undefined ? { accentColor: input.accentColor } : {}),
       driverKind: input.driverKind,
       enabled: true,
       // As the Host client reads it from the account's config.
@@ -10908,13 +10915,18 @@ class MockHostState {
     environmentId: string,
     harnessInstanceId: string,
     name: string,
+    accentColor?: HarnessSummary["accentColor"],
   ): Promise<HarnessSummary> {
     const current = this.snapshot.harnesses.find(
       (candidate) =>
         candidate.id === harnessInstanceId && candidate.environmentId === environmentId,
     );
     if (!current) throw new Error("AI engine not found.");
-    const harness = { ...current, name: outsideName(name, 120) || current.name };
+    const harness: HarnessSummary = {
+      ...current,
+      name: outsideName(name, 120) || current.name,
+      ...(accentColor !== undefined ? { accentColor } : {}),
+    };
     this.update({
       ...this.snapshot,
       harnesses: this.snapshot.harnesses.map((candidate) =>
@@ -17703,17 +17715,10 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
             readiness: "runtime-check",
             sources: [...mockPiSources],
           },
-          // Cursor's own installer keeps it current and publishes no release to compare with.
           {
-            accessModes: [...mockThreeAccessModes],
+            accessModes: [...mockEveryAccessMode],
             driverKind: "cursor",
-            installation: {
-              latestVersion: null,
-              manualCommand: "agent update",
-              scope: "all",
-              update: "unknown",
-              version: "2026.09.15-d2fe57e",
-            },
+            managedRuntime: { kind: "bundled", version: "1.6.1" },
             readiness: "runtime-check",
             sources: [...mockCursorSources],
           },

@@ -3,7 +3,16 @@ import { opensteerToolIdentity } from "@opensteer/harness";
 import { opencodeAgentToolsServer } from "./configuration.js";
 import type { PermissionRequest } from "./protocol.js";
 
+const namespacedOpensteerPattern = new RegExp(
+  `^${opencodeAgentToolsServer}-[0-9a-f]{16}_(.+)$`,
+  "u",
+);
+
 export function opencodeToolIdentity(name: string): ToolIdentity {
+  const namespaced = namespacedOpensteerPattern.exec(name);
+  if (namespaced?.[1]) {
+    return opensteerToolIdentity(opencodeAgentToolsServer, namespaced[1]);
+  }
   const prefix = `${opencodeAgentToolsServer}_`;
   if (name.startsWith(prefix) && name.length > prefix.length) {
     return opensteerToolIdentity(opencodeAgentToolsServer, name.slice(prefix.length));

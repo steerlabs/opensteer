@@ -56,6 +56,7 @@ import type {
   ExecutionNodeId,
   ExecutionPreferences,
   GrantId,
+  HarnessAccentColor,
   HarnessId,
   HarnessInstanceId,
   HarnessInstanceStateKind,
@@ -732,6 +733,7 @@ interface HarnessInstanceTable {
   authRefusedAt: NullableTimestamp;
   authRefusedRunId: RunId | null;
   environmentId: EnvironmentId;
+  accentColor: Generated<HarnessAccentColor | null>;
   driverKind: HarnessId;
   name: string;
   config: JsonColumn<unknown>;
@@ -758,6 +760,8 @@ interface HarnessCatalogTable {
   harnessInstanceId: HarnessInstanceId;
   catalog: JsonColumn<HarnessInstanceCatalog>;
   capturedAt: Timestamp;
+  lastReadyAt: Generated<Date | null>;
+  retained: Generated<boolean>;
 }
 
 /**

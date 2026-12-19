@@ -295,7 +295,13 @@ const sorted = (ids: readonly string[]) => [...new Set(ids)].sort();
  */
 function sendsTasksElsewhere(config: Readonly<Record<string, string>> | undefined): boolean {
   if (!config) return false;
-  if (config.gcpProject !== undefined) return true;
+  if (
+    config.gcpProject !== undefined ||
+    config.foundryResource !== undefined ||
+    config.enterpriseDomain !== undefined
+  ) {
+    return true;
+  }
   if (config.baseUrl === undefined) return false;
   const url = parseHttpEndpointBaseUrl(config.baseUrl);
   return url === null || !isLoopbackHostname(url.hostname);

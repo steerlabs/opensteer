@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { join } from "node:path";
 import { createRequire } from "node:module";
+import { join } from "node:path";
 
 const version = createRequire(import.meta.url)("@opencode/cli/package.json").version;
 const argument = (name) =>
@@ -18,6 +18,24 @@ const configPath = join(process.env.XDG_CONFIG_HOME, "opencode", "opencode.json"
 const model = { providerID: "opencode", id: "union-alpha" };
 const root = "ses_root";
 const child = "ses_child";
+
+mkdirSync(profile, { recursive: true });
+const launchCountPath = join(profile, "fixture-launch-count.txt");
+const launchCount = existsSync(launchCountPath)
+  ? Number(readFileSync(launchCountPath, "utf8")) + 1
+  : 1;
+writeFileSync(launchCountPath, String(launchCount));
+
+function capture(value) {
+  if (capturePath) appendFileSync(capturePath, JSON.stringify(value) + "\n");
+}
+
+if ((scenario === "sqlite-busy" && launchCount <= 2) || scenario === "sqlite-busy-always") {
+  capture({ kind: "sqlite-busy-exit", pid: process.pid, launchCount });
+  console.error("Error: SQLITE_BUSY: database is locked");
+  process.exit(1);
+}
+
 const job = {
   kind: "subagent",
   id: child,
@@ -39,16 +57,27 @@ const form = {
   sessionID: root,
   title: "Questions",
   metadata: { kind: "question" },
-  fields: [
-    {
-      key: "q0",
-      type: "string",
-      description: "Pick a color.",
-      options: [{ label: "Blue", value: "blue" }],
-    },
-    { key: "quantity", type: "number" },
-    { key: "confirmed", type: "boolean" },
-  ],
+  fields:
+    scenario === "empty-form-choices"
+      ? [
+          {
+            key: "q0",
+            type: "string",
+            description: "Provide custom answer.",
+            custom: false,
+            options: [],
+          },
+        ]
+      : [
+          {
+            key: "q0",
+            type: "string",
+            description: "Pick a color.",
+            options: [{ label: "Blue", value: "blue" }],
+          },
+          { key: "quantity", type: "number" },
+          { key: "confirmed", type: "boolean" },
+        ],
 };
 const shellJob = {
   kind: "shell",
@@ -59,32 +88,56 @@ const shellJob = {
 };
 const running = new Set();
 const databasePath = join(profile, "fixture-session.json");
+const historyDbPath = join(profile, "fixture-history.json");
 const sessions = new Map();
 const resumed = existsSync(databasePath);
-if (resumed) sessions.set(root, JSON.parse(readFileSync(databasePath, "utf8")));
+if (resumed) {
+  const stored = JSON.parse(readFileSync(databasePath, "utf8"));
+  if (Array.isArray(stored)) {
+    for (const s of stored) sessions.set(s.id, s);
+  } else {
+    sessions.set(root, stored);
+  }
+}
 const history = new Map();
+if (existsSync(historyDbPath)) {
+  const storedHistory = JSON.parse(readFileSync(historyDbPath, "utf8"));
+  for (const [k, v] of Object.entries(storedHistory)) history.set(k, v);
+}
 const inbox = new Map();
 const prompts = new Map();
 const permissions = new Map();
 const forms = new Map();
 const credentials = new Map();
+const mcpServers = new Map();
 const events = new Set();
 const counters = new Map();
 let childInvocation = 0;
 let nextId = 0;
+let sessionCounter = 0;
 let assistant = "msg_a";
 let text = "";
 let activePrompt;
 let startTime = 0;
 let promptCount = 0;
-const initialConfig = JSON.parse(readFileSync(configPath, "utf8"));
+const initialConfig = existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : {};
 
-function capture(value) {
-  if (capturePath) appendFileSync(capturePath, JSON.stringify(value) + "\n");
+// Seed static MCP servers from OPENCODE_CONFIG_CONTENT if present.
+if (process.env.OPENCODE_CONFIG_CONTENT) {
+  try {
+    const parsed = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT);
+    for (const [name, cfg] of Object.entries(parsed?.mcp?.servers ?? {})) {
+      mcpServers.set(name, { name, status: { status: "connected" }, config: cfg });
+    }
+  } catch {
+    // Ignore unparseable config content.
+  }
 }
+
 capture({
   kind: "launch",
   pid: process.pid,
+  launchCount,
   profile,
   config: initialConfig,
   env: {
@@ -98,6 +151,15 @@ capture({
   },
 });
 
+function persistSessions() {
+  mkdirSync(profile, { recursive: true });
+  writeFileSync(databasePath, JSON.stringify([...sessions.values()]));
+}
+function persistHistory() {
+  mkdirSync(profile, { recursive: true });
+  writeFileSync(historyDbPath, JSON.stringify(Object.fromEntries(history.entries())));
+}
+
 function result(response, data, status = 200) {
   if (status === 204) {
     response.writeHead(status).end();
@@ -108,8 +170,8 @@ function result(response, data, status = 200) {
 function wrapped(response, data) {
   result(response, { data });
 }
-function error(response, code, tag = "FixtureError") {
-  result(response, { _tag: tag }, code);
+function error(response, code, tag = "FixtureError", extra = {}) {
+  result(response, { _tag: tag, ...extra }, code);
 }
 
 function emit(type, data) {
@@ -141,21 +203,25 @@ const tokens = { input: 5, output: 4, reasoning: 2, cache: { read: 3, write: 1 }
 function step(type, fields = {}, id = root) {
   emit(`session.${type}`, { sessionID: id, assistantMessageID: assistant, ...fields });
 }
-function say(value, { finish = false, usage = tokens } = {}) {
+function say(value, { finish = false, usage = tokens, id = root } = {}) {
   text += value;
-  patchAssistant(root, finish);
-  step("text.delta", { ordinal: 0, delta: value });
+  patchAssistant(id, finish);
+  step("text.delta", { ordinal: 0, delta: value }, id);
   if (finish) {
-    step("text.ended", { ordinal: 0, text });
-    step("step.ended", { finish: "stop", tokens: usage, cost: 0 });
+    step("text.ended", { ordinal: 0, text }, id);
+    step("step.ended", { finish: "stop", tokens: usage, cost: 0 }, id);
   }
 }
 function end(
   outcome = "succeeded",
-  { notify = true, unreadable = false, reason = "user" } = {},
+  { notify = true, unreadable = false, reason = "user", failureOverride = undefined } = {},
   id = root,
 ) {
-  const failure = { type: "provider.rate-limit", message: "Model rate limited", status: 429 };
+  const failure = failureOverride ?? {
+    type: "provider.rate-limit",
+    message: "Model rate limited",
+    status: 429,
+  };
   push(id, {
     type: "idle",
     id: `msg_idle_${++nextId}`,
@@ -184,14 +250,19 @@ function begin(id, item) {
   running.add(id);
   emit("session.execution.started", { sessionID: id });
   deliver(id, item);
-  if (id === root) {
+  if (id === root || id.startsWith("ses_root")) {
     startTime = Date.now();
     text = "";
     assistant = `msg_assistant_${++nextId}`;
-    step("step.started", { model });
+    step("step.started", { model }, id);
   }
 }
 function ask(id, { withForm = false } = {}) {
+  if (scenario === "empty-form-choices") {
+    forms.set(id, { ...form, sessionID: id });
+    emit("form.created", { form: forms.get(id) });
+    return;
+  }
   permissions.set(id, { ...permission, sessionID: id });
   emit("permission.asked", permissions.get(id));
   if (withForm) {
@@ -288,58 +359,125 @@ function runPrompt(id, item) {
   const asked = inbox.get(item)?.payload.text ?? "";
   begin(id, item);
   promptCount += 1;
-  capture({ kind: "prompt", pid: process.pid });
+  capture({ kind: "prompt", pid: process.pid, sessionId: id });
   if (scenario === "steer-restart") {
     if (asked.includes("[hold]")) {
-      say("Working on the original request.", { finish: true });
-      if (holdMs > 0) held = setTimeout(() => end(), holdMs);
+      say("Working on the original request.", { finish: true, id });
+      if (holdMs > 0) held = setTimeout(() => end("succeeded", {}, id), holdMs);
     } else {
       setTimeout(() => {
-        say(`Answered: ${asked.replaceAll("\n\n", " | ")}`, { finish: true });
-        end();
+        say(`Answered: ${asked.replaceAll("\n\n", " | ")}`, { finish: true, id });
+        end("succeeded", {}, id);
       }, answerDelay);
     }
     return;
   }
 
-  if (scenario === "process-exit") {
+  if (scenario === "process-exit" || scenario === "crash-always") {
     setTimeout(() => {
       console.error("fixture server crash");
       process.exit(23);
-    }, 100);
+    }, 60);
+    return;
+  }
+  if (scenario === "crash-restart-complete" && launchCount === 1) {
+    say("BEFORE CRASH", { id });
+    setTimeout(() => {
+      text += " AFTER CRASH";
+      patchAssistant(id, true);
+      end("succeeded", { notify: false }, id);
+      persistHistory();
+      console.error("fixture server crash after completing in db");
+      process.exit(23);
+    }, 40);
+    return;
+  }
+  if (scenario === "crash-restart-resume" && launchCount === 1) {
+    say("PARTIAL", { id });
+    setTimeout(() => {
+      persistHistory();
+      console.error("fixture server crash mid-turn");
+      process.exit(23);
+    }, 40);
     return;
   }
   if (scenario === "oversized") {
     for (const response of events) response.write("data: " + "x".repeat(4096));
     return;
   }
-  if (scenario === "drop" || scenario === "silent") {
-    say("FIRST");
+  if (scenario === "drop" || scenario === "silent" || scenario === "drop-stream-continues") {
+    say("FIRST", { id });
     setTimeout(() => {
       text += " SECOND";
-      patchAssistant();
-      if (scenario === "drop") drop();
+      patchAssistant(id);
+      if (scenario === "drop" || scenario === "drop-stream-continues") drop();
     }, 40);
     return;
   }
   if (scenario.startsWith("gap-") || scenario === "broken-reconcile") {
-    say("FIRST");
+    say("FIRST", { id });
     setTimeout(() => {
       text += " BACKFILLED";
-      patchAssistant(root, true);
+      patchAssistant(id, true);
       if (scenario === "gap-inactivity")
-        end("interrupted", { notify: false, reason: "inactivity" });
-      else if (scenario !== "broken-reconcile") end(scenario.slice(4), { notify: false });
+        end("interrupted", { notify: false, reason: "inactivity" }, id);
+      else if (scenario !== "broken-reconcile") end(scenario.slice(4), { notify: false }, id);
       drop();
     }, 35);
     return;
   }
   if (scenario === "requests-reconnect") {
-    ask(root, { withForm: true });
+    ask(id, { withForm: true });
     setTimeout(() => {
-      permissions.delete(root);
+      permissions.delete(id);
       drop();
     }, 45);
+    return;
+  }
+  if (scenario === "empty-form-choices") {
+    ask(id);
+    return;
+  }
+  if (scenario === "compaction") {
+    emit("session.compaction.started", { sessionID: id, reason: "auto" });
+    setTimeout(() => {
+      emit("session.compaction.delta", { sessionID: id, text: "Summarizing history..." });
+    }, 15);
+    setTimeout(() => {
+      emit("session.compaction.ended", {
+        sessionID: id,
+        reason: "auto",
+        text: "Compacted summary.",
+      });
+      say("Compacted", { finish: true, id });
+      end("succeeded", {}, id);
+    }, 30);
+    return;
+  }
+  if (scenario === "compaction-failed") {
+    emit("session.compaction.started", { sessionID: id, reason: "manual" });
+    setTimeout(() => {
+      emit("session.compaction.failed", {
+        sessionID: id,
+        reason: "manual",
+        error: { type: "compaction.error", message: "Compaction failed" },
+      });
+      say("Continued after failed compaction", { finish: true, id });
+      end("succeeded", {}, id);
+    }, 25);
+    return;
+  }
+  if (scenario === "anthropic-usage-limit") {
+    end(
+      "failed",
+      {
+        failureOverride: {
+          type: "provider.error",
+          message: "You've hit your 5-hour limit. Resets at 2026-12-20T00:00:00Z.",
+        },
+      },
+      id,
+    );
     return;
   }
   if (scenario.startsWith("steer-") || scenario.startsWith("interrupt-")) {
@@ -353,10 +491,10 @@ function runPrompt(id, item) {
         })),
       );
     }
-    say("FIRST");
+    say("FIRST", { id });
     if (scenario === "interrupt-recovered-tail") {
       text += " SNAPSHOT";
-      patchAssistant();
+      patchAssistant(id);
       drop();
     }
     return;
@@ -381,26 +519,30 @@ function runPrompt(id, item) {
     return;
   }
   if (scenario === "generate-fallback") {
-    if (sessions.get(root).permissions[0]?.effect === "deny") {
-      say("A fallback title", { finish: true });
-      end();
-    } else ask(root);
+    if (sessions.get(id).permissions[0]?.effect === "deny") {
+      say("A fallback title", { finish: true, id });
+      end("succeeded", {}, id);
+    } else ask(id);
     return;
   }
-  emit("fixture.future.event", { sessionID: root });
-  step("reasoning.delta", { ordinal: 0, delta: "Think" });
-  step("reasoning.ended", { ordinal: 0, text: "Think" });
-  step("tool.input.started", { id: "tool_1", name: "shell" });
-  step("tool.called", { id: "tool_1", input: { command: "echo fixture" } });
-  step("tool.success", { id: "tool_1", content: [{ type: "text", text: "fixture" }] });
-  say("Ready", { finish: true });
-  end(scenario === "unreadable" ? "failed" : "succeeded", {
-    unreadable: scenario === "unreadable",
-  });
+  emit("fixture.future.event", { sessionID: id });
+  step("reasoning.delta", { ordinal: 0, delta: "Think" }, id);
+  step("reasoning.ended", { ordinal: 0, text: "Think" }, id);
+  step("tool.input.started", { id: "tool_1", name: "shell" }, id);
+  step("tool.called", { id: "tool_1", input: { command: "echo fixture" } }, id);
+  step("tool.success", { id: "tool_1", content: [{ type: "text", text: "fixture" }] }, id);
+  say("Ready", { finish: true, id });
+  end(
+    scenario === "unreadable" ? "failed" : "succeeded",
+    {
+      unreadable: scenario === "unreadable",
+    },
+    id,
+  );
   if (scenario === "stray-execution" && promptCount === 1) {
     setTimeout(() => {
-      running.add(root);
-      ask(root);
+      running.add(id);
+      ask(id);
       capture({ kind: "stray" });
     }, 50);
   }
@@ -419,8 +561,17 @@ async function handle(request, response) {
   const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
   capture({ kind: "request", path, method, body, query: Object.fromEntries(url.searchParams) });
   counters.set(path, (counters.get(path) ?? 0) + 1);
-  if (path === "/api/info")
-    return result(response, { version: scenario === "bad-version" ? "0.0.0" : version });
+  if (path === "/api/info") {
+    const reportedVersion =
+      scenario === "bad-version"
+        ? "0.0.0"
+        : scenario === "semver-newer"
+          ? "2.9.3"
+          : scenario === "semver-v3"
+            ? "3.0.0"
+            : version;
+    return result(response, { version: reportedVersion });
+  }
   if (path === "/api/event") {
     if (scenario === "event-401") return error(response, 401, "UnauthorizedError");
     if (scenario === "event-html")
@@ -428,6 +579,12 @@ async function handle(request, response) {
     response.writeHead(200, { "content-type": "text/event-stream" });
     events.add(response);
     response.on("close", () => events.delete(response));
+    if (scenario === "pre-connected-event") {
+      // Emit an actual protocol event BEFORE server.connected to test tolerance.
+      response.write(
+        `data: ${JSON.stringify({ id: "evt_pre", created: Date.now(), type: "session.created", data: { sessionID: "ses_other" } })}\n\n`,
+      );
+    }
     response.write(
       `data: ${JSON.stringify({ type: "server.connected", data: { stream: "stream" } })}\n\n: heartbeat\n\n`,
     );
@@ -438,6 +595,35 @@ async function handle(request, response) {
           end();
         }
       }, 55);
+    }
+    if (activePrompt && scenario === "drop-stream-continues") {
+      setTimeout(() => {
+        if (!running.has(root)) return;
+        say(" THIRD");
+        setTimeout(() => {
+          if (!running.has(root)) return;
+          say(" FOURTH");
+          setTimeout(() => {
+            if (!running.has(root)) return;
+            say(" FIFTH", { finish: true });
+            end();
+          }, 25);
+        }, 25);
+      }, 55);
+    }
+    if (scenario === "crash-restart-resume" && launchCount === 2) {
+      const prior = history.get(root) ?? [];
+      const lastAssistant = [...prior].reverse().find((item) => item.type === "assistant");
+      if (lastAssistant) {
+        assistant = lastAssistant.id;
+        startTime = lastAssistant.time.created;
+        text = lastAssistant.content?.[0]?.text ?? "";
+        running.add(root);
+        setTimeout(() => {
+          say(" RECOVERED", { finish: true, id: root });
+          end("succeeded", {}, root);
+        }, 60);
+      }
     }
     return;
   }
@@ -450,14 +636,52 @@ async function handle(request, response) {
             info:
               scenario === "config-reload" && counters.get(path) === 1
                 ? initialConfig
-                : JSON.parse(readFileSync(configPath, "utf8")),
+                : existsSync(configPath)
+                  ? JSON.parse(readFileSync(configPath, "utf8"))
+                  : initialConfig,
           },
         ]);
-  if (path === "/api/mcp")
-    return wrapped(response, [{ name: "opensteer", status: { status: "connected" } }]);
+  if (path === "/api/mcp") {
+    const list =
+      mcpServers.size > 0
+        ? [...mcpServers.values()].map(({ name, status }) => ({ name, status }))
+        : [{ name: "opensteer", status: { status: "connected" } }];
+    return wrapped(response, list);
+  }
+  const mcpMatch = /^\/api\/experimental\/mcp\/([^/]+)$/u.exec(path);
+  if (mcpMatch) {
+    const serverName = decodeURIComponent(mcpMatch[1]);
+    if (scenario === "mcp-legacy") return error(response, 404, "UnknownRoute");
+    if (method === "PUT") {
+      mcpServers.set(serverName, {
+        name: serverName,
+        status: { status: "connected" },
+        config: body?.config,
+      });
+      return result(response, undefined, 204);
+    }
+    if (method === "DELETE") {
+      if (!mcpServers.delete(serverName)) return error(response, 404, "McpServerNotFoundError");
+      return result(response, undefined, 204);
+    }
+  }
   if (path === "/api/provider") return wrapped(response, [{ id: model.providerID }]);
   if (path === "/api/model") {
-    const selected = JSON.parse(readFileSync(configPath, "utf8")).model?.split("/")[1];
+    if (scenario === "many-models") {
+      return wrapped(
+        response,
+        Array.from({ length: 8_500 }, (_, i) => ({
+          ...model,
+          id: i === 0 ? "union-alpha" : `model-${i}`,
+          name: i === 0 ? "Union Alpha" : `Model ${i}`,
+          variants: [{ id: "low" }],
+          limit: { context: 8192, output: 1024 },
+        })),
+      );
+    }
+    const configModel = existsSync(configPath)
+      ? JSON.parse(readFileSync(configPath, "utf8")).model?.split("/")[1]
+      : undefined;
     return wrapped(
       response,
       scenario === "credentials" && counters.get(path) === 1
@@ -465,10 +689,17 @@ async function handle(request, response) {
         : [
             {
               ...model,
-              id: selected ?? model.id,
+              id: configModel ?? model.id,
               name: "Union Alpha",
-              variants: [{ id: "low" }],
+              variants: [{ id: "low" }, { id: "high" }],
               limit: { context: 8192, output: 1024 },
+            },
+            {
+              ...model,
+              id: "union-beta",
+              name: "Union Beta",
+              variants: [{ id: "low" }],
+              limit: { context: 16384, output: 2048 },
             },
           ],
     );
@@ -526,7 +757,9 @@ async function handle(request, response) {
       ? error(response, 403)
       : wrapped(response, { text: "A fixture title" });
   }
-  if (path.endsWith("/instructions/entries/opensteer-run")) return result(response, undefined, 204);
+  if (/^\/api\/experimental\/session\/[^/]+\/instructions\/entries\/[^/]+$/u.test(path)) {
+    return result(response, undefined, 204);
+  }
   if (path === "/api/session/active") {
     if (scenario === "broken-reconcile" && activePrompt)
       return error(response, 503, "RetryableFixtureError");
@@ -543,10 +776,12 @@ async function handle(request, response) {
           (session) => session.parentID === url.searchParams.get("parentID"),
         ),
       );
-    const session = { ...body, id: root };
-    sessions.set(root, session);
-    mkdirSync(profile, { recursive: true });
-    writeFileSync(databasePath, JSON.stringify(session));
+    sessionCounter += 1;
+    const assignedId =
+      sessionCounter === 1 && !sessions.has(root) ? root : `${root}_${sessionCounter}`;
+    const session = { ...body, id: assignedId };
+    sessions.set(assignedId, session);
+    persistSessions();
     return wrapped(response, session);
   }
   const [, id, action, requestId] =
@@ -557,7 +792,11 @@ async function handle(request, response) {
     Object.assign(sessions.get(id), body);
     return result(response, undefined, 204);
   }
-  if ((!action && method === "DELETE") || ["model", "environment"].includes(action))
+  if (action === "model" && method === "POST") {
+    sessions.get(id).model = body.model;
+    return result(response, undefined, 204);
+  }
+  if ((!action && method === "DELETE") || action === "environment")
     return result(response, undefined, 204);
   if (action === "inbox") {
     if (method === "DELETE") {
@@ -582,6 +821,11 @@ async function handle(request, response) {
   }
   if (action === "prompt") {
     if (scenario === "prompt-refused") return error(response, 409);
+    if (scenario === "http-error-body") {
+      return error(response, 400, "BadPrompt", {
+        message: "Invalid input with Bearer secret-token-123",
+      });
+    }
     const previous = prompts.get(body.id);
     if (previous) return wrapped(response, previous);
     const item = { id: body.id, sessionID: id, type: "user", payload: { text: body.text } };
@@ -610,8 +854,8 @@ async function handle(request, response) {
               inbox.set(body.id, item);
             }
             deliver(id, body.id);
-            say(" STEERED", { finish: true });
-            end();
+            say(" STEERED", { finish: true, id });
+            end("succeeded", {}, id);
           },
           scenario === "steer-delayed" ? 450 : 50,
         );
@@ -637,8 +881,8 @@ async function handle(request, response) {
     if (running.has(id)) {
       if (scenario === "interrupt-recovered-tail") {
         text += " TAIL";
-        patchAssistant();
-        step("text.delta", { ordinal: 0, delta: " TAIL" });
+        patchAssistant(id);
+        step("text.delta", { ordinal: 0, delta: " TAIL" }, id);
       }
       clearTimeout(held);
       if (abortDelay > 0)
@@ -676,8 +920,8 @@ async function handle(request, response) {
         }, 20);
       }
     } else if (scenario === "generate-fallback") {
-      say("A fallback title", { finish: true });
-      end();
+      say("A fallback title", { finish: true, id });
+      end("succeeded", {}, id);
     }
     return;
   }
@@ -688,8 +932,8 @@ async function handle(request, response) {
     emit("form.replied", { id: requestId });
     if (scenario === "requests-reconnect") response.destroy();
     else result(response, undefined, 204);
-    say("Answered", { finish: true });
-    end();
+    say("Answered", { finish: true, id });
+    end("succeeded", {}, id);
     return;
   }
   if (action === "form" && method === "DELETE") return result(response, undefined, 204);

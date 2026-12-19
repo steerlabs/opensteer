@@ -1,16 +1,38 @@
-import { createId } from "@opensteer/core";
+import { createId, harnessUsageLimitFailureCode } from "@opensteer/core";
 import type { HarnessEvent, HarnessRunInput } from "@opensteer/harness";
 import { describe, expect, it } from "vitest";
-import { opencodeAccessModeConfiguration, opencodeChildPermissionRules } from "./configuration.js";
+import {
+  mergeOpencodeRunConfiguration,
+  opencodeAccessModeConfiguration,
+  opencodeChildPermissionRules,
+  opencodeSessionMcpServerName,
+} from "./configuration.js";
+import { validateOpencodeModelVariant } from "./credentials.js";
 import {
   describeCause,
   harnessFailure,
+  isDatabaseLockedMessage,
   OpencodeTransportError,
+  parseAnthropicUsageLimit,
+  parseUsageLimitResetAt,
   providerFailure,
 } from "./failures.js";
-import { decodeEvent, historyPage } from "./protocol.js";
+import { httpError } from "./http.js";
+import {
+  decodeEvent,
+  fillCompactionRecent,
+  historyPage,
+  parseHistoryPage,
+  type SkippedHistoryItem,
+} from "./protocol.js";
 import { opencodeToolIdentity, opencodeToolInput } from "./tools.js";
 import { OpencodeTurn } from "./turn.js";
+import {
+  compareOpencodeVersion,
+  isSupportedOpencodeVersion,
+  opencodeServerCapabilities,
+  parseOpencodeVersion,
+} from "./version.js";
 
 describe("OpenCode protocol", () => {
   it.each([
@@ -330,5 +352,293 @@ describe("OpenCode turn holds", () => {
     expect(secondNode).not.toBe(firstNode);
     turn.finishChild("ses_child", "completed");
     expect(events.filter((event) => event.type === "node.completed")).toHaveLength(2);
+  });
+
+  it("continues streaming live text and reasoning deltas after mid-stream reconnect snapshots", () => {
+    const events: HarnessEvent[] = [];
+    const run = { runId: createId("run") } as HarnessRunInput;
+    const turn = new OpencodeTurn("ses_root", run, 1, undefined, (event) => events.push(event), {
+      onBudgetExceeded() {},
+    });
+    const block = { sessionID: "ses_root", assistantMessageID: "msg_stream", ordinal: 0 };
+
+    // 1. Live delta before disconnect.
+    turn.textDelta("text", block, "FIRST");
+    // 2. Mid-stream reconnect snapshot (done=false) adds " SECOND THIRD".
+    turn.textSnapshot("text", block, "FIRST SECOND THIRD", false);
+    // 3. Buffered pending replay contains an overlapping " THIRD" plus a new " FOURTH".
+    turn.preparePendingReplay([
+      {
+        type: "session.text.delta",
+        data: { ...block, delta: " THIRD" },
+      },
+      {
+        type: "session.text.delta",
+        data: { ...block, delta: " FOURTH" },
+      },
+    ]);
+    turn.textDelta("text", block, " THIRD");
+    turn.textDelta("text", block, " FOURTH");
+    // 4. Subsequent live deltas keep streaming immediately (not frozen!).
+    turn.textDelta("text", block, " FIFTH");
+    // 5. A stale snapshot behind current live text does not corrupt or freeze.
+    turn.textSnapshot("text", block, "FIRST SECOND THIRD", false);
+    turn.textDelta("text", block, " SIXTH");
+    // 6. Final snapshot completes the message with zero duplication.
+    turn.textSnapshot("text", block, "FIRST SECOND THIRD FOURTH FIFTH SIXTH", true);
+
+    expect(
+      events.filter((event) => event.type === "assistant.delta").map((event) => event.data.text),
+    ).toEqual(["FIRST", " SECOND THIRD", " FOURTH", " FIFTH", " SIXTH"]);
+    expect(events.filter((event) => event.type === "assistant.message")).toMatchObject([
+      {
+        data: {
+          content: [{ type: "text", text: "FIRST SECOND THIRD FOURTH FIFTH SIXTH" }],
+        },
+      },
+    ]);
+  });
+
+  it("tracks compaction lifecycle events and closes open compaction on interruption", () => {
+    const events: HarnessEvent[] = [];
+    const run = { runId: createId("run") } as HarnessRunInput;
+    const turn = new OpencodeTurn("ses_root", run, 1, undefined, (event) => events.push(event), {
+      onBudgetExceeded() {},
+    });
+    turn.noteCompactionStarted("ses_root", "auto");
+    turn.noteCompactionDelta("ses_root");
+    turn.noteCompactionEnded("ses_root", "auto");
+    turn.noteCompactionStarted("ses_root", "manual");
+    turn.endOpenCompaction("stopped");
+
+    expect(events).toEqual([
+      { type: "run.compaction", data: { status: "running", reason: "automatic" } },
+      { type: "run.compaction", data: { status: "created", reason: "automatic" } },
+      { type: "run.compaction", data: { status: "running", reason: "manual" } },
+      { type: "run.compaction", data: { status: "stopped", reason: "manual" } },
+    ]);
+  });
+});
+
+describe("OpenCode parity helpers", () => {
+  it("validates semver ranges and feature capability gates", () => {
+    expect(parseOpencodeVersion("2.5.1")).toEqual({
+      major: 2,
+      minor: 5,
+      patch: 1,
+      prerelease: [],
+    });
+    expect(compareOpencodeVersion("2.2.6", "2.2.5")).toBeGreaterThan(0);
+    expect(compareOpencodeVersion("2.5.0-beta.1", "2.5.0")).toBeLessThan(0);
+    expect(isSupportedOpencodeVersion("2.0.0")).toBe(true);
+    expect(isSupportedOpencodeVersion("2.9.3")).toBe(true);
+    expect(isSupportedOpencodeVersion("0.0.0")).toBe(false);
+    expect(isSupportedOpencodeVersion("1.18.32")).toBe(false);
+    expect(isSupportedOpencodeVersion("3.0.0")).toBe(false);
+    expect(isSupportedOpencodeVersion("not-a-version")).toBe(false);
+
+    expect(opencodeServerCapabilities("2.2.0")).toEqual({
+      shellApi: false,
+      nativeGoals: false,
+      dynamicMcpImmediateConnect: false,
+      shellJobs: false,
+      scriptDiscovery: false,
+    });
+    expect(opencodeServerCapabilities("2.2.6")).toEqual({
+      shellApi: true,
+      nativeGoals: true,
+      dynamicMcpImmediateConnect: true,
+      shellJobs: true,
+      scriptDiscovery: false,
+    });
+    expect(opencodeServerCapabilities("2.5.1")).toEqual({
+      shellApi: true,
+      nativeGoals: true,
+      dynamicMcpImmediateConnect: true,
+      shellJobs: true,
+      scriptDiscovery: true,
+    });
+  });
+
+  it("fills missing compaction recent fields and logs skipped unparseable history items", () => {
+    expect(
+      fillCompactionRecent({
+        id: "cmp_1",
+        type: "compaction",
+        status: "completed",
+        time: { created: 1 },
+        metadata: { recent: "recent snippet" },
+      }),
+    ).toMatchObject({ recent: "recent snippet" });
+    expect(
+      fillCompactionRecent({
+        id: "cmp_2",
+        type: "compaction",
+        status: "running",
+        time: { created: 2 },
+      }),
+    ).toMatchObject({ recent: "" });
+
+    const skipped: SkippedHistoryItem[] = [];
+    const parsed = parseHistoryPage(
+      {
+        data: [
+          { id: "cmp_1", type: "compaction", status: "completed", time: { created: 3 } },
+          { id: "bad_1", type: "unknown_future_kind", time: { created: 2 } },
+          { id: "bad_2", type: "assistant", time: { created: 1 } },
+        ],
+        cursor: { next: "next_cursor" },
+      },
+      (item) => skipped.push(item),
+    );
+    expect(parsed.data).toEqual([
+      { id: "cmp_1", type: "compaction", status: "completed", time: { created: 3 }, recent: "" },
+    ]);
+    expect(parsed.cursor).toEqual({ next: "next_cursor" });
+    expect(skipped).toHaveLength(2);
+    expect(skipped[0]).toMatchObject({ index: 1, id: "bad_1", type: "unknown_future_kind" });
+    expect(skipped[1]).toMatchObject({ index: 2, id: "bad_2", type: "assistant" });
+  });
+
+  it("retains redacted HTTP error bodies without leaking credentials", () => {
+    const jsonErr = httpError(
+      400,
+      [
+        Buffer.from(
+          JSON.stringify({
+            _tag: "InvalidRequestError",
+            message: "Rejected Bearer super-secret-token and custom-secret",
+          }),
+        ),
+      ],
+      ["custom-secret"],
+    );
+    expect(jsonErr.status).toBe(400);
+    expect(jsonErr.tag).toBe("InvalidRequestError");
+    expect(jsonErr.body).toMatch(/^Rejected Bearer \[redacted\] and \[redacted\]$/iu);
+    expect(jsonErr.message).toContain("HTTP 400 (InvalidRequestError)");
+    expect(jsonErr.message).not.toContain("super-secret-token");
+    expect(jsonErr.message).not.toContain("custom-secret");
+
+    const textErr = httpError(502, [Buffer.from("Upstream gateway error: try again")]);
+    expect(textErr.body).toBe("Upstream gateway error: try again");
+    expect(textErr.message).toBe("OpenCode returned HTTP 502: Upstream gateway error: try again");
+
+    const tagOnlyErr = httpError(503, [Buffer.from(JSON.stringify({ _tag: "Retryable" }))]);
+    expect(tagOnlyErr.body).toBeUndefined();
+    expect(tagOnlyErr.message).toBe("OpenCode returned HTTP 503 (Retryable)");
+  });
+
+  it("parses Anthropic text usage limits, reset timestamps, and SQLITE_BUSY markers", () => {
+    expect(
+      parseAnthropicUsageLimit("You've hit your 5-hour limit. Resets at 2026-12-20T00:00:00Z."),
+    ).toEqual({ resetAt: "2026-12-20T00:00:00Z" });
+    expect(parseAnthropicUsageLimit("Normal provider error")).toBeUndefined();
+    expect(parseUsageLimitResetAt(JSON.stringify({ error: { resets_at: 1_766_188_800 } }))).toBe(
+      "2025-12-20T00:00:00.000Z",
+    );
+
+    const failure = providerFailure(
+      {
+        type: "provider.error",
+        message: "You've hit your weekly limit. Resets at 2026-12-20T00:00:00Z.",
+      },
+      [],
+    );
+    expect(failure.details).toEqual({
+      failureCode: harnessUsageLimitFailureCode,
+      resetAt: "2026-12-20T00:00:00Z",
+    });
+    expect(failure.retryable).toBe(false);
+
+    expect(isDatabaseLockedMessage("Error: SQLITE_BUSY: database is locked")).toBe(true);
+    expect(isDatabaseLockedMessage("database is locked")).toBe(true);
+    expect(isDatabaseLockedMessage("normal exit")).toBe(false);
+  });
+
+  it("validates model variants against the model's advertised variants set", () => {
+    const dropped: Array<{ model: string; variant: string; advertised: readonly string[] }> = [];
+    const modelInfo = {
+      providerID: "opencode",
+      id: "union-alpha",
+      variants: [{ id: "low" }, { id: "high" }],
+    };
+    expect(
+      validateOpencodeModelVariant(
+        { providerID: "opencode", id: "union-alpha", variant: "high" },
+        modelInfo,
+        (detail) => dropped.push(detail),
+      ),
+    ).toEqual({ providerID: "opencode", id: "union-alpha", variant: "high" });
+    expect(dropped).toHaveLength(0);
+
+    expect(
+      validateOpencodeModelVariant(
+        { providerID: "opencode", id: "union-alpha", variant: "xhigh" },
+        modelInfo,
+        (detail) => dropped.push(detail),
+      ),
+    ).toEqual({ providerID: "opencode", id: "union-alpha" });
+    expect(dropped).toEqual([
+      { model: "opencode/union-alpha", variant: "xhigh", advertised: ["low", "high"] },
+    ]);
+  });
+
+  it("namespaces per-session MCP servers, isolates sibling permissions, and disables background compaction", () => {
+    const serverName = opencodeSessionMcpServerName("thr_example_1");
+    expect(serverName).toMatch(/^opensteer-[0-9a-f]{16}$/u);
+    expect(opencodeToolIdentity(`${serverName}_opensteer_task_read`)).toEqual(
+      opencodeToolIdentity("opensteer_opensteer_task_read"),
+    );
+
+    const fullAccessRules = opencodeAccessModeConfiguration(
+      "full-access",
+      [`${serverName}_opensteer_task_read`],
+      serverName,
+    );
+    expect(fullAccessRules).toEqual([
+      { action: "*", resource: "*", effect: "allow" },
+      { action: "opensteer-*", resource: "*", effect: "deny" },
+      { action: `${serverName}_*`, resource: "*", effect: "allow" },
+    ]);
+
+    expect(JSON.parse(mergeOpencodeRunConfiguration(undefined))).toEqual({
+      compaction: { background: false },
+    });
+    expect(
+      JSON.parse(mergeOpencodeRunConfiguration(JSON.stringify({ compaction: { buffer: "15%" } }))),
+    ).toEqual({
+      compaction: { buffer: "15%", background: false },
+    });
+  });
+
+  it("decodes compaction and tool progress events", () => {
+    for (const sample of [
+      { type: "session.compaction.started", data: { sessionID: "ses_root", reason: "auto" } },
+      { type: "session.compaction.delta", data: { sessionID: "ses_root", text: "summary..." } },
+      {
+        type: "session.compaction.ended",
+        data: { sessionID: "ses_root", reason: "auto", text: "done" },
+      },
+      {
+        type: "session.compaction.failed",
+        data: {
+          sessionID: "ses_root",
+          reason: "manual",
+          error: { type: "compaction.error", message: "failed" },
+        },
+      },
+      {
+        type: "session.tool.progress",
+        data: {
+          sessionID: "ses_root",
+          assistantMessageID: "msg_1",
+          id: "call_1",
+          metadata: { sessionID: "ses_child" },
+        },
+      },
+    ]) {
+      expect(decodeEvent(JSON.stringify(sample))).toEqual({ kind: "event", event: sample });
+    }
   });
 });

@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { OpencodeApi } from "./api.js";
 import { opencodeIsolatedProfileDetail } from "./configuration.js";
-import type { ModelRef } from "./protocol.js";
+import type { ModelInfo, ModelRef } from "./protocol.js";
 import { opencodeProviderId, opencodeSources } from "./sources.js";
 
 const opencodeAuthFileMaxBytes = 256 * 1024;
@@ -33,6 +33,11 @@ export function opencodeCacheHome(providerState: HarnessProviderState): string {
 
 export function opencodeStateHome(providerState: HarnessProviderState): string {
   return join(opencodeProfileHome(providerState), "state");
+}
+
+/** Shared `$XDG_CONFIG_HOME` for the profile's shared OpenCode server. */
+export function opencodeProfileConfigHome(providerState: HarnessProviderState): string {
+  return join(opencodeProfileHome(providerState), "config");
 }
 
 /** Inspection reads the account, not a Thread, so its configuration is the account's. */
@@ -209,24 +214,42 @@ export async function syncCredentials(
   }
 }
 
+export function validateOpencodeModelVariant(
+  model: ModelRef,
+  info: ModelInfo | undefined,
+  onDropped?: (detail: {
+    readonly model: string;
+    readonly variant: string;
+    readonly advertised: readonly string[];
+  }) => void,
+): ModelRef {
+  if (model.variant === undefined || info?.variants === undefined) return model;
+  const advertised = info.variants.map((variant) => variant.id);
+  if (advertised.includes(model.variant)) return model;
+  onDropped?.({
+    model: `${model.providerID}/${model.id}`,
+    variant: model.variant,
+    advertised,
+  });
+  return { providerID: model.providerID, id: model.id };
+}
+
 export async function waitForCatalog(
   api: OpencodeApi,
   model: ModelRef,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<ModelInfo> {
   const deadline = AbortSignal.timeout(15_000);
   const cancellation = AbortSignal.any([deadline, signal]);
   const bounded = api.withSignal(cancellation);
   try {
     while (true) {
       const models = await bounded.models();
-      if (
-        models.some(
-          (item) =>
-            item.providerID === model.providerID && item.id === model.id && item.enabled !== false,
-        )
-      )
-        return;
+      const matched = models.find(
+        (item) =>
+          item.providerID === model.providerID && item.id === model.id && item.enabled !== false,
+      );
+      if (matched) return matched;
       await delay(250, undefined, { signal: cancellation });
     }
   } catch (cause) {

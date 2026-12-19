@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   DEFAULT_THREAD_ACCESS_MODE,
   type ExecutionPreferences,
@@ -12,8 +12,10 @@ import {
   routeOnAccount,
   selectionForModel,
   selectionForRoute,
+  unwrapRpcResult,
   type ExecutionRoute,
   type ExecutionSelection,
+  type HostClient,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
 import { AccessModeControl, accessModeGlyph } from "./access-mode-control.js";
@@ -21,7 +23,7 @@ import { ComputerPicker, type ComputerPickerOptions } from "./computer-picker.js
 import { Icon } from "./icon.js";
 import type { ExecutionAccess } from "./execution-settings.js";
 import { optionsSummary } from "@opensteer/client/host";
-import { ModelPicker } from "./model-picker.js";
+import { ModelPicker, type ModelPickerActions } from "./model-picker.js";
 import { Popover } from "./popover.js";
 import {
   switchConsequence,
@@ -30,7 +32,7 @@ import {
   type ReviewedChoice,
 } from "./execution-review.js";
 
-interface ExecutionControlsProps {
+interface ExecutionControlsProps extends ModelPickerActions {
   access?: ExecutionAccess | undefined;
   /**
    * The current choice — picked this visit or remembered by the Host — when it
@@ -86,6 +88,39 @@ interface ExecutionControlsProps {
 }
 
 /**
+ * What the model picker asks of the Host wherever it opens: keeping the
+ * person's favorites, and checking a computer's models again. A check made
+ * because the menu opened fails quietly, since the models it shows stay and
+ * say how old they are; one the person pressed for says what went wrong.
+ */
+export function useModelPickerActions(
+  hostClient: HostClient,
+  reportActionError: (error: unknown) => void,
+): { readonly [Action in keyof ModelPickerActions]-?: NonNullable<ModelPickerActions[Action]> } {
+  return useMemo(
+    () => ({
+      onRevalidate: async (environmentId, options) => {
+        const force = options?.force === true;
+        try {
+          unwrapRpcResult(
+            await hostClient.rpc["harness.catalog.refresh"]({
+              environmentId,
+              ...(force ? { force } : {}),
+            }),
+          );
+          await hostClient.refresh();
+        } catch (error) {
+          if (force) reportActionError(error);
+        }
+      },
+      onToggleFavorite: (entry, pinned) =>
+        void hostClient.rememberExecution({ favorite: { entry, pinned } }).catch(reportActionError),
+    }),
+    [hostClient, reportActionError],
+  );
+}
+
+/**
  * The composer row's execution choice as one control: the engine's mark and,
  * in words, the engine, the model and its reasoning level. Its menu holds the
  * rest — accounts, models, the model's options and the access mode. Access
@@ -104,6 +139,8 @@ export function ExecutionControls({
   onApply,
   onAuthenticate,
   onRefresh,
+  onRevalidate,
+  onToggleFavorite,
   placements,
   preferences,
   reconnecting = false,
@@ -141,14 +178,12 @@ export function ExecutionControls({
     }
   };
 
-  /** Applies straight away, or opens the review the choice calls for. */
-  const apply = async (next: ExecutionSelection) => {
+  /** Applies straight away, or opens the review the choice calls for and returns null. */
+  const apply = (next: ExecutionSelection): Promise<void> | null => {
     const outcome = review?.(next) ?? { kind: "compatible" as const };
-    if (outcome.kind === "compatible") {
-      await commit(next);
-      return;
-    }
+    if (outcome.kind === "compatible") return commit(next);
     setCandidate({ outcome, selection: next });
+    return null;
   };
 
   const confirmReview = async (accessMode: ThreadAccessMode | null) => {
@@ -186,8 +221,12 @@ export function ExecutionControls({
     setCandidate({ outcome: reviewFresh(), selection });
   };
 
-  const chooseRoute = (route: ExecutionRoute) =>
-    void apply(selectionForRoute(route, selection, preferences.history));
+  /** False when the choice went to review, so the menu makes way for it. */
+  const chooseRoute = (route: ExecutionRoute): boolean => {
+    const applied = apply(selectionForRoute(route, selection, preferences.history));
+    void applied;
+    return applied !== null;
+  };
 
   const chooseAccount = (placement: ThreadPlacementOption) => {
     const route = routeOnAccount(placement, selection, preferences.history);
@@ -217,9 +256,13 @@ export function ExecutionControls({
             ? { label: `Start fresh with ${current.placement.engineName}`, onSelect: startFresh }
             : undefined
         }
+        favorites={preferences.favorites}
+        hiddenModels={preferences.hiddenModels}
         history={preferences.history}
         onAuthenticate={onAuthenticate}
         onRefresh={onRefresh}
+        onRevalidate={onRevalidate}
+        onToggleFavorite={onToggleFavorite}
         onSelect={chooseRoute}
         placements={placements}
         reconnecting={reconnecting}

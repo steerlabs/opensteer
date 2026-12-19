@@ -7,9 +7,12 @@ import {
 } from "@opensteer/client/host";
 import {
   Button,
+  Circle,
+  DisclosureGroup,
   HStack,
   Menu,
   Picker,
+  ProgressView,
   Section,
   Spacer,
   Text,
@@ -17,18 +20,23 @@ import {
   VStack,
 } from "@expo/ui/swift-ui";
 import {
+  accessibilityHidden,
   accessibilityHint,
   accessibilityLabel,
   accessibilityAddTraits,
+  accessibilityValue,
   buttonStyle,
+  controlSize,
   disabled,
   frame,
   labelStyle,
   font,
   foregroundStyle,
   pickerStyle,
+  progressViewStyle,
   tag,
   textSelection,
+  tint,
 } from "@expo/ui/swift-ui/modifiers";
 import {
   backgroundModelRows,
@@ -36,7 +44,7 @@ import {
   backgroundModelsTitle,
   notUsedForBackgroundWork,
 } from "@opensteer/client/host";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { color, touchTarget } from "../theme.js";
 import {
   ErrorText,
@@ -46,8 +54,12 @@ import {
   PlaceholderRow,
 } from "./settings-form-primitives.ios.js";
 import type {
-  AiAccountRow,
-  AiAccountsForm,
+  AccountModels,
+  AccountRow,
+  AccountUsage,
+  AiSettingsAccounts,
+} from "./settings-ai-accounts.js";
+import type {
   AiEngineStatus,
   BackgroundModelsForm,
   SettingsFormProps,
@@ -60,12 +72,11 @@ export function AiSettingsForm(
     | "idleCompaction"
     | "modelAccess"
     | "usageLimitRecovery"
-    | "aiAccounts"
     | "page"
     | "onChooseModel"
     | "onSetUpAi"
     | "backgroundModels"
-  >,
+  > & { readonly aiAccounts?: AiSettingsAccounts | null | undefined },
 ): ReactNode {
   return (
     <>
@@ -130,7 +141,7 @@ function Accounts({
   form,
   notUsedForBackground,
 }: {
-  readonly form: AiAccountsForm;
+  readonly form: AiSettingsAccounts;
   readonly notUsedForBackground: readonly string[];
 }): ReactNode {
   return (
@@ -145,32 +156,19 @@ function Accounts({
           <LineFooter footer={form.line} />
         </Section>
       )}
-      {form.locations.length === 0 ? null : (
-        <Section>
-          <Picker
-            label="Computer"
-            modifiers={[pickerStyle("menu")]}
-            onSelectionChange={(id: string) => form.onChooseLocation(id)}
-            selection={form.locationId ?? ""}
-          >
-            {form.locations.map((location) => (
-              <Text key={location.id} modifiers={[tag(location.id)]}>
-                {location.title}
-              </Text>
-            ))}
-          </Picker>
-        </Section>
-      )}
+      <Computer form={form} />
       {form.groups.map((group) => (
         <Section key={group.driverKind} title={group.name}>
           <EngineStatusView driverKind={group.driverKind} form={form} status={group.status} />
           {group.rows.map((row) => (
-            <AccountRowView
-              form={form}
-              key={row.id}
-              notUsedForBackground={notUsedForBackground.includes(row.id)}
-              row={row}
-            />
+            <Fragment key={row.id}>
+              <AccountRowView
+                form={form}
+                notUsedForBackground={notUsedForBackground.includes(row.id)}
+                row={row}
+              />
+              {row.models ? <ModelRows models={row.models} /> : null}
+            </Fragment>
           ))}
           {group.empty === null ? null : (
             <Text modifiers={[secondary, footnote]}>{group.empty}</Text>
@@ -216,6 +214,54 @@ function Accounts({
   );
 }
 
+/** Whose accounts these are, how that computer is, and the way to another one. */
+function Computer({ form }: { readonly form: AiSettingsAccounts }): ReactNode {
+  const computer = form.computer ?? null;
+  if (computer === null && form.locations.length === 0) return null;
+  return (
+    <Section>
+      {form.locations.length === 0 ? (
+        computer === null ? null : (
+          <Lines detail={null} title={computer.name} />
+        )
+      ) : (
+        <Picker
+          label="Computer"
+          modifiers={[pickerStyle("menu")]}
+          onSelectionChange={(id: string) => form.onChooseLocation(id)}
+          selection={form.locationId ?? ""}
+        >
+          {form.locations.map((location) => (
+            <Text key={location.id} modifiers={[tag(location.id)]}>
+              {location.title}
+            </Text>
+          ))}
+        </Picker>
+      )}
+      {computer === null ? null : (
+        <HStack alignment="center" spacing={12}>
+          <Button
+            label="Refresh all"
+            modifiers={[
+              buttonStyle("borderless"),
+              accessibilityHint("Checks every AI account on this computer"),
+              disabled(!computer.refreshable),
+            ]}
+            onPress={() => computer.onRefreshAll()}
+          />
+          <Spacer />
+          <Text modifiers={[secondary, footnote]}>
+            {computer.refreshing ? "Checking…" : computer.status}
+          </Text>
+        </HStack>
+      )}
+      {form.onAddComputer === undefined ? null : (
+        <Button label="Add a computer" onPress={() => form.onAddComputer?.()} />
+      )}
+    </Section>
+  );
+}
+
 const toneColor: Record<AiEngineStatus["tone"], string> = {
   accent: color.ember,
   bad: color.red,
@@ -229,7 +275,7 @@ const toneColor: Record<AiEngineStatus["tone"], string> = {
  */
 function EngineStatusView(props: {
   readonly driverKind: string;
-  readonly form: AiAccountsForm;
+  readonly form: AiSettingsAccounts;
   readonly status: AiEngineStatus;
 }): ReactNode {
   const { driverKind, form, status } = props;
@@ -297,9 +343,9 @@ function EngineStatusView(props: {
 }
 
 function AccountRowView(props: {
-  readonly form: AiAccountsForm;
+  readonly form: AiSettingsAccounts;
   readonly notUsedForBackground: boolean;
-  readonly row: AiAccountRow;
+  readonly row: AccountRow;
 }): ReactNode {
   const { form, row } = props;
   const blocked = form.busyId !== null;
@@ -311,8 +357,17 @@ function AccountRowView(props: {
         : secondary;
   return (
     <HStack alignment="center" spacing={12}>
-      <VStack alignment="leading" spacing={2}>
-        <HStack alignment="firstTextBaseline" spacing={8}>
+      <VStack alignment="leading" spacing={4}>
+        <HStack alignment="center" spacing={8}>
+          {row.accent ? (
+            <Circle
+              modifiers={[
+                foregroundStyle(row.accent),
+                frame({ height: 8, width: 8 }),
+                accessibilityHidden(true),
+              ]}
+            />
+          ) : null}
           <Text modifiers={[font({ textStyle: "body" }), foregroundStyle(color.text)]}>
             {row.name}
           </Text>
@@ -322,6 +377,9 @@ function AccountRowView(props: {
           ) : null}
         </HStack>
         {row.line === null ? null : <Text modifiers={[lineTone, footnote]}>{row.line}</Text>}
+        {(row.usage ?? []).map((usage) => (
+          <UsageMeter key={usage.label} usage={usage} />
+        ))}
       </VStack>
       <Spacer />
       {row.primary ? (
@@ -331,7 +389,18 @@ function AccountRowView(props: {
               ? "Checking…"
               : row.primary.label
           }
-          modifiers={[buttonStyle("borderless"), disabled(blocked)]}
+          modifiers={[
+            ...(row.primary.id === "sign-in"
+              ? [
+                  buttonStyle("borderedProminent"),
+                  tint(color.ember),
+                  foregroundStyle(color.inkOnEmber),
+                ]
+              : [buttonStyle("bordered")]),
+            controlSize("regular"),
+            accessibilityLabel(`${row.primary.label}: ${row.name}`),
+            disabled(blocked),
+          ]}
           onPress={() => row.primary && form.onAction(row.id, row.primary)}
         />
       ) : null}
@@ -358,6 +427,70 @@ function AccountRowView(props: {
         </Menu>
       )}
     </HStack>
+  );
+}
+
+/** Which of an account's models the picker lists, and which are favorites. */
+function ModelRows({ models }: { readonly models: AccountModels }): ReactNode {
+  return (
+    <DisclosureGroup
+      isExpanded={models.expanded}
+      label={models.label}
+      onIsExpandedChange={models.onToggle}
+    >
+      {models.rows.map((model) => (
+        <HStack alignment="center" key={model.key} spacing={8}>
+          <Button
+            label={model.favorite ? "Remove from favorites" : "Add to favorites"}
+            modifiers={[
+              buttonStyle("borderless"),
+              labelStyle("iconOnly"),
+              frame({ minHeight: touchTarget, minWidth: touchTarget }),
+              tint(model.favorite ? color.amber : color.muted),
+              accessibilityLabel(`Favorite ${model.name}`),
+              ...(model.favorite ? [accessibilityAddTraits(["isSelected"])] : []),
+            ]}
+            onPress={() => model.onFavorite(!model.favorite)}
+            systemImage={model.favorite ? "star.fill" : "star"}
+          />
+          <Toggle
+            isOn={model.shown}
+            modifiers={[accessibilityLabel(`Show ${model.name}`)]}
+            onIsOnChange={model.onShow}
+          >
+            <Text>{model.name}</Text>
+            {model.detail === null ? null : <Text>{model.detail}</Text>}
+          </Toggle>
+        </HStack>
+      ))}
+      {models.more === null ? null : (
+        <Button label={models.more.label} onPress={models.more.onPress} />
+      )}
+    </DisclosureGroup>
+  );
+}
+
+/** One limit of a plan: a bar of what is left, and when it fills again. */
+function UsageMeter({ usage }: { readonly usage: AccountUsage }): ReactNode {
+  return (
+    <VStack alignment="leading" spacing={4}>
+      <HStack alignment="firstTextBaseline" spacing={8}>
+        <Text modifiers={[footnote, foregroundStyle(color.textSoft)]}>{usage.label}</Text>
+        <Spacer />
+        <Text modifiers={[footnote, usage.low ? foregroundStyle(color.amber) : secondary]}>
+          {usage.detail}
+        </Text>
+      </HStack>
+      <ProgressView
+        modifiers={[
+          progressViewStyle("linear"),
+          tint(usage.low ? color.amber : color.green),
+          accessibilityLabel(usage.label),
+          accessibilityValue(usage.detail),
+        ]}
+        value={usage.left}
+      />
+    </VStack>
   );
 }
 

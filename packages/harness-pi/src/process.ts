@@ -10,8 +10,13 @@ import { OpensteerError } from "@opensteer/core";
 import { finished } from "node:stream/promises";
 import {
   collectStreamText,
+  createStderrTailCollector,
+  noopProtocolLogger,
   spawnSupervised,
+  waitForStderrTail,
   type HarnessProcessLaunchWrapper,
+  type ProviderProtocolLogger,
+  type StderrTailCollector,
 } from "@opensteer/harness";
 import {
   PiLineFramer,
@@ -43,14 +48,27 @@ const maxStderrBytes = 256 * 1_024;
 const requestTimeoutMs = 30_000;
 const shutdownGraceMs = 5_000;
 
+export interface PiRpcCommandOptions {
+  /**
+   * When false, a timeout rejects only this command's promise without failing
+   * or terminating the RPC session (used for best-effort probes like `get_state`).
+   */
+  readonly failOnTimeout?: boolean;
+}
+
 export interface PiRpcClientOptions {
   readonly args: readonly string[];
   readonly shutdownGraceMs?: number | undefined;
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
+  /** Additional sensitive tokens to scrub from stderr and protocol logs. */
+  readonly extraSecrets?: readonly string[];
   readonly launch: PiLaunch;
   readonly onEvent: (event: PiMessage) => void;
   readonly onFailure: (error: OpensteerError) => void;
+  /** Optional observer invoked when a non-JSON / non-protocol stdout line is tolerated. */
+  readonly onNonProtocolLine?: (preview: string) => void;
+  readonly protocolLogger?: ProviderProtocolLogger;
   readonly signal: AbortSignal;
   /**
    * Present only for a Run's own Pi process. Sign-in, sign-out, inspection and
@@ -74,12 +92,14 @@ export class PiRpcClient {
   readonly #shutdownGraceMs: number;
   readonly #onEvent: PiRpcClientOptions["onEvent"];
   readonly #onFailure: PiRpcClientOptions["onFailure"];
+  readonly #onNonProtocolLine: PiRpcClientOptions["onNonProtocolLine"];
+  readonly #protocolLogger: ProviderProtocolLogger;
   readonly #pending = new Map<string, PendingCommand>();
   readonly #process: ReturnType<typeof spawnSupervised>;
   readonly #secrets: readonly string[];
   readonly #networkSecrets: readonly string[];
+  readonly #stderrCollector: StderrTailCollector;
   readonly #stdoutTask: Promise<void>;
-  readonly #stderrTask: Promise<void>;
   readonly #abortSignal: AbortSignal;
   #abortListener: (() => void) | undefined;
   #closePromise: Promise<void> | undefined;
@@ -88,15 +108,19 @@ export class PiRpcClient {
   #nextCommandId = 1;
   #protocolLines = 0;
   #queuedWriteBytes = 0;
-  #stderr = "";
   #writeTail: Promise<void> = Promise.resolve();
 
   private constructor(options: PiRpcClientOptions) {
     this.#shutdownGraceMs = options.shutdownGraceMs ?? shutdownGraceMs;
     this.#onEvent = options.onEvent;
     this.#onFailure = options.onFailure;
+    this.#onNonProtocolLine = options.onNonProtocolLine;
+    this.#protocolLogger = options.protocolLogger ?? noopProtocolLogger;
     this.#abortSignal = options.signal;
-    this.#secrets = engineDiagnosticSecrets(options.environment);
+    this.#secrets = [
+      ...engineDiagnosticSecrets(options.environment),
+      ...(options.extraSecrets ?? []),
+    ].filter((secret) => secret.length > 0);
     const launch = {
       args: [options.launch.executable, "--mode", "rpc", ...options.args],
       cwd: options.cwd,
@@ -118,11 +142,25 @@ export class PiRpcClient {
       // protocol bytes past a byte count would desynchronize the session.
       maxOutputBytes: maxStderrBytes,
     });
+    this.#stderrCollector = createStderrTailCollector(this.#process.stderr, {
+      maxChars: maxStderrBytes,
+      maxLines: 200,
+      protocolLogger: this.#protocolLogger,
+      secrets: [...this.#networkSecrets, ...this.#secrets],
+    });
     this.#process.child.once("error", (error) => {
+      this.#protocolLogger.logMeta("process_error", { error });
       this.#fail(toPiProcessError(error, "Pi process error"));
     });
-    void this.#process.exited.then(({ code, signal }) => {
+    void this.#process.exited.then(async ({ code, signal }) => {
       if (this.#closing || this.#failure) return;
+      const stderrTail = await waitForStderrTail(this.#stderrCollector);
+      if (this.#closing || this.#failure) return;
+      this.#protocolLogger.logMeta("process_exit", {
+        code,
+        protocolLines: this.#protocolLines,
+        signal,
+      });
       this.#fail(
         new OpensteerError({
           code: "harness_error",
@@ -130,14 +168,13 @@ export class PiRpcClient {
             code,
             protocolLines: this.#protocolLines,
             signal,
-            ...(this.stderrText() ? { stderr: this.stderrDiagnostic() } : {}),
+            ...(stderrTail ? { stderr: this.stderrDiagnostic(stderrTail) } : {}),
           },
           message: `Pi exited unexpectedly (${formatExit(code, signal)})`,
         }),
       );
     });
     this.#stdoutTask = this.#readStdout();
-    this.#stderrTask = this.#readStderr();
     if (options.signal.aborted) void this.close(0);
     else {
       this.#abortListener = () => void this.close();
@@ -166,11 +203,11 @@ export class PiRpcClient {
   }
 
   stderrText(): string {
-    return redactNetworkCredentials(this.#stderr, this.#networkSecrets).trim();
+    return this.#stderrCollector.tail(maxStderrBytes).trim();
   }
 
-  stderrDiagnostic(): string {
-    let stderr = this.stderrText();
+  stderrDiagnostic(precollected?: string): string {
+    let stderr = (precollected ?? this.stderrText()).trim();
     if (!stderr) return "";
     for (const secret of this.#secrets) stderr = stderr.replaceAll(secret, "[REDACTED]");
     return safeMessage(new Error(stderr), stderrSafeMessageOptions);
@@ -187,8 +224,10 @@ export class PiRpcClient {
     type: string,
     params: JsonObject = {},
     timeoutMs: number | null = requestTimeoutMs,
+    options: PiRpcCommandOptions = {},
   ): Promise<PiMessage> {
     this.#assertUsable();
+    const failOnTimeout = options.failOnTimeout ?? true;
     const id = `os-${this.#nextCommandId}`;
     this.#nextCommandId += 1;
     let pending: PendingCommand | undefined;
@@ -197,14 +236,23 @@ export class PiRpcClient {
       if (timeoutMs !== null) {
         const timeout = setTimeout(() => {
           if (this.#pending.get(id) !== pending) return;
-          this.#fail(
-            new OpensteerError({
-              code: "timeout",
-              details: { command: type, timeoutMs },
-              message: `Pi did not answer ${type} within ${timeoutMs}ms`,
-              retryable: true,
-            }),
-          );
+          const error = new OpensteerError({
+            code: "timeout",
+            details: { command: type, timeoutMs },
+            message: `Pi did not answer ${type} within ${timeoutMs}ms`,
+            retryable: true,
+          });
+          if (failOnTimeout) {
+            this.#fail(error);
+          } else {
+            this.#pending.delete(id);
+            this.#protocolLogger.logMeta("command_timeout_nonfatal", {
+              command: type,
+              id,
+              timeoutMs,
+            });
+            reject(error);
+          }
         }, timeoutMs);
         timeout.unref?.();
         pending.timeout = timeout;
@@ -245,6 +293,7 @@ export class PiRpcClient {
   /** Writes one client message that expects no response (`extension_ui_response`). */
   async send(message: JsonObject): Promise<void> {
     this.#assertUsable();
+    this.#protocolLogger.logOutgoing(optionalString(message.type) ?? "rpc", message);
     const data = Buffer.from(`${JSON.stringify(message)}\n`, "utf8");
     if (data.byteLength > piProtocolLineBytes) {
       const error = protocolError(`Outbound Pi message exceeded ${piProtocolLineBytes} bytes`);
@@ -304,7 +353,11 @@ export class PiRpcClient {
       ]);
     }
     await this.#process.terminate(0);
-    await Promise.allSettled([this.#stdoutTask, this.#stderrTask, this.#writeTail]);
+    await Promise.allSettled([
+      this.#stdoutTask,
+      this.#stderrCollector.waitForFlush(100),
+      this.#writeTail,
+    ]);
   }
 
   async #readStdout(): Promise<void> {
@@ -323,34 +376,38 @@ export class PiRpcClient {
     }
   }
 
-  async #readStderr(): Promise<void> {
-    try {
-      for await (const chunk of this.#process.stderr) {
-        this.#stderr += chunk.toString("utf8");
-      }
-    } catch (error) {
-      this.#fail(toPiProcessError(error, "Pi stderr failed"));
-    }
-  }
-
   #processLine(line: Buffer): void {
     let message: PiMessage;
     try {
       message = parsePiMessage(line);
-    } catch (error) {
-      this.#fail(toPiProcessError(error, "Pi emitted an unreadable protocol line"));
+    } catch {
+      // User extensions or native libraries may write non-JSON diagnostic noise
+      // to stdout. Log and tolerate it instead of killing a healthy session.
+      const preview = this.#redactPreview(line.toString("utf8").trim()).slice(0, 512);
+      this.#protocolLogger.logMeta("stdout_non_protocol", { preview });
+      this.#onNonProtocolLine?.(preview);
       return;
     }
     this.#protocolLines += 1;
+    this.#protocolLogger.logIncoming(message.type, message);
     if (isResponse(message)) {
       const id = optionalString(message.id);
       if (!id) {
-        this.#fail(protocolError("Pi answered a command without echoing its id"));
+        if (optionalString(message.command) === "parse") {
+          this.#deliverEvent(message);
+        } else {
+          this.#protocolLogger.logMeta("response_without_id", {
+            command: optionalString(message.command) ?? null,
+          });
+        }
         return;
       }
       const pending = this.#pending.get(id);
       if (!pending) {
-        this.#fail(protocolError(`Pi answered an unknown command id ${id}`));
+        this.#protocolLogger.logMeta("unknown_response_id", {
+          command: optionalString(message.command) ?? null,
+          id,
+        });
         return;
       }
       this.#pending.delete(id);
@@ -358,11 +415,21 @@ export class PiRpcClient {
       pending.resolve(message);
       return;
     }
+    this.#deliverEvent(message);
+  }
+
+  #deliverEvent(message: PiMessage): void {
     try {
       this.#onEvent(message);
     } catch (error) {
       this.#fail(toPiProcessError(error, "Pi event handling failed"));
     }
+  }
+
+  #redactPreview(value: string): string {
+    let redacted = redactNetworkCredentials(value, this.#networkSecrets);
+    for (const secret of this.#secrets) redacted = redacted.replaceAll(secret, "[REDACTED]");
+    return redacted;
   }
 
   async #writeBuffer(data: Buffer): Promise<void> {

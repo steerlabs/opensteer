@@ -142,11 +142,17 @@ describe("setup AI rows", () => {
   it("keeps the other plans for More AI", () => {
     const { more } = setupAiRows(
       [],
-      [environment([available("pi", "github-copilot", "kimi-coding"), missing("cursor")])],
+      [
+        environment([
+          available("cursor", "cursor"),
+          available("pi", "github-copilot", "kimi-coding"),
+          missing("muse"),
+        ]),
+      ],
     );
     expect(
       more.map((row) => (row.kind === "plan" ? `${row.plan.id}:${row.action.kind}` : row.kind)),
-    ).toEqual(["cursor:get", "copilot:add", "kimi:add"]);
+    ).toEqual(["cursor:add", "copilot:add", "meta:get", "kimi:add"]);
   });
 
   it("offers nothing new while this computer is away", () => {

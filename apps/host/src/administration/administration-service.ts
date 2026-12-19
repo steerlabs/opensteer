@@ -12,6 +12,7 @@ import {
   renameTaskGroup,
   type AdministrationCommandIdentity,
   type AuthoritySubject,
+  type HarnessInstanceRecord,
   requirePersonalOwner,
 } from "@opensteer/database";
 import { z } from "zod";
@@ -246,21 +247,8 @@ export class AdministrationService {
       output: async (result) => {
         let fields: Record<string, unknown> = {};
         if (command.type.startsWith("harness.")) {
-          const harness = z.record(z.string(), z.unknown()).parse(result);
-          const config = z
-            .object({
-              models: HarnessModelSettingsMapSchema.optional(),
-            })
-            .safeParse(harness.config);
           fields = {
-            harness: {
-              ...harness,
-              ...(config.success && config.data.models
-                ? {
-                    modelSettings: config.data.models,
-                  }
-                : {}),
-            },
+            harness: harnessView(result as HarnessInstanceRecord),
           };
         }
         if (command.type === "execution.preferences.remember")
@@ -470,6 +458,8 @@ export class AdministrationService {
               : {
                   accessMode: command.accessMode,
                 }),
+            ...(command.favorite === undefined ? {} : { favorite: command.favorite }),
+            ...(command.hiddenModel === undefined ? {} : { hiddenModel: command.hiddenModel }),
             ...(selection === undefined
               ? {}
               : {
@@ -569,6 +559,7 @@ export class AdministrationService {
           id: command.harnessInstanceId,
           ...(command.type === "harness.rename"
             ? {
+                ...(command.accentColor === undefined ? {} : { accentColor: command.accentColor }),
                 name: command.name,
               }
             : {}),

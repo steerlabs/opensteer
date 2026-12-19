@@ -6,6 +6,9 @@ import { z } from "zod";
 import {
   modelMetadataSchema,
   modelMetadataPath,
+  type MetadataProvider,
+  type ModelMetadata,
+  type ModelMetadataRow,
 } from "../apps/runner/src/harness/model-metadata.js";
 
 const adapter = z.object({ minVersion: z.string().optional() });
@@ -27,21 +30,31 @@ const source = z.object({
   providers: z.object({ codex: provider, claudeAgent: provider, antigravity: provider }),
 });
 
-export function importProviderModels(data: unknown) {
+export function importProviderModels(data: unknown, existing?: ModelMetadata): ModelMetadata {
   const input = source.parse(data);
-  function models(key: keyof typeof input.providers) {
-    return input.providers[key].models.map((model) => {
+  const existingProviders: Partial<
+    Record<MetadataProvider, readonly ModelMetadataRow[] | undefined>
+  > = existing?.providers ?? {};
+  function models(sourceKey: keyof typeof input.providers, targetKey: MetadataProvider) {
+    const existingById = new Map<string, ModelMetadataRow>(
+      (existingProviders[targetKey] ?? []).map((entry) => [entry.id, entry]),
+    );
+    return input.providers[sourceKey].models.map((model) => {
+      const prior = existingById.get(model.slug);
       const minVersion =
-        key === "codex"
+        sourceKey === "codex"
           ? model.adapter?.codex?.minVersion
-          : key === "claudeAgent"
+          : sourceKey === "claudeAgent"
             ? model.adapter?.claudeCode?.minVersion
             : undefined;
+      const mergedAliases = [...new Set([...(model.aliases ?? []), ...(prior?.aliases ?? [])])];
+      const releasedAt = model.releasedAt ?? prior?.releasedAt;
       return {
         id: model.slug,
         name: model.name,
-        ...(model.aliases?.length ? { aliases: model.aliases } : {}),
-        ...(model.releasedAt ? { releasedAt: model.releasedAt } : {}),
+        ...(prior?.shortName ? { shortName: prior.shortName } : {}),
+        ...(mergedAliases.length ? { aliases: mergedAliases } : {}),
+        ...(releasedAt ? { releasedAt } : {}),
         ...(model.status === "legacy" ? { legacy: true } : {}),
         ...(minVersion ? { minVersion } : {}),
       };
@@ -51,9 +64,13 @@ export function importProviderModels(data: unknown) {
     version: 1,
     updatedAt: input.updatedAt,
     providers: {
-      codex: models("codex"),
-      claude: models("claudeAgent"),
-      antigravity: models("antigravity"),
+      ...(existingProviders.grok ? { grok: existingProviders.grok } : {}),
+      ...(existingProviders.muse ? { muse: existingProviders.muse } : {}),
+      ...(existingProviders.kiro ? { kiro: existingProviders.kiro } : {}),
+      ...(existingProviders.cursor ? { cursor: existingProviders.cursor } : {}),
+      codex: models("codex", "codex"),
+      claude: models("claudeAgent", "claude"),
+      antigravity: models("antigravity", "antigravity"),
     },
   });
 }
@@ -71,7 +88,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     { signal: AbortSignal.timeout(15000) },
   );
   if (!response.ok) throw new Error(`T3 manifest request failed (${response.status})`);
-  const next = importProviderModels(await response.json());
   const current = await readFile(modelMetadataPath, "utf8").then(
     (s) => modelMetadataSchema.parse(JSON.parse(s)),
     (error: NodeJS.ErrnoException) => {
@@ -79,6 +95,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       return undefined;
     },
   );
+  const next = importProviderModels(await response.json(), current);
   if (current && Date.parse(next.updatedAt) < Date.parse(current.updatedAt))
     throw new Error("Refusing older model metadata.");
   if (JSON.stringify(current?.providers) !== JSON.stringify(next.providers)) {

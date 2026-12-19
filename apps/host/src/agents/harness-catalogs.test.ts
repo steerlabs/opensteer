@@ -12,6 +12,7 @@ import {
   HarnessCatalogReconciliationOwner,
   RunnerStartupCatalogRetryScheduler,
   createStartupReadyCatalogStore,
+  harnessCatalogAuthRetryMs,
   harnessCatalogMaxAgeMs,
   harnessCatalogRetryMs,
   inspectHarnessCatalogsAfterUsageLimit,
@@ -174,6 +175,7 @@ describe("harness catalog convergence", () => {
     let stored: HarnessInstanceCatalog | null = {
       ...errorCatalog(),
       status: "authentication-required",
+      subProviders: [],
       detail: "Sign in to use this engine",
     };
     const settled = convergence({ stored });
@@ -244,6 +246,7 @@ describe("harness catalog convergence", () => {
     const signIn = {
       ...errorCatalog(),
       status: "authentication-required" as const,
+      subProviders: [],
       detail: "Sign in to use this engine",
     };
     it("uses the live retry deadline for stored and newly inspected failures, until invalidated", async () => {
@@ -611,29 +614,47 @@ describe("harness catalog convergence", () => {
     });
     expect(inspectHarnesses).toHaveBeenCalledTimes(1);
   });
-  it.each([0, 40_000, harnessCatalogMaxAgeMs * 2])(
-    "keeps sign-in required stable after %i milliseconds",
-    async (age) => {
-      const now = Date.now();
-      const { catalogs, inspectHarnesses, recorded } = convergence({
-        capturedAt: new Date(now - age),
-        stored: {
-          ...errorCatalog(),
-          status: "authentication-required",
-          detail: "Sign in to use this engine",
-        },
-      });
-      await reconcileHarnessCatalogs({
-        catalogs,
+  it("keeps sign-in required fresh within the auth retry interval and rechecks once elapsed", async () => {
+    const now = Date.now();
+    const fresh = convergence({
+      capturedAt: new Date(now - 40_000),
+      stored: {
+        ...errorCatalog(),
+        status: "authentication-required",
+        subProviders: [],
+        detail: "Sign in to use this engine",
+      },
+    });
+    await expect(
+      reconcileHarnessCatalogs({
+        catalogs: fresh.catalogs,
         connectedEnvironmentIds: [harnessEnvironmentId],
         now,
-        runners: { inspectHarnesses, connectionGenerationFor: () => 1 },
+        runners: { inspectHarnesses: fresh.inspectHarnesses, connectionGenerationFor: () => 1 },
         signal: AbortSignal.timeout(1_000),
-      });
-      expect(inspectHarnesses).not.toHaveBeenCalled();
-      expect(recorded).toEqual([]);
-    },
-  );
+      }),
+    ).resolves.toMatchObject({ staleAt: new Date(now - 40_000 + harnessCatalogAuthRetryMs) });
+    expect(fresh.inspectHarnesses).not.toHaveBeenCalled();
+
+    const stale = convergence({
+      capturedAt: new Date(now - harnessCatalogAuthRetryMs - 1_000),
+      stored: {
+        ...errorCatalog(),
+        status: "authentication-required",
+        subProviders: [],
+        detail: "Sign in to use this engine",
+      },
+    });
+    await reconcileHarnessCatalogs({
+      catalogs: stale.catalogs,
+      connectedEnvironmentIds: [harnessEnvironmentId],
+      now,
+      runners: { inspectHarnesses: stale.inspectHarnesses, connectionGenerationFor: () => 1 },
+      signal: AbortSignal.timeout(1_000),
+    });
+    expect(stale.inspectHarnesses).toHaveBeenCalledTimes(1);
+    expect(stale.recorded).toEqual([[readyCatalog()]]);
+  });
   it("converges a preparing catalog to the Runner's completed result", async () => {
     const { catalogs, inspectHarnesses, recorded } = convergence({
       capturedAt: new Date(Date.now() - harnessCatalogRetryMs),
@@ -1788,6 +1809,114 @@ describe("mutation-owned harness catalog reconciliation", () => {
     });
     expect(persistedWrites).toEqual([]);
     expect(owed).toEqual([harness.id]);
+  });
+  it("fences lastReady retention by runtimeRevision and ignores rejected stale ready writes", async () => {
+    let liveRevision = 2;
+    const persistedWrites: {
+      readonly catalogs: readonly HarnessInstanceCatalog[];
+      readonly retained: boolean | undefined;
+    }[] = [];
+    const owed: HarnessInstanceId[] = [];
+    const unsettled: HarnessInstanceCatalog[] = [];
+    const store = createStartupReadyCatalogStore(
+      {
+        listHarnessCatalogs: async () => [],
+        listHarnessInstances: async () => [{ ...harness, runtimeRevision: liveRevision }],
+        recordHarnessCatalogs: async ({ catalogs, expectedRevisions, retention }) => {
+          const accepted = catalogs.filter(
+            (catalog) => expectedRevisions.get(catalog.harnessInstanceId) === liveRevision,
+          );
+          if (accepted.length > 0) {
+            persistedWrites.push({
+              catalogs: accepted,
+              retained: retention?.get(harness.id)?.retained,
+            });
+          }
+          return accepted;
+        },
+      },
+      { onTransientErrorSuppressed: (id) => owed.push(id) },
+    );
+    store.onUnsettledCatalog?.((_envId, catalog) => unsettled.push(catalog));
+
+    // Stale revision-1 ready write arrives after revision 2 is live -> rejected by store.
+    const rejectedReady = await store.recordHarnessCatalogs({
+      inspectedAt: Date.now(),
+      catalogs: [readyCatalog()],
+      connectionGeneration: 1,
+      environmentId: harnessEnvironmentId,
+      expectedRevisions: new Map([[harness.id, 1]]),
+    });
+    expect(rejectedReady).toEqual([]);
+
+    // Revision-2 error MUST NOT resurrect the rejected revision-1 ready catalog!
+    const rev2Error = HarnessInstanceCatalogSchema.parse({
+      detail: "Endpoint unreachable",
+      driverKind: harness.driverKind,
+      harnessInstanceId: harness.id,
+      models: [],
+      status: "error",
+    });
+    await store.recordHarnessCatalogs({
+      inspectedAt: Date.now(),
+      catalogs: [rev2Error],
+      connectionGeneration: 1,
+      environmentId: harnessEnvironmentId,
+      expectedRevisions: new Map([[harness.id, 2]]),
+    });
+    expect(persistedWrites).toEqual([{ catalogs: [rev2Error], retained: undefined }]);
+
+    // Now revision 2 commits a real ready catalog, then hits one transient error ->
+    // retains models with `retained: true`, does NOT owe immediate reinspection,
+    // and notifies `onUnsettled` so convergence waits for the 30s retry window.
+    await store.recordHarnessCatalogs({
+      inspectedAt: Date.now(),
+      catalogs: [readyCatalog()],
+      connectionGeneration: 1,
+      environmentId: harnessEnvironmentId,
+      expectedRevisions: new Map([[harness.id, 2]]),
+    });
+    // Explicit refresh of a ready account preserves lastReady when clearRetained is false.
+    store.clearPreservedReadyCatalog(harness.id, undefined, { clearRetained: false });
+    const firstTransient = HarnessInstanceCatalogSchema.parse({
+      detail: "Transient timeout",
+      driverKind: harness.driverKind,
+      harnessInstanceId: harness.id,
+      models: [],
+      status: "error",
+    });
+    const firstReturn = await store.recordHarnessCatalogs({
+      inspectedAt: Date.now(),
+      catalogs: [firstTransient],
+      connectionGeneration: 1,
+      environmentId: harnessEnvironmentId,
+      expectedRevisions: new Map([[harness.id, 2]]),
+    });
+    expect(firstReturn).toEqual([firstTransient]);
+    expect(persistedWrites.at(-1)).toMatchObject({
+      catalogs: [{ status: "ready", detail: "Transient timeout" }],
+      retained: true,
+    });
+    expect(owed).toEqual([]);
+    expect(unsettled.at(-1)).toEqual(firstTransient);
+
+    // Revision bump to 3: revision 3's error MUST NOT retain revision 2's models!
+    liveRevision = 3;
+    const rev3Error = HarnessInstanceCatalogSchema.parse({
+      detail: "Bad new endpoint",
+      driverKind: harness.driverKind,
+      harnessInstanceId: harness.id,
+      models: [],
+      status: "error",
+    });
+    await store.recordHarnessCatalogs({
+      inspectedAt: Date.now(),
+      catalogs: [rev3Error],
+      connectionGeneration: 1,
+      environmentId: harnessEnvironmentId,
+      expectedRevisions: new Map([[harness.id, 3]]),
+    });
+    expect(persistedWrites.at(-1)).toEqual({ catalogs: [rev3Error], retained: undefined });
   });
   it("fences invalidation stale-read retries to the originating connection generation so retries never migrate across reconnects (M1)", async () => {
     let currentGeneration = 1;

@@ -81,6 +81,7 @@ export const installedEngineUpdateFacts: Record<
       : {
           homebrew: { formula: "fx-agent" },
           native: {
+            realPathEndsWith: "/.local/bin/fx",
             realPathIncludes: ["/.fx/bin/"],
             updateArgs: ["upgrade"],
             release: { url: "https://releases.fx.sh/latest.txt" },
@@ -153,17 +154,6 @@ export const installedEngineUpdateFacts: Record<
     },
     version: { args: ["--version"], pattern: /\((\d+\.\d+\.\d+(?:-R[\d.]+)?)\)/m },
   },
-  cursor: {
-    executableName: "Cursor Agent",
-    native: {
-      realPathIncludes: ["/.local/share/cursor-agent/versions/"],
-      updateArgs: ["update"],
-    },
-    version: {
-      args: ["--version"],
-      pattern: /(?:^|\s)(\d{4}\.\d{2}\.\d{2}(?:-[a-zA-Z0-9.-]+)?)(?:\s|$)/m,
-    },
-  },
 };
 
 const installEnvironmentVariables = [
@@ -226,13 +216,6 @@ const officialNativeInstallers: Partial<
       url: "https://chatgpt.com/codex/install.sh",
     },
     win32: { command: "irm https://chatgpt.com/codex/install.ps1 | iex" },
-  },
-  cursor: {
-    posix: {
-      manualCommand: "curl -fsSL https://cursor.com/install | bash",
-      shell: "/bin/bash",
-      url: "https://cursor.com/install",
-    },
   },
 };
 

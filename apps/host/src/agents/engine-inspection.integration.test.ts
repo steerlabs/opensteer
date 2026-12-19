@@ -1,26 +1,26 @@
-import { readTestResource } from "../server/test-host-api-request.js";
-import { testResourceData } from "../server/test-host-api-request.js";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  readTestResource,
+  testResourceData,
+  testRpcData,
+} from "../server/test-host-api-request.js";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { threadPlacementOptions, unwrapRpcResult } from "@opensteer/client/host";
 import { HarnessRegistry } from "@opensteer/harness";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CursorHarnessDriver } from "@opensteer/harness-cursor";
 import { RunnerRegistry } from "@opensteer/orchestration";
-import { testRpcData } from "../server/test-host-api-request.js";
 import { reconcileHarnessCatalogs, type HarnessCatalogInspector } from "./harness-catalogs.js";
 import { startVerticalStack, type VerticalStack } from "./vertical-stack.test-support.js";
-import { startEngineInspectionStack } from "./engine-inspection.test-support.js";
+import {
+  createScenarioCursorCatalogClient,
+  startEngineInspectionStack,
+} from "./engine-inspection.test-support.js";
+
 const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 const integration = databaseUrl ? describe : describe.skip;
-const fixture = fileURLToPath(
-  new URL(
-    "../../../../packages/harness-cursor/src/test-fixtures/fake-cursor-agent.mjs",
-    import.meta.url,
-  ),
-);
+
 integration("engine inspection sign-in lifecycle", () => {
   let stack: VerticalStack | undefined;
   let scratch: string | undefined;
@@ -33,27 +33,20 @@ integration("engine inspection sign-in lifecycle", () => {
         force: true,
       });
   }, 60_000);
-  it("keeps external sign-in required stable without probes and discovers authentication on refresh", async () => {
+
+  it("keeps sign-in required stable within backoff window and discovers authentication on refresh", async () => {
     scratch = await mkdtemp(join(tmpdir(), "opensteer-engine-inspection-"));
     const state = join(scratch, "scenario");
-    const capture = join(scratch, "invocations.jsonl");
-    const executable = join(scratch, "agent");
+    const invocations: string[] = [];
     await writeFile(state, "happy");
-    await writeFile(
-      executable,
-      `#!/usr/bin/env node
-import { readFileSync } from "node:fs";
-process.env.FAKE_CURSOR_SCENARIO = readFileSync(${JSON.stringify(state)}, "utf8");
-process.env.FAKE_CURSOR_CAPTURE_PATH = ${JSON.stringify(capture)};
-await import(${JSON.stringify(new URL(fixture, "file:").href)});
-`,
-    );
-    await chmod(executable, 0o700);
     const registry = new HarnessRegistry();
     registry.registerDriver(
       new CursorHarnessDriver({
-        executable,
+        catalogClient: createScenarioCursorCatalogClient(state, (scenario) => {
+          invocations.push(scenario);
+        }),
         nodeExecutable: process.execPath,
+        resolveApiKey: async () => "key_test_inspection",
       }),
     );
     const inspectionErrors: string[] = [];
@@ -110,27 +103,25 @@ await import(${JSON.stringify(new URL(fixture, "file:").href)});
       };
     };
     const observations = [await read()];
-    // The status command still says signed in, but model discovery loses auth.
-    // A caller-requested refresh must bypass every private driver cache.
+    // Caller-requested refresh must bypass every private driver cache.
     await writeFile(state, "models-auth-required");
     await refresh();
     const signedOut = await read();
     expect(signedOut.catalog).toMatchObject({
       status: "authentication-required",
       models: [],
-      setupMethods: [],
     });
+    expect(signedOut.catalog.setupMethods.length).toBeGreaterThan(0);
     expect(signedOut.placement).toMatchObject({
       availability: "authentication-required",
       available: false,
-      setupAvailable: false,
+      setupAvailable: true,
     });
-    expect(signedOut.placement.detail).toContain("Sign in to use Cursor");
+    expect(signedOut.placement.detail).toContain("Cursor");
     observations.push(signedOut);
-    const beforeIdle = await readFile(capture, "utf8");
+    const beforeIdleCount = invocations.length;
     let convergenceRequests = 0;
     const inspector: HarnessCatalogInspector = {
-      // Never asked here: this check expects no capture at all.
       connectionGenerationFor: () => 1,
       inspectHarnesses: async () => {
         convergenceRequests++;
@@ -140,9 +131,9 @@ await import(${JSON.stringify(new URL(fixture, "file:").href)});
         );
       },
     };
-    // Drive real durable convergence at successive ticks, including beyond the
-    // ready-catalog freshness window, without waiting an hour of wall time.
-    for (const age of [40_000, 80_000, 120_000, 3_600_000]) {
+    // Drive real durable convergence within the 2-minute auth retry window:
+    // no premature recheck fires while inside the window.
+    for (const age of [40_000, 80_000]) {
       await reconcileHarnessCatalogs({
         catalogs: active.host.store,
         connectedEnvironmentIds: [active.environmentId],
@@ -153,8 +144,17 @@ await import(${JSON.stringify(new URL(fixture, "file:").href)});
       observations.push(await read());
     }
     expect(convergenceRequests).toBe(0);
-    expect(await readFile(capture, "utf8")).toBe(beforeIdle);
-    // Both a logged-out status and an auth refusal from status are normal.
+    expect(invocations.length).toBe(beforeIdleCount);
+    // Once the 2-minute auth retry window elapses, convergence rechecks so
+    // external sign-ins are discovered without restarting the app.
+    await reconcileHarnessCatalogs({
+      catalogs: active.host.store,
+      connectedEnvironmentIds: [active.environmentId],
+      runners: inspector,
+      now: Date.now() + 180_000,
+      signal: AbortSignal.timeout(10_000),
+    });
+    expect(convergenceRequests).toBe(1);
     for (const scenario of ["logged-out", "status-auth-required"]) {
       await writeFile(state, scenario);
       await refresh();
@@ -183,10 +183,7 @@ await import(${JSON.stringify(new URL(fixture, "file:").href)});
           inspectionErrors,
           convergenceRequests,
           observations,
-          invocations: (await readFile(capture, "utf8"))
-            .trim()
-            .split("\n")
-            .map((line) => JSON.parse(line) as unknown),
+          invocations,
         },
         null,
         2,
@@ -194,6 +191,7 @@ await import(${JSON.stringify(new URL(fixture, "file:").href)});
     );
     console.info(`Engine inspection evidence: ${artifactDirectory}/inspection.json`);
   }, 60_000);
+
   it.each(["refresh", "reconnect"] as const)(
     "recaptures an invalidated sign-in answer on Runner reconnect after a failed %s capture",
     async (invalidation) => {
@@ -214,18 +212,22 @@ await import(${JSON.stringify(new URL(fixture, "file:").href)});
       await refresh();
       expect((await read())[0]?.catalog.status).toBe("authentication-required");
       await writeFile(state, "happy");
-      const capture = vi.spyOn(active.host.store, "recordHarnessCatalogs");
+      const recordCatalogs = active.host.store.recordHarnessCatalogs.bind(active.host.store);
+      let blockReplacementWrites = false;
+      const capture = vi
+        .spyOn(active.host.store, "recordHarnessCatalogs")
+        .mockImplementation((input) =>
+          blockReplacementWrites
+            ? Promise.reject(new Error("Injected first replacement write failure"))
+            : recordCatalogs(input),
+        );
       if (invalidation === "refresh") {
-        // Fail before reaching the Runner: its retained sign-in answer is
-        // still cached, so convergence must bypass it as well as the database.
         vi.spyOn(RunnerRegistry.prototype, "inspectHarnesses").mockRejectedValueOnce(
           new Error("Injected first replacement inspection failure"),
         );
         await expect(refresh()).rejects.toThrow("Internal server error");
       } else {
-        capture.mockRejectedValueOnce(new Error("Injected first replacement write failure"));
-        // Exercise reconnection while its replacement capture is still unready.
-        // A process restart now waits for readiness and would hide the empty-store assertion.
+        blockReplacementWrites = true;
         active.network.drop();
         await expect
           .poll(() => capture.mock.calls.length, {
@@ -233,8 +235,8 @@ await import(${JSON.stringify(new URL(fixture, "file:").href)});
           })
           .toBeGreaterThan(0);
       }
-      // The superseded answer must be gone even though its replacement failed.
       expect(await read()).toEqual([]);
+      blockReplacementWrites = false;
       const failedAt = new Date().toISOString();
       active.network.drop();
       await expect

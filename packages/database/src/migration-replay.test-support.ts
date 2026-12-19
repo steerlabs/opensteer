@@ -30,6 +30,7 @@ import {
   requestReceiptsMigrationName,
   hostedBrowserTabsMigrationName,
   attemptAgentHomeMigrationName,
+  providerCatalogV2MigrationName,
 } from "./migrations.js";
 import type {
   AppKvTable,
@@ -214,6 +215,7 @@ const fixtureSchemaMigrations = new Set<string>([
   requestReceiptsMigrationName,
   hostedBrowserTabsMigrationName,
   attemptAgentHomeMigrationName,
+  providerCatalogV2MigrationName,
 ]);
 
 export async function initializePluginHistory(

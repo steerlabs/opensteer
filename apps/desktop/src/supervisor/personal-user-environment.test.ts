@@ -688,4 +688,126 @@ describe("Personal user environment", () => {
       HOME: "/Users/ada",
     });
   });
+
+  it("keeps expanded developer toolchain variables while still dropping secrets", () => {
+    const source = {
+      ANDROID_HOME: "/Users/ada/Library/Android/sdk",
+      FNM_DIR: "/Users/ada/.local/share/fnm",
+      HOMEBREW_PREFIX: "/opt/homebrew",
+      JAVA_HOME: "/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home",
+      PNPM_HOME: "/Users/ada/Library/pnpm",
+      SSL_CERT_FILE: "/etc/ssl/cert.pem",
+      __MISE_DIFF: "eJyrVkr...",
+      OPENAI_API_KEY: "sk-must-drop",
+    };
+    expect(filterUserEnvironment(source, "darwin")).toEqual({
+      ANDROID_HOME: "/Users/ada/Library/Android/sdk",
+      FNM_DIR: "/Users/ada/.local/share/fnm",
+      HOMEBREW_PREFIX: "/opt/homebrew",
+      JAVA_HOME: "/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home",
+      PNPM_HOME: "/Users/ada/Library/pnpm",
+      SSL_CERT_FILE: "/etc/ssl/cert.pem",
+      __MISE_DIFF: "eJyrVkr...",
+    });
+  });
+
+  it("returns cached shell environment immediately and refreshes it in the background", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "opensteer-env-cache-"));
+    temporaryDirectories.push(dir);
+    const cachePath = path.join(dir, "shell-environment-cache.json");
+    const onUpdated = vi.fn();
+    let call = 0;
+    const probe = vi.fn(async () => {
+      call += 1;
+      return Buffer.from(
+        `__OPENSTEER_LOGIN_ENV_V1__\0PATH=/opt/tool-v${call}:/usr/bin\0HOMEBREW_PREFIX=/opt/homebrew\0`,
+      );
+    });
+    const info = () => ({
+      gid: 20,
+      homedir: "/Users/person",
+      shell: "/bin/zsh",
+      uid: 501,
+      username: "alex",
+    });
+
+    const first = new NativePersonalUserEnvironment({
+      cachePath,
+      environment: { PATH: "/minimal" },
+      isDirectory: () => false,
+      platform: "darwin",
+      probe,
+      userInfo: info,
+    });
+    expect((await first.resolve()).PATH).toBe("/opt/tool-v1:/usr/bin");
+
+    // Second instance starts with warm disk cache, returns v1 immediately, and refreshes to v2.
+    const second = new NativePersonalUserEnvironment({
+      cachePath,
+      environment: { PATH: "/minimal" },
+      isDirectory: () => false,
+      onUpdated,
+      platform: "darwin",
+      probe,
+      userInfo: info,
+    });
+    expect((await second.resolve()).PATH).toBe("/opt/tool-v1:/usr/bin");
+    await vi.waitFor(() => {
+      expect(onUpdated).toHaveBeenCalledWith(
+        expect.objectContaining({ PATH: "/opt/tool-v2:/usr/bin" }),
+      );
+    });
+    expect((await second.resolve()).PATH).toBe("/opt/tool-v2:/usr/bin");
+  });
+
+  it("falls back to launchctl PATH when login shell probe fails", async () => {
+    const log = vi.fn();
+    const environment = new NativePersonalUserEnvironment({
+      environment: { PATH: "/minimal" },
+      isDirectory: (dir) => dir === "/opt/homebrew/bin" || dir === "/Users/person/.local/bin",
+      log,
+      platform: "darwin",
+      probe: async () => {
+        throw new PersonalUserEnvironmentError("shell rc failed");
+      },
+      readLaunchctlPath: async () => "/usr/bin:/bin",
+      userInfo: () => ({
+        gid: 20,
+        homedir: "/Users/person",
+        shell: "/bin/zsh",
+        uid: 501,
+        username: "alex",
+      }),
+    });
+    const resolved = await environment.resolve();
+    expect(resolved.PATH).toBe("/opt/homebrew/bin:/usr/bin:/bin:/Users/person/.local/bin");
+    expect(log).toHaveBeenCalledWith(
+      "personal.user_environment.login_shell_fallback",
+      expect.objectContaining({ shell: "/bin/zsh" }),
+    );
+  });
+
+  it("probes interactive login shells (-i -l -c) and falls back cleanly to (-l -c) on error", async () => {
+    if (process.platform === "win32") return;
+    const directory = await mkdtemp(path.join(tmpdir(), "opensteer-ilc-shell-"));
+    temporaryDirectories.push(directory);
+    const zsh = path.join(directory, "zsh");
+    await writeFile(
+      zsh,
+      [
+        "#!/bin/sh",
+        'if [ "$1" = "-i" ]; then exit 2; fi',
+        'printf "__OPENSTEER_LOGIN_ENV_V1__\\0PATH=/fallback/bin:/usr/bin\\0"',
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+    await chmod(zsh, 0o700);
+    const output = await probeLoginShell({
+      environment: { HOME: directory, PATH: "/usr/bin:/bin" },
+      maximumOutputBytes: 64 * 1_024,
+      shell: zsh,
+      timeoutMs: 4_000,
+    });
+    expect(parseLoginShellEnvironment(output)).toEqual({ PATH: "/fallback/bin:/usr/bin" });
+  });
 });

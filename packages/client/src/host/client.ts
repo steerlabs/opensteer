@@ -23,6 +23,7 @@ import type {
   DeploymentShape,
   ExecutionEnvironmentKind,
   ExecutionPreferences,
+  HarnessAccentColor,
   IdentityConfig,
   IntegrationCallSubject,
   MarkColor,
@@ -184,6 +185,7 @@ export type HarnessDriverSummary =
     };
 
 export interface HarnessSummary {
+  accentColor?: HarnessAccentColor | null | undefined;
   modelSettings?: HarnessModelSettingsMap | undefined;
   driverKind: string;
   enabled: boolean;

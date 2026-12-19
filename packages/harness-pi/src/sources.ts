@@ -272,7 +272,18 @@ export const piSources: readonly HarnessSourceDescriptor[] = piSourceTable.map((
             placeholder: "https://openrouter.ai/api/v1",
           },
         ]
-      : [],
+      : row.sourceId === "github-copilot"
+        ? [
+            {
+              detail: "Leave blank for github.com, or enter your GitHub Enterprise Server domain.",
+              id: "enterpriseDomain",
+              kind: "text" as const,
+              label: "GitHub Enterprise domain",
+              placeholder: "company.ghe.com",
+              required: false,
+            },
+          ]
+        : [],
   kind: row.kind,
   label: row.label,
   ...(row.sourceId === piCompatibleSourceId ? { modelSettings: true } : {}),
@@ -323,13 +334,21 @@ export function piSetupMethods(row: PiSourceRow): readonly HarnessSetupMethod[] 
 export const piCommandTools: readonly string[] = ["bash", "powershell"];
 /** Pi's file-mutating tools (`src/core/tools/index.ts:95-105`). */
 export const piFileChangeTools: readonly string[] = ["edit", "write"];
-/** Pi's read-only tools. They never open a Request in any mode. */
+/** Pi's read-only tools. Built-in instances never open a Request in any mode. */
 export const piReadOnlyTools: readonly string[] = ["read", "grep", "find", "ls"];
 
+/** Effective runtime access mode enforced by the Opensteer Pi extension. */
+export type PiEffectiveAccessMode = "approval-required" | "auto-accept-edits" | "full-access";
+
 export interface PiAccessModeGate {
+  /** Effective access mode enforced by the extension. */
+  readonly mode: PiEffectiveAccessMode;
   /** Tools whose call opens a command approval before Pi may run them. */
   readonly commandTools: readonly string[];
-  /** Tools whose call opens a file-change approval before Pi may run them. */
+  /**
+   * Built-in file-change tools that require approval when not auto-accepted
+   * inside the verified workspace boundary.
+   */
   readonly fileChangeTools: readonly string[];
 }
 
@@ -338,24 +357,34 @@ export interface PiAccessModeGate {
  *
  * Pi has no permission system at all — `docs/security.md:31-37` says so
  * outright, and the only interception point in the engine is an extension's
- * `tool_call` handler (pi-facts §6). So a mode Opensteer declares is exactly a
- * set of tool names the Opensteer extension stops on (a tool from outside Pi's
- * built-ins stops wherever commands do), and the driver declares
- * only the three modes that set can express. "auto" is not declared: it needs a
- * routine/non-routine judgement Pi cannot make, and this driver never
- * approximates one. It is still answered here, with the strictest gate, so a
- * mode that somehow reached the driver fails closed rather than silently
- * running unattended.
+ * `tool_call` handler (pi-facts §6). So a mode Opensteer declares is enforced
+ * by the Opensteer extension's `tool_call` hook, verifying tool provenance via
+ * `sourceInfo.source === "builtin"` and confining `auto-accept-edits` strictly
+ * to verified workspace edits (realpath ancestor walk rejecting outside paths,
+ * symlink escapes, and hardlinks). "auto" is not declared and fails closed to
+ * `approval-required`.
  */
 export function piAccessModeGate(accessMode: ThreadAccessMode): PiAccessModeGate {
   switch (accessMode) {
     case "approval-required":
     case "auto":
-      return { commandTools: piCommandTools, fileChangeTools: piFileChangeTools };
+      return {
+        mode: "approval-required",
+        commandTools: piCommandTools,
+        fileChangeTools: piFileChangeTools,
+      };
     case "auto-accept-edits":
-      return { commandTools: piCommandTools, fileChangeTools: [] };
+      return {
+        mode: "auto-accept-edits",
+        commandTools: piCommandTools,
+        fileChangeTools: piFileChangeTools,
+      };
     case "full-access":
-      return { commandTools: [], fileChangeTools: [] };
+      return {
+        mode: "full-access",
+        commandTools: [],
+        fileChangeTools: [],
+      };
   }
 }
 

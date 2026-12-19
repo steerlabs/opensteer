@@ -1,5 +1,5 @@
 import type { OpencodeApi } from "./api.js";
-import { providerFailure } from "./failures.js";
+import { harnessFailure, providerFailure } from "./failures.js";
 import {
   historyClockSkewGraceMs,
   type HistoryMessage,
@@ -16,6 +16,8 @@ interface ReconcileOptions {
   readonly signal: AbortSignal;
   readonly secrets: readonly string[];
   readonly settleMs: number;
+  readonly serverRestarted?: boolean;
+  readonly serverExitCause?: unknown;
   readonly promptDelivered: (at: number) => void;
   readonly registerJob: (job: OpencodeJob) => void;
   readonly permission: (request: PermissionRequest) => void;
@@ -37,8 +39,25 @@ export async function reconcileTurn(options: ReconcileOptions): Promise<void> {
     ]),
   );
   if (turn.terminal) return;
+  const inboxIds = new Set(inbox.map((item) => item.id));
   if (root.foundPrompt) options.promptDelivered(root.foundPrompt.time.created);
-  if (!turn.delivered) return;
+  if (!turn.delivered) {
+    if (options.serverRestarted && !turn.sending && turn.admitted && !inboxIds.has(turn.promptId)) {
+      turn.executionOpen = false;
+      turn.outcome ??= turn.interruptRequested
+        ? { status: "interrupted" }
+        : {
+            status: "failed",
+            error: harnessFailure(
+              options.serverExitCause ?? new Error("OpenCode server restarted before prompt ran"),
+              "OpenCode server exited during turn",
+              secrets,
+            ),
+          };
+      turn.delivered = true;
+    }
+    return;
+  }
 
   const running = new Set(Object.keys(active));
   const jobs = [...subagents, ...images].filter(
@@ -92,7 +111,6 @@ export async function reconcileTurn(options: ReconcileOptions): Promise<void> {
   options.closeMissingRequests(pending, sessions);
 
   if (turn.terminal) return;
-  const inboxIds = new Set(inbox.map((item) => item.id));
   const historyIds = new Set(root.messages.map((item) => item.id));
   for (const item of inbox) {
     if (item.type === "synthetic")
@@ -142,6 +160,21 @@ export async function reconcileTurn(options: ReconcileOptions): Promise<void> {
     const outcome = idleOutcome(root.idle, secrets);
     if (outcome.status !== "interrupted" || turn.outcome?.status !== "failed")
       turn.outcome = outcome;
+  } else if (options.serverRestarted && !inboxIds.has(turn.promptId)) {
+    // The previous server crashed before persisting a terminal idle record and is
+    // no longer executing this session on restart: flush partial text and settle.
+    turn.closeOpenBlocks();
+    turn.executionOpen = false;
+    turn.outcome ??= turn.interruptRequested
+      ? { status: "interrupted" }
+      : {
+          status: "failed",
+          error: harnessFailure(
+            options.serverExitCause ?? new Error("OpenCode server restarted before turn finished"),
+            "OpenCode server exited during turn",
+            secrets,
+          ),
+        };
   }
   if (inbox.length === 0) turn.releaseLostReports(Date.now(), options.settleMs);
 }

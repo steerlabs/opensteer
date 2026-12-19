@@ -35,14 +35,23 @@ vi.mock("react-native", () => ({
   Linking: { openURL: vi.fn(async () => undefined) },
   Pressable: ({
     accessibilityLabel,
+    accessibilityRole,
+    accessibilityState,
     children,
     onPress,
   }: {
     accessibilityLabel?: string;
+    accessibilityRole?: string;
+    accessibilityState?: { checked?: boolean };
     children?: ReactNode;
     onPress?: () => void;
   }) => (
-    <button aria-label={accessibilityLabel} onClick={onPress}>
+    <button
+      aria-checked={accessibilityState?.checked}
+      aria-label={accessibilityLabel}
+      onClick={onPress}
+      role={accessibilityRole}
+    >
       {children}
     </button>
   ),
@@ -50,6 +59,7 @@ vi.mock("react-native", () => ({
   StyleSheet: { create: <T,>(value: T) => value, hairlineWidth: 1 },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("@react-navigation/native", () => ({
   // Focused for as long as it is mounted: a route sheet has nothing over it.
   useFocusEffect: (effect: () => (() => void) | undefined) => useEffect(effect, [effect]),
@@ -78,18 +88,28 @@ vi.mock("../ui/primitives.js", () => {
     AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
     Field: (props: {
       label: string;
-      input: { editable?: boolean; onChangeText: (value: string) => void; value: string };
+      input: {
+        editable?: boolean;
+        onChangeText: (value: string) => void;
+        secureTextEntry?: boolean;
+        value: string;
+      };
+      trailing?: ReactNode;
     }) => (
-      <input
-        aria-label={props.label}
-        disabled={props.input.editable === false}
-        onChange={(event) => props.input.onChangeText(event.currentTarget.value)}
-        value={props.input.value}
-      />
+      <>
+        <input
+          aria-label={props.label}
+          disabled={props.input.editable === false}
+          onChange={(event) => props.input.onChangeText(event.currentTarget.value)}
+          type={props.input.secureTextEntry ? "password" : "text"}
+          value={props.input.value}
+        />
+        {props.trailing}
+      </>
     ),
-    Notice: ({ detail, title }: { detail: string; title: string }) => (
+    Notice: ({ detail, title }: { detail: unknown; title: string }) => (
       <p>
-        {title}: {detail}
+        {title}: {typeof detail === "string" ? detail : JSON.stringify(detail)}
       </p>
     ),
     PrimaryButton: button,
@@ -243,6 +263,15 @@ describe("the account sign-in sheet", () => {
     expect(Linking.openURL).toHaveBeenCalled();
   });
 
+  it("copies from a tap anywhere on the code, which can be selected only once copying failed", async () => {
+    await render(fakeFlow(signingIn()).flow);
+    const code = document.querySelector<HTMLElement>('[aria-label="One-time code ABCD-1234"]')!;
+    await act(async () => code.click());
+    expect(Clipboard.setStringAsync).toHaveBeenCalledExactlyOnceWith("ABCD-1234");
+    expect(code.getAttribute("aria-label")).toBe("Copied");
+    expect(Linking.openURL).not.toHaveBeenCalled();
+  });
+
   it("clears a failed copy once copying works", async () => {
     vi.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(false);
     const { flow } = fakeFlow(signingIn());
@@ -265,6 +294,116 @@ describe("the account sign-in sheet", () => {
     expect(document.body.textContent).not.toContain("Waiting for you to finish");
     await press("Try again");
     expect(flow.retry).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a sign-in in the browser", () => {
+  const page = "https://claude.example.test/oauth/authorize?code=true";
+  const browser = (error: string | null = null): AccountSignInState => ({
+    error,
+    harnessInstanceId: "account",
+    homeBrowser: null,
+    isLocalLoopback: false,
+    kind: "signing-in",
+    loopbackRelay: null,
+    methodId: "subscription",
+    methods: [
+      {
+        detail: "Use your Claude plan.",
+        kind: "browser-code",
+        label: "Claude account",
+        methodId: "subscription",
+      },
+      {
+        detail: "Pay for what you use.",
+        kind: "browser-code",
+        label: "Anthropic Console",
+        methodId: "console",
+      },
+      { kind: "browser-code", label: "Enterprise SSO", methodId: "sso" },
+      {
+        inputLabel: "Anthropic API key",
+        kind: "secret-input",
+        label: "API key",
+        methodId: "key",
+      },
+    ],
+    session: {
+      userCode: "",
+      view: {
+        codeReplaced: false,
+        inputKind: "code",
+        inputPrompt: "Paste code here if prompted",
+        kind: "pending",
+        userCode: "",
+        verificationUrl: page,
+      },
+    },
+  });
+  const field = () =>
+    document.querySelector<HTMLInputElement>('[aria-label="Paste code here if prompted"]');
+
+  it("shows every way to sign in at once, says what the chosen one is for, and changes to another", async () => {
+    const { flow } = fakeFlow(browser());
+    await render(flow);
+    const ways = [...document.querySelectorAll('[role="radio"]')];
+    expect(ways.map((way) => way.getAttribute("aria-checked"))).toEqual([
+      "true",
+      "false",
+      "false",
+      "false",
+    ]);
+    expect(document.body.textContent).toContain("Use your Claude plan.");
+    expect(document.body.textContent).not.toContain("Pay for what you use.");
+    await press("Claude account");
+    expect(flow.chooseMethod).not.toHaveBeenCalled();
+    await press("Anthropic Console");
+    expect(flow.chooseMethod).toHaveBeenCalledExactlyOnceWith("console");
+  });
+
+  it("offers no choice where there is only one way", async () => {
+    await render(fakeFlow(signingIn()).flow);
+    expect(document.querySelector('[role="radio"]')).toBeNull();
+  });
+
+  it("opens the page, then asks for the code it gives", async () => {
+    const { flow } = fakeFlow(browser());
+    await render(flow);
+    expect(field()).toBeNull();
+    await press("Open sign-in");
+    expect(Linking.openURL).toHaveBeenCalledExactlyOnceWith(page);
+    expect(field()).not.toBeNull();
+    expect(document.body.textContent).toContain("Open again");
+  });
+
+  it("copies the link in one tap for another browser, then asks for the code without opening one here", async () => {
+    const { flow } = fakeFlow(browser());
+    await render(flow);
+    await press("Copy sign-in link");
+    expect(Clipboard.setStringAsync).toHaveBeenCalledExactlyOnceWith(page);
+    expect(document.body.textContent).toContain("Link copied");
+    expect(Linking.openURL).not.toHaveBeenCalled();
+    expect(field()).not.toBeNull();
+    // Opening it here is still on offer.
+    expect(document.body.textContent).toContain("Open sign-in");
+  });
+
+  it("puts the link itself on screen when it can't be copied", async () => {
+    vi.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(false);
+    await render(fakeFlow(browser()).flow);
+    await press("Copy sign-in link");
+    expect(document.body.textContent).toContain("Select the link and copy it yourself.");
+    expect(document.body.textContent?.replace(/[\u2060\u200B]/gu, "")).toContain(page);
+    await press("Copy sign-in link");
+    expect(document.body.textContent).not.toContain("Select the link and copy it yourself.");
+  });
+
+  it("still takes the code when this phone's browser didn't open", async () => {
+    vi.mocked(Linking.openURL).mockRejectedValueOnce(new Error("No browser"));
+    await render(fakeFlow(browser()).flow);
+    await press("Open sign-in");
+    expect(document.body.textContent).toContain("Your browser didn’t open");
+    expect(field()).not.toBeNull();
   });
 });
 
@@ -316,7 +455,7 @@ describe("a sign-in that returns to the Home's computer", () => {
     await render(flow, vi.fn(), vi.fn());
     expect(document.body.textContent).toContain("has no browser");
     await press("Open on this device");
-    await press("Open sign-in page");
+    await press("Open sign-in");
     expect(Linking.openURL).toHaveBeenCalledWith(authorizationUrl);
   });
 
@@ -455,6 +594,20 @@ describe("the account sign-in as a step of a route sheet", () => {
     const done = { accountLabel: "Codex key", harnessInstanceId: "account", kind: "done" } as const;
     await move(done);
     expect(ways.onDone).toHaveBeenCalledExactlyOnceWith(done);
+  });
+
+  it("hides a key until it is asked to show it, and says why one was refused", async () => {
+    const { flow, move } = fakeFlow(secretInput);
+    await step(flow);
+    const field = () => document.querySelector<HTMLInputElement>('[aria-label="API key"]')!;
+    expect(field().type).toBe("password");
+    await press("Show");
+    expect(field().type).toBe("text");
+    await press("Hide");
+    expect(field().type).toBe("password");
+    await move({ ...secretInput, error: "That key was refused." } as AccountSignInState);
+    expect(document.body.textContent).toContain("That key was refused.");
+    expect(field()).not.toBeNull();
   });
 
   it("ends as the sheet does when the flow is cancelled", async () => {

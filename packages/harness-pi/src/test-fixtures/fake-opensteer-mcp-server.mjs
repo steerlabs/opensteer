@@ -26,6 +26,7 @@ import { randomUUID } from "node:crypto";
 
 const token = process.env.OPENSTEER_MCP_TOKEN ?? "";
 const toolNames = JSON.parse(process.env.OPENSTEER_MCP_TOOLS ?? "[]");
+const pageSize = Number(process.env.OPENSTEER_MCP_PAGE_SIZE ?? 0);
 const logPath = process.env.OPENSTEER_MCP_LOG;
 const { Server } = await import(process.env.OPENSTEER_MCP_SERVER_MODULE);
 const { StreamableHTTPServerTransport } = await import(process.env.OPENSTEER_MCP_TRANSPORT_MODULE);
@@ -51,20 +52,56 @@ const tools = toolNames.map((name) => ({
     type: "object",
   },
   name,
+  ...(name === "opensteer_a"
+    ? {
+        outputSchema: {
+          properties: {
+            ok: { type: "boolean" },
+            summary: { type: "string" },
+          },
+          type: "object",
+        },
+      }
+    : {}),
 }));
 
 const server = new Server(
   { name: "fake-opensteer", version: "1.0.0" },
   { capabilities: { tools: {} } },
 );
-server.setRequestHandler(ListToolsRequestSchema, async () => {
-  log({ type: "list" });
+server.setRequestHandler(ListToolsRequestSchema, async (request) => {
+  const cursor = request.params?.cursor;
+  log({ cursor: cursor ?? null, type: "list" });
+  if (pageSize > 0) {
+    const start = cursor ? Number(cursor) : 0;
+    const slice = tools.slice(start, start + pageSize);
+    const nextStart = start + pageSize;
+    return {
+      ...(nextStart < tools.length ? { nextCursor: String(nextStart) } : {}),
+      tools: slice,
+    };
+  }
   return { tools };
 });
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   log({ arguments: request.params.arguments, tool: request.params.name, type: "call" });
   if (request.params.arguments?.query === "fail") {
     return { content: [{ text: `${request.params.name} refused`, type: "text" }], isError: true };
+  }
+  if (request.params.arguments?.query === "structured-only") {
+    return {
+      content: [],
+      structuredContent: { ok: true, summary: `${request.params.name}:structured` },
+    };
+  }
+  if (request.params.arguments?.query === "large-image") {
+    // 5 MiB base64 payload: exceeds the 4 MiB RPC stdin write buffer limit.
+    return {
+      content: [
+        { text: "large screenshot", type: "text" },
+        { data: "A".repeat(5 * 1_024 * 1_024), mimeType: "image/png", type: "image" },
+      ],
+    };
   }
   // A tool that answers with a picture, the way computer use does: one text
   // block, one image block, and a block kind a Pi tool result has no place for.

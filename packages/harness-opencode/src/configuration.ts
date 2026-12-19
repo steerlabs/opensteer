@@ -1,4 +1,9 @@
-import { heldToolCallTimeoutMs, type ModelSelection, type ThreadAccessMode } from "@opensteer/core";
+import {
+  heldToolCallTimeoutMs,
+  OpensteerError,
+  type ModelSelection,
+  type ThreadAccessMode,
+} from "@opensteer/core";
 import {
   compatibleEndpointHost,
   durableHistoryWindowNotice,
@@ -8,8 +13,9 @@ import {
   type HarnessSessionContext,
   type HarnessSkill,
 } from "@opensteer/harness";
-import { OpensteerError } from "@opensteer/core";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
+import { isRecord } from "@opensteer/shared/isRecord";
+import { createHash } from "node:crypto";
 import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import type { ModelRef } from "./protocol.js";
@@ -20,6 +26,7 @@ import {
 } from "./sources.js";
 
 export const opencodeAgentToolsServer = "opensteer";
+export const opencodeSessionInstructionKey = "opensteer-session";
 export const opencodeRunInstructionKey = "opensteer-run";
 export const opencodeIsolatedProfileDetail =
   "An OpenCode account keeps its own private credential store, so it needs a private profile.";
@@ -30,13 +37,36 @@ export interface OpencodePermissionRule {
   readonly effect: "allow" | "ask" | "deny";
 }
 
+/**
+ * Deterministic per-thread MCP server name (`opensteer-<16hex>`) so sibling
+ * sessions sharing one OpenCode server never collide or read each other's
+ * Run-scoped Opensteer tools.
+ */
+export function opencodeSessionMcpServerName(threadId: string): string {
+  const digest = createHash("sha256").update(threadId, "utf8").digest("hex").slice(0, 16);
+  return `${opencodeAgentToolsServer}-${digest}`;
+}
+
 export function opencodeAccessModeConfiguration(
   accessMode: ThreadAccessMode,
   tools: readonly string[] = [],
+  mcpServerName?: string,
 ): OpencodePermissionRule[] {
-  if (accessMode === "full-access") return [{ action: "*", resource: "*", effect: "allow" }];
+  const namespaced = mcpServerName !== undefined && mcpServerName !== opencodeAgentToolsServer;
+  if (accessMode === "full-access") {
+    return namespaced
+      ? [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: `${opencodeAgentToolsServer}-*`, resource: "*", effect: "deny" },
+          { action: `${mcpServerName}_*`, resource: "*", effect: "allow" },
+        ]
+      : [{ action: "*", resource: "*", effect: "allow" }];
+  }
   return [
     { action: "*", resource: "*", effect: "ask" },
+    ...(namespaced
+      ? [{ action: `${opencodeAgentToolsServer}-*`, resource: "*", effect: "deny" as const }]
+      : []),
     ...["question", "read", "glob", "grep", "skill", "subagent", ...tools].map((action) => ({
       action,
       resource: "*",
@@ -75,12 +105,20 @@ export function opencodeChildPermissionRules(
   ];
 }
 
+export interface OpencodeCompatibleModelDefinition {
+  readonly modelId: string;
+  readonly modelContextWindow?: number;
+  readonly modelMaxOutputTokens?: number;
+  readonly modelAcceptsImages?: boolean;
+}
+
 export interface OpencodeProviderConfiguration {
   readonly baseUrl: string | undefined;
   readonly modelId?: string;
   readonly modelContextWindow?: number;
   readonly modelMaxOutputTokens?: number;
   readonly modelAcceptsImages?: boolean;
+  readonly compatibleModels?: readonly OpencodeCompatibleModelDefinition[];
   readonly providerId: string;
   readonly sourceId: string;
 }
@@ -90,12 +128,56 @@ export interface OpencodeSessionConfigurationInput extends OpencodeProviderConfi
   readonly instructionsFile: string;
   readonly modelId: string;
   readonly openSteerToolIds: readonly string[];
+  readonly mcpServerName?: string;
   readonly skillsDirectory: string;
+}
+
+function compatibleModelRecord(model: OpencodeCompatibleModelDefinition): Record<string, unknown> {
+  return {
+    name: model.modelId,
+    ...(model.modelContextWindow
+      ? {
+          limit: {
+            context: model.modelContextWindow,
+            output:
+              model.modelMaxOutputTokens ?? Math.max(1, Math.floor(model.modelContextWindow / 4)),
+          },
+        }
+      : {}),
+    capabilities: {
+      input: model.modelAcceptsImages ? ["text", "image"] : ["text"],
+      output: ["text"],
+      tools: true,
+    },
+  };
 }
 
 export function opencodeInspectionConfiguration(
   input: OpencodeProviderConfiguration,
 ): Record<string, unknown> {
+  const modelsList: OpencodeCompatibleModelDefinition[] = [
+    ...(input.compatibleModels ?? []),
+    ...(input.modelId
+      ? [
+          {
+            modelId: input.modelId,
+            ...(input.modelContextWindow !== undefined
+              ? { modelContextWindow: input.modelContextWindow }
+              : {}),
+            ...(input.modelMaxOutputTokens !== undefined
+              ? { modelMaxOutputTokens: input.modelMaxOutputTokens }
+              : {}),
+            ...(input.modelAcceptsImages !== undefined
+              ? { modelAcceptsImages: input.modelAcceptsImages }
+              : {}),
+          },
+        ]
+      : []),
+  ];
+  const modelsMap =
+    modelsList.length > 0
+      ? Object.fromEntries(modelsList.map((model) => [model.modelId, compatibleModelRecord(model)]))
+      : undefined;
   const providers =
     input.sourceId === opencodeCompatibleSourceId && input.baseUrl !== undefined
       ? {
@@ -103,33 +185,24 @@ export function opencodeInspectionConfiguration(
             name: compatibleEndpointHost(input.baseUrl),
             package: "@ai-sdk/openai-compatible",
             settings: { baseURL: input.baseUrl },
-            ...(input.modelId
-              ? {
-                  models: {
-                    [input.modelId]: {
-                      name: input.modelId,
-                      ...(input.modelContextWindow
-                        ? {
-                            limit: {
-                              context: input.modelContextWindow,
-                              output:
-                                input.modelMaxOutputTokens ??
-                                Math.max(1, Math.floor(input.modelContextWindow / 4)),
-                            },
-                          }
-                        : {}),
-                      capabilities: {
-                        input: input.modelAcceptsImages ? ["text", "image"] : ["text"],
-                        output: ["text"],
-                        tools: true,
-                      },
-                    },
-                  },
-                }
-              : {}),
+            ...(modelsMap ? { models: modelsMap } : {}),
           },
         }
       : undefined;
+  const smallestWindow = modelsList.reduce<number | undefined>(
+    (min, item) =>
+      item.modelContextWindow === undefined
+        ? min
+        : min === undefined
+          ? item.modelContextWindow
+          : Math.min(min, item.modelContextWindow),
+    undefined,
+  );
+  const compaction = providers
+    ? smallestWindow !== undefined && smallestWindow <= 16_384
+      ? { auto: false, background: false }
+      : { background: false, buffer: "15%" }
+    : { background: false };
   return {
     update: "disable",
     share: "disabled",
@@ -142,18 +215,8 @@ export function opencodeInspectionConfiguration(
       { action: "provider.use", resource: input.providerId, effect: "allow" },
       { action: "experimental.permission.save", resource: "*", effect: "deny" },
     ],
-    ...(providers
-      ? {
-          providers,
-          // Small local models can spend their window on the system prompt and
-          // tool schemas before there is any conversation history to summarize.
-          // Their endpoint still enforces the configured request limits.
-          compaction:
-            input.modelContextWindow && input.modelContextWindow <= 16_384
-              ? { auto: false }
-              : { buffer: "15%" },
-        }
-      : {}),
+    compaction,
+    ...(providers ? { providers } : {}),
   };
 }
 
@@ -165,18 +228,49 @@ export function opencodeSessionConfiguration(
     model: `${input.providerId}/${input.modelId}`,
     instructions: [input.instructionsFile],
     skills: [input.skillsDirectory],
-    permissions: opencodeAccessModeConfiguration(input.accessMode, input.openSteerToolIds),
+    permissions: opencodeAccessModeConfiguration(
+      input.accessMode,
+      input.openSteerToolIds,
+      input.mcpServerName,
+    ),
   };
 }
 
 /**
- * Opensteer's MCP server, as the configuration document OpenCode layers after
- * every file it reads, the Workspace's included, so a same-named server there
- * never takes its place. The bearer token stays in a private file that
- * OpenCode substitutes when it reads the document, never in an environment.
+ * Ensures `compaction: { background: false }` is always layered in
+ * `OPENCODE_CONFIG_CONTENT` for Run/shared servers (matching T3 Code's
+ * `OpenCode2Server` environment builder) so compaction streams inline with
+ * `session.compaction.*` events instead of detaching silently in the background.
+ */
+export function mergeOpencodeRunConfiguration(configContent: string | undefined): string {
+  if (configContent === undefined) {
+    return JSON.stringify({ compaction: { background: false } });
+  }
+  try {
+    const parsed: unknown = JSON.parse(configContent);
+    if (isRecord(parsed) && (parsed.compaction === undefined || isRecord(parsed.compaction))) {
+      return JSON.stringify({
+        ...parsed,
+        compaction: {
+          ...(isRecord(parsed.compaction) ? parsed.compaction : {}),
+          background: false,
+        },
+      });
+    }
+  } catch {
+    // Keep non-JSON caller content unchanged rather than corrupting it.
+  }
+  return configContent;
+}
+
+/**
+ * Static fallback MCP configuration document for older OpenCode servers that
+ * do not support dynamic `PUT /api/experimental/mcp/:server`. The bearer token
+ * stays in a private file substituted by OpenCode, never in an environment.
  */
 export function opencodeAgentToolsConfiguration(url: string, authorizationFile: string): string {
   return JSON.stringify({
+    compaction: { background: false },
     mcp: {
       servers: {
         [opencodeAgentToolsServer]: {
@@ -205,11 +299,12 @@ export function opencodeRunSystemPrompt(
 ): string {
   return `## This Run's computers\n${context.machineAccessNotice}`;
 }
+
 export function opencodeSessionConfigHome(context: HarnessSessionContext): string {
   return join(context.threadStateDirectory, "opencode", "config");
 }
 
-/** The private file holding the session's Opensteer bearer header, removed when it stops or closes. */
+/** The private file holding the session's Opensteer bearer header when using static MCP fallback. */
 export function opencodeAgentToolsAuthorizationFile(context: HarnessSessionContext): string {
   return join(context.threadStateDirectory, "opencode", "opensteer-authorization");
 }
@@ -240,6 +335,23 @@ export async function writeOpencodeConfigurationFile(
   );
 }
 
+/** Renders the session-scoped instructions shared across Runs of a Thread. */
+export async function renderOpencodeSessionInstructions(
+  context: HarnessSessionContext,
+  openSteerToolIds: readonly string[],
+  mcpServerName = opencodeAgentToolsServer,
+): Promise<string> {
+  return [
+    context.platformGuide,
+    context.instructions,
+    await renderHarnessSkillCatalog(context.skills),
+    durableHistoryWindowNotice(context),
+    opencodeToolsNotice(openSteerToolIds, mcpServerName),
+  ]
+    .filter((value): value is string => Boolean(value))
+    .join("\n\n");
+}
+
 /**
  * The instructions file every Run is given. Everything in it is stable for the
  * Thread; the one fact that changes from Run to Run — the machine-access
@@ -249,18 +361,12 @@ export async function writeOpencodeInstructionsFile(
   path: string,
   context: HarnessSessionContext,
   openSteerToolIds: readonly string[],
-): Promise<void> {
-  const body = [
-    context.platformGuide,
-    context.instructions,
-    await renderHarnessSkillCatalog(context.skills),
-    durableHistoryWindowNotice(context),
-    opencodeToolsNotice(openSteerToolIds),
-  ]
-    .filter((value): value is string => Boolean(value))
-    .join("\n\n");
+  mcpServerName = opencodeAgentToolsServer,
+): Promise<string> {
+  const body = await renderOpencodeSessionInstructions(context, openSteerToolIds, mcpServerName);
   await mkdir(dirname(path), { mode: 0o700, recursive: true });
   await replacePrivateFileAtomically(path, `${body}\n`);
+  return body;
 }
 
 /**
@@ -270,12 +376,15 @@ export async function writeOpencodeInstructionsFile(
  * tool to `<server>_<tool>`, so a notice naming the servers alone would leave
  * the model guessing at every call.
  */
-export function opencodeToolsNotice(openSteerToolIds: readonly string[]): string | undefined {
+export function opencodeToolsNotice(
+  openSteerToolIds: readonly string[],
+  mcpServerName = opencodeAgentToolsServer,
+): string | undefined {
   if (openSteerToolIds.length === 0) return undefined;
   return [
     "## Opensteer tools",
     "Call Opensteer tools as `<server>_<tool>`; they need no prompt in any access mode.",
-    `From \`${opencodeAgentToolsServer}\`: ${openSteerToolIds.join(", ")}.`,
+    `From \`${mcpServerName}\`: ${openSteerToolIds.join(", ")}.`,
   ].join("\n");
 }
 
@@ -317,6 +426,9 @@ function assertUniqueSkillNames(skills: readonly HarnessSkill[]): void {
   }
 }
 
-export function opencodeOpensteerToolIds(tools: readonly string[]): readonly string[] {
-  return tools.map((name) => `${opencodeAgentToolsServer}_${name}`);
+export function opencodeOpensteerToolIds(
+  tools: readonly string[],
+  mcpServerName = opencodeAgentToolsServer,
+): readonly string[] {
+  return tools.map((name) => `${mcpServerName}_${name}`);
 }

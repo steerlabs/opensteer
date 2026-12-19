@@ -9,6 +9,7 @@ import { z } from "zod";
 import { personalWebBuildId } from "@opensteer/protocol";
 import { writeWebDistributionManifest } from "../../../scripts/write-web-distribution-manifest.mjs";
 import {
+  stageCursorSdkRuntime,
   stageDataTree,
   pluginBridgeArtifacts,
   stageNativeFsHelper,
@@ -137,6 +138,8 @@ await upsertArtifact(
 // Stage the plugin runtime externals (`ws`, `workerd`, `typescript-5`, `@alchemy.run/cloudflare-runtime`)
 // and the Host's plugin framework bridge so an older native seed can boot the current Host.
 const pluginModuleRoots = [
+  "@cursor",
+  "zod",
   "playwright-core",
   "workerd",
   "@cloudflare",
@@ -151,6 +154,12 @@ for (const pkg of pluginModuleRoots) {
     (file) => file.path !== prefix && !file.path.startsWith(`${prefix}/`),
   );
 }
+for (const artifact of await stageCursorSdkRuntime(
+  release,
+  manifest.operatingSystem,
+  manifest.architecture,
+))
+  await upsertArtifact(artifact);
 for (const artifact of await stageVisualRuntime(release, manifest.operatingSystem))
   await upsertArtifact(artifact);
 for (const artifact of await stagePluginRuntime(

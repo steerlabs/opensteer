@@ -28,7 +28,10 @@ describe("harness catalog", () => {
       harnessCatalog
         .filter((entry) => entry.runtime.shape === "installed")
         .map((entry) => entry.kind),
-    ).toEqual(["claude", "grok", "muse", "cursor", "kiro", "fx"]);
+    ).toEqual(["claude", "grok", "muse", "kiro", "fx"]);
+    expect(
+      harnessCatalog.filter((entry) => entry.runtime.shape === "sdk").map((entry) => entry.kind),
+    ).toEqual(["cursor"]);
     expect(
       harnessCatalog
         .filter((entry) => entry.runtime.shape === "downloaded")
@@ -58,10 +61,9 @@ describe("harness catalog", () => {
       treeRoot: "pi",
     });
     expect(harnessCatalogEntry("cursor")?.runtime).toEqual({
-      command: "agent",
-      installUrl: "https://cursor.com/install",
-      minimumVersion: "2026.09.10",
-      shape: "installed",
+      npmPackage: "@cursor/sdk",
+      shape: "sdk",
+      version: "1.6.1",
     });
     expect(harnessCatalogEntry("grok")?.runtime).toEqual({
       command: "grok",

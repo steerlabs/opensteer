@@ -17,7 +17,7 @@ import {
 } from "../composer-drafts.js";
 import { Composer, type ComposerSubmission } from "../composer.js";
 import { personalReferenceCandidates } from "../composer-reference-picker.js";
-import { ExecutionControls } from "../execution-controls.js";
+import { ExecutionControls, useModelPickerActions } from "../execution-controls.js";
 import { useNewTaskExecution } from "../use-new-task-execution.js";
 import { UsageNotice } from "../usage-notice.js";
 import { SignInInvite } from "../sign-in-invite.js";
@@ -217,6 +217,7 @@ function NewTaskComposer({
     scope: scopeKey,
     target: draft?.workspaceTarget,
   });
+  const pickerActions = useModelPickerActions(hostClient, shell.reportActionError);
   const {
     blockedPlacement,
     environmentId: activeEnvironmentId,
@@ -403,7 +404,7 @@ function NewTaskComposer({
               disabled={!canCreateThread}
               draftKey={draftKey}
               workspaceTarget={target}
-              footerExtras={<ExecutionControls {...settings} />}
+              footerExtras={<ExecutionControls {...settings} {...pickerActions} />}
               inputRef={inputRef}
               key={editorVersion}
               onReloadDraft={() => {

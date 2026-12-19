@@ -2177,7 +2177,7 @@ describe("RunnerRuntime", () => {
     "drops the old version and update controls when a CLI disappears (%s)",
     async (scope) => {
       let present = true;
-      const kind = HarnessIdSchema.parse(scope === "ambient" ? "codex" : "cursor");
+      const kind = HarnessIdSchema.parse(scope === "ambient" ? "codex" : "grok");
       const driver = catalogDriver(kind);
       const registry = new HarnessRegistry();
       registry.registerDriver(
@@ -3691,6 +3691,56 @@ describe("RunnerRuntime", () => {
       expect(onEnginesChanged).toHaveBeenCalledTimes(1);
     } finally {
       await runtime.close();
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("discovers an externally installed CLI placed into a known install directory without restarting", async () => {
+    const driverKind = HarnessIdSchema.parse("fx");
+    const driver = catalogDriver(driverKind);
+    const root = await mkdtemp(join(tmpdir(), "opensteer-external-install-"));
+    const previousHome = process.env.HOME;
+    const previousPath = process.env.PATH;
+    process.env.HOME = root;
+    process.env.PATH = "/usr/bin:/bin";
+    const fxBinDir = join(root, ".fx", "bin");
+    const fxBin = join(fxBinDir, "fx");
+    const registry = new HarnessRegistry();
+    registry.registerDriver(
+      driver,
+      { status: "runtime-check" },
+      {
+        create: () => driver,
+        locate: () => {
+          const dirs = (process.env.PATH ?? "").split(":");
+          return dirs.includes(fxBinDir) && existsSync(fxBin) ? fxBin : undefined;
+        },
+        missing: "fx CLI is not installed",
+        scope: "all",
+      },
+    );
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({ environmentId, registry });
+    const onEnginesChanged = vi.fn();
+    runtime.onEnginesChanged(onEnginesChanged);
+    try {
+      expect(registry.canRunDriver(driverKind)).toBe(false);
+      expect(await runtime.recheckExternalDriverAvailability()).toBe(false);
+      expect(onEnginesChanged).not.toHaveBeenCalled();
+
+      // Simulate external `curl | sh` installation creating ~/.fx/bin/fx after Runner start.
+      await mkdir(fxBinDir, { recursive: true });
+      await writeFile(fxBin, "#!/bin/sh\necho ok\n", { mode: 0o755 });
+
+      expect(await runtime.recheckExternalDriverAvailability()).toBe(true);
+      expect(registry.canRunDriver(driverKind)).toBe(true);
+      expect(onEnginesChanged).toHaveBeenCalledTimes(1);
+    } finally {
+      await runtime.close();
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
       await rm(root, { force: true, recursive: true });
     }
   });

@@ -179,6 +179,11 @@ export const interruptedRunsNotNewsMigrationName = "0224_interrupted_runs_are_no
 export { taskGroupsMigrationName } from "./task-groups-migration.js";
 export const hostedBrowserTabsMigrationName = "0229_hosted_browser_tabs";
 export const attemptAgentHomeMigrationName = "0230_attempt_agent_home";
+import {
+  applyProviderCatalogV2,
+  providerCatalogV2MigrationName,
+} from "./provider-catalog-v2-migration.js";
+export { providerCatalogV2MigrationName } from "./provider-catalog-v2-migration.js";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 export { requestReceiptsMigrationName } from "./request-receipts-migration.js";
@@ -1892,6 +1897,7 @@ export function migrationProvider(options?: {
                       and attempt.status = 'current'`.execute(database);
                 },
               },
+              [providerCatalogV2MigrationName]: { up: applyProviderCatalogV2 },
             }
           : {}),
       };

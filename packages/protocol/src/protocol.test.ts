@@ -159,6 +159,7 @@ describe("wire protocol", () => {
         },
       ],
       status: "authentication-required",
+      subProviders: [],
     } as const;
     expect(HarnessInstanceCatalogSchema.parse(catalog)).toEqual(catalog);
     expect(

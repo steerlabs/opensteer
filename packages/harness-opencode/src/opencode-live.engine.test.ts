@@ -123,7 +123,10 @@ async function localProvider() {
         const label = user.includes("DRIVER_STEER_2") ? "second" : "first";
         if (!driverToolsSent.has(label)) {
           driverToolsSent.add(label);
-          tool = { name: "opensteer_echo", input: { value: label } };
+          const echoTool =
+            chat.tools.find((candidate) => candidate.function.name.endsWith("_echo"))?.function
+              .name ?? "opensteer_echo";
+          tool = { name: echoTool, input: { value: label } };
         }
         answer = `Harness answer ${label}`;
       }

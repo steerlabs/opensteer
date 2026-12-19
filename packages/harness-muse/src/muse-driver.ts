@@ -31,6 +31,7 @@ import {
   assertFreshProviderSessionContext,
   boundedDenialNote,
   collectStreamText,
+  createProviderProtocolLogger,
   durableHistoryWindowNotice,
   initialContinuationContextPrompt,
   meetsMinimumVersion,
@@ -46,6 +47,7 @@ import {
   secretInputAuthentication,
   spawnSupervised,
   toHarnessError,
+  waitForStderrTail,
   withBackgroundTextDirectory,
   backgroundTextResult,
   harnessTurnPreamble,
@@ -68,6 +70,7 @@ import {
   type HarnessSteerInput,
   type HarnessGenerateTextInput,
   type HarnessGenerateTextResult,
+  type ProviderProtocolLogger,
   type ResolvedAttachment,
   type SupervisedProcess,
   GuidanceDelivery,
@@ -81,13 +84,23 @@ import { copyFile, mkdir, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { MuseHarnessConfigSchema } from "./config.js";
+import { resolveMuseExecutable } from "./executable.js";
 import { museModelDescriptors, museSelectedEffort } from "./model-catalog.js";
 import {
+  MuseApprovalResolvedSchema,
+  MuseApprovalUpdatedSchema,
   MuseHost,
   MuseItemDeltaSchema,
   MuseItemEventSchema,
   MuseItemReadOutputSchema,
+  MuseRequestTimeoutError,
   MuseSessionTokenUsageSchema,
+  MuseSessionViewHealthChangedSchema,
+  MuseTurnCompletedSchema,
+  MuseUserInputSettledSchema,
+  MuseViewGapSchema,
+  collapseStderrTail,
+  defaultMuseInterruptTimeoutMs,
   isMuseMspError,
   parseMuseApprovalDecide,
   parseMuseApprovalRequest,
@@ -96,16 +109,22 @@ import {
   parseMuseSessionResume,
   parseMuseSessionStart,
   parseMuseSetApprovalMode,
-  parseMuseTurnCompleted,
   parseMuseTurnStart,
   parseMuseTurnSteer,
   parseMuseUserInputRequest,
   readMuseSubscriptionUsage,
   MuseUsageRefreshResultSchema,
   type ApprovalRequestParams,
+  type ApprovalUpdatedParams,
   type Item,
+  type MuseCommandMethod,
+  type MuseCommandParamsMap,
+  type SessionConfig,
   type SubscriptionUsage,
   type TurnInputPart,
+  type TurnStartParams,
+  type UserInputAnswer,
+  type UserInputQuestion,
   type UserInputRequestParams,
 } from "./protocol.js";
 
@@ -173,6 +192,10 @@ export interface MuseHarnessDependencies {
   readonly executable: string;
   /** Arguments before the Muse subcommand; fake protocol processes use this seam. */
   readonly arguments?: readonly string[];
+  /** Per-RPC timeout in milliseconds; defaults to 30_000. */
+  readonly requestTimeoutMs?: number;
+  /** Bounded interrupt and unqueue timeout in milliseconds; defaults to 3_000. */
+  readonly interruptTimeoutMs?: number;
 }
 
 const commandTimeoutMs = 30_000;
@@ -236,6 +259,7 @@ export class MuseHarnessDriver implements HarnessDriver {
       };
     }
     let host: MuseHost | undefined;
+    let forceClose = false;
     try {
       host = await MuseHost.open({
         args: [
@@ -247,12 +271,18 @@ export class MuseHarnessDriver implements HarnessDriver {
         ],
         cwd: context.workingDirectory,
         environment,
-        executable: this.#dependencies.executable,
+        executable: this.#resolveExecutable(environment, context.workingDirectory),
         experimentalApi: true,
+        ...(this.#dependencies.interruptTimeoutMs === undefined
+          ? {}
+          : { interruptTimeoutMs: this.#dependencies.interruptTimeoutMs }),
         onNotification: () => undefined,
         onProtocolError: () => undefined,
         onServerRequest: async () => ({}),
         requestedCapabilities: [],
+        ...(this.#dependencies.requestTimeoutMs === undefined
+          ? {}
+          : { requestTimeoutMs: this.#dependencies.requestTimeoutMs }),
         signal: context.signal,
         startupTimeoutMs,
         wrapProcessLaunch: identityLaunch,
@@ -302,8 +332,11 @@ export class MuseHarnessDriver implements HarnessDriver {
         workerEligibility: workerEligibility(key ? "api-key" : "subscription"),
         status: "ready",
       };
+    } catch (error) {
+      forceClose = true;
+      throw error;
     } finally {
-      await host?.close();
+      await host?.close({ force: forceClose });
     }
   }
 
@@ -415,7 +448,7 @@ export class MuseHarnessDriver implements HarnessDriver {
       args: [...(this.#dependencies.arguments ?? []), "login"],
       cwd: context.workingDirectory,
       environment,
-      executable: this.#dependencies.executable,
+      executable: this.#resolveExecutable(environment, context.workingDirectory),
       maxOutputBytes: 64 * 1_024,
       signal: context.signal,
     });
@@ -434,6 +467,10 @@ export class MuseHarnessDriver implements HarnessDriver {
     };
   }
 
+  #resolveExecutable(environment: Readonly<Record<string, string>>, cwd: string): string {
+    return resolveMuseExecutable(this.#dependencies.executable, { cwd, environment });
+  }
+
   async #run(
     context: HarnessInspectionContext,
     environment: Readonly<Record<string, string>>,
@@ -450,7 +487,7 @@ export class MuseHarnessDriver implements HarnessDriver {
       args: [...(this.#dependencies.arguments ?? []), ...args],
       cwd: context.workingDirectory,
       environment,
-      executable: this.#dependencies.executable,
+      executable: this.#resolveExecutable(environment, context.workingDirectory),
       maxOutputBytes: 256 * 1_024,
       signal: AbortSignal.any([lifetime.signal, context.signal]),
     });
@@ -461,12 +498,17 @@ export class MuseHarnessDriver implements HarnessDriver {
       collectStreamText(process.stderr),
       process.exited,
     ]).finally(() => clearTimeout(timer));
+    const redactedStderr = redactNetworkCredentials(stderr, engineDiagnosticSecrets(environment));
     if (!allowFailure && exit.code !== 0) {
-      throw new OpensteerError({ code: "harness_error", message: "Muse Code command failed" });
+      const detail = collapseStderrTail(redactedStderr);
+      throw new OpensteerError({
+        code: "harness_error",
+        message: detail ? `Muse Code command failed: ${detail}` : "Muse Code command failed",
+      });
     }
     return {
       exitCode: exit.code,
-      stderr: redactNetworkCredentials(stderr, engineDiagnosticSecrets(environment)),
+      stderr: redactedStderr,
       stdout,
     };
   }
@@ -511,7 +553,13 @@ class MuseHarnessAdapter implements HarnessAdapter {
         let host: MuseHost | undefined;
         let text = "";
         let failure: string | undefined;
+        let settled = false;
         const done = new Deferred<void>();
+        const settle = () => {
+          if (settled) return;
+          settled = true;
+          done.resolve();
+        };
         const sessionId = mintUuid();
         try {
           host = await MuseHost.open({
@@ -525,45 +573,75 @@ class MuseHarnessAdapter implements HarnessAdapter {
             ],
             cwd: workspace,
             environment,
-            executable: this.#dependencies.executable,
+            executable: resolveMuseExecutable(this.#dependencies.executable, {
+              cwd: workspace,
+              environment,
+            }),
+            ...(this.#dependencies.interruptTimeoutMs === undefined
+              ? {}
+              : { interruptTimeoutMs: this.#dependencies.interruptTimeoutMs }),
             onNotification: (method, params) => {
-              if (method === "item/completed") {
-                const parsed = MuseItemEventSchema.safeParse(params);
-                if (parsed.success) {
-                  const item = parseMuseItem(parsed.data.item);
-                  if (item.kind === "agentMessage" && item.text) {
-                    text += item.text;
-                    if (text.length > 20_000) {
-                      void host?.close();
-                      done.resolve();
+              try {
+                if (method === "item/completed") {
+                  const parsed = MuseItemEventSchema.safeParse(params);
+                  if (parsed.success) {
+                    const item = parseMuseItem(parsed.data.item);
+                    if (item.kind === "agentMessage" && item.text) {
+                      text += item.text;
+                      if (text.length > 20_000) {
+                        void host?.close();
+                        settle();
+                      }
                     }
                   }
                 }
-              }
-              if (method === "turn/completed") {
-                const result = parseMuseTurnCompleted(params);
-                if (result.terminal !== "completed")
-                  failure = result.error?.message ?? result.reason ?? "failed";
-                done.resolve();
+                if (method === "turn/completed") {
+                  const parsed = MuseTurnCompletedSchema.safeParse(params);
+                  if (!parsed.success) return;
+                  if (parsed.data.terminal !== "completed") {
+                    failure = parsed.data.error?.message ?? parsed.data.reason ?? "failed";
+                  }
+                  settle();
+                }
+              } catch {
+                // Never abort the SDK read loop from a malformed notification.
               }
             },
             onProtocolError: () => {
-              failure = "failed";
-              done.resolve();
+              failure ??= "failed";
+              settle();
             },
             onServerRequest: async () => {
-              failure = "refused";
-              done.resolve();
+              failure ??= "refused";
+              settle();
               void host?.close();
               return {};
             },
             requestedCapabilities: [],
+            ...(this.#dependencies.requestTimeoutMs === undefined
+              ? {}
+              : { requestTimeoutMs: this.#dependencies.requestTimeoutMs }),
             signal,
             startupTimeoutMs,
             wrapProcessLaunch: context.wrapProcessLaunch,
           });
+          const opened = host;
+          let disconnecting = false;
+          const onDisconnect = async () => {
+            if (settled || disconnecting || signal.aborted) return;
+            disconnecting = true;
+            const stderr = await waitForStderrTail(opened.stderrTail, 250);
+            if (settled || signal.aborted) return;
+            const detail = collapseStderrTail(stderr);
+            failure ??= detail
+              ? `Muse Code exited unexpectedly: ${detail}`
+              : "Muse Code exited unexpectedly";
+            settle();
+          };
+          void opened.connection.closed.then(onDisconnect);
+          void opened.exited.then(onDisconnect);
           parseMuseSessionStart(
-            await host.command("session/start", {
+            await opened.command("session/start", {
               approvalMode: "denyUnmatched",
               config: { mcpServers: {} },
               modelId: modelSelection.nativeModelId ?? modelSelection.modelId,
@@ -575,7 +653,7 @@ class MuseHarnessAdapter implements HarnessAdapter {
             }),
           );
           const result = parseMuseTurnStart(
-            await host.startTurn({
+            await opened.startTurn({
               displayText: prompt,
               ifBusy: "queue",
               input: [{ text: prompt, type: "text" }],
@@ -586,7 +664,7 @@ class MuseHarnessAdapter implements HarnessAdapter {
           );
           if (result.disposition !== "started")
             throw new Error("Muse Code did not start the title turn");
-          const abort = () => void host?.close().then(() => done.resolve());
+          const abort = () => void opened.close({ force: true }).then(() => settle());
           signal.addEventListener("abort", abort, { once: true });
           if (signal.aborted) abort();
           try {
@@ -602,6 +680,7 @@ class MuseHarnessAdapter implements HarnessAdapter {
             signal.removeEventListener("abort", abort);
           }
         } finally {
+          settled = true;
           await host?.close();
         }
       });
@@ -653,6 +732,7 @@ interface ActiveTurn {
   readonly workflows: Set<string>;
   readonly itemRevisions: Map<string, number>;
   readonly settledNodes: Set<string>;
+  readonly settledRequests: Set<string>;
   readonly workflowPhases: Map<string, string[]>;
   readonly subagents: Set<string>;
   readonly childIds: Set<string>;
@@ -660,6 +740,7 @@ interface ActiveTurn {
   readonly deferredChildApprovals: ApprovalRequestParams[];
   beforeStart?: Array<(active: ActiveTurn) => void>;
   guidance?: GuidanceTicket;
+  interruptPromise?: Promise<void>;
   interruptRequested: boolean;
   rootCompleted: boolean;
   terminal: boolean;
@@ -674,8 +755,18 @@ interface OpenItem {
 }
 
 type MusePending =
-  | { readonly kind: "approval"; readonly request: ApprovalRequestParams }
-  | { readonly kind: "input"; readonly request: UserInputRequestParams };
+  | {
+      readonly kind: "approval";
+      readonly nativeId: string;
+      request: ApprovalRequestParams;
+      /** True after a non-terminal `approval/decide` succeeded for the current requirement stage. */
+      stageDecided: boolean;
+    }
+  | {
+      readonly kind: "input";
+      readonly nativeId: string;
+      readonly request: UserInputRequestParams;
+    };
 
 class MuseHarnessSession implements HarnessSession {
   readonly providerSessionReference: string;
@@ -684,8 +775,14 @@ class MuseHarnessSession implements HarnessSession {
   #context: HarnessSessionContext;
   readonly #onClose: (session: MuseHarnessSession) => void;
   readonly #publisher: TurnPublisher;
+  readonly #protocolLogger: ProviderProtocolLogger;
   readonly #pending = new Map<RequestId, MusePending>();
+  readonly #pendingByNativeId = new Map<string, RequestId>();
+  readonly #answering = new Map<string, number | true>();
+  readonly #autoApprovals = new Map<string, ApprovalRequestParams>();
+  readonly #disconnectingHosts = new WeakSet<MuseHost>();
   #host: MuseHost | undefined;
+  #closingHost: Promise<void> | undefined;
   #diagnosticSecrets: readonly string[] = [];
   #active: ActiveTurn | undefined;
   #closed = false;
@@ -710,8 +807,23 @@ class MuseHarnessSession implements HarnessSession {
     this.providerSessionReference = reference;
     this.#onClose = onClose;
     this.#publisher = new TurnPublisher();
+    this.#protocolLogger = createProviderProtocolLogger({
+      directory: context.protocolLogDirectory,
+      driver: "muse",
+      secrets: engineDiagnosticSecrets(context.environment),
+      sessionKey: context.threadId,
+    });
     this.events = this.#publisher.events;
     context.signal.addEventListener("abort", this.#abortListener, { once: true });
+  }
+
+  get usable(): boolean {
+    return (
+      !this.#closed &&
+      !this.#sessionUnusable &&
+      !this.#publisher.unusable &&
+      this.#host !== undefined
+    );
   }
 
   static async open(
@@ -728,7 +840,7 @@ class MuseHarnessSession implements HarnessSession {
       await session.#launch(resume);
       return session;
     } catch (error) {
-      await session.#stop(false);
+      await session.#stop(false, true);
       throw normalizeResumeError(error, resume);
     }
   }
@@ -753,6 +865,7 @@ class MuseHarnessSession implements HarnessSession {
       workflows: new Set(),
       itemRevisions: new Map(),
       settledNodes: new Set(),
+      settledRequests: new Set(),
       workflowPhases: new Map(),
       subagents: new Set(),
       childIds: new Set(),
@@ -771,7 +884,7 @@ class MuseHarnessSession implements HarnessSession {
         return;
       }
       const host = this.#requireHost();
-      await host.command("session/setModel", {
+      await this.#callHostCommand("session/setModel", {
         model: {
           modelId: nativeModel(this.#context),
           providerId: "meta",
@@ -788,7 +901,7 @@ class MuseHarnessSession implements HarnessSession {
       // The SDK can dispatch events from the same read as the ack before startTurn resolves.
       active.beforeStart = [];
       const result = parseMuseTurnStart(
-        await host.startTurn({
+        await this.#callHostStartTurn({
           displayText: run.inputs
             .flatMap((input) => resolvedInputParts(input, run.attachments).body)
             .join("\n"),
@@ -840,7 +953,13 @@ class MuseHarnessSession implements HarnessSession {
       this.#publish(runStartedEvent());
       for (const event of events) {
         if (active.terminal) break;
-        event(active);
+        try {
+          event(active);
+        } catch (error) {
+          this.#protocolLogger.logMeta("notification.replay_error", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
       if (active.interruptRequested) await this.interrupt();
       await active.completion.promise;
@@ -860,7 +979,7 @@ class MuseHarnessSession implements HarnessSession {
       throw new OpensteerError({ code: "conflict", message: "Muse Code has no steerable turn" });
     }
     const result = parseMuseTurnSteer(
-      await this.#requireHost().command("turn/steer", {
+      await this.#callHostCommand("turn/steer", {
         expectedTurnId: active.turnId,
         input: await museTurnInput([input.input], input.attachments),
         ...turnEffort(this.#context.modelSelection.options),
@@ -879,13 +998,13 @@ class MuseHarnessSession implements HarnessSession {
         message: "Muse Code has no running child for this subagent",
       });
     if (active.subagents.has(key))
-      await this.#host.command("subagent/stop", {
+      await this.#callHostCommand("subagent/stop", {
         sessionId: this.providerSessionReference,
         subagentId: key,
         reason: "Opensteer subagent stopped",
       });
     else if (key.startsWith("workflow:") && active.workflows.has(key.slice(9)))
-      await this.#host.command("workflow/cancel", {
+      await this.#callHostCommand("workflow/cancel", {
         sessionId: this.providerSessionReference,
         workflowRunId: key.slice(9),
       });
@@ -902,35 +1021,85 @@ class MuseHarnessSession implements HarnessSession {
     active.interruptRequested = true;
     if (!active.turnId) return;
     if (this.#compacting) {
-      await this.#host?.close();
+      this.#hostFailure(
+        new OpensteerError({
+          code: "harness_error",
+          message: "Muse Code host closed to interrupt compaction",
+        }),
+      );
+      await this.#closingHost;
+      return;
+    }
+    if (active.interruptPromise) {
+      await active.interruptPromise;
       return;
     }
     const host = this.#host;
     if (!host) return;
-    const commands: Promise<unknown>[] = [
-      host.command("turn/interrupt", {
-        sessionId: this.providerSessionReference,
-        turnId: active.turnId,
-      }),
-    ];
-    for (const key of active.subagents) {
-      commands.push(
-        host.command("subagent/stop", {
-          reason: "Opensteer Run stopped",
-          sessionId: this.providerSessionReference,
-          subagentId: key,
-        }),
+    const interruptTimeoutMs =
+      this.#dependencies.interruptTimeoutMs ?? defaultMuseInterruptTimeoutMs;
+    const runInterrupt = async () => {
+      const commands: Promise<unknown>[] = [
+        host.interruptTurn(
+          {
+            sessionId: this.providerSessionReference,
+            turnId: active.turnId!,
+          },
+          { timeoutMs: interruptTimeoutMs },
+        ),
+      ];
+      for (const key of active.subagents) {
+        commands.push(
+          host.command(
+            "subagent/stop",
+            {
+              reason: "Opensteer Run stopped",
+              sessionId: this.providerSessionReference,
+              subagentId: key,
+            },
+            { timeoutMs: interruptTimeoutMs },
+          ),
+        );
+      }
+      for (const workflowRunId of active.workflows) {
+        commands.push(
+          host.command(
+            "workflow/cancel",
+            {
+              sessionId: this.providerSessionReference,
+              workflowRunId,
+            },
+            { timeoutMs: interruptTimeoutMs },
+          ),
+        );
+      }
+      const results = await Promise.allSettled(commands);
+      const timedOut = results.find(
+        (result): result is PromiseRejectedResult =>
+          result.status === "rejected" && result.reason instanceof MuseRequestTimeoutError,
       );
-    }
-    for (const workflowRunId of active.workflows) {
-      commands.push(
-        host.command("workflow/cancel", {
-          sessionId: this.providerSessionReference,
-          workflowRunId,
-        }),
-      );
-    }
-    await Promise.allSettled(commands);
+      if (timedOut) {
+        this.#hostFailure(
+          toHarnessError(timedOut.reason, "Muse Code interrupt timed out; host closed"),
+        );
+        return;
+      }
+      if (active.terminal) return;
+      const confirmed = await Promise.race([
+        active.completion.promise.then(() => true),
+        delayMs(interruptTimeoutMs).then(() => false),
+      ]);
+      if (!confirmed && !active.terminal) {
+        this.#hostFailure(
+          new OpensteerError({
+            code: "harness_error",
+            message: "Muse Code did not confirm interruption in time; host closed",
+          }),
+        );
+      }
+    };
+    active.interruptPromise = runInterrupt();
+    await active.interruptPromise;
   }
 
   async resolveRequest(requestId: RequestId, response: RequestResponse): Promise<void> {
@@ -940,6 +1109,9 @@ class MuseHarnessSession implements HarnessSession {
       throw new OpensteerError({ code: "not_found", message: "Muse Code Request not found" });
     if (pending.kind === "approval") {
       if (response.kind !== "choice") throw invalidResponse();
+      if (pending.stageDecided) {
+        throw new OpensteerError({ code: "not_found", message: "Muse Code Request not found" });
+      }
       const choice = pending.request.availableChoices.find(
         (candidate) => candidate.choiceId === response.optionId,
       );
@@ -947,49 +1119,60 @@ class MuseHarnessSession implements HarnessSession {
       const feedback = response.text
         ? boundedDenialNote(response.text, { maximumBytes: 20_000, tooLong: invalidResponse })
         : undefined;
+      const requirementId = pending.request.currentRequirementId;
+      const nativeKey = nativeApprovalKey(pending.request.approvalId);
       this.#noteApprovalScope(choice);
-      parseMuseApprovalDecide(
-        await this.#requireHost().command("approval/decide", {
-          approvalId: pending.request.approvalId,
-          choiceId: choice.choiceId,
-          ...(feedback && choice.acceptsFeedback ? { feedback } : {}),
-          requirementId: pending.request.currentRequirementId,
-          sessionId: this.providerSessionReference,
-        }),
-      );
-      this.#pending.delete(requestId);
+      this.#answering.set(nativeKey, requirementId.sourceIndex);
+      try {
+        const decided = parseMuseApprovalDecide(
+          await this.#callHostCommand("approval/decide", {
+            approvalId: pending.request.approvalId,
+            choiceId: choice.choiceId,
+            ...(feedback && choice.acceptsFeedback ? { feedback } : {}),
+            requirementId,
+            sessionId: this.providerSessionReference,
+          }),
+        );
+        const current = this.#pending.get(requestId);
+        if (decided.terminal) {
+          this.#active?.settledRequests.add(nativeKey);
+          if (current === pending) this.#deletePending(requestId);
+        } else if (
+          current === pending &&
+          current.kind === "approval" &&
+          current.request.currentRequirementId.sourceIndex === requirementId.sourceIndex
+        ) {
+          // Multi-stage approval: retain pending state until the next stage arrives or approval/resolved settles it.
+          current.stageDecided = true;
+        }
+      } finally {
+        if (this.#answering.get(nativeKey) === requirementId.sourceIndex) {
+          this.#answering.delete(nativeKey);
+        }
+      }
       return;
     }
     if (response.kind !== "form") throw invalidResponse();
     const answers = RequestFormAnswersSchema.parse(response.answers);
-    const wireAnswers = pending.request.questions.map((question) => {
-      const values = answers[question.id] ?? [];
-      const offered = values.every((value) =>
-        question.options.some((option) => option.label === value),
-      );
-      if (!offered) {
-        const freeText = values[0] ?? "";
-        if (freeText.length > museFreeTextMaxLength)
-          throw new OpensteerError({
-            code: "bad_request",
-            message: `Muse takes a typed answer of at most ${museFreeTextMaxLength} characters.`,
-          });
-        return { freeText, questionId: question.id };
-      }
-      return question.selection.mode === "multiple"
-        ? { questionId: question.id, ...(values.length ? { selectedLabels: values } : {}) }
-        : { questionId: question.id, selectedLabel: values[0] };
-    });
-    await this.#requireHost().command("userInput/answer", {
-      answers: wireAnswers,
-      sessionId: this.providerSessionReference,
-      userInputId: pending.request.userInputId,
-    });
-    this.#pending.delete(requestId);
+    const wireAnswers = formatMuseUserInputAnswers(pending.request.questions, answers);
+    const nativeKey = nativeInputKey(pending.request.userInputId);
+    this.#answering.set(nativeKey, true);
+    try {
+      await this.#callHostCommand("userInput/answer", {
+        answers: wireAnswers,
+        sessionId: this.providerSessionReference,
+        userInputId: pending.request.userInputId,
+      });
+      this.#active?.settledRequests.add(nativeKey);
+      if (this.#pending.get(requestId) === pending) this.#deletePending(requestId);
+    } finally {
+      this.#answering.delete(nativeKey);
+    }
   }
 
   rebind(context: HarnessSessionContext): void {
     if (this.#active) throw new Error("A Muse session cannot be rebound during a Run");
+    this.#assertUsable();
     this.#context.signal.removeEventListener("abort", this.#abortListener);
     this.#context = context;
     context.signal.addEventListener("abort", this.#abortListener, { once: true });
@@ -1004,13 +1187,46 @@ class MuseHarnessSession implements HarnessSession {
       !this.#approvalOutlivesRun &&
       !this.#sessionUnusable &&
       !!this.#host &&
-      this.#pending.size === 0
+      this.#pending.size === 0 &&
+      this.#autoApprovals.size === 0
     );
   }
 
   stop(): Promise<void> {
     this.#stopPromise ??= this.#stop(true);
     return this.#stopPromise;
+  }
+
+  async #callHostCommand<M extends MuseCommandMethod>(
+    method: M,
+    params: MuseCommandParamsMap[M],
+    options?: { readonly commandId?: string; readonly timeoutMs?: number },
+  ): Promise<Record<string, unknown>> {
+    try {
+      return await this.#requireHost().command(method, params, options);
+    } catch (error) {
+      if (error instanceof MuseRequestTimeoutError) {
+        const failure = toHarnessError(error, `${error.message}; host closed`);
+        this.#hostFailure(failure);
+        throw failure;
+      }
+      throw error;
+    }
+  }
+
+  async #callHostStartTurn(
+    params: Omit<TurnStartParams, "commandId">,
+  ): Promise<Record<string, unknown>> {
+    try {
+      return await this.#requireHost().startTurn(params);
+    } catch (error) {
+      if (error instanceof MuseRequestTimeoutError) {
+        const failure = toHarnessError(error, `${error.message}; host closed`);
+        this.#hostFailure(failure);
+        throw failure;
+      }
+      throw error;
+    }
   }
 
   async #launch(resume: boolean): Promise<void> {
@@ -1031,11 +1247,32 @@ class MuseHarnessSession implements HarnessSession {
       ],
       cwd: workspace,
       environment,
-      executable: this.#dependencies.executable,
+      executable: resolveMuseExecutable(this.#dependencies.executable, {
+        cwd: workspace,
+        environment,
+      }),
+      ...(this.#dependencies.interruptTimeoutMs === undefined
+        ? {}
+        : { interruptTimeoutMs: this.#dependencies.interruptTimeoutMs }),
       onNotification: (method, params) => this.#notification(method, params),
-      onProtocolError: (error) =>
-        this.#hostFailure(toHarnessError(error, "Muse Code protocol failed")),
+      onProtocolError: (error) => {
+        const stderr = collapseStderrTail(host.stderrTail.tail(1_000));
+        const base = toHarnessError(error, "Muse Code protocol failed");
+        this.#hostFailure(
+          stderr && !base.message.includes(stderr)
+            ? new OpensteerError({
+                code: base.code,
+                message: `${base.message}: ${stderr}`,
+                cause: base,
+              })
+            : base,
+        );
+      },
       onServerRequest: (method, params) => this.#serverRequest(method, params),
+      protocolLogger: this.#protocolLogger,
+      ...(this.#dependencies.requestTimeoutMs === undefined
+        ? {}
+        : { requestTimeoutMs: this.#dependencies.requestTimeoutMs }),
       signal: this.#processLifetime.signal,
       startupTimeoutMs,
       wrapProcessLaunch: (launch) => {
@@ -1045,7 +1282,7 @@ class MuseHarnessSession implements HarnessSession {
       },
     });
     if (!host.initializeResult.grantedCapabilities.includes("sessionMcp")) {
-      await host.close();
+      await host.close({ force: true });
       throw new OpensteerError({
         code: "harness_error",
         message: "Muse Code did not grant required session MCP support",
@@ -1053,18 +1290,10 @@ class MuseHarnessSession implements HarnessSession {
     }
     this.#host = host;
     void host.exited.then((exit) => {
-      if (this.#host !== host || this.#closed) return;
-      this.#host = undefined;
-      const active = this.#active;
-      if (active && !active.terminal) {
-        if (active.interruptRequested) this.#terminal(active, "interrupted");
-        else
-          this.#failure(active, {
-            code: "muse_harness_error",
-            message: `Muse Code exited during the turn${exit.code === null ? "" : ` (${exit.code})`}`,
-            retryable: false,
-          });
-      }
+      void this.#handleHostDisconnect(host, exit);
+    });
+    void host.connection.closed.then(() => {
+      void this.#handleHostDisconnect(host);
     });
     const common = {
       config: museSessionConfig(this.#context),
@@ -1078,6 +1307,12 @@ class MuseHarnessSession implements HarnessSession {
       );
       if (result.session.sessionId !== this.providerSessionReference)
         throw new Error("Muse Code resumed the wrong session");
+      if (result.history.noneReason === "projectionUnavailable") {
+        throw new OpensteerError({
+          code: "harness_error",
+          message: "Muse Code cannot stream this session because its live view is unavailable",
+        });
+      }
       await this.#applyApprovalMode(host);
       await host.command("session/setModel", {
         model: { modelId: nativeModel(this.#context), providerId: "meta" },
@@ -1098,41 +1333,173 @@ class MuseHarnessSession implements HarnessSession {
     }
   }
 
+  async #handleHostDisconnect(
+    host: MuseHost,
+    knownExit?: { readonly code: number | null; readonly signal: NodeJS.Signals | null },
+  ): Promise<void> {
+    if (this.#host !== host || this.#closed || this.#disconnectingHosts.has(host)) return;
+    this.#disconnectingHosts.add(host);
+    const [exit, stderr] = await Promise.all([
+      knownExit
+        ? Promise.resolve(knownExit)
+        : Promise.race([host.exited.catch(() => undefined), delayMs(250).then(() => undefined)]),
+      waitForStderrTail(host.stderrTail, 250),
+    ]);
+    if (this.#host !== host || this.#closed) return;
+    const stderrDetail = collapseStderrTail(stderr);
+    let message: string;
+    if (exit) {
+      const statusDetail =
+        exit.code !== null ? ` (${exit.code})` : exit.signal ? ` (${exit.signal})` : "";
+      const prefix =
+        this.#active && !this.#active.terminal
+          ? `Muse Code exited during the turn${statusDetail}`
+          : `Muse Code exited unexpectedly${statusDetail}`;
+      message = stderrDetail ? `${prefix}: ${stderrDetail}` : prefix;
+    } else {
+      message = stderrDetail
+        ? `Muse Code connection closed unexpectedly: ${stderrDetail}`
+        : "Muse Code connection closed unexpectedly";
+    }
+    this.#protocolLogger.logMeta("host.disconnected", {
+      code: exit?.code ?? null,
+      message,
+      signal: exit?.signal ?? null,
+    });
+    this.#hostFailure(new OpensteerError({ code: "harness_error", message }));
+  }
+
   async #applyApprovalMode(host: MuseHost): Promise<void> {
-    const result = parseMuseSetApprovalMode(
-      await host.command("session/setApprovalMode", {
+    let raw: Record<string, unknown>;
+    try {
+      raw = await host.command("session/setApprovalMode", {
         mode: approvalMode(this.#context.accessMode),
         sessionId: this.providerSessionReference,
-      }),
-    );
+      });
+    } catch (error) {
+      if (error instanceof MuseRequestTimeoutError) {
+        const failure = toHarnessError(error, `${error.message}; host closed`);
+        this.#hostFailure(failure);
+        throw failure;
+      }
+      throw error;
+    }
+    const result = parseMuseSetApprovalMode(raw);
     if (result.effectiveMode.mode !== approvalMode(this.#context.accessMode)) {
       throw new Error("Muse Code did not apply the requested approval mode");
     }
   }
 
+  #logMalformedNotification(method: string, params: unknown, error: unknown): void {
+    this.#protocolLogger.logMeta("notification.malformed", {
+      error: error instanceof Error ? error.message : String(error),
+      method,
+      params,
+    });
+  }
+
   #notification(method: string, params: unknown): void {
-    if (method === "usage/changed") {
-      // Usage is optional data: an unreadable observation keeps the last good one.
-      this.#latestUsage = readMuseSubscriptionUsage(params) ?? this.#latestUsage;
-      return;
-    }
-    if (method === "session/compactionStarted") this.#compacting = true;
-    if (method === "session/compactionCompleted") {
-      this.#compacting = false;
-      this.#guidance.compacted();
-    }
-    if (method === "item/completed") {
-      const parsed = MuseItemEventSchema.safeParse(params);
-      if (
-        parsed.success &&
-        parsed.data.item.kind === "compaction" &&
-        parsed.data.item.status === "completed"
-      ) {
-        this.#compacting = false;
-        this.#guidance.compacted(parsed.data.item.itemId);
+    try {
+      if (method === "usage/changed") {
+        // Usage is optional data: an unreadable observation keeps the last good one.
+        this.#latestUsage = readMuseSubscriptionUsage(params) ?? this.#latestUsage;
+        return;
       }
+      if (method === "view/gap") {
+        const parsed = MuseViewGapSchema.safeParse(params);
+        if (!parsed.success) {
+          this.#logMalformedNotification(method, params, parsed.error);
+          return;
+        }
+        if (parsed.data.sessionId !== this.providerSessionReference) return;
+        this.#hostFailure(
+          new OpensteerError({
+            code: "harness_error",
+            message: "Muse Code delivery gap requires session recovery",
+          }),
+        );
+        return;
+      }
+      if (method === "session/viewHealthChanged") {
+        const parsed = MuseSessionViewHealthChangedSchema.safeParse(params);
+        if (!parsed.success) {
+          this.#logMalformedNotification(method, params, parsed.error);
+          return;
+        }
+        if (parsed.data.sessionId !== this.providerSessionReference) return;
+        if (
+          parsed.data.health === "unavailable" ||
+          parsed.data.noneReason === "projectionUnavailable"
+        ) {
+          this.#hostFailure(
+            new OpensteerError({
+              code: "harness_error",
+              message: "Muse Code cannot stream this session because its live view is unavailable",
+            }),
+          );
+        }
+        return;
+      }
+      if (method === "session/compactionStarted") this.#compacting = true;
+      if (method === "session/compactionCompleted") {
+        this.#compacting = false;
+        this.#guidance.compacted();
+      }
+      if (method === "item/completed") {
+        const parsed = MuseItemEventSchema.safeParse(params);
+        if (
+          parsed.success &&
+          parsed.data.item.kind === "compaction" &&
+          parsed.data.item.status === "completed"
+        ) {
+          this.#compacting = false;
+          this.#guidance.compacted(parsed.data.item.itemId);
+        }
+      }
+      if (method === "approval/resolved") {
+        const parsed = MuseApprovalResolvedSchema.safeParse(params);
+        if (!parsed.success) {
+          this.#logMalformedNotification(method, params, parsed.error);
+          return;
+        }
+        if (
+          parsed.data.sessionId !== undefined &&
+          parsed.data.sessionId !== this.providerSessionReference
+        ) {
+          return;
+        }
+        const approvalId = parsed.data.approvalId;
+        if (this.#active?.beforeStart) {
+          this.#active.beforeStart.push(() => this.#handleApprovalResolved(approvalId));
+        } else {
+          this.#handleApprovalResolved(approvalId);
+        }
+        return;
+      }
+      if (method === "userInput/settled") {
+        const parsed = MuseUserInputSettledSchema.safeParse(params);
+        if (!parsed.success) {
+          this.#logMalformedNotification(method, params, parsed.error);
+          return;
+        }
+        if (
+          parsed.data.sessionId !== undefined &&
+          parsed.data.sessionId !== this.providerSessionReference
+        ) {
+          return;
+        }
+        const userInputId = parsed.data.userInputId;
+        if (this.#active?.beforeStart) {
+          this.#active.beforeStart.push(() => this.#handleUserInputSettled(userInputId));
+        } else {
+          this.#handleUserInputSettled(userInputId);
+        }
+        return;
+      }
+      this.#whenStarted((active) => this.#turnNotification(active, method, params));
+    } catch (error) {
+      this.#logMalformedNotification(method, params, error);
     }
-    this.#whenStarted((active) => this.#turnNotification(active, method, params));
   }
 
   #whenStarted(event: (active: ActiveTurn) => void): void {
@@ -1143,54 +1510,95 @@ class MuseHarnessSession implements HarnessSession {
   }
 
   #turnNotification(active: ActiveTurn, method: string, params: unknown): void {
-    if (method === "session/tokenUsage") {
-      const parsed = MuseSessionTokenUsageSchema.safeParse(params);
-      if (parsed.success && parsed.data.turnId === active.turnId) {
-        active.usage = tokenUsage(parsed.data.usage);
-      }
-      return;
-    }
-    if (method === "item/delta") {
-      const parsed = MuseItemDeltaSchema.safeParse(params);
-      if (parsed.success && parsed.data.sessionId === this.providerSessionReference)
-        this.#delta(active, parsed.data);
-      return;
-    }
-    if (method === "item/started" || method === "item/updated" || method === "item/completed") {
-      const parsed = MuseItemEventSchema.safeParse(params);
-      if (parsed.success && parsed.data.item.turnId === active.turnId)
-        this.#item(active, parseMuseItem(parsed.data.item), method);
-      return;
-    }
-    if (method === "approval/resolved") {
-      if (
-        active.deferredChildApprovals.length > 0 &&
-        typeof params === "object" &&
-        params !== null &&
-        "approvalId" in params &&
-        typeof params.approvalId === "string"
-      ) {
-        const approvalId = params.approvalId;
-        for (let i = active.deferredChildApprovals.length - 1; i >= 0; i -= 1) {
-          if (active.deferredChildApprovals[i]?.approvalId === approvalId) {
-            active.deferredChildApprovals.splice(i, 1);
-          }
+    try {
+      if (method === "session/tokenUsage") {
+        const parsed = MuseSessionTokenUsageSchema.safeParse(params);
+        if (!parsed.success) {
+          this.#logMalformedNotification(method, params, parsed.error);
+          return;
         }
+        if (parsed.data.turnId === active.turnId) {
+          active.usage = tokenUsage(parsed.data.usage);
+        }
+        return;
       }
-      return;
-    }
-    if (method === "turn/completed") {
-      const completed = parseMuseTurnCompleted(params);
-      if (completed.turnId !== active.turnId) return;
-      if (completed.usage) active.usage = tokenUsage(completed.usage);
-      if (completed.terminal === "completed") {
-        void this.#finishAfterChildren(active);
-      } else if (active.interruptRequested || completed.terminal === "cancelled") {
-        this.#terminal(active, "interrupted");
-      } else {
-        this.#failure(active, this.#refusal(completed.error ?? completed.reason));
+      if (method === "item/delta") {
+        const parsed = MuseItemDeltaSchema.safeParse(params);
+        if (!parsed.success) {
+          this.#logMalformedNotification(method, params, parsed.error);
+          return;
+        }
+        if (parsed.data.sessionId === this.providerSessionReference) {
+          this.#delta(active, parsed.data);
+        }
+        return;
       }
-      return;
+      if (method === "item/started" || method === "item/updated" || method === "item/completed") {
+        const parsed = MuseItemEventSchema.safeParse(params);
+        if (!parsed.success) {
+          this.#logMalformedNotification(method, params, parsed.error);
+          return;
+        }
+        if (parsed.data.item.turnId === active.turnId) {
+          this.#item(active, parseMuseItem(parsed.data.item), method);
+        }
+        return;
+      }
+      if (method === "approval/requested") {
+        const parsed = parseMuseApprovalRequestSafe(params);
+        if (!parsed.success) {
+          this.#logMalformedNotification(method, params, parsed.error);
+          return;
+        }
+        if (parsed.data.sessionId !== this.providerSessionReference) return;
+        this.#routeApproval(active, parsed.data);
+        return;
+      }
+      if (method === "approval/updated") {
+        const parsed = MuseApprovalUpdatedSchema.safeParse(params);
+        if (!parsed.success) {
+          this.#logMalformedNotification(method, params, parsed.error);
+          return;
+        }
+        if (parsed.data.sessionId !== this.providerSessionReference) return;
+        this.#handleApprovalUpdated(active, parsed.data as unknown as ApprovalUpdatedParams);
+        return;
+      }
+      if (method === "userInput/requested") {
+        const parsed = parseMuseUserInputRequestSafe(params);
+        if (!parsed.success) {
+          this.#logMalformedNotification(method, params, parsed.error);
+          return;
+        }
+        if (
+          parsed.data.sessionId !== this.providerSessionReference ||
+          parsed.data.turnId !== active.turnId
+        ) {
+          return;
+        }
+        this.#openInput(parsed.data);
+        return;
+      }
+      if (method === "turn/completed") {
+        const parsed = MuseTurnCompletedSchema.safeParse(params);
+        if (!parsed.success) {
+          this.#logMalformedNotification(method, params, parsed.error);
+          return;
+        }
+        const completed = parsed.data;
+        if (completed.turnId !== active.turnId) return;
+        if (completed.usage) active.usage = tokenUsage(completed.usage);
+        if (completed.terminal === "completed") {
+          void this.#finishAfterChildren(active);
+        } else if (active.interruptRequested || completed.terminal === "cancelled") {
+          this.#terminal(active, "interrupted");
+        } else {
+          this.#failure(active, this.#refusal(completed.error ?? completed.reason));
+        }
+        return;
+      }
+    } catch (error) {
+      this.#logMalformedNotification(method, params, error);
     }
   }
 
@@ -1367,7 +1775,7 @@ class MuseHarnessSession implements HarnessSession {
         };
         if (child.resultRef && this.#host) {
           void this.#host
-            .command("item/readOutput", {
+            .request("item/readOutput", {
               sessionId: this.providerSessionReference,
               itemId: item.itemId,
               outputRef: child.resultRef,
@@ -1479,11 +1887,28 @@ class MuseHarnessSession implements HarnessSession {
     }
   }
 
-  #dispatchApproval(request: ApprovalRequestParams): void {
+  #shouldAutoApprove(request: ApprovalRequestParams): boolean {
     const tools = this.#context.agentTools.tools;
     const tool = museToolIdentity(request.toolName, tools);
     const homeTool = tool.namespace === "opensteer" && tools.includes(tool.name);
-    if (homeTool || (this.#context.accessMode === "full-access" && request.subagentOrigin)) {
+    return (
+      homeTool || (this.#context.accessMode === "full-access" && Boolean(request.subagentOrigin))
+    );
+  }
+
+  #dispatchApproval(request: ApprovalRequestParams): void {
+    const active = this.#active;
+    if (!active || active.terminal) return;
+    if (active.settledRequests.has(nativeApprovalKey(request.approvalId))) return;
+    if (this.#shouldAutoApprove(request)) {
+      const previous = this.#autoApprovals.get(request.approvalId);
+      if (
+        previous &&
+        previous.currentRequirementId.sourceIndex === request.currentRequirementId.sourceIndex
+      ) {
+        return;
+      }
+      this.#autoApprovals.set(request.approvalId, request);
       // The server request receives its presentation receipt first. Its
       // decision is a separate MSP command; awaiting it here can make that
       // command wait behind the unanswered server request.
@@ -1493,6 +1918,107 @@ class MuseHarnessSession implements HarnessSession {
       return;
     }
     this.#openApproval(request);
+  }
+
+  #handleApprovalUpdated(active: ActiveTurn, updated: ApprovalUpdatedParams): void {
+    const nativeKey = nativeApprovalKey(updated.approvalId);
+    if (active.settledRequests.has(nativeKey)) return;
+
+    const deferredIndex = active.deferredChildApprovals.findIndex(
+      (candidate) => candidate.approvalId === updated.approvalId,
+    );
+    if (deferredIndex !== -1) {
+      const existingDeferred = active.deferredChildApprovals[deferredIndex]!;
+      active.deferredChildApprovals[deferredIndex] = mergeApprovalUpdate(existingDeferred, updated);
+      return;
+    }
+
+    const existingAuto = this.#autoApprovals.get(updated.approvalId);
+    if (existingAuto) {
+      const refreshed = mergeApprovalUpdate(existingAuto, updated);
+      this.#autoApprovals.set(updated.approvalId, refreshed);
+      if (
+        refreshed.currentRequirementId.sourceIndex !== existingAuto.currentRequirementId.sourceIndex
+      ) {
+        void this.#approveTool(refreshed).catch((error: unknown) =>
+          this.#hostFailure(toHarnessError(error, "Muse Code approval failed")),
+        );
+      }
+      return;
+    }
+
+    const existingId = this.#pendingByNativeId.get(nativeKey);
+    if (!existingId) return;
+    const existing = this.#pending.get(existingId);
+    if (!existing || existing.kind !== "approval") return;
+    this.#openApproval(mergeApprovalUpdate(existing.request, updated));
+  }
+
+  #handleApprovalResolved(approvalId: string): void {
+    const nativeKey = nativeApprovalKey(approvalId);
+    const active = this.#active;
+    active?.settledRequests.add(nativeKey);
+    this.#autoApprovals.delete(approvalId);
+    if (active && active.deferredChildApprovals.length > 0) {
+      for (let i = active.deferredChildApprovals.length - 1; i >= 0; i -= 1) {
+        if (active.deferredChildApprovals[i]?.approvalId === approvalId) {
+          active.deferredChildApprovals.splice(i, 1);
+        }
+      }
+    }
+    const existingId = this.#pendingByNativeId.get(nativeKey);
+    if (!existingId) return;
+    const existing = this.#deletePending(existingId);
+    if (
+      !this.#answering.has(nativeKey) &&
+      !(existing?.kind === "approval" && existing.stageDecided)
+    ) {
+      this.#publish({
+        data: { reason: "source-closed", requestId: existingId },
+        type: "request.cancelled",
+      });
+    }
+  }
+
+  #handleUserInputSettled(userInputId: string): void {
+    const nativeKey = nativeInputKey(userInputId);
+    this.#active?.settledRequests.add(nativeKey);
+    const existingId = this.#pendingByNativeId.get(nativeKey);
+    if (!existingId) return;
+    this.#deletePending(existingId);
+    if (!this.#answering.has(nativeKey)) {
+      this.#publish({
+        data: { reason: "source-closed", requestId: existingId },
+        type: "request.cancelled",
+      });
+    }
+  }
+
+  #setPending(id: RequestId, entry: MusePending): void {
+    const nativeKey =
+      entry.kind === "approval"
+        ? nativeApprovalKey(entry.nativeId)
+        : nativeInputKey(entry.nativeId);
+    const previousId = this.#pendingByNativeId.get(nativeKey);
+    if (previousId && previousId !== id) {
+      this.#pending.delete(previousId);
+    }
+    this.#pending.set(id, entry);
+    this.#pendingByNativeId.set(nativeKey, id);
+  }
+
+  #deletePending(id: RequestId): MusePending | undefined {
+    const existing = this.#pending.get(id);
+    if (!existing) return undefined;
+    this.#pending.delete(id);
+    const nativeKey =
+      existing.kind === "approval"
+        ? nativeApprovalKey(existing.nativeId)
+        : nativeInputKey(existing.nativeId);
+    if (this.#pendingByNativeId.get(nativeKey) === id) {
+      this.#pendingByNativeId.delete(nativeKey);
+    }
+    return existing;
   }
 
   async #serverRequest(method: string, params: unknown): Promise<Record<string, unknown>> {
@@ -1540,14 +2066,18 @@ class MuseHarnessSession implements HarnessSession {
       ) ?? request.availableChoices.find((candidate) => candidate.decision === "approved");
     if (!choice) throw new Error("Muse Code offered no approval choice for this tool");
     this.#noteApprovalScope(choice);
-    parseMuseApprovalDecide(
-      await this.#requireHost().command("approval/decide", {
+    const decided = parseMuseApprovalDecide(
+      await this.#callHostCommand("approval/decide", {
         approvalId: request.approvalId,
         choiceId: choice.choiceId,
         requirementId: request.currentRequirementId,
         sessionId: this.providerSessionReference,
       }),
     );
+    if (decided.terminal) {
+      this.#active?.settledRequests.add(nativeApprovalKey(request.approvalId));
+      this.#autoApprovals.delete(request.approvalId);
+    }
   }
 
   /**
@@ -1561,9 +2091,39 @@ class MuseHarnessSession implements HarnessSession {
 
   #openApproval(request: ApprovalRequestParams): void {
     const active = this.#active;
-    if (!active || active.terminal) throw new Error("Muse Code requested approval outside a Run");
+    if (!active || active.terminal) return;
+    const nativeKey = nativeApprovalKey(request.approvalId);
+    if (active.settledRequests.has(nativeKey)) return;
+
+    const existingId = this.#pendingByNativeId.get(nativeKey);
+    const existing = existingId ? this.#pending.get(existingId) : undefined;
+    if (existing?.kind === "approval" && existingId) {
+      const sameStage =
+        existing.request.currentRequirementId.sourceIndex ===
+        request.currentRequirementId.sourceIndex;
+      if (sameStage) {
+        existing.request = request;
+        return;
+      }
+      const wasAnswered =
+        existing.stageDecided ||
+        this.#answering.get(nativeKey) === existing.request.currentRequirementId.sourceIndex;
+      this.#deletePending(existingId);
+      if (!wasAnswered) {
+        this.#publish({
+          data: { reason: "source-closed", requestId: existingId },
+          type: "request.cancelled",
+        });
+      }
+    }
+
     const id = createId("request");
-    this.#pending.set(id, { kind: "approval", request });
+    this.#setPending(id, {
+      kind: "approval",
+      nativeId: request.approvalId,
+      request,
+      stageDecided: false,
+    });
     const nodeId = request.subagentOrigin
       ? active.nodes.ensure(request.subagentOrigin.subagentId, {
           nativeRef: request.subagentOrigin.subagentId,
@@ -1598,9 +2158,11 @@ class MuseHarnessSession implements HarnessSession {
 
   #openInput(request: UserInputRequestParams): void {
     const active = this.#active;
-    if (!active || active.terminal) throw new Error("Muse Code requested input outside a Run");
+    if (!active || active.terminal) return;
+    const nativeKey = nativeInputKey(request.userInputId);
+    if (active.settledRequests.has(nativeKey) || this.#pendingByNativeId.has(nativeKey)) return;
     const id = createId("request");
-    this.#pending.set(id, { kind: "input", request });
+    this.#setPending(id, { kind: "input", nativeId: request.userInputId, request });
     this.#publish({
       data: {
         request: this.#pendingRequest(active, id, request.toolCallId, "harness.input", {
@@ -1730,23 +2292,39 @@ class MuseHarnessSession implements HarnessSession {
   }
 
   #hostFailure(error: OpensteerError): void {
+    const safeMessage = redactNetworkCredentials(error.message, this.#diagnosticSecrets);
+    const latched = new OpensteerError({
+      code: error.code,
+      message: safeMessage,
+      retryable: false,
+    });
     this.#sessionUnusable = true;
+    this.#publisher.latchUnusable(latched);
+    const host = this.#host;
+    this.#host = undefined;
+    if (host) {
+      this.#closingHost = host.close({ force: true }).catch(() => undefined);
+    }
+    this.#cancelPending("process-lost");
     const active = this.#active;
     if (active?.interruptRequested && !active.terminal) {
       this.#terminal(active, "interrupted");
     } else if (active && !active.terminal)
       this.#failure(active, {
         code: "muse_harness_error",
-        message: redactNetworkCredentials(error.message, this.#diagnosticSecrets),
+        message: safeMessage,
         retryable: false,
       });
   }
 
-  #cancelPending(reason: "run-ended" | "source-closed"): void {
-    for (const requestId of this.#pending.keys()) {
+  #cancelPending(reason: "run-ended" | "source-closed" | "process-lost"): void {
+    for (const [requestId, pending] of this.#pending) {
+      if (pending.kind === "approval" && pending.stageDecided) continue;
       this.#publish({ data: { reason, requestId }, type: "request.cancelled" });
     }
     this.#pending.clear();
+    this.#pendingByNativeId.clear();
+    this.#autoApprovals.clear();
   }
 
   #publish(event: HarnessEvent): void {
@@ -1764,9 +2342,14 @@ class MuseHarnessSession implements HarnessSession {
     if (this.#closed)
       throw new OpensteerError({ code: "harness_error", message: "Muse Code session is closed" });
     if (this.#publisher.unusable) throw this.#publisher.unusable;
+    if (this.#sessionUnusable)
+      throw new OpensteerError({
+        code: "harness_error",
+        message: "Muse Code session is no longer usable",
+      });
   }
 
-  async #stop(notify: boolean): Promise<void> {
+  async #stop(notify: boolean, force = false): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
     this.#context.signal.removeEventListener("abort", this.#abortListener);
@@ -1774,10 +2357,13 @@ class MuseHarnessSession implements HarnessSession {
     this.#cancelPending("source-closed");
     const active = this.#active;
     if (active && !active.terminal) this.#terminal(active, "interrupted");
-    await this.#host?.close();
-    this.#processLifetime.abort();
+    const host = this.#host;
     this.#host = undefined;
+    await Promise.allSettled([host?.close({ force }), this.#closingHost]);
+    this.#closingHost = undefined;
+    this.#processLifetime.abort();
     this.#publisher.closeStream();
+    await this.#protocolLogger.close();
     if (notify) this.#onClose(this);
   }
 }
@@ -1875,7 +2461,7 @@ function turnEffort(options: Readonly<Record<string, unknown>>) {
   return reasoningEffort ? { reasoningEffort } : {};
 }
 
-function museSessionConfig(context: HarnessSessionContext): Record<string, unknown> {
+function museSessionConfig(context: HarnessSessionContext): SessionConfig {
   return {
     mcpServers: {
       opensteer: {
@@ -1886,6 +2472,111 @@ function museSessionConfig(context: HarnessSessionContext): Record<string, unkno
       },
     },
   };
+}
+
+/**
+ * Partitions Opensteer form answers into MSP `UserInputAnswer` entries matching T3 Code's
+ * semantics: offered option labels go to `selectedLabel`/`selectedLabels`, custom text goes to
+ * `note` when combined with selected options or `freeText` when standalone, empty answers are
+ * rejected, and selection bounds + the 500-character custom text limit are enforced.
+ */
+export function formatMuseUserInputAnswers(
+  questions: readonly UserInputQuestion[],
+  answers: Readonly<Record<string, readonly string[]>>,
+): UserInputAnswer[] {
+  return questions.map((question) => {
+    const raw = answers[question.id] ?? [];
+    const unique = [...new Set(raw)];
+    const optionLabels = new Set(question.options.map((option) => option.label));
+    const selected = unique.filter((value) => optionLabels.has(value));
+    const custom = unique
+      .filter((value) => !optionLabels.has(value) && value.trim().length > 0)
+      .join("\n");
+    if (custom.length > museFreeTextMaxLength) {
+      throw new OpensteerError({
+        code: "bad_request",
+        message: `Muse takes a typed answer of at most ${museFreeTextMaxLength} characters.`,
+      });
+    }
+    if (!custom && selected.length === 0) {
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Muse requires a nonempty answer for every question.",
+      });
+    }
+    if (
+      (question.selection.mode === "single" && selected.length > 1) ||
+      (selected.length > 0 &&
+        (selected.length < (question.selection.minSelections ?? 0) ||
+          selected.length > (question.selection.maxSelections ?? Number.POSITIVE_INFINITY)))
+    ) {
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Muse question selection count is invalid.",
+      });
+    }
+    return {
+      questionId: question.id,
+      ...(selected.length > 0
+        ? question.selection.mode === "single"
+          ? { selectedLabel: selected[0]! }
+          : { selectedLabels: selected }
+        : {}),
+      ...(custom ? (selected.length > 0 ? { note: custom } : { freeText: custom }) : {}),
+    };
+  });
+}
+
+function nativeApprovalKey(approvalId: string): string {
+  return `approval:${approvalId}`;
+}
+
+function nativeInputKey(userInputId: string): string {
+  return `input:${userInputId}`;
+}
+
+function mergeApprovalUpdate(
+  existing: ApprovalRequestParams,
+  updated: ApprovalUpdatedParams,
+): ApprovalRequestParams {
+  return {
+    ...existing,
+    availableChoices: updated.availableChoices,
+    currentRequirementId: updated.currentRequirementId,
+    subject: updated.subject,
+    ...(updated.subagentOrigin ? { subagentOrigin: updated.subagentOrigin } : {}),
+  };
+}
+
+function parseMuseApprovalRequestSafe(
+  params: unknown,
+):
+  | { readonly success: true; readonly data: ApprovalRequestParams }
+  | { readonly success: false; readonly error: unknown } {
+  try {
+    return { success: true, data: parseMuseApprovalRequest(params) };
+  } catch (error) {
+    return { success: false, error };
+  }
+}
+
+function parseMuseUserInputRequestSafe(
+  params: unknown,
+):
+  | { readonly success: true; readonly data: UserInputRequestParams }
+  | { readonly success: false; readonly error: unknown } {
+  try {
+    return { success: true, data: parseMuseUserInputRequest(params) };
+  } catch (error) {
+    return { success: false, error };
+  }
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
 }
 
 async function museTurnInput(
@@ -1959,9 +2650,13 @@ export async function readMuseAccount(
   if (!host.initializeResult.experimentalApi) return cli();
   let raw: unknown;
   try {
-    raw = await withTimeout(host.request("usage/refresh", {}), museAccountTimeoutMs, {
-      timeoutError: () => new Error("Muse Code did not report its account in time"),
-    });
+    raw = await withTimeout(
+      host.request("usage/refresh", {}, { timeoutMs: museAccountTimeoutMs }),
+      museAccountTimeoutMs,
+      {
+        timeoutError: () => new Error("Muse Code did not report its account in time"),
+      },
+    );
   } catch (error) {
     if (!isMuseMspError(error)) return undefined;
     const kind: string = error.kind;
@@ -2181,7 +2876,10 @@ function sanitizeFailure(message: string): string {
 function normalizeResumeError(error: unknown, resume: boolean): unknown {
   if (!resume) return error;
   const wrongIdentity = error instanceof Error && /resumed the wrong session/iu.test(error.message);
-  if (!wrongIdentity && (!isMuseMspError(error) || error.code !== -32011)) return error;
+  const notFound =
+    isMuseMspError(error) &&
+    (error.code === -32011 || error.kind === "notFound" || error.kind === "sessionNotFound");
+  if (!wrongIdentity && !notFound) return error;
   return new OpensteerError({
     code: "not_found",
     message:

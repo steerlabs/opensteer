@@ -1,13 +1,20 @@
 // @vitest-environment happy-dom
-import type { HostClient, HostSnapshot } from "@opensteer/client/host";
+import {
+  addAccountChoice,
+  groupSourcesByCategory,
+  type HostClient,
+  type HostSnapshot,
+} from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
+import { acpAgents, type HarnessId } from "@opensteer/core";
+import type { HarnessSourceDescriptor } from "@opensteer/protocol";
 import * as Clipboard from "expo-clipboard";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Alert, Linking } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAiAccounts } from "./settings-ai-accounts.js";
-import type { AiAccountsForm } from "./settings-form.types.js";
+import { AddAccountFields, useAddAccountForm } from "./add-account-form.js";
+import { accountUsage, useAiAccounts, type AiSettingsAccounts } from "./settings-ai-accounts.js";
 
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn(async () => undefined) }));
@@ -17,22 +24,168 @@ vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
   Alert: { alert: vi.fn() },
   Linking: { openURL: vi.fn(async () => undefined) },
-  Pressable: ({ children, onPress }: { children?: ReactNode; onPress?: () => void }) => (
-    <button onClick={onPress}>{children}</button>
+  Pressable: ({
+    accessibilityLabel,
+    accessibilityRole,
+    accessibilityState,
+    children,
+    onPress,
+  }: {
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+    accessibilityState?: { checked?: boolean; selected?: boolean };
+    children?: ReactNode;
+    onPress?: () => void;
+  }) => (
+    <button
+      aria-checked={accessibilityState?.checked ?? accessibilityState?.selected}
+      aria-label={accessibilityLabel}
+      onClick={onPress}
+      role={accessibilityRole}
+    >
+      {children}
+    </button>
   ),
   StyleSheet: { create: <T,>(value: T) => value, hairlineWidth: 1 },
+  useWindowDimensions: () => ({ fontScale: 1 }),
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
+vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("react-native-worklets", () => ({ scheduleOnRN: vi.fn(), scheduleOnUI: vi.fn() }));
+vi.mock("@expo/ui/jetpack-compose", async () => {
+  const { compose } = await import("../../test-support/jetpack-compose-mock.js");
+  return {
+    ...compose,
+    LinearProgressIndicator: () => null,
+    // The shared mock's switch has no name; here each one is found by the model it shows.
+    Switch: (props: {
+      modifiers?: readonly { label?: string }[];
+      onCheckedChange?: (value: boolean) => void;
+      value: boolean;
+    }) => (
+      <button
+        aria-checked={props.value}
+        aria-label={props.modifiers?.find(({ label }) => label !== undefined)?.label}
+        onClick={() => props.onCheckedChange?.(!props.value)}
+        role="switch"
+      />
+    ),
+  };
+});
+vi.mock(
+  "@expo/ui/jetpack-compose/modifiers",
+  async () => (await import("../../test-support/jetpack-compose-mock.js")).composeModifiers,
+);
+vi.mock("@expo/ui/swift-ui", () => {
+  interface SwiftProps {
+    readonly children?: ReactNode;
+    readonly isExpanded?: boolean;
+    readonly isOn?: boolean;
+    readonly label?: string;
+    readonly modifiers?: readonly { readonly label?: string }[];
+    readonly onIsExpandedChange?: (expanded: boolean) => void;
+    readonly onIsOnChange?: (on: boolean) => void;
+    readonly onPress?: () => void;
+  }
+  const name = (props: SwiftProps) =>
+    props.modifiers?.find(({ label }) => label !== undefined)?.label;
+  const view = ({ children }: SwiftProps) => <div>{children}</div>;
+  return {
+    Button: (props: SwiftProps) => (
+      <button aria-label={name(props)} onClick={props.onPress}>
+        {props.label}
+        {props.children}
+      </button>
+    ),
+    Circle: () => null,
+    DisclosureGroup: (props: SwiftProps) => (
+      <div>
+        <button onClick={() => props.onIsExpandedChange?.(props.isExpanded !== true)}>
+          {props.label}
+        </button>
+        {props.children}
+      </div>
+    ),
+    HStack: view,
+    Image: () => null,
+    Menu: view,
+    Picker: view,
+    ProgressView: () => null,
+    RNHostView: view,
+    Section: view,
+    Spacer: () => null,
+    Text: ({ children }: SwiftProps) => <span>{children}</span>,
+    Toggle: (props: SwiftProps) => (
+      <button
+        aria-checked={props.isOn}
+        aria-label={name(props)}
+        onClick={() => props.onIsOnChange?.(props.isOn !== true)}
+        role="switch"
+      >
+        {props.label}
+        {props.children}
+      </button>
+    ),
+    VStack: view,
+  };
+});
+vi.mock("@expo/ui/swift-ui/modifiers", () => {
+  const none = () => ({});
+  return {
+    accessibilityAddTraits: none,
+    accessibilityHidden: none,
+    accessibilityHint: none,
+    accessibilityLabel: (label: string) => ({ label }),
+    accessibilityValue: none,
+    background: none,
+    buttonStyle: none,
+    contentShape: none,
+    controlSize: none,
+    disabled: none,
+    font: none,
+    foregroundStyle: none,
+    frame: none,
+    labelStyle: none,
+    pickerStyle: none,
+    progressViewStyle: none,
+    shapes: { circle: none, rectangle: none, roundedRectangle: none },
+    tag: none,
+    textSelection: none,
+    tint: none,
+  };
+});
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("../client/mobile-client.js", () => ({
   operationDetail: (_error: unknown, fallback: string) => fallback,
 }));
 vi.mock("../ui/primitives.js", () => {
-  const button = ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <button onClick={onPress}>{label}</button>
+  const button = ({
+    disabled,
+    label,
+    onPress,
+  }: {
+    disabled?: boolean;
+    label: string;
+    onPress: () => void;
+  }) => (
+    <button disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
   );
   return {
     AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
-    Field: ({ label }: { label: string }) => <label>{label}</label>,
+    Field: (props: {
+      label: string;
+      input: { onBlur?: () => void; onChangeText: (value: string) => void; value: string };
+    }) => (
+      <input
+        aria-label={props.label}
+        onBlur={() => props.input.onBlur?.()}
+        onChange={(event) => props.input.onChangeText(event.currentTarget.value)}
+        value={props.input.value}
+      />
+    ),
     Notice: ({ detail }: { detail: string }) => <p>{detail}</p>,
     PrimaryButton: button,
     RowGroup: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
@@ -75,7 +228,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 let root: Root | undefined;
 let client: MockHostClient;
-let form: AiAccountsForm;
+let form: AiSettingsAccounts;
 let backgroundNote: string;
 
 function Page(props: { readonly host: HostClient }): ReactNode {
@@ -143,6 +296,253 @@ const press = async (label: string) => {
   expect(target, label).toBeDefined();
   await act(async () => target!.click());
 };
+
+const type = async (label: string, value: string) => {
+  const field = document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+  expect(field, label).not.toBeNull();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+
+const leave = async (label: string) =>
+  act(async () =>
+    document
+      .querySelector(`input[aria-label="${label}"]`)!
+      .dispatchEvent(new FocusEvent("focusout", { bubbles: true })),
+  );
+
+const tap = async (name: string) => {
+  const target = document.querySelector<HTMLElement>(`button[aria-label="${name}"]`)!;
+  expect(target, name).not.toBeNull();
+  await act(async () => target.click());
+};
+
+describe("what an account's row can do on a phone", () => {
+  const codex = () => client.getSnapshot().harnesses.find((item) => item.driverKind === "codex")!;
+  const row = (id: string = codex().id) =>
+    form.groups.flatMap((group) => group.rows).find((candidate) => candidate.id === id)!;
+  const menu = (id: string) => row().menu.find((action) => action.id === id)!;
+
+  it("names and colors an account in one sheet, sending a color only when it changed", async () => {
+    const dispatch = vi.spyOn(client, "dispatch");
+    const { environmentId, id } = codex();
+    expect(menu("rename").label).toBe("Name and color");
+
+    await act(async () => form.onAction(id, menu("rename")));
+    const save = () =>
+      [...document.querySelectorAll("button")].find((each) => each.textContent === "Save")!;
+    expect(save().disabled).toBe(true);
+    await type("Name", "Work");
+    await act(async () => save().click());
+    expect(dispatch).toHaveBeenLastCalledWith({
+      environmentId,
+      harnessInstanceId: id,
+      idempotencyKey: expect.any(String),
+      name: "Work",
+      type: "harness.rename",
+    });
+    expect(document.querySelector("section")).toBeNull();
+
+    await act(async () => form.onAction(id, menu("rename")));
+    expect(document.querySelectorAll('button[role="radio"]')).toHaveLength(8);
+    await tap("Blue");
+    await act(async () => save().click());
+    expect(dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ accentColor: "blue", name: "Work", type: "harness.rename" }),
+    );
+  });
+
+  it("turns an account off and on again", async () => {
+    const dispatch = vi.spyOn(client, "dispatch");
+    const { id } = codex();
+    await act(async () => form.onAction(id, menu("toggle-enabled")));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        enabled: false,
+        harnessInstanceId: id,
+        type: "harness.enabled.set",
+      }),
+    );
+    expect(codex().enabled).toBe(false);
+  });
+
+  it("signs an account out only after the person confirms", async () => {
+    const dispatch = vi.spyOn(client, "dispatch");
+    const { id } = codex();
+    await act(async () => form.onAction(id, menu("sign-out")));
+    expect(dispatch).not.toHaveBeenCalled();
+    const buttons = vi.mocked(Alert.alert).mock.calls.at(-1)?.[2];
+    await act(async () => buttons?.find((button) => button.style === "destructive")?.onPress?.());
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        connectionSlot: expect.any(String),
+        harnessInstanceId: id,
+        type: "harness.authentication.logout",
+      }),
+    );
+  });
+
+  it("says whether the computer is there, and looks at every account on it again when asked", async () => {
+    const { rpc } = client;
+    const refresh = vi.fn(rpc["harness.catalog.refresh"]);
+    Object.defineProperty(client, "rpc", {
+      value: new Proxy(rpc, {
+        get: (target, key) =>
+          key === "harness.catalog.refresh" ? refresh : Reflect.get(target, key),
+      }),
+    });
+    const { environmentId } = codex();
+    expect(form.computer).toMatchObject({ refreshable: true, refreshing: false });
+    expect(form.computer?.status).toMatch(/^Online/u);
+    await act(async () => form.computer?.onRefreshAll());
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ environmentId, force: true }),
+    );
+    expect(refresh.mock.calls[0]![0]).not.toHaveProperty("harnessInstanceId");
+    await act(async () => client.setEnvironmentConnected(environmentId, false));
+    expect(form.computer).toMatchObject({ refreshable: false });
+    expect(form.computer?.status).toMatch(/^Offline/u);
+  });
+
+  it("reads a plan's limits as what is left of them, and when each starts over", () => {
+    const now = new Date(2026, 0, 5, 9, 0).getTime();
+    const connection = (windows: readonly object[]) =>
+      ({
+        connectionSlot: "primary",
+        label: "ChatGPT",
+        status: "connected",
+        usage: { capturedAt: new Date(now).toISOString(), windows },
+      }) as unknown as Parameters<typeof accountUsage>[0];
+    const usage = accountUsage(
+      connection([
+        {
+          label: "5 hours",
+          resetsAt: new Date(2026, 0, 5, 13, 30).toISOString(),
+          usedPercent: 64,
+        },
+        { label: "Week", resetsAt: null, usedPercent: 100 },
+      ]),
+      now,
+    );
+    expect(usage).toMatchObject([
+      { label: "5 hours", left: 0.36, low: false },
+      { detail: "Limit reached", label: "Week", left: 0, low: true },
+    ]);
+    expect(usage[0]!.detail).toMatch(/^36% left · resets 1:30/u);
+    expect(accountUsage(null, now)).toEqual([]);
+  });
+});
+
+describe("choosing who a new account talks to", () => {
+  const source = (
+    sourceId: string,
+    label: string,
+    kind: HarnessSourceDescriptor["kind"],
+    fields: HarnessSourceDescriptor["fields"] = [],
+  ): HarnessSourceDescriptor => ({
+    fields,
+    kind,
+    label,
+    quota: "none",
+    sourceId,
+    stateKinds: ["isolated"],
+  });
+  const sources = [
+    source("anthropic", "Anthropic", "first-party"),
+    source("bedrock", "Amazon Bedrock", "cloud-identity", [
+      { id: "region", kind: "text", label: "AWS region" },
+    ]),
+    source("azure", "Azure AI Foundry", "cloud-identity", [
+      { id: "baseUrl", kind: "url", label: "Endpoint" },
+    ]),
+    source("vertex", "Google Vertex AI", "cloud-identity"),
+    source("openrouter", "OpenRouter", "gateway"),
+    source("vercel", "Vercel AI Gateway", "gateway"),
+    source("groq", "Groq", "gateway"),
+    source("mistral", "Mistral", "gateway"),
+    source("acp-registry", "ACP Registry", "compatible-endpoint", [
+      { id: "agent", kind: "text", label: "Agent" },
+    ]),
+    source("claude-gateway", "Claude gateway", "compatible-endpoint", [
+      { id: "baseUrl", kind: "url", label: "Base URL" },
+    ]),
+    {
+      ...source("local-server", "Local models", "compatible-endpoint", [
+        { id: "baseUrl", kind: "url", label: "Base URL" },
+      ]),
+      modelSettings: true,
+    },
+  ] as readonly HarnessSourceDescriptor[];
+  let chosen: ReturnType<typeof useAddAccountForm>;
+  function Fields(): ReactNode {
+    chosen = useAddAccountForm(sources);
+    return <AddAccountFields form={chosen} whereLabel="Studio Mac" />;
+  }
+  const headings = () => [...document.querySelectorAll("h2")].map((each) => each.textContent);
+  const offered = () =>
+    [...document.querySelectorAll('button[role="radio"]:not([aria-label])')].map(
+      (each) => each.textContent,
+    );
+  beforeEach(async () => act(async () => root!.render(<Fields />)));
+
+  it("groups the sources by kind, enterprise clouds together, with every source once", () => {
+    const groups = groupSourcesByCategory(sources);
+    expect(headings()).toEqual([
+      "Who should this account talk to?",
+      ...groups.map(({ label }) => label),
+    ]);
+    expect(offered()).toEqual(groups.flatMap((group) => group.sources.map(({ label }) => label)));
+    expect(
+      groups.find(({ kind }) => kind === "cloud-identity")?.sources.map(({ label }) => label),
+    ).toEqual(["Amazon Bedrock", "Azure AI Foundry", "Google Vertex AI"]);
+  });
+
+  it("finds a source by name, and keeps the chosen one in view", async () => {
+    await type("Search", "bedr");
+    expect(offered().toSorted()).toEqual(["Amazon Bedrock", "Anthropic"]);
+    await press("Amazon Bedrock");
+    expect(document.querySelector('[aria-label="AWS region"]')).not.toBeNull();
+    await type("Search", "openr");
+    expect(offered().toSorted()).toEqual(["Amazon Bedrock", "OpenRouter"]);
+  });
+
+  it("finds an agent of the ACP Registry by its name and fills in its id", async () => {
+    await press("ACP Registry");
+    const agent = acpAgents[0]!;
+    await type("Agent", agent.name);
+    await press(agent.name);
+    expect(chosen.values.agent).toBe(agent.id);
+  });
+
+  it.each([
+    ["Azure AI Foundry", "Endpoint", "https://lab.services.ai.azure.com/"],
+    ["Claude gateway", "Address", "https://gateway.example.com"],
+  ])("keeps the address typed for %s as it is", async (label, field, address) => {
+    await press(label);
+    await type(field, address);
+    await leave(field);
+    const kept = address.replace(/\/$/u, "");
+    expect(chosen.values.baseUrl).toBe(kept);
+    expect(addAccountChoice(chosen.source!, chosen.values).fields.baseUrl).toBe(kept);
+  });
+
+  it("completes a local model server's address with the path it serves", async () => {
+    await press("Local models");
+    await type("Address", "192.168.1.20:11434");
+    await leave("Address");
+    expect(chosen.values.baseUrl).toBe("http://192.168.1.20:11434/v1");
+  });
+
+  it("takes a color off with a second tap", async () => {
+    await tap("Blue");
+    expect(chosen.accent).toBe("blue");
+    await tap("Blue");
+    expect(chosen.accent).toBeNull();
+  });
+});
 
 describe("accounts on the AI settings page", () => {
   it("signs a signed-out account in from its row and says who it is", async () => {
@@ -217,13 +617,18 @@ describe("accounts on the AI settings page", () => {
     await act(async () => vi.advanceTimersByTimeAsync(0));
     expect(client.getSnapshot().harnesses).toHaveLength(before + 1);
 
-    await press("Use another provider");
+    await press("Another provider");
     await act(async () => vi.advanceTimersByTimeAsync(0));
     expect(document.body.textContent).toContain("Who should this account talk to?");
     expect(client.getSnapshot().harnesses).toHaveLength(before);
 
+    const dispatch = vi.spyOn(client, "dispatch");
+    await tap("Green");
     await press("Continue");
     await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ accentColor: "green", type: "harness.create" }),
+    );
     expect(client.getSnapshot().harnesses).toHaveLength(before + 1);
 
     await press("Close");
@@ -232,6 +637,101 @@ describe("accounts on the AI settings page", () => {
     expect(document.querySelector("section")).toBeNull();
     expect(client.getSnapshot().harnesses).toHaveLength(before);
   });
+});
+
+describe.each([
+  ["iOS", () => import("./settings-ai-form.ios.js")],
+  ["Android", () => import("./settings-ai-form.android.js")],
+] as const)("an account's models on the AI settings page on %s", (platform, load) => {
+  const codex = () => client.getSnapshot().harnesses.find((item) => item.driverKind === "codex")!;
+  const models = () => {
+    const catalog = client
+      .getSnapshot()
+      .environments.flatMap(({ harnessCatalogs }) => harnessCatalogs)
+      .find(({ harnessInstanceId }) => harnessInstanceId === codex().id)!;
+    return catalog.status === "ready" ? catalog.models : [];
+  };
+  const entry = (index: number) => {
+    const { modelId, providerId } = models()[index]!;
+    return { driverKind: "codex" as HarnessId, modelId, providerId };
+  };
+  const switchFor = (name: string) =>
+    document.querySelector<HTMLElement>(`[role="switch"][aria-label="Show ${name}"]`);
+  const star = (name: string) =>
+    platform === "iOS" ? `Favorite ${name}` : `Add ${name} to favorites`;
+  const fold = () => form.groups.flatMap(({ rows }) => rows).find(({ id }) => id === codex().id)!;
+  const openModels = async () => act(async () => fold().models!.onToggle());
+
+  async function show() {
+    const { AiSettingsForm } = await load();
+    function FormPage(): ReactNode {
+      form = useAiAccounts(client).form;
+      return (
+        <AiSettingsForm aiAccounts={form} backgroundModels={null} modelAccess={null} page="ai" />
+      );
+    }
+    await act(async () => root!.render(<FormPage />));
+  }
+
+  it("brings back a model hidden on another device, and stars one", async () => {
+    await client.rememberExecution({ hiddenModel: { entry: entry(1), hidden: true } });
+    await show();
+    const [first, second] = models();
+    // Folded, it draws no model; it only says one is hidden.
+    expect(document.body.textContent).toContain("Models · 1 hidden");
+    expect(switchFor(second!.displayName)).toBeNull();
+
+    await openModels();
+    expect(switchFor(second!.displayName)?.getAttribute("aria-checked")).toBe("false");
+    await tap(`Show ${second!.displayName}`);
+    expect(client.getSnapshot().executionPreferences.hiddenModels).toEqual([]);
+    expect(switchFor(second!.displayName)?.getAttribute("aria-checked")).toBe("true");
+    expect(document.body.textContent).toContain(`Models · ${String(models().length)} visible`);
+
+    await tap(star(first!.displayName));
+    expect(client.getSnapshot().executionPreferences.favorites).toEqual([entry(0)]);
+
+    await tap(`Show ${second!.displayName}`);
+    expect(client.getSnapshot().executionPreferences.hiddenModels).toEqual([entry(1)]);
+  });
+
+  it("holds a change while it is on its way, and takes it back with a reason when it fails", async () => {
+    await show();
+    await openModels();
+    const { displayName } = models()[1]!;
+    const gate = Promise.withResolvers<never>();
+    vi.spyOn(client, "rememberExecution").mockImplementationOnce(() => gate.promise);
+    await tap(`Show ${displayName}`);
+    expect(switchFor(displayName)?.getAttribute("aria-checked")).toBe("false");
+    await act(async () => gate.reject(new Error("refused")));
+    expect(switchFor(displayName)?.getAttribute("aria-checked")).toBe("true");
+    expect(form.line).toMatchObject({ tone: "danger" });
+  });
+});
+
+it("lists a long catalog ten at a time until the rest is asked for", async () => {
+  const codex = client.getSnapshot().harnesses.find((item) => item.driverKind === "codex")!;
+  const catalog = client
+    .getSnapshot()
+    .environments.flatMap(({ harnessCatalogs }) => harnessCatalogs)
+    .find(({ harnessInstanceId }) => harnessInstanceId === codex.id)!;
+  if (catalog.status !== "ready") throw new Error("Codex is not ready.");
+  const [model] = catalog.models;
+  Object.assign(catalog, {
+    models: Array.from({ length: 24 }, (_, index) => ({
+      ...model!,
+      displayName: `Model ${String(index)}`,
+      modelId: `model-${String(index)}`,
+    })),
+  });
+  const models = () =>
+    form.groups.flatMap(({ rows }) => rows).find(({ id }) => id === codex.id)!.models!;
+  await act(async () => models().onToggle());
+  expect(models().rows).toHaveLength(10);
+  expect(models().more?.label).toBe("Show all 24");
+  await act(async () => models().more!.onPress());
+  expect(models().rows).toHaveLength(24);
+  expect(models().more).toBeNull();
 });
 
 describe("an engine's version and updates on a phone", () => {

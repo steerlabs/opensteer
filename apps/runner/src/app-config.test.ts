@@ -31,15 +31,15 @@ describe("Runner application configuration", () => {
     );
 
     expect(parseAgentExecutionConfig(named).harnessExecutables).toEqual(
-      harnessKindRecord((kind) =>
-        shippedHarnessCatalogEntry(kind).runtime.shape === "downloaded"
-          ? ""
-          : `/opt/opensteer/bin/${kind}`,
-      ),
+      harnessKindRecord((kind) => {
+        const shape = shippedHarnessCatalogEntry(kind).runtime.shape;
+        return shape === "downloaded" || shape === "sdk" ? "" : `/opt/opensteer/bin/${kind}`;
+      }),
     );
     for (const kind of harnessKinds) {
       const variable = harnessExecutableEnvironmentVariable(kind);
-      if (shippedHarnessCatalogEntry(kind).runtime.shape === "downloaded") {
+      const shape = shippedHarnessCatalogEntry(kind).runtime.shape;
+      if (shape === "downloaded" || shape === "sdk") {
         expect(
           parseAgentExecutionConfig({ [variable]: "relative-path" }).harnessExecutables[kind],
         ).toBe("");

@@ -4,6 +4,7 @@ import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
   harnessDisplayRank,
   modelLabLabels,
+  type ModelPreferenceEntry,
   type ModelSelection,
   type ThreadAccessMode,
 } from "@opensteer/core";
@@ -14,6 +15,7 @@ import {
   type UsageModelScope,
 } from "./connection-usage.js";
 import type { ExecutionSelection } from "./execution-preferences.js";
+import { rankModelPickerSearch } from "./model-search.js";
 import { selectionForModel, type ThreadPlacementOption } from "./thread-placement.js";
 
 export { executionSelectionForPlacement, resolveExecutionSelection } from "@opensteer/core";
@@ -269,45 +271,80 @@ export function findRoute(
   return model ? { model, placement } : null;
 }
 
+/** Build a person-scoped preference entry for a route (for favorites / hidden models). */
+export function routePreferenceEntry(route: ExecutionRoute): ModelPreferenceEntry {
+  return {
+    driverKind: route.placement.driverKind as ModelPreferenceEntry["driverKind"],
+    modelId: route.model.modelId,
+    providerId: route.model.providerId,
+  };
+}
+
+/** Whether a route matches any entry in a list of person-scoped model preferences. */
+export function matchesModelPreference(
+  route: Pick<ExecutionRoute, "model"> & {
+    readonly placement: Pick<ThreadPlacementOption, "driverKind">;
+  },
+  entries: readonly ModelPreferenceEntry[] | undefined,
+): boolean {
+  if (!entries || entries.length === 0) return false;
+  return entries.some(
+    (entry) =>
+      entry.driverKind === route.placement.driverKind &&
+      entry.providerId === route.model.providerId &&
+      entry.modelId === route.model.modelId,
+  );
+}
+
 /**
- * Every runnable route whose words contain every word typed: the model's
- * names, native id and lab, and the engine, source, account and work location
- * that run it. A word naming an account narrows to that account's routes, so
- * searching for a work account never offers the same model on a personal one.
+ * Every runnable route matching the typed query, ranked by T3-style weighted
+ * token + fuzzy subsequence scoring with exact-name priority and favorite boost.
+ * Hidden models are excluded unless `includeHidden` is true.
  */
 export function searchRoutes(
   placements: readonly ThreadPlacementOption[],
   query: string,
+  options?: {
+    readonly favorites?: readonly ModelPreferenceEntry[] | undefined;
+    readonly hiddenModels?: readonly ModelPreferenceEntry[] | undefined;
+    readonly includeHidden?: boolean | undefined;
+  },
 ): ExecutionRoute[] {
-  const words = query.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
-  if (words.length === 0) return [];
+  const trimmed = query.trim();
+  if (trimmed.length === 0) return [];
   const routes: ExecutionRoute[] = [];
   for (const placement of placements) {
     if (!placement.available) continue;
-    const where = [
-      placement.engineName,
-      placement.driverKind,
-      placement.sourceId,
-      placement.source?.label ?? "",
-      placement.whereLabel,
-      placement.accountName,
-      placementAccountTitle(placement),
-    ];
     for (const model of placement.models) {
-      const text = [
-        model.displayName,
-        model.modelId,
-        model.nativeModelId ?? "",
-        model.providerId,
-        modelLabLabels[model.providerId] ?? "",
-        ...where,
-      ]
-        .join("\n")
-        .toLocaleLowerCase();
-      if (words.every((word) => text.includes(word))) routes.push({ model, placement });
+      const route: ExecutionRoute = { model, placement };
+      if (!options?.includeHidden && matchesModelPreference(route, options?.hiddenModels)) {
+        continue;
+      }
+      routes.push(route);
     }
   }
-  return routes;
+  return rankModelPickerSearch(routes, trimmed, (route) => {
+    const subProviderLabel = route.model.subProviderId
+      ? ((route.placement.subProviders ?? []).find((sp) => sp.id === route.model.subProviderId)
+          ?.label ?? route.model.subProviderId)
+      : undefined;
+    return {
+      accountName: [route.placement.accountName, placementAccountTitle(route.placement)].join(" "),
+      aliases: route.model.aliases,
+      driverKind: route.placement.driverKind,
+      isFavorite: matchesModelPreference(route, options?.favorites),
+      labLabel: modelLabLabels[route.model.providerId] ?? route.model.providerId,
+      name: route.model.displayName,
+      nativeModelId: route.model.nativeModelId,
+      providerDisplayName: [route.placement.engineName, route.placement.source?.label]
+        .filter(Boolean)
+        .join(" "),
+      shortName: route.model.shortName,
+      slug: route.model.modelId,
+      subProvider: subProviderLabel,
+      whereLabel: route.placement.whereLabel,
+    };
+  });
 }
 
 /** One complete earlier choice, with what it resolves to now. */

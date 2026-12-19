@@ -127,6 +127,7 @@ import {
   AllowedModelsSchema,
   ExecutionPreferencesViewSchema,
   ExecutionSelectionSchema,
+  HarnessAccentColorSchema,
   HarnessIdSchema,
   HarnessInstanceIdSchema,
   HarnessInstanceStateKindSchema,
@@ -138,6 +139,7 @@ import {
   MessageIdSchema,
   MessageRevisionViewSchema,
   MessageViewSchema,
+  ModelPreferenceEntrySchema,
   ModelSelectionSchema,
   NotificationInstallationIdSchema,
   NotificationPreviewKeyIdSchema,
@@ -414,6 +416,7 @@ const deviceAccessRequestsInput = { deviceAccessRequests: z.literal("include").o
 const AuthSessionSummaryViewSchema = z.object(AuthSessionSummarySchema.shape);
 
 const harnessRecordSchema = z.object({
+  accentColor: HarnessAccentColorSchema.nullable().optional(),
   modelSettings: HarnessModelSettingsMapViewSchema.optional(),
   config: z.unknown(),
   driverKind: z.string().min(1),
@@ -1047,15 +1050,27 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     threadId: ThreadIdSchema,
     type: z.literal("thread.access.update"),
   }),
-  // A choice a person just made, to start their next Thread from. The Host
-  // folds it into the one record it keeps per person, so a phone and a desktop
-  // never disagree about what was chosen last. Either half may be absent —
-  // an access mode changes without a model, and vice versa — but not both.
+  // A choice a person just made, to start their next Thread from or organize
+  // their model picker. The Host folds it into the one record it keeps per
+  // person, so a phone and a desktop never disagree about selections,
+  // favorites, hidden models, or model limits.
   z
     .strictObject({
       accessMode: ThreadAccessModeSchema.optional(),
       idempotencyKey: idempotencyKeySchema,
       allowedModels: AllowedModelsSchema.nullable().optional(),
+      favorite: z
+        .strictObject({
+          entry: ModelPreferenceEntrySchema,
+          pinned: z.boolean(),
+        })
+        .optional(),
+      hiddenModel: z
+        .strictObject({
+          entry: ModelPreferenceEntrySchema,
+          hidden: z.boolean(),
+        })
+        .optional(),
       selection: ExecutionSelectionSchema.optional(),
       type: z.literal("execution.preferences.remember"),
     })
@@ -1063,8 +1078,10 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
       (value) =>
         value.allowedModels !== undefined ||
         value.accessMode !== undefined ||
+        value.favorite !== undefined ||
+        value.hiddenModel !== undefined ||
         value.selection !== undefined,
-      "Choose an access mode, model limits or an execution selection",
+      "Choose an access mode, model limits, favorite, hidden model, or execution selection",
     ),
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
@@ -1103,6 +1120,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("request.command.approve"),
   }),
   z.strictObject({
+    accentColor: HarnessAccentColorSchema.nullable().optional(),
     /** Source fields the person filled in (a base URL, a region); the driver validates them. */
     config: z.record(z.string().max(60), z.string().max(2_048)).optional(),
     driverKind: HarnessIdSchema,
@@ -1122,6 +1140,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("harness.model.configure"),
   }),
   z.strictObject({
+    accentColor: HarnessAccentColorSchema.nullable().optional(),
     environmentId: EnvironmentIdSchema,
     harnessInstanceId: HarnessInstanceIdSchema,
     idempotencyKey: idempotencyKeySchema,
@@ -2426,7 +2445,8 @@ const hostApiGroup3 = defineRpc({
     "POST",
     z.strictObject({
       environmentId: EnvironmentIdSchema,
-      harnessInstanceId: HarnessInstanceIdSchema,
+      force: z.boolean().optional(),
+      harnessInstanceId: HarnessInstanceIdSchema.optional(),
     }),
     emptyOutputSchema,
   ),

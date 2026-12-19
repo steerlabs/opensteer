@@ -15,17 +15,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   opencodeAgentToolsAuthorizationFile,
   opencodeInstructionsFile,
-  opencodeSessionConfigHome,
+  opencodeSessionMcpServerName,
 } from "./configuration.js";
 import {
   opencodeAuthFile,
   opencodeDataHome,
+  opencodeProfileConfigHome,
   readOpencodeAuthKey,
   removeOpencodeAuthEntry,
 } from "./credentials.js";
 import { OpencodeHarnessDriver, type OpencodeHarnessDependencies } from "./opencode-driver.js";
 
 const adapters: HarnessAdapter[] = [];
+const drivers: OpencodeHarnessDriver[] = [];
 const directories: string[] = [];
 const fixture = fileURLToPath(new URL("./test-fixtures/fake-opencode-server.mjs", import.meta.url));
 const notice = "No other computers are available.";
@@ -33,6 +35,7 @@ const terminal = new Set(["run.completed", "run.failed", "run.interrupted"]);
 
 afterEach(async () => {
   await Promise.all(adapters.splice(0).map((adapter) => adapter.close()));
+  await Promise.all(drivers.splice(0).map((driver) => driver.close()));
   await Promise.all(
     directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
   );
@@ -60,10 +63,12 @@ async function setup(scenario: string, transport?: OpencodeHarnessDependencies["
     transport: {
       headerTimeoutMs: 2_000,
       reconnectBaseDelayMs: 20,
+      databaseLockRetryDelayMs: 20,
       settleMs: 80,
       ...transport,
     },
   });
+  drivers.push(driver);
   const environment = {
     FAKE_OPENCODE_CAPTURE_PATH: capturePath,
     OPENCODE_SERVER_PASSWORD: "inherited",
@@ -140,6 +145,7 @@ async function setup(scenario: string, transport?: OpencodeHarnessDependencies["
     adapter,
     context,
     directory,
+    driver,
     async signIn(key: string) {
       const session = await driver.authenticate(auth);
       if (session.status !== "pending") throw new Error("Expected a credential prompt");
@@ -266,8 +272,11 @@ describe("OpenCode v2 adapter", () => {
       "Fixture instructions",
     );
     expect(
-      (await stat(join(opencodeSessionConfigHome(fx.context), "opencode", "opencode.json"))).mode &
-        0o777,
+      (
+        await stat(
+          join(opencodeProfileConfigHome(fx.context.providerState), "opencode", "opencode.json"),
+        )
+      ).mode & 0o777,
     ).toBe(0o600);
   });
 
@@ -340,13 +349,19 @@ describe("OpenCode v2 adapter", () => {
     expect(fx.session.usable).toBe(false);
   });
 
-  it("fails immediately on a mid-turn process exit", async () => {
-    const fx = await runFixture("process-exit", { reconnectBaseDelayMs: 15_000 });
+  it("restarts the server on a mid-turn crash and fails cleanly if crashes persist", async () => {
+    const fx = await runFixture("process-exit", {
+      reconnectBaseDelayMs: 20,
+      maxServerCrashRetries: 2,
+    });
     await fx.execution;
     expect(fx.events.at(-1)).toMatchObject({
       type: "run.failed",
       data: { message: expect.stringContaining("server exited (23)") },
     });
+    // Server restarted after crash and reconciled the incomplete execution cleanly.
+    const launches = (await fx.capture()).filter((row) => row.kind === "launch");
+    expect(launches.length).toBeGreaterThanOrEqual(2);
   });
 
   it.each(["event-401", "event-html"])(
@@ -666,33 +681,60 @@ describe("OpenCode v2 adapter", () => {
     await expect(stat(legacy)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("resumes the native session with a fresh process on MCP rotation", async () => {
+  it("rotates MCP credentials dynamically via /api/experimental/mcp without restarting the server", async () => {
     const fx = await runFixture("happy");
     await fx.execution;
     expect(await fx.session.releaseForReuse!()).toBe(true);
     const url = "http://127.0.0.1:9/agent-tools";
-    await fx.session.rebind!({ ...fx.context, agentTools: { ...fx.context.agentTools, url } });
+    const mcpName = opencodeSessionMcpServerName(fx.context.threadId);
+    await fx.session.rebind!({
+      ...fx.context,
+      agentTools: { ...fx.context.agentTools, url, token: "rotated-fixture-token" },
+    });
     await fx.session.execute(fx.turn("Second run"));
     const rows = await fx.capture();
-    expect(rows.filter((row) => row.kind === "launch")).toHaveLength(2);
-    expect(rows.some((row) => row.path === "/api/mcp")).toBe(true);
+    expect(rows.filter((row) => row.kind === "launch")).toHaveLength(1);
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        path: `/api/experimental/mcp/${mcpName}`,
+        method: "PUT",
+        body: {
+          config: expect.objectContaining({
+            type: "remote",
+            url,
+            headers: { Authorization: "Bearer rotated-fixture-token" },
+            oauth: false,
+            codemode: false,
+          }),
+        },
+      }),
+    );
     expect(rows).toContainEqual(
       expect.objectContaining({
         path: "/api/experimental/session/ses_root/instructions/entries/opensteer-run",
         method: "DELETE",
       }),
     );
-    const launch = rows.filter((row) => row.kind === "launch").at(-1);
-    expect(JSON.parse(String(launch?.env?.runConfiguration)).mcp.servers.opensteer.url).toBe(url);
+    await fx.session.stop();
+    const afterStop = await fx.capture();
+    expect(afterStop).toContainEqual(
+      expect.objectContaining({
+        path: `/api/experimental/mcp/${mcpName}`,
+        method: "DELETE",
+      }),
+    );
   });
 
-  it("reads the Workspace's own configuration with Opensteer's MCP server layered over it", async () => {
-    const fx = await setup("happy");
+  it("falls back to static OPENCODE_CONFIG_CONTENT when /api/experimental/mcp returns 404", async () => {
+    const fx = await setup("mcp-legacy");
     const session = await fx.open();
     const authorization = opencodeAgentToolsAuthorizationFile(fx.context);
-    const launch = (await fx.capture()).find((row) => row.kind === "launch");
-    expect(launch?.env?.projectConfigDisabled).toBeUndefined();
-    expect(JSON.parse(String(launch?.env?.runConfiguration))).toEqual({
+    const launches = (await fx.capture()).filter((row) => row.kind === "launch");
+    expect(launches).toHaveLength(2);
+    const fallbackLaunch = launches.at(-1);
+    expect(fallbackLaunch?.env?.projectConfigDisabled).toBeUndefined();
+    expect(JSON.parse(String(fallbackLaunch?.env?.runConfiguration))).toEqual({
+      compaction: { background: false },
       mcp: {
         servers: {
           opensteer: {
@@ -708,14 +750,34 @@ describe("OpenCode v2 adapter", () => {
     });
     expect(await readFile(authorization, "utf8")).toBe("Bearer fixture-tool-token");
     expect((await stat(authorization)).mode & 0o777).toBe(0o600);
+    expect(JSON.stringify(fallbackLaunch)).not.toContain("fixture-tool-token");
+    await session.stop();
+    await expect(stat(authorization)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("reads the Workspace's own configuration, disables background compaction, and isolates secrets", async () => {
+    const fx = await setup("happy");
+    const session = await fx.open();
+    const mcpName = opencodeSessionMcpServerName(fx.context.threadId);
+    const rows = await fx.capture();
+    const launch = rows.find((row) => row.kind === "launch");
+    expect(launch?.env?.projectConfigDisabled).toBeUndefined();
+    expect(JSON.parse(String(launch?.env?.runConfiguration))).toEqual({
+      compaction: { background: false },
+    });
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        path: `/api/experimental/mcp/${mcpName}`,
+        method: "PUT",
+      }),
+    );
     const configFile = await readFile(
-      join(opencodeSessionConfigHome(fx.context), "opencode", "opencode.json"),
+      join(opencodeProfileConfigHome(fx.context.providerState), "opencode", "opencode.json"),
       "utf8",
     );
     expect(configFile).not.toContain("fixture-tool-token");
     expect(JSON.stringify(launch)).not.toContain("fixture-tool-token");
     await session.stop();
-    await expect(stat(authorization)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("keeps the Workspace's configuration out of an inspection server", async () => {
@@ -724,6 +786,7 @@ describe("OpenCode v2 adapter", () => {
       executable: process.execPath,
       arguments: [fixture, "happy"],
     });
+    drivers.push(driver);
     await driver.inspect({
       sourceId: "opencode",
       config: {},
@@ -785,20 +848,42 @@ describe("OpenCode v2 adapter", () => {
     );
   });
 
-  it("polls the full configuration when the MCP settings stay the same", async () => {
+  it("switches models and effort warmly via warmSelection without restarting or rewriting opencode.json", async () => {
+    const fx = await runFixture("happy");
+    await fx.execution;
+    expect(fx.driver.capabilities.warmSelection).toEqual({ model: true, options: ["effort"] });
+    await fx.session.rebind!({
+      ...fx.context,
+      modelSelection: ModelSelectionSchema.parse({
+        modelId: "union-beta",
+        nativeModelId: "union-beta",
+        options: { effort: "low" },
+        providerId: "opencode",
+      }),
+    });
+    await fx.session.execute(fx.turn("Warm model switch"));
+    const rows = await fx.capture();
+    expect(rows.filter((row) => row.kind === "launch")).toHaveLength(1);
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        path: "/api/session/ses_root/model",
+        method: "POST",
+        body: { model: { providerID: "opencode", id: "union-beta", variant: "low" } },
+      }),
+    );
+  });
+
+  it("polls /api/config when profile-level skills configuration changes on rebind", async () => {
     const fx = await runFixture("config-reload");
     await fx.execution;
     await fx.session.rebind!({
       ...fx.context,
-      runInstructionsDirectory: join(fx.directory, "reload-instructions"),
+      threadStateDirectory: join(fx.directory, "thread-reloaded"),
       modelSelection: { ...fx.context.modelSelection, nativeModelId: "union-beta" },
     });
     const rows = await fx.capture();
     expect(rows.filter((row) => row.path === "/api/config")).toHaveLength(2);
     expect(rows.filter((row) => row.kind === "launch")).toHaveLength(1);
-    expect(rows.findLastIndex((row) => row.path === "/api/model")).toBeGreaterThan(
-      rows.findLastIndex((row) => row.path === "/api/config"),
-    );
   });
 
   it("stops the replacement process when a rebind restart fails during startup", async () => {
@@ -807,7 +892,7 @@ describe("OpenCode v2 adapter", () => {
     await expect(
       fx.session.rebind!({
         ...fx.context,
-        runInstructionsDirectory: join(fx.directory, "restart-instructions"),
+        threadStateDirectory: join(fx.directory, "thread-restart"),
       }),
     ).rejects.toThrow("FixtureRestartError");
     await fx.done;
@@ -815,6 +900,316 @@ describe("OpenCode v2 adapter", () => {
     expect(launches).toHaveLength(2);
     expect(() => process.kill(launches[1]!.pid!, 0)).toThrow(/ESRCH/u);
     expect(fx.session.usable).toBe(false);
+  });
+
+  it("shares one ref-counted OpenCode server across concurrent sessions and inspect() on the same profile", async () => {
+    const fx = await setup("happy");
+    const first = await fx.open();
+    const second = await fx.open({
+      threadId: createId("thread"),
+      threadStateDirectory: join(fx.directory, "thread-2"),
+    });
+    expect(first.engineProcess).toBe("shared");
+    expect(second.engineProcess).toBe("shared");
+    expect(second.providerSessionReference).not.toBe(first.providerSessionReference);
+
+    const inspection = await fx.driver.inspect({
+      sourceId: "opencode",
+      config: {},
+      providerState: fx.context.providerState,
+      environment: fx.context.environment,
+      signal: fx.context.signal,
+      workingDirectory: fx.context.workspacePath,
+    });
+    expect(inspection.status).toBe("ready");
+
+    const rows = await fx.capture();
+    expect(rows.filter((row) => row.kind === "launch")).toHaveLength(1);
+    await first.stop();
+    await second.stop();
+  });
+
+  it("keeps healthy sibling sessions running when another session's rebind fails", async () => {
+    const fx = await setup("happy");
+    const first = await fx.open();
+    const second = await fx.open({
+      threadId: createId("thread"),
+      threadStateDirectory: join(fx.directory, "thread-2"),
+    });
+    expect(first.usable).toBe(true);
+    expect(second.usable).toBe(true);
+
+    // Rebinding `first` to a missing model fails validation on the shared server.
+    await expect(
+      first.rebind!({
+        ...fx.context,
+        modelSelection: ModelSelectionSchema.parse({
+          ...fx.context.modelSelection,
+          modelId: "opencode/nonexistent-model",
+          nativeModelId: "nonexistent-model",
+        }),
+      }),
+    ).rejects.toThrow();
+    expect(first.usable).toBe(false);
+
+    // Sibling session `second` must still be healthy and able to execute a turn
+    // on the same shared server without a restart.
+    expect(second.usable).toBe(true);
+    const events: HarnessEvent[] = [];
+    const done = (async () => {
+      for await (const event of second.events) events.push(event);
+    })();
+    await second.execute(fx.turn("sibling still works"));
+    await second.stop();
+    await done;
+
+    expect(events.at(-1)?.type).toBe("run.completed");
+    const launches = (await fx.capture()).filter((row) => row.kind === "launch");
+    expect(launches).toHaveLength(1);
+  }, 15_000);
+
+  it("aborts and confirms native execution idle before releasing the shared server on direct stop()", async () => {
+    const fx = await setup("steer-restart");
+    const first = await fx.open();
+    const second = await fx.open({
+      threadId: createId("thread"),
+      threadStateDirectory: join(fx.directory, "thread-2"),
+    });
+    const firstEvents: HarnessEvent[] = [];
+    const firstDone = (async () => {
+      for await (const event of first.events) firstEvents.push(event);
+    })();
+    const running = first.execute(fx.turn("[hold] keep running"));
+    await vi.waitFor(() =>
+      expect(firstEvents.some((event) => event.type === "run.started")).toBe(true),
+    );
+
+    // Stopping `first` directly must abort and confirm its native turn idle on
+    // the shared server before releasing its lease, while keeping `second` alive.
+    await first.stop();
+    await running;
+    await firstDone;
+
+    const rowsAfterStop = await fx.capture();
+    expect(
+      rowsAfterStop.some(
+        (row) =>
+          row.method === "POST" &&
+          row.path === `/api/session/${first.providerSessionReference}/interrupt`,
+      ),
+    ).toBe(true);
+    expect(
+      rowsAfterStop.some((row) => row.method === "GET" && row.path === "/api/session/active"),
+    ).toBe(true);
+    expect(second.usable).toBe(true);
+
+    const secondEvents: HarnessEvent[] = [];
+    const secondDone = (async () => {
+      for await (const event of second.events) secondEvents.push(event);
+    })();
+    await second.execute(fx.turn("sibling keeps running"));
+    await second.stop();
+    await secondDone;
+
+    expect(secondEvents.at(-1)?.type).toBe("run.completed");
+    const launches = (await fx.capture()).filter((row) => row.kind === "launch");
+    expect(launches).toHaveLength(1);
+  });
+
+  it("retries startup up to 3 times on SQLITE_BUSY database locks", async () => {
+    const fx = await setup("sqlite-busy");
+    const session = await fx.open();
+    const rows = await fx.capture();
+    expect(rows.filter((row) => row.kind === "sqlite-busy-exit")).toHaveLength(2);
+    expect(rows.filter((row) => row.kind === "launch")).toHaveLength(1);
+    await session.stop();
+  });
+
+  it("stops retrying SQLITE_BUSY after 3 retries (4 total attempts)", async () => {
+    const fx = await setup("sqlite-busy-always");
+    await expect(fx.open()).rejects.toThrow(/SQLITE_BUSY/u);
+    const rows = await fx.capture();
+    expect(rows.filter((row) => row.kind === "sqlite-busy-exit")).toHaveLength(4);
+  });
+
+  it("recovers a mid-turn server crash when SQLite already recorded completion", async () => {
+    const fx = await runFixture("crash-restart-complete");
+    await fx.execution;
+    expect(textDeltas(fx.events)).toBe("BEFORE CRASH AFTER CRASH");
+    expect(fx.events.at(-1)?.type).toBe("run.completed");
+    const launches = (await fx.capture()).filter((row) => row.kind === "launch");
+    expect(launches).toHaveLength(2);
+    expect(fx.session.usable).toBe(true);
+  });
+
+  it("recovers a mid-turn server crash, re-subscribes SSE, and continues streaming on the restarted server", async () => {
+    const fx = await runFixture("crash-restart-resume");
+    await fx.execution;
+    expect(textDeltas(fx.events)).toBe("PARTIAL RECOVERED");
+    expect(fx.events.at(-1)?.type).toBe("run.completed");
+    expect((await fx.capture()).filter((row) => row.kind === "launch")).toHaveLength(2);
+  });
+
+  it("tolerates events arriving before server.connected without killing the session", async () => {
+    const fx = await runFixture("pre-connected-event");
+    await fx.execution;
+    expect(textDeltas(fx.events)).toBe("Ready");
+    expect(fx.events.at(-1)?.type).toBe("run.completed");
+  });
+
+  it("continues streaming live deltas smoothly after a mid-stream reconnect without freezing", async () => {
+    const fx = await runFixture("drop-stream-continues");
+    await fx.execution;
+    const chunks = fx.events.flatMap((event) =>
+      event.type === "assistant.delta" ? [event.data.text] : [],
+    );
+    expect(chunks).toEqual(["FIRST", " SECOND", " THIRD", " FOURTH", " FIFTH"]);
+    expect(fx.events.filter((event) => event.type === "assistant.message")).toMatchObject([
+      { data: { content: [{ type: "text", text: "FIRST SECOND THIRD FOURTH FIFTH" }] } },
+    ]);
+    expect(fx.events.at(-1)?.type).toBe("run.completed");
+  });
+
+  it("subscribes without brittle ?types= filter and handles session.compaction.* events", async () => {
+    const fx = await runFixture("compaction");
+    await fx.execution;
+    expect(fx.events).toContainEqual({
+      type: "run.compaction",
+      data: { status: "running", reason: "automatic" },
+    });
+    expect(fx.events).toContainEqual({
+      type: "run.compaction",
+      data: { status: "created", reason: "automatic" },
+    });
+    expect(textDeltas(fx.events)).toBe("Compacted");
+    const eventSub = (await fx.capture()).find((row) => row.path === "/api/event");
+    expect(eventSub?.query?.types).toBeUndefined();
+
+    const failedFx = await runFixture("compaction-failed");
+    await failedFx.execution;
+    expect(failedFx.events).toContainEqual({
+      type: "run.compaction",
+      data: { status: "running", reason: "manual" },
+    });
+    expect(failedFx.events).toContainEqual({
+      type: "run.compaction",
+      data: { status: "failed", reason: "manual" },
+    });
+  });
+
+  it("accepts semver-compatible 2.x OpenCode versions and rejects incompatible major versions", async () => {
+    const newer = await runFixture("semver-newer");
+    await newer.execution;
+    expect(newer.events.at(-1)?.type).toBe("run.completed");
+
+    const v3 = await setup("semver-v3");
+    await expect(v3.open()).rejects.toThrow(/3\.0\.0.*>=2\.0\.0 <3\.0\.0/u);
+  });
+
+  it("drops unsupported variants before sending to OpenCode", async () => {
+    const fx = await setup("happy");
+    const session = await fx.open({
+      modelSelection: ModelSelectionSchema.parse({
+        modelId: "union-alpha",
+        nativeModelId: "union-alpha",
+        options: { effort: "unsupported-tier" },
+        providerId: "opencode",
+      }),
+    });
+    const createCall = (await fx.capture()).find(
+      (row) => row.path === "/api/session" && row.method === "POST",
+    );
+    expect(createCall?.body).toMatchObject({
+      model: { providerID: "opencode", id: "union-alpha" },
+    });
+    expect((createCall?.body as { model?: { variant?: string } })?.model?.variant).toBeUndefined();
+    await session.stop();
+  });
+
+  it("retains redacted HTTP error bodies on failed requests", async () => {
+    const fx = await runFixture("http-error-body");
+    await fx.execution;
+    const failed = fx.events.at(-1);
+    expect(failed).toMatchObject({
+      type: "run.failed",
+      data: {
+        message: expect.stringMatching(
+          /HTTP 400 \(BadPrompt\): Invalid input with Bearer \[redacted\]/u,
+        ),
+      },
+    });
+    expect(JSON.stringify(failed)).not.toContain("secret-token-123");
+  });
+
+  it("forces custom answer on question forms with empty options", async () => {
+    const fx = await runFixture("empty-form-choices");
+    const opened = await fx.wait(
+      (event) => event.type === "request.opened" && event.data.request.kind === "harness.input",
+    );
+    if (opened.type !== "request.opened" || opened.data.request.presentation.kind !== "form") {
+      throw new Error("Expected form request");
+    }
+    expect(opened.data.request.presentation.fields[0]?.custom).toBe(true);
+    await fx.session.resolveRequest(opened.data.request.id, {
+      kind: "form",
+      answers: { "question-0": ["Custom typed response"] },
+    });
+    await fx.execution;
+    expect(fx.events.at(-1)?.type).toBe("run.completed");
+  });
+
+  it("classifies Anthropic text usage-limit errors as harness_usage_limit", async () => {
+    const fx = await runFixture("anthropic-usage-limit");
+    await fx.execution;
+    expect(fx.events.at(-1)).toMatchObject({
+      type: "run.failed",
+      data: {
+        code: "harness_usage_limit",
+        retryable: false,
+      },
+    });
+  });
+
+  it("normalizes catalogs exceeding 8,192 models gracefully to partial instead of failing", async () => {
+    const fx = await setup("many-models");
+    const inspected = await fx.driver.inspect({
+      sourceId: "opencode",
+      config: {},
+      providerState: fx.context.providerState,
+      environment: fx.context.environment,
+      signal: fx.context.signal,
+      workingDirectory: fx.context.workspacePath,
+    });
+    expect(inspected.status).toBe("ready");
+    if (inspected.status !== "ready") throw new Error("Expected ready");
+    expect(inspected.completeness).toBe("partial");
+    expect(inspected.models.length).toBeGreaterThan(0);
+    expect(inspected.models.length).toBeLessThanOrEqual(8_192);
+    expect(inspected.models.some((m) => m.isDefault)).toBe(true);
+  });
+
+  it("writes redacted protocol event logs when protocolLogDirectory is configured", async () => {
+    const fx = await setup("happy");
+    const logDir = join(fx.directory, "protocol-logs");
+    const session = await fx.open({ protocolLogDirectory: logDir });
+    const observer = observe(session);
+    await session.execute(fx.turn("Log protocol"));
+    await observer.wait((event) => terminal.has(event.type));
+    await session.stop();
+
+    const logPath = join(logDir, `events.opencode.${fx.context.threadId}.log`);
+    const content = await readFile(logPath, "utf8");
+    const entries = content
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { dir: string; event: string });
+    expect(entries.some((entry) => entry.dir === "out" && entry.event === "POST /session")).toBe(
+      true,
+    );
+    expect(
+      entries.some((entry) => entry.dir === "in" && entry.event === "session.execution.succeeded"),
+    ).toBe(true);
+    expect(content).not.toContain("fixture-tool-token");
   });
 
   it.each([

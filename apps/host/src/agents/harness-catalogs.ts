@@ -1,12 +1,15 @@
 import type { Clock } from "@opensteer/shared/clock";
 import { DeadlineDrain } from "../runtime/deadline-drain.js";
 import {
+  HarnessIdSchema,
   OpensteerError,
+  harnessCatalogEntry,
+  harnessDriverLabel,
   harnessUsageLimitFailureCode,
   type EnvironmentId,
   type HarnessInstanceId,
 } from "@opensteer/core";
-import type { HarnessInstanceRecord } from "@opensteer/database";
+import type { HarnessInstanceRecord, OpensteerStore } from "@opensteer/database";
 import { type HarnessInstanceCatalog, type HostToRunnerMessage } from "@opensteer/protocol";
 
 export type HarnessInspectionDefinitions = Extract<
@@ -80,15 +83,22 @@ export interface HarnessCatalogRecorder {
     readonly expectedRevisions: ReadonlyMap<HarnessInstanceId, number>;
     /** The Runner connection that supplied the answer; refused unless still current. */
     readonly connectionGeneration: number;
+    readonly retention?: ReadonlyMap<
+      HarnessInstanceId,
+      { readonly lastReadyAt?: Date | null; readonly retained: boolean }
+    >;
   }): Promise<readonly HarnessInstanceCatalog[]>;
   /**
    * Clears any startup-preserved ready display catalog once the durable row is
    * discarded. When `connectionGeneration` is provided, only clears retention
    * from that generation or older so a superseded connection cannot drop newer retention.
+   * Pass `{ clearRetained: false }` during an explicit refresh of a ready account
+   * so a single transient probe failure still retains the last-good models.
    */
   clearPreservedReadyCatalog?(
     harnessInstanceId: HarnessInstanceId,
     connectionGeneration?: number,
+    options?: { readonly clearRetained?: boolean },
   ): void;
 }
 
@@ -99,16 +109,26 @@ interface HarnessCatalogReader {
       readonly catalog: HarnessInstanceCatalog;
       readonly environmentId: EnvironmentId;
       readonly harnessInstanceId: HarnessInstanceId;
+      readonly lastReadyAt?: Date | null | undefined;
+      readonly retained?: boolean | undefined;
     }[]
   >;
 }
 
 export const harnessCatalogMaxAgeMs = 30 * 60 * 1_000;
 /**
- * First retry for a failed inspection, and the fixed backstop for a lost
- * preparation report. The Runner registry backs off repeated failures.
+ * First retry for a failed inspection, retained catalog, or lost preparation
+ * report. The Runner registry backs off repeated failures.
  */
 export const harnessCatalogRetryMs = 30_000;
+/**
+ * Automatic recheck interval for `authentication-required`. External CLI
+ * logins (e.g. `fx login`, `claude auth login`) happen outside Opensteer, so
+ * sign-in-required is never treated as permanently settled.
+ */
+export const harnessCatalogAuthRetryMs = 2 * 60 * 1_000;
+/** Minimum freshness floor for non-forced picker-open revalidation. */
+export const harnessCatalogRevalidateFloorMs = 15_000;
 
 export interface HarnessCatalogInventoryStore extends HarnessCatalogRecorder {
   listHarnessInstances(options?: {
@@ -466,6 +486,7 @@ export function createStartupReadyCatalogStore<TStore extends HarnessCatalogConv
   clearPreservedReadyCatalog(
     harnessInstanceId: HarnessInstanceId,
     connectionGeneration?: number,
+    options?: { readonly clearRetained?: boolean },
   ): void;
 } {
   const now = options.now ?? (() => Date.now());
@@ -477,6 +498,16 @@ export function createStartupReadyCatalogStore<TStore extends HarnessCatalogConv
     {
       readonly connectionGeneration: number;
       readonly expiresAt: number;
+      suppressedObservation?: HarnessInstanceCatalog;
+    }
+  >();
+  const lastReady = new Map<
+    HarnessInstanceId,
+    {
+      readonly catalog: Extract<HarnessInstanceCatalog, { status: "ready" }>;
+      readonly capturedAt: Date;
+      readonly connectionGeneration: number;
+      readonly runtimeRevision: number | undefined;
       suppressedObservation?: HarnessInstanceCatalog;
     }
   >();
@@ -496,22 +527,38 @@ export function createStartupReadyCatalogStore<TStore extends HarnessCatalogConv
     clearPreservedReadyCatalog(
       harnessInstanceId: HarnessInstanceId,
       connectionGeneration?: number,
+      clearOptions?: { readonly clearRetained?: boolean },
     ): void {
+      const clearRetained = clearOptions?.clearRetained !== false;
       if (connectionGeneration === undefined) {
         preserved.delete(harnessInstanceId);
+        if (clearRetained) lastReady.delete(harnessInstanceId);
         return;
       }
       const entry = preserved.get(harnessInstanceId);
       if (entry && entry.connectionGeneration <= connectionGeneration) {
         preserved.delete(harnessInstanceId);
       }
+      if (clearRetained) {
+        const readyEntry = lastReady.get(harnessInstanceId);
+        if (readyEntry && readyEntry.connectionGeneration <= connectionGeneration) {
+          lastReady.delete(harnessInstanceId);
+        }
+      }
     },
     async recordHarnessCatalogs(input) {
       const currentNow = now();
-      const suppressedIds = new Set<HarnessInstanceId>();
+      const startupSuppressedIds = new Set<HarnessInstanceId>();
+      const retainedObservations = new Map<HarnessInstanceId, HarnessInstanceCatalog>();
       const toPersist: HarnessInstanceCatalog[] = [];
+      const retention = new Map<
+        HarnessInstanceId,
+        { readonly lastReadyAt?: Date | null; readonly retained: boolean }
+      >();
       for (const catalog of input.catalogs) {
         const entry = preserved.get(catalog.harnessInstanceId);
+        const readyEntry = lastReady.get(catalog.harnessInstanceId);
+        const expectedRevision = input.expectedRevisions.get(catalog.harnessInstanceId);
         if (
           catalog.status === "error" &&
           entry &&
@@ -520,19 +567,49 @@ export function createStartupReadyCatalogStore<TStore extends HarnessCatalogConv
         ) {
           if (entry.suppressedObservation === undefined) {
             entry.suppressedObservation = catalog;
-            suppressedIds.add(catalog.harnessInstanceId);
+            startupSuppressedIds.add(catalog.harnessInstanceId);
             options.onTransientErrorSuppressed(catalog.harnessInstanceId);
             continue;
           }
           if (entry.suppressedObservation === catalog) {
             // Same wire observation reported by a coalesced sibling caller (e.g.
             // startup SWR + first-turn dispatch): keep display retention intact.
-            suppressedIds.add(catalog.harnessInstanceId);
+            startupSuppressedIds.add(catalog.harnessInstanceId);
             continue;
           }
           // A distinct subsequent error observation after the first suppressed one
-          // confirms a genuine failure: clear retention and persist it honestly.
+          // confirms a genuine failure: clear startup preservation and persist honestly.
           preserved.delete(catalog.harnessInstanceId);
+          toPersist.push(catalog);
+        } else if (
+          (catalog.status === "error" || catalog.status === "unavailable") &&
+          readyEntry &&
+          readyEntry.connectionGeneration === input.connectionGeneration &&
+          readyEntry.runtimeRevision === expectedRevision
+        ) {
+          if (readyEntry.suppressedObservation === undefined) {
+            // First transient error/unavailable after a ready catalog for the same
+            // `(connectionGeneration, runtimeRevision)`: keep the last-good ready
+            // model list visible with `retained: true`. Do not call
+            // `onTransientErrorSuppressed` (which owes an immediate reinspection and
+            // would bypass the 30s retry window); `onUnsettled` below arms
+            // convergence for `capturedAt + harnessCatalogRetryMs`.
+            retainedObservations.set(catalog.harnessInstanceId, catalog);
+            toPersist.push({
+              ...readyEntry.catalog,
+              detail: catalog.detail,
+            });
+            retention.set(catalog.harnessInstanceId, {
+              lastReadyAt: readyEntry.capturedAt,
+              retained: true,
+            });
+            continue;
+          }
+          if (readyEntry.suppressedObservation === catalog) {
+            startupSuppressedIds.add(catalog.harnessInstanceId);
+            continue;
+          }
+          // Second distinct failure confirms a real outage: persist honestly.
           toPersist.push(catalog);
         } else {
           if (
@@ -548,20 +625,58 @@ export function createStartupReadyCatalogStore<TStore extends HarnessCatalogConv
       }
       const persisted =
         toPersist.length > 0
-          ? await store.recordHarnessCatalogs({ ...input, catalogs: toPersist })
+          ? await store.recordHarnessCatalogs({
+              ...input,
+              catalogs: toPersist,
+              ...(retention.size > 0 ? { retention } : {}),
+            })
           : [];
-      for (const catalog of persisted) {
-        if (catalog.status !== "ready" && catalog.status !== "authentication-required")
-          onUnsettled?.(input.environmentId, catalog);
-      }
-      if (suppressedIds.size === 0) return persisted;
       const persistedById = new Map(
         persisted.map((catalog) => [catalog.harnessInstanceId, catalog]),
       );
+      // Update `lastReady` ONLY from catalogs accepted by the durable store's
+      // `(connectionGeneration, runtimeRevision)` fence so a rejected stale
+      // write can never populate or resurrect retained models.
+      for (const catalog of persisted) {
+        const retainedError = retainedObservations.get(catalog.harnessInstanceId);
+        if (retainedError) {
+          const readyEntry = lastReady.get(catalog.harnessInstanceId);
+          if (
+            readyEntry &&
+            readyEntry.connectionGeneration === input.connectionGeneration &&
+            readyEntry.runtimeRevision === input.expectedRevisions.get(catalog.harnessInstanceId)
+          ) {
+            readyEntry.suppressedObservation = retainedError;
+          }
+          onUnsettled?.(input.environmentId, retainedError);
+          continue;
+        }
+        if (catalog.status === "ready") {
+          const { signInAgeMs: _signInAgeMs, ...snapshot } = catalog;
+          lastReady.set(catalog.harnessInstanceId, {
+            capturedAt: new Date(currentNow),
+            catalog: snapshot,
+            connectionGeneration: input.connectionGeneration,
+            runtimeRevision: input.expectedRevisions.get(catalog.harnessInstanceId),
+          });
+        } else {
+          const readyEntry = lastReady.get(catalog.harnessInstanceId);
+          if (readyEntry && readyEntry.connectionGeneration <= input.connectionGeneration) {
+            // Confirmed non-ready (`authentication-required`, `preparing`, or
+            // confirmed second error/unavailable) drops retained models immediately.
+            lastReady.delete(catalog.harnessInstanceId);
+          }
+          onUnsettled?.(input.environmentId, catalog);
+        }
+      }
+      if (startupSuppressedIds.size === 0 && retainedObservations.size === 0) return persisted;
       return input.catalogs.flatMap((catalog) => {
-        if (suppressedIds.has(catalog.harnessInstanceId)) return [catalog];
+        if (startupSuppressedIds.has(catalog.harnessInstanceId)) return [catalog];
         const saved = persistedById.get(catalog.harnessInstanceId);
-        return saved ? [saved] : [];
+        if (!saved) return [];
+        const retainedError = retainedObservations.get(catalog.harnessInstanceId);
+        // Dispatch/callers receive the real transient error while durable display stays retained.
+        return retainedError ? [retainedError] : [saved];
       });
     },
     listHarnessInstances: store.listHarnessInstances.bind(store),
@@ -1317,9 +1432,17 @@ export async function reconcileHarnessCatalogs(options: {
     environmentId: EnvironmentId,
     catalog: HarnessInstanceCatalog,
     capturedAt: number,
+    retained = false,
   ) => {
-    if (catalog.status === "authentication-required") return null;
-    if (catalog.status === "ready") return capturedAt + harnessCatalogMaxAgeMs;
+    if (catalog.status === "authentication-required") {
+      return (
+        options.runners.harnessCatalogRetryAt?.(environmentId, catalog) ??
+        capturedAt + harnessCatalogAuthRetryMs
+      );
+    }
+    if (catalog.status === "ready") {
+      return capturedAt + (retained ? harnessCatalogRetryMs : harnessCatalogMaxAgeMs);
+    }
     if (catalog.status === "preparing") return capturedAt + harnessCatalogRetryMs;
     return (
       options.runners.harnessCatalogRetryAt?.(environmentId, catalog) ??
@@ -1339,7 +1462,7 @@ export async function reconcileHarnessCatalogs(options: {
       options.runners.resetHarnessCatalogBackoff?.(harness.environmentId, harness.id);
     } else if (record?.environmentId === harness.environmentId) {
       const capturedAt = record.capturedAt.getTime();
-      const at = deadline(harness.environmentId, record.catalog, capturedAt);
+      const at = deadline(harness.environmentId, record.catalog, capturedAt, record.retained);
       if (at === null) continue;
       if (capturedAt <= now && now < at) {
         lookAgainAt(at);
@@ -1396,6 +1519,76 @@ export async function reconcileHarnessCatalogs(options: {
     staleAt: next.staleAt === null ? null : new Date(next.staleAt),
     inspected: recorded,
   };
+}
+
+/**
+ * Seeds the first default account for each available, non-downloaded engine on
+ * an environment that has never had an account for that driver (including
+ * removed tombstones). Called on Runner connection startup and on explicit
+ * environment-wide refresh so newly installed engines appear without manual
+ * setup while removed accounts stay removed.
+ */
+export async function ensureDefaultHarnesses(
+  store: Pick<OpensteerStore, "createHarnessInstance" | "listHarnessInstances">,
+  environmentId: EnvironmentId,
+  runner: {
+    readonly harnessDrivers: readonly {
+      readonly driverKind: string;
+      readonly readiness?: string;
+      readonly sources?: readonly {
+        readonly sourceId: string;
+        readonly fields?: readonly {
+          readonly required?: boolean | undefined;
+          readonly defaultValue?: string | undefined;
+        }[];
+        readonly stateKinds: readonly ("ambient" | "isolated")[];
+      }[];
+    }[];
+  },
+): Promise<void> {
+  const everExisted = await store.listHarnessInstances({
+    environmentIds: [environmentId],
+    includeRemoved: true,
+  });
+  for (const driver of runner.harnessDrivers) {
+    if (driver.readiness === "unavailable") continue;
+    // Inspecting a downloaded engine installs it. Wait for someone to add
+    // an account before fetching a runtime on a newly connected computer.
+    if (harnessCatalogEntry(driver.driverKind)?.runtime.shape === "downloaded") continue;
+    // An account has to name a source, and only the engine can say which ones
+    // it drives. A driver that declares none is one this Host cannot seed an
+    // account for, so it waits rather than inventing an answer.
+    const source = driver.sources?.[0];
+    // A registry entry or endpoint must be chosen by the owner. Never invent a
+    // selection or trigger an installation just because a Runner connected.
+    if (!source || source.fields?.some((field) => field.required !== false && !field.defaultValue))
+      continue;
+    const sourceId = source.sourceId;
+    // The person's own sign-in where this computer offers it: an engine that
+    // runs the person's own install offers it only where that install is, so
+    // a computer without one starts with an Opensteer-managed account instead.
+    const stateKind = (["ambient", "isolated"] as const).find((kind) =>
+      source.stateKinds.includes(kind),
+    );
+    if (!stateKind) continue;
+    if (
+      everExisted.some(
+        (instance) =>
+          instance.driverKind === driver.driverKind &&
+          (stateKind === "isolated" || instance.stateKind === "ambient"),
+      )
+    ) {
+      continue;
+    }
+    await store.createHarnessInstance({
+      config: {},
+      driverKind: HarnessIdSchema.parse(driver.driverKind),
+      environmentId,
+      name: harnessDriverLabel(driver.driverKind),
+      sourceId,
+      stateKind,
+    });
+  }
 }
 
 export interface HarnessCatalogConvergence {

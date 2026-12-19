@@ -2,7 +2,11 @@ import { chmod, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { inspectClaudeExecutable, resolveClaudeExecutable } from "./executable.js";
+import {
+  inspectClaudeExecutable,
+  parseWindowsClaudeShimTarget,
+  resolveClaudeExecutable,
+} from "./executable.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -17,13 +21,28 @@ async function cli(version = "2.1.295") {
   return { root, executable };
 }
 
-function windowsFiles(...files: string[]) {
-  const isFile = (candidate: string) => files.includes(candidate);
+function windowsFiles(
+  ...entries: (string | { readonly path: string; readonly content: string })[]
+) {
+  const contents = new Map<string, string>();
+  const files = new Set<string>();
+  for (const entry of entries) {
+    if (typeof entry === "string") files.add(entry);
+    else {
+      files.add(entry.path);
+      contents.set(entry.path, entry.content);
+    }
+  }
+  const isFile = (candidate: string) => files.has(candidate);
   return {
     isExecutable: isFile,
     isExecutionAlias: () => false,
     isFile,
-    readStart: () => undefined,
+    readStart: (candidate: string, bytes: number) => {
+      const text = contents.get(candidate);
+      if (text === undefined) return undefined;
+      return new TextEncoder().encode(text).subarray(0, bytes);
+    },
   };
 }
 
@@ -126,5 +145,93 @@ describe("installed Claude executable", () => {
 
     const second = await inspectClaudeExecutable(aliasTwo, {});
     expect(second).toEqual({ status: "available", executable: aliasTwo, version: "2.1.295" });
+  });
+
+  it("parses npm/pnpm Windows .cmd native and JS shim targets", () => {
+    const pnpmCmd = "C:\\Users\\person\\pnpm\\claude.cmd";
+    const pnpmTarget =
+      "C:\\Users\\person\\pnpm\\global\\5\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe";
+    const pnpmShimContent = [
+      "@ECHO off",
+      '@"%~dp0\\global\\5\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe" %*',
+    ].join("\r\n");
+    expect(parseWindowsClaudeShimTarget(pnpmCmd, pnpmShimContent)).toBe(pnpmTarget);
+    expect(
+      resolveClaudeExecutable(
+        pnpmCmd,
+        {},
+        "win32",
+        windowsFiles({ path: pnpmCmd, content: pnpmShimContent }, pnpmTarget),
+      ),
+    ).toBe(pnpmTarget);
+
+    const npmJsCmd = "C:\\Users\\person\\AppData\\Roaming\\npm\\claude.cmd";
+    const npmJsTarget =
+      "C:\\Users\\person\\AppData\\Roaming\\npm\\custom_pkg\\@anthropic-ai\\claude-code\\cli.mjs";
+    const npmJsContent = [
+      "@ECHO off",
+      "GOTO start",
+      ":find_dp0",
+      "SET dp0=%~dp0",
+      "EXIT /b",
+      ":start",
+      "SETLOCAL",
+      "CALL :find_dp0",
+      '"%_prog%"  "%dp0%\\custom_pkg\\@anthropic-ai\\claude-code\\cli.mjs" %*',
+    ].join("\r\n");
+    expect(
+      resolveClaudeExecutable(
+        npmJsCmd,
+        {},
+        "win32",
+        windowsFiles({ path: npmJsCmd, content: npmJsContent }, npmJsTarget),
+      ),
+    ).toBe(npmJsTarget);
+  });
+
+  it("parses Windows .ps1 npm/pnpm shims for both native .exe and JS targets", () => {
+    const ps1 = "C:\\Users\\person\\AppData\\Roaming\\npm\\claude.ps1";
+    const jsTarget =
+      "C:\\Users\\person\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js";
+    const ps1JsContent = [
+      "#!/usr/bin/env pwsh",
+      "$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent",
+      '& "node$exe"  "$basedir/node_modules/@anthropic-ai/claude-code/cli.js" $args',
+    ].join("\r\n");
+    expect(
+      resolveClaudeExecutable(
+        ps1,
+        {},
+        "win32",
+        windowsFiles({ path: ps1, content: ps1JsContent }, jsTarget),
+      ),
+    ).toBe(jsTarget);
+
+    const nativeTarget =
+      "C:\\Users\\person\\pnpm\\store\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe";
+    const ps1NativeContent = [
+      "#!/usr/bin/env pwsh",
+      '& "$PSScriptRoot\\store\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe" $args',
+    ].join("\r\n");
+    expect(
+      resolveClaudeExecutable(
+        "C:\\Users\\person\\pnpm\\claude.ps1",
+        {},
+        "win32",
+        windowsFiles(
+          { path: "C:\\Users\\person\\pnpm\\claude.ps1", content: ps1NativeContent },
+          nativeTarget,
+        ),
+      ),
+    ).toBe(nativeTarget);
+  });
+
+  it("resolves Winget-layout Claude executable beside a Windows shim", () => {
+    const shim = "C:\\Users\\person\\AppData\\Local\\Microsoft\\WinGet\\Links\\claude.cmd";
+    const wingetExe =
+      "C:\\Users\\person\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe\\claude.exe";
+    expect(resolveClaudeExecutable(shim, {}, "win32", windowsFiles(shim, wingetExe))).toBe(
+      wingetExe,
+    );
   });
 });

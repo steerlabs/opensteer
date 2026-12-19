@@ -17,6 +17,8 @@ const isModel = (option: AcpSessionConfigOption) =>
 const isEffort = (option: AcpSessionConfigOption) =>
   option.category === "thought_level" ||
   /^(effortLevel|effort|reasoning[_-]?effort)$/iu.test(option.id);
+const isSpeed = (option: AcpSessionConfigOption) =>
+  option.category === "speed" || /^speed$/iu.test(option.id);
 const isMode = (option: AcpSessionConfigOption) =>
   option.category === "mode" || option.id === "mode";
 const isCopilotAccess = (option: AcpSessionConfigOption) => /^allow[_-]?all$/iu.test(option.id);
@@ -33,6 +35,7 @@ function managedByDriver(agent: AgentIntegration, option: AcpSessionConfigOption
 const validValue = (value: string) => value.trim().length > 0 && value.length <= 255;
 function optionKey(o: AcpSessionConfigOption) {
   if (isEffort(o)) return "effort";
+  if (isSpeed(o)) return "speed";
   if (isMode(o)) return "agent-mode";
   return (
     "acp-" +
@@ -149,6 +152,7 @@ export async function configureAgent(
   context: HarnessSessionContext,
   signal: AbortSignal,
   kiro?: KiroSession,
+  onWarning?: (message: string) => void,
 ) {
   const { sessionId } = snapshot;
   const selection = context.modelSelection;
@@ -238,8 +242,11 @@ export async function configureAgent(
     await write({ id: "model", name: "Model", type: "select", currentValue: "" }, model, true);
   else if (model !== "default" && (copilot || model !== snapshot.legacyModels?.currentModelId))
     await client.setModel(sessionId, model, undefined, signal);
-  if (kiro && typeof selection.options.effort === "string")
+  let kiroEffortTimedOut = false;
+  if (kiro && typeof selection.options.effort === "string") {
     options = await kiro.forModel(model, options, signal);
+    kiroEffortTimedOut = kiro.effortTimedOut;
+  }
   // A model or setting change may invalidate options from discovery. Resolve
   // each explicit choice against the most recent response, including after a
   // previous write in this loop, so the UI never confirms an ignored choice.
@@ -248,6 +255,24 @@ export async function configureAgent(
     const entry = options.find(
       (o) => !managedByDriver(agent, o) && !isMode(o) && optionKey(o) === id,
     );
+    // Kiro advertises effort options asynchronously after model switch; a 2s
+    // timeout is a soft warning rather than killing an otherwise healthy session.
+    if (agent === "kiro" && id === "effort" && kiroEffortTimedOut && !entry) {
+      onWarning?.(
+        `Kiro did not advertise reasoning effort options for model ${model} within 2s; continuing with Kiro default.`,
+      );
+      continue;
+    }
+    // fx's CLI catalog includes "auto" effort and "standard" speed defaults
+    // even when an ACP session only enumerates concrete overrides.
+    if (agent === "fx" && id === "effort" && value === "auto") {
+      if (entry?.options?.some((o) => o.value === "auto")) await write(entry, "auto");
+      continue;
+    }
+    if (agent === "fx" && id === "speed" && value === "standard") {
+      if (entry?.options?.some((o) => o.value === "standard")) await write(entry, "standard");
+      continue;
+    }
     if (
       !entry ||
       !(
@@ -259,6 +284,17 @@ export async function configureAgent(
         code: "harness_error",
         message: `This model does not offer the selected ${id} setting. Refresh the account and choose a supported value.`,
       });
+    }
+    if (agent === "kiro" && isEffort(entry)) {
+      try {
+        await write(entry, value);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        onWarning?.(
+          `Kiro rejected reasoning effort ${String(value)}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      continue;
     }
     await write(entry, value, copilot && isEffort(entry));
   }
@@ -284,6 +320,11 @@ export async function configureAgent(
   }
   if (agent === "fx" && selection.options.effort === undefined) {
     const effort = options.find(isEffort);
-    if (effort?.options?.some((o) => o.value === "medium")) await write(effort, "medium");
+    if (effort?.options?.some((o) => o.value === "auto")) await write(effort, "auto");
+    else if (effort?.options?.some((o) => o.value === "medium")) await write(effort, "medium");
+  }
+  if (agent === "fx" && selection.options.speed === undefined) {
+    const speed = options.find(isSpeed);
+    if (speed?.options?.some((o) => o.value === "standard")) await write(speed, "standard");
   }
 }

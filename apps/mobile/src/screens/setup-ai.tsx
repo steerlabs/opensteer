@@ -22,6 +22,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } fr
 import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { useShowTab } from "../tabs/viewer-open.js";
 import { color, radius, space, touchTarget } from "../theme.js";
+import { ProviderMark } from "../thread/settings/engine-mark.js";
 import { failureWords } from "../ui/client-feedback.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useHostValue } from "../ui/mobile-client-context.js";
@@ -311,6 +312,7 @@ function SetupAiBody(props: {
       onAct={() => act(row)}
       onChoose={(placement) => setChosen(executionSelectionForPlacement(placement))}
       onOpenDocs={(url) => void Linking.openURL(url).catch(() => undefined)}
+      prominent={selected === null}
       row={row}
       selected={
         row.kind === "ready" && selected?.harnessInstanceId === row.placement.harnessInstanceId
@@ -395,6 +397,8 @@ function SetupAiRowView(props: {
   readonly onAct: () => void;
   readonly onChoose: (placement: ThreadPlacementOption) => void;
   readonly onOpenDocs: (url: string) => void;
+  /** Signing in is the step while nothing here works yet; after that, Continue is. */
+  readonly prominent: boolean;
   readonly row: SetupAiRow;
   readonly selected: boolean;
 }): ReactNode {
@@ -407,12 +411,7 @@ function SetupAiRowView(props: {
         onPress={() => onChoose(row.placement)}
         style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
       >
-        <View style={styles.rowCopy}>
-          <AppText role="bodyMedium">{row.name}</AppText>
-          <AppText role="secondary" tone="soft">
-            {row.detail}
-          </AppText>
-        </View>
+        <RowCopy detail={row.detail} name={row.name} providerId={row.providerId} />
         <AppText role="secondaryMedium" tone={selected ? "ember" : "muted"}>
           {selected ? "Selected" : "Choose"}
         </AppText>
@@ -420,86 +419,82 @@ function SetupAiRowView(props: {
     );
   }
   const { action, plan } = row;
-  if (action.kind === "working") {
-    return (
-      <View style={styles.row}>
-        <View style={styles.rowCopy}>
-          <AppText role="bodyMedium">{plan.name}</AppText>
-          <AppText role="secondary" tone="muted">
-            Getting ready…
-          </AppText>
-        </View>
-        <ActivityIndicator color={color.muted} />
-      </View>
-    );
-  }
-  if (action.kind === "attention") {
-    return (
-      <View style={styles.row}>
-        <View style={styles.rowCopy}>
-          <AppText role="bodyMedium">{plan.name}</AppText>
-          <AppText role="secondary" tone="muted">
-            {action.detail}
-          </AppText>
-        </View>
-      </View>
-    );
-  }
-  if (action.kind === "install") {
-    const busy = installing || action.status === "installing";
-    const failure = installError ?? (action.status === "failed" ? action.detail : null);
-    return (
-      <View style={styles.row}>
-        <View style={styles.rowCopy}>
-          <AppText role="bodyMedium">{plan.name}</AppText>
-          <AppText role="secondary" tone={failure !== null ? "danger" : "muted"}>
-            {busy ? "Installing…" : (failure ?? "Not on this computer")}
-          </AppText>
-        </View>
-        {busy ? (
-          <ActivityIndicator color={color.muted} />
-        ) : (
-          <View style={styles.rowActions}>
-            {failure !== null && action.installUrl ? (
-              <SecondaryButton
-                compact
-                label="Docs"
-                onPress={() => onOpenDocs(action.installUrl!)}
-              />
-            ) : null}
-            <SecondaryButton
-              compact
-              label={failure !== null || action.status === "failed" ? "Try again" : "Install"}
-              onPress={onAct}
-            />
-          </View>
-        )}
-      </View>
-    );
-  }
-  if (action.kind === "get") {
-    return (
-      <View style={styles.row}>
-        <View style={styles.rowCopy}>
-          <AppText role="bodyMedium">{plan.name}</AppText>
-          <AppText role="secondary" tone="muted">
-            Not on this computer
-          </AppText>
-        </View>
-        <SecondaryButton compact label="Get" onPress={onAct} />
-      </View>
-    );
-  }
+  const busy =
+    action.kind === "working" ||
+    (action.kind === "install" && (installing || action.status === "installing"));
+  const failure =
+    action.kind === "install" && !busy
+      ? (installError ?? (action.status === "failed" ? (action.detail ?? null) : null))
+      : null;
+  const failed = failure !== null || (action.kind === "install" && action.status === "failed");
+  const docs = failed && action.kind === "install" ? action.installUrl : null;
+  const step = busy ? null : stepLabel(action.kind, failed);
+  const Step = props.prominent && step === "Sign in" ? PrimaryButton : SecondaryButton;
   return (
     <View style={styles.row}>
-      <View style={styles.rowCopy}>
-        <AppText role="bodyMedium">{plan.name}</AppText>
-        <AppText role="secondary" tone="muted">
-          Not signed in
-        </AppText>
-      </View>
-      <SecondaryButton compact label="Sign in" onPress={onAct} />
+      <RowCopy
+        danger={failure !== null}
+        detail={
+          action.kind === "working"
+            ? "Getting ready…"
+            : busy
+              ? "Installing…"
+              : action.kind === "attention"
+                ? action.detail
+                : (failure ?? (step === "Sign in" ? "Not signed in" : "Not on this computer"))
+        }
+        name={plan.name}
+        providerId={plan.providerId}
+      />
+      {busy ? <ActivityIndicator color={color.muted} /> : null}
+      {step === null ? null : (
+        <View style={styles.rowActions}>
+          {docs === null ? null : (
+            <SecondaryButton compact label="Docs" onPress={() => onOpenDocs(docs)} />
+          )}
+          <Step compact label={step} onPress={onAct} />
+        </View>
+      )}
     </View>
+  );
+}
+
+function stepLabel(
+  kind: Extract<SetupAiRow, { readonly kind: "plan" }>["action"]["kind"],
+  failed: boolean,
+): string | null {
+  switch (kind) {
+    case "add":
+    case "sign-in":
+      return "Sign in";
+    case "get":
+      return "Get";
+    case "install":
+      return failed ? "Try again" : "Install";
+    case "attention":
+    case "working":
+      return null;
+  }
+}
+
+function RowCopy(props: {
+  readonly danger?: boolean;
+  readonly detail: string | null;
+  readonly name: string;
+  readonly providerId: string | null;
+}): ReactNode {
+  return (
+    <>
+      <ProviderMark providerId={props.providerId} size={20} />
+      <View style={styles.rowCopy}>
+        <AppText role="bodyMedium">{props.name}</AppText>
+        {props.detail ? (
+          <AppText role="secondary" tone={props.danger ? "danger" : "muted"}>
+            {props.detail}
+          </AppText>
+        ) : null}
+      </View>
+    </>
   );
 }
 

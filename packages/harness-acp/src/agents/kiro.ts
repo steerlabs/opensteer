@@ -1,7 +1,12 @@
 import { acpAcceptsImages } from "../session-capabilities.js";
 import { z } from "zod";
 import { OpensteerError } from "@opensteer/core";
-import { Deferred, type HarnessProcessLaunch } from "@opensteer/harness";
+import {
+  Deferred,
+  type HarnessDefaultModelAlias,
+  type HarnessModelDescriptor,
+  type HarnessProcessLaunch,
+} from "@opensteer/harness";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { normalizeAcpUpdate } from "../adapter.js";
@@ -32,9 +37,26 @@ const listedModels = z.object({
   models: z.array(z.object({ model_id: z.string(), model_name: z.string().nullish() })),
 });
 
-export async function kiroCatalog(launch: HarnessProcessLaunch, signal: AbortSignal) {
+const effortLabels: Readonly<Record<string, string>> = {
+  none: "None",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra High",
+  max: "Max",
+};
+
+export interface KiroCatalogResult {
+  readonly defaultAlias?: HarnessDefaultModelAlias;
+  readonly models: readonly HarnessModelDescriptor[];
+}
+
+export async function kiroCatalog(
+  launch: HarnessProcessLaunch,
+  signal: AbortSignal,
+): Promise<KiroCatalogResult> {
   const status = await cliOutput(launch, ["whoami", "--format", "json"], signal);
-  if (/"account"\s*:\s*null/u.test(status.stdout)) return [];
+  if (/"account"\s*:\s*null/u.test(status.stdout)) return { models: [] };
   // --list-models starts a login if signed out. Never run it on an inconclusive check.
   if (status.code !== 0 || !status.stdout.trim())
     throw new OpensteerError({
@@ -82,7 +104,7 @@ export async function kiroCatalog(launch: HarnessProcessLaunch, signal: AbortSig
       })),
     },
   };
-  return discoverModels(snapshot, "kiro", [], "kiro").map((entry) => {
+  const models = discoverModels(snapshot, "kiro", [], "kiro").map((entry) => {
     const model = init ? { ...entry, acceptsImages: init.acceptsImages } : entry;
     const efforts = effortFor(model.nativeModelId ?? model.modelId);
     if (!efforts.length) return model;
@@ -94,11 +116,20 @@ export async function kiroCatalog(launch: HarnessProcessLaunch, signal: AbortSig
           id: "effort",
           type: "select" as const,
           label: "Reasoning effort",
-          values: efforts.map((value) => ({ value, label: value })),
+          values: efforts.map((value) => ({ value, label: effortLabels[value] ?? value })),
         },
       ],
     };
   });
+  const defaultModel = models.find((entry) => entry.isDefault);
+  const defaultAlias = defaultModel
+    ? {
+        label: `Default (${defaultModel.displayName})`.slice(0, 160),
+        modelId: defaultModel.modelId,
+        providerId: defaultModel.providerId,
+      }
+    : undefined;
+  return { ...(defaultAlias ? { defaultAlias } : {}), models };
 }
 
 export function kiroTasks(call: AcpToolCall): AcpNormalizedUpdate[] {
@@ -126,6 +157,20 @@ export function kiroTasks(call: AcpToolCall): AcpNormalizedUpdate[] {
   ];
 }
 
+export const kiroClientMetadata = {
+  kiro: { hooks: { enabled: true, v2: true } },
+} as const;
+
+const steeringNotePrefix = "[STEERING steer-";
+
+function steeringNotePrefixLength(text: string): number {
+  const maxLen = Math.min(text.length, steeringNotePrefix.length - 1);
+  for (let len = maxLen; len > 0; len -= 1) {
+    if (steeringNotePrefix.startsWith(text.slice(-len))) return len;
+  }
+  return 0;
+}
+
 type Options = readonly AcpSessionConfigOption[];
 /** One observer per connection. The config notification can arrive before
  * the model write resolves or shortly afterward. */
@@ -133,6 +178,13 @@ export class KiroSession {
   // The notification can arrive in the same stdout chunk as the queue receipt.
   // Subscribe before sending so receipt order never decides message delivery.
   readonly #receipts = new Set<(sessionId: string, id: string | undefined) => void>();
+  readonly #hiddenTools = new Set<string>();
+  readonly #steeringNotes = new Map<string, { held: string; inNote: boolean }>();
+  #effortTimedOut = false;
+
+  get effortTimedOut(): boolean {
+    return this.#effortTimedOut;
+  }
 
   steer: NonNullable<AcpNativeHooks["queueSteer"]> = async (client, sessionId, text, signal) => {
     if (!client.requestExtension)
@@ -179,6 +231,50 @@ export class KiroSession {
   #latest: Options = [];
   #changed = new Deferred<void>();
 
+  #filterSteeringText(scope: string, text: string): string {
+    let state = this.#steeringNotes.get(scope);
+    if (!state) {
+      state = { held: "", inNote: false };
+      this.#steeringNotes.set(scope, state);
+    }
+    let remaining = state.held + text;
+    state.held = "";
+    let output = "";
+    while (remaining.length > 0) {
+      if (state.inNote) {
+        const end = remaining.indexOf("]");
+        if (end < 0) break;
+        remaining = remaining.slice(end + 1);
+        state.inNote = false;
+        continue;
+      }
+      const start = remaining.indexOf(steeringNotePrefix);
+      if (start >= 0) {
+        output += remaining.slice(0, start).trimEnd();
+        remaining = remaining.slice(start + steeringNotePrefix.length);
+        state.inNote = true;
+        continue;
+      }
+      const prefixLen = steeringNotePrefixLength(remaining);
+      output += remaining.slice(0, remaining.length - prefixLen);
+      state.held = remaining.slice(remaining.length - prefixLen);
+      break;
+    }
+    if (!state.inNote && state.held.length === 0) {
+      this.#steeringNotes.delete(scope);
+    }
+    return output;
+  }
+
+  #flushHeldText(scope: string, nodeKey?: string): readonly AcpNormalizedUpdate[] {
+    const state = this.#steeringNotes.get(scope);
+    if (!state || state.inNote || !state.held) return [];
+    const text = state.held;
+    state.held = "";
+    this.#steeringNotes.delete(scope);
+    return [{ kind: "assistant", text, ...(nodeKey ? { nodeKey } : {}) }];
+  }
+
   normalize = (update: unknown, sessionId?: string): readonly AcpNormalizedUpdate[] => {
     if (!isRecord(update)) return [];
     if (update.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions)) {
@@ -188,34 +284,99 @@ export class KiroSession {
       return [];
     }
     const meta = isRecord(update._meta) ? update._meta.kiro : undefined;
-    if (sessionId && update.sessionUpdate === "session_info_update" && isRecord(meta)) {
-      if (meta.kind === "steering_injected" && typeof meta.messageId === "string") {
-        for (const receive of this.#receipts) receive(sessionId, meta.messageId);
-      } else if (meta.kind === "steering_cleared") {
-        for (const receive of this.#receipts) receive(sessionId, undefined);
+    const scopeKey = sessionId ?? "default";
+    const nodeKey =
+      isRecord(meta) && meta.kind !== "agent-subtask" && typeof meta.agentSubtaskId === "string"
+        ? meta.agentSubtaskId
+        : undefined;
+    const textScope = nodeKey ? `${scopeKey}\n${nodeKey}` : scopeKey;
+
+    if (
+      update.sessionUpdate === "tool_call" ||
+      update.sessionUpdate === "tool_call_update" ||
+      update.sessionUpdate === "tool_call_content_chunk"
+    ) {
+      const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
+      if (toolCallId) {
+        const hiddenKey = `${scopeKey}\n${toolCallId}`;
+        if (isRecord(meta) && meta.toolId === "fetch_cloud_config") {
+          this.#hiddenTools.add(hiddenKey);
+          return [];
+        }
+        if (this.#hiddenTools.has(hiddenKey)) {
+          if (
+            update.status === "completed" ||
+            update.status === "failed" ||
+            update.status === "cancelled"
+          ) {
+            this.#hiddenTools.delete(hiddenKey);
+          }
+          return [];
+        }
       }
     }
-    const entries = normalizeAcpUpdate(update);
-    if (!isRecord(meta) || meta.kind === "agent-subtask" || typeof meta.agentSubtaskId !== "string")
-      return entries;
-    const nodeKey = meta.agentSubtaskId;
-    return entries.map((entry) => ({ ...entry, nodeKey }));
+
+    if (update.sessionUpdate === "session_info_update" && isRecord(meta)) {
+      if (meta.kind === "steering_injected") {
+        this.#steeringNotes.set(textScope, { held: "", inNote: false });
+        if (sessionId && typeof meta.messageId === "string") {
+          for (const receive of this.#receipts) receive(sessionId, meta.messageId);
+        }
+      } else if (meta.kind === "steering_cleared") {
+        this.#steeringNotes.delete(textScope);
+        if (sessionId) {
+          for (const receive of this.#receipts) receive(sessionId, undefined);
+        }
+      }
+    }
+
+    if (
+      update.sessionUpdate === "agent_message_chunk" &&
+      isRecord(update.content) &&
+      update.content.type === "text" &&
+      typeof update.content.text === "string"
+    ) {
+      const filtered = this.#filterSteeringText(textScope, update.content.text);
+      if (!filtered) return [];
+      return [
+        {
+          kind: "assistant",
+          text: filtered,
+          ...(typeof update.messageId === "string" ? { messageId: update.messageId } : {}),
+          ...(nodeKey ? { nodeKey } : {}),
+        },
+      ];
+    }
+
+    const flushed = this.#flushHeldText(textScope, nodeKey);
+    const entries = normalizeAcpUpdate(update).map((entry) =>
+      nodeKey ? { ...entry, nodeKey } : entry,
+    );
+    return flushed.length > 0 ? [...flushed, ...entries] : entries;
   };
 
-  async forModel(model: string, initial: Options, signal: AbortSignal): Promise<Options> {
+  async forModel(
+    model: string,
+    initial: Options,
+    signal: AbortSignal,
+    timeoutMs = 2_000,
+  ): Promise<Options> {
+    this.#effortTimedOut = false;
     const ready = (options: Options) =>
       options.some(
         (o) => (o.id === "model" || o.category === "model") && o.currentValue === model,
       ) && options.some((o) => o.id === "effortLevel");
     if (ready(initial)) return initial;
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(2000)]);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
     while (!deadline.aborted && !ready(this.#latest)) {
-      await withTimeout(this.#changed.promise, 2000, {
+      await withTimeout(this.#changed.promise, timeoutMs, {
         signal: deadline,
         timeoutError: () => new Error("Timed out waiting for Kiro options"),
       }).catch(() => undefined);
     }
     signal.throwIfAborted();
-    return ready(this.#latest) ? this.#latest : initial.filter((o) => o.id !== "effortLevel");
+    if (ready(this.#latest)) return this.#latest;
+    this.#effortTimedOut = true;
+    return initial.filter((o) => o.id !== "effortLevel");
   }
 }

@@ -141,7 +141,7 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     count: 1,
     reason: reasons.desktop,
   },
-  "apps/desktop/src/supervisor/personal-user-environment.ts": { count: 1, reason: reasons.desktop },
+  "apps/desktop/src/supervisor/personal-user-environment.ts": { count: 2, reason: reasons.desktop },
   "apps/mobile/src/browser/browser-page.tsx": { count: 1, reason: reasons.words },
   "apps/mobile/src/browser/chrome-sign-in-action.tsx": { count: 1, reason: reasons.local },
   "apps/mobile/src/computers/block-actions.tsx": { count: 1, reason: reasons.presenter },

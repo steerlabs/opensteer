@@ -79,6 +79,7 @@ import {
   normalizeToolOutput,
   createToolOutput,
   imageGenerationToolName,
+  parseUsageLimitResetAt,
   type HarnessInstanceId,
   type ModelSelection,
   type PendingRequest,
@@ -95,7 +96,9 @@ import {
 import { maxHarnessModelsPerCatalog, VoiceSdpSchema } from "@opensteer/protocol";
 import {
   Deferred,
+  createProviderProtocolLogger,
   generatedImage,
+  type ProviderProtocolLogger,
   withBackgroundTextDirectory,
   backgroundTextResult,
   type HarnessGenerateTextInput,
@@ -173,15 +176,15 @@ import {
 import { z } from "zod";
 import { CodexHarnessConfigSchema, type CodexHarnessConfig } from "./config.js";
 import {
-  assertCodexFeatureBoundary,
-  codexFeatureBoundaryArgs,
-  codexFeatureBoundaryMode,
-  codexTitleFeatureBoundary,
-  type CodexFeatureBoundary,
+  codexThreadRuntimeDefaults,
+  codexTitleFeatureArgs,
+  codexTitleFeatureOverrides,
+  type CodexFeatureOverrides,
 } from "./features.js";
 import {
   CodexAppServer,
-  assertSupportedCodexVersion,
+  initializeCodexClient,
+  type CodexRateLimitsSnapshot,
   type CodexThreadOwner,
 } from "./app-server.js";
 import { CodexStdioClient, codexTransportDefaults, type CodexTransport } from "./process.js";
@@ -297,6 +300,26 @@ interface ActiveTurn {
   readonly retry: ProviderRetryTracker;
   latestError?: { readonly message: string; readonly codexErrorInfo?: unknown };
   stalledCleanup?: Promise<void>;
+  /** True while settling briefly awaits in-flight unclaimed subagent discovery. */
+  awaitingDiscovery?: boolean;
+  /** True once the bounded end-of-turn unclaimed discovery flush has run. */
+  discoveryFlushed?: boolean;
+  /** True while settling reconciles exited `backgroundTerminals/list` commands. */
+  reconcilingTerminals?: boolean;
+  /** True once end-of-turn `backgroundTerminals/list` reconciliation has run. */
+  terminalsReconciled?: boolean;
+  /** True while a failed turn queries `account/rateLimits/read` before publishing. */
+  resolvingFailure?: boolean;
+  /** Running `commandExecution` items that have started and not yet completed. */
+  readonly runningCommands: Map<
+    string,
+    {
+      readonly itemId: string;
+      readonly threadId: string;
+      readonly processId?: string | undefined;
+      readonly nodeId?: ExecutionNodeId | undefined;
+    }
+  >;
   readonly runId: HarnessRunInput["runId"];
   started: boolean;
   terminal: boolean;
@@ -310,7 +333,7 @@ interface ActiveTurn {
 
 interface PendingApproval {
   readonly id: JsonRpcId;
-  readonly kind: "command" | "file" | "permissions";
+  readonly kind: "command" | "file" | "permissions" | "mcp-elicitation";
   readonly providerKey: string;
   readonly responses: ReadonlyMap<string, unknown>;
   readonly type: "approval";
@@ -323,7 +346,20 @@ interface PendingInput {
   readonly type: "input";
 }
 
-type PendingServerRequest = PendingApproval | PendingInput;
+interface PendingElicitationFormField {
+  readonly id: string;
+  readonly kind: "boolean" | "integer" | "multi-enum" | "number" | "string";
+  readonly required: boolean;
+}
+
+interface PendingElicitationForm {
+  readonly id: JsonRpcId;
+  readonly fields: readonly PendingElicitationFormField[];
+  readonly providerKey: string;
+  readonly type: "elicitation-form";
+}
+
+type PendingServerRequest = PendingApproval | PendingInput | PendingElicitationForm;
 
 export interface CodexHarnessDependencies {
   readonly transport?: Partial<CodexTransport>;
@@ -927,17 +963,10 @@ async function authenticateCodexHarness(
       onMethodMessage,
       signal: lifetime.signal,
     });
-    const initialized = requireObject(
-      await client.lifecycleRequest("initialize", {
-        capabilities: { experimentalApi: true },
-        clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
-      }),
-      "initialize result",
-    );
-    assertSupportedCodexVersion(
-      requireString(initialized.userAgent, "initialize result.userAgent"),
-    );
-    await client.notify("initialized", {});
+    await initializeCodexClient(client, {
+      capabilities: { experimentalApi: true },
+      clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
+    });
     const account = requireObject(
       await client.request("account/read", { refreshToken: false }),
       "account/read result",
@@ -1117,8 +1146,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
             workingDirectory: directory,
           },
         );
-        const featureMode = codexFeatureBoundaryMode(context.providerState);
-        const features = await codexTitleFeatureBoundary(this.#launch, featureMode);
+        const features = codexTitleFeatureOverrides;
         signal.throwIfAborted();
         const completed = new Deferred<{ text?: string; failed?: true }>();
         let client: CodexStdioClient | undefined;
@@ -1139,7 +1167,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
             cwd: directory,
             environment,
             appServerArgs: [
-              ...codexFeatureBoundaryArgs(features, featureMode),
+              ...codexTitleFeatureArgs(features),
               ...codexProcessArgs(context.providerState),
               // Background text needs none of the person's own notifications.
               "-c",
@@ -1196,12 +1224,16 @@ class CodexHarnessAdapter implements HarnessAdapter {
               if (turn.status === "completed") return completed.resolve({ text });
               // The turn's own error says why, such as an exhausted plan.
               const error = isRecord(turn.error) ? turn.error : {};
-              failure =
-                codexErrorVariant(error.codexErrorInfo) === codexUsageLimitError
-                  ? "usage-limit"
-                  : typeof error.message === "string"
-                    ? error.message
-                    : "";
+              const variant = codexErrorVariant(error.codexErrorInfo);
+              failure = isCodexUsageLimitError(
+                variant,
+                error.codexErrorInfo,
+                typeof error.message === "string" ? error.message : "",
+              )
+                ? "usage-limit"
+                : typeof error.message === "string"
+                  ? error.message
+                  : "";
               completed.resolve({ failed: true });
             },
           });
@@ -1209,16 +1241,13 @@ class CodexHarnessAdapter implements HarnessAdapter {
             abort();
             signal.throwIfAborted();
           }
-          await client.lifecycleRequest("initialize", {
-            capabilities: { experimentalApi: true },
-            clientInfo: { name: "opensteer_titles", version: "0.0.0" },
-          });
-          await client.notify("initialized", {});
-          await assertCodexFeatureBoundary(
+          await initializeCodexClient(
             client,
-            features,
-            this.#transport.startupTimeoutMs,
-            featureMode,
+            {
+              capabilities: { experimentalApi: true },
+              clientInfo: { name: "opensteer_titles", version: "0.0.0" },
+            },
+            { log: this.#log, verifyVersion: false },
           );
           const config = await codexPrivateThreadConfig(
             client,
@@ -1433,6 +1462,12 @@ class CodexHarnessAdapter implements HarnessAdapter {
         // takes that Run's configuration and nothing it ran outlives it.
         "-c",
         "thread_unload_delay_secs=0",
+        // Give slow optional user MCP servers a 10s startup grace window and
+        // suppress unstable-feature banners, matching T3 Code's CodexAdapter.
+        "-c",
+        "mcp_optional_startup_grace_ms=10000",
+        "-c",
+        "suppress_unstable_features_warning=true",
         ...(callLog ? ["-c", `log_dir=${JSON.stringify(callLog)}`] : []),
       ],
       transport: this.#transport,
@@ -1495,6 +1530,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
 
 class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   readonly events: AsyncIterable<HarnessEvent>;
+  readonly protocolLogger: ProviderProtocolLogger;
   readonly #acquire: (lifetime: AbortSignal) => Promise<CodexAppServer>;
   /**
    * A process of this session's own ends when this does, last of all at stop:
@@ -1507,6 +1543,11 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   /** Each kind of frame this session could not read, warned of once. */
   readonly #unreadable = new Set<string>();
   #context: HarnessSessionContext;
+  /** Snapshot of the config & identity this thread was loaded with, for warm drift detection. */
+  #loadedThreadState:
+    { readonly configDigest: string; readonly threadIdentity: string } | undefined;
+  #needsWarmConfigCheck = false;
+  readonly #reconciledBackgroundTerminals = new Set<string>();
   /**
    * An answer that holds for the rest of the thread's runtime — Codex's
    * `acceptForSession` — was given; only this Run may rely on it.
@@ -1562,6 +1603,16 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     this.#context = context;
     this.#onClose = onClose;
     this.#threadCloseMaxMs = threadCloseMaxMs;
+    this.protocolLogger = createProviderProtocolLogger({
+      directory: context.protocolLogDirectory,
+      driver: "codex",
+      sessionKey: context.threadId,
+      secrets: [
+        context.agentTools.token,
+        ...Object.values(context.commandEnvironment),
+        ...engineDiagnosticSecrets(context.environment, 4),
+      ],
+    });
     this.#publisher = new TurnPublisher();
     this.events = this.#publisher.events;
     this.#abortListener = () => void this.stop();
@@ -1671,6 +1722,14 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       });
     }
     assertSameEnvironment(this.#context.environment, run.environment);
+    if (
+      !run.signal.aborted &&
+      !this.#closed &&
+      !this.#context.voiceCall &&
+      this.#needsWarmConfigCheck
+    ) {
+      await this.#reloadIfConfigDrifted();
+    }
     const initialContext = initialContinuationContextPrompt(this.#context);
     const overrides = turnOverrides(this.#context);
     const additionalContext = await this.#buildAdditionalContext();
@@ -1715,6 +1774,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         secrets: engineDiagnosticSecrets(this.#context.environment, 4),
       }),
       runId: run.runId,
+      runningCommands: new Map(),
       started: false,
       terminal: false,
       tokens: undefined,
@@ -1765,6 +1825,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       active.turnStartInFlight = false;
       active.idReady.resolve();
       active.retry.dispose();
+      active.runningCommands.clear();
+      this.#needsWarmConfigCheck = true;
       run.signal.removeEventListener("abort", abort);
       if (active.stalledCleanup) await active.stalledCleanup;
       if (this.#activeTurn === active) this.#activeTurn = undefined;
@@ -2116,11 +2178,24 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     if (
       this.#context.voiceCall ||
       active.terminal ||
+      active.resolvingFailure ||
       active.root !== "idle" ||
+      active.awaitingDiscovery ||
+      active.reconcilingTerminals ||
       active.childTurns.size > 0 ||
       active.imageGenerations.size > 0
     )
       return;
+    if (
+      !active.interruptRequested &&
+      ((!active.discoveryFlushed && this.#server?.hasPendingDiscoveries) ||
+        (!active.terminalsReconciled &&
+          active.runningCommands.size > 0 &&
+          this.#server?.backgroundTerminalsListSupported))
+    ) {
+      this.#finalizeCompletedTurn(active);
+      return;
+    }
     this.#publishTerminal(active, active.interruptRequested ? "interrupted" : "completed");
   }
 
@@ -2128,10 +2203,17 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     if (this.#context.voiceCall || context.voiceCall)
       throw new Error("A voice call cannot reuse a session.");
     if (this.#activeTurn) throw new Error("A Codex session cannot be rebound during a Run");
-    // The conversation's configuration was fixed when it loaded.
-    if (codexThreadIdentity(context) !== codexThreadIdentity(this.#context))
-      throw new Error("A Codex session cannot be rebound to a different command environment");
+    this.#context.signal.removeEventListener("abort", this.#abortListener);
     this.#context = context;
+    if (context.signal.aborted) void this.stop();
+    else context.signal.addEventListener("abort", this.#abortListener, { once: true });
+    this.#server?.addRedactions([
+      context.agentTools.token,
+      ...Object.values(context.commandEnvironment),
+    ]);
+    // Any command environment, MCP, or Codex config drift is detected via
+    // `config/read` before the next turn and cleanly unloaded + resumed.
+    this.#needsWarmConfigCheck = true;
   }
 
   /**
@@ -2187,6 +2269,17 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       );
       return;
     }
+    if (pending.type === "elicitation-form") {
+      if (response.kind !== "form") throw invalidCodexRequestResponse();
+      const parsed = RequestFormAnswersSchema.parse(response.answers);
+      const content = coerceMcpElicitationFormContent(pending.fields, parsed);
+      await this.#respondToPendingRequest(requestId, pending.providerKey, pending.id, {
+        _meta: null,
+        action: "accept",
+        content,
+      });
+      return;
+    }
     if (response.kind !== "form") throw invalidCodexRequestResponse();
     const parsed = RequestFormAnswersSchema.parse(response.answers);
     validateAnswers(pending.questionIds, parsed);
@@ -2218,11 +2311,11 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
 
   async #loadThread(server: CodexAppServer, mode: SessionMode) {
     const client = server.client;
-    const { config: runtimeConfig, developerInstructions } = await codexThreadRuntimeConfig(
-      client,
-      this.#context,
-      this.#transport.startupTimeoutMs,
-    );
+    const {
+      config: runtimeConfig,
+      configDigest,
+      developerInstructions,
+    } = await codexThreadRuntimeConfig(client, this.#context, this.#transport.startupTimeoutMs);
     this.#assertOpening();
     const resume = mode.type === "resume";
     const prior = resume ? validateProviderReference(mode.reference) : undefined;
@@ -2274,21 +2367,10 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     if (prior) server.claim(prior, this);
     // A stopped session waited for its conversation to close, or ended the
     // process: this load takes this Run's configuration.
-    let rawResult: unknown;
-    try {
-      rawResult = await client.request(method, params);
-    } catch (error) {
-      if (resume && isBrokenCodexResumeRpcError(error)) {
-        throw new OpensteerError({
-          cause: error,
-          code: harnessSessionBrokenFailureCode,
-          ...(error.details ? { details: error.details } : {}),
-          message: error.message,
-          retryable: true,
-        });
-      }
-      throw error;
-    }
+    const rawResult =
+      resume && prior
+        ? await this.#resumeNativeThread(server, client, prior, params)
+        : await client.request("thread/start", params);
     const result = requireObject(rawResult, `${method} result`);
     const thread = requireObject(result.thread, `${method} result.thread`);
     const reference = validateProviderReference(
@@ -2299,6 +2381,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         `Codex thread/resume returned ${reference} while Opensteer requested ${prior}`,
       );
     }
+    server.clearUnloadWaiter(reference);
     this.#codexThreadId = reference;
     this.#resumedConversation = resume;
     if (this.#closed) {
@@ -2322,7 +2405,6 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       this.#assertOpening();
     }
     server.claim(reference, this);
-    this.#providerSessionReference = reference;
     await assertOpensteerMcpServers(
       client,
       reference,
@@ -2330,6 +2412,155 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       this.#transport.startupTimeoutMs,
     );
     this.#assertOpening();
+    if (resume) {
+      await this.#reconcileBackgroundTerminalsOnResume(server, reference);
+      this.#assertOpening();
+    }
+    this.#loadedThreadState = {
+      configDigest,
+      threadIdentity: codexThreadIdentity(this.#context),
+    };
+    this.#needsWarmConfigCheck = false;
+    // Publish the reference only once thread startup & MCP verification complete.
+    this.#providerSessionReference = reference;
+  }
+
+  /**
+   * Mirrors T3 Code's `resumeNativeThread` state machine:
+   * - `"archived"` -> auto-calls `thread/unarchive` and retries `thread/resume`.
+   * - `"is closing"` -> awaits `thread/closed` (up to 10s) and retries `thread/resume`.
+   * - `"already has an active writer"` -> throws a retryable `conflict` (never `harness_session_broken`).
+   * - Explicit missing/corrupt rollout or thread-not-found -> throws `harness_session_broken`.
+   * - Any other RPC error propagates as-is rather than destroying a healthy thread.
+   */
+  async #resumeNativeThread(
+    server: CodexAppServer,
+    client: CodexStdioClient,
+    prior: string,
+    params: JsonObject,
+  ): Promise<unknown> {
+    let unarchived = false;
+    let waitedClosing = false;
+    for (;;) {
+      const closeWatcher = server.watchThreadClosed(prior);
+      try {
+        return await client.request("thread/resume", params);
+      } catch (error) {
+        if (!unarchived && isCodexResumeArchivedError(error)) {
+          unarchived = true;
+          closeWatcher.dispose();
+          this.#log?.("info", "codex.resume.unarchive", { threadId: prior });
+          this.protocolLogger.logMeta("resume_unarchive", { threadId: prior });
+          try {
+            await client.request("thread/unarchive", { threadId: prior });
+          } catch (unarchiveError) {
+            throw classifyCodexResumeError(unarchiveError);
+          }
+          this.#assertOpening();
+          continue;
+        }
+        if (!waitedClosing && isCodexResumeClosingError(error)) {
+          waitedClosing = true;
+          this.#log?.("info", "codex.resume.wait-closing", { threadId: prior });
+          this.protocolLogger.logMeta("resume_wait_closing", { threadId: prior });
+          try {
+            await closeWatcher.wait(this.#threadCloseMaxMs, this.#context.signal);
+          } finally {
+            closeWatcher.dispose();
+          }
+          this.#assertOpening();
+          continue;
+        }
+        closeWatcher.dispose();
+        throw classifyCodexResumeError(error);
+      } finally {
+        closeWatcher.dispose();
+      }
+    }
+  }
+
+  /**
+   * Detects warm config or environment drift via `config/read` before starting
+   * a subsequent turn on a loaded conversation, and cleanly unloads + resumes
+   * the thread instead of failing fatally.
+   */
+  async #reloadIfConfigDrifted(): Promise<void> {
+    const server = this.#server;
+    const threadId = this.#codexThreadId;
+    const loaded = this.#loadedThreadState;
+    if (!server || !threadId || !loaded) {
+      this.#needsWarmConfigCheck = false;
+      return;
+    }
+    const client = server.client;
+    let currentDigest: string | undefined;
+    try {
+      const configRead = requireObject(
+        await client.request(
+          "config/read",
+          { cwd: this.#context.workspacePath, includeLayers: false },
+          this.#transport.startupTimeoutMs,
+        ),
+        "config/read result",
+      );
+      currentDigest = codexConfigDriftDigest(
+        requireObject(configRead.config, "config/read result.config"),
+      );
+    } catch (error) {
+      this.#log?.("warn", "codex.warm.config-read-failed", {
+        detail: client.redactDiagnostic(error instanceof Error ? error.message : String(error)),
+        threadId,
+      });
+    }
+    const identityDrifted = codexThreadIdentity(this.#context) !== loaded.threadIdentity;
+    const configDrifted = currentDigest !== undefined && currentDigest !== loaded.configDigest;
+    if (!identityDrifted && !configDrifted) {
+      this.#needsWarmConfigCheck = false;
+      return;
+    }
+    this.#log?.("info", "codex.warm.config-drift-reload", {
+      configDrifted,
+      identityDrifted,
+      threadId,
+    });
+    this.protocolLogger.logMeta("config_drift_reload", {
+      configDrifted,
+      identityDrifted,
+      threadId,
+    });
+    const closeTimeoutMs = Math.min(this.#threadCloseMaxMs, this.#transport.requestTimeoutMs);
+    const unloaded = await server.unload(threadId, this, closeTimeoutMs);
+    if (!unloaded) {
+      throw new OpensteerError({
+        code: "harness_error",
+        message: "Codex did not close the conversation before reloading updated configuration",
+        retryable: true,
+      });
+    }
+    await this.#loadThread(server, { reference: threadId, type: "resume" });
+  }
+
+  async #reconcileBackgroundTerminalsOnResume(
+    server: CodexAppServer,
+    threadId: string,
+  ): Promise<void> {
+    const terminals = await listCodexBackgroundTerminals(
+      server,
+      threadId,
+      Math.min(10_000, this.#transport.startupTimeoutMs),
+      this.#log,
+    );
+    if (terminals === undefined) return;
+    this.#reconciledBackgroundTerminals.clear();
+    for (const terminal of terminals) {
+      this.#reconciledBackgroundTerminals.add(terminal.processId);
+    }
+    if (terminals.length > 0) {
+      this.protocolLogger.logMeta("background_terminals_reconciled", {
+        count: terminals.length,
+        threadId,
+      });
+    }
   }
 
   #assertOpening(): void {
@@ -2494,6 +2725,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       if (this.#context.voiceCall)
         await rm(this.#context.threadStateDirectory, { recursive: true, force: true });
       this.#closeEventStream();
+      await this.protocolLogger.close().catch(() => undefined);
       if (notifyOwner && this.#providerSessionReference) this.#onClose(this);
     }
   }
@@ -2967,6 +3199,12 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     if (item.kind !== "started") {
       // A follow-up to a child whose spawn this process never saw, such as one
       // resumed after a restart: it proves the child, not who started it.
+      this.#childThreads.add(childThreadId);
+      try {
+        this.#server?.claim(childThreadId, this);
+      } catch {
+        // Another session's conversation is never this one's subagent.
+      }
       if (context.parentKey === undefined) this.#adoptChild(context);
       return;
     }
@@ -3242,6 +3480,16 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         }
         const nodeId = ensure(invocation);
         if (method === "item/started") {
+          if (type === "commandExecution" && !codexItemIsTerminal(item)) {
+            active.runningCommands.set(descriptor.callId, {
+              itemId: descriptor.callId,
+              nodeId,
+              ...(optionalString(item.processId)
+                ? { processId: optionalString(item.processId) }
+                : {}),
+              threadId: childThreadId,
+            });
+          }
           active.nodes.progress(
             childThreadId,
             typeof item.command === "string"
@@ -3258,6 +3506,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
             type: "tool.started",
           });
         } else {
+          if (type === "commandExecution") active.runningCommands.delete(descriptor.callId);
           this.#publish({
             data: {
               callId: descriptor.callId,
@@ -3295,7 +3544,12 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
 
   #handleServerRequest(message: CodexMethodMessage & { readonly id: JsonRpcId }): void {
     const params = requireObject(message.params ?? {}, `${message.method} params`);
-    if (!this.#isLiveRunRequest(params)) {
+    const isElicitation = message.method === "mcpServer/elicitation/request";
+    if (!this.#isLiveRunRequest(params, { allowMissingTurnId: isElicitation })) {
+      if (isElicitation) {
+        void this.#respondResult(message.id, { _meta: null, action: "cancel", content: null });
+        return;
+      }
       void this.#respondError(
         message.id,
         -32_602,
@@ -3345,6 +3599,10 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         });
         break;
       }
+      case "mcpServer/elicitation/request": {
+        this.#handleMcpElicitationRequest(message.id, providerKey, params);
+        break;
+      }
       case "item/tool/requestUserInput": {
         if (params.autoResolutionMs !== undefined && params.autoResolutionMs !== null) {
           throw protocolError("Codex input Requests cannot expire or auto-resolve");
@@ -3391,6 +3649,160 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         );
         break;
     }
+  }
+
+  /**
+   * Handles Codex `mcpServer/elicitation/request` cleanly across both `form`
+   * and `url` modes, matching T3 Code's granular `approvalPolicy` behavior:
+   * - `mode === "form"` with non-empty schema properties -> opens a `harness.input` form.
+   * - `mode === "form"` with empty schema -> auto-accepts MCP tool-call approvals
+   *   in `full-access` mode, otherwise opens a `harness.approval` choice request.
+   * - `mode === "url"` -> opens a `harness.approval` choice request showing the URL.
+   * - Unsupported modes -> cancels cleanly (`{ action: "cancel" }`).
+   */
+  #handleMcpElicitationRequest(id: JsonRpcId, providerKey: string, params: JsonObject): void {
+    const serverName = optionalString(params.serverName) ?? "MCP server";
+    const mode = optionalString(params.mode);
+    const promptMessage = optionalString(params.message)?.trim() ?? "";
+    const callId =
+      optionalString(params.elicitationId) ?? `mcp-elicitation:${serverName}:${providerKey}`;
+
+    this.protocolLogger.logMeta("mcp_elicitation_request", {
+      mode: mode ?? "unknown",
+      serverName,
+    });
+
+    if (mode === "form") {
+      const form = parseMcpElicitationForm(params.requestedSchema);
+      if (form && form.fields.length > 0) {
+        const requestId = createId("request");
+        this.#pendingRequests.set(requestId, {
+          fields: form.metaFields,
+          id,
+          providerKey,
+          type: "elicitation-form",
+        });
+        this.#publish({
+          data: {
+            request: this.#pendingRequest(
+              requestId,
+              callId,
+              "harness.input",
+              {
+                ...(promptMessage ? { detail: promptMessage } : {}),
+                fields: form.fields,
+                kind: "form",
+                title: `Input requested by ${serverName}`,
+              },
+              this.#childNode(params),
+            ),
+          },
+          type: "request.opened",
+        });
+        return;
+      }
+      if (this.#context.accessMode === "full-access" && isCodexMcpToolApprovalElicitation(params)) {
+        void this.#respondResult(id, { _meta: null, action: "accept", content: {} });
+        return;
+      }
+      const allowSession = codexMcpElicitationSupportsSessionPersist(params);
+      const options: RequestOption[] = [
+        { hint: "allow-once", id: "allow-once", label: "Allow once" },
+        ...(allowSession
+          ? [{ hint: "allow-for-run" as const, id: "allow-run", label: "Allow for this Run" }]
+          : []),
+        { hint: "reject-once", id: "reject", label: "Reject" },
+        { hint: "cancel", id: "cancel", label: "Cancel" },
+      ];
+      const responses = new Map<string, unknown>([
+        ["allow-once", { _meta: null, action: "accept", content: {} }],
+        ...(allowSession
+          ? [
+              [
+                "allow-run",
+                { _meta: { persist: "session" }, action: "accept", content: {} },
+              ] as const,
+            ]
+          : []),
+        ["reject", { _meta: null, action: "decline", content: null }],
+        ["cancel", { _meta: null, action: "cancel", content: null }],
+      ]);
+      const requestId = createId("request");
+      this.#pendingRequests.set(requestId, {
+        id,
+        kind: "mcp-elicitation",
+        providerKey,
+        responses,
+        type: "approval",
+      });
+      this.#publish({
+        data: {
+          request: this.#pendingRequest(
+            requestId,
+            callId,
+            "harness.approval",
+            {
+              detail: promptMessage || `Allow ${serverName} to continue?`,
+              kind: "choice",
+              options,
+              risk: "medium",
+              title: `Allow ${serverName}?`,
+            },
+            this.#childNode(params),
+          ),
+        },
+        type: "request.opened",
+      });
+      return;
+    }
+
+    if (mode === "url") {
+      const url = optionalString(params.url)?.trim();
+      const detail = [promptMessage, url].filter(Boolean).join("\n\n") || `Open ${serverName} link`;
+      const options: RequestOption[] = [
+        { hint: "allow-once", id: "allow-once", label: "Continue" },
+        { hint: "reject-once", id: "reject", label: "Decline" },
+        { hint: "cancel", id: "cancel", label: "Cancel" },
+      ];
+      const responses = new Map<string, unknown>([
+        ["allow-once", { _meta: null, action: "accept", content: null }],
+        ["reject", { _meta: null, action: "decline", content: null }],
+        ["cancel", { _meta: null, action: "cancel", content: null }],
+      ]);
+      const requestId = createId("request");
+      this.#pendingRequests.set(requestId, {
+        id,
+        kind: "mcp-elicitation",
+        providerKey,
+        responses,
+        type: "approval",
+      });
+      this.#publish({
+        data: {
+          request: this.#pendingRequest(
+            requestId,
+            callId,
+            "harness.approval",
+            {
+              detail,
+              kind: "choice",
+              options,
+              risk: "medium",
+              title: `${serverName} requests authorization`,
+            },
+            this.#childNode(params),
+          ),
+        },
+        type: "request.opened",
+      });
+      return;
+    }
+
+    this.#log?.("warn", "codex.elicitation.unsupported-mode", {
+      mode: mode ?? "unknown",
+      serverName,
+    });
+    void this.#respondResult(id, { _meta: null, action: "cancel", content: null });
   }
 
   #pendingRequest(
@@ -3468,6 +3880,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       this.#openTurns.delete(this.#codexThreadId);
     }
     this.#restoreAdditionalContext();
+    if (active.resolvingFailure) return;
     if (this.#context.voiceCall) {
       // A failed turn is one request that didn't go through, not the end of the call.
       // Clear any retry timer scoped to this settled turn so it cannot fire later.
@@ -3509,6 +3922,16 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       return;
     }
     if (status === "completed") {
+      if (
+        !active.interruptRequested &&
+        (this.#server?.hasPendingDiscoveries ||
+          (active.runningCommands.size > 0 && this.#server?.backgroundTerminalsListSupported))
+      ) {
+        active.retry.recover();
+        active.root = "idle";
+        this.#finalizeCompletedTurn(active);
+        return;
+      }
       this.#publishTerminal(active, active.interruptRequested ? "interrupted" : "completed");
     } else if (status === "interrupted") this.#publishTerminal(active, "interrupted");
     else if (status === "failed") {
@@ -3529,24 +3952,116 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       const signIn = this.#server?.accountFailure;
       if (signIn ? signIn.refused : codexErrorVariant(codexErrorInfo) === "unauthorized")
         this.#context.worker?.signInRefused?.(signIn?.pauseMs);
-      this.#publishFailure(
-        active,
-        signIn
-          ? new OpensteerError({
-              code: signIn.signedOut ? "unauthorized" : "harness_error",
-              details: { workerSignIn: signIn.signedOut ? "signed-out" : "unavailable" },
-              message: signIn.message,
-              retryable: !signIn.signedOut,
-            })
-          : new OpensteerError({
-              code: "harness_error",
-              details: { codexError: mergedError },
-              message,
-              retryable: codexErrorIsRetryable(codexErrorInfo),
-            }),
-      );
+      const failure = signIn
+        ? new OpensteerError({
+            code: signIn.signedOut ? "unauthorized" : "harness_error",
+            details: { workerSignIn: signIn.signedOut ? "signed-out" : "unavailable" },
+            message: signIn.message,
+            retryable: !signIn.signedOut,
+          })
+        : new OpensteerError({
+            code: "harness_error",
+            details: { codexError: mergedError },
+            message,
+            retryable: codexErrorIsRetryable(codexErrorInfo),
+          });
+      this.#resolveAndPublishFailure(active, failure);
     } else {
       throw protocolError(`Unknown Codex turn status ${status}`);
+    }
+  }
+
+  /**
+   * Brief bounded flush for (a) any in-flight unclaimed subagent discovery so
+   * child events belonging to this turn are not dropped before `run.completed`,
+   * and (b) reconciling still-running `commandExecution` items via
+   * `thread/backgroundTerminals/list` when supported.
+   */
+  #finalizeCompletedTurn(active: ActiveTurn): void {
+    const server = this.#server;
+    if (!server) {
+      this.#settleIfDone(active);
+      return;
+    }
+    const needsDiscovery = !active.discoveryFlushed && server.hasPendingDiscoveries;
+    const needsTerminals =
+      !active.terminalsReconciled &&
+      active.runningCommands.size > 0 &&
+      server.backgroundTerminalsListSupported;
+    if (needsDiscovery) {
+      active.awaitingDiscovery = true;
+      active.discoveryFlushed = true;
+    }
+    if (needsTerminals) {
+      active.reconcilingTerminals = true;
+      active.terminalsReconciled = true;
+    }
+    void (async () => {
+      try {
+        if (needsDiscovery) {
+          await server.discoveries(150);
+        }
+        if (needsTerminals && !active.terminal && !active.interruptRequested) {
+          await this.#reconcileExitedRunningCommands(server, active);
+        }
+      } finally {
+        active.awaitingDiscovery = false;
+        active.reconcilingTerminals = false;
+        if (!active.terminal && active.childTurns.size > 0 && !active.interruptRequested) {
+          this.#publish({ data: { phase: "background" }, type: "run.phase" });
+        } else {
+          this.#settleIfDone(active);
+        }
+      }
+    })();
+  }
+
+  async #reconcileExitedRunningCommands(server: CodexAppServer, active: ActiveTurn): Promise<void> {
+    const byThread = new Map<
+      string,
+      Array<{
+        readonly itemId: string;
+        readonly processId?: string | undefined;
+        readonly nodeId?: ExecutionNodeId | undefined;
+      }>
+    >();
+    for (const command of active.runningCommands.values()) {
+      const list = byThread.get(command.threadId) ?? [];
+      list.push(command);
+      byThread.set(command.threadId, list);
+    }
+    for (const [threadId, commands] of byThread) {
+      const live = await listCodexBackgroundTerminals(
+        server,
+        threadId,
+        Math.min(10_000, this.#transport.startupTimeoutMs),
+        this.#log,
+      );
+      if (live === undefined || active.terminal || active.interruptRequested) return;
+      const liveProcessIds = new Set(live.map((entry) => entry.processId));
+      const trackedProcessIds = new Set(
+        commands.flatMap((entry) => (entry.processId ? [entry.processId] : [])),
+      );
+      const hasUntrackedLive = live.some((entry) => !trackedProcessIds.has(entry.processId));
+      for (const command of commands) {
+        if (!active.runningCommands.has(command.itemId)) continue;
+        const stillLive =
+          command.processId !== undefined
+            ? liveProcessIds.has(command.processId)
+            : hasUntrackedLive;
+        if (stillLive) continue;
+        active.runningCommands.delete(command.itemId);
+        this.#publish({
+          data: {
+            callId: command.itemId,
+            isError: true,
+            ...(command.nodeId ? { nodeId: command.nodeId } : {}),
+            outcome: "cancelled",
+            output: normalizeToolOutput("Background command exited before reporting completion."),
+          },
+          type: "tool.completed",
+        });
+      }
     }
   }
 
@@ -3554,6 +4069,18 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     const item = requireObject(value, "item/started params.item");
     const descriptor = toolDescriptor(item);
     if (!descriptor) return;
+    if (item.type === "commandExecution" && !codexItemIsTerminal(item)) {
+      const active = this.#activeTurn;
+      const threadId = this.#codexThreadId;
+      if (active && threadId) {
+        active.runningCommands.set(descriptor.callId, {
+          itemId: descriptor.callId,
+          ...(nodeId ? { nodeId } : {}),
+          ...(optionalString(item.processId) ? { processId: optionalString(item.processId) } : {}),
+          threadId,
+        });
+      }
+    }
     if (item.type === "imageGeneration") {
       const active = this.#activeTurn;
       if (
@@ -3665,6 +4192,9 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     }
     const descriptor = toolDescriptor(item);
     if (!descriptor) return;
+    if (item.type === "commandExecution") {
+      this.#activeTurn?.runningCommands.delete(descriptor.callId);
+    }
     this.#publish({
       data: {
         callId: descriptor.callId,
@@ -3703,12 +4233,24 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
    * root provider turn keeps its CAS check; native child turns use their own
    * provider ids but execute with the same Run capability and lifetime.
    */
-  #isLiveRunRequest(params: JsonObject): boolean {
+  #isLiveRunRequest(
+    params: JsonObject,
+    options?: { readonly allowMissingTurnId?: boolean },
+  ): boolean {
     const active = this.#activeTurn;
     if (this.#closed || !active || active.terminal || active.interruptRequested) return false;
     const threadId = optionalString(params.threadId);
     const turnId = optionalString(params.turnId);
-    if (!threadId || !turnId) return false;
+    if (!threadId) return false;
+    if (!turnId) {
+      if (!options?.allowMissingTurnId) return false;
+      return (
+        threadId === this.#codexThreadId ||
+        this.#childThreads.has(threadId) ||
+        active.children.has(threadId) ||
+        active.childTurns.has(threadId)
+      );
+    }
     return threadId === this.#codexThreadId ? this.#isActiveTurn(params) : true;
   }
 
@@ -3745,6 +4287,10 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     const active = this.#activeTurn;
     const { threadId, turnId } = update;
     if (!active || active.terminal || !active.turns.get(threadId)?.has(turnId)) return;
+    // Once the root turn has emitted `turn/completed`, any later usage frame for
+    // the root thread is a late statement arriving while subagent discovery or
+    // terminal reconciliation finishes; update the ledger baseline only.
+    if (threadId === this.#codexThreadId && !active.providerTurnOpen) return;
     active.tokens = addTokenCounts(active.tokens, added);
     if (active.childTurns.get(threadId) === turnId && active.nodes.nodeId(threadId)) {
       active.nodeTokens.set(threadId, addTokenCounts(active.nodeTokens.get(threadId), added));
@@ -3799,8 +4345,9 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   #failStalledRetry(active: ActiveTurn, record: ProviderRetryRecord): void {
     if (active.terminal || active.interruptRequested) return;
     active.interruptRequested = true;
-    // Preserve Codex's own structured error info without promoting generic
-    // HTTP 429 rate limits into account-quota usageLimitExceeded failures.
+    // Preserve Codex's own structured error info without misclassifying plain
+    // HTTP 429 rate limits as account-quota exhaustion unless usage-limit text
+    // or live rate-limit windows confirm quota exhaustion (matching T3 Code).
     const codexErrorInfo = record.meta?.codexErrorInfo;
     const failure = new OpensteerError({
       code: "harness_error",
@@ -3816,7 +4363,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     active.stalledCleanup = this.#interruptStalledTurn(active, failure);
     this.#publisher.latchUnusable(failure);
     this.#context.voiceCall?.end();
-    this.#publishFailure(active, failure);
+    this.#resolveAndPublishFailure(active, failure, { allowQuotaProbeOn429: true });
   }
 
   async #interruptStalledTurn(active: ActiveTurn, failure: OpensteerError): Promise<void> {
@@ -3867,7 +4414,127 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     }
   }
 
-  #publishFailure(active: ActiveTurn, error: OpensteerError): void {
+  /**
+   * Aligns usage-limit classification and reset-timestamp enrichment with T3 Code:
+   * - If the failure is already a usage limit and has a reset timestamp from
+   *   `account/rateLimits/updated` or the error message, publishes synchronously.
+   * - If a usage limit lacks a reset timestamp (and isn't a sharing limit), or a
+   *   stalled/transport HTTP 429 needs quota confirmation, queries
+   *   `account/rateLimits/read` with a short bounded timeout before publishing.
+   */
+  #resolveAndPublishFailure(
+    active: ActiveTurn,
+    error: OpensteerError,
+    options?: { readonly allowQuotaProbeOn429?: boolean },
+  ): void {
+    if (active.terminal || active.resolvingFailure) return;
+    active.retry.dispose();
+    const server = this.#server;
+    const rawCode = codexErrorCode(error);
+    const codexErrorInfo = isRecord(error.details?.codexError)
+      ? error.details.codexError.codexErrorInfo
+      : undefined;
+    const needsQuotaCheck =
+      options?.allowQuotaProbeOn429 === true &&
+      rawCode !== harnessUsageLimitFailureCode &&
+      isCodexTransport429(codexErrorInfo);
+    const isUsageLimit = rawCode === harnessUsageLimitFailureCode;
+    const message =
+      server?.client.redactDiagnostic(error.message) ??
+      redactNetworkCredentials(error.message, networkCredentialSecrets(this.#context.environment));
+    const providerCode = codexProviderFailureCode(error, message);
+    const nowMs = Date.now();
+    const tz = this.#context.environment.TZ;
+
+    const existingResetAt = isUsageLimit
+      ? codexUsageLimitResetAt({
+          message,
+          nowMs,
+          providerCode,
+          rateLimits: server?.latestRateLimits,
+          tz,
+        })
+      : null;
+
+    const existingQuotaHit = needsQuotaCheck
+      ? activeCodexUsageLimit(server?.latestRateLimits, nowMs)
+      : undefined;
+
+    if (existingQuotaHit !== undefined) {
+      this.#publishFailure(active, error, {
+        codeOverride: harnessUsageLimitFailureCode,
+        usageLimitResetAt: existingQuotaHit.resetAt,
+      });
+      return;
+    }
+
+    const canProbeRateLimits =
+      server !== undefined &&
+      !server.ended &&
+      !server.client.failed &&
+      !this.#closed &&
+      ((isUsageLimit &&
+        existingResetAt === null &&
+        !isChatGptSharingLimitCode(providerCode, message) &&
+        activeCodexUsageLimit(server.latestRateLimits, nowMs) === undefined) ||
+        needsQuotaCheck);
+
+    if (!canProbeRateLimits) {
+      this.#publishFailure(
+        active,
+        error,
+        existingResetAt ? { usageLimitResetAt: existingResetAt } : undefined,
+      );
+      return;
+    }
+
+    active.resolvingFailure = true;
+    void (async () => {
+      try {
+        const response = await server.client.request("account/rateLimits/read", null, 2_000);
+        if (isRecord(response)) {
+          const byId = isRecord(response.rateLimitsByLimitId)
+            ? response.rateLimitsByLimitId.codex
+            : undefined;
+          server.observeRateLimits(byId ?? response.rateLimits);
+        }
+      } catch {
+        // Best-effort enrichment; never block failure reporting.
+      } finally {
+        active.resolvingFailure = false;
+      }
+      if (active.terminal) return;
+      if (needsQuotaCheck) {
+        const quota = activeCodexUsageLimit(server.latestRateLimits, Date.now());
+        if (quota !== undefined) {
+          this.#publishFailure(active, error, {
+            codeOverride: harnessUsageLimitFailureCode,
+            usageLimitResetAt: quota.resetAt,
+          });
+          return;
+        }
+        this.#publishFailure(active, error);
+        return;
+      }
+      const resetAt = codexUsageLimitResetAt({
+        message,
+        nowMs: Date.now(),
+        providerCode,
+        rateLimits: server.latestRateLimits,
+        tz,
+      });
+      this.#publishFailure(active, error, resetAt ? { usageLimitResetAt: resetAt } : undefined);
+    })();
+  }
+
+  #publishFailure(
+    active: ActiveTurn,
+    error: OpensteerError,
+    overrides?: {
+      readonly codeOverride?: string;
+      readonly usageLimitResetAt?: string | null;
+    },
+  ): void {
     active.retry.dispose();
     this.#cancelImageGenerations(active);
     if (!this.#publisher.claimTerminal(active)) return;
@@ -3876,7 +4543,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     try {
       this.#endNodes(active);
       this.#publishUsage(active);
-      const code = codexErrorCode(error);
+      const code = overrides?.codeOverride ?? codexErrorCode(error);
       const message =
         this.#server?.client.redactDiagnostic(error.message) ??
         redactNetworkCredentials(
@@ -3884,12 +4551,25 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
           networkCredentialSecrets(this.#context.environment),
         );
       const providerCode = codexProviderFailureCode(error, message);
+      const usageLimitResetAt =
+        overrides?.usageLimitResetAt !== undefined
+          ? overrides.usageLimitResetAt
+          : code === harnessUsageLimitFailureCode
+            ? codexUsageLimitResetAt({
+                message,
+                nowMs: Date.now(),
+                providerCode,
+                rateLimits: this.#server?.latestRateLimits,
+                tz: this.#context.environment.TZ,
+              })
+            : null;
       this.#publish(
         runFailedEvent({
           code,
           message,
           ...(providerCode ? { providerCode } : {}),
           retryable: error.retryable,
+          ...(usageLimitResetAt ? { usageLimitResetAt } : {}),
         }),
       );
     } finally {
@@ -3952,6 +4632,14 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
 
   #closeEventStream(error?: unknown): void {
     this.#publisher.closeStream(error);
+  }
+
+  async #respondResult(id: JsonRpcId, result: unknown): Promise<void> {
+    try {
+      await this.#requireClient().respond(id, result);
+    } catch (error) {
+      this.#handleConnectionFailure(toHarnessError(error, "Failed to answer Codex server request"));
+    }
   }
 
   async #respondError(id: JsonRpcId, code: number, message: string): Promise<void> {
@@ -4026,6 +4714,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         } else {
           await client.respond(pending.id, result);
         }
+      } else if (pending.type === "elicitation-form") {
+        await client.respond(pending.id, { _meta: null, action: "cancel", content: null });
       } else {
         await client.respondError(pending.id, -32_800, "Opensteer cancelled the input request");
       }
@@ -4098,17 +4788,10 @@ async function inspectCodexHarness(
       onMethodMessage: () => undefined,
       signal: lifetime.signal,
     });
-    const initialized = requireObject(
-      await client.lifecycleRequest("initialize", {
-        capabilities: { experimentalApi: true },
-        clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
-      }),
-      "initialize result",
-    );
-    assertSupportedCodexVersion(
-      requireString(initialized.userAgent, "initialize result.userAgent"),
-    );
-    await client.notify("initialized", {});
+    await initializeCodexClient(client, {
+      capabilities: { experimentalApi: true },
+      clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
+    });
     const account = requireObject(
       await client.request("account/read", { refreshToken: false }),
       "account/read result",
@@ -4396,7 +5079,11 @@ function codexConnectionSummary(
   const billingLabel = rawBilling
     ? /api.?key/iu.test(rawBilling)
       ? "OpenAI API key"
-      : clampConnectionLabel(titleCase(rawBilling.replaceAll("_", " ")))
+      : rawBilling === "amazonBedrock"
+        ? "Amazon Bedrock"
+        : rawBilling === "gcp"
+          ? "Google Cloud Vertex AI"
+          : clampConnectionLabel(titleCase(rawBilling.replaceAll("_", " ")))
     : undefined;
   return {
     ...(accountLabel ? { accountLabel } : {}),
@@ -4413,7 +5100,7 @@ function codexConnectionSummary(
 /**
  * Codex names the account's own kind, so authorisation is read rather than
  * guessed from a plan label: a ChatGPT plan carries an identity and windows, a
- * key carries neither, and Bedrock is the machine's cloud identity.
+ * key carries neither, and Bedrock/Vertex are the machine's cloud identities.
  */
 function codexAuthKind(type: string | undefined): HarnessObservedConnection["authKind"] {
   switch (type) {
@@ -4422,6 +5109,7 @@ function codexAuthKind(type: string | undefined): HarnessObservedConnection["aut
     case "apiKey":
       return "api-key";
     case "amazonBedrock":
+    case "gcp":
       return "cloud-identity";
     default:
       return undefined;
@@ -4768,21 +5456,14 @@ async function initializeCodexHome(
     signal: preparation.signal,
   });
   try {
-    const initialized = requireObject(
-      await client.request(
-        "initialize",
-        {
-          capabilities: { experimentalApi: true },
-          clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
-        },
-        null,
-      ),
-      "initialize result",
+    await initializeCodexClient(
+      client,
+      {
+        capabilities: { experimentalApi: true },
+        clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
+      },
+      { timeoutMs: null },
     );
-    assertSupportedCodexVersion(
-      requireString(initialized.userAgent, "initialize result.userAgent"),
-    );
-    await client.notify("initialized", {});
   } finally {
     await client.close();
   }
@@ -5347,11 +6028,14 @@ export async function renewCodexSignIn(input: CodexRenewalInput): Promise<void> 
       ...(input.wrapProcessLaunch ? { wrapProcessLaunch: input.wrapProcessLaunch } : {}),
       signal: lifetime.signal,
     });
-    await client.lifecycleRequest("initialize", {
-      capabilities: { experimentalApi: true },
-      clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
-    });
-    await client.notify("initialized", {});
+    await initializeCodexClient(
+      client,
+      {
+        capabilities: { experimentalApi: true },
+        clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
+      },
+      { verifyVersion: false },
+    );
     await client.request("account/read", { refreshToken: true }, null);
   } finally {
     input.signal?.removeEventListener("abort", stop);
@@ -5472,7 +6156,11 @@ async function codexThreadRuntimeConfig(
   client: CodexStdioClient,
   context: HarnessSessionContext,
   timeoutMs: number,
-): Promise<{ readonly config: JsonObject; readonly developerInstructions: string | undefined }> {
+): Promise<{
+  readonly config: JsonObject;
+  readonly configDigest: string;
+  readonly developerInstructions: string | undefined;
+}> {
   const configRead = requireObject(
     await client.request(
       "config/read",
@@ -5514,6 +6202,7 @@ async function codexThreadRuntimeConfig(
   }
 
   const runtimeConfig: JsonObject = {
+    ...codexThreadRuntimeDefaults,
     allow_login_shell: false,
     // Codex applies these after its exclusions; none is a credential.
     "shell_environment_policy.set": { ...context.commandEnvironment },
@@ -5526,6 +6215,7 @@ async function codexThreadRuntimeConfig(
   }
   return {
     config: runtimeConfig,
+    configDigest: codexConfigDriftDigest(effectiveConfig),
     developerInstructions:
       typeof effectiveConfig.developer_instructions === "string"
         ? effectiveConfig.developer_instructions
@@ -5760,11 +6450,25 @@ function turnOverrides(
   };
 }
 
+export type CodexApprovalPolicy =
+  | "untrusted"
+  | "on-request"
+  | "never"
+  | {
+      readonly granular: {
+        readonly mcp_elicitations: boolean;
+        readonly request_permissions: boolean;
+        readonly rules: boolean;
+        readonly sandbox_approval: boolean;
+        readonly skill_approval: boolean;
+      };
+    };
+
 export function codexAccessModeConfiguration(
   accessMode: ThreadAccessMode,
   writableRoots: readonly string[],
 ): {
-  readonly approvalPolicy: "untrusted" | "on-request" | "never";
+  readonly approvalPolicy: CodexApprovalPolicy;
   readonly approvalsReviewer: "user" | "auto_review";
   readonly sandboxPolicy: JsonObject;
 } {
@@ -5789,7 +6493,17 @@ export function codexAccessModeConfiguration(
       };
     case "full-access":
       return {
-        approvalPolicy: "never",
+        // Keep `mcp_elicitations: true` (matching T3 Code) rather than flat
+        // `"never"`, which silently disables `mcpServer/elicitation/request`.
+        approvalPolicy: {
+          granular: {
+            mcp_elicitations: true,
+            request_permissions: false,
+            rules: false,
+            sandbox_approval: false,
+            skill_approval: false,
+          },
+        },
         approvalsReviewer: "user",
         sandboxPolicy: { type: "dangerFullAccess" },
       };
@@ -6108,7 +6822,9 @@ function codexDenialNote(kind: PendingApproval["kind"], note: string): string {
       ? "command execution"
       : kind === "file"
         ? "file change"
-        : "additional permissions";
+        : kind === "mcp-elicitation"
+          ? "MCP server"
+          : "additional permissions";
   return `[Opensteer approval response]\nThe user denied the ${subject} request.\n\nUser note:\n${note}`;
 }
 
@@ -6467,12 +7183,53 @@ function codexErrorIsRetryable(value: unknown): boolean {
   return variant !== undefined && codexRetryableErrors.has(variant);
 }
 
+function codexExhaustionHttpStatus(info: unknown): number | null {
+  if (!isRecord(info) || !isRecord(info.responseTooManyFailedAttempts)) return null;
+  const status = info.responseTooManyFailedAttempts.httpStatusCode;
+  return typeof status === "number" ? status : null;
+}
+
+function codexErrorHttpStatus(info: unknown): number | null {
+  if (!isRecord(info)) return null;
+  const payload = Object.values(info)[0];
+  return isRecord(payload) && typeof payload.httpStatusCode === "number"
+    ? payload.httpStatusCode
+    : null;
+}
+
+function isCodexTransport429(info: unknown): boolean {
+  if (codexErrorHttpStatus(info) !== 429) return false;
+  const variant = codexErrorVariant(info);
+  return (
+    variant === "httpConnectionFailed" ||
+    variant === "responseStreamConnectionFailed" ||
+    variant === "responseStreamDisconnected"
+  );
+}
+
 /**
- * Codex reports an exhausted plan, quota or a plan without usage as
- * `usageLimitExceeded`. It is promoted to the shared code so the reader is
- * offered another account instead of a provider word only this driver knows.
+ * Mirrors T3 Code's `codexUsageLimitError`: classifies `usageLimitExceeded`,
+ * `rateLimitExceeded`, `responseTooManyFailedAttempts` with HTTP 429, or a
+ * transport 429 explicitly reporting `"you've hit your usage limit"` as a
+ * usage-limit failure. Plain transient HTTP 429 retries without quota
+ * confirmation stay transport errors unless rate-limit windows confirm 100%.
  */
-const codexUsageLimitError = "usageLimitExceeded";
+export function isCodexUsageLimitError(
+  variant: string | undefined,
+  codexErrorInfo: unknown,
+  message = "",
+): boolean {
+  if (
+    variant === "usageLimitExceeded" ||
+    variant === "rateLimitExceeded" ||
+    codexExhaustionHttpStatus(codexErrorInfo) === 429
+  ) {
+    return true;
+  }
+  return (
+    isCodexTransport429(codexErrorInfo) && /\byou['’]ve hit your usage limit\b/iu.test(message)
+  );
+}
 
 /** Codex `item/started` item types that prove the model produced fresh output or a new tool call. */
 const codexModelProgressStartItems = new Set([
@@ -6486,6 +7243,17 @@ const codexModelProgressStartItems = new Set([
   "collabAgentToolCall",
   "subAgentActivity",
 ]);
+
+function isChatGptSharingLimitCode(providerCode: string | undefined, message: string): boolean {
+  return (
+    providerCode === CHATGPT_USAGE_LIMIT_CODE ||
+    providerCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE ||
+    message.includes(CHATGPT_USAGE_LIMIT_CODE) ||
+    message.includes(CHATGPT_WORKSPACE_USAGE_LIMIT_CODE) ||
+    /subscription sharing usage limit/iu.test(message) ||
+    /workspace(?:'s|’s)? limit for using (?:your )?chatgpt/iu.test(message)
+  );
+}
 
 function codexProviderFailureCode(error: OpensteerError, message: string): string | undefined {
   if (
@@ -6501,20 +7269,25 @@ function codexProviderFailureCode(error: OpensteerError, message: string): strin
     return CHATGPT_USAGE_LIMIT_CODE;
   }
   const codexError = error.details?.codexError;
-  const variant =
+  const info =
     typeof codexError === "object" && codexError !== null
-      ? codexErrorVariant((codexError as JsonObject).codexErrorInfo)
+      ? (codexError as JsonObject).codexErrorInfo
       : undefined;
-  return variant === codexUsageLimitError ? CHATGPT_USAGE_LIMIT_CODE : undefined;
+  const variant = codexErrorVariant(info);
+  return variant === "usageLimitExceeded" ? CHATGPT_USAGE_LIMIT_CODE : undefined;
 }
 
-function codexErrorCode(error: OpensteerError): string {
+export function codexErrorCode(error: OpensteerError): string {
   const codexError = error.details?.codexError;
-  const variant =
+  const info =
     typeof codexError === "object" && codexError !== null
-      ? codexErrorVariant((codexError as JsonObject).codexErrorInfo)
+      ? (codexError as JsonObject).codexErrorInfo
       : undefined;
-  if (variant) return variant === codexUsageLimitError ? harnessUsageLimitFailureCode : variant;
+  const variant = codexErrorVariant(info);
+  if (isCodexUsageLimitError(variant, info, error.message)) {
+    return harnessUsageLimitFailureCode;
+  }
+  if (variant) return variant;
   if (
     error.message.includes(CHATGPT_USAGE_LIMIT_CODE) ||
     error.message.includes(CHATGPT_WORKSPACE_USAGE_LIMIT_CODE) ||
@@ -6523,6 +7296,255 @@ function codexErrorCode(error: OpensteerError): string {
     return harnessUsageLimitFailureCode;
   }
   return error.code === "harness_error" ? "codex_harness_error" : error.code;
+}
+
+/**
+ * Checks whether a live Codex rate-limits snapshot shows an active exhausted
+ * window (`usedPercent >= 100` or `individualLimit.remainingPercent <= 0`) and
+ * returns the latest future reset instant across exhausted windows, matching
+ * T3 Code's `activeCodexUsageLimit`.
+ */
+export function activeCodexUsageLimit(
+  snapshot: CodexRateLimitsSnapshot | undefined,
+  nowMs: number = Date.now(),
+): { readonly resetAt: string | null } | undefined {
+  if (!snapshot) return undefined;
+  if (snapshot.limitId && snapshot.limitId !== "codex") return undefined;
+  const exhaustedWindows: Array<{ readonly resetsAt: string | null }> = [];
+  for (const window of [snapshot.primary, snapshot.secondary]) {
+    if (!window || !Number.isFinite(window.usedPercent) || window.usedPercent < 100) continue;
+    exhaustedWindows.push({ resetsAt: codexResetTimestamp(window.resetsAt) });
+  }
+  if (
+    snapshot.individualLimit &&
+    Number.isFinite(snapshot.individualLimit.remainingPercent) &&
+    snapshot.individualLimit.remainingPercent <= 0
+  ) {
+    exhaustedWindows.push({ resetsAt: codexResetTimestamp(snapshot.individualLimit.resetsAt) });
+  }
+  if (snapshot.spendControlReached === true) {
+    return { resetAt: null };
+  }
+  let latestResetAt: string | undefined;
+  for (const window of exhaustedWindows) {
+    if (!window.resetsAt) return { resetAt: null };
+    const resetMs = Date.parse(window.resetsAt);
+    if (!Number.isFinite(resetMs) || resetMs <= nowMs) continue;
+    if (latestResetAt === undefined || resetMs > Date.parse(latestResetAt)) {
+      latestResetAt = window.resetsAt;
+    }
+  }
+  return latestResetAt === undefined ? undefined : { resetAt: latestResetAt };
+}
+
+const codexTryAgainAtPattern =
+  /[Tt]ry again at (?:([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th)?, (\d{4}) )?(\d{1,2}):(\d{2}) ([AP]M)(?: on ([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th)?(?:, (\d{4}))?)?(?:\.|$|\s)/u;
+const codexShortMonths = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+function resolveTimeZone(tz: string | undefined): string {
+  const cleaned = tz?.replace(/^:/u, "").trim();
+  if (cleaned) {
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: cleaned });
+      return cleaned;
+    } catch {
+      // Fall through to system time zone when TZ is invalid.
+    }
+  }
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
+function zonedDateParts(
+  epochMs: number,
+  timeZone: string,
+): {
+  readonly year: number;
+  readonly month: number;
+  readonly day: number;
+  readonly hour: number;
+  readonly minute: number;
+  readonly second: number;
+} {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    day: "2-digit",
+    hour: "2-digit",
+    hourCycle: "h23",
+    minute: "2-digit",
+    month: "2-digit",
+    second: "2-digit",
+    timeZone,
+    year: "numeric",
+  }).formatToParts(new Date(epochMs));
+  const valueOf = (type: string): number =>
+    Number.parseInt(parts.find((part) => part.type === type)?.value ?? "0", 10);
+  return {
+    day: valueOf("day"),
+    hour: valueOf("hour") % 24,
+    minute: valueOf("minute"),
+    month: valueOf("month"),
+    second: valueOf("second"),
+    year: valueOf("year"),
+  };
+}
+
+function zonedWallClockToEpochMs(
+  parts: {
+    readonly year: number;
+    readonly month: number;
+    readonly day: number;
+    readonly hour: number;
+    readonly minute: number;
+  },
+  timeZone: string,
+): number | null {
+  const targetUtc = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    0,
+    0,
+  );
+  if (!Number.isFinite(targetUtc)) return null;
+  let candidate = targetUtc;
+  for (let pass = 0; pass < 2; pass += 1) {
+    const actual = zonedDateParts(candidate, timeZone);
+    const actualUtc = Date.UTC(
+      actual.year,
+      actual.month - 1,
+      actual.day,
+      actual.hour,
+      actual.minute,
+      actual.second,
+      0,
+    );
+    candidate -= actualUtc - targetUtc;
+  }
+  return Number.isFinite(candidate) ? candidate : null;
+}
+
+/**
+ * Parses Codex's `"Try again at [Mon DDth, YYYY ]HH:MM AM/PM."` usage-limit
+ * messages in the session's configured `TZ` (matching T3 Code's
+ * `codexMessageResetAt`, rounding minute-precision reset instants forward by
+ * +1 minute so auto-resume doesn't fire prematurely), falling back to
+ * Opensteer's general `parseUsageLimitResetAt` for ISO / relative durations.
+ */
+export function codexMessageResetAt(
+  message: string,
+  nowMs: number = Date.now(),
+  tz?: string,
+): string | null {
+  const match = codexTryAgainAtPattern.exec(message);
+  if (
+    match &&
+    !/\b(?:UTC|GMT)\b/iu.test(message.slice(match.index, match.index + match[0].length + 6))
+  ) {
+    const [
+      ,
+      prefixMonth,
+      prefixDay,
+      prefixYear,
+      hourText,
+      minuteText,
+      meridiem,
+      suffixMonth,
+      suffixDay,
+      suffixYear,
+    ] = match;
+    const monthName = prefixMonth ?? suffixMonth;
+    const dayText = prefixDay ?? suffixDay;
+    const yearText = prefixYear ?? suffixYear;
+    const monthIndex =
+      monthName === undefined
+        ? undefined
+        : codexShortMonths.indexOf(monthName as (typeof codexShortMonths)[number]);
+    if (monthIndex !== -1) {
+      const timeZone = resolveTimeZone(tz);
+      const nowParts = zonedDateParts(nowMs, timeZone);
+      const hour12 = Number.parseInt(hourText!, 10);
+      const minute = Number.parseInt(minuteText!, 10);
+      if (hour12 >= 1 && hour12 <= 12 && minute >= 0 && minute <= 59) {
+        const hour24 = (hour12 % 12) + (meridiem === "PM" ? 12 : 0);
+        const targetYear = yearText !== undefined ? Number.parseInt(yearText, 10) : nowParts.year;
+        const targetMonth = monthIndex === undefined ? nowParts.month : monthIndex + 1;
+        const targetDay = monthIndex === undefined ? nowParts.day : Number.parseInt(dayText!, 10);
+        const epochMs = zonedWallClockToEpochMs(
+          {
+            day: targetDay,
+            hour: hour24,
+            minute,
+            month: targetMonth,
+            year: targetYear,
+          },
+          timeZone,
+        );
+        if (epochMs !== null) {
+          const roundedMs = epochMs + 60_000;
+          if (roundedMs > nowMs) return new Date(roundedMs).toISOString();
+          if (monthIndex === undefined) {
+            const tomorrowMs = zonedWallClockToEpochMs(
+              {
+                day: nowParts.day + 1,
+                hour: hour24,
+                minute,
+                month: nowParts.month,
+                year: nowParts.year,
+              },
+              timeZone,
+            );
+            if (tomorrowMs !== null && tomorrowMs + 60_000 > nowMs) {
+              return new Date(tomorrowMs + 60_000).toISOString();
+            }
+          } else if (yearText === undefined) {
+            const nextYearMs = zonedWallClockToEpochMs(
+              {
+                day: targetDay,
+                hour: hour24,
+                minute,
+                month: targetMonth,
+                year: targetYear + 1,
+              },
+              timeZone,
+            );
+            if (nextYearMs !== null && nextYearMs + 60_000 > nowMs) {
+              return new Date(nextYearMs + 60_000).toISOString();
+            }
+          }
+          return null;
+        }
+      }
+    }
+  }
+  return parseUsageLimitResetAt(message, nowMs);
+}
+
+export function codexUsageLimitResetAt(input: {
+  readonly message: string;
+  readonly nowMs?: number | undefined;
+  readonly providerCode?: string | undefined;
+  readonly rateLimits?: CodexRateLimitsSnapshot | undefined;
+  readonly tz?: string | undefined;
+}): string | null {
+  if (isChatGptSharingLimitCode(input.providerCode, input.message)) return null;
+  const nowMs = input.nowMs ?? Date.now();
+  const fromSnapshot = activeCodexUsageLimit(input.rateLimits, nowMs)?.resetAt;
+  if (fromSnapshot) return fromSnapshot;
+  return codexMessageResetAt(input.message, nowMs, input.tz);
 }
 
 function steerConflict(): OpensteerError {
@@ -6554,7 +7576,7 @@ function toSteerError(error: unknown): OpensteerError | HarnessSteerDeliveryUnkn
 async function codexPrivateThreadConfig(
   client: CodexStdioClient,
   directory: string,
-  features: CodexFeatureBoundary,
+  features: CodexFeatureOverrides,
   timeoutMs: number,
 ): Promise<JsonObject> {
   const effective = requireObject(
@@ -6572,6 +7594,7 @@ async function codexPrivateThreadConfig(
     features,
     project_doc_max_bytes: 0,
     developer_instructions: "",
+    suppress_unstable_features_warning: true,
     "skills.bundled.enabled": false,
     "skills.config": await codexSkillsDisabled(client, directory, timeoutMs),
     "cloud.skills.enabled": false,
@@ -6655,24 +7678,352 @@ function codexCatalogModels(
   });
 }
 
-/**
- * When a live, initialized `codex app-server` explicitly rejects `thread/resume`
- * with a JSON-RPC error (e.g. `no rollout found`, missing/corrupt rollout),
- * classify it as `harness_session_broken` so the Host can transparently recover
- * into a fresh session with portable Thread context.
- *
- * Timeouts (`code === "timeout"`), process crashes / transport EOF (no
- * `rpcCode`), and in-use/auth/quota rejections are excluded so a transient
- * fault or active external client never discards a healthy native session.
- */
-const nonBrokenResumeRpcErrorPattern =
-  /\b(?:in\s+use|already\s+(?:running|loaded|active)|busy|locked|unauth(?:orized|enticated)|auth(?:entication|orization)?|login|credential|api[\s_-]?key|rate[\s_-]?limit|quota|usage[\s_-]?limit|billing)\b/iu;
+function codexItemIsTerminal(item: JsonObject): boolean {
+  const status = optionalString(item.status);
+  return status === "completed" || status === "failed" || status === "declined";
+}
 
-function isBrokenCodexResumeRpcError(error: unknown): error is OpensteerError {
+/** Stable JSON digest of the effective Codex config fields that affect a loaded thread. */
+function codexConfigDriftDigest(config: JsonObject): string {
+  const sortedEntries = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(sortedEntries);
+    if (!isRecord(value)) return value;
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, sortedEntries(value[key])]),
+    );
+  };
+  return JSON.stringify(
+    sortedEntries({
+      allow_login_shell: config.allow_login_shell ?? null,
+      approval_policy: config.approval_policy ?? null,
+      developer_instructions: config.developer_instructions ?? null,
+      features: config.features ?? null,
+      mcp_servers: config.mcp_servers ?? null,
+      model_provider: config.model_provider ?? null,
+      openai_base_url: config.openai_base_url ?? null,
+      sandbox_mode: config.sandbox_mode ?? null,
+      shell_environment_policy: config.shell_environment_policy ?? null,
+      tools: config.tools ?? null,
+    }),
+  );
+}
+
+const backgroundTerminalsListPageLimit = 32;
+
+interface CodexBackgroundTerminalSummary {
+  readonly itemId?: string | undefined;
+  readonly processId: string;
+}
+
+async function listCodexBackgroundTerminals(
+  server: CodexAppServer,
+  threadId: string,
+  timeoutMs: number,
+  log?: HarnessLog,
+): Promise<readonly CodexBackgroundTerminalSummary[] | undefined> {
+  if (!server.backgroundTerminalsListSupported || server.ended || server.client.failed) {
+    return undefined;
+  }
+  const terminals: CodexBackgroundTerminalSummary[] = [];
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  try {
+    for (let page = 0; page < backgroundTerminalsListPageLimit; page += 1) {
+      const raw = await server.client.request(
+        "thread/backgroundTerminals/list",
+        { threadId, ...(cursor === undefined ? {} : { cursor }) },
+        timeoutMs,
+      );
+      const response = requireObject(raw, "thread/backgroundTerminals/list result");
+      if (!Array.isArray(response.data)) return undefined;
+      for (const entry of response.data) {
+        if (!isRecord(entry) || typeof entry.processId !== "string" || !entry.processId) continue;
+        terminals.push({
+          ...(typeof entry.itemId === "string" && entry.itemId ? { itemId: entry.itemId } : {}),
+          processId: entry.processId,
+        });
+      }
+      if (response.nextCursor === null || response.nextCursor === undefined) break;
+      if (typeof response.nextCursor !== "string" || cursors.has(response.nextCursor)) break;
+      cursors.add(response.nextCursor);
+      cursor = response.nextCursor;
+    }
+    return terminals;
+  } catch (error) {
+    if (isCodexUnsupportedMethodError(error)) {
+      server.backgroundTerminalsListSupported = false;
+      return undefined;
+    }
+    log?.("warn", "codex.background-terminals.list-failed", {
+      detail: server.client.redactDiagnostic(
+        error instanceof Error ? error.message : String(error),
+      ),
+      threadId,
+    });
+    return undefined;
+  }
+}
+
+function isCodexUnsupportedMethodError(error: unknown): boolean {
+  if (!(error instanceof OpensteerError) || !isRecord(error.details)) return false;
+  const code = error.details.rpcCode;
+  return (
+    code === -32_601 ||
+    (code === -32_600 && /\bunknown variant\b|\bnot supported\b/iu.test(error.message))
+  );
+}
+
+function isCodexMcpToolApprovalElicitation(params: JsonObject): boolean {
+  const meta = isRecord(params._meta) ? params._meta : undefined;
+  return meta?.codex_approval_kind === "mcp_tool_call";
+}
+
+function codexMcpElicitationSupportsSessionPersist(params: JsonObject): boolean {
+  const meta = isRecord(params._meta) ? params._meta : undefined;
+  const persist = meta?.persist;
+  if (persist === "session") return true;
+  if (Array.isArray(persist)) return persist.includes("session");
+  return isCodexMcpToolApprovalElicitation(params);
+}
+
+function parseMcpElicitationForm(rawSchema: unknown):
+  | {
+      readonly fields: RequestFormField[];
+      readonly metaFields: readonly PendingElicitationFormField[];
+    }
+  | undefined {
+  if (!isRecord(rawSchema) || !isRecord(rawSchema.properties)) return undefined;
+  const requiredSet = new Set(
+    Array.isArray(rawSchema.required)
+      ? rawSchema.required.filter((entry): entry is string => typeof entry === "string")
+      : [],
+  );
+  const fields: RequestFormField[] = [];
+  const metaFields: PendingElicitationFormField[] = [];
+  for (const [id, rawProperty] of Object.entries(rawSchema.properties)) {
+    if (!id || !isRecord(rawProperty)) continue;
+    const prompt =
+      optionalString(rawProperty.title)?.trim() ||
+      optionalString(rawProperty.description)?.trim() ||
+      id;
+    const required = requiredSet.has(id);
+    const propType = optionalString(rawProperty.type);
+    if (propType === "boolean") {
+      fields.push({
+        choices: [
+          { label: "Yes", value: "true" },
+          { label: "No", value: "false" },
+        ],
+        custom: false,
+        id,
+        multiSelect: false,
+        prompt,
+        secret: false,
+      });
+      metaFields.push({ id, kind: "boolean", required });
+      continue;
+    }
+    if (propType === "array") {
+      const items = isRecord(rawProperty.items) ? rawProperty.items : undefined;
+      const choices = extractMcpEnumChoices(items);
+      fields.push({
+        ...(choices ? { choices } : {}),
+        custom: !choices,
+        id,
+        multiSelect: true,
+        prompt,
+        secret: false,
+      });
+      metaFields.push({ id, kind: "multi-enum", required });
+      continue;
+    }
+    if (propType === "integer" || propType === "number") {
+      fields.push({
+        custom: true,
+        id,
+        multiSelect: false,
+        prompt,
+        secret: false,
+      });
+      metaFields.push({ id, kind: propType, required });
+      continue;
+    }
+    const choices = extractMcpEnumChoices(rawProperty);
+    fields.push({
+      ...(choices ? { choices } : {}),
+      custom: !choices,
+      id,
+      multiSelect: false,
+      prompt,
+      secret: false,
+    });
+    metaFields.push({ id, kind: "string", required });
+  }
+  return { fields, metaFields };
+}
+
+function extractMcpEnumChoices(
+  schema: JsonObject | undefined,
+): Array<{ description?: string; label: string; value: string }> | undefined {
+  if (!schema) return undefined;
+  const oneOf = Array.isArray(schema.oneOf)
+    ? schema.oneOf
+    : Array.isArray(schema.anyOf)
+      ? schema.anyOf
+      : undefined;
+  if (oneOf && oneOf.length > 0) {
+    const choices = oneOf.flatMap((entry) => {
+      if (!isRecord(entry) || typeof entry.const !== "string") return [];
+      const label = optionalString(entry.title)?.trim() || entry.const;
+      return [{ label, value: entry.const }];
+    });
+    if (choices.length > 0) return choices;
+  }
+  if (Array.isArray(schema.enum) && schema.enum.length > 0) {
+    const names = Array.isArray(schema.enumNames) ? schema.enumNames : [];
+    const choices = schema.enum.flatMap((entry, index) => {
+      if (typeof entry !== "string") return [];
+      const label = typeof names[index] === "string" && names[index] ? names[index] : entry;
+      return [{ label, value: entry }];
+    });
+    if (choices.length > 0) return choices;
+  }
+  return undefined;
+}
+
+function coerceMcpElicitationFormContent(
+  fields: readonly PendingElicitationFormField[],
+  answers: RequestFormAnswers,
+): JsonObject {
+  const byId = new Map(fields.map((field) => [field.id, field]));
+  for (const id of Object.keys(answers)) {
+    if (!byId.has(id)) {
+      throw new OpensteerError({
+        code: "bad_request",
+        message: `Unexpected answer for Codex elicitation field ${id}`,
+      });
+    }
+  }
+  const content: JsonObject = {};
+  for (const field of fields) {
+    const values = answers[field.id];
+    if (!values || values.length === 0) {
+      if (field.required) {
+        throw new OpensteerError({
+          code: "bad_request",
+          message: `Missing answer for Codex elicitation field ${field.id}`,
+        });
+      }
+      continue;
+    }
+    const first = values[0]!;
+    switch (field.kind) {
+      case "boolean":
+        content[field.id] = first === "true" || first.toLowerCase() === "yes";
+        break;
+      case "integer":
+      case "number": {
+        const parsed = Number(first);
+        if (!Number.isFinite(parsed) || (field.kind === "integer" && !Number.isInteger(parsed))) {
+          throw new OpensteerError({
+            code: "bad_request",
+            message: `Invalid numeric answer for Codex elicitation field ${field.id}`,
+          });
+        }
+        content[field.id] = parsed;
+        break;
+      }
+      case "multi-enum":
+        content[field.id] = [...values];
+        break;
+      case "string":
+        content[field.id] = first;
+        break;
+    }
+  }
+  return content;
+}
+
+const codexResumeArchivedPattern =
+  /\b(?:session|thread)\s+\S+\s+is\s+archived\b|\bcodex\s+unarchive\b|\bis\s+archived\b/iu;
+const codexResumeClosingPattern = /\b(?:thread|session)\s+\S+\s+is\s+closing\b|\bis\s+closing\b/iu;
+const codexResumeActiveWriterPattern = /\balready\s+has\s+an\s+active\s+writer\b/iu;
+
+/**
+ * Explicitly matches genuine missing/corrupt rollout or thread-not-found RPC
+ * errors rather than defaulting every unknown `thread/resume` RPC failure to
+ * `harness_session_broken`.
+ */
+const codexBrokenResumePattern =
+  /\bno\s+rollout\s+found\b|\brollout\b[^.\n]*\b(?:not\s+found|missing|corrupt(?:ed)?|invalid|unreadable|truncated|malformed|damaged)\b|\b(?:corrupt(?:ed)?|missing|invalid|unreadable|malformed|damaged)\s+rollout\b|\bfailed\s+to\s+(?:read|load|parse|open|deserialize)\b[^.\n]*\brollout\b|\b(?:thread|session|conversation)\s+(?:(?:id\s+)?\S+\s+)?(?:not\s+found|does\s+not\s+exist)\b|\bthread\s+not\s+found:|\binvalid_encrypted_content\b/iu;
+
+function isCodexResumeRpcError(
+  error: unknown,
+  methods: readonly string[] = ["thread/resume"],
+): error is OpensteerError {
   if (!(error instanceof OpensteerError) || error.code !== "harness_error") return false;
   if (!isRecord(error.details)) return false;
-  if (error.details.method !== "thread/resume" || typeof error.details.rpcCode !== "number") {
+  return (
+    typeof error.details.method === "string" &&
+    methods.includes(error.details.method) &&
+    typeof error.details.rpcCode === "number"
+  );
+}
+
+export function isCodexResumeArchivedError(error: unknown): error is OpensteerError {
+  return isCodexResumeRpcError(error) && codexResumeArchivedPattern.test(error.message);
+}
+
+export function isCodexResumeClosingError(error: unknown): error is OpensteerError {
+  return isCodexResumeRpcError(error) && codexResumeClosingPattern.test(error.message);
+}
+
+export function isCodexActiveWriterError(error: unknown): error is OpensteerError {
+  return isCodexResumeRpcError(error) && codexResumeActiveWriterPattern.test(error.message);
+}
+
+export function isBrokenCodexResumeRpcError(error: unknown): error is OpensteerError {
+  if (!isCodexResumeRpcError(error, ["thread/resume", "thread/unarchive"])) return false;
+  if (
+    codexResumeActiveWriterPattern.test(error.message) ||
+    codexResumeArchivedPattern.test(error.message) ||
+    codexResumeClosingPattern.test(error.message)
+  ) {
     return false;
   }
-  return !nonBrokenResumeRpcErrorPattern.test(error.message);
+  return codexBrokenResumePattern.test(error.message);
+}
+
+export function classifyCodexResumeError(error: unknown): unknown {
+  if (isCodexActiveWriterError(error)) {
+    return new OpensteerError({
+      cause: error,
+      code: "conflict",
+      details: { ...error.details, codexResumeConflict: "active_writer" },
+      message:
+        "This conversation is open in another Codex client, such as the Codex app, the Codex CLI, or an IDE extension. Codex lets one client write to a conversation at a time. Quit that client, then send your message again.",
+      retryable: true,
+    });
+  }
+  if (isBrokenCodexResumeRpcError(error)) {
+    return new OpensteerError({
+      cause: error,
+      code: harnessSessionBrokenFailureCode,
+      ...(error.details ? { details: error.details } : {}),
+      message: error.message,
+      retryable: true,
+    });
+  }
+  if (isCodexResumeClosingError(error)) {
+    return new OpensteerError({
+      cause: error,
+      code: "harness_error",
+      ...(error.details ? { details: error.details } : {}),
+      message: error.message,
+      retryable: true,
+    });
+  }
+  return error;
 }

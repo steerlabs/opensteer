@@ -1,4 +1,8 @@
-import { type ModelSelection, type ThreadAccessMode } from "@opensteer/core";
+import {
+  type ModelPreferenceEntry,
+  type ModelSelection,
+  type ThreadAccessMode,
+} from "@opensteer/core";
 
 /**
  * Readers of the person's remembered choices, as the Host keeps them
@@ -23,6 +27,14 @@ export interface ExecutionSelection {
 export interface ExecutionChoice {
   readonly allowedModels?: import("@opensteer/core").AllowedModels | null;
   readonly accessMode?: ThreadAccessMode;
+  readonly favorite?: {
+    readonly entry: ModelPreferenceEntry;
+    readonly pinned: boolean;
+  };
+  readonly hiddenModel?: {
+    readonly entry: ModelPreferenceEntry;
+    readonly hidden: boolean;
+  };
   readonly selection?: ExecutionSelection;
 }
 

@@ -3413,34 +3413,56 @@ describe("Runner connection registry", () => {
         await registry.close();
       }
     });
-    it("keeps sign-in required across cache expiry but refreshes on request and profile changes", async () => {
+    it("caches sign-in required for its retry window, then rechecks on expiry, request, or profile change", async () => {
       const { answer, catalogs, environmentId, registry } = await attached();
       const harness = definition(createId("harnessInstance"));
       const signal = new AbortController().signal;
+      const baseNow = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(baseNow);
       try {
         const first = registry.inspectHarnesses(environmentId, [harness], signal);
         await waitFor(() => catalogs().length === 1);
         await answer(0, "authentication-required");
-        await first;
-        const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_600_000);
-        try {
-          await expect(
-            registry.inspectHarnesses(environmentId, [harness], signal),
-          ).resolves.toMatchObject([
-            {
-              status: "authentication-required",
-            },
-          ]);
-          expect(catalogs()).toHaveLength(1);
-        } finally {
-          clock.mockRestore();
-        }
-        const refresh = registry.inspectHarnesses(environmentId, [harness], signal, {
+        const [firstCatalog] = await first;
+        const firstRetryAt = baseNow + 2 * 60_000;
+        expect(registry.harnessCatalogRetryAt(environmentId, firstCatalog!)).toBe(firstRetryAt);
+        // Within the 2-minute auth retry window, the cached status is reused.
+        clock.mockReturnValue(firstRetryAt - 1);
+        await expect(
+          registry.inspectHarnesses(environmentId, [harness], signal),
+        ).resolves.toMatchObject([
+          {
+            status: "authentication-required",
+          },
+        ]);
+        expect(catalogs()).toHaveLength(1);
+        // Once the 2-minute window expires, the cache entry expires so it can recheck
+        // in case the user signed in externally.
+        clock.mockReturnValue(firstRetryAt);
+        expect(registry.cachedHarnessCatalog(environmentId, harness)).toBeUndefined();
+        clock.mockReturnValue(baseNow);
+        // A background recheck doubles the auth backoff window (2m -> 4m).
+        const backgroundRefresh = registry.inspectHarnesses(environmentId, [harness], signal, {
           fresh: true,
+          priority: "background",
         });
         await waitFor(() => catalogs().length === 2);
         await answer(1, "authentication-required");
-        await refresh;
+        const [secondCatalog] = await backgroundRefresh;
+        expect(registry.harnessCatalogRetryAt(environmentId, secondCatalog!)).toBe(
+          baseNow + 4 * 60_000,
+        );
+        // An interactive refresh resets auth backoff back to the base 2m window.
+        const interactiveRefresh = registry.inspectHarnesses(environmentId, [harness], signal, {
+          fresh: true,
+          priority: "interactive",
+        });
+        await waitFor(() => catalogs().length === 3);
+        await answer(2, "authentication-required");
+        const [thirdCatalog] = await interactiveRefresh;
+        expect(registry.harnessCatalogRetryAt(environmentId, thirdCatalog!)).toBe(
+          baseNow + 2 * 60_000,
+        );
         const changed = registry.inspectHarnesses(
           environmentId,
           [
@@ -3451,14 +3473,15 @@ describe("Runner connection registry", () => {
           ],
           signal,
         );
-        await waitFor(() => catalogs().length === 3);
-        await answer(2);
+        await waitFor(() => catalogs().length === 4);
+        await answer(3);
         await expect(changed).resolves.toMatchObject([
           {
             status: "ready",
           },
         ]);
       } finally {
+        clock.mockRestore();
         await registry.close();
       }
     });

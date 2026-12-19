@@ -256,6 +256,7 @@ async function main(): Promise<void> {
       )),
     );
     artifacts.push(...(await stageSharpRuntime(staging, targetOs, targetArch)));
+    artifacts.push(...(await stageCursorSdkRuntime(staging, targetOs, targetArch)));
     artifacts.push(...(await stageVisualRuntime(staging, targetOs)));
     const pluginArtifacts = await stagePluginRuntime(
       staging,
@@ -793,12 +794,13 @@ export async function bundleNodeService(
   entry: string,
   workers: Readonly<Record<string, string>> = {},
 ): Promise<void> {
-  // Both resolve the native decoder staged beside them by `stageSharpRuntime`.
+  // Both resolve the native decoder staged beside them by `stageSharpRuntime`;
+  // the Runner also resolves `@cursor/sdk` staged by `stageCursorSdkRuntime`.
   const unbundled =
     service === "host"
       ? ["sharp", "playwright-core", ...pluginEngineExternals]
       : service === "runner"
-        ? ["sharp"]
+        ? ["sharp", "@cursor/sdk"]
         : [];
   await mkdir(path.dirname(scriptPath), { mode: 0o700, recursive: true });
   await timePhase(`runtime.bundle.${service}`, () =>
@@ -879,6 +881,133 @@ export async function stageSharpRuntime(
       })),
     );
   }
+  return artifacts;
+}
+
+const cursorSdkPublishedPlatforms = new Set([
+  "darwin-arm64",
+  "darwin-x64",
+  "linux-arm64",
+  "linux-x64",
+  "win32-x64",
+]);
+
+function optionalNodePackageDirectory(from: string, name: string): string | undefined {
+  let directory = path.resolve(from);
+  for (;;) {
+    const candidate = path.join(directory, "node_modules", ...name.split("/"));
+    if (existsSync(path.join(candidate, "package.json"))) return realpathSync(candidate);
+    const parent = path.dirname(directory);
+    if (parent === directory) return undefined;
+    directory = parent;
+  }
+}
+
+/**
+ * `@cursor/sdk` ships pre-bundled ESM chunks loaded dynamically at runtime alongside its
+ * `zod` peer dependency and platform native helper package (ripgrep, sandbox helper, and
+ * tree-sitter addons). Stage those files beside `runner.mjs` so both the Runner and the
+ * isolated Cursor SDK worker resolve one immutable tree without esbuild globbing `.d.ts` files.
+ */
+export async function stageCursorSdkRuntime(
+  staging: string,
+  targetOs: TargetOperatingSystem,
+  targetArch: TargetArchitecture,
+  modules: string = personalRuntimeLayout.serviceModules,
+): Promise<readonly StagedArtifact[]> {
+  const runnerRoot = path.join(repositoryRoot, "apps/runner");
+  const sdkDirectory = nodePackageDirectory(runnerRoot, "@cursor/sdk");
+  const zodDirectory =
+    optionalNodePackageDirectory(sdkDirectory, "zod") ?? nodePackageDirectory(runnerRoot, "zod");
+  const platformPackage = `${targetOs}-${targetArch === "amd64" ? "x64" : "arm64"}`;
+  const platformPackageName = `@cursor/sdk-${platformPackage}`;
+  const platformDirectory = optionalNodePackageDirectory(sdkDirectory, platformPackageName);
+  const hostArch = process.arch === "x64" ? "amd64" : process.arch;
+  if (
+    !platformDirectory &&
+    cursorSdkPublishedPlatforms.has(platformPackage) &&
+    targetOs === process.platform &&
+    targetArch === hostArch
+  ) {
+    throw new Error(`The ${platformPackageName} package is missing from the release installation.`);
+  }
+
+  const artifacts: StagedArtifact[] = [];
+  const stageFilteredTree = async (
+    sourceRoot: string,
+    prefix: string,
+    includeFile: (relativeFromPackage: string, name: string) => boolean,
+    modeForFile: (
+      sourcePath: string,
+      relative: string,
+      name: string,
+    ) => Promise<StagedArtifact["mode"]>,
+  ): Promise<void> => {
+    const walk = async (current: string, relFromPkg: string): Promise<void> => {
+      for (const entry of await readdir(current, { withFileTypes: true })) {
+        const nextRelFromPkg = relFromPkg ? `${relFromPkg}/${entry.name}` : entry.name;
+        const relative = `${prefix}/${nextRelFromPkg}`;
+        if (entry.isSymbolicLink()) {
+          throw new Error(`Personal runtime asset ${relative} must not be a symbolic link.`);
+        }
+        if (entry.isDirectory()) {
+          if (entry.name === "node_modules") continue;
+          await walk(path.join(current, entry.name), nextRelFromPkg);
+          continue;
+        }
+        if (!entry.isFile()) {
+          throw new Error(`Personal runtime asset ${relative} has an unsupported file type.`);
+        }
+        if (!includeFile(nextRelFromPkg, entry.name)) continue;
+        const sourcePath = path.join(current, entry.name);
+        await stageFile(sourcePath, path.join(staging, ...relative.split("/")));
+        artifacts.push({
+          mode: await modeForFile(sourcePath, relative, entry.name),
+          path: relative,
+        });
+      }
+    };
+    await walk(sourceRoot, "");
+  };
+
+  await stageFilteredTree(
+    sdkDirectory,
+    `${modules}/@cursor/sdk`,
+    (relFromPkg, name) =>
+      relFromPkg === "package.json" ||
+      relFromPkg === "LICENSE.md" ||
+      (relFromPkg.startsWith("dist/esm/") &&
+        (name.endsWith(".js") || name.endsWith(".LICENSE.txt"))),
+    async () => "data",
+  );
+
+  await stageFilteredTree(
+    zodDirectory,
+    `${modules}/zod`,
+    (relFromPkg, name) =>
+      name === "package.json" ||
+      relFromPkg === "LICENSE" ||
+      name.endsWith(".js") ||
+      name.endsWith(".cjs"),
+    async () => "data",
+  );
+
+  if (platformDirectory) {
+    await stageFilteredTree(
+      platformDirectory,
+      `${modules}/${platformPackageName}`,
+      (_relFromPkg, name) => !name.endsWith(".map"),
+      async (sourcePath, relative, name) => {
+        if (/\.(?:node|dll|dylib|so(?:\.[0-9.]+)?)$/u.test(relative)) return "code";
+        const executable =
+          targetOs === "win32"
+            ? name.endsWith(".exe")
+            : ((await lstat(sourcePath)).mode & 0o111) !== 0;
+        return executable ? "executable" : "data";
+      },
+    );
+  }
+
   return artifacts;
 }
 

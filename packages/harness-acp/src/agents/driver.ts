@@ -34,7 +34,7 @@ import {
 } from "@opensteer/harness";
 import { AcpHarnessAdapter } from "../adapter.js";
 import type { AgentIntegration } from "./models.js";
-import { agentHooks, agentPolicy } from "./compatibility.js";
+import { agentHooks, agentPolicy, integrationFromExecutable } from "./compatibility.js";
 import { fxCatalog, fxLaunch } from "./fx.js";
 import type { AcpProtocolVersion } from "../types.js";
 import { KiroSession, kiroCatalog } from "./kiro.js";
@@ -43,6 +43,7 @@ import {
   canLogout,
   checkInstalledVersion,
   cliJson,
+  cliJsonResult,
   inspectAgent,
   needsLogin,
   withAgent,
@@ -172,6 +173,12 @@ export class AcpAgentDriver implements HarnessDriver {
   // Cache only a protocol preference. Native session capabilities can change
   // on every launch, including after an agent update.
   readonly #versions = new Map<string, AcpProtocolVersion>();
+  // Cache fx ACP prompt capabilities per executable to avoid spawning an extra
+  // `fx acp` initialize process on every catalog refresh.
+  readonly #fxCapabilities = new Map<
+    string,
+    { readonly images: boolean; readonly steering: boolean }
+  >();
 
   constructor(options: Options) {
     this.#options = options;
@@ -183,17 +190,40 @@ export class AcpAgentDriver implements HarnessDriver {
     this.sources =
       options.kind === "acp"
         ? sources
-        : [
-            {
-              sourceId: options.kind,
-              label: harnessDriverLabel(options.kind),
-              kind: "first-party",
-              quota: "none",
-              stateKinds: ["ambient"],
-              fields: [],
-              detail: `Uses the sign-in from ${options.kind === "kiro" ? "kiro-cli" : "fx"} login on this computer.`,
-            },
-          ];
+        : options.kind === "kiro"
+          ? [
+              {
+                sourceId: "kiro",
+                label: "Kiro",
+                kind: "first-party",
+                quota: "none",
+                stateKinds: ["ambient"],
+                fields: [],
+                detail: "Uses the sign-in from kiro-cli login on this computer.",
+              },
+              {
+                sourceId: "kiro-api-key",
+                label: "Kiro API key",
+                kind: "first-party",
+                quota: "none",
+                stateKinds: ["isolated"],
+                fields: [],
+                detail:
+                  "Authenticates Kiro CLI using a KIRO_API_KEY stored privately on this computer.",
+              },
+            ]
+          : [
+              {
+                sourceId: "fx",
+                label: "fx",
+                kind: "first-party",
+                quota: "none",
+                stateKinds: ["ambient"],
+                fields: [],
+                detail:
+                  "Uses your fx sign-ins (Vercel AI Gateway, Google, Codex, Grok, and custom providers) on this computer.",
+              },
+            ];
     this.environmentVariables = harnessCatalogEntry(this.kind)?.userEnvironmentVariables ?? [];
     this.accessModes =
       options.kind === "fx" ? ["approval-required", "auto"] : ["approval-required", "full-access"];
@@ -314,6 +344,20 @@ export class AcpAgentDriver implements HarnessDriver {
     candidate?: AgentCommand,
   ): Promise<HarnessProcessLaunch> {
     const { executable, args, env } = candidate ?? (await this.#command(config.agent, sourceId));
+    if (this.#options.kind === "kiro" && sourceId === "kiro-api-key") {
+      const kiroKey = await secret(state).read();
+      if (!kiroKey)
+        throw new OpensteerError({
+          code: "unauthorized",
+          message: "Enter your KIRO_API_KEY in AI settings before starting Kiro.",
+        });
+      return {
+        executable,
+        args,
+        cwd,
+        environment: { ...environment, KIRO_API_KEY: kiroKey },
+      };
+    }
     if (this.#options.kind !== "acp") return { executable, args, environment, cwd };
     const home = state.providerHomeDirectory;
     if (state.kind !== "isolated" || !home)
@@ -351,32 +395,49 @@ export class AcpAgentDriver implements HarnessDriver {
 
   async inspect(context: HarnessInspectionContext): Promise<HarnessInspectionResult> {
     const config = this.#config(context);
+    const localCommand =
+      context.sourceId === "acp-local"
+        ? await this.#command(config.agent, context.sourceId).catch(() => undefined)
+        : undefined;
+    const integration = localCommand
+      ? integrationFromExecutable(localCommand.executable)
+      : config.integration;
     const { agent: id } = config;
     const { providerState: state } = context;
     const label = this.kind === "acp" ? id : harnessDriverLabel(this.kind);
     const setupMethods: HarnessSetupMethod[] = [];
-    const key = Boolean(config.keyVariable && (await secret(state).read()));
+    const kiroApiKeySource = this.#options.kind === "kiro" && context.sourceId === "kiro-api-key";
+    const effectiveKeyVariable = kiroApiKeySource ? "KIRO_API_KEY" : config.keyVariable;
+    const key = Boolean(effectiveKeyVariable && (await secret(state).read()));
     const connection = { connectionSlot: primary, label, logoutSupported: key };
-    const signIn = (): HarnessInspectionResult => ({
+    const signIn = (
+      extra?: Pick<
+        Extract<HarnessInspectionResult, { status: "authentication-required" }>,
+        "subProviders"
+      >,
+    ): HarnessInspectionResult => ({
       status: "authentication-required",
       setupMethods,
       connections: [{ ...connection, status: "authentication-required" }],
+      ...(extra?.subProviders ? { subProviders: extra.subProviders } : {}),
       detail:
         this.kind === "acp"
           ? `Sign in to ${label} or use an API key supported by this agent.`
-          : `Run ${this.kind === "kiro" ? "kiro-cli" : "fx"} login on the computer running the task, then refresh.`,
+          : kiroApiKeySource
+            ? "Enter a Kiro API key to connect this account."
+            : `Run ${this.kind === "kiro" ? "kiro-cli" : "fx"} login on the computer running the task, then refresh.`,
     });
-    if (config.keyVariable) {
+    if (effectiveKeyVariable) {
       setupMethods.push({
         kind: "secret-input",
-        inputLabel: config.keyVariable,
+        inputLabel: effectiveKeyVariable,
         label: "Enter API key",
         connectionSlot: primary,
         methodId: "api-key",
       });
       if (!key) return signIn();
     }
-    if (config.integration === "github-copilot-cli")
+    if (integration === "github-copilot-cli")
       setupMethods.push({
         kind: "device-code",
         label: "Sign in with GitHub",
@@ -390,48 +451,89 @@ export class AcpAgentDriver implements HarnessDriver {
         state,
         context.environment,
         context.workingDirectory,
+        localCommand,
       );
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(25_000)]);
-      if (this.#options.kind !== "acp") {
-        await checkInstalledVersion(launch, this.#options.kind, signal);
-        const models =
-          this.#options.kind === "kiro"
-            ? await kiroCatalog(launch, signal)
-            : await fxCatalog(launch, signal, cliJson);
-        if (models) {
-          if (!models.length) return signIn();
-          // fx's model listing does not speak ACP. Check its prompt capabilities
-          // without opening a session or changing the selected backend.
-          const capabilities =
-            this.#options.kind === "fx"
-              ? await withAgent(
-                  launch,
-                  AbortSignal.any([signal, AbortSignal.timeout(6_000)]),
-                  1,
-                  async (_client, info) => ({
-                    images: acpAcceptsImages(info),
-                    steering: fxSteering(info),
-                  }),
-                ).catch(() => undefined)
-              : undefined;
-          signal.throwIfAborted();
-          if (capabilities) this.capabilities.steering = capabilities.steering;
+      if (this.#options.kind === "fx") {
+        await checkInstalledVersion(launch, "fx", signal);
+        const catalog = await fxCatalog(launch, signal, cliJsonResult);
+        if (catalog.probeError) {
           return {
-            status: "ready",
-            models: capabilities
-              ? models.map((model) => ({ ...model, acceptsImages: capabilities.images }))
-              : models,
-            connections: [{ ...connection, status: "connected" }],
+            status: "unavailable",
+            connections: [],
+            setupMethods,
+            subProviders: catalog.subProviders,
+            detail: catalog.probeError,
           };
         }
+        if (!catalog.authenticated) {
+          return signIn({ subProviders: catalog.subProviders });
+        }
+        if (catalog.models.length === 0) {
+          return {
+            status: "unavailable",
+            connections: [{ ...connection, status: "unavailable" }],
+            setupMethods,
+            subProviders: catalog.subProviders,
+            detail:
+              catalog.detail ??
+              "fx did not report any models. Check fx models --json on the computer running the task.",
+          };
+        }
+        // Cache fx ACP prompt capabilities per executable so repeat refreshes
+        // never spawn extra `fx acp` processes or save sessions in ~/.fx.
+        let capabilities = this.#fxCapabilities.get(launch.executable);
+        if (!capabilities) {
+          capabilities = await withAgent(
+            launch,
+            AbortSignal.any([signal, AbortSignal.timeout(6_000)]),
+            1,
+            async (_client, info) => ({
+              images: acpAcceptsImages(info),
+              steering: fxSteering(info),
+            }),
+          ).catch(() => undefined);
+          if (capabilities) this.#fxCapabilities.set(launch.executable, capabilities);
+        }
+        signal.throwIfAborted();
+        if (capabilities) this.capabilities.steering = capabilities.steering;
+        return {
+          status: "ready",
+          completeness: catalog.completeness,
+          ...(catalog.defaultAlias ? { defaultAlias: catalog.defaultAlias } : {}),
+          ...(catalog.detail ? { detail: catalog.detail } : {}),
+          models: capabilities
+            ? catalog.models.map((model) => ({ ...model, acceptsImages: capabilities.images }))
+            : catalog.models,
+          subProviders: catalog.subProviders,
+          connections: [{ ...connection, status: "connected" }],
+        };
+      }
+      if (this.#options.kind === "kiro") {
+        await checkInstalledVersion(launch, "kiro", signal);
+        const catalog = await kiroCatalog(launch, signal);
+        if (!catalog.models.length) return signIn();
+        return {
+          status: "ready",
+          ...(catalog.defaultAlias ? { defaultAlias: catalog.defaultAlias } : {}),
+          models: catalog.models,
+          setupMethods,
+          connections: [
+            {
+              ...connection,
+              status: "connected",
+              ...(kiroApiKeySource ? { authKind: "api-key" as const } : {}),
+            },
+          ],
+        };
       }
       const info = await inspectAgent(
         launch,
         id,
         signal,
-        this.#versions.get(state.continuationKey) ?? preferredProtocol(config.integration),
+        this.#versions.get(state.continuationKey) ?? preferredProtocol(integration),
         config.models?.split(",").map((entry) => entry.trim()) ?? [],
-        config.integration,
+        integration,
       );
       this.#versions.set(state.continuationKey, info.version);
       if (this.kind === "fx" && info.models) this.capabilities.steering = info.steering;
@@ -492,6 +594,23 @@ export class AcpAgentDriver implements HarnessDriver {
     selection: HarnessAuthenticationSelection,
   ): Promise<HarnessAuthenticationStart> {
     const config = this.#config(context);
+    if (
+      this.kind === "kiro" &&
+      context.sourceId === "kiro-api-key" &&
+      context.providerState.kind === "isolated" &&
+      selection.methodId === "api-key"
+    ) {
+      return secretInputAuthentication({
+        engineLabel: "Kiro",
+        inputLabel: "KIRO_API_KEY",
+        maximumLength: 8192,
+        signal: context.signal,
+        requiredMessage: "Enter your Kiro API key.",
+        cancelledDetail: "Sign-in cancelled.",
+        storeFailedDetail: "Could not save the Kiro API key.",
+        store: (value) => secret(context.providerState).write(value),
+      });
+    }
     if (this.kind !== "acp" || context.providerState.kind !== "isolated")
       throw new Error("Use the installed agent’s own login command.");
     if (config.keyVariable && selection.methodId === "api-key") {
@@ -513,20 +632,25 @@ export class AcpAgentDriver implements HarnessDriver {
       context.environment,
       context.workingDirectory,
     );
-    if (config.integration === "github-copilot-cli" && selection.methodId === "github-device")
+    const integration =
+      context.sourceId === "acp-local"
+        ? integrationFromExecutable(launch.executable)
+        : config.integration;
+    if (integration === "github-copilot-cli" && selection.methodId === "github-device")
       return copilotSignIn(launch, context.signal);
     return agentSignIn(
       launch,
       context.signal,
-      this.#versions.get(context.providerState.continuationKey) ??
-        preferredProtocol(config.integration),
+      this.#versions.get(context.providerState.continuationKey) ?? preferredProtocol(integration),
       selection.methodId,
     );
   }
 
   async logout(context: HarnessInspectionContext) {
     const config = this.#config(context);
-    if (config.keyVariable) return secret(context.providerState).remove();
+    if (config.keyVariable || (this.kind === "kiro" && context.sourceId === "kiro-api-key")) {
+      return secret(context.providerState).remove();
+    }
     if (this.kind !== "acp" || context.providerState.kind !== "isolated")
       throw new Error("Use the agent’s own sign-out command.");
     const launch = await this.#launch(
@@ -536,12 +660,15 @@ export class AcpAgentDriver implements HarnessDriver {
       context.environment,
       context.workingDirectory,
     );
+    const integration =
+      context.sourceId === "acp-local"
+        ? integrationFromExecutable(launch.executable)
+        : config.integration;
     const signal = AbortSignal.any([context.signal, AbortSignal.timeout(25_000)]);
     await withAgent(
       launch,
       signal,
-      this.#versions.get(context.providerState.continuationKey) ??
-        preferredProtocol(config.integration),
+      this.#versions.get(context.providerState.continuationKey) ?? preferredProtocol(integration),
       async (client, info, version) => {
         if (!canLogout(info, version))
           throw new Error("This agent does not support signing out through ACP.");
@@ -551,6 +678,11 @@ export class AcpAgentDriver implements HarnessDriver {
   }
   async create(context: HarnessDriverCreateContext) {
     const config = this.#config(context);
+    const resolveIntegration = async (): Promise<AgentIntegration> => {
+      if (context.sourceId !== "acp-local") return config.integration;
+      const command = await this.#command(config.agent, context.sourceId).catch(() => undefined);
+      return command ? integrationFromExecutable(command.executable) : config.integration;
+    };
     const launchForRun = async (run: HarnessSessionContext) => {
       const launch = await this.#launch(
         config,
@@ -561,19 +693,24 @@ export class AcpAgentDriver implements HarnessDriver {
       );
       if (this.#options.kind !== "acp")
         await checkInstalledVersion(launch, this.#options.kind, run.signal);
-      return this.kind === "fx" ? fxLaunch(launch, run.modelSelection) : launch;
+      const integration =
+        context.sourceId === "acp-local"
+          ? integrationFromExecutable(launch.executable)
+          : config.integration;
+      return integration === "fx" ? fxLaunch(launch, run.modelSelection) : launch;
     };
     return new AcpHarnessAdapter(context.instanceId, {
       engineLabel: config.agent,
       capabilities: this.capabilities,
-      forSession: (run) => {
+      forSession: async (run) => {
+        const integration = await resolveIntegration();
         const key = run.providerState.continuationKey;
-        const preferred = this.#versions.get(key) ?? preferredProtocol(config.integration);
+        const preferred = this.#versions.get(key) ?? preferredProtocol(integration);
         const configure = (version: AcpProtocolVersion) => {
-          const kiro = config.integration === "kiro" ? new KiroSession() : undefined;
+          const kiro = integration === "kiro" ? new KiroSession() : undefined;
           return {
-            policy: agentPolicy(config.integration, version, kiro),
-            hooks: agentHooks(config.integration, config.agent, kiro),
+            policy: agentPolicy(integration, version, kiro),
+            hooks: agentHooks(integration, config.agent, kiro),
           };
         };
         if (this.kind !== "acp") return configure(preferred);

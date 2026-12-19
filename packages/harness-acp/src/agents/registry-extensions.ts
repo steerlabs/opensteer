@@ -11,6 +11,12 @@ import type {
   AcpToolCall,
 } from "../types.js";
 
+/** Client capability metadata enabling Devin subagent and message-grouping hooks. */
+export const devinClientMetadata = {
+  "cognition.ai/messageGrouping": true,
+  "cognition.ai/subagentSupport": true,
+} as const;
+
 export function devinUpdates(update: unknown): readonly AcpNormalizedUpdate[] {
   if (!isRecord(update) || !isRecord(update._meta)) return normalizeAcpUpdate(update);
   const meta = update._meta;

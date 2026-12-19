@@ -11,6 +11,12 @@ export const antigravityManifestBase =
  * resume, and steers a running turn natively.
  */
 export const antigravityMinimumVersion = "1.5.16";
+/** First release that supports `session/prompt` native turn steering. */
+export const antigravityPromptSteerMinVersion = "1.5.0";
+/** First release that honors `_meta.antigravity.eagerMcpServers`. */
+export const antigravityEagerMcpMinVersion = "1.5.26";
+
+export type AntigravityVersionTuple = readonly [number, number, number];
 
 export type AntigravityTarget =
   | "darwin_amd64"
@@ -84,14 +90,49 @@ export function antigravityUnavailableReason(
   return `Google publishes no Antigravity release for ${platform}-${architecture}, so Antigravity is not available on this computer`;
 }
 
-export function compareAntigravityVersions(left: string, right: string): number {
-  const a = left.split(".").map(Number);
-  const b = right.split(".").map(Number);
+export function parseAntigravityVersion(
+  value: string | undefined,
+): AntigravityVersionTuple | undefined {
+  const match = /^(?:v|agy_acp_server_)?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?=$|[-+.\s])/u.exec(
+    value?.trim() ?? "",
+  );
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined;
+}
+
+export function compareAntigravityVersions(
+  left: string | AntigravityVersionTuple,
+  right: string | AntigravityVersionTuple,
+): number {
+  const a =
+    typeof left === "string"
+      ? (parseAntigravityVersion(left) ?? left.split(".").map(Number))
+      : left;
+  const b =
+    typeof right === "string"
+      ? (parseAntigravityVersion(right) ?? right.split(".").map(Number))
+      : right;
   for (let index = 0; index < 3; index += 1) {
     const difference = (a[index] ?? 0) - (b[index] ?? 0);
     if (difference !== 0) return Math.sign(difference);
   }
   return 0;
+}
+
+/**
+ * Checks semver compatibility (`reported >= max(minimum, antigravityMinimumVersion)`)
+ * so minor Antigravity updates keep working while downgrades or pre-1.5.16 binaries fail.
+ */
+export function isCompatibleAntigravityVersion(
+  reported: string | undefined,
+  minimum: string = antigravityMinimumVersion,
+): boolean {
+  const parsedReported = parseAntigravityVersion(reported);
+  const parsedMinimum = parseAntigravityVersion(minimum);
+  const parsedFloor = parseAntigravityVersion(antigravityMinimumVersion)!;
+  if (!parsedReported || !parsedMinimum) return false;
+  const required =
+    compareAntigravityVersions(parsedMinimum, parsedFloor) >= 0 ? parsedMinimum : parsedFloor;
+  return compareAntigravityVersions(parsedReported, required) >= 0;
 }
 
 export function antigravityManifestUrl(target: AntigravityTarget): string {

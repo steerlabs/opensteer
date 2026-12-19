@@ -15,6 +15,9 @@ import {
   engineStatus,
   engineUpdateRequest,
   engineUpdatesAllowed,
+  formatCatalogCheckedAge,
+  formatCatalogFreshnessLabel,
+  normalizeAccountUrl,
   shortEngineVersion,
   type EngineGroup,
 } from "./ai-accounts.js";
@@ -1033,5 +1036,92 @@ describe("engineUpdatesAllowed", () => {
     expect(engineUpdatesAllowed({ ...here, harnessAuthenticationAllowed: false }, true)).toBe(
       false,
     );
+  });
+});
+
+describe("normalizeAccountUrl", () => {
+  it("appends /v1 only for model-server sources and preserves cloud/gateway URLs", () => {
+    const modelServer: HarnessSourceDescriptor = {
+      fields: [{ id: "baseUrl", kind: "url", label: "Address" }],
+      kind: "compatible-endpoint",
+      label: "Local server",
+      modelSettings: true,
+      quota: "none",
+      sourceId: "openai-compatible",
+      stateKinds: ["isolated"],
+    };
+    const foundry: HarnessSourceDescriptor = {
+      fields: [{ id: "baseUrl", kind: "url", label: "Endpoint" }],
+      kind: "cloud-identity",
+      label: "Azure AI Foundry",
+      quota: "none",
+      sourceId: "foundry",
+      stateKinds: ["isolated"],
+    };
+    const anthropicGateway: HarnessSourceDescriptor = {
+      fields: [{ id: "baseUrl", kind: "url", label: "Base URL" }],
+      kind: "compatible-endpoint",
+      label: "Anthropic-compatible",
+      quota: "none",
+      sourceId: "anthropic-compatible",
+      stateKinds: ["isolated"],
+    };
+    const codexCompatible: HarnessSourceDescriptor = {
+      fields: [{ id: "baseUrl", kind: "url", label: "Base URL" }],
+      kind: "compatible-endpoint",
+      label: "OpenAI-compatible",
+      quota: "none",
+      sourceId: "openai-compatible",
+      stateKinds: ["isolated"],
+    };
+    expect(normalizeAccountUrl(modelServer, "http://127.0.0.1:11434")).toBe(
+      "http://127.0.0.1:11434/v1",
+    );
+    expect(normalizeAccountUrl(codexCompatible, "localhost:8080")).toBe("http://localhost:8080/v1");
+    expect(normalizeAccountUrl(foundry, "https://contoso.services.ai.azure.com///")).toBe(
+      "https://contoso.services.ai.azure.com",
+    );
+    expect(normalizeAccountUrl(foundry, "contoso.services.ai.azure.com")).toBe(
+      "https://contoso.services.ai.azure.com",
+    );
+    expect(normalizeAccountUrl(anthropicGateway, "localhost:8080/anthropic/")).toBe(
+      "http://localhost:8080/anthropic",
+    );
+    expect(normalizeAccountUrl(anthropicGateway, "https://proxy.example.com/anthropic/")).toBe(
+      "https://proxy.example.com/anthropic",
+    );
+  });
+});
+
+describe("formatCatalogCheckedAge and formatCatalogFreshnessLabel", () => {
+  const now = Date.parse("2026-12-19T12:00:00.000Z");
+
+  it("never outputs 0m ago between 45s and 59s", () => {
+    expect(formatCatalogCheckedAge("2026-12-19T11:59:10.000Z", now)).toBe("Just now");
+    expect(formatCatalogCheckedAge("2026-12-19T11:59:01.000Z", now)).toBe("Just now");
+    expect(formatCatalogCheckedAge("2026-12-19T11:59:00.000Z", now)).toBe("1m ago");
+  });
+
+  it("reports retained catalogs honestly against lastReadyAt instead of capturedAt", () => {
+    expect(
+      formatCatalogFreshnessLabel(
+        {
+          capturedAt: "2026-12-19T11:59:55.000Z",
+          lastReadyAt: "2026-12-19T11:45:00.000Z",
+          retained: true,
+        },
+        now,
+      ),
+    ).toBe("Saved models · from 15m ago");
+    expect(
+      formatCatalogFreshnessLabel(
+        {
+          capturedAt: "2026-12-19T11:58:00.000Z",
+          lastReadyAt: "2026-12-19T11:58:00.000Z",
+          retained: false,
+        },
+        now,
+      ),
+    ).toBe("Checked 2m ago");
   });
 });

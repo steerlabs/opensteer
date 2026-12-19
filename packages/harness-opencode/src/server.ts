@@ -1,8 +1,12 @@
 import { OpensteerError } from "@opensteer/core";
 import {
+  createStderrTailCollector,
   Deferred,
   spawnSupervised,
+  waitForStderrTail,
   type HarnessProcessLaunchWrapper,
+  type ProviderProtocolLogger,
+  type StderrTailCollector,
   type SupervisedProcess,
 } from "@opensteer/harness";
 import { engineDiagnosticSecrets } from "@opensteer/shared/safeMessage";
@@ -10,29 +14,45 @@ import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { setTimeout as delay } from "node:timers/promises";
 import { OpencodeApi } from "./api.js";
 import { TESTED_OPENCODE_VERSION } from "./config.js";
+import { mergeOpencodeRunConfiguration } from "./configuration.js";
 import {
   harnessFailure,
+  isDatabaseLockedError,
   OpencodeProtocolError,
   OpencodeServerExitedError,
   redactOpencode,
 } from "./failures.js";
 import { opencodeBasicToken } from "./http.js";
+import type { OpencodeServerLedger } from "./server-ledger.js";
+import {
+  isSupportedOpencodeVersion,
+  OPENCODE_SUPPORTED_VERSION_RANGE,
+  opencodeServerCapabilities,
+  type OpencodeServerCapabilities,
+} from "./version.js";
 
 const dataHomeStartups = new Map<string, Promise<unknown>>();
 const tailBytes = 16 * 1024;
+const maxDatabaseLockRetries = 3;
+const defaultDatabaseLockRetryDelayMs = 250;
 
 export interface OpencodeTransportSettings {
   readonly startupTimeoutMs?: number;
   readonly requestTimeoutMs?: number;
   readonly maxResponseBytes?: number;
   readonly headerTimeoutMs?: number;
+  readonly readyTimeoutMs?: number;
   readonly silenceTimeoutMs?: number;
   readonly maxEventLineBytes?: number;
   readonly reconnectBaseDelayMs?: number;
   readonly reconcileTimeoutMs?: number;
   readonly settleMs?: number;
+  readonly idleShutdownMs?: number;
+  readonly databaseLockRetryDelayMs?: number;
+  readonly maxServerCrashRetries?: number;
 }
 
 export interface OpencodeServerOptions {
@@ -46,15 +66,24 @@ export interface OpencodeServerOptions {
   readonly environment: Readonly<Record<string, string>>;
   readonly executable: string;
   /**
-   * A Run's server reads the Workspace's own configuration and instructions as
-   * OpenCode does, with this configuration document layered over them. A
-   * server without one (inspection, background text) reads neither.
+   * `"run"` starts a server that reads the Workspace's configuration and
+   * instructions and disables background compaction; `"inspect"` starts a
+   * utility server with project/Claude config disabled. When omitted, inferred
+   * from whether `runConfiguration` is present.
+   */
+  readonly mode?: "run" | "inspect";
+  /**
+   * Optional configuration document layered via `OPENCODE_CONFIG_CONTENT`.
+   * For `"run"` servers, `compaction: { background: false }` is always merged
+   * on top so compaction runs inline and emits `session.compaction.*` events.
    */
   readonly runConfiguration?: string;
   readonly signal?: AbortSignal;
   readonly stateHome: string;
   readonly wrapProcessLaunch?: HarnessProcessLaunchWrapper;
   readonly workingDirectory: string;
+  readonly ledger?: OpencodeServerLedger;
+  readonly protocolLogger?: ProviderProtocolLogger;
 }
 
 /** What a utility server leaves out: the Workspace's configuration, instructions and Claude Code files. */
@@ -95,10 +124,13 @@ export class OpencodeServer {
   readonly exited: Promise<OpencodeServerExitedError>;
   readonly exitSignal: AbortSignal;
   readonly secrets: string[];
+  readonly pid: number | undefined;
   readonly #process: SupervisedProcess;
+  readonly #stderrCollector: StderrTailCollector;
+  readonly #protocolLoggers = new Set<ProviderProtocolLogger>();
   readonly #ready = new Deferred<URL>();
   readonly #lifetime = new AbortController();
-  #tail = "";
+  #forgetLedger: (() => Promise<void>) | undefined;
   #stopPromise: Promise<void> | undefined;
 
   readonly password: string;
@@ -109,28 +141,62 @@ export class OpencodeServer {
     password: string,
     secrets: readonly string[],
     transport: OpencodeTransportSettings,
+    protocolLogger?: ProviderProtocolLogger,
   ) {
     this.password = password;
     this.transport = transport;
+    this.pid = process.child.pid;
 
     this.#process = process;
     this.secrets = [...secrets, password, opencodeBasicToken(password)];
+    if (protocolLogger) this.#protocolLoggers.add(protocolLogger);
     this.exitSignal = this.#lifetime.signal;
+    this.#stderrCollector = createStderrTailCollector(process.stderr, {
+      secrets: this.secrets,
+      onLine: (line) => {
+        for (const logger of this.#protocolLoggers) logger.logStderr(line);
+      },
+    });
     this.exited = process.exited.then(
-      ({ code, signal }) => new OpencodeServerExitedError(code, signal, this.#diagnosticTail()),
-      (error: unknown) =>
-        new OpencodeServerExitedError(null, null, redactOpencode(String(error), this.secrets)),
+      async ({ code, signal }) => {
+        await waitForStderrTail(this.#stderrCollector, 250);
+        const fullTail = redactOpencode(this.#stderrCollector.tail(4_000), this.secrets);
+        return new OpencodeServerExitedError(
+          code,
+          signal,
+          this.#diagnosticTail(fullTail),
+          fullTail,
+        );
+      },
+      async (error: unknown) => {
+        await waitForStderrTail(this.#stderrCollector, 250);
+        const message = redactOpencode(String(error), this.secrets);
+        return new OpencodeServerExitedError(null, null, message, message);
+      },
     );
-    void this.exited.then((error) => this.#lifetime.abort(error));
+    void this.exited.then((error) => {
+      this.#lifetime.abort(error);
+      void this.#forgetLedger?.();
+    });
     void this.#readStdout();
-    void this.#readStderr();
   }
 
-  static async start(
-    options: OpencodeServerOptions,
-  ): Promise<OpencodeServer & { readonly baseUrl: URL }> {
+  get isRunning(): boolean {
+    return !this.exitSignal.aborted;
+  }
+
+  attachProtocolLogger(logger: ProviderProtocolLogger): () => void {
+    this.#protocolLoggers.add(logger);
+    return () => {
+      this.#protocolLoggers.delete(logger);
+    };
+  }
+
+  static async start(options: OpencodeServerOptions): Promise<RunningOpencodeServer> {
     const previous = dataHomeStartups.get(options.dataHome) ?? Promise.resolve();
-    const current = previous.catch(() => undefined).then(() => OpencodeServer.#startOnce(options));
+    const current = previous
+      .catch(() => undefined)
+      .then(() => OpencodeServer.#startWithRetry(options));
     dataHomeStartups.set(options.dataHome, current);
     try {
       return await current;
@@ -140,20 +206,52 @@ export class OpencodeServer {
     }
   }
 
-  static async #startOnce(options: OpencodeServerOptions) {
+  static async #startWithRetry(options: OpencodeServerOptions): Promise<RunningOpencodeServer> {
+    const retryDelayMs =
+      options.transport?.databaseLockRetryDelayMs ?? defaultDatabaseLockRetryDelayMs;
+    let attempt = 0;
+    while (true) {
+      try {
+        return await OpencodeServer.#startOnce(options);
+      } catch (error) {
+        if (
+          attempt >= maxDatabaseLockRetries ||
+          options.signal?.aborted ||
+          !isDatabaseLockedError(error)
+        ) {
+          throw error;
+        }
+        attempt += 1;
+        options.protocolLogger?.logMeta("server.sqlite_busy_retry", {
+          attempt,
+          maxRetries: maxDatabaseLockRetries,
+        });
+        await delay(
+          retryDelayMs,
+          undefined,
+          options.signal ? { signal: options.signal } : undefined,
+        );
+      }
+    }
+  }
+
+  static async #startOnce(options: OpencodeServerOptions): Promise<RunningOpencodeServer> {
     options.signal?.throwIfAborted();
     const password = randomBytes(24).toString("base64url");
     const isolatedHome = join(options.configHome, "home");
     await mkdir(isolatedHome, { recursive: true, mode: 0o700 });
+    const mode = options.mode ?? (options.runConfiguration === undefined ? "inspect" : "run");
     const launch = {
       args: [...(options.args ?? []), "serve", "--hostname", "127.0.0.1", "--port", "0"],
       cwd: options.workingDirectory,
       executable: options.executable,
       environment: {
         ...opencodeShellEnvironment(options.environment),
-        ...(options.runConfiguration === undefined
+        ...(mode === "inspect"
           ? opencodeUtilityEnvironment
-          : { OPENCODE_CONFIG_CONTENT: options.runConfiguration }),
+          : {
+              OPENCODE_CONFIG_CONTENT: mergeOpencodeRunConfiguration(options.runConfiguration),
+            }),
         OPENCODE_DISABLE_AUTOUPDATE: "1",
         ...(options.disableModelsFetch ? { OPENCODE_DISABLE_MODELS_FETCH: "1" } : {}),
         OPENCODE_PASSWORD: password,
@@ -165,16 +263,17 @@ export class OpencodeServer {
       },
     };
     const wrapped = options.wrapProcessLaunch?.(launch) ?? launch;
-    const process = spawnSupervised({
+    const child = spawnSupervised({
       ...wrapped,
       output: "raw",
       ...(options.signal ? { signal: options.signal } : {}),
     });
     const server = new OpencodeServer(
-      process,
+      child,
       password,
       [...engineDiagnosticSecrets(wrapped.environment), ...(options.diagnosticSecrets ?? [])],
       options.transport ?? {},
+      options.protocolLogger,
     );
     const timeoutMs = options.transport?.startupTimeoutMs ?? 60_000;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -198,15 +297,35 @@ export class OpencodeServer {
           }),
         ]),
       );
-      const started = Object.assign(server, { baseUrl });
-      const { version } = await started.api().info();
-      if (version !== TESTED_OPENCODE_VERSION)
+      if (options.ledger && server.pid !== undefined) {
+        server.#forgetLedger = await options.ledger.track({
+          pgid: server.pid,
+          port: Number(baseUrl.port),
+          args: launch.args,
+        });
+      }
+      const probe = Object.assign(server, {
+        baseUrl,
+        version: "",
+        capabilities: opencodeServerCapabilities(TESTED_OPENCODE_VERSION),
+      });
+      const { version } = await probe.api().info();
+      if (!isSupportedOpencodeVersion(version)) {
         throw new OpensteerError({
           code: "harness_error",
-          details: { testedVersion: TESTED_OPENCODE_VERSION, version },
-          message: `OpenCode server reported ${version}, expected ${TESTED_OPENCODE_VERSION}`,
+          details: {
+            supportedRange: OPENCODE_SUPPORTED_VERSION_RANGE,
+            testedVersion: TESTED_OPENCODE_VERSION,
+            version,
+          },
+          message: `OpenCode server reported ${version}, expected ${OPENCODE_SUPPORTED_VERSION_RANGE}`,
         });
-      return started;
+      }
+      return Object.assign(server, {
+        baseUrl,
+        version,
+        capabilities: opencodeServerCapabilities(version),
+      });
     } catch (error) {
       await server.stop().catch(() => undefined);
       throw harnessFailure(error, "OpenCode startup failed", server.secrets);
@@ -215,20 +334,38 @@ export class OpencodeServer {
     }
   }
 
-  api(this: OpencodeServer & { readonly baseUrl: URL }, directory?: string): OpencodeApi {
+  api(
+    this: RunningOpencodeServer,
+    directory?: string,
+    protocolLogger?: ProviderProtocolLogger,
+  ): OpencodeApi {
     return new OpencodeApi(
-      { baseUrl: this.baseUrl, password: this.password, signal: this.exitSignal },
+      {
+        baseUrl: this.baseUrl,
+        password: this.password,
+        signal: this.exitSignal,
+        secrets: this.secrets,
+      },
       directory,
-      this.transport,
+      {
+        ...this.transport,
+        ...(protocolLogger ? { protocolLogger } : {}),
+      },
     );
   }
 
   stop(): Promise<void> {
-    this.#stopPromise ??= this.exitSignal.aborted
-      ? Promise.resolve()
-      : this.#process.terminate(5_000).catch(async (error: unknown) => {
-          if (!this.exitSignal.aborted) throw error;
-        });
+    this.#stopPromise ??= (async () => {
+      try {
+        if (!this.exitSignal.aborted) {
+          await this.#process.terminate(5_000).catch((error: unknown) => {
+            if (!this.exitSignal.aborted) throw error;
+          });
+        }
+      } finally {
+        await this.#forgetLedger?.();
+      }
+    })();
     return this.#stopPromise;
   }
 
@@ -262,26 +399,24 @@ export class OpencodeServer {
     }
   }
 
-  async #readStderr(): Promise<void> {
-    const decoder = new StringDecoder();
-    try {
-      for await (const chunk of this.#process.stderr) {
-        this.#tail = (this.#tail + decoder.write(chunk)).slice(-tailBytes);
-      }
-    } catch {
-      // The exit signal reports the process failure.
-    }
-  }
-
-  #diagnosticTail(): string {
-    return (
-      redactOpencode(this.#tail, this.secrets)
-        .trim()
-        .split(/\r?\n/u)
-        .findLast(Boolean)
-        ?.slice(0, 2_000) ?? ""
+  #diagnosticTail(
+    fullTail = redactOpencode(this.#stderrCollector.tail(4_000), this.secrets),
+  ): string {
+    const lines = fullTail
+      .trim()
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const meaningful = lines.filter(
+      (line) => !/^opensteer-process-supervisor:\s*target stopped:/iu.test(line),
     );
+    const selected = meaningful.length > 0 ? meaningful : lines;
+    return selected.slice(-5).join(" | ").slice(0, 2_000);
   }
 }
 
-export type RunningOpencodeServer = Awaited<ReturnType<typeof OpencodeServer.start>>;
+export type RunningOpencodeServer = OpencodeServer & {
+  readonly baseUrl: URL;
+  readonly version: string;
+  readonly capabilities: OpencodeServerCapabilities;
+};

@@ -85,6 +85,74 @@ async function pathKey(target: string): Promise<string> {
   return sep === "\\" ? canonical.toLowerCase() : canonical;
 }
 
+/**
+ * Checks whether an existing native Antigravity session belongs to `cwd`
+ * (`true` = matches, `false` = belongs to another workspace, `undefined` = unknown).
+ * When `some` is true (resume check), any matching workspace URI counts as owned;
+ * when `some` is false (cleanup check), every workspace URI must match `cwd`.
+ */
+async function sessionWorkspaceMatches(input: {
+  readonly cwd: string;
+  readonly profileDirectory: string;
+  readonly sessionId: string;
+  readonly some: boolean;
+}): Promise<boolean | undefined> {
+  const root = await antigravityProfileRoot(input.profileDirectory);
+  if (!root) return undefined;
+  const metaEntry = await antigravityManagedPath(
+    root,
+    ["antigravity-acp", "conversations", `${input.sessionId}.meta`],
+    "file",
+  );
+  if (metaEntry) {
+    try {
+      const metadata = SessionMetadataSchema.parse(
+        JSON.parse(await readFile(metaEntry.path, "utf8")),
+      );
+      return (await pathKey(metadata.cwd)) === (await pathKey(input.cwd));
+    } catch {
+      return undefined;
+    }
+  }
+  const databaseFile = await antigravityManagedPath(
+    root,
+    ["antigravity-acp", "conversations", `${input.sessionId}.db`],
+    "file",
+  );
+  if (!databaseFile) return undefined;
+  const workspacePaths = readDatabaseWorkspacePaths(databaseFile.path, input.sessionId);
+  if (!workspacePaths || workspacePaths.length === 0) return undefined;
+  const expectedCwd = await pathKey(input.cwd);
+  for (const workspacePath of workspacePaths) {
+    const matches = (await pathKey(workspacePath)) === expectedCwd;
+    if (matches === input.some) return matches;
+  }
+  return !input.some;
+}
+
+/**
+ * Returns `true` only when the session's `.meta` sidecar or SQLite
+ * `trajectory_metadata_blob` proves it belongs to a different workspace than `cwd`.
+ * Calling this before `session/resume` avoids Antigravity rejecting cross-workspace
+ * resumes with `Request contains an invalid argument.` (`INVALID_ARGUMENT`).
+ */
+export async function antigravitySessionBelongsToOtherWorkspace(input: {
+  readonly cwd: string;
+  readonly profileDirectory: string | undefined;
+  readonly sessionId: string;
+}): Promise<boolean> {
+  if (!input.profileDirectory || !isNativeAntigravitySessionId(input.sessionId)) {
+    return false;
+  }
+  const matches = await sessionWorkspaceMatches({
+    cwd: input.cwd,
+    profileDirectory: input.profileDirectory,
+    sessionId: input.sessionId,
+    some: true,
+  }).catch(() => undefined);
+  return matches === false;
+}
+
 /** Removes only the temporary conversation whose metadata proves our scratch cwd owns it. */
 export async function removeTemporaryAntigravitySession(input: {
   readonly cwd: string;

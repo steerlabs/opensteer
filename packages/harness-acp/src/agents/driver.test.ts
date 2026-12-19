@@ -186,9 +186,8 @@ const configOptions=[option("model","first",["first","other"]),option("effortLev
 if(native)configOptions.push(option("mode","ask",["ask","auto","full-access"]));
 createInterface({input:process.stdin}).on("line",line=>{
  const {method,id,params,result}=JSON.parse(line);
- if(id==="permission"&&steerId)send({id:steerId,result:{stopReason:"end_turn"}});
  if(id==="permission")return result?.outcome?.optionId==="once"
-  ?send({id:promptId,result:{stopReason:"end_turn"}})
+  ?update({sessionUpdate:"agent_message_chunk",messageId:"msg-approved",content:{type:"text",text:"approved"}})
   :send({id:promptId,error:{code:-32603,message:"unexpected permission response"}});
  if (id==="challenge") return result.action==="accept"?send({id:loginId,result:{}}):send({id:loginId,error:{code:-32000,message:"cancelled"}});
  const reply=result=>send({id,result});
@@ -219,12 +218,16 @@ createInterface({input:process.stdin}).on("line",line=>{
  if(method==="_session/steer"){
     if(typeof params.message!=="string"||!params.message.includes("adjust"))return reply({queued:false});
     update({sessionUpdate:"session_info_update",_meta:{kiro:{kind:"steering_injected",messageId:"followup"}}});
-    return reply({queued:true,messageId:"followup"});
+    reply({queued:true,messageId:"followup"});
+    if(promptId){const p=promptId;promptId=undefined;setTimeout(()=>send({id:p,result:{stopReason:"end_turn"}}),10);}
+    return;
  }
  if(method==="session/prompt"){
     if(native&&params._meta?.fx?.steer===true){
       appendFileSync("steer.jsonl",JSON.stringify(params)+"\\n");
       steerId=id;
+      if(promptId){const p=promptId;promptId=undefined;send({id:p,result:{stopReason:"cancelled"}});}
+      setTimeout(()=>send({id:steerId,result:{stopReason:"end_turn"}}),10);
       return;
     }
     appendFileSync("prompts.jsonl",JSON.stringify(params)+"\\n");
@@ -375,20 +378,30 @@ console.log(JSON.stringify({modes:process.env.FX_HOME && ${full}?[{id:"full-acce
         expect(adapter).not.toHaveProperty("workerEngine");
         const session = await adapter.startSession(sessionContext);
         const events: HarnessEvent[] = [];
+        let steered = false;
         const observe = (async () => {
           for await (const event of session.events) {
             events.push(event);
             if (event.type === "request.opened") {
-              try {
-                await session.steer!({
-                  input: { ...turn().inputs[0]!, content: [{ type: "text", text: "adjust" }] },
-                });
-              } finally {
-                await session.resolveRequest(event.data.request.id, {
-                  kind: "choice",
-                  optionId: "once",
-                });
-              }
+              // Steering is disallowed while an approval request is pending.
+              await expect(
+                session.steer!({
+                  input: { ...turn().inputs[0]!, content: [{ type: "text", text: "blocked" }] },
+                }),
+              ).rejects.toMatchObject({ code: "conflict" });
+              await session.resolveRequest(event.data.request.id, {
+                kind: "choice",
+                optionId: "once",
+              });
+            } else if (
+              !steered &&
+              event.type === "assistant.delta" &&
+              event.data.text === "approved"
+            ) {
+              steered = true;
+              await session.steer!({
+                input: { ...turn().inputs[0]!, content: [{ type: "text", text: "adjust" }] },
+              });
             }
           }
         })();
@@ -887,27 +900,66 @@ setTimeout(()=>{},10000);
       await expect(auth.result).resolves.toMatchObject({ status: "failed" });
     },
   );
-  it("offers only authenticated fx backends and uses the selected provider before initialization", async () => {
+  it("offers only authenticated fx backends as models while exposing signed-out sub-providers and auto/speed options", async () => {
     const profile = join(dir, ".fx");
     await mkdir(profile);
     await writeFile(join(profile, "settings.json"), JSON.stringify({ providers: { local: {} } }));
     const launch = { executable: "fx", args: ["acp"], cwd: dir, environment: { HOME: dir } };
-    const models = await fxCatalog(launch, inspection.signal, async (options, args) => {
+    const result = await fxCatalog(launch, inspection.signal, async (options, args) => {
       const provider = options.environment.FX_PROVIDER;
-      if (args[0] === "status")
-        return { auth: provider === "local" || provider === "google" ? "signed-in" : "missing" };
+      if (args[0] === "status") {
+        return {
+          auth: provider === "local" || provider === "google" ? "signed-in" : "missing",
+          effort: "auto",
+        };
+      }
       return {
         ids: ["a/b", "a/b"],
-        models: [{ id: "a/b", name: "Model", efforts: ["low", "high"] }],
+        models: [{ id: "a/b", name: "Model", efforts: ["low", "high"], fast: true }],
       };
     });
-    expect(models?.map((m) => HarnessModelDescriptorSchema.parse(m).modelId)).toEqual([
+    expect(result.authenticated).toBe(true);
+    expect(result.models.map((m) => HarnessModelDescriptorSchema.parse(m).modelId)).toEqual([
       "google/a/b",
       "local/a/b",
     ]);
-    expect(models?.map((m) => m.isDefault)).toEqual([true, false]);
-    expect(models?.[0]?.options).toMatchObject([
-      { id: "effort", values: [{ value: "low" }, { value: "high" }] },
+    expect(result.models.map((m) => m.displayName)).toEqual(["Model", "Model"]);
+    expect(result.models.map((m) => m.subProviderId)).toEqual(["google", "local"]);
+    expect(result.models.map((m) => m.isDefault)).toEqual([true, false]);
+    expect(result.defaultAlias).toEqual({
+      label: "Default (Model)",
+      modelId: "google/a/b",
+      providerId: "fx",
+    });
+    expect(result.subProviders).toEqual(
+      expect.arrayContaining([
+        { id: "google", label: "Google" },
+        { id: "local", label: "Local" },
+        expect.objectContaining({
+          id: "gateway",
+          label: "Vercel AI Gateway",
+          unavailableReason: expect.stringContaining("fx login"),
+        }),
+      ]),
+    );
+    expect(result.models[0]?.options).toMatchObject([
+      {
+        defaultValue: "auto",
+        id: "effort",
+        values: [
+          { label: "Auto", value: "auto" },
+          { label: "Low", value: "low" },
+          { label: "High", value: "high" },
+        ],
+      },
+      {
+        defaultValue: "standard",
+        id: "speed",
+        values: [
+          { label: "Standard", value: "standard" },
+          { label: "Fast", value: "fast" },
+        ],
+      },
     ]);
     const selected = ModelSelectionSchema.parse({
       providerId: "fx",
@@ -919,6 +971,124 @@ setTimeout(()=>{},10000);
       FX_PROVIDER: "local",
       FX_MODEL: "a/b",
     });
+  });
+  it("reports fx CLI probe errors as transient errors instead of sign-out, omits unadvertised effort, strips gateway prefixes, and skips >120-char aliases", async () => {
+    const launch = { executable: "fx", args: ["acp"], cwd: dir, environment: { HOME: dir } };
+    const failed = await fxCatalog(launch, inspection.signal, async () => ({
+      ok: false,
+      kind: "command-failed",
+      code: 1,
+      detail: "connection reset",
+    }));
+    expect(failed.authenticated).toBe(false);
+    expect(failed.probeError).toContain("connection reset");
+
+    const longNativeId = `provider/${"x".repeat(125)}`;
+    const parsed = await fxCatalog(launch, inspection.signal, async (options, args) => {
+      const provider = options.environment.FX_PROVIDER;
+      if (args[0] === "status") {
+        if (provider === "grok") {
+          return { ok: false, kind: "command-failed", code: 1, detail: "unknown provider: grok" };
+        }
+        return {
+          ok: true,
+          value: { auth: !provider || provider === "gateway" ? "signed-in" : "missing" },
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          ids: [longNativeId],
+          models: [{ id: longNativeId, name: "gateway · Claude Opus 4.7" }],
+        },
+      };
+    });
+    expect(parsed.probeError).toBeUndefined();
+    expect(parsed.authenticated).toBe(true);
+    expect(parsed.subProviders.some((sp) => sp.id === "grok")).toBe(false);
+    const model = HarnessModelDescriptorSchema.parse(parsed.models[0]);
+    expect(model.displayName).toBe("Claude Opus 4.7");
+    expect(model.options).toEqual([]);
+    expect(model.aliases).toBeUndefined();
+  });
+  it("configures fx speed options (fast, ultrafast, and resetting resumed fast sessions to standard)", async () => {
+    const calls: unknown[] = [];
+    const snapshot = {
+      sessionId: "s",
+      metadata: {},
+      configOptions: [
+        {
+          id: "mode",
+          name: "Mode",
+          type: "select" as const,
+          currentValue: "ask",
+          options: [{ value: "ask", label: "Ask" }],
+        },
+        {
+          id: "effort",
+          name: "Reasoning effort",
+          type: "select" as const,
+          currentValue: "auto",
+          options: [
+            { value: "auto", label: "Auto" },
+            { value: "high", label: "High" },
+          ],
+        },
+        {
+          id: "speed",
+          name: "Speed",
+          type: "select" as const,
+          currentValue: "standard",
+          options: [
+            { value: "standard", label: "Standard" },
+            { value: "fast", label: "Fast" },
+            { value: "ultrafast", label: "Ultra Fast" },
+          ],
+        },
+      ],
+    };
+    let liveOptions = snapshot.configOptions;
+    const client = {
+      setConfigOption: async (_sessionId: string, option: { id: string; value: unknown }) => {
+        calls.push([option.id, option.value]);
+        return liveOptions;
+      },
+      setModel: async () => undefined,
+      setMode: async () => undefined,
+    } as unknown as Parameters<typeof configureAgent>[1];
+    const run = context();
+    const fastRun: HarnessSessionContext = {
+      ...run,
+      accessMode: "approval-required",
+      modelSelection: ModelSelectionSchema.parse({
+        providerId: "fx",
+        modelId: "gateway/claude-opus-4-7",
+        nativeModelId: "claude-opus-4-7",
+        options: { effort: "auto", speed: "fast" },
+      }),
+    };
+    await configureAgent("fx", client, snapshot, fastRun, run.signal);
+    expect(calls).toContainEqual(["speed", "fast"]);
+
+    // When resuming a previously Fast session with default Standard (omitted from options),
+    // configureAgent explicitly writes "standard" so the prior Fast override does not stick.
+    calls.length = 0;
+    liveOptions = snapshot.configOptions.map((o) =>
+      o.id === "speed" ? { ...o, currentValue: "fast" } : o,
+    );
+    const resumedFastSnapshot = { ...snapshot, configOptions: liveOptions };
+    const resetRun: HarnessSessionContext = {
+      ...run,
+      accessMode: "approval-required",
+      modelSelection: ModelSelectionSchema.parse({
+        providerId: "fx",
+        modelId: "gateway/claude-opus-4-7",
+        nativeModelId: "claude-opus-4-7",
+        options: {},
+      }),
+    };
+    await configureAgent("fx", client, resumedFastSnapshot, resetRun, run.signal);
+    expect(calls).toContainEqual(["speed", "standard"]);
   });
   it("honors fx permission overrides and Kiro agent selection before applying model and effort", async () => {
     const calls: unknown[] = [];

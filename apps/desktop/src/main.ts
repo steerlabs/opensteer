@@ -769,7 +769,12 @@ async function runDesktop(
     });
   }
   const resourcesDirectory = path.dirname(loaded.config.personal.releaseDirectory);
-  const personalUserEnvironment = new NativePersonalUserEnvironment();
+  const personalUserEnvironment = new NativePersonalUserEnvironment({
+    cachePath: path.join(loaded.config.dataDirectory, "shell-environment-cache.json"),
+    onUpdated: (env) => {
+      telemetry.applyEnvironment(env);
+    },
+  });
   void personalUserEnvironment.resolve().then(
     (env) => {
       telemetry.applyEnvironment(env);

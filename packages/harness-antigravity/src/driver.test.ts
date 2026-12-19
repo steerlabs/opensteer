@@ -81,25 +81,25 @@ describe("Antigravity ACP policy", () => {
   ] as const)("checks %s credentials before offering workers", (source, allowed) => {
     expect(workerEligibility(antigravitySource(source).authKind).allowed).toBe(allowed);
   });
-  it("uses Opensteer identity, native prompt steering on ACP v1, read-only files, resume, and explicit access-mode mappings", () => {
+  it("uses Opensteer identity, native prompt steering on ACP v1, read-only files, resume, and remapped access-mode defaults", () => {
     expect(antigravityHarnessCapabilities.steering).toBe(true);
     expect(antigravityHarnessCapabilities.messageAttachments?.nativeImages?.steering).toBe(true);
     const policyV1 = antigravitySessionPolicy(1);
     expect(policyV1).toMatchObject({
+      acceptsUnadvertisedHttpMcp: true,
       accessModeIds: {
         "approval-required": "default",
-        "auto-accept-edits": "auto_edit",
+        "auto-accept-edits": "default",
         auto: "auto",
-        "full-access": "yolo",
+        "full-access": "default",
       },
-      cancel: { behavior: "wait-for-prompt" },
+      cancel: { behavior: "wait-for-prompt", timeoutMs: 15_000 },
       clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
       clientInfo: { name: "opensteer", version: "0.0.0" },
       eagerAuthentication: true,
+      inactivityTimeoutMs: 15 * 60_000,
       model: {
-        effortCategory: "thought_level",
-        effortOptionId: "effort",
-        type: "config-options",
+        type: "discovered",
       },
       resume: { method: "resume", suppressReplay: false },
       steering: "prompt",
@@ -591,7 +591,7 @@ describe("Antigravity in-turn provider failures", () => {
     });
   });
 
-  it("uses only this session's block to classify a prompt RPC error", () => {
+  it("uses only this session's block to classify a prompt RPC error and preserves unrecognized error text", () => {
     const foreign = [
       "received model response error: Error 429, Message: foreign quota, Status: RESOURCE_EXHAUSTED, Details: []",
       "Antigravity SDK error processing prompt for session 22222222-2222-4222-8222-222222222222",
@@ -603,7 +603,7 @@ describe("Antigravity in-turn provider failures", () => {
         providerSessionReference: "11111111-1111-4111-8111-111111111111",
         stderrTail: foreign,
       }),
-    ).toMatchObject({ code: "harness_error", message: "Antigravity could not continue" });
+    ).toMatchObject({ code: "harness_error", message: "prompt RPC failed" });
   });
 
   it("does not let a block closed before the prompt fail the turn", async () => {

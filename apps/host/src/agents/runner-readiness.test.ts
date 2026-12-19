@@ -74,6 +74,7 @@ describe("Runner catalog readiness connection fencing", () => {
       {
         ...catalogs[0]!,
         status: "authentication-required",
+        subProviders: [],
         detail: "Sign in",
         models: [],
       },

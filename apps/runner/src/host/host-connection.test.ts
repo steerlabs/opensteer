@@ -2722,6 +2722,121 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     },
   );
 
+  it.each([false, true] as const)(
+    "gates catalog v2 wire fields on host.challenge harnessCatalogV2 (%s)",
+    async (harnessCatalogV2) => {
+      const host = await fakeAgentsHost(harnessCatalogV2 ? { harnessCatalogV2: true } : {});
+      const runner = engineRecheckRunner(host.url, () => true);
+      const driverKind = HarnessIdSchema.parse("fx");
+      const harness = {
+        config: {},
+        driverKind,
+        id: createId("harnessInstance"),
+        name: "fx",
+        runtimeRevision: 1,
+        sourceId: "ambient",
+        stateKind: "ambient" as const,
+      };
+      vi.spyOn(runner.runtime, "inspectHarnesses").mockResolvedValue([
+        HarnessInstanceCatalogSchema.parse({
+          completeness: "partial",
+          connections: [
+            {
+              authKind: "subscription",
+              connectionSlot: "primary",
+              label: "fx",
+              status: "connected",
+            },
+          ],
+          continuationIdentity: {
+            continuationKey: `runner:v1:${"b".repeat(43)}`,
+            driverKind,
+          },
+          defaultAlias: {
+            label: "Default (Claude Opus 5.5)",
+            modelId: "gateway/anthropic/claude-opus-5.5",
+            providerId: "anthropic",
+          },
+          driverKind,
+          harnessInstanceId: harness.id,
+          models: [
+            {
+              acceptsImages: true,
+              aliases: ["opus"],
+              displayName: "Claude Opus 5.5",
+              isDefault: true,
+              isLegacy: false,
+              modelId: "gateway/anthropic/claude-opus-5.5",
+              options: [],
+              providerId: "anthropic",
+              releasedAt: "2026-12-01",
+              shortName: "Opus 5.5",
+              subProviderId: "gateway",
+            },
+          ],
+          setupMethods: [],
+          status: "ready",
+          subProviders: [{ id: "gateway", label: "AI Gateway" }],
+          updateRequiredModels: [
+            {
+              displayName: "Future Model",
+              minVersion: "2.0.0",
+              modelId: "future-1",
+              providerId: "anthropic",
+              reason: "Update fx to 2.0.0",
+            },
+          ],
+        }),
+      ]);
+      const abort = new AbortController();
+      const running = runner.connection.run(abort.signal);
+      try {
+        await host.until(() => host.attaches.length === 1, "the Runner attachment");
+        host.send(1, {
+          harnesses: [harness],
+          requestId: "catalog-v2-compat",
+          type: "host.inspect-harnesses",
+        });
+        await host.until(
+          () => host.rawCatalogs.some((response) => response.requestId === "catalog-v2-compat"),
+          "the raw catalog response",
+        );
+        const rawReply = host.rawCatalogs.find(
+          (response) => response.requestId === "catalog-v2-compat",
+        )!;
+        const rawCatalog = (rawReply.catalogs as Record<string, unknown>[])[0]!;
+        const rawModel = (rawCatalog.models as Record<string, unknown>[])[0]!;
+        if (harnessCatalogV2) {
+          expect(rawCatalog.completeness).toBe("partial");
+          expect(rawCatalog.defaultAlias).toBeDefined();
+          expect(rawCatalog.subProviders).toEqual([{ id: "gateway", label: "AI Gateway" }]);
+          expect(rawCatalog.updateRequiredModels).toHaveLength(1);
+          expect(rawModel.aliases).toEqual(["opus"]);
+          expect(rawModel.shortName).toBe("Opus 5.5");
+          expect(rawModel.subProviderId).toBe("gateway");
+          expect(rawModel.releasedAt).toBe("2026-12-01");
+          expect(rawModel.isLegacy).toBe(false);
+        } else {
+          expect("completeness" in rawCatalog).toBe(false);
+          expect("defaultAlias" in rawCatalog).toBe(false);
+          expect("subProviders" in rawCatalog).toBe(false);
+          expect("updateRequiredModels" in rawCatalog).toBe(false);
+          expect("aliases" in rawModel).toBe(false);
+          expect("shortName" in rawModel).toBe(false);
+          expect("subProviderId" in rawModel).toBe(false);
+          expect("releasedAt" in rawModel).toBe(false);
+          expect("isLegacy" in rawModel).toBe(false);
+        }
+        expect(runner.errors).toEqual([]);
+      } finally {
+        abort.abort(new Error("test complete"));
+        await running;
+        await runner.runtime.close();
+        await host.close();
+      }
+    },
+  );
+
   it("abandons a capability probe on socket close and negotiates again on reconnect", async () => {
     const host = await fakeAgentsHost();
     const runner = engineRecheckRunner(host.url, () => true);
@@ -3647,6 +3762,7 @@ async function fakeAgentsHost(
     | {
         readonly agentHome?: string;
         readonly harnessCatalogReconciled?: true;
+        readonly harnessCatalogV2?: true;
         readonly harnessDriverUpdates?: true;
         readonly legacyAgentHome?: string;
         readonly usageWindowProviderIds?: true;
@@ -3677,6 +3793,7 @@ async function fakeAgentsHost(
   const advertisedCapabilities: (readonly string[])[] = [];
   const agentsModules: unknown[] = [];
   const catalogs: Extract<RunnerToHostMessage, { type: "runner.harness-catalog" }>[] = [];
+  const rawCatalogs: Record<string, unknown>[] = [];
   const invalidations: string[] = [];
   const settingsReports: Extract<RunnerToHostMessage, { type: "runner.settings.report" }>[] = [];
   const instructionsReports: Extract<
@@ -3716,6 +3833,7 @@ async function fakeAgentsHost(
         runEventsVersion: 2,
         ...(options.usageWindowProviderIds ? { usageWindowProviderIds: true } : {}),
         ...(options.harnessCatalogReconciled ? { harnessCatalogReconciled: true } : {}),
+        ...(options.harnessCatalogV2 ? { harnessCatalogV2: true } : {}),
         ...(options.catalogSignInAge ? { catalogSignInAge: true } : {}),
         ...(options.harnessDriverUpdates ? { harnessDriverUpdates: true } : {}),
         type: "host.challenge",
@@ -3723,7 +3841,8 @@ async function fakeAgentsHost(
     );
     let capabilities: readonly string[] = [];
     socket.on("message", (raw) => {
-      const decoded = RunnerToHostMessageSchema.safeParse(JSON.parse(raw.toString("utf8")));
+      const parsedJson = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
+      const decoded = RunnerToHostMessageSchema.safeParse(parsedJson);
       if (!decoded.success) {
         rejected.reject(decoded.error);
         socket.close(1002, "Unsupported Runner frame");
@@ -3770,6 +3889,7 @@ async function fakeAgentsHost(
         driverUpdates.push(message);
       } else if (message.type === "runner.harness-catalog") {
         catalogs.push(message);
+        rawCatalogs.push(parsedJson);
       } else if (message.type === "runner.harness-catalog-invalidated") {
         invalidations.push(message.harnessInstanceId);
       } else if (message.type === "runner.settings.report") {
@@ -3787,6 +3907,7 @@ async function fakeAgentsHost(
     driverUpdates,
     invalidations,
     catalogs,
+    rawCatalogs,
     settingsReports,
     instructionsReports,
     attaches,

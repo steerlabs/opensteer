@@ -11,7 +11,7 @@ import {
   type RequestedSignIn,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
-import type { TabId } from "@opensteer/core";
+import type { HarnessAccentColor, TabId } from "@opensteer/core";
 import type { HarnessSetupMethod, HostApiCommandInput } from "@opensteer/protocol";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo } from "react-native";
@@ -176,19 +176,27 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
     const askForSource = () =>
       setOpen({
         added: true,
-        choosing: { onContinue: (choice) => start(choice, null), sources: engine.sources },
+        choosing: {
+          onContinue: (choice, accentColor) => start(choice, null, accentColor),
+          sources: engine.sources,
+        },
         flow: null,
         key,
         otherSources: null,
         title,
         whereLabel: environment.name,
       });
-    const start = (choice: AddAccountChoice, otherSources: (() => void) | null) =>
+    const start = (
+      choice: AddAccountChoice,
+      otherSources: (() => void) | null,
+      accentColor: HarnessAccentColor | null = null,
+    ) =>
       begin(
         key,
         {
           kind: "create",
           request: accountCreateRequest({
+            accentColor,
             choice,
             driverKind: engine.driverKind,
             engineName: engine.engineName,

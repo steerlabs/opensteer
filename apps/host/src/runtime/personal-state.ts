@@ -75,11 +75,15 @@ export async function initializePersonalState(
           ? await rebindPersonalAgentHome(tx, folder)
           : await initializePersonalSettings(tx, ownerId, folder)
       ) {
-        // The browser kinds answered "not ready" until now, so their readers read again.
+        // The browser, machine, and engine kinds answered empty/"not ready" until
+        // personalSettings established the owner, so their readers must read again.
         for (const kind of [
           "settings",
           "identity",
           "owner-profile",
+          "environment",
+          "harness",
+          "harness-catalog",
           "browser-availability",
           "browser-placement",
           "browser-home",

@@ -96,7 +96,7 @@ export async function agentSignIn(
       if (!method) throw new Error("This sign-in method is no longer offered by the agent.");
       authenticating = true;
       try {
-        await client.authenticate(method.id, signal);
+        await client.authenticate(method.id, signal, { timeoutMs: 5 * 60_000 });
         signal.throwIfAborted();
         return { status: "ready" as const };
       } finally {

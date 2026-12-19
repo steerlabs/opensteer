@@ -1756,7 +1756,9 @@ export class RunnerRegistry {
     const cached = this.#byEnvironment
       .get(environmentId)
       ?.catalogCache.get(catalog.harnessInstanceId);
-    return (catalog.status === "error" || catalog.status === "unavailable") &&
+    return (catalog.status === "error" ||
+      catalog.status === "unavailable" ||
+      catalog.status === "authentication-required") &&
       cached?.catalog.status === catalog.status
       ? cached.expiresAt
       : undefined;
@@ -1765,7 +1767,9 @@ export class RunnerRegistry {
   resetHarnessCatalogBackoff(environmentId: EnvironmentId, id: HarnessInstanceId): void {
     const cache = this.#byEnvironment.get(environmentId)?.catalogCache;
     const status = cache?.get(id)?.catalog.status;
-    if (status === "error" || status === "unavailable") cache?.delete(id);
+    if (status === "error" || status === "unavailable" || status === "authentication-required") {
+      cache?.delete(id);
+    }
   }
 
   #cachedCatalog(
@@ -1775,9 +1779,7 @@ export class RunnerRegistry {
     const cached = connection.catalogCache.get(harness.id);
     return cached &&
       cached.catalog.status !== "preparing" &&
-      // A clock cannot sign an account in. Keep that answer until an explicit
-      // refresh, profile revision, authentication action or Runner invalidation.
-      (cached.catalog.status === "authentication-required" || cached.expiresAt > this.#now()) &&
+      cached.expiresAt > this.#now() &&
       cached.fingerprint === catalogFingerprint([harness])
       ? cached.catalog
       : undefined;
@@ -1957,12 +1959,22 @@ export class RunnerRegistry {
           (catalog.status === "error" || catalog.status === "unavailable") &&
           cached?.catalog.status === catalog.status &&
           cached.fingerprint === definitionFingerprint;
+        const repeatedAuthRequired =
+          catalog.status === "authentication-required" &&
+          cached?.catalog.status === "authentication-required" &&
+          cached.fingerprint === definitionFingerprint;
+        const authRetryBaseMs = 2 * 60_000;
+        const authRetryMaxMs = 10 * 60_000;
         const ttlMs =
           catalog.status === "ready"
             ? readyHarnessCatalogCacheTtlMs
-            : repeatedFailure
-              ? Math.min(maximumHarnessCatalogRetryMs, cached.ttlMs * 2)
-              : unsettledHarnessCatalogCacheTtlMs;
+            : catalog.status === "authentication-required"
+              ? repeatedAuthRequired
+                ? Math.min(authRetryMaxMs, cached.ttlMs * 2)
+                : authRetryBaseMs
+              : repeatedFailure
+                ? Math.min(maximumHarnessCatalogRetryMs, cached.ttlMs * 2)
+                : unsettledHarnessCatalogCacheTtlMs;
         connection.catalogCache.set(catalog.harnessInstanceId, {
           catalog,
           expiresAt: now + ttlMs,

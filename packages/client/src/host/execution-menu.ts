@@ -1,9 +1,16 @@
+import type { HarnessAccentColor, ModelPreferenceEntry } from "@opensteer/core";
+import type {
+  HarnessCatalogCompleteness,
+  HarnessSubProvider,
+  HarnessUpdateRequiredModel,
+} from "@opensteer/protocol";
 import { usageLimitReached } from "./usage-notice.js";
 import type { ExecutionSelection } from "./execution-preferences.js";
 import {
   accountStatus,
   executionEngines,
   findRoute,
+  matchesModelPreference,
   placementAccountDetail,
   placementAccountTitle,
   placementForSelection,
@@ -15,14 +22,20 @@ import {
   type ExecutionRoute,
   type ExecutionStatus,
 } from "./model-catalog.js";
+import { isModelNew } from "./model-search.js";
 import { modelSettings, type ModelSetting } from "./model-options.js";
+import { groupModelsBySubProvider, splitLegacyModels } from "./sub-providers.js";
 import { automaticallyRunnable, type ThreadPlacementOption } from "./thread-placement.js";
 
+/** Sentinel `browsing` key for the Favorites rail tab in the model picker. */
+export const FAVORITES_BROWSER_ID = "__favorites__";
+
 /**
- * The execution menu every client draws: the person's AIs (a side list on a
- * wide screen, a row of chips on a narrow one), the models of the one being
- * looked at, and the settings of the model in force. Looking at another AI
- * changes nothing; only picking a model does.
+ * The execution menu every client draws: Favorites + the person's AIs (a side
+ * list on a wide screen, a row of chips on a narrow one), the models of the
+ * one being looked at (grouped by sub-provider with a collapsible Legacy fold),
+ * and the settings of the model in force. Looking at another AI changes
+ * nothing; only picking a model does.
  */
 
 export interface ExecutionMenuEngine {
@@ -33,15 +46,119 @@ export interface ExecutionMenuEngine {
   readonly note: string | null;
   /** The AI the choice in force runs on. */
   readonly inUse: boolean;
+  /** Accent color of the primary/active account of this engine, when set. */
+  readonly accentColor: HarnessAccentColor | null;
+  readonly accountCount: number;
+  readonly readyAccountCount: number;
+  /** True when the engine's ready account(s) reported a provider auth refusal and need sign-in. */
+  readonly reportedSignedOut: boolean;
+}
+
+export interface BlockedPlacementRecovery {
+  /** Which control is actually actionable right now: never offers Refresh on disconnected/disabled/unpermitted computers. */
+  readonly kind: "sign-in" | "refresh" | "info";
+  readonly label: string | null;
+  readonly detail: string;
+  readonly computerName: string;
+}
+
+/**
+ * Classifies what a person can actually do for a blocked account in the picker
+ * (shared across Web and Mobile so disconnected, disabled, missing, or
+ * non-manageable computers never show a futile Refresh button).
+ */
+export function blockedPlacementRecovery(
+  placement: ThreadPlacementOption | null | undefined,
+): BlockedPlacementRecovery | null {
+  if (!placement || placement.available) return null;
+  const computerName = placement.whereLabel;
+  switch (placement.availability) {
+    case "disconnected":
+    case "disabled":
+    case "missing":
+      return {
+        computerName,
+        detail: placement.detail,
+        kind: "info",
+        label: null,
+      };
+    case "authentication-required":
+      if (placement.setupAvailable && placement.harnessAuthenticationAllowed) {
+        return {
+          computerName,
+          detail: placement.detail,
+          kind: "sign-in",
+          label: "Sign in",
+        };
+      }
+      if (placement.harnessAuthenticationAllowed) {
+        return {
+          computerName,
+          detail: placement.detail,
+          kind: "refresh",
+          label: "Check again",
+        };
+      }
+      return {
+        computerName,
+        detail: placement.detail,
+        kind: "info",
+        label: null,
+      };
+    case "unavailable":
+    case "preparing":
+    case "runtime-check":
+      if (placement.harnessAuthenticationAllowed) {
+        return {
+          computerName,
+          detail: placement.detail,
+          kind: "refresh",
+          label: "Try again",
+        };
+      }
+      return {
+        computerName,
+        detail: placement.detail,
+        kind: "info",
+        label: null,
+      };
+    default:
+      return null;
+  }
 }
 
 export interface ExecutionMenuModel {
   readonly key: string;
   readonly route: ExecutionRoute;
   readonly name: string;
-  /** What the model is for, as its engine describes it; for a search result, where it runs. */
+  readonly shortName: string | null;
+  /** What the model is for, as its engine describes it; for a search/favorite result, where it runs. */
   readonly description: string | null;
   readonly checked: boolean;
+  readonly subProviderId: string | null;
+  readonly subProviderLabel: string | null;
+  readonly isFavorite: boolean;
+  readonly isLegacy: boolean;
+  readonly isNew: boolean;
+  readonly isDefault: boolean;
+  readonly isDefaultAlias: boolean;
+}
+
+export interface ExecutionMenuSubProviderGroup {
+  readonly subProvider: HarnessSubProvider;
+  readonly models: readonly ExecutionMenuModel[];
+  readonly legacyModels: readonly ExecutionMenuModel[];
+  readonly expanded: boolean;
+  readonly hasCurrent: boolean;
+  /** True when the sub-provider has no runnable models and reports an unavailableReason (e.g. signed out). */
+  readonly signedOut: boolean;
+}
+
+export interface ExecutionMenuFreshness {
+  readonly capturedAt: string | null;
+  readonly lastReadyAt: string | null;
+  readonly retained: boolean;
+  readonly completeness: HarnessCatalogCompleteness;
 }
 
 export interface ExecutionMenuInput {
@@ -49,9 +166,25 @@ export interface ExecutionMenuInput {
   readonly history: readonly ExecutionSelection[];
   /** The choice in force, whether or not it can run right now. */
   readonly selection: ExecutionSelection | null;
-  /** The AI being looked at; null for the one in use, else the first that can run. */
+  /** The AI being looked at (`driverKind` or `FAVORITES_BROWSER_ID`); null for the one in use, else the first that can run. */
   readonly browsing: string | null;
+  /** Optional explicit account ref when inspecting a specific account of the browsed engine. */
+  readonly browsingPlacement?: {
+    readonly environmentId: string;
+    readonly harnessInstanceId: string;
+  } | null;
   readonly query?: string;
+  readonly favorites?: readonly ModelPreferenceEntry[];
+  readonly hiddenModels?: readonly ModelPreferenceEntry[];
+  /** When true, expand legacy models (the "Show more" fold). */
+  readonly showLegacy?: boolean;
+  /**
+   * Explicit set of expanded sub-provider IDs for the browsed account.
+   * When omitted or null, auto-expands the active sub-provider (or all groups
+   * when there are 2 or fewer).
+   */
+  readonly expandedSubProviderIds?: ReadonlySet<string> | null;
+  readonly now?: number;
 }
 
 export interface ExecutionMenu {
@@ -60,14 +193,45 @@ export interface ExecutionMenu {
   /** AIs that cannot run right now, each saying why. */
   readonly unavailable: readonly ExecutionMenuEngine[];
   readonly browsed: ExecutionMenuEngine | null;
+  /** True when the Favorites rail tab is active. */
+  readonly browsingFavorites: boolean;
   /** The account whose models are listed. */
   readonly account: ThreadPlacementOption | null;
+  /** Every account of the browsed engine (for inline account switching when > 1). */
+  readonly engineAccounts: readonly ThreadPlacementOption[];
+  /** All non-hidden models of the browsed account (or favorites when browsing Favorites). */
   readonly models: readonly ExecutionMenuModel[];
+  /** Non-legacy models outside any sub-provider (or all non-legacy models when flat). */
+  readonly ungroupedModels: readonly ExecutionMenuModel[];
+  /** Legacy models outside any sub-provider. */
+  readonly ungroupedLegacyModels: readonly ExecutionMenuModel[];
+  /** Collapsible sub-provider sections (including signed-out sub-providers with login hints). */
+  readonly subProviderGroups: readonly ExecutionMenuSubProviderGroup[];
+  /** Legacy models outside sub-providers (plus grouped legacy models) folded behind "Show more". */
+  readonly legacyModels: readonly ExecutionMenuModel[];
+  readonly legacyCount: number;
+  /** All runnable favorited models across placements, in pinned order. */
+  readonly favorites: readonly ExecutionMenuModel[];
+  /** Models that require upgrading the engine CLI (kept cleanly separate from runnable models). */
+  readonly updateRequiredModels: readonly HarnessUpdateRequiredModel[];
+  /** Dynamic "Default (<model>)" alias when declared by the browsed account (e.g. fx, kiro). */
+  readonly defaultAlias: ExecutionMenuModel | null;
+  /** Freshness and retention status of the browsed account's catalog. */
+  readonly freshness: ExecutionMenuFreshness | null;
+  /** Flat ordered list of currently visible selectable rows (for virtualization & keyboard nav). */
+  readonly visibleItems: readonly ExecutionMenuModel[];
   /** The browsed AI has no account that can run: this one says why, and is the one to fix. */
   readonly blocked: ThreadPlacementOption | null;
+  /** Actionable recovery classification for `blocked`, honoring permissions and connection state. */
+  readonly blockedRecovery: BlockedPlacementRecovery | null;
+  /**
+   * True when the browsed ready account reported a provider auth refusal
+   * (`reportedSignedOut: true`), so picker and AI Settings stay in sync.
+   */
+  readonly accountNeedsSignIn: boolean;
   /** The route in force, when it can run. */
   readonly current: ExecutionRoute | null;
-  /** The settings of the route in force, while its own account is the one listed. */
+  /** The settings of the route in force, while its own account is the one listed (or in search/favorites). */
   readonly settings: readonly ModelSetting[];
   /** Every engine's matching models while searching; null otherwise. */
   readonly results: readonly ExecutionMenuModel[] | null;
@@ -75,67 +239,297 @@ export interface ExecutionMenu {
 
 export function executionMenu(input: ExecutionMenuInput): ExecutionMenu {
   const { history, placements, selection } = input;
+  const now = input.now ?? Date.now();
+  const favoriteEntries = input.favorites ?? [];
+  const hiddenEntries = input.hiddenModels ?? [];
+  const showLegacy = input.showLegacy === true;
   const engines = executionEngines(placements);
   const current = findRoute(placements, selection);
   const anchor = selection ? placementForSelection(placements, selection) : null;
-  const rows = engines.map((engine): ExecutionMenuEngine => ({
-    driverKind: engine.driverKind,
-    inUse: engine.driverKind === anchor?.driverKind,
-    name: engine.engineName,
-    note: engine.status === "ready" ? null : engineNote(engine),
-    status: engine.status,
-  }));
-  const browsedKind =
-    [input.browsing, anchor?.driverKind].find(
-      (kind) => kind != null && engines.some((engine) => engine.driverKind === kind),
-    ) ??
-    engines.find((engine) => engine.status === "ready")?.driverKind ??
-    engines[0]?.driverKind ??
-    null;
-  const engine = engines.find((candidate) => candidate.driverKind === browsedKind) ?? null;
-  const account = engine ? listedAccount(engine, anchor, history) : null;
+  const showWhere = spansWorkLocations(placements);
+
   const isCurrent = (route: ExecutionRoute) =>
     current !== null &&
     samePlacement(route.placement, current.placement) &&
     sameModel(route.model, current.model);
-  const row = (route: ExecutionRoute, description: string | null): ExecutionMenuModel => ({
-    checked: isCurrent(route),
+
+  const subProviderLabelMap = new Map<string, Map<string, string>>();
+  const subProviderLabelFor = (route: ExecutionRoute): string | null => {
+    const id = route.model.subProviderId;
+    if (!id) return null;
+    const pKey = `${route.placement.environmentId}/${route.placement.harnessInstanceId}`;
+    let map = subProviderLabelMap.get(pKey);
+    if (!map) {
+      map = new Map((route.placement.subProviders ?? []).map((sp) => [sp.id, sp.label]));
+      subProviderLabelMap.set(pKey, map);
+    }
+    return map.get(id) ?? id;
+  };
+
+  const toRow = (
+    route: ExecutionRoute,
+    description: string | null,
+    overrides?: {
+      readonly checked?: boolean;
+      readonly name?: string;
+      readonly isDefaultAlias?: boolean;
+    },
+  ): ExecutionMenuModel => ({
+    checked: overrides?.checked ?? isCurrent(route),
     description,
-    key: `${route.placement.environmentId}/${route.placement.harnessInstanceId}/${route.model.providerId}/${route.model.modelId}`,
-    name: route.model.displayName,
+    isDefault: route.model.isDefault === true,
+    isDefaultAlias: overrides?.isDefaultAlias === true,
+    isFavorite: matchesModelPreference(route, favoriteEntries),
+    isLegacy: route.model.isLegacy === true,
+    isNew: isModelNew(route.model.releasedAt, now),
+    key: `${overrides?.isDefaultAlias ? "default-alias:" : ""}${route.placement.environmentId}/${route.placement.harnessInstanceId}/${route.model.providerId}/${route.model.modelId}`,
+    name: overrides?.name ?? route.model.displayName,
     route,
+    shortName: route.model.shortName ?? null,
+    subProviderId: route.model.subProviderId ?? null,
+    subProviderLabel: subProviderLabelFor(route),
   });
-  const showWhere = spansWorkLocations(placements);
+
+  const routeOriginDescription = (route: ExecutionRoute): string => {
+    const sub = subProviderLabelFor(route);
+    return [
+      route.placement.engineName,
+      sub,
+      placementAccountTitle(route.placement) !== route.placement.engineName
+        ? placementAccountTitle(route.placement)
+        : null,
+      showWhere ? route.placement.whereLabel : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  };
+
+  // Resolve person-scoped favorites onto live runnable routes in pinned order.
+  const favorites: ExecutionMenuModel[] = [];
+  const seenFavoriteKeys = new Set<string>();
+  for (const fav of favoriteEntries) {
+    const matchingEngine = engines.find((e) => e.driverKind === fav.driverKind);
+    if (!matchingEngine) continue;
+    const preferredAccount = listedAccount(matchingEngine, anchor, history);
+    const orderedAccounts = preferredAccount
+      ? [
+          preferredAccount,
+          ...matchingEngine.accounts.filter((a) => !samePlacement(a, preferredAccount)),
+        ]
+      : matchingEngine.accounts;
+    for (const candidatePlacement of orderedAccounts) {
+      if (!candidatePlacement.available) continue;
+      const model = candidatePlacement.models.find(
+        (m) => m.providerId === fav.providerId && m.modelId === fav.modelId,
+      );
+      if (!model) continue;
+      const route: ExecutionRoute = { model, placement: candidatePlacement };
+      const row = toRow(route, routeOriginDescription(route));
+      if (!seenFavoriteKeys.has(row.key)) {
+        seenFavoriteKeys.add(row.key);
+        favorites.push(row);
+      }
+      break;
+    }
+  }
+
+  const rows = engines.map((engine): ExecutionMenuEngine => {
+    const primary = listedAccount(engine, anchor, history);
+    const readyAccounts = engine.accounts.filter((a) => a.available);
+    const reportedSignedOut =
+      readyAccounts.length > 0 && readyAccounts.every((a) => a.reportedSignedOut === true);
+    return {
+      accentColor: primary?.accentColor ?? null,
+      accountCount: engine.accounts.length,
+      driverKind: engine.driverKind,
+      inUse: engine.driverKind === anchor?.driverKind,
+      name: engine.engineName,
+      note: engine.status === "ready" ? (reportedSignedOut ? "Sign in" : null) : engineNote(engine),
+      readyAccountCount: readyAccounts.length,
+      reportedSignedOut,
+      status: engine.status,
+    };
+  });
+
+  const browsingFavorites = input.browsing === FAVORITES_BROWSER_ID && favorites.length > 0;
+  const browsedKind = browsingFavorites
+    ? null
+    : ([input.browsing, anchor?.driverKind].find(
+        (kind) => kind != null && engines.some((engine) => engine.driverKind === kind),
+      ) ??
+      engines.find((engine) => engine.status === "ready")?.driverKind ??
+      engines[0]?.driverKind ??
+      null);
+  const engine = browsedKind
+    ? (engines.find((candidate) => candidate.driverKind === browsedKind) ?? null)
+    : null;
+  const explicitAccount =
+    engine && input.browsingPlacement
+      ? (engine.accounts.find((a) => samePlacement(a, input.browsingPlacement!)) ?? null)
+      : null;
+  const account = engine ? (explicitAccount ?? listedAccount(engine, anchor, history)) : null;
+
   const query = input.query?.trim() ?? "";
+  const results =
+    query === ""
+      ? null
+      : searchRoutes(placements, query, {
+          favorites: favoriteEntries,
+          hiddenModels: hiddenEntries,
+        }).map((route) => toRow(route, routeOriginDescription(route)));
+
+  // Build the browsed account's model rows (filtering hidden models unless currently selected).
+  const allAccountModels: ExecutionMenuModel[] = browsingFavorites
+    ? favorites
+    : account?.available
+      ? account.models
+          .filter((model) => {
+            const route: ExecutionRoute = { model, placement: account };
+            return isCurrent(route) || !matchesModelPreference(route, hiddenEntries);
+          })
+          .map((model) => toRow({ model, placement: account }, model.description ?? null))
+      : [];
+
+  // Resolve optional defaultAlias row ("Default (<model>)") from the filtered
+  // visible models so hiding the underlying non-current default model hides its
+  // alias too, and keep `checked: false` on the alias row so only the concrete
+  // model row carries the single canonical checkmark across Web and Mobile.
+  let defaultAlias: ExecutionMenuModel | null = null;
+  if (!browsingFavorites && account?.available && account.defaultAlias) {
+    const aliasTargetRow = allAccountModels.find(
+      (row) =>
+        row.route.model.providerId === account.defaultAlias!.providerId &&
+        row.route.model.modelId === account.defaultAlias!.modelId,
+    );
+    if (aliasTargetRow) {
+      defaultAlias = toRow(aliasTargetRow.route, aliasTargetRow.route.model.description ?? null, {
+        checked: false,
+        isDefaultAlias: true,
+        name: account.defaultAlias.label,
+      });
+    }
+  }
+
+  // Sub-provider grouping + legacy fold (disabled in Favorites mode).
+  let ungroupedModels: readonly ExecutionMenuModel[] = [];
+  let ungroupedLegacyModels: readonly ExecutionMenuModel[] = [];
+  let subProviderGroups: readonly ExecutionMenuSubProviderGroup[] = [];
+  let legacyModels: readonly ExecutionMenuModel[] = [];
+
+  if (browsingFavorites) {
+    ungroupedModels = favorites;
+  } else if (account?.available) {
+    const grouped = groupModelsBySubProvider(
+      allAccountModels,
+      account.subProviders ?? [],
+      (model) => model.subProviderId,
+    );
+    const ungroupedSplit = splitLegacyModels(
+      grouped.ungrouped,
+      (model) => model.isLegacy,
+      (model) => model.checked,
+    );
+    ungroupedModels = ungroupedSplit.active;
+    ungroupedLegacyModels = ungroupedSplit.legacy;
+    const collectedLegacy: ExecutionMenuModel[] = [...ungroupedSplit.legacy];
+
+    const explicitExpanded = input.expandedSubProviderIds ?? null;
+    const totalGroups = grouped.groups.length;
+    const firstNonEmptyId = grouped.groups.find((g) => g.models.length > 0)?.subProvider.id ?? null;
+
+    subProviderGroups = grouped.groups.map((group) => {
+      const split = splitLegacyModels(
+        group.models,
+        (model) => model.isLegacy,
+        (model) => model.checked,
+      );
+      collectedLegacy.push(...split.legacy);
+      const hasCurrent = group.models.some((m) => m.checked);
+      const signedOut = group.models.length === 0 && Boolean(group.subProvider.unavailableReason);
+      const expanded =
+        explicitExpanded !== null
+          ? explicitExpanded.has(group.subProvider.id)
+          : totalGroups <= 2 ||
+            hasCurrent ||
+            (!grouped.groups.some((g) => g.models.some((m) => m.checked)) &&
+              group.subProvider.id === firstNonEmptyId);
+      return {
+        expanded,
+        hasCurrent,
+        legacyModels: split.legacy,
+        models: split.active,
+        signedOut,
+        subProvider: group.subProvider,
+      };
+    });
+    legacyModels = collectedLegacy;
+  }
+
+  // Build flat visible list for virtualization & keyboard navigation.
+  const visibleItems: ExecutionMenuModel[] = [];
+  if (results !== null) {
+    visibleItems.push(...results);
+  } else if (browsingFavorites) {
+    visibleItems.push(...favorites);
+  } else {
+    if (defaultAlias) visibleItems.push(defaultAlias);
+    visibleItems.push(...ungroupedModels);
+    if (showLegacy && ungroupedLegacyModels.length > 0) {
+      visibleItems.push(...ungroupedLegacyModels);
+    }
+    for (const group of subProviderGroups) {
+      if (!group.expanded) continue;
+      visibleItems.push(...group.models);
+      if (showLegacy) visibleItems.push(...group.legacyModels);
+    }
+  }
+
+  const freshness: ExecutionMenuFreshness | null = account
+    ? {
+        capturedAt: account.capturedAt ?? null,
+        completeness: account.completeness ?? "complete",
+        lastReadyAt: account.lastReadyAt ?? null,
+        retained: account.retained === true,
+      }
+    : null;
+
+  const settingsVisible =
+    current !== null &&
+    selection !== null &&
+    (results !== null ||
+      browsingFavorites ||
+      (account !== null && samePlacement(account, current.placement)));
+
+  const blocked = !browsingFavorites && account && !account.available ? account : null;
+  const accountNeedsSignIn =
+    !browsingFavorites && account?.available === true && account.reportedSignedOut === true;
+
   return {
     account,
-    blocked: account && !account.available ? account : null,
-    browsed: rows.find((candidate) => candidate.driverKind === browsedKind) ?? null,
+    accountNeedsSignIn,
+    blocked,
+    blockedRecovery: blockedPlacementRecovery(blocked),
+    browsed: browsedKind
+      ? (rows.find((candidate) => candidate.driverKind === browsedKind) ?? null)
+      : null,
+    browsingFavorites,
     current,
-    models: account?.available
-      ? account.models.map((model) => row({ model, placement: account }, model.description ?? null))
-      : [],
+    defaultAlias,
+    engineAccounts: engine?.accounts ?? [],
+    favorites,
+    freshness,
+    legacyCount: legacyModels.length,
+    legacyModels,
+    models: allAccountModels,
     ready: rows.filter((candidate) => candidate.status === "ready"),
-    results:
-      query === ""
-        ? null
-        : searchRoutes(placements, query).map((route) =>
-            row(
-              route,
-              [
-                route.placement.engineName,
-                placementAccountTitle(route.placement),
-                showWhere ? route.placement.whereLabel : null,
-              ]
-                .filter(Boolean)
-                .join(" · "),
-            ),
-          ),
-    settings:
-      current && account && selection && samePlacement(account, current.placement)
-        ? modelSettings(current.model, selection.modelSelection.options)
-        : [],
+    results,
+    settings: settingsVisible ? modelSettings(current.model, selection.modelSelection.options) : [],
+    subProviderGroups,
     unavailable: rows.filter((candidate) => candidate.status !== "ready"),
+    ungroupedLegacyModels,
+    ungroupedModels,
+    updateRequiredModels: browsingFavorites ? [] : (account?.updateRequiredModels ?? []),
+    visibleItems,
   };
 }
 

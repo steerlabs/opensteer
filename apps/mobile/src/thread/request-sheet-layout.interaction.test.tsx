@@ -55,6 +55,10 @@ vi.mock("react-native", async () => ({
   ...(await import("../../test-support/yoga-frames.js")).layoutReactNative,
   BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
 }));
+vi.mock("react-native-svg", () => ({
+  default: () => null,
+  Path: () => null,
+}));
 vi.mock(
   "react-native-reanimated",
   async () => (await import("../../test-support/yoga-frames.js")).layoutReanimated,

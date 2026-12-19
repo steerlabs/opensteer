@@ -70,6 +70,7 @@ import {
   type ExecutionNode,
   type ExecutionPreferences,
   type GrantId,
+  type HarnessAccentColor,
   type HarnessInstanceId,
   type HostInstanceId,
   type Message,
@@ -1406,6 +1407,7 @@ export class OpensteerStore {
     return replayAdministrationCommand(this.#database, identity);
   }
   async updateHarnessInstance(input: {
+    readonly accentColor?: HarnessAccentColor | null | undefined;
     readonly administration?: AdministrationCommandIdentity | undefined;
     readonly config?: unknown;
     readonly expectedRuntimeRevision?: number;
@@ -1434,6 +1436,10 @@ export class OpensteerStore {
     readonly environmentId: EnvironmentId;
     readonly expectedRevisions: ReadonlyMap<HarnessInstanceId, number>;
     readonly connectionGeneration?: number;
+    readonly retention?: ReadonlyMap<
+      HarnessInstanceId,
+      harnessStore.HarnessCatalogRetentionMetadata
+    >;
   }): Promise<readonly HarnessInstanceCatalog[]> {
     return harnessStore.recordHarnessCatalogs(this.#database, input);
   }

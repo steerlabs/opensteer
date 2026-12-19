@@ -1,3 +1,4 @@
+import { isRecord } from "@opensteer/shared/isRecord";
 import { z } from "zod";
 import { OpencodeProtocolError } from "./failures.js";
 
@@ -8,12 +9,14 @@ const message = session.extend({ assistantMessageID: id });
 const block = message.extend({ ordinal: z.number().int().nonnegative() });
 const call = message.extend({ id });
 const outcome = z.enum(["succeeded", "failed", "interrupted"]);
+const compactionReason = z.enum(["auto", "manual"]);
 
 export const structuredError = z.looseObject({
   type: z.string(),
   message: z.string(),
   status: z.number().optional(),
   retryAfterMs: z.number().optional(),
+  response: z.looseObject({ body: z.string().optional() }).optional(),
 });
 export type StructuredError = z.infer<typeof structuredError>;
 
@@ -152,6 +155,7 @@ const known = z.discriminatedUnion("type", [
   event("session.reasoning.ended", block.extend({ text: z.string() })),
   event("session.tool.input.started", call.extend({ name: id })),
   event("session.tool.called", call.extend({ input: dictionary })),
+  event("session.tool.progress", call.extend({ metadata: dictionary.optional() })),
   event(
     "session.tool.success",
     call.extend({ content: z.array(toolContent), metadata: dictionary.optional() }),
@@ -161,6 +165,29 @@ const known = z.discriminatedUnion("type", [
     call.extend({ error: structuredError, metadata: dictionary.optional() }),
   ),
   event("session.retry.scheduled", message.extend(retry.shape)),
+  event(
+    "session.compaction.started",
+    session.extend({ reason: compactionReason.optional(), inputID: id.optional() }),
+  ),
+  event("session.compaction.delta", session.extend({ text: z.string() })),
+  event(
+    "session.compaction.ended",
+    session.extend({
+      reason: compactionReason.optional(),
+      text: z.string(),
+      model: modelRef.optional(),
+      ...usage,
+    }),
+  ),
+  event(
+    "session.compaction.failed",
+    session.extend({
+      reason: compactionReason.optional(),
+      error: structuredError,
+      inputID: id.optional(),
+      ...usage,
+    }),
+  ),
   event("permission.asked", permissionRequest),
   event("permission.replied", session.extend({ requestID: id })),
   event("form.created", z.looseObject({ form })),
@@ -210,6 +237,25 @@ export function decodeEvent(
   };
 }
 
+/**
+ * Normalizes OpenCode 2 compaction history records whose server version omits
+ * `recent` on `running`/`completed` compaction messages (port of T3 Code's
+ * `fillCompactionRecent`).
+ */
+export function fillCompactionRecent(item: unknown): unknown {
+  if (!isRecord(item)) return item;
+  if (
+    item.type === "compaction" &&
+    (item.status === "running" || item.status === "completed") &&
+    !("recent" in item)
+  ) {
+    const metadata = isRecord(item.metadata) ? item.metadata : undefined;
+    const recent = typeof metadata?.recent === "string" ? metadata.recent : "";
+    return { ...item, recent };
+  }
+  return item;
+}
+
 const historyContent = z.looseObject({
   type: id,
   id: id.optional(),
@@ -227,7 +273,7 @@ const historyContent = z.looseObject({
     .optional(),
 });
 
-const historyMessage = z
+export const historyMessage = z
   .looseObject({
     id,
     type: z.enum([
@@ -246,6 +292,9 @@ const historyMessage = z
     time: z.looseObject({ created: z.number(), completed: z.number().optional() }),
     metadata: dictionary.optional(),
     text: z.string().optional(),
+    summary: z.string().optional(),
+    recent: z.string().optional(),
+    status: z.string().optional(),
     content: z.array(historyContent).optional(),
     outcome: outcome.optional(),
     reason: z.string().optional(),
@@ -264,15 +313,57 @@ const historyMessage = z
 export type HistoryMessage = z.infer<typeof historyMessage>;
 export const historyClockSkewGraceMs = 5_000;
 
-export const historyPage = z.looseObject({
-  data: z.array(z.unknown()).transform((items) =>
-    items.flatMap((item) => {
-      const parsed = historyMessage.safeParse(item);
-      return parsed.success ? [parsed.data] : [];
-    }),
-  ),
+export interface SkippedHistoryItem {
+  readonly index: number;
+  readonly id?: string;
+  readonly type?: string;
+  readonly issue: string;
+}
+
+const rawHistoryPageEnvelope = z.looseObject({
+  data: z.array(z.unknown()),
   cursor: z.looseObject({ next: z.string().nullish() }),
 });
+
+export function parseHistoryPage(
+  value: unknown,
+  onSkipped?: (item: SkippedHistoryItem) => void,
+): {
+  readonly data: HistoryMessage[];
+  readonly cursor: { readonly next?: string | null | undefined };
+} {
+  const envelopeResult = rawHistoryPageEnvelope.safeParse(value);
+  if (!envelopeResult.success) {
+    throw new OpencodeProtocolError("OpenCode returned an invalid GET /message response");
+  }
+  const messages: HistoryMessage[] = [];
+  for (const [index, rawItem] of envelopeResult.data.data.entries()) {
+    const normalized = fillCompactionRecent(rawItem);
+    const parsed = historyMessage.safeParse(normalized);
+    if (parsed.success) {
+      messages.push(parsed.data);
+      continue;
+    }
+    const itemRecord = isRecord(rawItem) ? rawItem : undefined;
+    const itemId = typeof itemRecord?.id === "string" ? itemRecord.id : undefined;
+    const itemType = typeof itemRecord?.type === "string" ? itemRecord.type : undefined;
+    const issue = parsed.error.issues[0]?.message ?? "Invalid history message shape";
+    onSkipped?.({
+      index,
+      ...(itemId ? { id: itemId } : {}),
+      ...(itemType ? { type: itemType } : {}),
+      issue,
+    });
+  }
+  return {
+    data: messages,
+    cursor: envelopeResult.data.cursor,
+  };
+}
+
+export const historyPage = rawHistoryPageEnvelope.transform((envelope) =>
+  parseHistoryPage(envelope),
+);
 
 export function parseOpencode<T>(schema: z.ZodType<T>, value: unknown, label: string): T {
   const result = schema.safeParse(value);

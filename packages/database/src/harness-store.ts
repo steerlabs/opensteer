@@ -9,6 +9,7 @@ import {
   applyModelAccess,
   modelAccessCovers,
   type AllowedModels,
+  type HarnessAccentColor,
   type HarnessId,
   type EnvironmentId,
   type HarnessInstanceId,
@@ -43,6 +44,7 @@ import {
 import { isDeepStrictEqual } from "node:util";
 
 export interface HarnessInstanceRecord {
+  readonly accentColor?: HarnessAccentColor | null | undefined;
   /** Account lists include unresolved provider refusals, independently of the local catalog. */
   readonly reportedSignedOut?: boolean;
   readonly config: unknown;
@@ -70,6 +72,7 @@ export interface HarnessInstanceRecord {
  * against, and the pair travels together so neither half can go missing.
  */
 export interface CreateHarnessInstanceInput {
+  readonly accentColor?: HarnessAccentColor | null;
   readonly config: unknown;
   readonly driverKind: HarnessId;
   readonly enabled?: boolean;
@@ -91,10 +94,18 @@ export interface HarnessCatalogRecord {
   readonly catalog: HarnessInstanceCatalog;
   readonly environmentId: EnvironmentId;
   readonly harnessInstanceId: HarnessInstanceId;
+  readonly lastReadyAt?: Date | null | undefined;
+  readonly retained?: boolean | undefined;
+}
+
+export interface HarnessCatalogRetentionMetadata {
+  readonly lastReadyAt?: Date | null;
+  readonly retained: boolean;
 }
 
 /** Exactly what a `HarnessInstanceRecord` is made of, in one place. */
 const harnessInstanceColumns = [
+  "accentColor",
   "config",
   "driverKind",
   "enabled",
@@ -144,6 +155,7 @@ function canonicalHarnessCreateRequest(
   input: CreateHarnessInstanceInput,
 ): Readonly<Record<string, unknown>> {
   return {
+    ...(input.accentColor === undefined ? {} : { accentColor: input.accentColor }),
     config: input.config,
     driverKind: input.driverKind,
     enabled: input.enabled ?? true,
@@ -252,6 +264,7 @@ export async function createHarnessInstance(
     const row = await transaction
       .insertInto("harnessInstances")
       .values({
+        accentColor: input.accentColor ?? null,
         config: jsonValue(input.config),
         driverKind: input.driverKind,
         enabled: input.enabled ?? true,
@@ -398,6 +411,7 @@ async function lockHarnessSiblings(
 export async function updateHarnessInstance(
   database: Kysely<DatabaseSchema>,
   input: {
+    readonly accentColor?: HarnessAccentColor | null | undefined;
     readonly administration?: AdministrationCommandIdentity | undefined;
     readonly config?: unknown;
     readonly expectedRuntimeRevision?: number;
@@ -507,6 +521,7 @@ export async function updateHarnessInstance(
       const row = await transaction
         .updateTable("harnessInstances")
         .set({
+          ...(input.accentColor === undefined ? {} : { accentColor: input.accentColor }),
           ...(configChanged
             ? { config: jsonValue(input.config), runtimeRevision: currentRevision + 1 }
             : {}),
@@ -736,6 +751,7 @@ export async function recordHarnessCatalogs(
     readonly expectedRevisions: ReadonlyMap<HarnessInstanceId, number>;
     /** Records nothing once this Runner connection generation is superseded. */
     readonly connectionGeneration?: number;
+    readonly retention?: ReadonlyMap<HarnessInstanceId, HarnessCatalogRetentionMetadata>;
   },
 ): Promise<readonly HarnessInstanceCatalog[]> {
   for (const catalog of input.catalogs) {
@@ -790,6 +806,7 @@ export async function recordHarnessCatalogs(
       (catalog): catalog is Extract<HarnessInstanceCatalog, { status: "ready" }> =>
         catalog.status === "ready" && catalog.supersededContinuationIdentities.length > 0,
     );
+    let adoptedContinuation = false;
     if (replacements.length) {
       const threads = await transaction
         .selectFrom("threads")
@@ -836,13 +853,34 @@ export async function recordHarnessCatalogs(
           .orderBy("id", "asc")
           .forNoKeyUpdate()
           .execute();
-      for (const catalog of replacements)
-        await adoptSupersededContinuationIdentities(transaction, input.environmentId, catalog);
+      let adopted = false;
+      for (const catalog of replacements) {
+        if (
+          await adoptSupersededContinuationIdentities(transaction, input.environmentId, catalog)
+        ) {
+          adopted = true;
+        }
+      }
+      adoptedContinuation = adopted;
     }
     // Publish catalogs only after every affected Thread and provider row is fenced.
+    const existingRows = accepted.length
+      ? await transaction
+          .selectFrom("harnessCatalogs")
+          .select(["capturedAt", "catalog", "harnessInstanceId", "lastReadyAt", "retained"])
+          .where("environmentId", "=", input.environmentId)
+          .where(
+            "harnessInstanceId",
+            "in",
+            accepted.map((catalog) => catalog.harnessInstanceId),
+          )
+          .execute()
+      : [];
+    const existingById = new Map(existingRows.map((row) => [row.harnessInstanceId, row]));
     const capturedAt = executionDate(transaction);
     const inspectedAt = input.inspectedAt ?? capturedAt.getTime();
     const currentCatalogs: HarnessInstanceCatalog[] = [];
+    let semanticChange = adoptedContinuation;
     for (const observation of accepted) {
       // A refusal overrides repeated local "ready" checks until the Runner
       // catches up (requires sign-in) or proves it signed in after the refusal.
@@ -864,6 +902,22 @@ export async function recordHarnessCatalogs(
           .execute();
         mutation.bumpResource("harness");
       }
+      const existing = existingById.get(catalog.harnessInstanceId);
+      const retention = input.retention?.get(catalog.harnessInstanceId);
+      const nextRetained = retention?.retained ?? false;
+      const nextLastReadyAt =
+        retention?.lastReadyAt !== undefined
+          ? retention.lastReadyAt
+          : catalog.status === "ready" && !nextRetained
+            ? capturedAt
+            : (existing?.lastReadyAt ?? null);
+      if (
+        !existing ||
+        existing.retained !== nextRetained ||
+        !isDeepStrictEqual(existing.catalog, catalog)
+      ) {
+        semanticChange = true;
+      }
       currentCatalogs.push(catalog);
       await transaction
         .insertInto("harnessCatalogs")
@@ -872,11 +926,15 @@ export async function recordHarnessCatalogs(
           catalog: jsonValue(catalog),
           environmentId: input.environmentId,
           harnessInstanceId: catalog.harnessInstanceId,
+          lastReadyAt: nextLastReadyAt,
+          retained: nextRetained,
         })
         .onConflict((conflict) =>
           conflict.columns(["environmentId", "harnessInstanceId"]).doUpdateSet({
             capturedAt,
             catalog: jsonValue(catalog),
+            lastReadyAt: nextLastReadyAt,
+            retained: nextRetained,
           }),
         )
         .execute();
@@ -899,7 +957,7 @@ export async function recordHarnessCatalogs(
         ...(exhaustedUsage ? { exhaustedUsage } : {}),
       });
     }
-    if (currentCatalogs.length) {
+    if (semanticChange) {
       mutation.bumpResource("harness-catalog");
       mutation.bumpResource("environment");
     }
@@ -923,12 +981,12 @@ async function adoptSupersededContinuationIdentities(
   transaction: Transaction<DatabaseSchema>,
   environmentId: EnvironmentId,
   catalog: HarnessInstanceCatalog,
-): Promise<void> {
-  if (catalog.status !== "ready") return;
+): Promise<boolean> {
+  if (catalog.status !== "ready") return false;
   const superseded = catalog.supersededContinuationIdentities;
-  if (superseded.length === 0) return;
+  if (superseded.length === 0) return false;
   await sql`set local opensteer.continuation_adoption = 'on'`.execute(transaction);
-  await transaction
+  const updatedThreads = await transaction
     .updateTable("threads")
     .set({ updatedAt: new Date() })
     .where("environmentId", "=", environmentId)
@@ -951,8 +1009,8 @@ async function adoptSupersededContinuationIdentities(
           ),
       ),
     )
-    .execute();
-  await transaction
+    .executeTakeFirst();
+  const updatedSessions = await transaction
     .updateTable("providerSessions")
     .set({ continuationIdentity: jsonValue(catalog.continuationIdentity), updatedAt: new Date() })
     .where("active", "=", true)
@@ -967,7 +1025,10 @@ async function adoptSupersededContinuationIdentities(
           .where("threads.environmentId", "=", environmentId),
       ),
     )
-    .execute();
+    .executeTakeFirst();
+  return (
+    (updatedThreads?.numUpdatedRows ?? 0n) > 0n || (updatedSessions?.numUpdatedRows ?? 0n) > 0n
+  );
 }
 
 /**
@@ -1049,6 +1110,8 @@ export async function listHarnessCatalogs(
       "catalog",
       "environmentId",
       "harnessInstanceId",
+      "lastReadyAt",
+      "retained",
       modelLimits.as("allowedModels"),
     ])
     .where("environmentId", "in", environmentIds);
@@ -1074,6 +1137,8 @@ export async function readHarnessCatalogModelPage(
       allowedModels: AllowedModels | null;
       ordinal: number;
       capturedAt: Date;
+      lastReadyAt: Date | null;
+      retained: boolean;
       catalog: HarnessInstanceCatalog;
     }>`
       with candidates as materialized (
@@ -1101,7 +1166,7 @@ export async function readHarnessCatalogModelPage(
       ), split as materialized (
         -- Each catalog is read once per page; its rows take the header and one model from here
         -- rather than copying the whole catalog per model.
-        select c.environment_id, c.harness_instance_id, c.captured_at,
+        select c.environment_id, c.harness_instance_id, c.captured_at, c.last_ready_at, c.retained,
           c.catalog ? 'models' as listed, c.catalog - 'models' as header,
           c.catalog->'models' as models,
           case when c.catalog ? 'models' then null else c.catalog end as whole
@@ -1109,7 +1174,7 @@ export async function readHarnessCatalogModelPage(
         where (c.environment_id, c.harness_instance_id) in
           (select environment_id, harness_instance_id from candidates)
       )
-      select p.environment_id, p.harness_instance_id, p.ordinal, c.captured_at, ${modelLimits} as allowed_models,
+      select p.environment_id, p.harness_instance_id, p.ordinal, c.captured_at, c.last_ready_at, c.retained, ${modelLimits} as allowed_models,
         case when c.listed then c.header || jsonb_build_object('models',
           case when jsonb_array_length(c.models) = 0 then '[]'::jsonb
             else jsonb_build_array(c.models->(p.ordinal - 1)) end)

@@ -13,20 +13,13 @@ import {
   serverAddressProblem,
   unwrapRpcResult,
   type EnvironmentSummary,
+  type HarnessSummary,
   type HostClient,
   type ModelServerEngine,
 } from "@opensteer/client/host";
 import { outcomeWords, runAction, runRead } from "../../use-action.js";
 import { Dialog } from "../../dialog.js";
-import { Icon } from "../../icon.js";
 import { SegmentedControl } from "../../segmented-control.js";
-import { SettingsRow } from "../primitives.js";
-
-/** A connected account's row, and the server it talks to. */
-export interface ModelServerAccountRow {
-  readonly node: ReactNode;
-  readonly serverKey: string;
-}
 
 /** What Connect creates: an account of `engine` for the server at `baseUrl`. */
 export interface ModelServerConnection {
@@ -40,47 +33,37 @@ type Discovery =
   | { readonly kind: "found"; readonly servers: readonly ModelServer[] }
   | { readonly kind: "failed"; readonly message: string };
 
+/** The servers one computer has that no account uses yet. */
+export interface ModelServers {
+  readonly discovery: Discovery;
+  readonly found: readonly ModelServer[];
+  readonly lookAgain: () => void;
+  /** This computer can be asked, and can connect what it finds. */
+  readonly manageable: boolean;
+}
+
 /**
- * Model servers on one computer: the accounts already connected to
- * them, then every server the computer has that no account uses yet. The
- * computer is asked each time the card opens, so a server started a moment
- * ago is here without anyone typing where it listens.
+ * Asks a computer which model servers it has each time it is shown, so a
+ * server started a moment ago is here without anyone typing where it listens.
  */
-export function ModelServersCard({
-  accounts,
-  client,
-  computerName,
-  connecting,
-  disabled,
-  environment,
-  onConnect,
-  where,
-}: {
-  readonly accounts: readonly ModelServerAccountRow[];
-  readonly client: HostClient;
-  readonly computerName: string;
-  /** The server whose Connect is in flight, by `modelServerKey`. */
-  readonly connecting: string | null;
-  /** Another change on this page is in flight. */
-  readonly disabled: boolean;
-  readonly environment: EnvironmentSummary;
-  readonly onConnect: (connection: ModelServerConnection, onConnected: () => void) => void;
-  /** Whose servers these are, where a reader could lose track of it. */
-  readonly where: string | null;
-}) {
+export function useModelServers(
+  client: HostClient,
+  environment: EnvironmentSummary | null | undefined,
+  /** The accounts on that computer that already talk to one. */
+  accounts: readonly HarnessSummary[],
+): ModelServers {
   const [discovery, setDiscovery] = useState<Discovery>({ kind: "looking" });
-  const [addingFor, setAddingFor] = useState<string | null>(null);
   const generation = useRef(0);
+  const environmentId = environment?.id ?? null;
   // Only a computer that runs engines uses these servers.
   const manageable =
+    environment != null &&
     environment.harnessDrivers.length > 0 &&
     environment.connected &&
     environment.harnessAuthenticationAllowed;
-  const environmentId = environment.id;
-  if (addingFor !== null && addingFor !== environmentId) setAddingFor(null);
-  const adding = addingFor === environmentId;
 
   const lookAgain = useCallback(() => {
+    if (environmentId === null) return;
     const current = ++generation.current;
     setDiscovery({ kind: "looking" });
     void runRead(client, {
@@ -104,142 +87,144 @@ export function ModelServersCard({
     };
   }, [lookAgain, manageable]);
 
-  if (!manageable && accounts.length === 0) return null;
-  const connected = new Set(accounts.map((account) => account.serverKey));
-  const found =
-    discovery.kind === "found"
-      ? discovery.servers.filter(
-          (server) => !connected.has(modelServerKey(server.runtime, server.baseUrl)),
-        )
-      : [];
+  const connected = new Set(
+    accounts.map(({ endpoint, id }) => modelServerKey(endpoint?.runtime, endpoint?.baseUrl ?? id)),
+  );
+  return {
+    discovery,
+    found:
+      manageable && discovery.kind === "found"
+        ? discovery.servers.filter(
+            (server) => !connected.has(modelServerKey(server.runtime, server.baseUrl)),
+          )
+        : [],
+    lookAgain,
+    manageable,
+  };
+}
+
+/** The model servers a computer has, each a press away from being an account. */
+export function ModelServersPanel({
+  client,
+  computerName,
+  connecting,
+  disabled,
+  environment,
+  mark,
+  onConnect,
+  servers: { discovery, found, lookAgain, manageable },
+  titleId,
+}: {
+  readonly client: HostClient;
+  readonly computerName: string;
+  /** The server whose Connect is in flight, by `modelServerKey`. */
+  readonly connecting: string | null;
+  /** Another change on this page is in flight. */
+  readonly disabled: boolean;
+  readonly environment: EnvironmentSummary;
+  readonly mark: ReactNode;
+  readonly onConnect: (connection: ModelServerConnection, onConnected: () => void) => void;
+  readonly servers: ModelServers;
+  readonly titleId: string;
+}) {
+  const [adding, setAdding] = useState(false);
   const connect = (server: ModelServer) => {
     const engine = modelServerConnectEngine(environment.harnessDrivers, server.runtime);
     if (engine) {
       onConnect({ baseUrl: server.baseUrl, engine, runtime: server.runtime }, lookAgain);
     }
   };
+  const look = (
+    <button className="btn btn--small" onClick={lookAgain} type="button">
+      Look again
+    </button>
+  );
 
   return (
-    <section aria-labelledby="settings-model-servers" className="card settings-engine">
+    <>
       {adding ? (
         <AddModelServerDialog
           busy={connecting !== null}
           client={client}
           computerName={computerName}
           environment={environment}
-          onClose={() => setAddingFor(null)}
+          onClose={() => setAdding(false)}
           onConnect={(connection) =>
             onConnect(connection, () => {
-              setAddingFor(null);
+              setAdding(false);
               lookAgain();
             })
           }
         />
       ) : null}
-      <header className="settings-engine__head">
-        <span className="settings-engine__mark">
-          <Icon name="server" />
-        </span>
-        <span className="settings-engine__heading">
-          <h2 className="settings-engine__title" id="settings-model-servers">
+      <header className="ai-detail__head">
+        {mark}
+        <div className="ai-detail__heading">
+          <h2 className="ai-detail__title" id={titleId} tabIndex={-1}>
             Model servers
           </h2>
-          {where ? <span className="settings-engine__status">{where}</span> : null}
-        </span>
+          <p className="ai-detail__facts">On {computerName}</p>
+        </div>
         {manageable ? (
-          <button
-            className="btn btn--small settings-engine__add"
-            disabled={disabled}
-            onClick={() => setAddingFor(environmentId)}
-            type="button"
-          >
+          <button className="btn" disabled={disabled} onClick={() => setAdding(true)} type="button">
             Add a server
           </button>
         ) : null}
       </header>
-      {accounts.map((account) => account.node)}
-      {found.map((server) => {
-        const key = modelServerKey(server.runtime, server.baseUrl);
-        const engine = modelServerConnectEngine(environment.harnessDrivers, server.runtime);
-        const usable = server.status === "ready" || server.status === "needs-key";
-        return (
-          <SettingsRow
-            action={
-              usable ? (
-                <button
-                  className="btn btn--primary btn--small"
-                  disabled={disabled || engine === undefined}
-                  onClick={() => connect(server)}
-                  title={
-                    engine ? undefined : "Pi can't run here. Add the server with another agent."
-                  }
-                  type="button"
-                >
-                  {connecting === key ? "Connecting…" : "Connect"}
-                </button>
-              ) : (
-                <button
-                  className="btn btn--small"
-                  disabled={discovery.kind === "looking"}
-                  onClick={lookAgain}
-                  type="button"
-                >
-                  Look again
-                </button>
-              )
-            }
-            className="settings-account settings-model-server"
-            detail={
-              <span className="settings-account__facts">
-                <span className="settings-account__line">{modelServerStateLine(server)}</span>
-                <span className="settings-account__origin">
-                  {modelServerAddress(server.baseUrl)} on {computerName}
-                </span>
-              </span>
-            }
-            key={key}
-            title={
-              <>
-                {modelServerName(server.runtime)}
-                {server.status === "not-running" ? (
-                  <span className="chip chip--warn">Not running</span>
-                ) : server.status === "unavailable" ? (
-                  <span className="chip chip--bad">Needs attention</span>
-                ) : null}
-              </>
-            }
-          />
-        );
-      })}
-      {manageable && discovery.kind === "looking" && found.length === 0 ? (
-        <p className="card__empty card__empty--loading" role="status">
-          <span className="spinner" />
+      {found.length > 0 ? (
+        <ul className="ai-servers">
+          {found.map((server) => {
+            const key = modelServerKey(server.runtime, server.baseUrl);
+            const engine = modelServerConnectEngine(environment.harnessDrivers, server.runtime);
+            const usable = server.status === "ready" || server.status === "needs-key";
+            return (
+              <li className="ai-connection" key={key}>
+                <p>
+                  <strong>{modelServerName(server.runtime)}</strong>
+                  <span>{modelServerStateLine(server)}</span>
+                  <span>{modelServerAddress(server.baseUrl)}</span>
+                </p>
+                {usable ? (
+                  <button
+                    className="btn btn--primary btn--small"
+                    disabled={disabled || engine === undefined}
+                    onClick={() => connect(server)}
+                    title={
+                      engine ? undefined : "Pi can't run here. Add the server with another agent."
+                    }
+                    type="button"
+                  >
+                    {connecting === key ? "Connecting…" : "Connect"}
+                  </button>
+                ) : (
+                  look
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      {!manageable ? null : discovery.kind === "looking" ? (
+        <p className="ai-servers__empty" role="status">
+          <span aria-hidden className="spinner" />
           Looking for model servers on {computerName}…
         </p>
-      ) : null}
-      {manageable && discovery.kind === "failed" ? (
-        <div className="card__empty settings-model-servers__empty" role="alert">
+      ) : discovery.kind === "failed" ? (
+        <div className="ai-servers__empty" role="alert">
           <p>{discovery.message}</p>
-          <button className="btn btn--small" onClick={lookAgain} type="button">
-            Look again
-          </button>
+          {look}
         </div>
-      ) : null}
-      {manageable &&
-      discovery.kind === "found" &&
-      discovery.servers.length === 0 &&
-      accounts.length === 0 ? (
-        <div className="card__empty settings-model-servers__empty">
+      ) : found.length === 0 ? (
+        <div className="ai-servers__empty">
           <p>
-            No model servers on {computerName} yet. Ollama, LM Studio and oMLX appear here once
-            they're installed.
+            {discovery.servers.length > 0
+              ? "Every server found here is connected."
+              : `No model servers on ${computerName} yet. Ollama, LM Studio and oMLX appear here once they're installed.`}
           </p>
-          <button className="btn btn--small" onClick={lookAgain} type="button">
-            Look again
-          </button>
+          {look}
         </div>
       ) : null}
-    </section>
+    </>
   );
 }
 

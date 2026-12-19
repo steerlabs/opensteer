@@ -7,6 +7,8 @@ import {
   harnessCatalogEntry,
   harnessDisplayRank,
   harnessDriverLabel,
+  isLoopbackHostname,
+  type HarnessAccentColor,
 } from "@opensteer/core";
 import type {
   HarnessInstallation,
@@ -16,6 +18,7 @@ import type {
   HarnessSourceField,
   HostApiCommandInput,
 } from "@opensteer/protocol";
+import { parseHttpEndpointBaseUrl } from "@opensteer/shared/httpEndpoint";
 import { accountDisplayName, nextAccountName } from "./account-name.js";
 import type { EnvironmentSummary, HarnessSummary } from "./client.js";
 import { describeConnectionUsage, observedAccountConnection } from "./connection-usage.js";
@@ -730,18 +733,29 @@ function aiEngineStatus(
   }
   // The server answered, but a ready catalog with nothing runnable is not ready.
   if (catalog?.status === "ready" && !catalog.models.some((model) => !model.unavailableReason)) {
+    const updateRequiredCount = catalog.updateRequiredModels?.length ?? 0;
+    const allModelsUnavailable =
+      catalog.models.length > 0 &&
+      catalog.models.every((model) => Boolean(model.unavailableReason));
     return modelSettings
       ? {
           detail: catalog.models.some((model) => model.needsContextWindow)
             ? "Tell Opensteer each model’s context size to start using it."
-            : (catalog.models[0]?.unavailableReason ?? "None of its models can run"),
+            : allModelsUnavailable
+              ? catalog.models[0]!.unavailableReason!
+              : "None of its models can run",
           label: "Needs setup",
           tone: "warn",
         }
       : {
-          detail: catalog.models[0]?.unavailableReason ?? "None of its models can run",
-          label: "Needs attention",
-          tone: "bad",
+          detail:
+            updateRequiredCount > 0
+              ? "Update this engine to use its newer models."
+              : allModelsUnavailable
+                ? catalog.models[0]!.unavailableReason!
+                : (catalog.detail ?? "None of its models can run"),
+          label: updateRequiredCount > 0 ? "Update available" : "Needs attention",
+          tone: updateRequiredCount > 0 ? "warn" : "bad",
         };
   }
   if (catalog?.status === "ready") {
@@ -864,7 +878,11 @@ export function accountFieldProblem(
   value: string,
 ): string | null {
   if (!value) return null;
-  if (field.kind === "url") return serverAddressProblem(value);
+  if (field.kind === "url") {
+    return parseHttpEndpointBaseUrl(normalizeAccountUrl(source, value))
+      ? null
+      : serverAddressProblem(value);
+  }
   if (source.sourceId !== "acp-registry" && source.sourceId !== "acp-local") return null;
   if (field.id === "agent" && !acpAgentId.safeParse(value).success)
     return "Use a lowercase agent ID of up to 100 characters, such as github-copilot-cli.";
@@ -906,7 +924,8 @@ export function addAccountChoice(
       source.fields.flatMap((field) => {
         const value = (values[field.id] ?? "").trim();
         if (!value) return [];
-        return [[field.id, field.kind === "url" ? normalizeServerAddress(value) : value]];
+        const normalized = field.kind === "url" ? normalizeAccountUrl(source, value) : value;
+        return [[field.id, normalized]];
       }),
     ),
     source,
@@ -919,6 +938,7 @@ export function addAccountChoice(
  * in a row never collide.
  */
 export function accountCreateRequest(input: {
+  readonly accentColor?: HarnessAccentColor | null;
   readonly choice: AddAccountChoice;
   readonly driverKind: string;
   readonly engineName: string;
@@ -942,6 +962,7 @@ export function accountCreateRequest(input: {
       : (endpointAccountName(input.choice.source, input.choice.fields) ??
         input.choice.source.label);
   return {
+    ...(input.accentColor ? { accentColor: input.accentColor } : {}),
     ...(Object.keys(input.choice.fields).length > 0 ? { config: input.choice.fields } : {}),
     driverKind: input.driverKind,
     environmentId: input.environmentId,
@@ -953,4 +974,154 @@ export function accountCreateRequest(input: {
     stateKind: "isolated",
     type: "harness.create",
   };
+}
+
+/**
+ * Input payload for `hostClient.rpc["harness.catalog.refresh"](...)`: omit
+ * `harnessInstanceId` to revalidate an entire computer (respecting Host's 15s
+ * freshness floor unless `force: true`), or specify one account.
+ */
+export function accountRefreshRequest(input: {
+  readonly environmentId: string;
+  readonly harnessInstanceId?: string;
+  readonly force?: boolean;
+}): {
+  readonly environmentId: string;
+  readonly harnessInstanceId?: string;
+  readonly force?: boolean;
+} {
+  return {
+    environmentId: input.environmentId,
+    ...(input.harnessInstanceId ? { harnessInstanceId: input.harnessInstanceId } : {}),
+    ...(input.force ? { force: true } : {}),
+  };
+}
+
+/** Updates an account's display name and/or accent color. */
+export function accountAppearanceRequest(input: {
+  readonly accentColor?: HarnessAccentColor | null;
+  readonly environmentId: string;
+  readonly harnessInstanceId: string;
+  readonly name: string;
+}): Extract<HostApiCommandInput, { type: "harness.rename" }> {
+  return {
+    ...(input.accentColor !== undefined ? { accentColor: input.accentColor } : {}),
+    environmentId: input.environmentId,
+    harnessInstanceId: input.harnessInstanceId,
+    idempotencyKey: mutationIdempotencyKey(`harness-rename:${input.harnessInstanceId}`),
+    name: input.name,
+    type: "harness.rename",
+  };
+}
+
+export interface SourceCategoryGroup {
+  readonly kind: HarnessSourceDescriptor["kind"];
+  readonly label: string;
+  readonly sources: readonly HarnessSourceDescriptor[];
+}
+
+const sourceCategoryOrder: readonly {
+  readonly kind: HarnessSourceDescriptor["kind"];
+  readonly label: string;
+}[] = [
+  { kind: "first-party", label: "Direct" },
+  { kind: "cloud-identity", label: "Enterprise Cloud" },
+  { kind: "gateway", label: "Gateways" },
+  { kind: "compatible-endpoint", label: "Custom Endpoints" },
+];
+
+/**
+ * Groups an engine's addable sources cleanly by category so direct accounts,
+ * enterprise cloud platforms (Bedrock, Vertex, Foundry), gateways, and custom
+ * endpoints are scannable at a glance.
+ */
+export function groupSourcesByCategory(
+  sources: readonly HarnessSourceDescriptor[],
+): SourceCategoryGroup[] {
+  const result: SourceCategoryGroup[] = [];
+  for (const category of sourceCategoryOrder) {
+    const matching = sources.filter((source) => source.kind === category.kind);
+    if (matching.length > 0) {
+      result.push({
+        kind: category.kind,
+        label: category.label,
+        sources: matching,
+      });
+    }
+  }
+  return result;
+}
+
+/**
+ * Normalizes a URL entered in Add Account:
+ * - Local model servers (`modelSettings: true`) and OpenAI-compatible sources
+ *   fill in a missing scheme and default a bare origin to `/v1`.
+ * - Cloud & custom endpoints (Bedrock, Azure AI Foundry, Anthropic-compatible
+ *   gateways, etc.) fill in a missing scheme (`http://` for loopback, `https://`
+ *   otherwise) and trim trailing slashes without appending `/v1`.
+ */
+export function normalizeAccountUrl(
+  source: HarnessSourceDescriptor | null | undefined,
+  value: string,
+): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  if (isModelServerSource(source) || source?.sourceId === "openai-compatible") {
+    return normalizeServerAddress(trimmed);
+  }
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//iu.test(trimmed);
+  if (hasScheme) {
+    return trimmed.replace(/\/+$/u, "");
+  }
+  const probe = parseHttpEndpointBaseUrl(`http://${trimmed}`);
+  if (!probe) return trimmed.replace(/\/+$/u, "");
+  const scheme = isLoopbackHostname(probe.hostname) ? "http" : "https";
+  return `${scheme}://${trimmed}`.replace(/\/+$/u, "");
+}
+
+/** Formats how recently an account's catalog was verified ("Just now", "2m ago", "1h ago"). */
+export function formatCatalogCheckedAge(
+  capturedAt: string | null | undefined,
+  now: number = Date.now(),
+): string | null {
+  if (!capturedAt) return null;
+  const parsed = Date.parse(capturedAt);
+  if (!Number.isFinite(parsed)) return null;
+  const deltaSec = Math.max(0, Math.floor((now - parsed) / 1000));
+  if (deltaSec < 60) return "Just now";
+  const mins = Math.floor(deltaSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return `${days}d ago`;
+}
+
+/**
+ * Honest single-line freshness copy for picker and settings footers.
+ * Retained fallback catalogs anchor to `lastReadyAt` so a failed check never
+ * reads as freshly verified.
+ */
+export function formatCatalogFreshnessLabel(
+  freshness:
+    | {
+        readonly capturedAt?: string | null;
+        readonly lastReadyAt?: string | null;
+        readonly retained?: boolean;
+      }
+    | null
+    | undefined,
+  now: number = Date.now(),
+): string | null {
+  if (!freshness) return null;
+  if (freshness.retained) {
+    const readyAge = formatCatalogCheckedAge(freshness.lastReadyAt ?? freshness.capturedAt, now);
+    if (!readyAge) return "Saved models";
+    return readyAge === "Just now"
+      ? "Saved models · from just now"
+      : `Saved models · from ${readyAge}`;
+  }
+  const checkedAge = formatCatalogCheckedAge(freshness.capturedAt, now);
+  if (!checkedAge) return null;
+  return checkedAge === "Just now" ? "Checked just now" : `Checked ${checkedAge}`;
 }

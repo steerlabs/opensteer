@@ -11,6 +11,7 @@ import {
   type HarnessWorkerSignInFailure,
   type HarnessLog,
   type HarnessModelDescriptor,
+  type HarnessSetupMethod,
   resolveLightModel,
 } from "@opensteer/harness";
 import { ClaudeWorkflowNodes } from "./workflow-nodes.js";
@@ -51,15 +52,24 @@ import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import {
   createSdkMcpServer,
+  getSessionMessages as anthropicGetSessionMessages,
+  resolveSettings as anthropicResolveSettings,
   tool,
   query as anthropicQuery,
   startup as anthropicStartup,
   type AccountInfo,
   type CanUseTool,
+  type ElicitationRequest,
+  type ElicitationResult,
+  type GetSessionMessagesOptions,
+  type McpServerConfig,
+  type McpSetServersResult,
   type ModelInfo,
   type Options,
   type PermissionMode,
   type PermissionResult,
+  type ResolvedSettings,
+  type ResolveSettingsOptions,
   type SDKMessage,
   type SDKAssistantMessageError,
   type SDKMessageOrigin,
@@ -67,6 +77,9 @@ import {
   type SDKTaskNotificationMessage,
   type SDKTaskProgressMessage,
   type SDKUserMessage,
+  type SessionMessage,
+  type UserDialogRequest,
+  type UserDialogResult,
 } from "@anthropic-ai/claude-agent-sdk";
 import {
   attachmentMaxBytes,
@@ -81,6 +94,7 @@ import {
   RequestFormAnswersSchema,
   RunUsageSchema,
   createId,
+  harnessSessionBrokenFailureCode,
   harnessUsageLimitFailureCode,
   heldToolCallTimeoutMs,
   normalizeToolOutput,
@@ -98,10 +112,15 @@ import {
 } from "@opensteer/core";
 import {
   Deferred,
+  createProviderProtocolLogger,
+  createStderrTailCollector,
+  waitForStderrTail,
   withBackgroundTextDirectory,
   backgroundTextResult,
   collectStreamText,
   linkDirectory,
+  type ProviderProtocolLogger,
+  type StderrTailCollector,
   type SupervisedProcess,
   type HarnessGenerateTextInput,
   type HarnessGenerateTextResult,
@@ -163,15 +182,52 @@ import {
   MINIMUM_CLAUDE_CODE_VERSION,
   type ClaudeHarnessConfig,
 } from "./config.js";
+import {
+  claudeEchoedPromptUuids,
+  claudeRootRefusalGuidance,
+  claudeTaskListId,
+  extractAssistantRateLimitRejection,
+  formatClaudeFrameTag,
+  isClaudeBenignPostTerminalFrame,
+  isClaudeBypassPermissionsDisabledText,
+  isClaudeConversationNotFoundResult,
+  isClaudeConversationNotFoundText,
+  isClaudeEmptyTaskNotificationResult,
+  isClaudeRootRefusalText,
+  isClaudeTurnOutputFrame,
+  parseGatewayCooldownResetAt,
+  parseRateLimitResetAt,
+  stripEdeDiagnosticLines,
+  stripEdeDiagnostics,
+  withoutClaudeCanUseToolShadowedWarning,
+} from "./claude-errors.js";
+import {
+  claudeHistoryEndedMidTurn,
+  claudeHistoryEndsOnFailedRequest,
+  claudeProgramWasReplaced,
+  claudeResumeSessionAt,
+  isBypassPermissionsDisabledInConfigDir,
+  liveProcessMissedTranscriptMessages,
+  readClaudeTranscriptMessages,
+  type ClaudeTranscriptMessage,
+} from "./claude-resume.js";
 
 const requiredRuntimeCapabilities = ["interrupt_receipt_v1", "interrupt_cancel_queued_v1"] as const;
 
 /** The tools that start a subagent or workflow; `Task` is the subagent tool's older name. */
 const claudeDelegationTools = ["Agent", "Task", "Workflow"] as const;
-/** How long a subagent's question waits for the report that names its subagent. */
+/** Timeout for utility inspection starts; Run queries use `claudeQueryInitializeTimeoutMs`. */
 const startupTimeoutMs = 30_000;
 /** On a starved computer, ending a start early could lose the sign-in it is renewing. */
 const renewingStartupTimeoutMs = 4 * startupTimeoutMs;
+/** Generous Run initialization deadline (5m, matching T3 Code). */
+const claudeQueryInitializeTimeoutMs = 5 * 60_000;
+/** Bounded deadline for post-init `setMcpServers()` (90s, matching T3 Code). */
+const claudeSetMcpServersTimeoutMs = 90_000;
+/** Bounded child-exit wait before escalating to SIGKILL on teardown (10s). */
+const claudeCloseSigkillTimeoutMs = 10_000;
+/** Bounded stderr EOF flush window for fast-crash diagnostics (250ms). */
+const claudeStderrFlushTimeoutMs = 250;
 const maxStderrBytes = 256 * 1_024;
 const maxErrorMessageBytes = 32 * 1_024;
 const maxTurnInputBytes = 4 * 1_024 * 1_024;
@@ -201,7 +257,11 @@ const claudeCommandTaskTypes: ReadonlySet<string> = new Set([
   "monitor_ws",
 ]);
 const localMcpServerName = "opensteer-local";
+const builtInMcpServerNames: ReadonlySet<string> = new Set(["opensteer", localMcpServerName]);
 const backgroundWaitTool = `mcp__${localMcpServerName}__background_wait`;
+const claudeResumeCompactLabel = "Compact and continue";
+const claudeResumeKeepHistoryLabel = "Keep full history";
+const claudeResumeNeverAskLabel = "Don't ask again";
 const currentRunContextHeading = "Opensteer current Run context — computer inventory:";
 /**
  * Model inspection, sign-in renewal, the worker engine check and background
@@ -275,10 +335,15 @@ export interface ClaudeQueryHandle extends AsyncIterable<SDKMessage> {
   interrupt(): Promise<unknown>;
   stopTask(taskId: string): Promise<void>;
   setModel?(model: string): Promise<void>;
+  setPermissionMode?(mode: PermissionMode): Promise<void>;
   applyFlagSettings?(settings: {
     effortLevel?: NonNullable<Options["effort"]>;
-    fastMode: boolean | null;
+    fastMode?: boolean | null;
+    precomputeCompactionEnabled?: boolean;
   }): Promise<unknown>;
+  initializationResult?(): Promise<unknown>;
+  setMcpServers?(servers: Record<string, McpServerConfig>): Promise<McpSetServersResult>;
+  [Symbol.asyncDispose]?(): PromiseLike<void>;
 }
 
 export interface ClaudeAgentSdk {
@@ -286,6 +351,16 @@ export interface ClaudeAgentSdk {
     readonly options: Options;
     readonly prompt: string | AsyncIterable<SDKUserMessage>;
   }): ClaudeQueryHandle;
+  getSessionMessages?(
+    sessionId: string,
+    options?: GetSessionMessagesOptions,
+  ): Promise<SessionMessage[]>;
+  resolveSettings?(options?: ResolveSettingsOptions): Promise<ResolvedSettings>;
+  /**
+   * When true, `query()` omits `options.mcpServers` and registers MCP servers
+   * post-init via `initializationResult()` + `setMcpServers()`.
+   */
+  readonly twoPhaseMcpRegistration?: boolean;
   inspectModels?(
     options: Options,
     initializeTimeoutMs: number,
@@ -309,6 +384,10 @@ export interface ClaudeHarnessDependencies {
   readonly executable: string;
   readonly nodeExecutable?: string;
   readonly sdk: ClaudeAgentSdk;
+  readonly extraMcpServers?: Readonly<Record<string, McpServerConfig>>;
+  readonly initializeTimeoutMs?: number;
+  readonly setMcpServersTimeoutMs?: number;
+  readonly closeTimeoutMs?: number;
   readonly inspectExecutable?: (
     executable: string,
     environment: NodeJS.ProcessEnv,
@@ -353,12 +432,76 @@ interface PendingInput {
   readonly type: "input";
 }
 
-type PendingProviderRequest = PendingApproval | PendingInput;
+interface PendingElicitationChoice {
+  readonly abort: () => void;
+  readonly responses: ReadonlyMap<
+    string,
+    { readonly result: ElicitationResult; readonly rememberKey?: string }
+  >;
+  readonly resolve: (result: ElicitationResult) => void;
+  readonly type: "elicitation-choice";
+}
+
+interface ParsedElicitationField {
+  readonly id: string;
+  readonly propertyName: string;
+  readonly kind: "string" | "boolean" | "number" | "integer" | "string-array";
+  readonly required: boolean;
+  readonly field: RequestFormField;
+}
+
+interface PendingElicitationForm {
+  readonly abort: () => void;
+  readonly fields: readonly ParsedElicitationField[];
+  readonly resolve: (result: ElicitationResult) => void;
+  readonly type: "elicitation-form";
+}
+
+interface PendingUserDialog {
+  readonly abort: () => void;
+  readonly questions: readonly ParsedQuestion[];
+  readonly resolve: (result: UserDialogResult) => void;
+  readonly type: "user-dialog";
+}
+
+type PendingProviderRequest =
+  | PendingApproval
+  | PendingInput
+  | PendingElicitationChoice
+  | PendingElicitationForm
+  | PendingUserDialog;
 
 interface ParsedQuestion {
   readonly id: string;
   readonly providerPrompt: string;
   readonly question: RequestFormField;
+}
+
+interface LiveQuery {
+  query: ClaudeQueryHandle;
+  input: ClaudeTurnInput;
+  abort: AbortController;
+  selection: ModelSelection;
+  permissionMode: PermissionMode;
+  executableRealpath: string | undefined;
+  readonly emittedMessageUuids: Set<string>;
+  transcriptPath: string | undefined;
+  child?: SupervisedProcess | undefined;
+  stderrCollector?: StderrTailCollector | undefined;
+  readonly readerDone: Deferred<void>;
+  closing?: Promise<void>;
+  superseded?: boolean;
+}
+
+interface ResumePlan {
+  readonly resumeSessionAt?: string | undefined;
+  readonly resumeInterruptedTurn: boolean;
+}
+
+interface QueuedNotice {
+  readonly event: string;
+  readonly message: string;
+  readonly fields?: Readonly<Record<string, string | number | boolean | null>>;
 }
 
 /**
@@ -394,6 +537,12 @@ interface ActiveTurn {
   idle: boolean;
   /** A finished task's notification may still wake a turn. */
   wakePending: boolean;
+  /** Every `shouldQuery: true` client UUID pushed in this turn (initial + steered). */
+  readonly promptUuids: Set<string>;
+  /** Snapshot of messages pushed before query open, enabling clean pre-init retry. */
+  readonly initialMessages: SDKUserMessage[];
+  /** True when the turn's inputs are trigger/watch/platform task notifications. */
+  readonly isTaskNotificationTurn: boolean;
   /**
    * Messages steered into the Run, by client uuid, that no result has yet
    * reported consuming. Claude answers each, folded into the turn under way or
@@ -450,6 +599,10 @@ interface ActiveTurn {
   readonly environment: Readonly<Record<string, string>>;
   input: ClaudeTurnInput;
   readonly stderr: BoundedTextCollector;
+  stderrCollector?: StderrTailCollector | undefined;
+  readonly pendingNotices: QueuedNotice[];
+  conversationNotFoundDetected?: boolean;
+  rootRefusalDetected?: boolean;
   interrupted: boolean;
   readonly requestedBy: UserId;
   readonly runId: HarnessRunInput["runId"];
@@ -582,9 +735,12 @@ const claudeHarnessCapabilities: HarnessCapabilities = Object.freeze({
 });
 
 export const claudeAgentSdk: ClaudeAgentSdk = {
+  getSessionMessages: (sessionId, options) => anthropicGetSessionMessages(sessionId, options),
   inspectModels: inspectClaudeModels,
-  query: (parameters) => anthropicQuery(parameters),
+  query: (parameters) => withoutClaudeCanUseToolShadowedWarning(() => anthropicQuery(parameters)),
+  resolveSettings: (options) => anthropicResolveSettings(options),
   startup: (parameters) => anthropicStartup(parameters),
+  twoPhaseMcpRegistration: true,
 };
 
 function spawnClaudeAuthenticationProcess(
@@ -663,6 +819,7 @@ async function authenticateClaudeHarness(
   config: ClaudeHarnessConfig,
   context: HarnessAuthenticationContext,
   dependencies: ClaudeHarnessDependencies,
+  methodId: "claude-subscription" | "claude-console" | "claude-sso" = "claude-subscription",
 ): Promise<HarnessAuthenticationStart> {
   if (config.provider !== "anthropic") {
     throw new OpensteerError({
@@ -680,8 +837,14 @@ async function authenticateClaudeHarness(
   // is pending the same signal must settle the pending result as a cancel.
   let cancelSignIn = () => void process.terminate().catch(() => undefined);
   const abort = () => cancelSignIn();
+  const loginArgs =
+    methodId === "claude-console"
+      ? ["auth", "login", "--console"]
+      : methodId === "claude-sso"
+        ? ["auth", "login", "--sso"]
+        : ["auth", "login"];
   const process = (dependencies.spawnAuthenticationProcess ?? spawnClaudeAuthenticationProcess)({
-    args: ["auth", "login"],
+    args: loginArgs,
     cwd: context.workingDirectory,
     environment,
     ...(dependencies.nodeExecutable ? { nodeExecutable: dependencies.nodeExecutable } : {}),
@@ -811,25 +974,35 @@ function authenticateClaudeApiKey(
   config: ClaudeHarnessConfig,
   context: HarnessAuthenticationContext,
 ): HarnessAuthenticationStart {
-  if (config.provider !== "anthropic") {
+  if (
+    config.provider !== "anthropic" &&
+    config.provider !== "anthropic-compatible" &&
+    config.provider !== "foundry"
+  ) {
     throw new OpensteerError({
       code: "conflict",
-      message: "Anthropic API keys cannot be used with this Claude cloud-provider route",
+      message: "API keys cannot be used with this Claude cloud-provider route",
     });
   }
   if (context.providerState.kind !== "isolated") {
     throw new OpensteerError({
       code: "conflict",
-      message: "Add a private Claude profile to store an Anthropic API key",
+      message: "Add a private Claude profile to store an API key",
     });
   }
+  const inputLabel =
+    config.provider === "foundry"
+      ? "Azure AI Foundry API key"
+      : config.provider === "anthropic-compatible"
+        ? "Gateway API key"
+        : "Anthropic API key";
   return secretInputAuthentication({
     cancelledDetail: "Claude API-key setup was canceled",
     engineLabel: "Claude",
-    inputLabel: "Anthropic API key",
-    inputPlaceholder: "sk-ant-…",
+    inputLabel,
+    ...(config.provider === "anthropic" ? { inputPlaceholder: "sk-ant-…" } : {}),
     maximumLength: claudeProfileApiKeyMaxLength,
-    requiredMessage: "Anthropic API key is required",
+    requiredMessage: `${inputLabel} is required`,
     signal: context.signal,
     store: async (apiKey) => {
       await claudeProfileApiKey(context.providerState).write(apiKey);
@@ -983,16 +1156,53 @@ const claudeSources: readonly HarnessSourceDescriptor[] = [
     fields: [],
     kind: "first-party",
     label: "Anthropic",
-    // The driver reports no consumption windows today, so a usage bar on an
-    // Anthropic account would be an empty promise rather than a missing
-    // reading.
     quota: "none",
     sourceId: "anthropic",
     stateKinds: ["ambient", "isolated"],
   },
   {
+    detail: "Route Claude Code through an Anthropic-compatible gateway or corporate proxy.",
+    fields: [
+      {
+        detail: "Base URL set as ANTHROPIC_BASE_URL for this account.",
+        id: "baseUrl",
+        kind: "url",
+        label: "Gateway URL",
+        placeholder: "https://gateway.example.com",
+        required: true,
+      },
+    ],
+    kind: "compatible-endpoint",
+    label: "Anthropic-compatible gateway",
+    quota: "none",
+    sourceId: "anthropic-compatible",
+    stateKinds: ["isolated"],
+  },
+  {
     detail: "Signed in through this computer's AWS credentials.",
-    fields: [],
+    fields: [
+      {
+        id: "awsRegion",
+        kind: "text",
+        label: "AWS region",
+        placeholder: "us-east-1",
+        required: false,
+      },
+      {
+        id: "awsProfile",
+        kind: "text",
+        label: "AWS profile",
+        placeholder: "default",
+        required: false,
+      },
+      {
+        id: "baseUrl",
+        kind: "url",
+        label: "Bedrock endpoint URL",
+        placeholder: "https://bedrock-runtime.us-east-1.amazonaws.com",
+        required: false,
+      },
+    ],
     kind: "cloud-identity",
     label: "Amazon Bedrock",
     quota: "none",
@@ -1001,7 +1211,22 @@ const claudeSources: readonly HarnessSourceDescriptor[] = [
   },
   {
     detail: "Signed in through this computer's Google Cloud credentials.",
-    fields: [],
+    fields: [
+      {
+        id: "gcpProject",
+        kind: "text",
+        label: "Google Cloud project ID",
+        placeholder: "my-gcp-project",
+        required: false,
+      },
+      {
+        id: "gcpRegion",
+        kind: "text",
+        label: "Vertex AI region",
+        placeholder: "global",
+        required: false,
+      },
+    ],
     kind: "cloud-identity",
     label: "Google Vertex AI",
     quota: "none",
@@ -1009,8 +1234,23 @@ const claudeSources: readonly HarnessSourceDescriptor[] = [
     stateKinds: ["ambient", "isolated"],
   },
   {
-    detail: "Signed in through this computer's Azure credentials.",
-    fields: [],
+    detail: "Signed in through this computer's Azure credentials or a Foundry API key.",
+    fields: [
+      {
+        id: "foundryResource",
+        kind: "text",
+        label: "Foundry resource name",
+        placeholder: "my-foundry-resource",
+        required: false,
+      },
+      {
+        id: "baseUrl",
+        kind: "url",
+        label: "Foundry base URL",
+        placeholder: "https://my-resource.services.ai.azure.com/anthropic",
+        required: false,
+      },
+    ],
     kind: "cloud-identity",
     label: "Azure AI Foundry",
     quota: "none",
@@ -1029,6 +1269,8 @@ function claudeProviderForSource(sourceId: string): ClaudeHarnessConfig["provide
   switch (sourceId) {
     case "anthropic":
       return "anthropic";
+    case "anthropic-compatible":
+      return "anthropic-compatible";
     case "bedrock":
       return "bedrock";
     case "vertex":
@@ -1070,7 +1312,7 @@ async function inspectCloudTolerantly(
   signal: AbortSignal,
   inspect: () => Promise<ClaudeInspection>,
 ): Promise<ClaudeInspection | undefined> {
-  if (provider === "anthropic") return inspect();
+  if (provider === "anthropic" || provider === "anthropic-compatible") return inspect();
   try {
     return await inspect();
   } catch (error) {
@@ -1084,6 +1326,7 @@ async function inspectCloudTolerantly(
 
 function claudeCloudIdentityRequired(
   provider: ClaudeHarnessConfig["provider"],
+  setupMethods: readonly HarnessSetupMethod[] = [],
 ): HarnessInspectionResult {
   return {
     connections: [
@@ -1097,9 +1340,9 @@ function claudeCloudIdentityRequired(
     detail:
       cloudIdentityDetails[provider] ??
       "This computer has no cloud credentials for the configured Claude route",
-    // The machine's own credentials are the sign-in; there is nothing for
-    // Opensteer to set up on the person's behalf.
-    setupMethods: [],
+    // The machine's own credentials are the sign-in unless an isolated Foundry
+    // profile offers an API key setup method.
+    setupMethods,
     status: "authentication-required",
   };
 }
@@ -1116,11 +1359,23 @@ export class ClaudeHarnessDriver implements HarnessDriver {
   ] as const satisfies readonly ThreadAccessMode[];
   readonly capabilities = claudeHarnessCapabilities;
   readonly configSchema = ClaudeHarnessConfigSchema;
-  /** The last two are how a person points Claude Code at its Windows shell. */
+  /** Enterprise cloud & config variables inherited for Claude Code. */
   readonly environmentVariables = [
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_CODE_GIT_BASH_PATH",
     "CLAUDE_CODE_USE_POWERSHELL_TOOL",
+    "ANTHROPIC_BASE_URL",
+    "AWS_PROFILE",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "ANTHROPIC_VERTEX_PROJECT_ID",
+    "CLOUD_ML_REGION",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "ANTHROPIC_FOUNDRY_RESOURCE",
+    "ANTHROPIC_FOUNDRY_BASE_URL",
+    "AZURE_TENANT_ID",
+    "AZURE_CLIENT_ID",
   ] as const;
   /**
    * A Claude profile's provider home is its own session store: the CLI keeps
@@ -1151,11 +1406,16 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       throw new OpensteerError({ code: "bad_request", message: "Unknown Claude connection" });
     }
     const config = claudeConfigForSource(context.config, context.sourceId);
-    if (selection.methodId === "claude-subscription") {
+    if (
+      selection.methodId === "claude-subscription" ||
+      selection.methodId === "claude-console" ||
+      selection.methodId === "claude-sso"
+    ) {
       return authenticateClaudeHarness(
         config,
         context,
         await this.#runtimeDependencies(context.environment),
+        selection.methodId,
       );
     }
     if (selection.methodId === "claude-api-key") {
@@ -1171,6 +1431,13 @@ export class ClaudeHarnessDriver implements HarnessDriver {
     const config = claudeConfigForSource(context.config, context.sourceId);
     if (selection.connectionSlot && selection.connectionSlot !== "primary") {
       throw new OpensteerError({ code: "bad_request", message: "Unknown Claude connection" });
+    }
+    if (
+      (config.provider === "anthropic-compatible" || config.provider === "foundry") &&
+      context.providerState.kind === "isolated"
+    ) {
+      await removeClaudeProfileApiKey(context.providerState);
+      return;
     }
     if (config.provider !== "anthropic") {
       throw new OpensteerError({
@@ -1249,12 +1516,8 @@ export class ClaudeHarnessDriver implements HarnessDriver {
     if (context.signal.aborted) abort();
     else context.signal.addEventListener("abort", abort, { once: true });
     try {
-      const environment = {
-        ...(await claudeProviderEnvironment(
-          context.environment,
-          config.provider,
-          context.providerState,
-        )),
+      const environment: Record<string, string | undefined> = {
+        ...(await claudeProviderEnvironment(context.environment, config, context.providerState)),
         ...claudeUtilityEnvironment,
         CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
       };
@@ -1263,6 +1526,9 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       context.signal.throwIfAborted();
       const held = signInFile ? await holdClaudeStart(signInFile) : undefined;
       hold = held;
+      if (config.provider === "anthropic-compatible" && !environment["ANTHROPIC_API_KEY"]) {
+        return claudeAuthenticationRequired(config, context.providerState);
+      }
       const inspecting = inspectCloudTolerantly(config.provider, context.signal, () =>
         inspectModels(
           {
@@ -1279,7 +1545,14 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       );
       if (held) void inspecting.then(held.initialized, held.failed);
       const inspection = await (held ? Promise.race([inspecting, canceled.promise]) : inspecting);
-      if (!inspection) return claudeCloudIdentityRequired(config.provider);
+      if (!inspection) {
+        return claudeCloudIdentityRequired(
+          config.provider,
+          config.provider === "foundry" && context.providerState.kind === "isolated"
+            ? claudeSetupMethods(config, context.providerState)
+            : [],
+        );
+      }
       const { account, models } = inspection;
       if (config.provider === "anthropic" && !isClaudeAccountAuthenticated(account)) {
         return claudeAuthenticationRequired(config, context.providerState);
@@ -1287,21 +1560,32 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       // A cloud route authenticates outside the CLI, so an empty catalog is
       // the only evidence the machine's credentials did not reach the
       // provider.
-      if (config.provider !== "anthropic" && models.length === 0) {
-        return claudeCloudIdentityRequired(config.provider);
+      if (
+        config.provider !== "anthropic" &&
+        config.provider !== "anthropic-compatible" &&
+        models.length === 0
+      ) {
+        return claudeCloudIdentityRequired(
+          config.provider,
+          config.provider === "foundry" && context.providerState.kind === "isolated"
+            ? claudeSetupMethods(config, context.providerState)
+            : [],
+        );
       }
       const descriptors = claudeCatalogModels(models);
       if (descriptors.length === 0) {
         return { detail: "Claude did not report any available models", status: "unavailable" };
       }
-      const connection = claudeConnectionSummary(account, config.provider);
+      const hasStoredApiKey =
+        context.providerState.kind === "isolated" &&
+        (await claudeProfileApiKey(context.providerState).read()) !== undefined;
+      const connection = claudeConnectionSummary(account, config.provider, hasStoredApiKey);
       return {
         connections: [connection],
         detail: "Claude Code is signed in and ready",
         models: descriptors,
         lightModel: resolveLightModel(descriptors, claudeLightModels),
-        setupMethods:
-          config.provider === "anthropic" ? claudeSetupMethods(context.providerState) : [],
+        setupMethods: claudeSetupMethods(config, context.providerState),
         workerEligibility: workerEligibility(connection.authKind, { subscription: true }),
         status: "ready",
       };
@@ -1320,9 +1604,10 @@ export class ClaudeHarnessDriver implements HarnessDriver {
 function claudeConnectionSummary(
   account: AccountInfo | undefined,
   provider: ClaudeHarnessConfig["provider"],
+  hasStoredApiKey = false,
 ): HarnessObservedConnection {
   const accountLabel = clampConnectionLabel(account?.email ?? account?.organization);
-  const authKind = claudeAuthKind(account, provider);
+  const authKind = claudeAuthKind(account, provider, hasStoredApiKey);
   const billingLabel = clampConnectionLabel(
     account?.subscriptionType ??
       account?.tokenSource ??
@@ -1336,20 +1621,28 @@ function claudeConnectionSummary(
     ...(billingLabel ? { billingLabel: titleCase(billingLabel.replaceAll("_", " ")) } : {}),
     connectionSlot: "primary",
     label: "Claude Code",
-    ...(provider === "anthropic" ? { logoutSupported: true } : {}),
+    ...(provider === "anthropic" ||
+    provider === "anthropic-compatible" ||
+    (provider === "foundry" && hasStoredApiKey)
+      ? { logoutSupported: true }
+      : {}),
     status: "connected" as const,
   };
 }
 
 /**
  * How the connection is authorised, read from the account rather than from the
- * label the CLI happened to report: a cloud route is the machine's identity, a
- * plan is a person's subscription, and a key source is a key.
+ * label the CLI happened to report: a cloud route is the machine's identity
+ * (unless backed by an isolated stored API key), a plan is a person's
+ * subscription, and a key source is a key.
  */
 function claudeAuthKind(
   account: AccountInfo | undefined,
   provider: ClaudeHarnessConfig["provider"],
+  hasStoredApiKey = false,
 ): HarnessObservedConnection["authKind"] {
+  if (provider === "anthropic-compatible") return "api-key";
+  if (provider === "foundry" && hasStoredApiKey) return "api-key";
   if (provider !== "anthropic") return "cloud-identity";
   if (account?.subscriptionType !== undefined && account.subscriptionType !== "none") {
     return "subscription";
@@ -1365,10 +1658,24 @@ function claudeAuthKind(
 const claudeSubscriptionSetupMethods = [
   {
     connectionSlot: "primary",
-    detail: "Sign in through Anthropic's official Claude Code browser flow.",
+    detail: "Sign in with your Claude Pro, Max, Team, or Enterprise account.",
     kind: "browser-code",
-    label: "Claude subscription",
+    label: "Claude account",
     methodId: "claude-subscription",
+  },
+  {
+    connectionSlot: "primary",
+    detail: "Sign in through Anthropic Console for API billing.",
+    kind: "browser-code",
+    label: "Anthropic Console",
+    methodId: "claude-console",
+  },
+  {
+    connectionSlot: "primary",
+    detail: "Sign in through your organization's Enterprise SSO.",
+    kind: "browser-code",
+    label: "Enterprise SSO",
+    methodId: "claude-sso",
   },
 ] as const;
 
@@ -1382,7 +1689,35 @@ const claudeApiKeySetupMethod = {
   methodId: "claude-api-key",
 } as const;
 
-function claudeSetupMethods(providerState: HarnessProviderState) {
+const claudeGatewayApiKeySetupMethod = {
+  connectionSlot: "primary",
+  detail: "Store the gateway API key in this private Claude profile.",
+  inputLabel: "Gateway API key",
+  kind: "secret-input",
+  label: "Gateway API key",
+  methodId: "claude-api-key",
+} as const;
+
+const claudeFoundryApiKeySetupMethod = {
+  connectionSlot: "primary",
+  detail: "Store an Azure AI Foundry API key in this private Claude profile.",
+  inputLabel: "Azure AI Foundry API key",
+  kind: "secret-input",
+  label: "Foundry API key",
+  methodId: "claude-api-key",
+} as const;
+
+function claudeSetupMethods(
+  config: Pick<ClaudeHarnessConfig, "provider">,
+  providerState: HarnessProviderState,
+): readonly HarnessSetupMethod[] {
+  if (config.provider === "anthropic-compatible") {
+    return providerState.kind === "isolated" ? [claudeGatewayApiKeySetupMethod] : [];
+  }
+  if (config.provider === "foundry") {
+    return providerState.kind === "isolated" ? [claudeFoundryApiKeySetupMethod] : [];
+  }
+  if (config.provider !== "anthropic") return [];
   if (providerState.kind !== "isolated") return claudeSubscriptionSetupMethods;
   // The same macOS gate the Anthropic source's detail states up front.
   return process.platform === "darwin"
@@ -1394,7 +1729,7 @@ function claudeAuthenticationRequired(
   config: ClaudeHarnessConfig,
   providerState: HarnessProviderState,
 ): HarnessInspectionResult {
-  const setupMethods = config.provider === "anthropic" ? claudeSetupMethods(providerState) : [];
+  const setupMethods = claudeSetupMethods(config, providerState);
   return {
     connections: [
       {
@@ -1403,7 +1738,10 @@ function claudeAuthenticationRequired(
         status: "authentication-required",
       },
     ],
-    detail: "Sign in to Claude Code on this Runner before using the Claude engine",
+    detail:
+      config.provider === "anthropic-compatible"
+        ? "Enter your gateway API key to connect this Claude account."
+        : "Sign in to Claude Code on this Runner before using the Claude engine",
     setupMethods,
     status: "authentication-required",
   };
@@ -1543,7 +1881,7 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
     return backgroundTextResult(signal, async () => {
       const environment = await claudeProviderEnvironment(
         context.environment,
-        this.#config.provider,
+        this.#config,
         context.providerState,
       );
       return withBackgroundTextDirectory(context, signal, async (directory) => {
@@ -1597,14 +1935,16 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
               return claudeSdkProcess(child);
             },
           };
-          query = this.#dependencies.sdk.query({
-            prompt,
-            options: {
-              ...options,
-              model: modelSelection.nativeModelId ?? modelSelection.modelId,
-              ...claudeEffortOptions(modelSelection.options),
-            },
-          });
+          query = withoutClaudeCanUseToolShadowedWarning(() =>
+            this.#dependencies.sdk.query({
+              prompt,
+              options: {
+                ...options,
+                model: modelSelection.nativeModelId ?? modelSelection.modelId,
+                ...claudeEffortOptions(modelSelection.options),
+              },
+            }),
+          );
           let text = "";
           for await (const message of query) {
             signal.throwIfAborted();
@@ -1689,16 +2029,19 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
 }
 
 class ClaudeHarnessSession implements HarnessSession {
-  readonly providerSessionReference: string;
+  #providerSessionReference: string;
+  readonly #adoptedSessionIds = new Set<string>();
   readonly events: AsyncIterable<HarnessEvent>;
   readonly #config: ClaudeHarnessConfig;
   readonly #log: HarnessLog | undefined;
+  readonly #protocolLogger: ProviderProtocolLogger;
   #context: HarnessSessionContext;
   readonly #dependencies: ClaudeHarnessDependencies;
   readonly #publisher: TurnPublisher;
   readonly #lifetimeAbortListener: () => void;
   readonly #onClose: (session: ClaudeHarnessSession) => void;
   readonly #pendingRequests = new Map<RequestId, PendingProviderRequest>();
+  readonly #acceptedElicitations = new Set<string>();
   /** Changes to the background roster and the SDK tool use the same queue. */
   readonly #backgroundChanges = new MutationQueue();
   readonly #skillPlugin: ClaudeSkillPlugin | undefined;
@@ -1735,19 +2078,15 @@ class ClaudeHarnessSession implements HarnessSession {
    * ends refused, or that the CLI abandoned, records nothing of it.
    */
   #heldText: { readonly text: string; readonly streamed: boolean } | undefined;
-  #live:
-    | {
-        query: ClaudeQueryHandle;
-        input: ClaudeTurnInput;
-        abort: AbortController;
-        selection: ModelSelection;
-      }
-    | undefined;
+  #live: LiveQuery | undefined;
   #ledger: SDKResultMessage | undefined;
   #lastTurn: ActiveTurn | undefined;
   #settled: Deferred<void> | undefined;
   #reusable = true;
   #sessionApprovalGranted = false;
+  #bypassDowngradedToDefault = false;
+  #bypassDowngradeNoticed = false;
+  #lastClaudeConfigDir: string | undefined;
   #activeTurn: ActiveTurn | undefined;
   #thinkingBlockCounter = 0;
   #closed = false;
@@ -1762,6 +2101,10 @@ class ClaudeHarnessSession implements HarnessSession {
   #planRejection: { readonly resetAt?: string } | undefined;
   #stopPromise: Promise<void> | undefined;
 
+  get providerSessionReference(): string {
+    return this.#providerSessionReference;
+  }
+
   private constructor(
     providerSessionReference: string,
     context: HarnessSessionContext,
@@ -1772,11 +2115,18 @@ class ClaudeHarnessSession implements HarnessSession {
     skillPlugin: ClaudeSkillPlugin | undefined,
     log?: HarnessLog,
   ) {
-    this.providerSessionReference = providerSessionReference;
+    this.#providerSessionReference = providerSessionReference;
+    this.#adoptedSessionIds.add(providerSessionReference);
     this.#context = context;
     this.#config = config;
     this.#dependencies = dependencies;
     this.#log = log;
+    this.#protocolLogger = createProviderProtocolLogger({
+      directory: context.protocolLogDirectory,
+      driver: "claude",
+      sessionKey: context.threadId,
+      secrets: engineDiagnosticSecrets(context.environment, 4),
+    });
     this.#onClose = onClose;
     this.#skillPlugin = skillPlugin;
     this.#hasProviderTranscript = mode.type === "resume";
@@ -1910,6 +2260,16 @@ class ClaudeHarnessSession implements HarnessSession {
       }),
       idle: false,
       wakePending: false,
+      promptUuids: new Set(),
+      initialMessages: [],
+      isTaskNotificationTurn:
+        run.inputs.length > 0 &&
+        run.inputs.every(
+          (entry) =>
+            entry.author.kind === "trigger" ||
+            entry.author.kind === "watch" ||
+            entry.author.kind === "platform",
+        ),
       unanswered: new Set(),
       contextOnly: new Set(),
       pendingLifecycleReceipts: new Set(),
@@ -1926,6 +2286,7 @@ class ClaudeHarnessSession implements HarnessSession {
       sawInit: this.#live !== undefined,
       started: false,
       stderr: new BoundedTextCollector(maxStderrBytes),
+      pendingNotices: [],
       terminal: false,
       startupTimedOut: false,
     };
@@ -1993,16 +2354,31 @@ class ClaudeHarnessSession implements HarnessSession {
 
   async releaseForReuse(): Promise<boolean> {
     const active = this.#lastTurn;
-    return (
-      !!this.#live &&
-      !this.#sessionApprovalGranted &&
-      this.#reusable &&
-      !this.#closed &&
-      !this.#publisher.unusable &&
-      !this.#activeTurn &&
-      !!active &&
-      this.#isQuiescent(active)
-    );
+    if (
+      !this.#live ||
+      this.#sessionApprovalGranted ||
+      !this.#reusable ||
+      this.#closed ||
+      this.#publisher.unusable ||
+      this.#activeTurn ||
+      !active ||
+      !this.#isQuiescent(active)
+    ) {
+      return false;
+    }
+    if (!this.#context.worker && this.#live.executableRealpath !== undefined) {
+      const currentRealpath = await realpath(this.#dependencies.executable).catch(() => undefined);
+      if (claudeProgramWasReplaced(this.#live.executableRealpath, currentRealpath)) {
+        this.#protocolLogger.logMeta("warm_invalidated_binary_replaced", {
+          previous: this.#live.executableRealpath,
+          current: currentRealpath ?? null,
+        });
+        this.#log?.("info", "claude.warm_invalidated", { reason: "binary_replaced" });
+        await this.#closeQuery(this.#live);
+        return false;
+      }
+    }
+    return true;
   }
 
   #isQuiescent(active: ActiveTurn): boolean {
@@ -2028,13 +2404,79 @@ class ClaudeHarnessSession implements HarnessSession {
     );
   }
 
-  #closeQuery(): void {
-    const live = this.#live;
-    this.#live = undefined;
-    this.#ledger = undefined;
-    live?.input.end();
-    live?.query.close();
-    live?.abort.abort();
+  async #closeQuery(target: LiveQuery | undefined = this.#live): Promise<void> {
+    if (!target) return;
+    if (this.#live === target) {
+      this.#live = undefined;
+      this.#ledger = undefined;
+    }
+    if (target.closing) return target.closing;
+    target.closing = (async () => {
+      this.#protocolLogger.logOutgoing("query.close", {
+        sessionId: this.#providerSessionReference,
+        hasChild: target.child !== undefined,
+      });
+      target.input.end();
+      try {
+        target.query.close();
+      } catch {
+        // Ignore teardown close errors when the transport is already down.
+      }
+      if (!target.abort.signal.aborted) target.abort.abort();
+      const child = target.child;
+      if (child) {
+        const timeoutMs = this.#dependencies.closeTimeoutMs ?? claudeCloseSigkillTimeoutMs;
+        let exited = false;
+        const exitPromise = child.exited.then(
+          () => {
+            exited = true;
+          },
+          () => {
+            exited = true;
+          },
+        );
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([
+          exitPromise,
+          new Promise<void>((resolveTimer) => {
+            timer = setTimeout(resolveTimer, timeoutMs);
+            timer.unref?.();
+          }),
+        ]);
+        if (timer) clearTimeout(timer);
+        if (!exited) {
+          this.#protocolLogger.logMeta("query_close_sigkill_fallback", {
+            sessionId: this.#providerSessionReference,
+            timeoutMs,
+          });
+          await child.terminate(0).catch(() => undefined);
+          let killTimer: NodeJS.Timeout | undefined;
+          await Promise.race([
+            exitPromise,
+            new Promise<void>((resolveTimer) => {
+              killTimer = setTimeout(resolveTimer, 2_000);
+              killTimer.unref?.();
+            }),
+          ]);
+          if (killTimer) clearTimeout(killTimer);
+        }
+      }
+      const dispose = target.query[Symbol.asyncDispose];
+      if (typeof dispose === "function") {
+        let disposeTimer: NodeJS.Timeout | undefined;
+        await Promise.race([
+          Promise.resolve()
+            .then(() => dispose.call(target.query))
+            .catch(() => undefined),
+          new Promise<void>((resolveTimer) => {
+            disposeTimer = setTimeout(resolveTimer, 2_000);
+            disposeTimer.unref?.();
+          }),
+        ]);
+        if (disposeTimer) clearTimeout(disposeTimer);
+      }
+    })();
+    return target.closing;
   }
 
   async #applySelection(): Promise<void> {
@@ -2048,37 +2490,48 @@ class ClaudeHarnessSession implements HarnessSession {
       !live.query.setModel ||
       !live.query.applyFlagSettings
     ) {
-      this.#closeQuery();
+      await this.#closeQuery(live);
       this.#ledger = undefined;
       return;
     }
     try {
       const model = next.nativeModelId ?? next.modelId;
-      if (model !== (live.selection.nativeModelId ?? live.selection.modelId))
+      if (model !== (live.selection.nativeModelId ?? live.selection.modelId)) {
+        this.#protocolLogger.logOutgoing("query.set_model", { model });
         await live.query.setModel(model);
-      await live.query.applyFlagSettings({
+      }
+      const flagSettings = {
         ...(effort ? { effortLevel: effort } : {}),
         fastMode: next.options[claudeFastModeOptionId] === true ? true : null,
-      });
+      };
+      this.#protocolLogger.logOutgoing("query.apply_flag_settings", flagSettings);
+      await live.query.applyFlagSettings(flagSettings);
       live.selection = next;
     } catch (error) {
-      this.#closeQuery();
+      await this.#closeQuery(live);
       throw error;
     }
   }
 
-  async #readQuery(live: {
-    query: ClaudeQueryHandle;
-    input: ClaudeTurnInput;
-    abort: AbortController;
-    selection: ModelSelection;
-  }): Promise<void> {
+  async #readQuery(live: LiveQuery): Promise<void> {
     try {
       for await (const message of live.query) {
-        if (this.#live !== live) return;
+        this.#protocolLogger.logIncoming(formatClaudeFrameTag(message), message);
+        if (live.superseded || this.#live !== live) return;
+        if (
+          (message.type === "assistant" || message.type === "user") &&
+          message.parent_tool_use_id === null &&
+          typeof message.uuid === "string" &&
+          message.uuid.length > 0
+        ) {
+          live.emittedMessageUuids.add(message.uuid);
+        }
         const active = this.#activeTurn;
         if (!active || active.terminal) {
           if (this.#consumeExpectedTerminalCommandReceipt(message, active ?? this.#lastTurn)) {
+            continue;
+          }
+          if (this.#isBenignPostTerminalMessage(message)) {
             continue;
           }
           this.#reusable = false;
@@ -2092,7 +2545,7 @@ class ClaudeHarnessSession implements HarnessSession {
             message.subtype === "task_notification")
         ) {
           await this.#backgroundChanges.run(async () => {
-            if (this.#live !== live) return;
+            if (live.superseded || this.#live !== live) return;
             await this.#handleMessage(message, active);
             this.#publishBackgroundPhase(active);
           });
@@ -2102,9 +2555,12 @@ class ClaudeHarnessSession implements HarnessSession {
         }
       }
     } catch (error) {
-      if (this.#live === live && this.#activeTurn) this.#activeTurn.transportError = error;
+      if (!live.superseded && this.#live === live && this.#activeTurn) {
+        this.#activeTurn.transportError = error;
+      }
     } finally {
-      if (this.#live === live) {
+      live.readerDone.resolve();
+      if (!live.superseded && this.#live === live) {
         live.query.close();
         live.abort.abort();
         this.#live = undefined;
@@ -2116,12 +2572,25 @@ class ClaudeHarnessSession implements HarnessSession {
     }
   }
 
+  #matchesKnownSessionId(sessionId: unknown): boolean {
+    if (sessionId === undefined) return true;
+    return (
+      typeof sessionId === "string" &&
+      (sessionId === this.#providerSessionReference || this.#adoptedSessionIds.has(sessionId))
+    );
+  }
+
+  #isBenignPostTerminalMessage(message: SDKMessage): boolean {
+    if (!isClaudeBenignPostTerminalFrame(message)) return false;
+    return this.#matchesKnownSessionId(Reflect.get(message, "session_id"));
+  }
+
   /**
    * Matches exactly Claude's trailing `command_lifecycle` (`state: "completed"`)
    * receipt for a client message UUID pushed by this completed, non-interrupted
-   * turn. Every other frame arriving after terminal — including background task
-   * notifications, stray assistant output, duplicate receipts, or mismatched
-   * session IDs — still retires the query.
+   * turn. Every other non-benign frame arriving after terminal — including
+   * background task notifications, stray assistant output, duplicate receipts,
+   * or mismatched session IDs — still retires the query.
    */
   #consumeExpectedTerminalCommandReceipt(
     message: SDKMessage,
@@ -2132,7 +2601,7 @@ class ClaudeHarnessSession implements HarnessSession {
     if (frame !== "command_lifecycle") return false;
     if (Reflect.get(message, "state") !== "completed") return false;
     const sessionId: unknown = Reflect.get(message, "session_id");
-    if (sessionId !== undefined && sessionId !== this.providerSessionReference) return false;
+    if (!this.#matchesKnownSessionId(sessionId)) return false;
     const commandUuid: unknown = Reflect.get(message, "command_uuid");
     if (typeof commandUuid !== "string") return false;
     return turn.pendingLifecycleReceipts.delete(commandUuid);
@@ -2197,6 +2666,11 @@ class ClaudeHarnessSession implements HarnessSession {
     if (!pending) {
       throw new OpensteerError({ code: "not_found", message: "Claude request not found" });
     }
+    this.#protocolLogger.logOutgoing("request.resolved", {
+      requestId,
+      pendingType: pending.type,
+      responseKind: response.kind,
+    });
     if (pending.type === "approval") {
       if (response.kind !== "choice") throw invalidClaudeRequestResponse();
       const result = pending.responses.get(response.optionId);
@@ -2207,6 +2681,44 @@ class ClaudeHarnessSession implements HarnessSession {
       pending.abort();
       const note = response.text?.trim();
       pending.resolve(result.behavior === "deny" && note ? { ...result, message: note } : result);
+      return;
+    }
+    if (pending.type === "elicitation-choice") {
+      if (response.kind !== "choice") throw invalidClaudeRequestResponse();
+      const entry = pending.responses.get(response.optionId);
+      if (!entry) throw invalidClaudeRequestResponse();
+      if (entry.rememberKey) this.#acceptedElicitations.add(entry.rememberKey);
+      this.#pendingRequests.delete(requestId);
+      pending.abort();
+      pending.resolve(entry.result);
+      return;
+    }
+    if (pending.type === "elicitation-form") {
+      if (response.kind !== "form") throw invalidClaudeRequestResponse();
+      const parsed = RequestFormAnswersSchema.parse(response.answers);
+      const content = coerceElicitationAnswers(pending.fields, parsed);
+      this.#pendingRequests.delete(requestId);
+      pending.abort();
+      pending.resolve({ action: "accept", content });
+      return;
+    }
+    if (pending.type === "user-dialog") {
+      if (response.kind !== "form") throw invalidClaudeRequestResponse();
+      const parsed = RequestFormAnswersSchema.parse(response.answers);
+      validateAnswers(pending.questions, parsed);
+      const firstQuestion = pending.questions[0];
+      const answer = firstQuestion ? parsed[firstQuestion.id]?.[0] : undefined;
+      this.#pendingRequests.delete(requestId);
+      pending.abort();
+      pending.resolve({
+        behavior: "completed",
+        result:
+          answer === claudeResumeCompactLabel
+            ? "compact"
+            : answer === claudeResumeNeverAskLabel
+              ? "never"
+              : "continue",
+      });
       return;
     }
     if (response.kind !== "form") throw invalidClaudeRequestResponse();
@@ -2232,8 +2744,451 @@ class ClaudeHarnessSession implements HarnessSession {
     return this.#stopPromise;
   }
 
+  #resolveClaudeConfigDir(
+    environment: Readonly<Record<string, string | undefined>>,
+  ): string | undefined {
+    const homeDirectory =
+      process.platform === "win32"
+        ? environment.HOME?.trim() ||
+          environment.USERPROFILE?.trim() ||
+          (environment.HOMEDRIVE && environment.HOMEPATH
+            ? `${environment.HOMEDRIVE}${environment.HOMEPATH}`.trim()
+            : undefined)
+        : environment.HOME;
+    const raw =
+      this.#context.providerState.providerHomeDirectory ??
+      environment.CLAUDE_CONFIG_DIR ??
+      (homeDirectory ? join(homeDirectory, ".claude") : undefined);
+    return raw ? resolve(this.#context.workspacePath, raw) : undefined;
+  }
+
+  async #checkWarmFreshness(
+    environment: Readonly<Record<string, string | undefined>>,
+  ): Promise<void> {
+    const live = this.#live;
+    if (!live || this.#context.worker) return;
+    const currentRealpath = await realpath(this.#dependencies.executable).catch(() => undefined);
+    if (claudeProgramWasReplaced(live.executableRealpath, currentRealpath)) {
+      this.#protocolLogger.logMeta("warm_invalidated_binary_replaced", {
+        previous: live.executableRealpath ?? null,
+        current: currentRealpath ?? null,
+      });
+      this.#log?.("info", "claude.warm_invalidated", { reason: "binary_replaced" });
+      await this.#closeQuery(live);
+      return;
+    }
+    const configDir = this.#resolveClaudeConfigDir(environment);
+    const { missed, transcriptPath } = await liveProcessMissedTranscriptMessages({
+      claudeConfigDir: configDir,
+      sessionId: this.#providerSessionReference,
+      emittedMessageUuids: live.emittedMessageUuids,
+      cachedTranscriptPath: live.transcriptPath,
+    });
+    live.transcriptPath = transcriptPath;
+    if (missed) {
+      this.#protocolLogger.logMeta("warm_invalidated_transcript_modified", {
+        sessionId: this.#providerSessionReference,
+      });
+      this.#log?.("info", "claude.warm_invalidated", { reason: "transcript_modified" });
+      await this.#closeQuery(live);
+    }
+  }
+
+  async #inspectResumePlan(claudeConfigDir: string | undefined): Promise<ResumePlan> {
+    if (!this.#hasProviderTranscript) {
+      return { resumeInterruptedTurn: false };
+    }
+    let messages: readonly ClaudeTranscriptMessage[] | undefined;
+    const getSessionMessages = this.#dependencies.sdk.getSessionMessages;
+    const defaultConfigDir = process.env.CLAUDE_CONFIG_DIR
+      ? resolve(process.env.CLAUDE_CONFIG_DIR)
+      : process.env.HOME
+        ? resolve(join(process.env.HOME, ".claude"))
+        : undefined;
+    const usesCustomConfigDir =
+      this.#dependencies.sdk === claudeAgentSdk &&
+      claudeConfigDir !== undefined &&
+      defaultConfigDir !== undefined &&
+      claudeConfigDir !== defaultConfigDir;
+    try {
+      if (getSessionMessages && !usesCustomConfigDir) {
+        const sdkMessages = await getSessionMessages(this.#providerSessionReference, {
+          dir: this.#context.workspacePath,
+        });
+        messages = sdkMessages.map((entry) => ({
+          type: entry.type,
+          uuid: entry.uuid,
+          isQueuedCommand: Reflect.get(entry, "isQueuedCommand"),
+          message: entry.message,
+        }));
+      } else if (claudeConfigDir && !this.#context.worker) {
+        messages = await readClaudeTranscriptMessages(
+          claudeConfigDir,
+          this.#providerSessionReference,
+        );
+      }
+    } catch (error) {
+      this.#protocolLogger.logMeta("resume_inspect_failed", {
+        sessionId: this.#providerSessionReference,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    if (!messages || messages.length === 0) {
+      return { resumeInterruptedTurn: this.#lastTurn?.interrupted === true };
+    }
+    const endsOnFailedRequest = claudeHistoryEndsOnFailedRequest(messages);
+    const resumeSessionAt = claudeResumeSessionAt(messages);
+    if (resumeSessionAt !== undefined) {
+      this.#protocolLogger.logMeta("resume_rewind", {
+        sessionId: this.#providerSessionReference,
+        resumeSessionAt,
+      });
+    }
+    const resumeInterruptedTurn =
+      !endsOnFailedRequest &&
+      (resumeSessionAt !== undefined ||
+        this.#lastTurn?.interrupted === true ||
+        claudeHistoryEndedMidTurn(messages));
+    return {
+      ...(resumeSessionAt ? { resumeSessionAt } : {}),
+      resumeInterruptedTurn,
+    };
+  }
+
+  async #resolveProactiveBypassDowngrade(claudeConfigDir: string | undefined): Promise<boolean> {
+    if (this.#context.accessMode !== "full-access") return false;
+    if (this.#bypassDowngradedToDefault) return true;
+    const disabledInFiles = await isBypassPermissionsDisabledInConfigDir(
+      claudeConfigDir,
+      this.#context.workspacePath,
+    );
+    if (disabledInFiles) {
+      this.#bypassDowngradedToDefault = true;
+      return true;
+    }
+    const resolveSettings = this.#dependencies.sdk.resolveSettings;
+    if (resolveSettings && !this.#context.worker) {
+      const resolved = await resolveSettings({
+        cwd: this.#context.workspacePath,
+        settingSources:
+          this.#context.providerState.kind === "isolated"
+            ? ["project", "local"]
+            : ["user", "project", "local"],
+      }).catch(() => undefined);
+      if (resolved?.effective?.permissions?.disableBypassPermissionsMode === "disable") {
+        this.#bypassDowngradedToDefault = true;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  #buildMcpServers(
+    abortController: AbortController,
+    builtInOnly = false,
+  ): Record<string, McpServerConfig> {
+    const builtIn: Record<string, McpServerConfig> = {
+      [localMcpServerName]: createSdkMcpServer({
+        name: localMcpServerName,
+        tools: [
+          tool(
+            "background_wait",
+            "Mark or clear live background commands and monitors whose result you need before this task can finish. Use Claude task IDs. Returns immediately.",
+            { ids: z.array(z.string()), waiting: z.boolean().default(true) },
+            ({ ids, waiting }) => this.#waitForBackgroundCommands(abortController, ids, waiting),
+          ),
+        ],
+      }),
+      opensteer: {
+        alwaysLoad: false,
+        timeout: heldToolCallTimeoutMs,
+        headers: { Authorization: `Bearer ${this.#context.agentTools.token}` },
+        type: "http",
+        url: this.#context.agentTools.url,
+      },
+    };
+    if (builtInOnly || !this.#dependencies.extraMcpServers) return builtIn;
+    return {
+      ...this.#dependencies.extraMcpServers,
+      ...builtIn,
+    };
+  }
+
+  async #raceWithTimeout<T>(
+    promise: Promise<T>,
+    timeoutMs: number,
+    signal: AbortSignal,
+    readerDone: Promise<void>,
+  ): Promise<
+    | { readonly kind: "ok"; readonly value: T }
+    | { readonly kind: "timeout" }
+    | { readonly kind: "aborted" }
+    | { readonly kind: "exited" }
+    | { readonly kind: "error"; readonly error: unknown }
+  > {
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+    const outcome = await Promise.race([
+      promise.then(
+        (value) => ({ kind: "ok" as const, value }),
+        (error: unknown) => ({ kind: "error" as const, error }),
+      ),
+      readerDone.then(() => ({ kind: "exited" as const })),
+      new Promise<{ readonly kind: "timeout" }>((resolveTimer) => {
+        timer = setTimeout(() => resolveTimer({ kind: "timeout" }), timeoutMs);
+        timer.unref?.();
+      }),
+      new Promise<{ readonly kind: "aborted" }>((resolveAbort) => {
+        onAbort = () => resolveAbort({ kind: "aborted" });
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+    return outcome;
+  }
+
+  async #openLiveQuery(
+    active: ActiveTurn,
+    environment: Record<string, string | undefined>,
+    resumePlan: ResumePlan,
+    permissionOverride: PermissionMode | undefined,
+  ): Promise<LiveQuery> {
+    const initializeTimeoutMs =
+      this.#dependencies.initializeTimeoutMs ?? claudeQueryInitializeTimeoutMs;
+    const setMcpTimeoutMs =
+      this.#dependencies.setMcpServersTimeoutMs ?? claudeSetMcpServersTimeoutMs;
+    const executableRealpath = this.#context.worker
+      ? undefined
+      : await realpath(this.#dependencies.executable).catch(() => undefined);
+
+    const openOnce = async (
+      builtInOnly: boolean,
+      attempt: number,
+    ): Promise<
+      | {
+          readonly status: "ready";
+          readonly live: LiveQuery;
+        }
+      | {
+          readonly status: "retry";
+          readonly phase: "initialize" | "setMcpServers";
+          readonly error?: unknown;
+          readonly timedOut: boolean;
+        }
+    > => {
+      const abort = new AbortController();
+      const liveInput = new ClaudeTurnInput();
+      const targetMcpServers = this.#buildMcpServers(abort, builtInOnly);
+      const deferMcp =
+        this.#dependencies.sdk.twoPhaseMcpRegistration === true && !this.#context.worker;
+      let spawnedChild: SupervisedProcess | undefined;
+      let spawnedStderrCollector: StderrTailCollector | undefined;
+      const liveRef: { current?: LiveQuery } = {};
+      const options = this.#queryOptions(environment, abort, {
+        ...(deferMcp ? { omitMcpServers: true } : { mcpServers: targetMcpServers }),
+        ...(permissionOverride ? { permissionOverride } : {}),
+        resumePlan,
+        onSpawned: (child, stderrCollector) => {
+          spawnedChild = child;
+          spawnedStderrCollector = stderrCollector;
+          if (liveRef.current) {
+            liveRef.current.child = child;
+            liveRef.current.stderrCollector = stderrCollector;
+          }
+          if (this.#activeTurn) this.#activeTurn.stderrCollector = stderrCollector;
+        },
+      });
+      this.#protocolLogger.logOutgoing("query.open", {
+        attempt,
+        builtInOnly,
+        deferMcp,
+        model: options.model,
+        permissionMode: options.permissionMode,
+        resume: options.resume ?? null,
+        sessionId: options.sessionId ?? null,
+        resumeSessionAt: options.resumeSessionAt ?? null,
+        mcpServerNames: Object.keys(targetMcpServers),
+      });
+      const query = withoutClaudeCanUseToolShadowedWarning(() =>
+        this.#dependencies.sdk.query({ options, prompt: liveInput }),
+      );
+      const live: LiveQuery = {
+        query,
+        input: liveInput,
+        abort,
+        selection: this.#context.modelSelection,
+        permissionMode: options.permissionMode ?? "default",
+        executableRealpath,
+        emittedMessageUuids: new Set(),
+        transcriptPath: undefined,
+        child: spawnedChild,
+        stderrCollector: spawnedStderrCollector,
+        readerDone: new Deferred<void>(),
+      };
+      liveRef.current = live;
+      if (spawnedStderrCollector) active.stderrCollector = spawnedStderrCollector;
+      this.#live = live;
+      void this.#readQuery(live);
+
+      const supportsSetMcpServers = deferMcp && typeof query.setMcpServers === "function";
+      if (!supportsSetMcpServers) {
+        for (const msg of active.initialMessages) liveInput.push(msg);
+        active.input.drainTo(liveInput);
+        active.input = liveInput;
+        return { status: "ready", live };
+      }
+
+      if (typeof query.initializationResult === "function") {
+        // Swallow early rejections here (matching T3 Code) so fast startup crashes
+        // surface through `#readQuery` + `waitForStderrTail` rather than a generic init error.
+        const initOutcome = await this.#raceWithTimeout(
+          query.initializationResult().catch(() => undefined),
+          initializeTimeoutMs,
+          active.abortController.signal,
+          live.readerDone.promise,
+        );
+        if (initOutcome.kind === "timeout") {
+          live.superseded = true;
+          await this.#closeQuery(live);
+          return { status: "retry", phase: "initialize", timedOut: true };
+        }
+        if (initOutcome.kind === "aborted" || initOutcome.kind === "exited") {
+          return { status: "ready", live };
+        }
+      }
+
+      this.#protocolLogger.logOutgoing("mcp.set_servers", {
+        attempt,
+        builtInOnly,
+        servers: Object.keys(targetMcpServers),
+      });
+      const mcpOutcome = await this.#raceWithTimeout(
+        query.setMcpServers!(targetMcpServers),
+        setMcpTimeoutMs,
+        active.abortController.signal,
+        live.readerDone.promise,
+      );
+      if (mcpOutcome.kind === "aborted" || mcpOutcome.kind === "exited") {
+        return { status: "ready", live };
+      }
+      if (mcpOutcome.kind === "timeout") {
+        live.superseded = true;
+        await this.#closeQuery(live);
+        return { status: "retry", phase: "setMcpServers", timedOut: true };
+      }
+      if (mcpOutcome.kind === "error") {
+        live.superseded = true;
+        await this.#closeQuery(live);
+        return {
+          status: "retry",
+          phase: "setMcpServers",
+          error: mcpOutcome.error,
+          timedOut: false,
+        };
+      }
+      const failedServers = Object.keys(mcpOutcome.value?.errors ?? {});
+      if (failedServers.length > 0) {
+        active.pendingNotices.push({
+          event: "claude.mcp_servers_unavailable",
+          message: `Some MCP servers could not connect (${failedServers.join(", ")}); continuing with available tools.`,
+          fields: { servers: failedServers.join(",") },
+        });
+        if (active.sawInit) this.#flushPendingNotices(active);
+      }
+      for (const msg of active.initialMessages) liveInput.push(msg);
+      active.input.drainTo(liveInput);
+      active.input = liveInput;
+      return { status: "ready", live };
+    };
+
+    const allServerNames = Object.keys(this.#buildMcpServers(new AbortController(), false));
+    const externalServerNames = allServerNames.filter((name) => !builtInMcpServerNames.has(name));
+
+    const first = await openOnce(false, 0);
+    if (first.status === "ready") return first.live;
+
+    this.#protocolLogger.logMeta("mcp_registration_retry", {
+      phase: first.phase,
+      timedOut: first.timedOut,
+      externalServers: externalServerNames,
+    });
+    const second = await openOnce(false, 1);
+    if (second.status === "ready") return second.live;
+
+    if (second.phase === "setMcpServers" && externalServerNames.length > 0) {
+      this.#protocolLogger.logMeta("mcp_fallback_builtin_only", {
+        droppedServers: externalServerNames,
+      });
+      const fallback = await openOnce(true, 2);
+      if (fallback.status === "ready") {
+        active.pendingNotices.push({
+          event: "claude.mcp_fallback_builtin_only",
+          message: `Could not register external MCP server(s) (${externalServerNames.join(", ")}); continuing with Opensteer's built-in tools only.`,
+          fields: { droppedServers: externalServerNames.join(",") },
+        });
+        if (active.sawInit) this.#flushPendingNotices(active);
+        return fallback.live;
+      }
+    }
+
+    if (second.timedOut) {
+      throw new OpensteerError({
+        code: "timeout",
+        message:
+          second.phase === "initialize"
+            ? "Claude timed out while starting up. Retry the turn; if it keeps failing, check Claude and the server logs."
+            : "Claude timed out while registering its MCP tools. Retry the turn; if it keeps failing, check Claude and the server logs.",
+        retryable: true,
+      });
+    }
+    throw toHarnessTransportError(
+      second.error ?? new Error("Claude MCP registration failed"),
+      "Claude MCP registration failed",
+    );
+  }
+
+  async #flushStderr(active: ActiveTurn, live: LiveQuery | undefined): Promise<string> {
+    const collector = live?.stderrCollector ?? active.stderrCollector;
+    const flushed = await waitForStderrTail(collector, claudeStderrFlushTimeoutMs, maxStderrBytes);
+    const collected = active.stderr.value().trim();
+    const combined = collected || flushed;
+    if (combined) {
+      this.#protocolLogger.logMeta("stderr_flushed", {
+        bytes: Buffer.byteLength(combined, "utf8"),
+      });
+    }
+    return combined;
+  }
+
+  #emitNotice(active: ActiveTurn, notice: QueuedNotice): void {
+    this.#log?.("warn", notice.event, notice.fields);
+    this.#protocolLogger.logMeta(notice.event, {
+      message: notice.message,
+      ...notice.fields,
+    });
+    if (active.terminal || active.interrupted || active.maintenance) return;
+    this.#ensureRunStarted(active);
+    this.#publish({
+      data: {
+        content: [{ text: notice.message, type: "text" }],
+        messageId: createId("message"),
+        phase: "commentary",
+      },
+      type: "assistant.message",
+    });
+  }
+
+  #flushPendingNotices(active: ActiveTurn): void {
+    if (active.pendingNotices.length === 0) return;
+    const notices = active.pendingNotices.splice(0);
+    for (const notice of notices) this.#emitNotice(active, notice);
+  }
+
   async #runTurn(run: HarnessRunInput, active: ActiveTurn): Promise<void> {
     let startupTimer: NodeJS.Timeout | undefined;
+    let activeLive: LiveQuery | undefined;
     try {
       if (run.maintenance) {
         const seed = run.inputs[0];
@@ -2241,64 +3196,123 @@ class ClaudeHarnessSession implements HarnessSession {
           throw new OpensteerError({ code: "bad_request", message: "Compaction seed is missing" });
         await this.#pushInput(active, seed, { prompt: "/compact", shouldQuery: true });
       } else await this.#pushTurnInputs(active, run.inputs, run, run.attachments);
+      const environment = this.#context.worker
+        ? buildClaudeEnvironment(active.environment, this.#config)
+        : await claudeProviderEnvironment(
+            active.environment,
+            this.#config,
+            this.#context.providerState,
+          );
+      await this.#checkWarmFreshness(environment);
       await this.#applySelection();
       active.sawInit = this.#live !== undefined;
       active.usageBaseline = this.#ledger;
       active.usageBaselineKnown = !this.#live || this.#ledger !== undefined;
-      const environment = this.#context.worker
-        ? buildClaudeEnvironment(active.environment, this.#config.provider)
-        : await claudeProviderEnvironment(
-            active.environment,
-            this.#config.provider,
-            this.#context.providerState,
-          );
       // The Runner reads workflow progress through the account's transcript
       // tree, including when the engine has a private worker home.
-      const homeDirectory =
-        process.platform === "win32"
-          ? environment.HOME?.trim() ||
-            environment.USERPROFILE?.trim() ||
-            (environment.HOMEDRIVE && environment.HOMEPATH
-              ? `${environment.HOMEDRIVE}${environment.HOMEPATH}`.trim()
-              : undefined)
-          : environment.HOME;
-      const profile =
-        this.#context.providerState.providerHomeDirectory ??
-        environment.CLAUDE_CONFIG_DIR ??
-        (homeDirectory ? join(homeDirectory, ".claude") : undefined);
+      const profile = this.#resolveClaudeConfigDir(environment);
+      this.#lastClaudeConfigDir = profile;
       if (profile)
         active.workflows.sessionRoot = workflowSessionRoot(
-          resolve(this.#context.workspacePath, profile),
+          profile,
           await realpath(this.#context.workspacePath),
-          this.providerSessionReference,
+          this.#providerSessionReference,
         );
       if (this.#live) {
-        active.input.drainTo(this.#live.input);
-        active.input = this.#live.input;
+        activeLive = this.#live;
+        active.stderrCollector = activeLive.stderrCollector;
+        for (const msg of active.initialMessages) activeLive.input.push(msg);
+        active.input.drainTo(activeLive.input);
+        active.input = activeLive.input;
         active.sawInit = true;
+        active.query = activeLive.query;
         if (!active.started && !active.terminal) {
           active.onWorking?.();
         }
+        await this.#settled!.promise;
       } else {
-        const abort = new AbortController();
-        const options = this.#queryOptions(environment, abort);
-        const query = this.#dependencies.sdk.query({ options, prompt: active.input });
-        const live = { query, input: active.input, abort, selection: this.#context.modelSelection };
-        this.#live = live;
-        void this.#readQuery(live);
-      }
-      active.query = this.#live.query;
+        const resumePlan = await this.#inspectResumePlan(profile);
+        const proactiveDowngrade = await this.#resolveProactiveBypassDowngrade(profile);
+        let permissionOverride: PermissionMode | undefined = proactiveDowngrade
+          ? "default"
+          : undefined;
+        if (proactiveDowngrade && !this.#bypassDowngradeNoticed) {
+          this.#bypassDowngradeNoticed = true;
+          active.pendingNotices.push({
+            event: "claude.permission_mode_downgraded",
+            message:
+              "Claude Code could not use Full access (bypassPermissions) because settings disable it; this thread is running with approval checks (default mode).",
+            fields: { requested: "bypassPermissions", effective: "default" },
+          });
+        }
 
-      startupTimer = setTimeout(() => {
-        if (active.sawInit || active.terminal) return;
-        active.startupTimedOut = true;
-        this.#abortActive(active, new Error("Claude runtime startup timed out"));
-      }, startupTimeoutMs);
-      startupTimer.unref();
-      await this.#settled!.promise;
+        const runAttempt = async (): Promise<void> => {
+          this.#settled = new Deferred<void>();
+          active.transportError = undefined;
+          active.sawInit = false;
+          activeLive = await this.#openLiveQuery(
+            active,
+            environment,
+            resumePlan,
+            permissionOverride,
+          );
+          active.query = activeLive.query;
+          if (startupTimer) clearTimeout(startupTimer);
+          const initDeadlineMs =
+            this.#dependencies.initializeTimeoutMs ?? claudeQueryInitializeTimeoutMs;
+          startupTimer = setTimeout(() => {
+            if (active.sawInit || active.terminal) return;
+            active.startupTimedOut = true;
+            this.#abortActive(active, new Error("Claude runtime startup timed out"));
+          }, initDeadlineMs);
+          startupTimer.unref();
+          await this.#settled.promise;
+        };
+
+        await runAttempt();
+
+        // If Full access (bypassPermissions) was refused before init by a non-root
+        // policy check, downgrade cleanly to default mode and retry once.
+        if (
+          !active.terminal &&
+          !active.interrupted &&
+          !active.sawInit &&
+          !active.startupTimedOut &&
+          this.#context.accessMode === "full-access" &&
+          permissionOverride !== "default"
+        ) {
+          const stderr = await this.#flushStderr(active, activeLive);
+          const errText =
+            active.transportError instanceof Error
+              ? active.transportError.message
+              : active.transportError
+                ? String(active.transportError)
+                : "";
+          const combined = `${errText}\n${stderr}`;
+          if (isClaudeBypassPermissionsDisabledText(combined)) {
+            this.#bypassDowngradedToDefault = true;
+            this.#bypassDowngradeNoticed = true;
+            this.#reusable = true;
+            permissionOverride = "default";
+            if (activeLive) {
+              activeLive.superseded = true;
+              await this.#closeQuery(activeLive);
+            }
+            active.pendingNotices.push({
+              event: "claude.permission_mode_downgraded",
+              message:
+                "Claude Code refused Full access (bypassPermissions); continuing with approval checks (default mode).",
+              fields: { requested: "bypassPermissions", effective: "default" },
+            });
+            await runAttempt();
+          }
+        }
+      }
+
       if (active.transportError) throw active.transportError;
 
       if (!active.terminal) {
+        const stderr = await this.#flushStderr(active, activeLive);
         if (active.interrupted) this.#publishInterrupted(active);
         else if (active.startupTimedOut) {
           this.#publishFailure(
@@ -2309,12 +3323,37 @@ class ClaudeHarnessSession implements HarnessSession {
               retryable: true,
             }),
           );
-        } else {
+        } else if (active.rootRefusalDetected || isClaudeRootRefusalText(stderr)) {
           this.#publishFailure(
             active,
             new OpensteerError({
               code: "harness_error",
-              message: "Claude runtime ended without a terminal result",
+              message: claudeRootRefusalGuidance(),
+              retryable: false,
+            }),
+          );
+        } else if (
+          active.conversationNotFoundDetected ||
+          isClaudeConversationNotFoundText(stderr)
+        ) {
+          this.#publishFailure(
+            active,
+            new OpensteerError({
+              code: harnessSessionBrokenFailureCode,
+              message:
+                "Claude Code could not find this conversation to resume. Opensteer will start a fresh Claude session with this thread's context.",
+              retryable: true,
+            }),
+          );
+        } else {
+          const message = stderr
+            ? `Claude runtime ended without a terminal result\n\nClaude runtime stderr:\n${stderr}`
+            : "Claude runtime ended without a terminal result";
+          this.#publishFailure(
+            active,
+            new OpensteerError({
+              code: "harness_error",
+              message,
               retryable: true,
             }),
           );
@@ -2322,6 +3361,7 @@ class ClaudeHarnessSession implements HarnessSession {
       }
     } catch (error) {
       if (!active.terminal) {
+        const stderr = await this.#flushStderr(active, activeLive);
         if (active.interrupted) this.#publishInterrupted(active);
         else if (active.startupTimedOut) {
           this.#publishFailure(
@@ -2335,26 +3375,55 @@ class ClaudeHarnessSession implements HarnessSession {
           );
         } else {
           const converted = toHarnessTransportError(error, "Claude turn failed");
-          const stderr = active.stderr.value();
-          const message = stderr
-            ? `${converted.message}\n\nClaude runtime stderr:\n${stderr}`
-            : converted.message;
-          this.#publishFailure(
-            active,
-            new OpensteerError({
-              cause: error,
-              code: converted.code,
-              message,
-              retryable: converted.retryable,
-            }),
-          );
+          const combined = `${converted.message}\n${stderr}`;
+          if (active.rootRefusalDetected || isClaudeRootRefusalText(combined)) {
+            this.#publishFailure(
+              active,
+              new OpensteerError({
+                cause: error,
+                code: "harness_error",
+                message: claudeRootRefusalGuidance(),
+                retryable: false,
+              }),
+            );
+          } else if (
+            active.conversationNotFoundDetected ||
+            isClaudeConversationNotFoundText(combined)
+          ) {
+            this.#publishFailure(
+              active,
+              new OpensteerError({
+                cause: error,
+                code: harnessSessionBrokenFailureCode,
+                message:
+                  "Claude Code could not find this conversation to resume. Opensteer will start a fresh Claude session with this thread's context.",
+                retryable: true,
+              }),
+            );
+          } else {
+            const cleanMessage = stripEdeDiagnosticLines(converted.message) || converted.message;
+            const message = stderr
+              ? `${cleanMessage}\n\nClaude runtime stderr:\n${stderr}`
+              : cleanMessage;
+            this.#publishFailure(
+              active,
+              new OpensteerError({
+                cause: error,
+                code: converted.code,
+                message,
+                retryable: converted.retryable,
+              }),
+            );
+          }
         }
       }
     } finally {
       if (startupTimer) clearTimeout(startupTimer);
       if (active.endTimer) clearTimeout(active.endTimer);
       if (active.stopping) await active.stopping;
-      if (active.interrupted || active.startupTimedOut || !this.#reusable) this.#closeQuery();
+      if (active.interrupted || active.startupTimedOut || !this.#reusable) {
+        await this.#closeQuery(activeLive ?? this.#live);
+      }
       delete active.query;
     }
   }
@@ -2483,22 +3552,51 @@ class ClaudeHarnessSession implements HarnessSession {
     const uuid = randomUUID();
     active.pendingLifecycleReceipts.add(uuid);
     if (!options.shouldQuery) active.contextOnly.add(uuid);
-    else if (options.steered) active.unanswered.add(uuid);
+    else {
+      active.promptUuids.add(uuid);
+      if (options.steered) active.unanswered.add(uuid);
+    }
     if (options.steered) {
       this.#releaseHeldText();
       this.#stopCandidate = undefined;
     }
-    active.input.push(contentToUserMessage(input, prompt, { ...options, blocks, uuid }));
+    const sdkMessage = contentToUserMessage(input, prompt, { ...options, blocks, uuid });
+    this.#protocolLogger.logOutgoing("user.message", {
+      uuid,
+      shouldQuery: options.shouldQuery,
+      steered: options.steered === true,
+      priority: options.priority ?? null,
+      originKind: sdkMessage.origin?.kind ?? null,
+      blockCount: blocks.length,
+    });
+    if (!options.steered && !active.query) {
+      active.initialMessages.push(sdkMessage);
+    } else {
+      active.input.push(sdkMessage);
+    }
   }
 
   #queryOptions(
     environment: Record<string, string | undefined>,
     abortController: AbortController,
+    config: {
+      readonly mcpServers?: Record<string, McpServerConfig>;
+      readonly omitMcpServers?: boolean;
+      readonly permissionOverride?: PermissionMode;
+      readonly resumePlan?: ResumePlan;
+      readonly onSpawned?: (child: SupervisedProcess, stderrCollector: StderrTailCollector) => void;
+    } = {},
   ): Omit<Options, "maxTurns" | "maxBudgetUsd"> {
-    const access = claudeAccessModeConfiguration(this.#context.accessMode);
+    const access = config.permissionOverride
+      ? {
+          allowDangerouslySkipPermissions: config.permissionOverride === "bypassPermissions",
+          permissionMode: config.permissionOverride,
+        }
+      : claudeAccessModeConfiguration(this.#context.accessMode);
     const systemAppend = this.#systemPromptAppend();
     const opensteerTools = this.#context.agentTools.tools.map((name) => `mcp__opensteer__${name}`);
     const { options: selectedOptions } = this.#context.modelSelection;
+    const resumePlan = config.resumePlan;
     const options: Omit<Options, "maxTurns" | "maxBudgetUsd"> = {
       abortController,
       // The Host plan is the authority for product tools. Letting
@@ -2516,6 +3614,9 @@ class ClaudeHarnessSession implements HarnessSession {
               message: "No Run holds this session",
             });
       },
+      onElicitation: (request, options) => this.#onElicitation(request, options),
+      onUserDialog: (request, options) => this.#onUserDialog(request, options),
+      supportedDialogKinds: ["resume_return"],
       cwd: this.#context.workspacePath,
       additionalDirectories: [
         ...this.#context.writableRoots.filter((root) => root !== this.#context.workspacePath),
@@ -2525,35 +3626,28 @@ class ClaudeHarnessSession implements HarnessSession {
       env: {
         ...environment,
         ENABLE_TOOL_SEARCH: "true",
+        CLAUDE_CODE_TASK_LIST_ID: claudeTaskListId(environment, this.#context.threadId),
         ...(this.#hasProviderTranscript && environment.MCP_CONNECTION_NONBLOCKING === undefined
           ? { MCP_CONNECTION_NONBLOCKING: "0" }
+          : {}),
+        ...(this.#hasProviderTranscript &&
+        resumePlan?.resumeInterruptedTurn &&
+        environment.CLAUDE_CODE_RESUME_INTERRUPTED_TURN === undefined
+          ? {
+              CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1",
+              CLAUDE_CODE_RESUME_REASON: "user_resume",
+            }
           : {}),
       },
       title: "Opensteer",
       promptSuggestions: false,
       includePartialMessages: true,
-      // Opensteer's two servers join the person's own; `privateMcpConfig`
-      // makes them win over same-named entries from the person's settings.
-      mcpServers: {
-        [localMcpServerName]: createSdkMcpServer({
-          name: localMcpServerName,
-          tools: [
-            tool(
-              "background_wait",
-              "Mark or clear live background commands and monitors whose result you need before this task can finish. Use Claude task IDs. Returns immediately.",
-              { ids: z.array(z.string()), waiting: z.boolean().default(true) },
-              ({ ids, waiting }) => this.#waitForBackgroundCommands(abortController, ids, waiting),
-            ),
-          ],
-        }),
-        opensteer: {
-          alwaysLoad: false,
-          timeout: heldToolCallTimeoutMs,
-          headers: { Authorization: `Bearer ${this.#context.agentTools.token}` },
-          type: "http",
-          url: this.#context.agentTools.url,
-        },
-      },
+      thinking: { type: "adaptive", display: "summarized" },
+      // Opensteer's servers join the person's own; when two-phase registration
+      // is active, `mcpServers` is registered post-init via `setMcpServers()`.
+      ...(config.omitMcpServers
+        ? {}
+        : { mcpServers: config.mcpServers ?? this.#buildMcpServers(abortController) }),
       // A catalog folds a foreign endpoint's spelling onto the canonical pair
       // and keeps the original as `nativeModelId`; that original is the only
       // string such an account answers to. Claude Code's own catalog sets none.
@@ -2582,16 +3676,19 @@ class ClaudeHarnessSession implements HarnessSession {
         preset: "claude_code",
         type: "preset",
       },
-      stderr: (chunk) => this.#activeTurn?.stderr.append(chunk),
+      stderr: (chunk) => {
+        this.#protocolLogger.logStderr(chunk);
+        this.#activeTurn?.stderr.append(chunk);
+      },
       // The Runner's containment and the process supervisor have to enclose the
       // whole harness process tree, and a custom spawn is the SDK's only seam
       // for that. The SDK reads nothing but stdin and stdout from what this
       // returns — the `stderr` option above is wired by the spawn it replaces —
-      // so stderr is forwarded here.
+      // so stderr is drained through `createStderrTailCollector` here.
       spawnClaudeCodeProcess: ({ args, command, cwd, env, signal }) => {
-        const environment: Record<string, string> = {};
+        const spawnEnvironment: Record<string, string> = {};
         for (const [name, value] of Object.entries(env)) {
-          if (value !== undefined) environment[name] = value;
+          if (value !== undefined) spawnEnvironment[name] = value;
         }
         const mcpConfig = privateMcpConfig(
           args,
@@ -2605,7 +3702,7 @@ class ClaudeHarnessSession implements HarnessSession {
           const launch = this.#context.wrapProcessLaunch({
             args: mcpConfig.args,
             cwd: cwd ?? this.#context.workspacePath,
-            environment,
+            environment: spawnEnvironment,
             executable: this.#context.worker?.executable ?? command,
           });
           supervised = launch.start?.(signal) ?? spawnSupervised({ ...launch, signal });
@@ -2616,26 +3713,333 @@ class ClaudeHarnessSession implements HarnessSession {
         // The supervisor exits only once the whole tree has, so nothing can
         // still be reading the file when it goes.
         void supervised.exited.then(mcpConfig.remove, mcpConfig.remove);
-        supervised.child.stderr.setEncoding("utf8");
-        supervised.child.stderr.on("data", (chunk: string) =>
-          this.#activeTurn?.stderr.append(chunk),
-        );
+        const stderrCollector = createStderrTailCollector(supervised.child.stderr, {
+          maxChars: maxStderrBytes,
+          maxLines: 512,
+          protocolLogger: this.#protocolLogger,
+          secrets: engineDiagnosticSecrets(spawnEnvironment, 4),
+          onLine: (line) => {
+            this.#activeTurn?.stderr.append(`${line}\n`);
+          },
+        });
+        config.onSpawned?.(supervised, stderrCollector);
         return claudeSdkProcess(supervised);
       },
       ...(this.#hasProviderTranscript
-        ? { resume: this.providerSessionReference }
-        : { sessionId: this.providerSessionReference }),
+        ? {
+            resume: this.#providerSessionReference,
+            ...(resumePlan?.resumeSessionAt ? { resumeSessionAt: resumePlan.resumeSessionAt } : {}),
+          }
+        : { sessionId: this.#providerSessionReference }),
       // The Host admits only a level Claude Code listed for this model.
       ...claudeEffortOptions(selectedOptions),
-      // Flag settings are the Agent SDK's opt-in to fast mode; without one
-      // Claude Code refuses it as `sdk_opt_in_required`.
+      // Flag settings opt into fast mode, disable background precomputed
+      // compaction, and surface thinking summaries in SDK output.
       settings: {
+        precomputeCompactionEnabled: false,
+        showThinkingSummaries: true,
         // A worker's workspace is on another filesystem, where hooks cannot run.
         ...(this.#context.worker ? { disableAllHooks: true } : {}),
         ...(selectedOptions[claudeFastModeOptionId] === true ? { fastMode: true } : {}),
       },
     };
     return options;
+  }
+
+  async #onElicitation(
+    request: ElicitationRequest,
+    options: { readonly signal: AbortSignal; readonly requestId: string },
+  ): Promise<ElicitationResult> {
+    this.#protocolLogger.logIncoming("elicitation.request", {
+      requestId: options.requestId,
+      serverName: request.serverName,
+      mode: request.mode ?? "form",
+    });
+    const active = this.#activeTurn;
+    if (
+      !active ||
+      active.maintenance ||
+      active.terminal ||
+      active.interrupted ||
+      active.abortController.signal.aborted ||
+      options.signal.aborted
+    ) {
+      return { action: "cancel" };
+    }
+    this.#ensureRunStarted(active);
+    const callId = `mcp-elicitation:${options.requestId}`;
+
+    if (request.mode === "url") {
+      const requestId = createId("request");
+      const detail = [
+        request.description,
+        request.message,
+        request.url ? `URL: ${request.url}` : undefined,
+      ]
+        .filter((value): value is string => Boolean(value))
+        .join("\n\n");
+      const responses = new Map<
+        string,
+        { readonly result: ElicitationResult; readonly rememberKey?: string }
+      >([
+        ["accept", { result: { action: "accept" } }],
+        ["decline", { result: { action: "decline" } }],
+        ["cancel", { result: { action: "cancel" } }],
+      ]);
+      return this.#openElicitationChoiceRequest(
+        requestId,
+        callId,
+        request.title ?? request.displayName ?? `${request.serverName} requires action`,
+        detail,
+        [
+          { hint: "allow-once", id: "accept", label: "Allow" },
+          { hint: "reject-once", id: "decline", label: "Decline" },
+          { hint: "reject-once", id: "cancel", label: "Cancel" },
+        ],
+        responses,
+        options.signal,
+      );
+    }
+
+    const fields = parseElicitationSchemaFields(request.requestedSchema);
+    if (fields === null) {
+      this.#protocolLogger.logMeta("elicitation_unsupported_schema", {
+        serverName: request.serverName,
+      });
+      return { action: "cancel" };
+    }
+    if (fields.length === 0) {
+      const rememberKey = `${request.serverName}\u0000${request.message}`;
+      if (this.#acceptedElicitations.has(rememberKey)) {
+        return { action: "accept", content: {} };
+      }
+      const requestId = createId("request");
+      const detail = [request.description, request.message]
+        .filter((value): value is string => Boolean(value))
+        .join("\n\n");
+      const responses = new Map<
+        string,
+        { readonly result: ElicitationResult; readonly rememberKey?: string }
+      >([
+        ["allow-once", { result: { action: "accept", content: {} } }],
+        ["allow-run", { result: { action: "accept", content: {} }, rememberKey }],
+        ["reject", { result: { action: "decline" } }],
+      ]);
+      return this.#openElicitationChoiceRequest(
+        requestId,
+        callId,
+        request.title ?? request.displayName ?? `Allow ${request.serverName}?`,
+        detail,
+        [
+          { hint: "allow-once", id: "allow-once", label: "Allow once" },
+          { hint: "allow-for-run", id: "allow-run", label: "Allow for this session" },
+          { hint: "reject-once", id: "reject", label: "Decline" },
+        ],
+        responses,
+        options.signal,
+      );
+    }
+
+    const requestId = createId("request");
+    return new Promise<ElicitationResult>((resolveElicitation) => {
+      const abort = () => {
+        const pending = this.#pendingRequests.get(requestId);
+        if (!pending) return;
+        this.#pendingRequests.delete(requestId);
+        pending.abort();
+        if (!this.#publisher.streamClosed) {
+          this.#publish({
+            data: { reason: "source-closed", requestId },
+            type: "request.cancelled",
+          });
+        }
+        resolveElicitation({ action: "cancel" });
+      };
+      this.#pendingRequests.set(requestId, {
+        abort: () => options.signal.removeEventListener("abort", abort),
+        fields,
+        resolve: resolveElicitation,
+        type: "elicitation-form",
+      });
+      this.#publish({
+        data: {
+          request: this.#pendingRequest(
+            requestId,
+            callId,
+            "harness.input",
+            {
+              fields: fields.map(({ field }) => field),
+              kind: "form",
+              title: request.title ?? request.displayName ?? request.message,
+            },
+            undefined,
+          ),
+        },
+        type: "request.opened",
+      });
+      options.signal.addEventListener("abort", abort, { once: true });
+      if (options.signal.aborted) abort();
+    });
+  }
+
+  #openElicitationChoiceRequest(
+    requestId: RequestId,
+    callId: string,
+    title: string,
+    detail: string,
+    requestOptions: Extract<PendingRequest["presentation"], { kind: "choice" }>["options"],
+    responses: ReadonlyMap<
+      string,
+      { readonly result: ElicitationResult; readonly rememberKey?: string }
+    >,
+    signal: AbortSignal,
+  ): Promise<ElicitationResult> {
+    return new Promise<ElicitationResult>((resolveElicitation) => {
+      const abort = () => {
+        const pending = this.#pendingRequests.get(requestId);
+        if (!pending) return;
+        this.#pendingRequests.delete(requestId);
+        pending.abort();
+        if (!this.#publisher.streamClosed) {
+          this.#publish({
+            data: { reason: "source-closed", requestId },
+            type: "request.cancelled",
+          });
+        }
+        resolveElicitation({ action: "cancel" });
+      };
+      this.#pendingRequests.set(requestId, {
+        abort: () => signal.removeEventListener("abort", abort),
+        responses,
+        resolve: resolveElicitation,
+        type: "elicitation-choice",
+      });
+      this.#publish({
+        data: {
+          request: this.#pendingRequest(
+            requestId,
+            callId,
+            "harness.approval",
+            {
+              detail,
+              kind: "choice",
+              options: requestOptions,
+              risk: "medium",
+              title,
+            },
+            undefined,
+          ),
+        },
+        type: "request.opened",
+      });
+      signal.addEventListener("abort", abort, { once: true });
+      if (signal.aborted) abort();
+    });
+  }
+
+  async #onUserDialog(
+    request: UserDialogRequest,
+    options: { readonly signal: AbortSignal; readonly requestId: string },
+  ): Promise<UserDialogResult> {
+    this.#protocolLogger.logIncoming("user_dialog.request", {
+      requestId: options.requestId,
+      dialogKind: request.dialogKind,
+    });
+    const active = this.#activeTurn;
+    if (
+      request.dialogKind !== "resume_return" ||
+      !active ||
+      active.maintenance ||
+      active.terminal ||
+      active.interrupted ||
+      active.abortController.signal.aborted ||
+      options.signal.aborted
+    ) {
+      return { behavior: "cancelled" };
+    }
+    this.#ensureRunStarted(active);
+    const ageMinutes =
+      typeof request.payload.sessionAgeMinutes === "number" &&
+      Number.isFinite(request.payload.sessionAgeMinutes)
+        ? Math.max(0, Math.floor(request.payload.sessionAgeMinutes))
+        : 0;
+    const estimatedTokens =
+      typeof request.payload.estimatedTokens === "number" &&
+      Number.isFinite(request.payload.estimatedTokens)
+        ? Math.max(0, Math.floor(request.payload.estimatedTokens))
+        : 0;
+    const ageText =
+      ageMinutes >= 60 ? `${Math.floor(ageMinutes / 60)}h ${ageMinutes % 60}m` : `${ageMinutes}m`;
+    const prompt = `This session is ${ageText} old and uses ${estimatedTokens.toLocaleString("en-US")} tokens. Compact it before continuing?`;
+    const question: ParsedQuestion = {
+      id: "question_1",
+      providerPrompt: prompt,
+      question: {
+        choices: [
+          {
+            description: "Resume with a summary and use fewer tokens.",
+            label: claudeResumeCompactLabel,
+            value: claudeResumeCompactLabel,
+          },
+          {
+            description: "Resume without changing the conversation.",
+            label: claudeResumeKeepHistoryLabel,
+            value: claudeResumeKeepHistoryLabel,
+          },
+          {
+            description: "Keep full history and skip future resume prompts.",
+            label: claudeResumeNeverAskLabel,
+            value: claudeResumeNeverAskLabel,
+          },
+        ],
+        custom: false,
+        id: "question_1",
+        multiSelect: false,
+        prompt,
+        secret: false,
+      },
+    };
+    const requestId = createId("request");
+    const callId = request.toolUseID ?? `user-dialog:${options.requestId}`;
+    return new Promise<UserDialogResult>((resolveDialog) => {
+      const abort = () => {
+        const pending = this.#pendingRequests.get(requestId);
+        if (!pending) return;
+        this.#pendingRequests.delete(requestId);
+        pending.abort();
+        if (!this.#publisher.streamClosed) {
+          this.#publish({
+            data: { reason: "source-closed", requestId },
+            type: "request.cancelled",
+          });
+        }
+        resolveDialog({ behavior: "cancelled" });
+      };
+      this.#pendingRequests.set(requestId, {
+        abort: () => options.signal.removeEventListener("abort", abort),
+        questions: [question],
+        resolve: resolveDialog,
+        type: "user-dialog",
+      });
+      this.#publish({
+        data: {
+          request: this.#pendingRequest(
+            requestId,
+            callId,
+            "harness.input",
+            {
+              fields: [question.question],
+              kind: "form",
+              title: "Resume session",
+            },
+            undefined,
+          ),
+        },
+        type: "request.opened",
+      });
+      options.signal.addEventListener("abort", abort, { once: true });
+      if (options.signal.aborted) abort();
+    });
   }
 
   #waitForBackgroundCommands(query: AbortController, ids: readonly string[], waiting: boolean) {
@@ -2961,7 +4365,6 @@ class ClaudeHarnessSession implements HarnessSession {
     }
 
     if (active.terminal || active.interrupted) return;
-    this.#assertMessageSession(message);
     // Claude reports where each uuid-stamped message is in its queue in a frame
     // the SDK does not type. Results already say which messages a turn consumed.
     const frame: string = message.type;
@@ -2979,19 +4382,6 @@ class ClaudeHarnessSession implements HarnessSession {
     // Mods can hold a tool call until someone interacts with a terminal pane.
     // Close the query via the failure path; interrupt may never be acknowledged.
     const subtype: unknown = Reflect.get(message, "subtype");
-    // A SessionStart hook can report its entire lifecycle before init. These
-    // diagnostics, command lists and UI updates need no transcript row and
-    // do not establish a session. The first init still has to pass validation.
-    if (
-      message.type === "system" &&
-      (subtype === "ui_invalidate" ||
-        subtype === "session_title_changed" ||
-        subtype === "commands_changed" ||
-        subtype === "hook_started" ||
-        subtype === "hook_progress" ||
-        subtype === "hook_response")
-    )
-      return;
     if (message.type === "system" && subtype === "ui_panes") {
       const paneId: unknown = Reflect.get(message, "focus_requested_id");
       if (typeof paneId === "string" && paneId.trim()) {
@@ -3011,7 +4401,40 @@ class ClaudeHarnessSession implements HarnessSession {
     }
 
     if (message.type === "system" && message.subtype === "init") {
+      if (
+        typeof message.session_id === "string" &&
+        message.session_id.length > 0 &&
+        message.session_id !== this.#providerSessionReference
+      ) {
+        const previous = this.#providerSessionReference;
+        this.#providerSessionReference = message.session_id;
+        this.#adoptedSessionIds.add(message.session_id);
+        this.#protocolLogger.logMeta("session_id_adopted", {
+          previous,
+          adopted: message.session_id,
+        });
+        this.#log?.("info", "claude.session_id_adopted", {
+          previous,
+          adopted: message.session_id,
+        });
+        if (this.#lastClaudeConfigDir) {
+          active.workflows.sessionRoot = workflowSessionRoot(
+            this.#lastClaudeConfigDir,
+            await realpath(this.#context.workspacePath),
+            this.#providerSessionReference,
+          );
+        }
+      }
       this.#validateInit(message);
+      if (this.#live && message.permissionMode) {
+        if (this.#live.permissionMode !== message.permissionMode) {
+          this.#protocolLogger.logMeta("init_permission_mode_diff", {
+            requested: this.#live.permissionMode,
+            reported: message.permissionMode,
+          });
+        }
+        this.#live.permissionMode = message.permissionMode;
+      }
       // Every turn opens with its own init: one after the first is a turn a
       // finished task woke, or a message steered in, inside this same Run.
       if (active.sawInit && active.idle && !active.terminal) {
@@ -3027,6 +4450,7 @@ class ClaudeHarnessSession implements HarnessSession {
       if (firstInit && !active.started && !active.terminal) {
         active.onWorking?.();
       }
+      this.#flushPendingNotices(active);
       return;
     }
     if (message.type === "system" && message.subtype === "background_tasks_changed") {
@@ -3070,8 +4494,57 @@ class ClaudeHarnessSession implements HarnessSession {
       this.#settleBackgroundTask(active, message);
       return;
     }
+    // Output-only pre-init guard: passive/system/plugin frames before `init`
+    // (e.g. `hook_started`, `commands_changed`, unknown future system subtypes)
+    // are logged and ignored; only turn-output frames before `init` are rejected
+    // (while letting pre-init conversation-not-found / root-refusal results
+    // flow to structured classification).
     if (!active.sawInit) {
-      this.#markUnusable("Claude emitted an event before its required initialization event");
+      if (message.type === "result") {
+        if (isClaudeConversationNotFoundResult(message)) {
+          active.conversationNotFoundDetected = true;
+          this.#publishFailure(
+            active,
+            new OpensteerError({
+              code: harnessSessionBrokenFailureCode,
+              message:
+                "Claude Code could not find this conversation to resume. Opensteer will start a fresh Claude session with this thread's context.",
+              retryable: true,
+            }),
+          );
+          return;
+        }
+        const preInitResultText =
+          message.subtype === "success" ? message.result : message.errors.join("\n");
+        if (isClaudeRootRefusalText(preInitResultText)) {
+          active.rootRefusalDetected = true;
+          this.#publishFailure(
+            active,
+            new OpensteerError({
+              code: "harness_error",
+              message: claudeRootRefusalGuidance(),
+              retryable: false,
+            }),
+          );
+          return;
+        }
+      }
+      if (isClaudeTurnOutputFrame(message)) {
+        const frameTag = formatClaudeFrameTag(message);
+        this.#protocolLogger.logMeta("unexpected_pre_init_output_frame", {
+          type: message.type,
+          subtype: typeof subtype === "string" ? subtype : null,
+          frameTag,
+        });
+        this.#markUnusable(
+          `Claude emitted turn-output event (${frameTag}) before its required initialization event`,
+        );
+      }
+      this.#protocolLogger.logMeta("pre_init_passive_frame", {
+        type: message.type,
+        subtype: typeof subtype === "string" ? subtype : null,
+      });
+      return;
     }
 
     if (message.type === "system" && message.subtype === "task_started") {
@@ -3210,6 +4683,8 @@ class ClaudeHarnessSession implements HarnessSession {
         this.#endStreamMessage();
       const detail = this.#handleAssistantContent(message.message.content, !!message.error);
       this.#lastAssistantError = message.error ? { code: message.error, detail } : undefined;
+      const assistantRateLimit = extractAssistantRateLimitRejection(message);
+      if (assistantRateLimit) this.#planRejection = assistantRateLimit;
       await this.#openSubagents(message.message.content, null, active);
       return;
     }
@@ -3244,16 +4719,65 @@ class ClaudeHarnessSession implements HarnessSession {
     // one condition another account can answer.
     if (message.type === "rate_limit_event") {
       const { status, resetsAt } = message.rate_limit_info;
-      const resetMs = (resetsAt ?? 0) * 1_000;
-      this.#planRejection =
-        status === "rejected"
-          ? resetMs > 0 && resetMs < 8.64e15
-            ? { resetAt: new Date(resetMs).toISOString() }
-            : {}
-          : undefined;
+      const resetAt = parseRateLimitResetAt(resetsAt);
+      this.#planRejection = status === "rejected" ? (resetAt ? { resetAt } : {}) : undefined;
       return;
     }
     if (message.type === "result") {
+      // Detect broken/missing native session BEFORE `#ensureRunStarted` so a
+      // pre-start broken session qualifies for transparent Attempt 2 rotation.
+      if (isClaudeConversationNotFoundResult(message)) {
+        active.conversationNotFoundDetected = true;
+        this.#heldText = undefined;
+        this.#publishFailure(
+          active,
+          new OpensteerError({
+            code: harnessSessionBrokenFailureCode,
+            message:
+              "Claude Code could not find this conversation to resume. Opensteer will start a fresh Claude session with this thread's context.",
+            retryable: true,
+          }),
+        );
+        return;
+      }
+      const rawResultText =
+        message.subtype === "success" ? message.result : message.errors.join("\n");
+      if (isClaudeRootRefusalText(rawResultText)) {
+        active.rootRefusalDetected = true;
+        this.#heldText = undefined;
+        this.#publishFailure(
+          active,
+          new OpensteerError({
+            code: "harness_error",
+            message: claudeRootRefusalGuidance(),
+            retryable: false,
+          }),
+        );
+        return;
+      }
+
+      const consumed = claudeEchoedPromptUuids(message);
+      const matchesOwnPrompt = consumed.some((uuid) => active.promptUuids.has(uuid));
+      // Filter empty 0-turn `task-notification` results and 0-turn results
+      // belonging exclusively to another prompt UUID so stray background/hook
+      // notifications never prematurely terminate an active turn.
+      if (
+        !matchesOwnPrompt &&
+        ((isClaudeEmptyTaskNotificationResult(message) && !active.isTaskNotificationTurn) ||
+          (consumed.length > 0 &&
+            !consumed.every((uuid) => active.contextOnly.has(uuid)) &&
+            message.subtype === "success" &&
+            !message.is_error &&
+            message.num_turns === 0))
+      ) {
+        this.#protocolLogger.logMeta("empty_task_notification_dropped", {
+          origin: message.origin?.kind ?? null,
+          numTurns: message.num_turns,
+          consumed,
+        });
+        return;
+      }
+
       this.#ensureRunStarted(active);
       // Claude's own account of what this Run cost, before the Run ends. A
       // later result belongs to a turn this Run no longer owns, so the
@@ -3263,9 +4787,6 @@ class ClaudeHarnessSession implements HarnessSession {
         : claudeUsageDelta(active.usageBaseline, message, active.usageBaselineKnown === true);
       this.#ledger = message;
       if (usage) active.usage = usage;
-      const consumed =
-        message.user_message_uuids ??
-        (message.user_message_uuid ? [message.user_message_uuid] : []);
       for (const uuid of consumed) active.unanswered.delete(uuid);
       active.queuedTurns = (message.queued_turn_count ?? 0) > 0;
       if (
@@ -3994,15 +5515,6 @@ class ClaudeHarnessSession implements HarnessSession {
     }
   }
 
-  #assertMessageSession(message: SDKMessage): void {
-    if (!("session_id" in message) || message.session_id === undefined) return;
-    if (message.session_id !== this.providerSessionReference) {
-      this.#markUnusable(
-        `Claude emitted session ${message.session_id} for Opensteer session ${this.providerSessionReference}`,
-      );
-    }
-  }
-
   #systemPromptAppend(): string {
     return [
       this.#context.platformGuide,
@@ -4086,6 +5598,9 @@ class ClaudeHarnessSession implements HarnessSession {
         }
       }
       if (active.query) {
+        this.#protocolLogger.logOutgoing("query.interrupt", {
+          sessionId: this.#providerSessionReference,
+        });
         let timer: NodeJS.Timeout | undefined;
         try {
           await Promise.race([
@@ -4100,7 +5615,7 @@ class ClaudeHarnessSession implements HarnessSession {
       }
       if (!active.abortController.signal.aborted) active.abortController.abort(reason);
       active.input.end();
-      this.#closeQuery();
+      await this.#closeQuery();
       this.#settled?.resolve();
       this.#cancelPendingRequests("Opensteer cancelled the pending Claude request", "run-ended");
     })();
@@ -4118,7 +5633,19 @@ class ClaudeHarnessSession implements HarnessSession {
           publishError ??= error;
         }
       }
-      pending.resolve({ behavior: "deny", interrupt: true, message });
+      switch (pending.type) {
+        case "approval":
+        case "input":
+          pending.resolve({ behavior: "deny", interrupt: true, message });
+          break;
+        case "elicitation-choice":
+        case "elicitation-form":
+          pending.resolve({ action: "cancel" });
+          break;
+        case "user-dialog":
+          pending.resolve({ behavior: "cancelled" });
+          break;
+      }
     }
     if (publishError) throw publishError;
   }
@@ -4133,10 +5660,11 @@ class ClaudeHarnessSession implements HarnessSession {
       this.#abortActive(active, new Error("Claude session stopped"));
       await active.completion.promise;
     }
-    this.#closeQuery();
+    await this.#closeQuery();
     this.#cancelPendingRequests("Claude session stopped", "run-ended");
     this.#context.signal.removeEventListener("abort", this.#lifetimeAbortListener);
     this.#publisher.closeStream();
+    await this.#protocolLogger.close();
     this.#onClose(this);
   }
 
@@ -4472,9 +6000,11 @@ export async function claudeWorkerLaunch(
 
 async function claudeProviderEnvironment(
   supplied: Readonly<Record<string, string>>,
-  provider: ClaudeHarnessConfig["provider"],
+  configOrProvider: ClaudeHarnessConfig | ClaudeHarnessConfig["provider"],
   providerState: HarnessProviderState,
 ): Promise<Record<string, string | undefined>> {
+  const config: ClaudeHarnessConfig =
+    typeof configOrProvider === "string" ? { provider: configOrProvider } : configOrProvider;
   const providerHome = providerState.providerHomeDirectory;
   if (providerState.kind === "isolated" && !providerHome) {
     throw new Error("Isolated Claude profile has no provider home");
@@ -4482,15 +6012,19 @@ async function claudeProviderEnvironment(
   if (providerState.kind === "isolated") {
     const environment = buildClaudeEnvironment(
       { ...supplied, CLAUDE_CONFIG_DIR: providerHome! },
-      provider,
+      config,
+      { isolated: true },
     );
-    if (provider === "anthropic") {
+    if (config.provider === "anthropic" || config.provider === "anthropic-compatible") {
       const apiKey = await claudeProfileApiKey(providerState).read();
       if (apiKey !== undefined) environment.ANTHROPIC_API_KEY = apiKey;
+    } else if (config.provider === "foundry") {
+      const apiKey = await claudeProfileApiKey(providerState).read();
+      if (apiKey !== undefined) environment.ANTHROPIC_FOUNDRY_API_KEY = apiKey;
     }
     return environment;
   }
-  return buildClaudeEnvironment(supplied, provider);
+  return buildClaudeEnvironment(supplied, config);
 }
 
 const claudeProfileApiKeyFileName = ".opensteer-anthropic-api-key";
@@ -4513,10 +6047,33 @@ async function removeClaudeProfileApiKey(providerState: HarnessProviderState): P
   await claudeProfileApiKey(providerState).remove();
 }
 
+const claudeBedrockEnvKeys = [
+  "AWS_PROFILE",
+  "AWS_REGION",
+  "AWS_DEFAULT_REGION",
+  "ANTHROPIC_BEDROCK_BASE_URL",
+] as const;
+const claudeVertexEnvKeys = [
+  "ANTHROPIC_VERTEX_PROJECT_ID",
+  "CLOUD_ML_REGION",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+] as const;
+const claudeFoundryEnvKeys = [
+  "ANTHROPIC_FOUNDRY_RESOURCE",
+  "ANTHROPIC_FOUNDRY_BASE_URL",
+  "ANTHROPIC_FOUNDRY_API_KEY",
+  "AZURE_TENANT_ID",
+  "AZURE_CLIENT_ID",
+] as const;
+
 function buildClaudeEnvironment(
   supplied: Readonly<Record<string, string>>,
-  provider: ClaudeHarnessConfig["provider"],
+  configOrProvider: ClaudeHarnessConfig | ClaudeHarnessConfig["provider"],
+  options?: { readonly isolated?: boolean },
 ): Record<string, string | undefined> {
+  const config: ClaudeHarnessConfig =
+    typeof configOrProvider === "string" ? { provider: configOrProvider } : configOrProvider;
+  const { provider } = config;
   assertProviderConfiguration(supplied, provider);
   const inherited: Record<string, string> = {};
   for (const key of inheritedEnvironmentKeys) {
@@ -4532,9 +6089,53 @@ function buildClaudeEnvironment(
   for (const flag of providerRouteFlags) {
     delete environment[flag];
   }
-  if (provider === "bedrock") environment.CLAUDE_CODE_USE_BEDROCK = "1";
-  if (provider === "vertex") environment.CLAUDE_CODE_USE_VERTEX = "1";
-  if (provider === "foundry") environment.CLAUDE_CODE_USE_FOUNDRY = "1";
+  // Isolate route-specific variables so foreign cloud or ambient proxy settings
+  // can never redirect credentials across accounts.
+  if (provider !== "bedrock") {
+    for (const key of claudeBedrockEnvKeys) delete environment[key];
+  }
+  if (provider !== "vertex") {
+    for (const key of claudeVertexEnvKeys) delete environment[key];
+  }
+  if (provider !== "foundry") {
+    for (const key of claudeFoundryEnvKeys) delete environment[key];
+  }
+  if (provider !== "anthropic" && provider !== "anthropic-compatible") {
+    delete environment.ANTHROPIC_BASE_URL;
+    delete environment.ANTHROPIC_AUTH_TOKEN;
+    delete environment.ANTHROPIC_API_KEY;
+    delete environment.CLAUDE_CODE_OAUTH_TOKEN;
+  }
+  if (options?.isolated) {
+    // An isolated profile must never inherit an ambient proxy URL or auth token
+    // (which could exfiltrate its stored API key to an unrelated endpoint).
+    delete environment.ANTHROPIC_BASE_URL;
+    delete environment.ANTHROPIC_AUTH_TOKEN;
+    delete environment.ANTHROPIC_FOUNDRY_API_KEY;
+    if (provider !== "anthropic") {
+      delete environment.ANTHROPIC_API_KEY;
+      delete environment.CLAUDE_CODE_OAUTH_TOKEN;
+    }
+  }
+  if (provider === "anthropic-compatible" && config.baseUrl) {
+    environment.ANTHROPIC_BASE_URL = config.baseUrl;
+  }
+  if (provider === "bedrock") {
+    environment.CLAUDE_CODE_USE_BEDROCK = "1";
+    if (config.awsRegion) environment.AWS_REGION = config.awsRegion;
+    if (config.awsProfile) environment.AWS_PROFILE = config.awsProfile;
+    if (config.baseUrl) environment.ANTHROPIC_BEDROCK_BASE_URL = config.baseUrl;
+  }
+  if (provider === "vertex") {
+    environment.CLAUDE_CODE_USE_VERTEX = "1";
+    if (config.gcpProject) environment.ANTHROPIC_VERTEX_PROJECT_ID = config.gcpProject;
+    if (config.gcpRegion) environment.CLOUD_ML_REGION = config.gcpRegion;
+  }
+  if (provider === "foundry") {
+    environment.CLAUDE_CODE_USE_FOUNDRY = "1";
+    if (config.foundryResource) environment.ANTHROPIC_FOUNDRY_RESOURCE = config.foundryResource;
+    if (config.baseUrl) environment.ANTHROPIC_FOUNDRY_BASE_URL = config.baseUrl;
+  }
 
   // An engine that updates or reports on its own while a Run uses it can end
   // that Run; Opensteer updates the engines it runs itself.
@@ -4556,7 +6157,7 @@ function assertProviderConfiguration(
   provider: ClaudeHarnessConfig["provider"],
 ): void {
   const selectedFlag =
-    provider === "anthropic"
+    provider === "anthropic" || provider === "anthropic-compatible"
       ? undefined
       : provider === "bedrock"
         ? "CLAUDE_CODE_USE_BEDROCK"
@@ -4572,7 +6173,11 @@ function assertProviderConfiguration(
       });
     }
   }
-  if (provider !== "anthropic" && (supplied.ANTHROPIC_API_KEY || supplied.ANTHROPIC_AUTH_TOKEN)) {
+  if (
+    provider !== "anthropic" &&
+    provider !== "anthropic-compatible" &&
+    (supplied.ANTHROPIC_API_KEY || supplied.ANTHROPIC_AUTH_TOKEN)
+  ) {
     throw new OpensteerError({
       code: "bad_request",
       message: `Anthropic API credentials conflict with configured Claude provider ${provider}`,
@@ -4916,15 +6521,37 @@ function classifyClaudeResult(
     (status == null && assistantError?.code === "rate_limit") ||
     reason === "model_error";
 
+  const filteredErrors = result.subtype === "success" ? [] : stripEdeDiagnostics(result.errors);
   const reported =
-    result.subtype === "success" ? result.result : result.errors.filter(Boolean).join("\n");
-  const assistantErrorDetail = assistantError?.detail ?? "";
+    result.subtype === "success"
+      ? stripEdeDiagnosticLines(result.result)
+      : filteredErrors.join("\n");
+  const assistantErrorDetail = stripEdeDiagnosticLines(assistantError?.detail ?? "");
+  const cleanAssistantText = stripEdeDiagnosticLines(assistantText);
+
+  // Detect gateway 503 wrapping upstream 429 rate-limit error with `(reset after ...)`
+  // or 429 gateway credential cooldown reset timestamps.
+  const gatewayCooldown =
+    result.subtype === "success" && (result.is_error || status === 429 || status === 503)
+      ? parseGatewayCooldownResetAt(reported, status ?? undefined)
+      : undefined;
+  if (gatewayCooldown?.wrapped429) {
+    return {
+      category: "usage_limit",
+      code: "api_error_429",
+      message: "Claude API rate limit reached. Try again later.",
+      preserveSession: true,
+      resetAt: gatewayCooldown.resetAt,
+      retryable: true,
+    };
+  }
+
   const detail =
     assistantErrorDetail ||
     (reported.startsWith("API Error:") ? reported : "") ||
     terminalDetail ||
     reported ||
-    assistantText ||
+    cleanAssistantText ||
     "Claude execution failed";
   if (authenticationFailed) {
     return {
@@ -4940,16 +6567,18 @@ function classifyClaudeResult(
   if (
     !serverError &&
     ((planRejection !== undefined && (status == null || status === 429)) ||
+      gatewayCooldown !== undefined ||
       explicitQuota.test(reported) ||
       (status === 429 && explicitQuota.test(assistantErrorDetail)))
   ) {
+    const resetAt = gatewayCooldown?.resetAt ?? planRejection?.resetAt;
     return {
       category: "usage_limit",
       code: status === 429 ? "api_error_429" : "rate_limit",
       message: detail,
       preserveSession: true,
       retryable: true,
-      ...planRejection,
+      ...(resetAt ? { resetAt } : {}),
     };
   }
   return {
@@ -4976,6 +6605,180 @@ function classifyClaudeResult(
       reason !== "tool_deferred_unavailable",
     retryable: transient || (reason === "api_error" && status == null),
   };
+}
+
+function parseElicitationSchemaFields(
+  schema: Record<string, unknown> | undefined,
+): readonly ParsedElicitationField[] | null {
+  if (!schema) return [];
+  const rawProperties = schema.properties;
+  if (!isRecord(rawProperties)) return [];
+  const entries = Object.entries(rawProperties);
+  if (entries.length === 0) return [];
+  const requiredSet = new Set(
+    Array.isArray(schema.required)
+      ? schema.required.filter((entry): entry is string => typeof entry === "string")
+      : [],
+  );
+  const fields: ParsedElicitationField[] = [];
+  for (const [index, [propertyName, definition]] of entries.entries()) {
+    if (!isRecord(definition)) return null;
+    const type = definition.type;
+    const prompt =
+      (typeof definition.title === "string" && definition.title.trim()) ||
+      (typeof definition.description === "string" && definition.description.trim()) ||
+      propertyName;
+    const id = `field_${index + 1}`;
+    const required = requiredSet.has(propertyName);
+    const isSecret =
+      definition.format === "password" ||
+      /(?:password|secret|token|api[_-]?key)/iu.test(propertyName);
+    if (type === "boolean") {
+      fields.push({
+        id,
+        propertyName,
+        kind: "boolean",
+        required,
+        field: {
+          choices: [
+            { label: "Yes", value: "true" },
+            { label: "No", value: "false" },
+          ],
+          custom: false,
+          id,
+          multiSelect: false,
+          prompt,
+          secret: false,
+        },
+      });
+      continue;
+    }
+    if (type === "number" || type === "integer") {
+      fields.push({
+        id,
+        propertyName,
+        kind: type,
+        required,
+        field: {
+          custom: true,
+          id,
+          multiSelect: false,
+          prompt,
+          secret: false,
+        },
+      });
+      continue;
+    }
+    if (type === "array") {
+      const items = isRecord(definition.items) ? definition.items : undefined;
+      const enumValues = Array.isArray(items?.enum)
+        ? items.enum.filter((entry): entry is string => typeof entry === "string")
+        : [];
+      fields.push({
+        id,
+        propertyName,
+        kind: "string-array",
+        required,
+        field: {
+          ...(enumValues.length > 0
+            ? { choices: enumValues.map((value) => ({ label: value, value })) }
+            : {}),
+          custom: enumValues.length === 0,
+          id,
+          multiSelect: true,
+          prompt,
+          secret: false,
+        },
+      });
+      continue;
+    }
+    if (type === "string" || type === undefined) {
+      const enumValues = Array.isArray(definition.enum)
+        ? definition.enum.filter((entry): entry is string => typeof entry === "string")
+        : [];
+      fields.push({
+        id,
+        propertyName,
+        kind: "string",
+        required,
+        field: {
+          ...(enumValues.length > 0
+            ? { choices: enumValues.map((value) => ({ label: value, value })) }
+            : {}),
+          custom: enumValues.length === 0,
+          id,
+          multiSelect: false,
+          prompt,
+          secret: isSecret,
+        },
+      });
+      continue;
+    }
+    return null;
+  }
+  return fields;
+}
+
+function coerceElicitationAnswers(
+  fields: readonly ParsedElicitationField[],
+  answers: RequestFormAnswers,
+): Record<string, string | number | boolean | string[]> {
+  const expected = new Set(fields.map(({ id }) => id));
+  const unexpected = Object.keys(answers).filter((id) => !expected.has(id));
+  if (unexpected.length > 0) {
+    throw new OpensteerError({
+      code: "bad_request",
+      message: `unexpected answers: ${unexpected.join(", ")}`,
+    });
+  }
+  const content: Record<string, string | number | boolean | string[]> = {};
+  for (const field of fields) {
+    const values = answers[field.id];
+    if (!values || values.length === 0) {
+      if (field.required) {
+        throw new OpensteerError({
+          code: "bad_request",
+          message: `Answer ${field.id} must not be empty`,
+        });
+      }
+      continue;
+    }
+    if (field.kind === "string-array") {
+      content[field.propertyName] = [...values];
+      continue;
+    }
+    if (values.length !== 1) {
+      throw new OpensteerError({
+        code: "bad_request",
+        message: `Answer ${field.id} accepts exactly one value`,
+      });
+    }
+    const raw = values[0]!;
+    if (field.kind === "boolean") {
+      if (raw !== "true" && raw !== "false") {
+        throw new OpensteerError({
+          code: "bad_request",
+          message: `Answer ${field.id} must be true or false`,
+        });
+      }
+      content[field.propertyName] = raw === "true";
+    } else if (field.kind === "number" || field.kind === "integer") {
+      const parsedNumber = Number(raw);
+      if (
+        !Number.isFinite(parsedNumber) ||
+        (field.kind === "integer" && !Number.isInteger(parsedNumber))
+      ) {
+        throw new OpensteerError({
+          code: "bad_request",
+          message: `Answer ${field.id} must be a valid ${field.kind}`,
+        });
+      }
+      content[field.propertyName] = parsedNumber;
+    } else {
+      content[field.propertyName] = raw;
+    }
+  }
+  return content;
 }
 
 /** Cumulative process accounting, including native subagents and compaction. */

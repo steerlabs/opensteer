@@ -5,19 +5,22 @@ import {
   type HarnessLog,
   type HarnessProcessLaunchWrapper,
   type HarnessWorkerSignInFailure,
+  type ProviderProtocolLogger,
 } from "@opensteer/harness";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { CodexLaunch } from "./codex-driver.js";
 import { MINIMUM_CODEX_CLI_VERSION } from "./config.js";
-import { CodexStdioClient, type CodexTransport } from "./process.js";
+import { CodexStdioClient, type CodexProtocolFrame, type CodexTransport } from "./process.js";
 import { CodexHostSignInError, codexHostSignInFailures } from "./worker-sign-in.js";
 import {
   optionalString,
   protocolError,
+  requestKey,
   requireObject,
   requireString,
   type CodexMethodMessage,
+  type JsonObject,
 } from "./protocol.js";
 
 /**
@@ -37,8 +40,37 @@ const parentDiscoveryTimeoutMs = 2_000;
 /** Every capability a process's sessions held, kept out of its stderr for its whole life. */
 const redactionsMax = 4_096;
 
+/** Upper bound on remembered outbound RPC ids for per-session protocol log routing. */
+const rpcLogOwnersMax = 1_024;
+
 /** How long an account's process waits for its next session once its last has ended. */
 const codexAppServerIdleMs = 5 * 60_000;
+
+export interface CodexRateLimitWindowSnapshot {
+  readonly resetsAt?: number | null | undefined;
+  readonly usedPercent: number;
+  readonly windowDurationMins?: number | null | undefined;
+}
+
+export interface CodexIndividualLimitSnapshot {
+  readonly remainingPercent: number;
+  readonly resetsAt?: number | null | undefined;
+}
+
+export interface CodexRateLimitsSnapshot {
+  readonly limitId?: string | null | undefined;
+  readonly planType?: string | null | undefined;
+  readonly rateLimitReachedType?: string | null | undefined;
+  readonly spendControlReached?: boolean | null | undefined;
+  readonly primary?: CodexRateLimitWindowSnapshot | null | undefined;
+  readonly secondary?: CodexRateLimitWindowSnapshot | null | undefined;
+  readonly individualLimit?: CodexIndividualLimitSnapshot | null | undefined;
+}
+
+export interface CodexThreadCloseWatcher {
+  wait(timeoutMs: number, signal?: AbortSignal): Promise<boolean>;
+  dispose(): void;
+}
 
 /** One session's hold on a shared app-server, and where its conversations' frames go. */
 export interface CodexThreadOwner {
@@ -60,6 +92,8 @@ export interface CodexThreadOwner {
   requestTimedOut(error: OpensteerError): void;
   /** True once a stop is under way for this owner. */
   readonly stopping?: boolean;
+  /** Optional per-session rotating protocol event logger. */
+  readonly protocolLogger?: ProviderProtocolLogger | undefined;
 }
 
 export interface CodexAppServerOptions {
@@ -97,28 +131,29 @@ interface HeldFrames {
  * every session of an account: what belongs to a Run travels
  * with its conversation, never on the process. Frames go to the session that
  * claimed their conversation, a subagent's to the session of the conversation
- * that spawned it; one session's error ends only that session. A failure of
- * the process itself ends every session on it, and the account's next session
- * starts a replacement.
+ * that spawned it; one session's error ends only that session. Holding for an
+ * unclaimed conversation is scoped strictly to that `threadId`, never pausing
+ * notification routing for other active sessions. A failure of the process
+ * itself ends every session on it, and the account's next session starts a
+ * replacement.
  */
 export class CodexAppServer {
   readonly client: CodexStdioClient;
   readonly dedicated: boolean;
+  backgroundTerminalsListSupported = true;
   readonly #after: { readonly message: CodexMethodMessage; readonly owner: CodexThreadOwner }[] =
     [];
   readonly #attached = new Set<CodexThreadOwner>();
   /** Its stderr tail outlives a session, so what a session held is redacted for the process's life. */
   readonly #redactions = new Set<string>();
-  readonly #closeWaiters = new Map<string, Deferred<void>>();
+  /** Active `thread/unsubscribe` calls still awaiting `thread/closed`, keyed by threadId. */
+  readonly #unloadWaiters = new Map<string, Deferred<void>>();
+  /** Passive observers waiting for `thread/closed` (e.g., `thread/resume` `is closing` retries). */
+  readonly #closeListeners = new Map<string, Set<Deferred<void>>>();
   /** Conversations whose spawning conversation is being asked of Codex. */
   readonly #discovering = new Map<string, Promise<void>>();
-  /** Frames that arrived while Codex was asked whose a conversation is, in wire order. */
-  readonly #queued: { readonly bytes: number; readonly message: CodexMethodMessage }[] = [];
-  #queuedBytes = 0;
-  #pausedBy = 0;
-  /** Discoveries started before the last forced resume no longer hold routing. */
-  #pauseGeneration = 0;
   readonly #held = new Map<string, HeldFrames>();
+  readonly #rpcLogOwners = new Map<string, CodexThreadOwner>();
   readonly #lifetime: AbortController;
   readonly #log: HarnessLog | undefined;
   readonly #onEnded: CodexAppServerOptions["onEnded"];
@@ -132,6 +167,7 @@ export class CodexAppServer {
   #idleTimer: NodeJS.Timeout | undefined;
   #recycled = false;
   #accountFailure: HarnessWorkerSignInFailure | undefined;
+  #latestRateLimits: CodexRateLimitsSnapshot | undefined;
   #version: string | undefined;
 
   private constructor(
@@ -161,11 +197,15 @@ export class CodexAppServer {
       cwd: options.cwd,
       environment: options.environment,
       launch: options.launch,
+      ...(options.log ? { log: options.log } : {}),
       onFailure: (error) => {
         if (server) server.#fail(error);
       },
       onMethodMessage: (message, bytes) => {
         if (server) server.#route(message, bytes);
+      },
+      onProtocolFrame: (frame) => {
+        if (server) server.#routeProtocolFrame(frame);
       },
       onRequestTimeout: (method, params, error) => {
         if (!server) return;
@@ -189,8 +229,9 @@ export class CodexAppServer {
       if (options.signal.aborted) void started.close();
     }
     try {
-      const initialize = requireObject(
-        await client.lifecycleRequest("initialize", {
+      server.#version = await initializeCodexClient(
+        client,
+        {
           capabilities: {
             experimentalApi: true,
             mcpServerOpenaiFormElicitation: false,
@@ -198,13 +239,9 @@ export class CodexAppServer {
             requestAttestation: false,
           },
           clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
-        }),
-        "initialize result",
+        },
+        { log: options.log },
       );
-      server.#version = assertSupportedCodexVersion(
-        requireString(initialize.userAgent, "initialize result.userAgent"),
-      );
-      await client.notify("initialized", {});
       // A start whose session gave up still ends unless another session comes.
       if (!server.dedicated) server.#idleUnlessAttached();
       return server;
@@ -233,9 +270,26 @@ export class CodexAppServer {
     return this.#accountFailure;
   }
 
+  /** Most recently observed account-wide Codex rate-limit snapshot, if any. */
+  get latestRateLimits(): CodexRateLimitsSnapshot | undefined {
+    return this.#latestRateLimits;
+  }
+
+  /** Records a freshly read or notified rate-limit snapshot onto this account server. */
+  observeRateLimits(raw: unknown): void {
+    const parsed = parseCodexRateLimitsSnapshot(raw);
+    if (!parsed) return;
+    this.#latestRateLimits = mergeCodexRateLimits(this.#latestRateLimits, parsed);
+  }
+
   /** Whether the process is ending or gone; `close()` settles once it has exited. */
   get ended(): boolean {
     return this.#ended;
+  }
+
+  /** True while at least one unclaimed thread parent lookup is still in flight. */
+  get hasPendingDiscoveries(): boolean {
+    return this.#discovering.size > 0;
   }
 
   /**
@@ -259,6 +313,10 @@ export class CodexAppServer {
     clearTimeout(this.#idleTimer);
     this.#idleTimer = undefined;
     this.#attached.add(owner);
+    this.addRedactions(redactions);
+  }
+
+  addRedactions(redactions: readonly string[]): void {
     for (const value of redactions) {
       if (value.length < 4) continue;
       this.#redactions.delete(value);
@@ -281,6 +339,9 @@ export class CodexAppServer {
     if (!this.#attached.delete(owner)) return;
     for (const [threadId, current] of this.#owners) {
       if (current === owner) this.#owners.delete(threadId);
+    }
+    for (const [key, current] of this.#rpcLogOwners) {
+      if (current === owner) this.#rpcLogOwners.delete(key);
     }
     if (this.#attached.size > 0 || this.#ended) return;
     if (this.dedicated || this.#recycled) {
@@ -329,27 +390,104 @@ export class CodexAppServer {
   }
 
   /**
+   * Registers an observer for `thread/closed` on `threadId` without affecting
+   * active unload tracking. Used by `thread/resume` when Codex reports
+   * `thread <id> is closing`.
+   */
+  watchThreadClosed(threadId: string): CodexThreadCloseWatcher {
+    const deferred = new Deferred<void>();
+    if (this.#ended) {
+      deferred.resolve();
+    } else {
+      let listeners = this.#closeListeners.get(threadId);
+      if (!listeners) {
+        listeners = new Set();
+        this.#closeListeners.set(threadId, listeners);
+      }
+      listeners.add(deferred);
+    }
+    let disposed = false;
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      const listeners = this.#closeListeners.get(threadId);
+      if (!listeners) return;
+      listeners.delete(deferred);
+      if (listeners.size === 0) this.#closeListeners.delete(threadId);
+    };
+    return {
+      dispose,
+      wait: async (timeoutMs: number, signal?: AbortSignal): Promise<boolean> => {
+        if (signal?.aborted) return false;
+        let timer: NodeJS.Timeout | undefined;
+        let onAbort: (() => void) | undefined;
+        try {
+          return await Promise.race([
+            deferred.promise.then(() => true),
+            new Promise<boolean>((resolve) => {
+              timer = setTimeout(() => resolve(false), timeoutMs);
+              timer.unref?.();
+              if (signal) {
+                onAbort = () => resolve(false);
+                signal.addEventListener("abort", onAbort, { once: true });
+              }
+            }),
+          ]);
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+          if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+        }
+      },
+    };
+  }
+
+  /** Clears any stale unload waiter once a thread has successfully loaded again. */
+  clearUnloadWaiter(threadId: string): void {
+    const waiter = this.#unloadWaiters.get(threadId);
+    if (!waiter) return;
+    this.#unloadWaiters.delete(threadId);
+    waiter.resolve();
+  }
+
+  /**
    * Unloads a conversation `owner` holds and waits until Codex says it closed:
    * only then does its next load take a new configuration, and only then is
    * whatever the conversation ran — its code-mode session included — gone.
-   * False means Codex never said so.
+   *
+   * Matches T3 Code's `unsubscribeNativeThread`: `status === "notLoaded"`, or
+   * `status === "notSubscribed"` when no prior unload waiter is pending, is
+   * treated as already unloaded cleanly rather than timing out and killing the
+   * shared app-server. False means Codex never confirmed close in time.
    */
   async unload(threadId: string, owner: CodexThreadOwner, timeoutMs: number): Promise<boolean> {
     if (this.#owners.get(threadId) !== owner) return true;
     if (!this.client.failed && !this.#ended) {
-      const closed = this.#closeWaiter(threadId);
+      const existing = this.#unloadWaiters.get(threadId);
+      const closed = existing ?? new Deferred<void>();
+      if (!existing) this.#unloadWaiters.set(threadId, closed);
+      let result: unknown;
       try {
-        const result = await this.client.request("thread/unsubscribe", { threadId }, timeoutMs);
-        const status = isRecord(result) ? optionalString(result.status) : undefined;
-        if (status !== "notLoaded") {
+        result = await this.client.request("thread/unsubscribe", { threadId }, timeoutMs);
+      } catch {
+        if (!existing && this.#unloadWaiters.get(threadId) === closed) {
+          this.#unloadWaiters.delete(threadId);
+        }
+        return false;
+      }
+      const status = isRecord(result) ? optionalString(result.status) : undefined;
+      if (status === "notLoaded" || (status === "notSubscribed" && !existing)) {
+        if (this.#unloadWaiters.get(threadId) === closed) {
+          this.#unloadWaiters.delete(threadId);
+        }
+        closed.resolve();
+      } else {
+        try {
           await withTimeout(closed.promise, timeoutMs, {
             timeoutError: () => new Error("Codex did not close the conversation"),
           });
+        } catch {
+          return false;
         }
-      } catch {
-        return false;
-      } finally {
-        if (this.#closeWaiters.get(threadId) === closed) this.#closeWaiters.delete(threadId);
       }
     }
     if (this.#owners.get(threadId) === owner) this.#owners.delete(threadId);
@@ -396,9 +534,29 @@ export class CodexAppServer {
   #end(): void {
     if (this.#ended) return;
     this.#ended = true;
-    for (const waiter of this.#closeWaiters.values()) waiter.resolve();
-    this.#closeWaiters.clear();
+    for (const waiter of this.#unloadWaiters.values()) waiter.resolve();
+    this.#unloadWaiters.clear();
+    for (const listeners of this.#closeListeners.values()) {
+      for (const listener of listeners) listener.resolve();
+    }
+    this.#closeListeners.clear();
+    for (const held of this.#held.values()) clearTimeout(held.expiry);
+    this.#held.clear();
+    this.#heldBytes = 0;
     this.#onEnded?.(this);
+  }
+
+  #resolveThreadClosed(threadId: string): void {
+    const waiter = this.#unloadWaiters.get(threadId);
+    if (waiter) {
+      this.#unloadWaiters.delete(threadId);
+      waiter.resolve();
+    }
+    const listeners = this.#closeListeners.get(threadId);
+    if (listeners) {
+      this.#closeListeners.delete(threadId);
+      for (const listener of listeners) listener.resolve();
+    }
   }
 
   #fail(
@@ -433,67 +591,52 @@ export class CodexAppServer {
     void this.close();
   }
 
-  #closeWaiter(threadId: string): Deferred<void> {
-    let waiter = this.#closeWaiters.get(threadId);
-    if (!waiter) {
-      waiter = new Deferred<void>();
-      if (this.#ended) waiter.resolve();
-      else this.#closeWaiters.set(threadId, waiter);
-    }
-    return waiter;
-  }
-
   /**
-   * Frames go out in the order they came. While Codex is asked whose a new
-   * conversation is, every later frame waits for the answer: one round trip,
-   * and only when a conversation appears that nothing has named.
+   * Routes frames directly without global pausing: claimed threads always
+   * receive their frames immediately, while unclaimed threads hold ONLY their
+   * own frames until parent discovery or an explicit `claim()` resolves them.
    */
   #route(message: CodexMethodMessage, bytes: number): void {
-    if (this.#pausedBy > 0) {
-      this.#queued.push({ bytes, message });
-      this.#queuedBytes += bytes;
-      // Routing waits for an answer only as long as what waits stays small;
-      // past that, the frames go on and the unclaimed conversation stays held.
-      if (this.#queuedBytes > heldFramesMaxBytes) {
-        this.#log?.("warn", "codex.app-server.discovery-overflow", {
-          frames: this.#queued.length,
-        });
-        this.#pauseGeneration += 1;
-        this.#pausedBy = 0;
-        this.#drainQueued();
-      }
-      return;
-    }
     this.#dispatch(message, bytes);
   }
 
-  #resume(generation: number): void {
-    if (generation !== this.#pauseGeneration) return;
-    this.#pausedBy -= 1;
-    this.#drainQueued();
-  }
-
-  #drainQueued(): void {
-    while (this.#pausedBy === 0 && this.#queued.length > 0) {
-      const next = this.#queued.shift()!;
-      this.#queuedBytes -= next.bytes;
-      this.#dispatch(next.message, next.bytes);
+  /**
+   * Settles once every parent Codex is being asked about has answered or failed,
+   * optionally bounded by `timeoutMs`.
+   */
+  async discoveries(timeoutMs?: number): Promise<void> {
+    const waitAll = async () => {
+      while (this.#discovering.size > 0) await Promise.allSettled(this.#discovering.values());
+    };
+    if (timeoutMs === undefined) {
+      await waitAll();
+      return;
     }
-  }
-
-  /** Settles once every parent Codex is being asked about has answered or failed. */
-  async discoveries(): Promise<void> {
-    while (this.#discovering.size > 0) await Promise.allSettled(this.#discovering.values());
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        waitAll(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   #dispatch(message: CodexMethodMessage, bytes: number): void {
     const params = isRecord(message.params) ? message.params : undefined;
     const threadId = messageThreadId(message.method, params);
     if (message.method === "thread/closed" && threadId) {
-      this.#closeWaiters.get(threadId)?.resolve();
-      this.#closeWaiters.delete(threadId);
+      this.#resolveThreadClosed(threadId);
     }
     if (!threadId) {
+      if (message.method === "account/rateLimits/updated" && params) {
+        this.observeRateLimits(params.rateLimits ?? params);
+        return;
+      }
       // Account-wide news has no conversation to go to, and no session asked.
       if (message.id !== undefined) {
         const id = message.id;
@@ -558,6 +701,11 @@ export class CodexAppServer {
     }
   }
 
+  /**
+   * Holds frames strictly for one unclaimed `threadId` while Codex is asked
+   * who spawned it. Active claimed sessions continue receiving notifications
+   * without waiting on this discovery.
+   */
   #hold(threadId: string, message: CodexMethodMessage, bytes: number): void {
     const now = Date.now();
     for (const [id, held] of this.#held) {
@@ -584,9 +732,7 @@ export class CodexAppServer {
     this.#heldBytes += bytes;
     this.#held.set(threadId, held);
     if (this.#discovering.has(threadId)) return;
-    this.#pausedBy += 1;
-    const generation = this.#pauseGeneration;
-    void this.#discover(threadId, 0).finally(() => this.#resume(generation));
+    void this.#discover(threadId, 0);
   }
 
   /**
@@ -635,6 +781,184 @@ export class CodexAppServer {
         .catch(() => undefined);
     }
   }
+
+  #routeProtocolFrame(frame: CodexProtocolFrame): void {
+    if (this.#attached.size === 0) return;
+    if (frame.direction === "stderr") {
+      for (const owner of this.#attached) owner.protocolLogger?.logStderr(frame.line);
+      return;
+    }
+    if (frame.direction === "meta") {
+      for (const owner of this.#attached) owner.protocolLogger?.logMeta(frame.event, frame.data);
+      return;
+    }
+    const params = isRecord(frame.data) ? frame.data : undefined;
+    const threadId = messageThreadId(frame.event, params);
+    if (frame.direction === "out") {
+      let owner = threadId ? this.#owners.get(threadId) : undefined;
+      if (!owner && this.#attached.size === 1) {
+        owner = this.#attached.values().next().value;
+      }
+      if (owner && frame.id !== undefined) {
+        const key = requestKey(frame.id);
+        this.#rpcLogOwners.set(key, owner);
+        if (this.#rpcLogOwners.size > rpcLogOwnersMax) {
+          this.#rpcLogOwners.delete(this.#rpcLogOwners.keys().next().value!);
+        }
+      }
+      owner?.protocolLogger?.logOutgoing(frame.event, frame.data);
+      return;
+    }
+    // Incoming notification, server request, or RPC response.
+    let owner = threadId ? this.#owners.get(threadId) : undefined;
+    if (!owner && frame.id !== undefined) {
+      const key = requestKey(frame.id);
+      owner = this.#rpcLogOwners.get(key);
+      if (owner) this.#rpcLogOwners.delete(key);
+    }
+    if (owner) {
+      owner.protocolLogger?.logIncoming(frame.event, frame.data);
+      return;
+    }
+    if (!threadId && frame.id === undefined) {
+      for (const attached of this.#attached) {
+        attached.protocolLogger?.logIncoming(frame.event, frame.data);
+      }
+    }
+  }
+}
+
+export function isAlreadyInitializedRpcError(error: unknown): boolean {
+  return (
+    error instanceof OpensteerError &&
+    isRecord(error.details) &&
+    error.details.method === "initialize" &&
+    error.details.rpcCode === -32_600 &&
+    /\balready initialized\b/iu.test(error.message)
+  );
+}
+
+/**
+ * Performs the Codex `initialize` -> `initialized` handshake with a bounded
+ * timeout (30s default via `lifecycleRequest`) and tolerates `-32600: Already
+ * initialized` matching T3 Code's `CodexAdapter`.
+ */
+export async function initializeCodexClient(
+  client: CodexStdioClient,
+  params: JsonObject,
+  options: {
+    readonly log?: HarnessLog | undefined;
+    readonly timeoutMs?: number | null | undefined;
+    readonly verifyVersion?: boolean | undefined;
+  } = {},
+): Promise<string | undefined> {
+  let raw: unknown;
+  try {
+    raw =
+      options.timeoutMs !== undefined
+        ? await client.request("initialize", params, options.timeoutMs)
+        : await client.lifecycleRequest("initialize", params);
+  } catch (error) {
+    if (!isAlreadyInitializedRpcError(error)) throw error;
+    options.log?.("info", "codex.app-server.already-initialized");
+    await client.notify("initialized", {});
+    return undefined;
+  }
+  const initialize = requireObject(raw, "initialize result");
+  const version =
+    options.verifyVersion === false
+      ? undefined
+      : assertSupportedCodexVersion(
+          requireString(initialize.userAgent, "initialize result.userAgent"),
+        );
+  await client.notify("initialized", {});
+  return version;
+}
+
+export function parseCodexRateLimitsSnapshot(value: unknown): CodexRateLimitsSnapshot | undefined {
+  if (!isRecord(value)) return undefined;
+  const parseWindow = (raw: unknown): CodexRateLimitWindowSnapshot | undefined => {
+    if (
+      !isRecord(raw) ||
+      typeof raw.usedPercent !== "number" ||
+      !Number.isFinite(raw.usedPercent)
+    ) {
+      return undefined;
+    }
+    return {
+      usedPercent: raw.usedPercent,
+      ...(typeof raw.resetsAt === "number" && Number.isFinite(raw.resetsAt)
+        ? { resetsAt: raw.resetsAt }
+        : raw.resetsAt === null
+          ? { resetsAt: null }
+          : {}),
+      ...(typeof raw.windowDurationMins === "number" && Number.isFinite(raw.windowDurationMins)
+        ? { windowDurationMins: raw.windowDurationMins }
+        : raw.windowDurationMins === null
+          ? { windowDurationMins: null }
+          : {}),
+    };
+  };
+  const parseIndividual = (raw: unknown): CodexIndividualLimitSnapshot | undefined => {
+    if (
+      !isRecord(raw) ||
+      typeof raw.remainingPercent !== "number" ||
+      !Number.isFinite(raw.remainingPercent)
+    ) {
+      return undefined;
+    }
+    return {
+      remainingPercent: raw.remainingPercent,
+      ...(typeof raw.resetsAt === "number" && Number.isFinite(raw.resetsAt)
+        ? { resetsAt: raw.resetsAt }
+        : raw.resetsAt === null
+          ? { resetsAt: null }
+          : {}),
+    };
+  };
+  const primary = value.primary === null ? null : parseWindow(value.primary);
+  const secondary = value.secondary === null ? null : parseWindow(value.secondary);
+  const individualLimit =
+    value.individualLimit === null ? null : parseIndividual(value.individualLimit);
+  return {
+    ...(typeof value.limitId === "string" || value.limitId === null
+      ? { limitId: value.limitId }
+      : {}),
+    ...(typeof value.planType === "string" || value.planType === null
+      ? { planType: value.planType }
+      : {}),
+    ...(typeof value.rateLimitReachedType === "string" || value.rateLimitReachedType === null
+      ? { rateLimitReachedType: value.rateLimitReachedType }
+      : {}),
+    ...(typeof value.spendControlReached === "boolean" || value.spendControlReached === null
+      ? { spendControlReached: value.spendControlReached }
+      : {}),
+    ...(primary !== undefined ? { primary } : {}),
+    ...(secondary !== undefined ? { secondary } : {}),
+    ...(individualLimit !== undefined ? { individualLimit } : {}),
+  };
+}
+
+export function mergeCodexRateLimits(
+  previous: CodexRateLimitsSnapshot | undefined,
+  next: CodexRateLimitsSnapshot,
+): CodexRateLimitsSnapshot | undefined {
+  if (next.limitId && next.limitId !== "codex") return previous;
+  if (!previous) return next;
+  return {
+    ...previous,
+    ...(next.limitId === undefined ? {} : { limitId: next.limitId }),
+    ...(next.planType === undefined ? {} : { planType: next.planType }),
+    ...(next.rateLimitReachedType === undefined
+      ? {}
+      : { rateLimitReachedType: next.rateLimitReachedType }),
+    ...(next.spendControlReached === undefined
+      ? {}
+      : { spendControlReached: next.spendControlReached }),
+    ...(next.primary === undefined ? {} : { primary: next.primary }),
+    ...(next.secondary === undefined ? {} : { secondary: next.secondary }),
+    ...(next.individualLimit === undefined ? {} : { individualLimit: next.individualLimit }),
+  };
 }
 
 /** The conversation a frame is about: `thread/started` names it in its thread. */
@@ -645,7 +969,7 @@ function messageThreadId(
   if (!params) return undefined;
   const direct = optionalString(params.threadId) ?? optionalString(params.conversationId);
   if (direct) return direct;
-  if (method === "thread/started" && isRecord(params.thread))
+  if ((method === "thread/started" || method === "thread/closed") && isRecord(params.thread))
     return optionalString(params.thread.id);
   return undefined;
 }

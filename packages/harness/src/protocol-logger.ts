@@ -1,0 +1,240 @@
+import { redactNetworkCredentials } from "@opensteer/shared/safeMessage";
+import { appendFile, mkdir, rename, stat, unlink } from "node:fs/promises";
+import path from "node:path";
+
+export type ProtocolLogDirection = "in" | "out" | "meta" | "stderr";
+
+export interface ProviderProtocolLogger {
+  readonly filePath: string | null;
+  logIncoming(event: string, data?: unknown): void;
+  logOutgoing(event: string, data?: unknown): void;
+  logMeta(event: string, data?: unknown): void;
+  logStderr(line: string): void;
+  close(): Promise<void>;
+}
+
+export interface ProviderProtocolLoggerOptions {
+  readonly directory?: string | undefined;
+  readonly driver: string;
+  readonly sessionKey: string;
+  /** Maximum bytes per log file before rotation. Defaults to 2 MiB. */
+  readonly maxBytes?: number;
+  /** Maximum rotated archive files to retain alongside the active log. Defaults to 2 (3 files total). */
+  readonly maxBackups?: number;
+  /** Maximum UTF-8 characters serialized for a single entry's `data` field. Defaults to 8 KiB. */
+  readonly maxEntryChars?: number;
+  /** Additional known secrets to scrub from serialized entries. */
+  readonly secrets?: readonly string[];
+}
+
+const defaultMaxBytes = 2 * 1_024 * 1_024;
+const defaultMaxBackups = 2;
+const defaultMaxEntryChars = 8 * 1_024;
+const maxQueuedWrites = 512;
+
+const sensitiveKeyPattern =
+  /(?:api[_-]?key|auth(?:orization)?|bearer|cookie|credential|password|passwd|private[_-]?key|refresh[_-]?token|secret|session[_-]?token|token)/iu;
+const secretValuePattern =
+  /\b(?:sk-(?:ant|proj|live|test)-[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{12,}|eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{8,})\b/gu;
+
+export const noopProtocolLogger: ProviderProtocolLogger = {
+  filePath: null,
+  logIncoming() {},
+  logOutgoing() {},
+  logMeta() {},
+  logStderr() {},
+  async close() {},
+};
+
+function sanitizeSegment(value: string): string {
+  const cleaned = value.replace(/[^A-Za-z0-9._-]+/gu, "_").replace(/^[._-]+|[._-]+$/gu, "");
+  return cleaned.slice(0, 80) || "session";
+}
+
+function redactString(value: string, secrets: readonly string[]): string {
+  let result = redactNetworkCredentials(value, secrets);
+  result = result.replace(secretValuePattern, "[redacted]");
+  return result;
+}
+
+function redactValue(
+  value: unknown,
+  secrets: readonly string[],
+  depth = 0,
+  seen = new WeakSet<object>(),
+): unknown {
+  if (value === null || value === undefined) return value;
+  if (typeof value === "string") {
+    const truncated =
+      value.length > 2_048 ? `${value.slice(0, 2_048)}…[${value.length} chars]` : value;
+    return redactString(truncated, secrets);
+  }
+  if (typeof value === "number" || typeof value === "boolean") return value;
+  if (typeof value === "bigint") return value.toString();
+  if (value instanceof Error) {
+    return {
+      name: value.name,
+      message: redactString(value.message, secrets),
+    };
+  }
+  if (depth >= 6) return "[max-depth]";
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return "[circular]";
+    seen.add(value);
+    const items = value.slice(0, 64).map((item) => redactValue(item, secrets, depth + 1, seen));
+    if (value.length > 64) items.push(`…[${value.length - 64} more]`);
+    return items;
+  }
+  if (typeof value === "object") {
+    if (seen.has(value)) return "[circular]";
+    seen.add(value);
+    const out: Record<string, unknown> = {};
+    const entries = Object.entries(value as Record<string, unknown>);
+    for (const [key, entryValue] of entries.slice(0, 64)) {
+      out[key] = sensitiveKeyPattern.test(key)
+        ? "[redacted]"
+        : redactValue(entryValue, secrets, depth + 1, seen);
+    }
+    if (entries.length > 64) out.__truncatedKeys = entries.length - 64;
+    return out;
+  }
+  return String(value);
+}
+
+function serializeEntry(
+  dir: ProtocolLogDirection,
+  driver: string,
+  sessionKey: string,
+  event: string,
+  data: unknown,
+  maxEntryChars: number,
+  secrets: readonly string[],
+): string {
+  const base: Record<string, unknown> = {
+    ts: new Date().toISOString(),
+    dir,
+    driver,
+    session: sessionKey,
+    event,
+  };
+  if (data !== undefined) {
+    base.data = redactValue(data, secrets);
+  }
+  let line: string;
+  try {
+    line = JSON.stringify(base);
+  } catch {
+    line = JSON.stringify({
+      ts: base.ts,
+      dir,
+      driver,
+      session: sessionKey,
+      event,
+      data: "[unserializable]",
+    });
+  }
+  if (line.length > maxEntryChars) {
+    const summary = redactString(line.slice(0, Math.max(256, maxEntryChars - 128)), secrets);
+    line = JSON.stringify({
+      ts: base.ts,
+      dir,
+      driver,
+      session: sessionKey,
+      event,
+      truncated: true,
+      preview: summary,
+    });
+  }
+  return `${line}\n`;
+}
+
+/**
+ * Creates a rotating, redacted per-session NDJSON protocol event logger
+ * (`events.<driver>.<session>.log`). Non-blocking and fault-tolerant: disk
+ * failures never throw into the active provider session. Returns
+ * `noopProtocolLogger` when no directory is configured.
+ */
+export function createProviderProtocolLogger(
+  options: ProviderProtocolLoggerOptions,
+): ProviderProtocolLogger {
+  const directory = options.directory?.trim();
+  if (!directory) return noopProtocolLogger;
+
+  const driver = sanitizeSegment(options.driver);
+  const sessionKey = sanitizeSegment(options.sessionKey);
+  const filePath = path.join(directory, `events.${driver}.${sessionKey}.log`);
+  const maxBytes = Math.max(4_096, options.maxBytes ?? defaultMaxBytes);
+  const maxBackups = Math.max(1, options.maxBackups ?? defaultMaxBackups);
+  const maxEntryChars = Math.max(512, options.maxEntryChars ?? defaultMaxEntryChars);
+  const secrets = options.secrets ?? [];
+
+  let closed = false;
+  let dirReady = false;
+  let queued = 0;
+  let approxBytes = -1;
+  let tail: Promise<void> = Promise.resolve();
+
+  const rotateIfNeeded = async (nextChunkBytes: number): Promise<void> => {
+    if (approxBytes < 0) {
+      try {
+        approxBytes = (await stat(filePath)).size;
+      } catch {
+        approxBytes = 0;
+      }
+    }
+    if (approxBytes + nextChunkBytes <= maxBytes) return;
+    // Shift backups: .(maxBackups - 1) -> .maxBackups, ..., active -> .1
+    for (let index = maxBackups; index >= 1; index -= 1) {
+      const target = `${filePath}.${index}`;
+      const source = index === 1 ? filePath : `${filePath}.${index - 1}`;
+      if (index === maxBackups) {
+        await unlink(target).catch(() => undefined);
+      }
+      await rename(source, target).catch(() => undefined);
+    }
+    approxBytes = 0;
+  };
+
+  const enqueue = (dir: ProtocolLogDirection, event: string, data?: unknown): void => {
+    if (closed || queued >= maxQueuedWrites) return;
+    const line = serializeEntry(dir, driver, sessionKey, event, data, maxEntryChars, secrets);
+    const lineBytes = Buffer.byteLength(line, "utf8");
+    queued += 1;
+    tail = tail
+      .then(async () => {
+        if (!dirReady) {
+          await mkdir(directory, { recursive: true });
+          dirReady = true;
+        }
+        await rotateIfNeeded(lineBytes);
+        await appendFile(filePath, line, { encoding: "utf8", mode: 0o600 });
+        approxBytes += lineBytes;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        queued -= 1;
+      });
+  };
+
+  return {
+    filePath,
+    logIncoming(event, data) {
+      enqueue("in", event, data);
+    },
+    logOutgoing(event, data) {
+      enqueue("out", event, data);
+    },
+    logMeta(event, data) {
+      enqueue("meta", event, data);
+    },
+    logStderr(line) {
+      const trimmed = line.trimEnd();
+      if (trimmed.length === 0) return;
+      enqueue("stderr", "stderr", trimmed);
+    },
+    async close() {
+      closed = true;
+      await tail;
+    },
+  };
+}
