@@ -15,6 +15,7 @@
     "./appImageEnv": "./src/appImageEnv.ts",
     "./atomicPrivateFile": "./src/atomicPrivateFile.ts",
     "./base64url": "./src/base64url.ts",
+    "./transcriptMedia": "./src/transcriptMedia.ts",
     "./markdownImages": "./src/markdownImages.ts",
     "./boundedAsyncInbox": "./src/boundedAsyncInbox.ts",
     "./boundedCache": "./src/boundedCache.ts",

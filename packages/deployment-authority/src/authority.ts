@@ -259,6 +259,8 @@ export const HostCapabilitySchema = z.enum([
   "automatic-engine-updates-v1",
   /** `asset.urls` and `/media` serve image files on the hosting computer. */
   "agent-images-v1",
+  /** Run-scoped file references, media ranges and sandboxed visual attachments. */
+  "transcript-media-v1",
   /** A person can rename and delete their browser profiles. */
   "browser-profile-manage-v1",
   /** Clients can hold a voice call with its own agent through `voice.*`. */

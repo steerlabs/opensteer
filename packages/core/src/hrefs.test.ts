@@ -12,6 +12,10 @@ describe("classifyHref", () => {
     expect(classifyHref("/settings/devices").kind).toBe("file");
   });
 
+  it.each(["docs/storage-contract.md", "./out/report.pdf", "~/file", "chart.png"])(
+    "resolves task file %s",
+    (path) => expect(classifyHref(path)).toEqual({ kind: "file", file: { path } }),
+  );
   it.each([
     "https://example.test/guide",
     "http://example.test/mirror",
@@ -25,8 +29,6 @@ describe("classifyHref", () => {
   });
 
   it.each([
-    "docs/storage-contract.md",
-    "./out/report.pdf",
     "../outside.txt",
     "#contract",
     "?tab=files",
@@ -46,7 +48,6 @@ describe("classifyHref", () => {
     "https://example.test/\nprivate",
     "\\\\server\\file",
     "%2f%2fserver/file",
-    "~/file",
   ])("keeps unsafe or unsupported destinations inert: %s", (href) => {
     expect(classifyHref(href)).toEqual({ kind: "none" });
   });

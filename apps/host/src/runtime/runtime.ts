@@ -1,3 +1,4 @@
+import { visualTools } from "../visuals/tools.js";
 import { ToolBlockedError } from "@opensteer/core";
 import { AccessAsk } from "../access/access-ask.js";
 import { BrowserExits } from "../browser/browser-exit.js";
@@ -116,6 +117,7 @@ import { AgentWorkService, connectionCleanupEnding } from "../agent-work/agent-w
 import { createTranscriptFileServices } from "../threads/transcript-files.js";
 import {
   TranscriptFileAccess,
+  transcriptTaskRoot,
   transcriptRelativeToAgentHome,
 } from "../threads/transcript-file-access.js";
 import {
@@ -5219,6 +5221,41 @@ export async function createHostRuntime(
       longRequestHold: (caller: import("../mcp/agent-caller.js").RunCaller) =>
         longRequestHold(caller.claims.runId),
     };
+    const transcriptFileServices = createTranscriptFileServices({
+      authSecret: config.authSecret,
+      dataDirectory,
+      deploymentId: deployment.id,
+      access: new TranscriptFileAccess({
+        home: files,
+        attachments,
+        outputImageStore,
+        admit: ({ userId, threadId }) =>
+          admitTranscriptFiles(database, { ownerId: userId, threadId }),
+        taskRoot: (context, runId) => transcriptTaskRoot(database, context, runId),
+        relativeToAgentHome: (context) => transcriptRelativeToAgentHome(database, context),
+        outputImages: (input) => resolveThreadOutputImages(database, input),
+        outputImage: (input) => readThreadOutputImage(database, input),
+      }),
+      guardRead: ({ sessionId, threadId, resource }) =>
+        realtime.guardRead([
+          `session:${sessionId}`,
+          ...(threadId ? [`thread:${threadId}`] : []),
+          ...("nodeId" in resource && resource.nodeId ? [`node:${resource.nodeId}`] : []),
+        ]),
+      authorizeMedia: async ({ sessionId, userId }) =>
+        Boolean(
+          await database
+            .selectFrom("authSessions")
+            .innerJoin("users", "users.id", "authSessions.userId")
+            .select("authSessions.id")
+            .where("authSessions.id", "=", AuthSessionIdSchema.parse(sessionId))
+            .where("authSessions.userId", "=", userId)
+            .where("authSessions.expiresAt", ">", new Date())
+            .where("authSessions.absoluteExpiresAt", ">", new Date())
+            .where("users.disabledAt", "is", null)
+            .executeTakeFirst(),
+        ),
+    });
     const agentTools = (bridgeToolService = new OpensteerMcpService({
       wakesManagedMain: !!managedWorkspace?.taskMain,
       savedLogins,
@@ -5230,6 +5267,7 @@ export async function createHostRuntime(
       callers: agentCallers,
       store,
       handlers: agentToolHandlers({
+        visuals: visualTools(transcriptFileServices.access, commands),
         administration,
         commands: commandTools,
         plugins: pluginTools,
@@ -5288,40 +5326,6 @@ export async function createHostRuntime(
       authority: pluginAuthority,
       callOwner: (...input) => pluginExecutions!.callOwner(...input),
       engineProcess: () => pluginService?.currentEngine() ?? null,
-    });
-    const transcriptFileServices = createTranscriptFileServices({
-      authSecret: config.authSecret,
-      dataDirectory,
-      deploymentId: deployment.id,
-      access: new TranscriptFileAccess({
-        home: files,
-        attachments,
-        outputImageStore,
-        admit: ({ userId, threadId }) =>
-          admitTranscriptFiles(database, { ownerId: userId, threadId }),
-        relativeToAgentHome: (context) => transcriptRelativeToAgentHome(database, context),
-        outputImages: (input) => resolveThreadOutputImages(database, input),
-        outputImage: (input) => readThreadOutputImage(database, input),
-      }),
-      guardRead: ({ sessionId, threadId, resource }) =>
-        realtime.guardRead([
-          `session:${sessionId}`,
-          ...(threadId ? [`thread:${threadId}`] : []),
-          ...("nodeId" in resource && resource.nodeId ? [`node:${resource.nodeId}`] : []),
-        ]),
-      authorizeMedia: async ({ sessionId, userId }) =>
-        Boolean(
-          await database
-            .selectFrom("authSessions")
-            .innerJoin("users", "users.id", "authSessions.userId")
-            .select("authSessions.id")
-            .where("authSessions.id", "=", AuthSessionIdSchema.parse(sessionId))
-            .where("authSessions.userId", "=", userId)
-            .where("authSessions.expiresAt", ">", new Date())
-            .where("authSessions.absoluteExpiresAt", ">", new Date())
-            .where("users.disabledAt", "is", null)
-            .executeTakeFirst(),
-        ),
     });
     // Disconnect and expiry share one durable cleanup; one pass at a time drives every open one.
     const connectionEffects = connectionCommandEffects({

@@ -74,10 +74,10 @@ describe("Desktop app protocol", () => {
     expect(await document.text()).toContain("id=root");
     expect(document.headers.get("content-security-policy")).toContain("connect-src 'self'");
     expect(document.headers.get("content-security-policy")).toContain(
-      "frame-src opensteer-app://view",
+      "frame-src 'self' opensteer-app://view",
     );
     expect(document.headers.get("content-security-policy")).toContain("object-src 'none'");
-    expect(document.headers.get("content-security-policy")).toContain("media-src 'none'");
+    expect(document.headers.get("content-security-policy")).toContain("media-src 'self'");
     expect(document.headers.get("permissions-policy")).toContain("microphone=(self)");
     expect(document.headers.get("permissions-policy")).toContain("camera=()");
     expect(document.headers.get("cross-origin-opener-policy")).toBe("same-origin");

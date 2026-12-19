@@ -1,16 +1,11 @@
-import { useTranscriptImages } from "@opensteer/client/react";
+import { embeddedMediaType } from "@opensteer/shared/transcriptMedia";
+import { TranscriptMedia, ExternalImage } from "./transcript-media.js";
+import { useTranscriptImages, useTranscriptMedia } from "@opensteer/client/react";
 import { classifyHref } from "@opensteer/core";
 import { classifyMarkdownImageSource } from "@opensteer/shared/markdownImages";
 import { personMarkdownGfmOptions, personMarkdownTree } from "@opensteer/shared/personMarkdown";
 import { AssetImage } from "./asset-image.js";
-import {
-  isValidElement,
-  memo,
-  useMemo,
-  useRef,
-  type ComponentProps,
-  type ReactElement,
-} from "react";
+import { memo, useMemo, useRef, type ComponentProps, type ReactElement } from "react";
 import drawMarkdown, { type Components, type Options, type UrlTransform } from "react-markdown";
 
 type PluggableList = NonNullable<Options["remarkPlugins"]>;
@@ -47,31 +42,24 @@ const streamingRehypePlugins: PluggableList = [[markdownHighlight, { streaming: 
 
 function TranscriptImage({ alt, src }: ComponentProps<"img">) {
   const images = useTranscriptImages();
+  const media = useTranscriptMedia();
   const source = classifyMarkdownImageSource(typeof src === "string" ? src : "");
-  // Internet images stay words: loading one could carry a secret out.
+  if (images && source.kind === "remote") return <ExternalImage url={source.url} alt={alt ?? ""} />;
+  if (media && source.kind === "local" && embeddedMediaType(source.path))
+    return <TranscriptMedia source={source.path} title={alt || "Media"} />;
   if (images && source.kind === "local") return <AssetImage path={source.path} alt={alt ?? ""} />;
   const words = alt || (typeof src === "string" ? src : "");
   return words ? <span>{words}</span> : null;
 }
 
-/** A fence tagged `draft` is words the person will send as their own, so it reads as words. */
-function isDraft(children: ComponentProps<"pre">["children"]): boolean {
-  return (
-    isValidElement<{ className?: string }>(children) &&
-    children.props.className?.split(" ").includes("language-draft") === true
-  );
-}
-
-/** Code or a draft in a reading column, where its copy mark has no gutter to stand in. */
 function TranscriptBlock({ children }: ComponentProps<"pre">) {
   const words = useRef<HTMLPreElement | null>(null);
-  const draft = isDraft(children);
   return (
-    <div className={draft ? "md-block md-block--draft" : "md-block"}>
+    <div className="md-block">
       <pre ref={words}>{children}</pre>
       <CopyMark
         className="md-block__copy"
-        label={draft ? "Copy draft" : "Copy code"}
+        label="Copy code"
         text={() => words.current?.textContent?.replace(/\n$/u, "") ?? ""}
       />
     </div>
@@ -81,7 +69,7 @@ function TranscriptBlock({ children }: ComponentProps<"pre">) {
 /** A block cut short: copying it would hand over part as if it were whole. */
 function ExcerptBlock({ children }: ComponentProps<"pre">) {
   return (
-    <div className={isDraft(children) ? "md-block md-block--draft" : "md-block"}>
+    <div className="md-block">
       <pre>{children}</pre>
     </div>
   );
@@ -93,8 +81,8 @@ const excerptComponents: Components = { ...bareComponents, pre: ExcerptBlock };
 
 /**
  * A link keeps its destination only when it is one Opensteer knows how to
- * open; the link decides what it becomes. An image's address is only ever
- * loaded through the Host or shown as words, so it keeps the writer's spelling.
+ * open; the link decides what it becomes. Keep image addresses intact for the
+ * media renderer, which resolves local files and asks before loading remote images.
  */
 const urlTransform: UrlTransform = (url, key, node) =>
   node.tagName === "img" && key === "src" ? url : classifyHref(url).kind === "none" ? "" : url;

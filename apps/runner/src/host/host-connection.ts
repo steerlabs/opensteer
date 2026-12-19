@@ -32,6 +32,7 @@ import {
   agentHomeTransferCapability,
   agentHomeTreeContentType,
   automaticEngineUpdatesCapability,
+  taskFilesCapability,
   homeFilesOutputImageMaxBytes,
   hostInternalRoutePaths,
   pluginServersCapability,
@@ -1282,7 +1283,7 @@ export class ReconnectingHostConnection {
         ...runnerCapabilities(harnessDrivers),
         ...(this.#browserExit ? ["browser-exit-v1" as const] : []),
         ...(agents?.runFileOptions || agents?.runtime.homeFileOptions?.()
-          ? [agentHomeFilesCapability, agentHomeTransferCapability]
+          ? [agentHomeFilesCapability, agentHomeTransferCapability, taskFilesCapability]
           : []),
         ...(this.#supportsPowerState() ? [runnerPowerStateCapability] : []),
         ...(this.#integrationsModule?.servesBuiltinPlugins?.()

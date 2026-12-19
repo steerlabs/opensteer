@@ -1,3 +1,4 @@
+import { useTranscriptRun } from "@opensteer/client/react";
 import {
   Children,
   isValidElement,
@@ -252,13 +253,14 @@ function FileChip({
   readonly scope: ReferenceScope;
 }) {
   const name = basename(file.path);
+  const run = useTranscriptRun();
   const position = filePosition(file);
   return (
     <a
       {...activation(
         () =>
           void scope.navigation.openFile({
-            source: { kind: "path", path: file.path },
+            source: { kind: "path", path: file.path, ...run },
             ...(file.line === undefined ? {} : { line: file.line }),
             ...(file.column === undefined ? {} : { column: file.column }),
             ...(file.endLine === undefined ? {} : { endLine: file.endLine }),

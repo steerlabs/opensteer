@@ -1,3 +1,4 @@
+import { visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { isDeepStrictEqual } from "node:util";
 import { accessDeviceId, setAccessRule, type DeviceAccessEffects } from "@opensteer/database";
 import { accessView } from "./access/access-view.js";
@@ -2903,6 +2904,8 @@ export async function createHostServer(
         };
       }
       case "attachment.upload.create":
+        if (command.mediaType === visualMediaType)
+          throw new OpensteerError({ code: "bad_request", message: "Reserved attachment type" });
         return {
           attachment: await dependencies.attachments.reserve({
             uploaderId: userId,
@@ -4327,7 +4330,7 @@ export function advertisedCapabilities(
     "tab-reopen-v1",
     "tab-pins-v1",
     "browser-profile-manage-v1",
-    ...(dependencies.assets ? (["agent-images-v1"] as const) : []),
+    ...(dependencies.assets ? (["agent-images-v1", "transcript-media-v1"] as const) : []),
     ...(dependencies.authenticator.identity.nativeOpenIdConfiguration()
       ? (["native-oauth"] as const)
       : []),

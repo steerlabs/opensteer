@@ -1,3 +1,4 @@
+import { html_preview, html_render } from "./html.js";
 import { discover } from "./discover.js";
 import { tabTools } from "./tabs.js";
 import { aiAccountTools } from "./ai-accounts.js";
@@ -62,6 +63,8 @@ export const agentTools = [
   opensteer_delegation_cancel,
   ask_person,
   send_to_person,
+  html_preview,
+  html_render,
   show_to_person,
   opensteer_task_send,
   opensteer_task_interrupt,

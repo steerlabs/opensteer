@@ -136,14 +136,27 @@ vi.mock("../ui/copy-mark.js", () => ({
   ),
 }));
 vi.mock("../ui/primitives.js", () => ({ monoFontFamily: "Menlo" }));
+const webView = vi.hoisted(() =>
+  vi.fn(
+    (_view: {
+      javaScriptEnabled: boolean;
+      source: { html?: string };
+      onShouldStartLoadWithRequest: (input: { url: string }) => boolean;
+    }) => null,
+  ),
+);
+vi.mock("react-native-webview", () => ({ WebView: webView }));
 vi.mock("expo-image", () => ({ Image: () => null }));
 vi.mock("../ui/symbol.js", () => ({
   Symbol: (props: { name: string }) => <i data-symbol={props.name} />,
 }));
 
+import { TranscriptImageContext, TranscriptRunContext } from "@opensteer/client/react";
 import type { HostClient } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
-import { RequestIdSchema, tabReferenceHref } from "@opensteer/core";
+import { visualMediaType } from "@opensteer/shared/transcriptMedia";
+import { TranscriptMedia } from "./transcript-media.js";
+import { createId, RequestIdSchema, tabReferenceHref } from "@opensteer/core";
 import { color } from "../theme.js";
 import { ConversationLinksContext } from "../thread/link-context.js";
 import { CodeLines, Markdown, PlainProse } from "./markdown.js";
@@ -286,13 +299,10 @@ describe("Markdown on a phone", () => {
     expect(copy(closed)?.disabled).toBe(false);
   });
 
-  it("draws a draft as words that wrap, with a copy mark of its own", () => {
+  it("treats a legacy draft like any other code block", () => {
     const words = draw(<Markdown text={"```draft\nHeads up.\n```"} />);
-    expect(nativeCode(words)).toBeNull();
-    expect(words.querySelector("[data-scroll]")).toBeNull();
-    expect(words.querySelector("[data-selectable]")?.textContent).toBe("Heads up.");
-    expect(labels(words)).toEqual(["Copy draft"]);
-    expect(words.querySelector("button")?.dataset["copies"]).toBe("Heads up.");
+    expect(nativeCode(words)).not.toBeNull();
+    expect(labels(words)).toContain("Copy");
   });
 
   it("offers no copy of an excerpt's blocks, which the native header cannot be without", () => {
@@ -302,7 +312,7 @@ describe("Markdown on a phone", () => {
     expect(nativeCode(words)).toBeNull();
     expect(words.querySelector("button")).toBeNull();
     // The code is still code, in its own sideways scroller.
-    expect(words.querySelector("[data-scroll]")?.textContent).toBe("const a = 1;");
+    expect(words.querySelectorAll("[data-scroll]")[1]?.textContent).toBe("const a = 1;");
     expect(words.querySelector<HTMLElement>("[data-enriched-markdown]")?.dataset["blockMenu"]).toBe(
       "false",
     );
@@ -402,15 +412,19 @@ describe("Links an agent wrote, on a phone", () => {
     expect(words.textContent).toBe("docs and https://b.co/y.");
   });
 
-  it("opens a link written by reference, and keeps a referenced image's words", () => {
+  it("opens a link written by reference and waits before loading an external image", () => {
     const words = draw(
-      <Markdown
-        text={"[docs][ref] ![a chart][img]\n\n[ref]: https://a.co/x\n[img]: https://a.co/c.png"}
-      />,
+      <TranscriptImageContext
+        value={{ client: new MockHostClient({ latencyMs: 0 }), threadId: null }}
+      >
+        <Markdown
+          text={"[docs][ref] ![a chart][img]\n\n[ref]: https://a.co/x\n[img]: https://a.co/c.png"}
+        />
+      </TranscriptImageContext>,
     );
     act(() => linkIn(words)?.click());
     expect(linking.openURL).toHaveBeenCalledWith("https://a.co/x");
-    expect(words.textContent).toBe("docs a chart");
+    expect(words.textContent).toContain("Load a chart from a.co");
   });
 
   it.each([
@@ -423,13 +437,16 @@ describe("Links an agent wrote, on a phone", () => {
     expect(words.textContent).toBe("the words");
   });
 
-  it("never fetches an image an agent names, and keeps its words", () => {
-    const words = draw(<Markdown text="![a chart](https://a.co/chart.png)" />);
-    expect(words.querySelector("img")).toBeNull();
-    expect(words.querySelector<HTMLElement>("[data-enriched-markdown]")?.dataset["markdown"]).toBe(
-      "a chart",
+  it("asks before loading a remote image named by an agent", () => {
+    const words = draw(
+      <TranscriptImageContext
+        value={{ client: new MockHostClient({ latencyMs: 0 }), threadId: null }}
+      >
+        <Markdown text="![a chart](https://a.co/chart.png)" />
+      </TranscriptImageContext>,
     );
-    expect(words.textContent).toBe("a chart");
+    expect(words.querySelector("img")).toBeNull();
+    expect(words.textContent).toBe("Load a chart from a.co");
   });
 });
 
@@ -676,3 +693,72 @@ describe("References on a phone", () => {
     expect(resolveSpy).not.toHaveBeenCalled();
   });
 });
+
+it.each(["ios", "android"] as const)(
+  "isolates published visuals and keeps audio controls on %s",
+  async (platform) => {
+    env.os = platform;
+    const client = new MockHostClient({ latencyMs: 0 });
+    const runId = createId("run"),
+      threadId = createId("thread");
+    const snapshot = { ...client.getSnapshot(), transcriptMediaAvailable: true };
+    vi.spyOn(client, "getSnapshot").mockReturnValue(snapshot);
+    const read = vi
+      .spyOn(client.assetUrls, "imageResult")
+      .mockImplementation(async (_deployment, _thread, source) => ({
+        status: "ok",
+        width: null,
+        height: null,
+        revision: "r1",
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+        url: "/media/token/file",
+        source: "https://home.invalid/media/token/file",
+        mediaType:
+          typeof source !== "string" && source.kind === "attachment"
+            ? visualMediaType
+            : "audio/mpeg",
+      }));
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    webView.mockClear();
+    try {
+      await act(async () =>
+        root.render(
+          <TranscriptImageContext value={{ client, threadId }}>
+            <TranscriptRunContext value={runId}>
+              <Markdown text="![Voice](media/voice.mp3)" />
+              <TranscriptMedia
+                title="Report"
+                source={{ kind: "attachment", attachmentId: createId("attachment") }}
+              />
+            </TranscriptRunContext>
+          </TranscriptImageContext>,
+        ),
+      );
+      expect(read).toHaveBeenCalledWith(
+        snapshot.deploymentId,
+        threadId,
+        { kind: "path", path: "media/voice.mp3", runId },
+        "media",
+        expect.anything(),
+      );
+      const views = webView.mock.calls.map((args) => args[0]);
+      const visual = views.find((view) => view.javaScriptEnabled);
+      expect(visual).toMatchObject({
+        incognito: true,
+        allowFileAccess: false,
+        sharedCookiesEnabled: false,
+        domStorageEnabled: false,
+      });
+      expect(visual?.onShouldStartLoadWithRequest({ url: "https://other.invalid/" })).toBe(false);
+      expect(
+        visual?.onShouldStartLoadWithRequest({ url: "https://home.invalid/media/token/file" }),
+      ).toBe(true);
+      const audio = views.find((view) => !view.javaScriptEnabled);
+      expect(audio?.source.html).toContain("<audio playsinline controls");
+    } finally {
+      act(() => root.unmount());
+      client.dispose();
+    }
+  },
+);

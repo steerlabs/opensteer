@@ -85,10 +85,56 @@ it("keeps Voice's task tools while separating live speech from written follow-up
   expect(live.instructions).toContain("There is no current task");
   expect(followUp.instructions).toContain("There is no current task");
   expect(live.instructions).toContain("on a live voice call");
-  expect(live.instructions).not.toContain("Replies render Markdown");
-  expect(followUp.instructions).toContain("Replies render Markdown");
+  expect(live.instructions).not.toContain("Replies support Markdown");
+  expect(live.instructions).not.toContain("![](");
+  expect(followUp.instructions).toContain("Replies support Markdown");
+  expect(followUp.instructions).not.toContain("![](");
   expect(followUp.instructions).not.toContain("on a live voice call");
   expect(followUp.toolsRevision).not.toBe(live.toolsRevision);
+});
+
+it("describes work beyond the turn only when the run can arrange it", () => {
+  const input = {
+    purpose: "task" as const,
+    accessMode: "full-access" as const,
+    capabilities: { tabs: false, pages: false, computerUse: false, apps: false },
+  };
+  const personal = agentToolsPlanForRun(input);
+  const shared = agentToolsPlanForRun({ ...input, personalContext: false });
+  const restricted = agentToolsPlanForRun({
+    ...input,
+    grant: { scope: "selected", tasks: false, resources: [] },
+  });
+  for (const plan of [personal, shared, restricted]) {
+    expect(plan.instructions.includes("Automations")).toBe(
+      plan.tools.includes("opensteer_automation_create"),
+    );
+    expect(plan.instructions.includes("Delegated tasks")).toBe(
+      plan.tools.includes("opensteer_task_delegate"),
+    );
+    expect(plan.instructions).toContain("Pending or declined Requests grant nothing");
+    expect(plan.instructions).toContain("webhook secrets");
+  }
+  for (const tool of ["html_preview", "html_render"]) {
+    expect(personal.tools).toContain(tool);
+    expect(shared.tools).not.toContain(tool);
+    expect(restricted.tools).not.toContain(tool);
+  }
+  expect(personal.instructions).toContain("memory/open.md");
+  expect(shared.instructions).not.toMatch(/Agent home|AGENTS\.md|memory\//u);
+});
+
+it("keeps task targeting explicit for background jobs without a task tutorial in ordinary runs", () => {
+  const input = {
+    accessMode: "full-access" as const,
+    capabilities: { tabs: true, pages: true, computerUse: true, apps: true },
+  };
+  const task = agentToolsPlanForRun({ ...input, purpose: "task" });
+  const job = agentToolsPlanForRun({ ...input, purpose: "background-job" });
+  expect(task.instructions).not.toContain("taskId");
+  expect(job.instructions).toContain("Task history defaults to this job");
+  expect(job.instructions).toContain("taskId");
+  expect(job.toolsRevision).not.toBe(task.toolsRevision);
 });
 
 const { advertisedJsonSchema: actualAdvertisedJsonSchema } = await vi.importActual<

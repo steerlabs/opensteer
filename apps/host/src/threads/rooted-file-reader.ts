@@ -88,18 +88,24 @@ export class RootedFileReader {
 
   async resolvePath(
     rawPath: string,
-    options: { readonly allowRelative?: boolean; readonly allowTilde?: boolean } = {},
+    options: {
+      readonly allowRelative?: boolean;
+      readonly allowTilde?: boolean;
+      readonly computerId?: RunnerId;
+      readonly root?: Extract<HomeFileRootKind, { kind: "task" }>;
+    } = {},
     signal = AbortSignal.timeout(15000),
   ) {
     signal = AbortSignal.any([signal, this.#lifetime.signal]);
     signal.throwIfAborted();
     if (!rawPath || rawPath.length > 4_096) throw fileUnavailable();
-    const runnerId = await this.options.computerId();
+    const runnerId = options.computerId ?? (await this.options.computerId());
     const result = await this.options.transport.requestHomeFile(
       runnerId,
       {
         ...(options.allowRelative ? { allowRelative: true } : {}),
         ...(options.allowTilde ? { allowTilde: true } : {}),
+        ...(options.root ? { root: options.root } : {}),
         path: rawPath,
         type: "host.home-files.resolve",
       },
@@ -118,6 +124,7 @@ export class RootedFileReader {
     key: string,
     options: {
       readonly maxBytes: number;
+      readonly offset?: number;
       readonly expectedRevision?: string;
       readonly root?: HomeFileRootKind;
       readonly computerId?: RunnerId;
@@ -148,7 +155,7 @@ export class RootedFileReader {
             }
           : {}),
         maxBytes: options.maxBytes,
-        offset: 0,
+        offset: options.offset ?? 0,
         pathSegmentsBase64: segments,
         ...(root ? { root } : {}),
         type: "host.home-files.read",
@@ -158,6 +165,8 @@ export class RootedFileReader {
     if (!result.ok || result.data?.kind !== "read") throw mapReaderError(result, options.maxBytes);
     const bytes = Buffer.from(result.data.contentBase64, "base64");
     if (
+      result.data.offset !== (options.offset ?? 0) ||
+      bytes.byteLength > options.maxBytes ||
       bytes.byteLength !== result.data.bytesRead ||
       bytes.toString("base64") !== result.data.contentBase64
     )

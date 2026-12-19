@@ -1,9 +1,11 @@
+import { visualMediaType, isPlayableMedia } from "@opensteer/shared/transcriptMedia";
+import { TranscriptMedia } from "../markdown/transcript-media.js";
 import { attachmentDetail } from "@opensteer/client/composer-shelf";
 import { clientIssue, clientIssueActions } from "@opensteer/client/feedback";
 import type { HostClient } from "@opensteer/client/host";
 import { AttachmentIdSchema, type ArtifactContentPart } from "@opensteer/core";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from "react-native";
 import { TranscriptImageContext } from "@opensteer/client/react";
 import { ImageHold, personalImageSource } from "../images/image-actions.js";
 import { shareChatAttachment } from "../platform/attachment-draft-files.js";
@@ -32,9 +34,26 @@ export function MessageAttachments(props: {
   if (props.attachments.length === 0) return null;
   return (
     <View style={[styles.sent, props.align === "start" && styles.start]}>
-      {props.attachments.map((part) => (
-        <SentChip client={client} key={part.artifactId} part={part} />
-      ))}
+      {props.attachments.map((part) => {
+        const id = AttachmentIdSchema.safeParse(part.artifactId).data;
+        return id &&
+          (part.mediaType === visualMediaType || isPlayableMedia(part.mediaType)) &&
+          !(part.mediaType === "application/pdf" && Platform.OS === "android") &&
+          client?.getSnapshot().transcriptMediaAvailable ? (
+          <View key={part.artifactId} style={{ width: "100%", gap: space[6] }}>
+            <TranscriptMedia
+              title={part.name}
+              source={{
+                kind: "attachment",
+                attachmentId: id,
+              }}
+            />
+            {part.mediaType !== visualMediaType && <SentChip client={client} part={part} />}
+          </View>
+        ) : (
+          <SentChip client={client} key={part.artifactId} part={part} />
+        );
+      })}
     </View>
   );
 }

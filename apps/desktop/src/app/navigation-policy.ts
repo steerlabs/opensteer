@@ -211,6 +211,13 @@ export class DesktopAppOriginPolicy {
       ["script", "stylesheet", "image", "font", "media"].includes(frame.resourceType)
     )
       return true;
+    if (
+      url.protocol === "https:" &&
+      frame?.resourceType === "image" &&
+      source &&
+      this.isUiOrigin(source)
+    )
+      return true;
     if (url.protocol === "blob:") {
       const embedded = parseUrl(url.href.slice("blob:".length));
       return embedded !== null && isDesktopAppUrl(embedded);

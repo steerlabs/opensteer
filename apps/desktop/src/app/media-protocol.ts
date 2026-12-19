@@ -5,6 +5,10 @@ import { admittedDesktopUi, desktopUrlOrigin } from "./app-protocol.js";
 
 const headersAllowed = [
   "content-type",
+  "content-range",
+  "accept-ranges",
+  "content-disposition",
+  "referrer-policy",
   "content-length",
   "cache-control",
   "etag",
@@ -41,7 +45,9 @@ export function forwardMedia(
       {
         method: "GET",
         path: `/media/${match[2]}/${match[3]}`,
-        headers: {},
+        headers: request.headers.has("range")
+          ? { additional: { range: request.headers.get("range")! } }
+          : {},
         credentials: "omit",
         expectedDeploymentId: id,
         signal: request.signal,
@@ -59,7 +65,9 @@ export function forwardMedia(
         }
         const { body, done } = streamBoundedResponse(response, {
           ...progress,
-          maximumBytes: 64 * 1024 * 1024,
+          maximumBytes: /^(?:video|audio)\//u.test(headers.get("content-type") ?? "")
+            ? 2 * 1024 * 1024 * 1024
+            : 64 * 1024 * 1024,
         });
         resolve(new Response(body, { status: response.status, headers }));
         await done;

@@ -22,6 +22,8 @@ export const PROXY_DIRECT_TOOLS: ReadonlySet<AgentToolName> = new Set([
   "opensteer_ai_account_list",
   "ask_person",
   "send_to_person",
+  "html_preview",
+  "html_render",
   "tab_list",
   "tab_open",
   "computer_use",

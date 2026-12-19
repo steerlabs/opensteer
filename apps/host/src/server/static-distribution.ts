@@ -486,7 +486,7 @@ async function sendStaticFile(
  * runs in a blob worker, so `'self'` and `blob:` workers are allowed; neither
  * needs eval nor WebAssembly.
  */
-const staticContentSecurityPolicy = `default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob: chrome-extension://${opensteerChromeExtensionId}; style-src 'self'; script-src 'self'; worker-src 'self' blob:; frame-src 'self' https: http://*.localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`;
+const staticContentSecurityPolicy = `default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob: https: chrome-extension://${opensteerChromeExtensionId}; style-src 'self'; script-src 'self'; worker-src 'self' blob:; frame-src 'self' https: http://*.localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`;
 
 /**
  * Another site learns only this page's origin, never its path. `no-referrer` would also strip the

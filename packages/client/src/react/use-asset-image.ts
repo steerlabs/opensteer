@@ -8,7 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { AttachmentIdSchema } from "@opensteer/core";
+import { AttachmentIdSchema, RunIdSchema } from "@opensteer/core";
 import type { HostClient } from "../host/client.js";
 import type { AssetVariant, AssetSource } from "@opensteer/protocol";
 import type { AssetImage } from "../host/asset-urls.js";
@@ -18,6 +18,21 @@ export const TranscriptImageContext = createContext<{
   threadId: string | null;
   enabled?: boolean;
 } | null>(null);
+export const TranscriptRunContext = createContext<string | null>(null);
+
+/** Keep every operation on the same file, from the thumbnail to Open and Save. */
+export function useTranscriptRun() {
+  const id = useContext(TranscriptRunContext);
+  const context = useContext(TranscriptImageContext);
+  const runId =
+    context?.client.getSnapshot().transcriptMediaAvailable && id
+      ? RunIdSchema.safeParse(id).data
+      : undefined;
+  return useMemo(() => (runId ? { runId } : {}), [runId]);
+}
+export function useTranscriptMedia(): boolean {
+  return useContext(TranscriptImageContext)?.client.getSnapshot().transcriptMediaAvailable === true;
+}
 export function useTranscriptImages(): boolean {
   return useContext(TranscriptImageContext)?.client.getSnapshot().agentImagesAvailable === true;
 }
@@ -26,6 +41,9 @@ export function useAssetImage(
   variant: AssetVariant = "preview",
   options: { readonly enabled?: boolean } = {},
 ) {
+  const run = useTranscriptRun();
+  const runId =
+    typeof source === "string" ? run.runId : source.kind === "path" ? source.runId : undefined;
   const context = useContext(TranscriptImageContext);
   const client = context?.client;
   const threadId = context?.threadId ?? null;
@@ -80,11 +98,11 @@ export function useAssetImage(
   const fileSource = useMemo<AssetSource>(
     () =>
       kind === "path"
-        ? { kind, path: identity }
+        ? { kind, path: identity, ...(runId ? { runId } : {}) }
         : kind === "transcript-image"
           ? { kind, imageId: identity }
           : { kind, attachmentId: AttachmentIdSchema.parse(identity) },
-    [kind, identity],
+    [kind, identity, runId],
   );
   const stateKey = useMemo(() => ({}), [owner, threadId, fileSource, variant, enabled]);
   const [state, setState] = useState<{
@@ -92,6 +110,7 @@ export function useAssetImage(
     image: AssetImage | null;
     failed: boolean;
     updateRequired: boolean;
+    offline?: boolean;
   }>({
     key: stateKey,
     image: null,
@@ -111,6 +130,7 @@ export function useAssetImage(
           .then(
             (result) => {
               const image = result.status === "ok" ? result : null;
+              const offline = result.status === "unavailable" && result.offline === true;
               const updateRequired =
                 result.status === "unavailable" && result.updateRequired === true;
               if (!current.signal.aborted && version === generation)
@@ -118,9 +138,10 @@ export function useAssetImage(
                   previous.key === stateKey &&
                   previous.image?.source === image?.source &&
                   previous.failed === (image === null) &&
+                  previous.offline === offline &&
                   previous.updateRequired === updateRequired
                     ? previous
-                    : { key: stateKey, image, failed: image === null, updateRequired },
+                    : { key: stateKey, image, failed: image === null, updateRequired, offline },
                 );
             },
             () => {
@@ -148,8 +169,16 @@ export function useAssetImage(
     image: state.key === stateKey ? state.image : null,
     failed: state.key === stateKey && state.failed,
     updateRequired: state.key === stateKey && state.updateRequired,
+    offline: state.key === stateKey && state.offline === true,
     available: !!(deploymentId && store),
     deploymentId,
+    reload: () => {
+      const current = controller.current;
+      if (enabled && store && deploymentId && current && !current.signal.aborted)
+        void store.get(deploymentId, threadId, fileSource, variant, true, {
+          signal: current.signal,
+        });
+    },
     onError: () => {
       const current = controller.current;
       if (enabled && store && deploymentId && current && !current.signal.aborted)

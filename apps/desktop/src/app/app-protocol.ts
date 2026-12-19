@@ -59,15 +59,15 @@ const contentSecurityPolicy = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self'",
-  "img-src 'self' data: blob:",
+  "img-src 'self' data: blob: https:",
   "font-src 'self'",
   // Host traffic reaches main's /host/ route; the renderer opens no network origin itself.
   "connect-src 'self'",
-  "media-src 'none'",
+  "media-src 'self'",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",
-  `frame-src ${appFrameScheme}://view http://*.localhost:* https:`,
+  `frame-src 'self' ${appFrameScheme}://view http://*.localhost:* https:`,
   // The HEIC photo decoder and media viewer decoder run in workers loaded from self/blob;
   // neither requires eval or WebAssembly.
   "worker-src 'self' blob:",

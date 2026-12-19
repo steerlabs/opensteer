@@ -18,7 +18,7 @@ import { AppServerManager } from "../apps/app-server-manager.js";
 import { VoiceCalls } from "../voice/voice-calls.js";
 import type { ProviderModels } from "../harness/provider-models.js";
 
-import { appHostingGuide, isOpensteerPersonalContextSkill } from "@opensteer/agent-tools";
+import { isOpensteerPersonalContextSkill } from "@opensteer/agent-tools";
 import { systemClock, type Clock } from "@opensteer/shared/clock";
 import {
   AutomaticEngineUpdates,
@@ -26,7 +26,6 @@ import {
   verifyEngineUpdate,
 } from "../harness/engine-maintenance.js";
 import { MutationQueue, KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
-import { hostCommandPlatform } from "@opensteer/shared/command";
 import { setPrivateDirectoryMode } from "@opensteer/shared/privateFiles";
 import {
   engineDiagnosticSecrets,
@@ -5348,15 +5347,7 @@ export class RunnerRuntime {
         personalContext: context.personalContext,
         personLineage: context.personLineage,
         imageStore: this.#imageStore,
-        platformGuide: [
-          context.agentTools.instructions,
-          // Apps are published and run on the Home computer, so only a Run there is told how.
-          command.workspace.kind === "agent-home"
-            ? appHostingGuide({ platform: hostCommandPlatform(), tools: context.agentTools.tools })
-            : undefined,
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
+        platformGuide: context.agentTools.instructions,
         providerState,
         runInstructionsDirectory: join(this.#dataDirectory, runInstructionsDirectoryName),
         ...(sharedEngine ? { sharedEngine } : { worker: worker!.command }),

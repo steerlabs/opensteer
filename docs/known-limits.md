@@ -6,6 +6,16 @@ An Opensteer account has one main computer, a Mac or a Cloud Computer. Other dev
 connect through the same account. Each task runs on the computer chosen when it was
 created.
 
+A file link opens the current file on the computer where the task ran. Relative
+paths start in the task's working folder. The computer must be online and the
+file must still be inside the authorized folder. If the computer goes offline,
+reconnect it and retry the link.
+
+Published HTML visuals and the local images they include are saved with the
+conversation. They can be viewed while the task computer is offline, as long
+as Home is reachable. They use inline scripts and styles. External images in
+Markdown load only when you choose to load them.
+
 **Change main computer** transfers your Home. Keep both computers online until it
 finishes. Agents pause, running tasks stop and earlier tasks remain as history.
 The previous Mac stays connected as a device. Moving off a Cloud Computer deletes
