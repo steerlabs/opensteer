@@ -613,6 +613,16 @@ export interface ControlPlaneDatabaseSchema {
   telemetryEvents: TelemetryEventTable;
   agentDirectoryState: AgentDirectoryStateTable;
   agentDirectoryEntries: AgentDirectoryEntryTable;
+  cloudBrowserExitDevices: import("../cloud-computers/tables.js").ExitDeviceTable;
+  cloudComputerBrowsers: import("../cloud-computers/tables.js").CloudBrowserTable;
+  cloudBrowserSignIns: import("../cloud-computers/tables.js").CloudBrowserSignInTable;
+  cloudBrowserGrants: {
+    grantId: string;
+    deploymentId: string;
+    sessionId: string | null;
+    nativeClientId: Generated<string | null>;
+    authorizationCodeId: string | null;
+  };
   cloudComputers: CloudComputerTable;
   browserPoolHosts: BrowserPoolHostTable;
   browserPoolSlots: BrowserPoolSlotTable;

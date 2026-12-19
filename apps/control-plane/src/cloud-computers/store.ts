@@ -1218,6 +1218,7 @@ export class CloudComputerStore {
         : { free: await freeComputerSlots(db, capacity) };
     const egress = await db
       .selectFrom("cloudComputerEgressEndpoints")
+      .where("url", "is not", null)
       .select((eb) => eb.fn.countAll<string>().as("free"))
       .where("computerId", "is", null)
       .where("needsRotation", "=", false)
@@ -2285,6 +2286,7 @@ export class CloudComputerStore {
   }
 
   #egressCredentials(endpoint: Selectable<CloudComputerEgressEndpointTable>) {
+    if (endpoint.url === null || endpoint.username === null) return;
     const password = this.#options.cipher.open(`egress:${endpoint.id}`, 1, endpoint.sealedPassword);
     const normalized = normalizeEgressEndpoint({
       url: endpoint.url,
@@ -2306,6 +2308,7 @@ export class CloudComputerStore {
       let afterId: string | undefined;
       while (!endpoint) {
         let query = endpoints
+          .where("url", "is not", null)
           .where("computerId", "is", null)
           .where("needsRotation", "=", false)
           .orderBy("id")
@@ -3949,6 +3952,7 @@ export class CloudComputerStore {
       .updateTable("cloudComputerEgressEndpoints")
       .where("id", "=", id)
       .where("retired", "=", false)
+      .where("url", "is not", null)
       .set({ publicAddress: parsed.data })
       .executeTakeFirst();
     if (updated.numUpdatedRows !== 1n) {
@@ -3984,6 +3988,7 @@ export class CloudComputerStore {
       .executeTakeFirst();
     if (
       !row ||
+      row.url === null ||
       row.computerId ||
       !row.needsRotation ||
       row.retired ||
@@ -4163,7 +4168,8 @@ export class CloudComputerStore {
       .where("retired", "=", false)
       .orderBy("id")
       .execute();
-    return rows.map(({ sealedPassword, ...row }) => {
+    return rows.flatMap(({ sealedPassword, ...row }) => {
+      if (row.url === null || row.username === null) return [];
       const password = this.#options.cipher.open(`egress:${row.id}`, 1, sealedPassword);
       const invalidReason = egressEndpointInvalidReason({
         url: row.url,
