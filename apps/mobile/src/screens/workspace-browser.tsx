@@ -3,6 +3,7 @@ import { useVoiceAction } from "../voice/use-voice-action.js";
 import { useVerticalBar } from "../ui/vertical-bar.js";
 import { contactSupport } from "../report-mail.js";
 import {
+  workspaceBrowsers,
   browserCloseUnconfirmed,
   browserRestartFailure,
   browserSleepWords,
@@ -465,7 +466,7 @@ function ClosedTab(props: {
     // Renewed before the answer: the reopened tab's first ask may land before it.
     intent.current = tabId;
     try {
-      return await hostClient.reopenTab(tabId);
+      return await workspaceBrowsers(hostClient).reopenTab(tabId);
     } catch (error) {
       if (intent.current === tabId) intent.current = null;
       throw error;
@@ -505,7 +506,9 @@ function UnavailableTab(props: {
   );
   const retry = () =>
     void retrying.run(async () => {
-      const viewer = await hostClient.activateTab(tab.tabId, { wake: true });
+      const viewer = await workspaceBrowsers(hostClient)
+        .forTab(tab.tabId)
+        .activateTab(tab.tabId, { wake: true });
       if (
         (viewer.kind === "phone" || viewer.kind === "window") &&
         viewer.view.state === "unavailable"

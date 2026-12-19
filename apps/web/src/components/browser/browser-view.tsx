@@ -7,6 +7,7 @@ import {
   useMediaPictureSource,
 } from "./browser-picture.js";
 import {
+  workspaceBrowsers,
   browserCloseUnconfirmed,
   browserSiteForTab,
   browserRestartFailure,
@@ -32,7 +33,7 @@ import {
   useTabStill,
   useBrowserPresentationWait,
   useBrowserSleep,
-  useBrowserViewerSurface,
+  useBrowserController,
   useHostSelector,
   useTab,
 } from "@opensteer/client/react";
@@ -196,7 +197,7 @@ export function PlaceBrowserView({
   const listed = useTab(hostClient, tabId);
   const profileId = session?.profileId ?? listed?.profile?.profileId;
   const whole = useHostSelector(hostClient, (snapshot) => snapshot.tabs.complete);
-  const viewed = useBrowserViewerSurface(hostClient, sessionId, tabId);
+  const { controller, surface: viewed } = useBrowserController(hostClient, sessionId, tabId);
   const toast = useToast();
   const navigate = useNavigate();
   const workspace = useOptionalWorkspace();
@@ -299,7 +300,7 @@ export function PlaceBrowserView({
         retained.current = null;
         previous.release();
       }
-      const release = hostClient.retainBrowserViewer(sessionId, tabId, { selected: true });
+      const release = controller.retainBrowserViewer(sessionId, tabId, { selected: true });
       if (previous && previous.sessionId !== sessionId) {
         const status = hostClient.browserViewerState(previous.sessionId, previous.surfaceId);
         if (status.admitted || status.status === "live") retired.current.push(previous.release);
@@ -319,6 +320,7 @@ export function PlaceBrowserView({
       onReportError(error);
     }
   }, [
+    controller,
     hostClient,
     mode.error,
     mode.mode,
@@ -554,34 +556,13 @@ export function PlaceBrowserView({
     (command: BrowserCommand) => {
       if (command.type.startsWith("navigation.")) setInputEpoch((value) => value + 1);
       try {
-        if (
-          localReady &&
-          (localSessionId || !viewerLive || !connected) &&
-          "surfaceId" in command &&
-          command.surfaceId === tabId
-        ) {
-          const dispatch = nativePresentation.command;
-          switch (command.type) {
-            case "navigation.go":
-              void dispatch({ type: command.type, url: command.url }).catch(onReportError);
-              return true;
-            case "navigation.reload":
-              void dispatch({ type: command.type, ignoreCache: command.ignoreCache }).catch(
-                onReportError,
-              );
-              return true;
-            case "navigation.goToHistory":
-              void dispatch({ type: command.type, index: command.index }).catch(onReportError);
-              return true;
-            case "navigation.stop":
-            case "navigation.back":
-            case "navigation.forward":
-              void dispatch({ type: command.type }).catch(onReportError);
-              return true;
-          }
-        }
-        hostClient.sendBrowserCommand(sessionId, command);
-        return true;
+        return controller.sendBrowserCommand(
+          sessionId,
+          command,
+          localReady && (localSessionId || !viewerLive || !connected)
+            ? { surfaceId: tabId, dispatch: nativePresentation.command, onError: onReportError }
+            : undefined,
+        );
       } catch (error) {
         onReportError(error);
         return false;
@@ -589,7 +570,7 @@ export function PlaceBrowserView({
     },
     [
       connected,
-      hostClient,
+      controller,
       localReady,
       localSessionId,
       nativePresentation.command,
@@ -820,16 +801,19 @@ export function PlaceBrowserView({
       return;
     }
     const release = preconnectPage(hostClient, target, workspace?.localMachine?.machineId ?? null);
-    void hostClient.openTab(target).then(
-      (opened) => {
-        if (!show?.standing()) release?.();
-        show?.({ kind: "tab", tabId: opened.tabId });
-      },
-      (error: unknown) => {
-        release?.();
-        onReportError(error);
-      },
-    );
+    void workspaceBrowsers(hostClient)
+      .forTarget(target)
+      .openTab(target)
+      .then(
+        (opened) => {
+          if (!show?.standing()) release?.();
+          show?.({ kind: "tab", tabId: opened.tabId });
+        },
+        (error: unknown) => {
+          release?.();
+          onReportError(error);
+        },
+      );
   };
 
   useTabCloseGuard(
@@ -1186,7 +1170,9 @@ export function PlaceBrowserView({
                   <Icon name={fullscreen ? "compact" : "fit"} />
                 </button>
               )}
-              {showNative && nativePresentation.bridge?.extensions ? (
+              {controller.capabilities.extensions &&
+              showNative &&
+              nativePresentation.bridge?.extensions ? (
                 <BrowserExtensions
                   appZoomFactor={placement?.appZoomFactor ?? 1}
                   bridge={nativePresentation.bridge}
@@ -1368,7 +1354,11 @@ export function PlaceBrowserView({
                   );
                   if (opening)
                     workspace?.nav.beginPlaceOperation()({ kind: "tab", tabId: opening });
-                  else void hostClient.openTab(target).catch(onReportError);
+                  else
+                    void workspaceBrowsers(hostClient)
+                      .forTarget(target)
+                      .openTab(target)
+                      .catch(onReportError);
                 }}
                 onFitAvailable={setFitAvailable}
                 onFramePresented={acceptFrame}

@@ -12,13 +12,14 @@ import { BrowserPageMenu, type BrowserPageMenuAction } from "./browser-page-menu
 import { editingClipboardMaxBytes } from "@opensteer/protocol/editing";
 import {
   useBrowserSleep,
-  useBrowserViewerSurface,
+  useBrowserController,
   useHostSelector,
   usePlaceActingTasks,
   useTabPreviewImage,
   useTabStrip,
 } from "@opensteer/client/react";
 import {
+  workspaceBrowsers,
   browserRestartFailure,
   browserSleepWords,
   passkeyNotice,
@@ -271,7 +272,7 @@ export function BrowserPage(props: {
   const listed = useTabChrome(hostClient, tabId);
   // A Cloud Computer's browser sleeps and wakes; every other browser is `not-pooled` and shows
   // nothing of it.
-  const viewer = useBrowserViewerSurface(hostClient, sessionId, tabId);
+  const { controller, surface: viewer } = useBrowserController(hostClient, sessionId, tabId);
   const sizeOwner = viewer?.sizeOwner;
   const sleep = useBrowserSleep(hostClient, tabId, viewer?.reopenedAt);
   const pooledComputer = sleep.browser.kind === "not-pooled" ? null : sleep.browser.computerId;
@@ -717,8 +718,8 @@ export function BrowserPage(props: {
   const follow = useCallback(
     (size: PageViewport) =>
       sessionId !== undefined &&
-      submitBrowserCommand(hostClient, sessionId, { ...size, surfaceId, type: "viewport.follow" }),
-    [hostClient, sessionId, surfaceId],
+      submitBrowserCommand(controller, sessionId, { ...size, surfaceId, type: "viewport.follow" }),
+    [controller, sessionId, surfaceId],
   );
   const noteClaim = useBrowserViewportFollow({
     enabled: !local && ready && !!viewer && props.presence.shown,
@@ -772,9 +773,9 @@ export function BrowserPage(props: {
       setInputEpoch((value) => value + 1);
       editing.dismissMenu();
     }
-    if (local) return sendLocal(command);
+    if (local) return controller.sendBrowserCommand(sessionId, command, sendLocal);
     const targeted = { ...command, surfaceId };
-    const taken = sessionId !== undefined && submitBrowserCommand(hostClient, sessionId, targeted);
+    const taken = sessionId !== undefined && submitBrowserCommand(controller, sessionId, targeted);
     if (!taken) setRefusals((count) => count + 1);
     return taken;
   };
@@ -873,7 +874,7 @@ export function BrowserPage(props: {
       void closing.catch(() => Alert.alert("Couldn’t finish closing the tab."));
       return;
     }
-    void hostClient
+    void workspaceBrowsers(hostClient)
       .closeTabs([surfaceId])
       .then((result) => {
         const failed = result.failed.find((item) => item.tabId === surfaceId);
@@ -1761,6 +1762,7 @@ export function BrowserPage(props: {
                   style={[styles.picture, pagePictureStyle(room.width, aspect), placed]}
                 >
                   <BrowserStream
+                    controller={controller}
                     // The device check takes the app inactive; keeping the stream keeps
                     // its connection, and with it the offer the person chose from.
                     active={props.presence.shown || confirmingLogin !== null}

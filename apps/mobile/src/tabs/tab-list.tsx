@@ -1,5 +1,6 @@
 import { useWorkspaceItems } from "../voice/workspace-items.js";
 import {
+  workspaceBrowsers,
   isTabPinned,
   pinRefusal,
   pinTabInput,
@@ -441,7 +442,7 @@ export function TabList(props: TabListProps): ReactNode {
       setMoving(null);
       if (input === null) return;
       const work = async () => {
-        await client.organizeTabs(input);
+        await workspaceBrowsers(client).organizeTabs(input);
         done?.();
       };
       const tabId = input.tabIds[0];
@@ -502,7 +503,7 @@ export function TabList(props: TabListProps): ReactNode {
     (tabId: TabId, title: string) =>
       say(`Closed “${title}”`, {
         label: `Undo closing ${title}`,
-        run: () => void runReopen(() => client.reopenTab(tabId)),
+        run: () => void runReopen(() => workspaceBrowsers(client).reopenTab(tabId)),
       }),
     [client, runReopen, say],
   );
@@ -728,7 +729,7 @@ export function TabList(props: TabListProps): ReactNode {
   const { onNewGuestTab, onOpen } = props;
   const reopenLast = useCallback(() => {
     setSaid(null);
-    void runReopen(() => client.reopenTab());
+    void runReopen(() => workspaceBrowsers(client).reopenTab());
   }, [client, runReopen]);
   const task = props.task ?? null;
   const showAll = useCallback(() => {
