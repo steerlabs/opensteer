@@ -591,7 +591,11 @@ describe("native transcript prose", () => {
           },
         ],
       };
-      render([message]);
+      const mediaClient = (transcriptMediaAvailable: boolean) =>
+        ({ getSnapshot: () => ({ transcriptMediaAvailable }) }) as unknown as HostClient;
+      render([message], {}, true, (row) => (
+        <TranscriptHostClientContext value={mediaClient(true)}>{row}</TranscriptHostClientContext>
+      ));
       expect(
         container.querySelector("[data-attachments-title]")?.getAttribute("data-attachments-title"),
       ).toBe("Revenue by region");
@@ -599,9 +603,19 @@ describe("native transcript prose", () => {
       expect(container.querySelector('[data-copy="Revenue by region"]')).toBeNull();
       // Its words are gone from a conversation, but not what could be done by holding them.
       expect(container.querySelector("[data-message-more]") !== null).toBe(conversation);
-      render([
-        { ...message, attachments: [{ ...message.attachments![0]!, mediaType: "text/csv" }] },
-      ]);
+      // When the Host cannot serve media, the message keeps its words beside the fallback file chip.
+      render([message], {}, true, (row) => (
+        <TranscriptHostClientContext value={mediaClient(false)}>{row}</TranscriptHostClientContext>
+      ));
+      expect(container.textContent).toContain("Revenue by region");
+      render(
+        [{ ...message, attachments: [{ ...message.attachments![0]!, mediaType: "text/csv" }] }],
+        {},
+        true,
+        (row) => (
+          <TranscriptHostClientContext value={mediaClient(true)}>{row}</TranscriptHostClientContext>
+        ),
+      );
       expect(container.textContent).toContain("Revenue by region");
     },
   );

@@ -30,7 +30,11 @@ export function markVisual(page: Document, height?: number): string {
 /** The page as it runs, for the preview and the conversation alike. */
 export function composeVisual(input: string | Buffer): Buffer {
   const source = input.toString();
-  const html = runtimeMarker.test(source) ? source : markVisual(withoutBakedRuntime(source));
+  let html = source;
+  if (!runtimeMarker.test(source)) {
+    const legacy = withoutBakedRuntime(source);
+    html = markVisual(legacy.page, legacy.height);
+  }
   const marker = runtimeMarker.exec(html)!;
   return Buffer.from(
     html.slice(0, marker.index) +
@@ -55,19 +59,26 @@ function headOf(page: Document): Element {
 }
 
 /** The first published visuals had their runtime written into them. */
-function withoutBakedRuntime(html: string): Document {
+function withoutBakedRuntime(html: string): { page: Document; height?: number } {
   const page = parse(html);
   const head = headOf(page);
+  let height: number | undefined;
   head.childNodes = head.childNodes.filter((node) => {
     const text = "childNodes" in node && node.childNodes[0];
     if (!text || !("value" in text)) return true;
-    return !(
-      (node.nodeName === "style" &&
-        text.value.trim().startsWith(":root {color-scheme:light dark;--background:#fff;")) ||
-      (node.nodeName === "script" && text.value.includes('emit({type:"visual-height",height:'))
-    );
+    if (
+      node.nodeName === "style" &&
+      text.value.trim().startsWith(":root {color-scheme:light dark;--background:#fff;")
+    )
+      return false;
+    if (node.nodeName === "script" && text.value.includes('emit({type:"visual-height",height:')) {
+      const match = /emit\(\{type:"visual-height",height:height\|\|(\d+)\}\)/u.exec(text.value);
+      if (match?.[1]) height = Number(match[1]);
+      return false;
+    }
+    return true;
   });
-  return page;
+  return height === undefined ? { page } : { page, height };
 }
 
 function runtime(html: string, fallbackHeight: number): string {

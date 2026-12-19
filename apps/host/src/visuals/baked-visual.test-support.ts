@@ -1,5 +1,5 @@
 /** A visual as Opensteer stored it while the runtime was still written into each document. */
-export const bakedVisual = (head: string, body: string) =>
+export const bakedVisual = (head: string, body: string, height = 320) =>
   `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <style>
     :root {color-scheme:light dark;--background:#fff;--foreground:#161616;--muted:#f2f3f4;--muted-foreground:#60636a;--primary:#2563eb;--border:#dedfe2}
@@ -17,7 +17,7 @@ export const bakedVisual = (head: string, body: string) =>
       const resize=function(){
         const body=document.body, style=getComputedStyle(body);
         const height=Math.ceil(Math.max(body.scrollHeight,body.getBoundingClientRect().height)+parseFloat(style.marginTop)+parseFloat(style.marginBottom));
-        if(height!==previous){ previous=height;emit({type:"visual-height",height:height||320}); }
+        if(height!==previous){ previous=height;emit({type:"visual-height",height:height||${height}}); }
       };
       new ResizeObserver(resize).observe(document.body);
       resize();

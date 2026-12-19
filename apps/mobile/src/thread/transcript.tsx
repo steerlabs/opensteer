@@ -75,7 +75,7 @@ import {
   type WorkRow,
   type WorkSummary,
 } from "@opensteer/client/host";
-import { voiceCallSeed } from "@opensteer/core";
+import { AttachmentIdSchema, voiceCallSeed } from "@opensteer/core";
 import { replyParts, type ReplyPart } from "@opensteer/shared/markdown";
 import { visualMediaType } from "@opensteer/shared/transcriptMedia";
 import {
@@ -605,6 +605,7 @@ function ReplyBubble(props: {
   readonly onReply: ((message: MessageEntry) => void) | undefined;
 }): ReactNode {
   const scope = useContext(TaskScopeContext);
+  const client = useContext(TranscriptHostClientContext);
   const message = useTranscriptMessage(
     scope?.hostClient ?? null,
     scope?.threadId ?? null,
@@ -612,7 +613,7 @@ function ReplyBubble(props: {
     true,
   );
   const { onReply } = props;
-  const visual = carriesVisual(message);
+  const visual = carriesVisual(client, message);
   const words = visual ? "" : message.body;
   const parts = useMemo(() => replyParts(words), [words]);
   const reply = useMemo(
@@ -1594,9 +1595,15 @@ function ThoughtRow(props: {
 
 /* ---- Messages ---- */
 
-/** A visual's message is its title, so the page stands alone and the words only name it. */
-function carriesVisual(message: MessageEntry): boolean {
-  return message.attachments?.some((part) => part.mediaType === visualMediaType) === true;
+/** A visual's message is its title, so the page stands alone when the client can show it. */
+function carriesVisual(client: HostClient | null, message: MessageEntry): boolean {
+  return (
+    client?.getSnapshot().transcriptMediaAvailable === true &&
+    message.attachments?.some(
+      (part) =>
+        part.mediaType === visualMediaType && AttachmentIdSchema.safeParse(part.artifactId).success,
+    ) === true
+  );
 }
 
 function AssistantMessage(props: {
@@ -1607,13 +1614,14 @@ function AssistantMessage(props: {
   readonly surfaces?: ReplySurfacesSlot;
 }): ReactNode {
   const scope = useContext(TaskScopeContext);
+  const client = useContext(TranscriptHostClientContext);
   const message = useTranscriptMessage(
     scope?.hostClient ?? null,
     scope?.threadId ?? null,
     props.message,
     true,
   );
-  const body = carriesVisual(message) ? "" : message.body;
+  const body = carriesVisual(client, message) ? "" : message.body;
   return (
     // No bubble, and the full measure: an agent's turn is long markdown with
     // headings, lists and code in it, and a bubble around that is a column

@@ -43,14 +43,15 @@ it("keeps the page's own metadata and the height it was given", async () => {
   expect(served).toContain("||450");
 });
 
-it("replaces the runtime baked into the first published visuals, and nothing of the page's", () => {
+it("replaces the runtime baked into the first published visuals, and keeps the fallback height", () => {
   const served = compose(
-    bakedVisual("<style>h1{color:red}</style><script>window.mine=1</script>", "<h1>Old</h1>"),
+    bakedVisual("<style>h1{color:red}</style><script>window.mine=1</script>", "<h1>Old</h1>", 450),
   );
   expect(served).not.toContain("color-scheme:light dark");
   expect(served).not.toContain("system-ui,sans-serif");
   expect(count(served, "visual-height")).toBe(1);
   expect(count(served, 'id="opensteer-visual-theme"')).toBe(1);
+  expect(served).toContain("||450");
   expect(served).toContain("<style>h1{color:red}</style><script>window.mine=1</script>");
   expect(served).toContain("<h1>Old</h1>");
 });
