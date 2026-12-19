@@ -2677,7 +2677,7 @@ export class RunnerRegistry {
   }
 
   /** Has Runners read their device's facts again, as a person can change them at any moment. */
-  lookAtDevices(runnerId?: RunnerId): void {
+  lookAtDevices(runnerId?: RunnerId, options?: { readonly force?: boolean }): void {
     for (const { attached, identity, peer } of this.#byPeer.values()) {
       if (
         !attached ||
@@ -2685,7 +2685,13 @@ export class RunnerRegistry {
         !identity.capabilities.includes(runnerDeviceFactsCapability)
       )
         continue;
-      void peer.send({ ...identity.fence, type: "host.device.look" }).catch(() => undefined);
+      void peer
+        .send({
+          ...identity.fence,
+          ...(options?.force ? { force: true as const } : {}),
+          type: "host.device.look",
+        })
+        .catch(() => undefined);
     }
   }
 
@@ -3275,10 +3281,11 @@ export class RunnerRegistry {
         break;
       case "runner.device.facts": {
         if (!reportsDeviceFacts(connection.identity)) break;
+        const facts = connection.identity.capabilities.includes(runnerDeviceFactsCapability)
+          ? message.facts
+          : stripAmbiguousFullDiskAccess(message.facts);
         if (this.#hooks.onDeviceFacts) {
-          await this.#runHook(() =>
-            this.#hooks.onDeviceFacts?.(connection.identity, message.facts),
-          );
+          await this.#runHook(() => this.#hooks.onDeviceFacts?.(connection.identity, facts));
         }
         break;
       }
@@ -4316,6 +4323,16 @@ function reportsDeviceFacts({ capabilities }: RunnerIdentity): boolean {
     capabilities.includes(runnerDeviceFactsCapability) ||
     capabilities.includes(releasedRunnerDeviceFactsCapability)
   );
+}
+
+/**
+ * A released `runner-device-facts-v1` Runner combined Opensteer's and Apple Data's Full Disk
+ * Access into `full-disk-access`, so its reports must not satisfy Opensteer's own permission.
+ */
+function stripAmbiguousFullDiskAccess(facts: DeviceFacts): DeviceFacts {
+  if (facts.permissions["full-disk-access"] === undefined) return facts;
+  const { "full-disk-access": _ambiguous, ...permissions } = facts.permissions;
+  return { ...facts, permissions };
 }
 function connectionFenceOf(message: RunnerOperationalMessage): RunnerConnectionFence {
   return "fence" in message ? message.fence : message;

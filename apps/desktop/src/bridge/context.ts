@@ -265,6 +265,7 @@ export interface DesktopBridgeContext {
   readonly passwordsSenders: Set<WebContents>;
   readonly permissionSenders: Set<WebContents>;
   readonly watchPermissionSender?: (sender: WebContents) => void;
+  readonly unwatchPermissionSender?: (sender: WebContents) => void;
   readonly permissionGuideSenders: Set<WebContents>;
   /**
    * Sign-in toolbars that read their window through the bridge: the only

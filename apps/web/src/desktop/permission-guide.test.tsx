@@ -186,19 +186,6 @@ it.each([
   },
 );
 
-it("closes on Escape when closable, and not once all permissions are on", async () => {
-  const { bridge, show } = await open(guideFor("drag"));
-  await act(async () =>
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
-  );
-  expect(bridge.permissionGuideClose).toHaveBeenCalledOnce();
-  await show(guideFor("done"));
-  await act(async () =>
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
-  );
-  expect(bridge.permissionGuideClose).toHaveBeenCalledOnce();
-});
-
 it("doesn't count one the person refused as still to go", async () => {
   // macOS asked for Contacts in its own words and was told no; nothing comes after Automation.
   await open(guideFor("done", "automation", ["contacts", "automation"]));

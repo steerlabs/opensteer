@@ -189,14 +189,9 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
             target.send(desktopBridgeChannels.devicePermissionsChanged, parsed);
         }
       });
-      bindToDocument(sender, () => {
-        context.permissionSenders.delete(sender);
-        if (context.permissionSenders.size === 0) {
-          unsubscribePermissions?.();
-          unsubscribePermissions = null;
-        }
-      });
+      bindToDocument(sender, () => unwatchPermissionSender(sender));
     },
+    unwatchPermissionSender: (sender) => unwatchPermissionSender(sender),
     permissionGuideSenders: new Set(),
     trackedHostSenders: new Set(),
   };
@@ -287,6 +282,13 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
         sender.send(desktopBridgeChannels.localVisibilityChanged, visible);
     }
   });
+  const unwatchPermissionSender = (sender: WebContents) => {
+    context.permissionSenders.delete(sender);
+    if (context.permissionSenders.size === 0) {
+      unsubscribePermissions?.();
+      unsubscribePermissions = null;
+    }
+  };
   let unsubscribePermissions: (() => void) | null = null;
   const unsubscribePermissionGuide = options.permissions.guide.subscribe((guide) => {
     const parsed = DesktopPermissionGuideSchema.nullable().parse(guide);
@@ -423,6 +425,10 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
 
   register(desktopBridgeChannels.useComputerViewOnThisMac, handleUseComputerViewOnThisMac(context));
   register(desktopBridgeChannels.devicePermissions, handleDevicePermissions(context));
+  register(desktopBridgeChannels.devicePermissionsUnsubscribe, (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    context.unwatchPermissionSender?.(event.sender);
+  });
   register(desktopBridgeChannels.turnOnPermissions, handleTurnOnPermissions(context));
   register(desktopBridgeChannels.permissionGuide, handlePermissionGuide(context));
   register(desktopBridgeChannels.permissionGuideStartDrag, handlePermissionGuideStartDrag(context));

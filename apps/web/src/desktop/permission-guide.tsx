@@ -107,24 +107,12 @@ export function PermissionGuidePage({ bridge }: { readonly bridge: PermissionGui
     return () => observer.disconnect();
   }, [bridge, guide === null]);
 
-  const at = guide
-    ? guide.permissions.findIndex((listed) => listed.permission === guide.permission)
-    : -1;
-  const left = guide ? guide.permissions.filter(({ on }, index) => !on && index >= at).length : 0;
-  const closable = guide !== null && !(guide.step === "done" && left === 0);
-
-  useEffect(() => {
-    if (!closable) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") void bridge.permissionGuideClose?.()?.catch(() => undefined);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [bridge, closable]);
-
   if (!guide) return null;
   const { app, permission, permissions, step } = guide;
   // One refused in macOS's own question is passed by, so only what comes after this is still to go.
+  const at = permissions.findIndex((listed) => listed.permission === permission);
+  const left = permissions.filter(({ on }, index) => !on && index >= at).length;
+  const closable = !(step === "done" && left === 0);
   const { detail, picture, title } = instruction(guide, left);
   const steps = stepsOf(permission);
   const place = steps.indexOf(step) + 1;

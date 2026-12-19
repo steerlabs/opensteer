@@ -1401,13 +1401,16 @@ export class ReconnectingHostConnection {
    * The Home's own look is `fresh`: the person may have turned a permission on that nothing here
    * has heard of yet.
    */
-  #deviceFactsReporter(socket: WebSocket): (options?: { readonly fresh?: boolean }) => void {
+  #deviceFactsReporter(
+    socket: WebSocket,
+  ): (options?: { readonly fresh?: boolean; readonly force?: boolean }) => void {
     const open = () => this.#socket === socket && socket.readyState === WebSocket.OPEN;
-    const report = async (fresh: boolean): Promise<void> => {
+    const report = async (fresh: boolean, force: boolean): Promise<void> => {
       const read = await this.#collectDeviceFacts({ fresh });
       if (!open()) return;
       const facts = mergeDeviceFacts(this.#lastReportedDeviceFacts, read);
-      if (!deviceFactsChanged(this.#lastReportedDeviceFacts, facts)) return;
+      const changed = deviceFactsChanged(this.#lastReportedDeviceFacts, facts);
+      if (!changed && !(force && Object.keys(read.permissions).length > 0)) return;
       await sendWireMessage(socket, {
         ...this.#fence.fence,
         facts: read,
@@ -1417,22 +1420,26 @@ export class ReconnectingHostConnection {
     };
     let asked = false;
     let askedFresh = false;
+    let askedForce = false;
     let reading = false;
     const readWhileAsked = async (): Promise<void> => {
       reading = true;
       while (asked && open()) {
         const fresh = askedFresh;
+        const force = askedForce;
         asked = false;
         askedFresh = false;
-        await report(fresh).catch((error: unknown) =>
+        askedForce = false;
+        await report(fresh, force).catch((error: unknown) =>
           this.#logger.error("Device facts probe failed", { reason: safeErrorMessage(error) }),
         );
       }
       reading = false;
     };
-    return ({ fresh = false } = {}) => {
+    return ({ fresh = false, force = false } = {}) => {
       asked = true;
       askedFresh ||= fresh;
+      askedForce ||= force;
       if (!reading) void readWhileAsked();
     };
   }
@@ -1950,7 +1957,7 @@ export class ReconnectingHostConnection {
             exit?.control(message.control);
             break;
           case "host.device.look":
-            reportDeviceFacts?.({ fresh: true });
+            reportDeviceFacts?.({ fresh: true, ...(message.force ? { force: true } : {}) });
             break;
           case "host.welcome":
             throw new Error("Host repeated the Runner authentication handshake");

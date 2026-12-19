@@ -106,6 +106,7 @@ export const desktopBridgeChannels = {
   setComputerUseLockedUse: "opensteer.desktop.computer-use.locked-use.set",
   devicePermissions: "opensteer.desktop.permissions.get",
   devicePermissionsChanged: "opensteer.desktop.permissions.changed",
+  devicePermissionsUnsubscribe: "opensteer.desktop.permissions.unsubscribe",
   turnOnPermissions: "opensteer.desktop.permissions.turn-on",
   permissionGuide: "opensteer.desktop.permissions.guide.get",
   permissionGuideChanged: "opensteer.desktop.permissions.guide.changed",

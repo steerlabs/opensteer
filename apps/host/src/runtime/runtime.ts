@@ -4721,7 +4721,8 @@ export async function createHostRuntime(
       requests: store.requests,
       hold: requestHold,
       longHold: (caller) => longRequestHold(caller.claims.runId),
-      asked: () => deviceAskReconciler?.watch(),
+      asked: (deviceId, options) =>
+        deviceAskReconciler?.watch(options?.force ? deviceId : undefined),
       caughtUp: (deviceId, permissions, signal) =>
         devices.permissionsCaughtUp(deviceId, permissions, signal),
     });

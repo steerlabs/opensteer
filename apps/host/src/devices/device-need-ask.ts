@@ -48,7 +48,8 @@ export interface DeviceNeedAskOptions {
   readonly hold?: Pick<RequestHold, "admit" | "wait"> | undefined;
   readonly longHold?: ((caller: RunCaller) => Promise<boolean>) | undefined;
   /** A Request is open, so the device is worth reading again until it is answered. */
-  readonly asked?: ((deviceId: DeviceId) => void) | undefined;
+  readonly asked?:
+    ((deviceId: DeviceId, options?: { readonly force?: boolean }) => void) | undefined;
   /** Resolves once a call there no longer meets these permissions as off, or soon after. */
   readonly caughtUp?:
     | ((
@@ -122,6 +123,7 @@ export class DeviceNeedAsk {
     // A live refusal can arrive while `devices.facts` still holds an older "granted" from before
     // revocation. Downgrade any contradicted grant before opening so reconciliation cannot
     // immediately false-fulfill the Request against stale facts.
+    let downgraded = false;
     const contradicted = needs.flatMap((need) =>
       need.kind === "os-permission" ? [needPermission(need)] : [],
     );
@@ -131,6 +133,7 @@ export class DeviceNeedAsk {
         (permission) => device?.facts?.permissions[permission] === "granted",
       );
       if (stale.length > 0) {
+        downgraded = true;
         const patch = Object.fromEntries(stale.map((permission) => [permission, "denied"]));
         await this.#options.database
           .updateTable("devices")
@@ -158,7 +161,8 @@ export class DeviceNeedAsk {
       ...taskRequestOrigin(caller),
       requestedBy: caller.userId,
     });
-    if (request.status === "pending") this.#options.asked?.(deviceId);
+    if (request.status === "pending")
+      this.#options.asked?.(deviceId, downgraded ? { force: true } : undefined);
     return { request, replayed };
   }
 

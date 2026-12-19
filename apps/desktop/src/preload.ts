@@ -944,8 +944,12 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
       listener(DesktopDevicePermissionsSchema.parse(value));
     };
     ipcRenderer.on(desktopBridgeChannels.devicePermissionsChanged, receive);
-    return () =>
+    return () => {
       ipcRenderer.removeListener(desktopBridgeChannels.devicePermissionsChanged, receive);
+      if (ipcRenderer.listenerCount(desktopBridgeChannels.devicePermissionsChanged) === 0) {
+        void invoke<void>(desktopBridgeChannels.devicePermissionsUnsubscribe).catch(() => {});
+      }
+    };
   },
   // It opens System Settings or macOS's own question, so only the person's own click may.
   turnOnPermissions: async (input: DesktopTurnOnPermissionsInput) => {

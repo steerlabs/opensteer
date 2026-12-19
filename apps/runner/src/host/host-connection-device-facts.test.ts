@@ -80,9 +80,15 @@ async function home() {
   return {
     descriptors,
     drop: (): void => welcomed.at(-1)!.socket.close(1001, "Host restarting"),
-    look: (): void => {
+    look: (options?: { readonly force?: boolean }): void => {
       const { fence, socket } = welcomed.at(-1)!;
-      socket.send(JSON.stringify({ ...fence, type: "host.device.look" }));
+      socket.send(
+        JSON.stringify({
+          ...fence,
+          ...(options?.force ? { force: true } : {}),
+          type: "host.device.look",
+        }),
+      );
     },
     reports,
     /** Every frame sent either way before this has been handled. */
@@ -191,6 +197,11 @@ describe("what a Runner reports of its device", () => {
     mac.look();
     await vi.waitFor(() => expect(mac.reports).toHaveLength(2));
     expect(mac.reports[1]).toMatchObject({ "full-disk-access": "granted", messages: "granted" });
+
+    // An explicit forced look reports even when unchanged (e.g. after a Host-side refusal downgrade).
+    mac.look({ force: true });
+    await vi.waitFor(() => expect(mac.reports).toHaveLength(3));
+    expect(mac.reports[2]).toMatchObject({ "full-disk-access": "granted", messages: "granted" });
   });
 
   it("reads again when the person at the Mac answers macOS", async () => {

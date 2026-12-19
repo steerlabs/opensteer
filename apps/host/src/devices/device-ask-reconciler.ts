@@ -42,6 +42,7 @@ export class DeviceAskReconciler {
   #timer: NodeJS.Timeout | undefined;
   /** The look under way, or the last one: only it plans the next. */
   #looks = 0;
+  readonly #forced = new Set<DeviceId>();
   #closed = false;
 
   constructor(options: DeviceAskReconcilerOptions) {
@@ -170,7 +171,8 @@ export class DeviceAskReconciler {
    * Reads each device again while a Request waits on one of its permissions. macOS announces no
    * change of them, and a person can turn one on in System Settings without Opensteer seeing it.
    */
-  watch(): void {
+  watch(forceDeviceId?: DeviceId): void {
+    if (forceDeviceId) this.#forced.add(forceDeviceId);
     void this.#look(false);
   }
 
@@ -195,8 +197,12 @@ export class DeviceAskReconciler {
         if (this.#options.store.requests.mayHavePendingDeviceAsks?.(row.deviceId) === false)
           continue;
         active.push(row);
+        const force = this.#forced.delete(row.deviceId);
         const runnerId = await this.#options.store.getDeviceLegacyRunnerId(row.deviceId);
-        if (runnerId) this.#options.runners.lookAtDevices(runnerId);
+        if (runnerId) {
+          if (force) this.#options.runners.lookAtDevices(runnerId, { force: true });
+          else this.#options.runners.lookAtDevices(runnerId);
+        }
       }
       if (active.length === 0) next = null;
       else if (

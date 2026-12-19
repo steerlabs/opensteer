@@ -435,16 +435,20 @@ describe("Runner connection registry", () => {
       peer,
     );
     try {
-      const facts = { ...emptyDeviceFacts, permissions: { accessibility: "granted" as const } };
+      const facts = {
+        ...emptyDeviceFacts,
+        permissions: { accessibility: "granted" as const, "full-disk-access": "granted" as const },
+      };
       await registry.handle(peer, { ...fenceOf(peer), type: "runner.device.facts", facts });
       await registry.handle(peer, {
         ...fenceOf(peer),
         type: "runner.shell.full-disk-access",
         fullDiskAccess: true,
       });
+      // A v1 Runner's `full-disk-access` combined Apple Data and Opensteer, so it is dropped.
       expect(onDeviceFacts).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ runnerId: identity.runnerId }),
-        facts,
+        { ...emptyDeviceFacts, permissions: { accessibility: "granted" } },
       );
       registry.lookAtDevices();
       expect(peer.messages.filter(({ type }) => type === "host.device.look")).toEqual([]);

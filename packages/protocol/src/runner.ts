@@ -1674,9 +1674,11 @@ export const RunnerDeviceFactsSchema = z.strictObject({
 });
 export type RunnerDeviceFacts = z.infer<typeof RunnerDeviceFactsSchema>;
 
-/** Read this device's facts again, and report them if they changed: something waits on them. */
+/** Read this device's facts again, and report them if they changed (or whenever `force` is set). */
 export const HostDeviceLookSchema = z.strictObject({
   ...fencedMessageBase,
+  /** Report what this device reads now even when it matches its last report. */
+  force: z.literal(true).optional(),
   type: z.literal("host.device.look"),
 });
 export type HostDeviceLook = z.infer<typeof HostDeviceLookSchema>;
