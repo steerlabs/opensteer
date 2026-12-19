@@ -17,7 +17,7 @@ import {
   maxFailureMessageLength,
   type WorkflowHostControls,
 } from "apps/contracts";
-import { workflowFailureDetail } from "../contracts/workflow-errors.ts";
+import { workflowFailureDetail, workflowFailureFinish } from "../contracts/workflow-errors.ts";
 import { WorkflowHost, type WorkflowRuntime } from "../contracts/workflow-runtime.ts";
 import {
   StartWorkflow,
@@ -122,7 +122,7 @@ const safe = <A>(
  * engine failure leaves it queued for the next status read or the reconciliation job to dispatch,
  * and the caller still receives the run it created. Reports whether the engine accepted it.
  */
-const dispatch = (backend: WorkflowRuntime, run: WorkflowRunId) =>
+const dispatchOrDefer = (backend: WorkflowRuntime, run: WorkflowRunId) =>
   backend.start(run).pipe(
     Effect.as(true),
     Effect.catchIf(
@@ -186,12 +186,16 @@ export const makeWorkflowRuns = (
           : {}),
       }).pipe(Effect.mapError(() => failure("engine")));
     });
-  const finish: WorkflowHost["finish"] = (run, result) =>
+  const finish = (
+    run: WorkflowRunId,
+    result: Parameters<WorkflowHost["finish"]>[1],
+    onlyIfQueued = false,
+  ) =>
     safe(
       transaction(db, () =>
         Effect.gen(function* () {
           const row = yield* read(run);
-          if (terminal(row)) return;
+          if (terminal(row) || (onlyIfQueued && row.status !== "queued")) return;
           const payload = yield* decrypt(row);
           const encrypted = yield* credentials.encrypt(
             row.id,
@@ -207,7 +211,9 @@ export const makeWorkflowRuns = (
               where: (b) =>
                 b.and(
                   b("id", "=", run),
-                  b.or(b("status", "=", "queued"), b("status", "=", "running")),
+                  onlyIfQueued
+                    ? b("status", "=", "queued")
+                    : b.or(b("status", "=", "queued"), b("status", "=", "running")),
                 ),
               set: {
                 status: result.ok ? "complete" : "errored",
@@ -216,6 +222,9 @@ export const makeWorkflowRuns = (
               },
             }),
           );
+          // A concurrent dispatch can have moved the run to running since our read.
+          // The conditional update returns no count. Keep that run's accounts pinned.
+          if (onlyIfQueued && !terminal(yield* read(run))) return;
           yield* query(() =>
             db.deleteMany("workflowAccounts", { where: (b) => b("run", "=", run) }),
           );
@@ -223,6 +232,15 @@ export const makeWorkflowRuns = (
       ),
       "engine",
       true,
+    );
+  // A refused start never reaches a step that could record its failure. Settle it here
+  // so a later status read cannot start it again after the caller regains access.
+  const dispatch = (target: WorkflowRuntime, run: WorkflowRunId) =>
+    dispatchOrDefer(target, run).pipe(
+      Effect.catchIf(
+        (error) => error.reason === "approval" && !error.retryable,
+        (error) => finish(run, workflowFailureFinish(error)!, true).pipe(Effect.as(false)),
+      ),
     );
   /** The run's captured version, scope and accounts, checked against the actor it started for. */
   const captured = (row: typeof StoredRun.Type) =>
@@ -428,7 +446,7 @@ export const makeWorkflowRuns = (
         const current = yield* read(row.id);
         if (terminal(current)) return yield* view(current);
         if (current.status === "queued" && !(yield* dispatch(backend, row.id)))
-          return yield* view(current);
+          return yield* view(yield* read(row.id));
         state = yield* backend.status(row.id);
       }
       if (state.status === "complete") {
@@ -848,7 +866,7 @@ export const makeWorkflowRuns = (
               (row) =>
                 safe(
                   Effect.gen(function* () {
-                    if (row.status === "queued") yield* backend.start(row.id);
+                    if (row.status === "queued" && !(yield* dispatch(backend, row.id))) return;
                     yield* get({ app: row.app, run: row.id });
                   }),
                   "engine",
