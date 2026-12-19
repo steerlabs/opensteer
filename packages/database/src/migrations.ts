@@ -178,6 +178,7 @@ export const messagePhaseMigrationName = "0222_message_phase";
 export const interruptedRunsNotNewsMigrationName = "0224_interrupted_runs_are_not_news";
 export { taskGroupsMigrationName } from "./task-groups-migration.js";
 export const hostedBrowserTabsMigrationName = "0229_hosted_browser_tabs";
+export const attemptAgentHomeMigrationName = "0230_attempt_agent_home";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 export { requestReceiptsMigrationName } from "./request-receipts-migration.js";
@@ -1878,6 +1879,19 @@ export function migrationProvider(options?: {
               [builtinToolsContractMigrationName]: { up: applyBuiltinToolsContract },
               [requestReceiptsMigrationName]: { up: applyRequestReceipts },
               [hostedBrowserTabsMigrationName]: { up: applyHostedBrowserTabs },
+              [attemptAgentHomeMigrationName]: {
+                async up(database) {
+                  // Older attempts only recorded their runner. Preserve the current Home
+                  // before a transfer can change which runner owns it.
+                  await sql`alter table run_attempts add column agent_home_path text`.execute(
+                    database,
+                  );
+                  await sql`update run_attempts attempt set agent_home_path = settings.agent_home_path
+                    from personal_settings settings
+                    where attempt.runner_id = settings.agent_home_computer_id
+                      and attempt.status = 'current'`.execute(database);
+                },
+              },
             }
           : {}),
       };

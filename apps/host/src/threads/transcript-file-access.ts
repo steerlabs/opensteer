@@ -41,7 +41,26 @@ export type ResolvedTranscriptFile = {
   sizeBytes: number;
   mediaType: string;
 };
-type TaskPlacement = { computerId: RunnerId; root?: Extract<HomeFileRootKind, { kind: "task" }> };
+type TaskPlacement = {
+  computerId: RunnerId;
+  root?: Extract<HomeFileRootKind, { kind: "task" }>;
+  movedFrom?: string;
+};
+
+/** Translate only descendants of the former Agent home, using its OS's path rules. */
+function homeRelativePath(home: string, file: string): string | null {
+  const paths = home.startsWith("/") ? path.posix : path.win32;
+  if (
+    !paths.isAbsolute(file) ||
+    file.startsWith("/") !== home.startsWith("/") ||
+    isNetworkPath(file) ||
+    file.split(/[/\\]/u).includes("..")
+  )
+    return null;
+  const rel = paths.relative(home, file);
+  if (rel === ".." || rel.startsWith(".." + paths.sep) || paths.isAbsolute(rel)) return null;
+  return rel.split(paths.sep).join("/");
+}
 
 /** Derive both machine and folder from stored execution state, never from a client-supplied path. */
 export async function transcriptTaskRoot(
@@ -55,11 +74,8 @@ export async function transcriptTaskRoot(
     .innerJoin("threads", "threads.id", "runs.threadId")
     .innerJoin("executionEnvironments", "executionEnvironments.id", "runs.environmentId")
     .innerJoin("runAttempts", "runAttempts.runId", "runs.id")
-    .leftJoin(
-      "personalSettings",
-      "personalSettings.agentHomeComputerId",
-      "executionEnvironments.runnerId",
-    )
+    .innerJoin("personalSettings", "personalSettings.ownerId", "runs.requestedBy")
+    .where("personalSettings.agentHomeRebind", "=", false)
     .where("runs.id", "=", runId)
     .where("runs.threadId", "=", context.threadId)
     .where("runs.requestedBy", "=", context.userId)
@@ -67,18 +83,39 @@ export async function transcriptTaskRoot(
     .whereRef("runAttempts.runnerId", "=", "executionEnvironments.runnerId")
     .where("runs.connectionId", "is", null)
     .where(executionEnvironmentAdmitted(sql.ref("runs.environmentId"), context.userId))
-    .select(["threads.folder", "runAttempts.runnerId", "personalSettings.agentHomeComputerId"])
+    .select([
+      "threads.folder",
+      "runAttempts.runnerId",
+      "runAttempts.agentHomePath as dispatchHome",
+      "personalSettings.agentHomeComputerId",
+      "personalSettings.agentHomePath",
+    ])
     .executeTakeFirst();
   if (!row?.runnerId) return null;
-  if (row.agentHomeComputerId && !row.folder) return { computerId: row.runnerId };
-  return {
-    computerId: row.runnerId,
-    root: {
+
+  // Agent home travels with Home. An away workspace and a project outside
+  // Agent home stay on their original computer, even if the two swap roles.
+  const movedFrom =
+    row.dispatchHome &&
+    (row.runnerId !== row.agentHomeComputerId || row.dispatchHome !== row.agentHomePath)
+      ? row.dispatchHome
+      : undefined;
+  let folder = row.folder;
+  let useHome = row.dispatchHome !== null;
+  if (movedFrom && folder && isAbsoluteAnyPlatform(folder)) {
+    const relative = homeRelativePath(movedFrom, folder);
+    if (relative === null) useHome = false;
+    else folder = relative;
+  }
+  const placement: TaskPlacement = { computerId: useHome ? row.agentHomeComputerId : row.runnerId };
+  if (movedFrom) placement.movedFrom = movedFrom;
+  if (!useHome || folder)
+    placement.root = {
       kind: "task",
-      workspace: row.agentHomeComputerId ? "home" : "away",
-      ...(row.folder ? { folder: row.folder } : {}),
-    },
-  };
+      workspace: useHome ? "home" : "away",
+      ...(folder ? { folder } : {}),
+    };
+  return placement;
 }
 type OutputImage = Pick<ToolOutputImage, "path" | "mediaType"> & {
   id: string;
@@ -314,8 +351,14 @@ export class TranscriptFileAccess {
       }
       const options = { allowRelative: true, allowTilde: true };
       if (source.runId) {
-        const placement = await this.options.taskRoot?.(context, source.runId);
-        if (!placement) return null;
+        const task = await this.options.taskRoot?.(context, source.runId);
+        if (!task) return null;
+        const { movedFrom, ...placement } = task;
+        if (movedFrom && isAbsoluteAnyPlatform(source.path)) {
+          const relative = homeRelativePath(movedFrom, source.path);
+          if (relative !== null) return await this.#homeFile(relative, signal);
+          if (placement.root?.workspace !== "away") return null;
+        }
         try {
           const f = await this.options.home.resolvePath(
             source.path,
@@ -330,23 +373,19 @@ export class TranscriptFileAccess {
           };
         } catch (error) {
           // Home tasks can also link Agent home. Prefer the working folder when both
-          // contain the same relative name. Never redirect an away or offline read.
+          // contain the same relative name. A moved absolute path was already handled above.
           if (
-            placement.root?.workspace !== "home" ||
-            !placement.root.folder ||
+            (movedFrom
+              ? isAbsoluteAnyPlatform(source.path)
+              : placement.root?.workspace !== "home") ||
+            !placement.root?.folder ||
             !(error instanceof OpensteerError) ||
             error.code !== "not_found"
           )
             throw error;
         }
       } else if (!isAbsoluteAnyPlatform(source.path) && !(await local)) return null;
-      const f = await this.options.home.resolvePath(source.path, options, signal);
-      return {
-        resource: { kind: "home", key: f.key, revision: f.revision },
-        name: f.name,
-        sizeBytes: f.sizeBytes,
-        mediaType: transcriptMediaType(f.name),
-      };
+      return await this.#homeFile(source.path, signal);
     } catch (e) {
       signal?.throwIfAborted();
       if (
@@ -359,6 +398,20 @@ export class TranscriptFileAccess {
       if (e instanceof OpensteerError && e.reason !== "unsupported-runner") return null;
       throw e;
     }
+  }
+
+  async #homeFile(file: string, signal?: AbortSignal): Promise<ResolvedTranscriptFile> {
+    const f = await this.options.home.resolvePath(
+      file,
+      { allowRelative: true, allowTilde: true },
+      signal,
+    );
+    return {
+      resource: { kind: "home", key: f.key, revision: f.revision },
+      name: f.name,
+      sizeBytes: f.sizeBytes,
+      mediaType: transcriptMediaType(f.name),
+    };
   }
 
   async #resolveImage(

@@ -404,6 +404,78 @@ it("prefers a Home task's folder and still opens links to Agent home after a fol
   }
 });
 
+it("translates a former Windows Agent home and its task folder without accepting a sibling", async () => {
+  const f = await fixture();
+  try {
+    const { threadId, run } = f.task;
+    const previous = "C:\\Users\\Owner\\Agent";
+    await f.database
+      .updateTable("runAttempts")
+      .set({ agentHomePath: previous })
+      .where("runId", "=", run.id)
+      .execute();
+    await f.database
+      .updateTable("threads")
+      .set({ folder: previous + "\\Reports" })
+      .where("id", "=", threadId)
+      .execute();
+    await mkdir(join(f.homePath, "Reports"));
+    await writeFile(join(f.homePath, "Reports", "note.txt"), "report");
+    await writeFile(join(f.homePath, "note.txt"), "home");
+    const open = (path: string) =>
+      f.files.open({ threadId, source: { kind: "path", runId: run.id, path } }, f.actor);
+    for (const [path, text] of [
+      ["note.txt", "report"],
+      [previous + "\\Reports\\note.txt", "report"],
+      ["c:/users/owner/Agent/note.txt", "home"],
+    ] as const) {
+      expect(await open(path)).toMatchObject({ status: "ok", preview: { kind: "text", text } });
+    }
+    expect(await open(previous + "2\\note.txt")).toEqual({ status: "unavailable" });
+    expect(await open(previous + "\\Reports\\..\\note.txt")).toEqual({ status: "unavailable" });
+  } finally {
+    await f.close();
+  }
+});
+
+it("keeps an external project on the original computer while its Agent home links move", async () => {
+  const f = await fixture();
+  try {
+    const { threadId, run } = f.task;
+    const project = join(f.root, "project");
+    const previous = join(f.root, "former-home");
+    await mkdir(project);
+    await writeFile(join(project, "note.txt"), "project");
+    await writeFile(join(f.homePath, "note.txt"), "home");
+    await f.database
+      .updateTable("runAttempts")
+      .set({ agentHomePath: previous })
+      .where("runId", "=", run.id)
+      .execute();
+    await f.database
+      .updateTable("threads")
+      .set({ folder: project })
+      .where("id", "=", threadId)
+      .execute();
+    const root = await transcriptTaskRoot(f.database, { threadId, userId: f.task.userId }, run.id);
+    expect(root).toMatchObject({
+      computerId: f.task.runnerId,
+      root: { folder: project, workspace: "away" },
+    });
+    for (const [path, text] of [
+      ["note.txt", "project"],
+      [join(project, "note.txt"), "project"],
+      [join(previous, "note.txt"), "home"],
+    ] as const) {
+      expect(
+        await f.files.open({ threadId, source: { kind: "path", runId: run.id, path } }, f.actor),
+      ).toMatchObject({ status: "ok", preview: { kind: "text", text } });
+    }
+  } finally {
+    await f.close();
+  }
+});
+
 it("resolves a relative or ~/ path against Agent home only for a task on the Agent home computer", async () => {
   const f = await fixture();
   try {
@@ -525,6 +597,27 @@ it("resolves a relative or ~/ path against Agent home only for a task on the Age
     expect(
       await f.files.open({ threadId: away.thread.id, source: { kind: "path", path: p } }, f.actor),
     ).toMatchObject({ status: "ok", sizeBytes: 9 });
+    // A change of main computer moves Agent home, but leaves the other workspace in place.
+    await f.database
+      .updateTable("personalSettings")
+      .set({ agentHomeComputerId: runnerId, agentHomePath: f.homePath })
+      .where("ownerId", "=", f.task.userId)
+      .execute();
+    vi.spyOn(f.home.options, "agentHome").mockResolvedValue({
+      computerId: runnerId,
+      path: f.homePath,
+    });
+    for (const path of ["note.txt", join(f.task.agentHome.path, "note.txt")]) {
+      expect(
+        await f.files.open(
+          { threadId: f.task.threadId, source: { kind: "path", runId: f.task.run.id, path } },
+          f.actor,
+        ),
+      ).toMatchObject({ status: "ok", preview: { kind: "text", text: "home note" } });
+    }
+    expect(
+      await f.files.open({ threadId: away.thread.id, source: remoteFile }, f.actor),
+    ).toMatchObject({ status: "ok", preview: { kind: "text", text: "remote note" } });
   } finally {
     await f.close();
   }

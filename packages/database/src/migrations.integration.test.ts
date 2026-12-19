@@ -594,8 +594,8 @@ describe("fresh personal/team lineage", () => {
         from threads where id = ${threadId}
     `.execute(database);
     await sql`
-      insert into run_attempts(id, run_id, ordinal, reason, status)
-        values (${attemptId}, ${runId}, 0, 'initial', 'current')
+      insert into run_attempts(id, run_id, ordinal, reason, status, runner_id)
+        values (${attemptId}, ${runId}, 0, 'initial', 'current', ${owner.runnerId})
     `.execute(database);
     await sql`
       insert into execution_nodes(id, run_id, attempt_id, kind, phases, title, native_ref, status)
@@ -603,6 +603,13 @@ describe("fresh personal/team lineage", () => {
     `.execute(database);
 
     await migrateToLatest(database);
+    expect(
+      await database
+        .selectFrom("runAttempts")
+        .select("agentHomePath")
+        .where("id", "=", attemptId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ agentHomePath: owner.agentHome.path });
     expect(
       await database
         .selectFrom("runs")

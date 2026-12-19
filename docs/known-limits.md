@@ -6,10 +6,11 @@ An Opensteer account has one main computer, a Mac or a Cloud Computer. Other dev
 connect through the same account. Each task runs on the computer chosen when it was
 created.
 
-A file link opens the current file on the computer where the task ran. Relative
-paths start in the task's working folder. The computer must be online and the
-file must still be inside the authorized folder. If the computer goes offline,
-reconnect it and retry the link.
+Relative file links start in the task's working folder. Files in Agent home move
+with it when you change main computers. Links from before an earlier move may
+need updating if Opensteer did not record the original location. Other folders
+stay on the computer where the task ran. The computer holding the file must be
+online and the file must still be inside an authorized folder.
 
 Published HTML visuals and the local images they include are saved with the
 conversation. They can be viewed while the task computer is offline, as long
