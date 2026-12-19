@@ -2,6 +2,9 @@
 
 ## T3 Code
 
+The HTML visual layout checks, filename handling and document bootstrap in
+`apps/host/src/visuals` are adapted from T3 Code (0a039e5c611).
+
 [T3 Code](https://github.com/pingdotgg/t3code) shaped much of Opensteer: our agent
 orchestration design is adapted from theirs, and the tunnel that connects your other devices
 to your computer was inspired by theirs. Thank you to the T3 team.

@@ -85,7 +85,7 @@ export function PersonalReferenceProvider(props: {
         navigation.navigate("FileViewer", { deploymentId, threadId, ...input });
       },
     };
-    const open = async (href: string): Promise<void> => {
+    const open = async (href: string, runId?: import("@opensteer/core").RunId): Promise<void> => {
       const link = classifyHref(href);
       if (link.kind !== "reference" && link.kind !== "file") return;
       // A newer tap replaces one still on its way.
@@ -102,7 +102,10 @@ export function PersonalReferenceProvider(props: {
         host = await attachedHost(mobile, deploymentId, controller.signal);
         if (link.kind === "file") {
           const { path, ...position } = link.file;
-          return await ports.openFile({ source: { kind: "path", path }, ...position });
+          return await ports.openFile({
+            source: { kind: "path", path, ...(runId ? { runId } : {}) },
+            ...position,
+          });
         }
         // A tab opens only while it is in the list; a closed one is never reopened by a link.
         const { reference } = link;

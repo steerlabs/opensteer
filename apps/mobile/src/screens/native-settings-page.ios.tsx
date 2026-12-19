@@ -37,12 +37,15 @@ import {
   contentShape,
   controlSize,
   disabled,
+  fixedSize,
   font,
   foregroundStyle,
   frame,
   labelStyle,
+  labelsHidden,
   listStyle,
   onSubmit,
+  onTapGesture,
   searchable,
   navigationTitle,
   opacity,
@@ -177,16 +180,21 @@ function Row({ row }: { readonly row: NativeSettingsRow }) {
   const stacked = useStackedLayout();
   if (row.kind === "content")
     return <RNHostView matchContents={{ vertical: true }}>{row.content}</RNHostView>;
-  if (row.kind === "chips")
-    return (
+  if (row.kind === "chips") {
+    const { thing } = row;
+    const picker = (
       <Picker
         label={row.label}
         selection={row.value}
         onSelectionChange={row.onChange}
         // A few choices sit side by side; more than fit a row open as a menu.
         modifiers={[
-          pickerStyle(row.menu === true || row.choices.length > 3 ? "menu" : "segmented"),
+          pickerStyle(thing || row.menu === true || row.choices.length > 3 ? "menu" : "segmented"),
           disabled(row.disabled ?? false),
+          // The thing's own lines name the choice; VoiceOver still reads the label.
+          ...(thing
+            ? [labelsHidden(), fixedSize(), tint(thing.quiet ? color.muted : color.text)]
+            : []),
         ]}
       >
         {row.choices.map((choice) => (
@@ -196,6 +204,45 @@ function Row({ row }: { readonly row: NativeSettingsRow }) {
         ))}
       </Picker>
     );
+    if (!thing) return picker;
+    const mark = (
+      <RNHostView matchContents>
+        <RowMarkIcon mark={thing.mark} size={28} />
+      </RNHostView>
+    );
+    // A plain button takes only its own taps, where a list's usual one takes the whole row's and
+    // the menu's with them. Around both, the row opens the thing too.
+    const opens = [contentShape(shapes.rectangle()), onTapGesture(thing.onOpen)];
+    const open = (
+      <Button modifiers={[buttonStyle("plain")]} onPress={thing.onOpen}>
+        <HStack
+          modifiers={[
+            frame({ maxWidth: Infinity, alignment: "leading" }),
+            contentShape(shapes.rectangle()),
+          ]}
+        >
+          <Lines detail={thing.detail} title={row.label} />
+        </HStack>
+      </Button>
+    );
+    return stacked ? (
+      <HStack alignment="center" modifiers={opens} spacing={12}>
+        <VStack alignment="leading" spacing={8}>
+          {mark}
+          {open}
+          {picker}
+        </VStack>
+        <Chevron />
+      </HStack>
+    ) : (
+      <HStack alignment="center" modifiers={opens} spacing={12}>
+        {mark}
+        {open}
+        {picker}
+        <Chevron />
+      </HStack>
+    );
+  }
   if (row.kind === "text")
     return row.initial === undefined && row.lead === undefined ? (
       <Lines

@@ -104,7 +104,13 @@ function account(
     agents: [],
   };
 }
-function seed(): AccessView {
+/** Plugins a person and their agents add over time: enough for a long list, and some long names. */
+const addedPlugins =
+  "Apartment Hunt · Brooklyn,Book Club,Budget 2026,Field Notes,Garden Planner,Home Inventory,Invoice Tracker,Language Cards,Living Room TV,Marathon Training Log,Meal Plan,Northwind Quarterly Review & Renewals Package,Paper Reading List,Parts & Machinery Price Aggregator,Photo Contact Sheet,Reading Room,Recipe Box,Support Queue,Travel Desk,Weather Wall,Website Preview · Draft 19".split(
+    ",",
+  );
+
+function seed(manyPlugins: boolean): AccessView {
   const devices = [
     device(studio, "Studio Mac"),
     device(air, "MacBook Air"),
@@ -206,6 +212,29 @@ function seed(): AccessView {
         ["Send message"],
         [account("acc_acme", "Acme team", allTools, "ask")],
       ),
+      ...(manyPlugins ? addedPlugins : []).map((name): AccessPluginView => {
+        const pluginId = "plg_" + name.toLowerCase().replace(/[^a-z0-9]+/gu, "_");
+        return {
+          pluginId,
+          name,
+          icon: null,
+          fromDevice: false,
+          revision: "1",
+          tools: [{ name: "open", title: "Open", readOnly: true }],
+          sources: [
+            {
+              name: "MacBook Air",
+              source: { kind: "device", deviceId: air },
+              grantTarget: { kind: "installed", pluginId },
+              decision: "allow",
+              own: null,
+              tools: allTools,
+              needs: null,
+              agents: [],
+            },
+          ],
+        };
+      }),
     ],
   };
 }
@@ -240,9 +269,10 @@ function hasDevice(grant: AgentGrant, id: string) {
 }
 
 export class MockAccess {
-  #view = seed();
+  #view: AccessView;
   readonly #ids = new Map<string, string>();
-  constructor() {
+  constructor(options: { manyPlugins?: boolean } = {}) {
+    this.#view = seed(options.manyPlugins === true);
     for (const plugin of this.#view.plugins)
       for (const item of plugin.sources)
         if (item.grantTarget?.kind === "device-account")

@@ -42,15 +42,6 @@
   background: linear-gradient(to left, var(--surface-elevated) 76%, transparent);
 }
 
-.md-prose .md-block--draft pre,
-.md-prose .md-block--draft pre code {
-  color: var(--text);
-  font-family: var(--font-sans);
-  font-size: var(--text-2xl);
-  line-height: 1.5;
-  white-space: pre-wrap;
-}
-
 .md-prose h1,
 .md-prose h2,
 .md-prose h3,
@@ -258,4 +249,43 @@
 .hljs-deletion {
   color: var(--red);
   background: var(--red-wash);
+}
+
+.transcript-media {
+  display: flex;
+  flex: 1 1 100%;
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-2);
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: var(--surface-elevated);
+}
+.transcript-media :is(iframe, video, audio) {
+  display: block;
+  width: 100%;
+  border: 0;
+}
+.transcript-media video {
+  max-height: 75vh;
+}
+.transcript-media:fullscreen iframe {
+  flex: 1;
+}
+.transcript-media__actions {
+  display: flex;
+  justify-content: end;
+  gap: var(--space-8);
+  padding-inline: var(--space-8);
+}
+.transcript-media__actions button,
+.external-image {
+  color: var(--text-soft);
+  font: inherit;
+  cursor: pointer;
+}
+.message-attachments:has(.transcript-media),
+.message-attachments > li:has(.transcript-media) {
+  width: 100%;
 }

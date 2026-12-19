@@ -1,8 +1,9 @@
+import { isPlayableMedia, visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { TextDecoder } from "node:util";
 import {
   rpcSuccess,
   TranscriptFileContentSchema,
-  TranscriptFileOpenSchema,
+  fileOpenResponse,
   transcriptFileContentMaxBytes,
   transcriptFilePreviewMaxBytes,
   type HostApiServerContext,
@@ -34,12 +35,18 @@ export class TranscriptFiles {
       if (!f) return { status: "unavailable" };
       if (f.mediaType.startsWith("image/") && f.mediaType !== "image/svg+xml") {
         const image = await this.assets.urlForResource(f, "preview", actor, input.threadId, signal);
-        return TranscriptFileOpenSchema.parse({
+        return fileOpenResponse(input).parse({
           status: "ok",
           ...f,
           preview: image.status === "ok" ? { kind: "image", image } : { kind: "download" },
         });
       }
+      if (isPlayableMedia(f.mediaType) || f.mediaType === visualMediaType)
+        return fileOpenResponse(input).parse({
+          status: "ok",
+          ...f,
+          preview: { kind: "download" },
+        });
       const { bytes, metadata } = await this.access.read(
         f.resource,
         context,
@@ -58,9 +65,11 @@ export class TranscriptFiles {
           /* Binary and invalid UTF-8 are download-only. */
         }
       }
-      return TranscriptFileOpenSchema.parse({ status: "ok", ...f, preview });
+      return fileOpenResponse(input).parse({ status: "ok", ...f, preview });
     } catch (e) {
       signal?.throwIfAborted();
+      if (e instanceof OpensteerError && e.code === "runner_offline")
+        return { status: "unavailable", offline: true };
       if (e instanceof OpensteerError && e.code === "not_found") return { status: "unavailable" };
       throw e;
     }

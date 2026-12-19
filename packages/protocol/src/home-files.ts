@@ -1,5 +1,6 @@
 import {
   EnvironmentIdSchema,
+  ThreadFolderSchema,
   ToolOutputImageMediaTypeSchema,
   utf8ByteLength,
 } from "@opensteer/core";
@@ -42,7 +43,17 @@ export const HomeDirectoryIdentitySchema = z.strictObject({
 });
 export type HomeDirectoryIdentity = z.infer<typeof HomeDirectoryIdentitySchema>;
 
-export const HomeFileRootKindSchema = z.enum(["agent-home", "output-images"]);
+export const taskFilesCapability = "task-files-v1" as const;
+// Only the Host chooses a task root, from the authorized Run. Clients send no root paths.
+const TaskFileRootSchema = z.strictObject({
+  kind: z.literal("task"),
+  workspace: z.enum(["home", "away"]),
+  folder: ThreadFolderSchema.optional(),
+});
+export const HomeFileRootKindSchema = z.union([
+  z.enum(["agent-home", "output-images"]),
+  TaskFileRootSchema,
+]);
 export type HomeFileRootKind = z.infer<typeof HomeFileRootKindSchema>;
 
 export const HomeFileErrorCodeSchema = z.enum([
@@ -128,6 +139,7 @@ export const HostHomeFileRequestSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...base,
+    root: TaskFileRootSchema.optional(),
     allowRelative: z.boolean().optional(),
     allowTilde: z.boolean().optional(),
     path: z.string().min(1).max(4_096),

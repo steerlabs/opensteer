@@ -1,3 +1,4 @@
+import { TranscriptImageContext, useTranscriptRun } from "@opensteer/client/react";
 import {
   Children,
   isValidElement,
@@ -75,7 +76,12 @@ function Link({ children, href, "data-trailing": trailing }: LinkProps) {
         : words(<span>{children}</span>);
     case "web":
     case "mail":
-      return words(<WebLink href={target.url}>{children}</WebLink>);
+      // A linked image supplies the link label. Its load or open button cannot sit inside an anchor.
+      return words(
+        <WebLink href={target.url}>
+          <TranscriptImageContext value={null}>{children}</TranscriptImageContext>
+        </WebLink>,
+      );
     case "none":
       return words(<span>{children}</span>);
   }
@@ -252,13 +258,14 @@ function FileChip({
   readonly scope: ReferenceScope;
 }) {
   const name = basename(file.path);
+  const run = useTranscriptRun();
   const position = filePosition(file);
   return (
     <a
       {...activation(
         () =>
           void scope.navigation.openFile({
-            source: { kind: "path", path: file.path },
+            source: { kind: "path", path: file.path, ...run },
             ...(file.line === undefined ? {} : { line: file.line }),
             ...(file.column === undefined ? {} : { column: file.column }),
             ...(file.endLine === undefined ? {} : { endLine: file.endLine }),

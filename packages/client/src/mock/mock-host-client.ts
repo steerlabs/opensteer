@@ -2019,6 +2019,8 @@ export interface MockHostClientOptions {
   automaticModelsAvailable?: boolean;
   /** true opens the permissions scene. Other preview scenes keep their own devices and agents. */
   accessRulesAvailable?: boolean;
+  /** With access rules, 21 more plugins on the MacBook. */
+  manyPlugins?: boolean;
   /** false: a Home from before one phone was one device. */
   unifiedPhonesAvailable?: boolean;
   pluginAccountAccessAvailable?: boolean;
@@ -8340,7 +8342,9 @@ class MockHostState {
           message: "Expected double-quoted property name",
         },
       };
-    this.access = options.accessRulesAvailable ? new MockAccess() : null;
+    this.access = options.accessRulesAvailable
+      ? new MockAccess({ manyPlugins: options.manyPlugins === true })
+      : null;
     if (this.access && options.plugins === undefined)
       this.enginePlugins.seedAccessPlugins(this.access.read([]).plugins);
     const seedAccess =

@@ -22,6 +22,7 @@ function channelServiceFixture(
   let remaining = options.pending ?? 1;
   const channels = {
     nextIngressDeadline: vi.fn(async (_asOf: Date): Promise<Date | null> => null),
+    settleDeliveryLeases: vi.fn(async (_asOf: Date): Promise<Date | null> => null),
     pruneHistory: vi.fn(async () => undefined),
     claimIngress: vi.fn(async (_workerId: string, _asOf?: Date) =>
       remaining-- > 0
@@ -90,6 +91,7 @@ describe("ChannelService", () => {
         }),
         assignedRuntimeConnections: async () => [],
         nextIngressDeadline: async () => null,
+        settleDeliveryLeases: async () => null,
         pruneHistory: async () => {},
         setConnectionStatus: async () => {},
         setRuntimeConnectionHealth: async () => {},

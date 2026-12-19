@@ -34,6 +34,17 @@ export type NativeSettingsRow =
       readonly onChange: (value: string) => void;
       /** Open as a menu from a row naming the choice, so the label stays beside it. */
       readonly menu?: boolean;
+      /**
+       * The row is about a thing with a page of its own: tapping it opens that page, and the choice
+       * is a menu beside its name.
+       */
+      readonly thing?: {
+        readonly mark: RowMark;
+        readonly detail: string | null;
+        /** The choice is the usual answer, drawn quieter so the others stand out. */
+        readonly quiet: boolean;
+        readonly onOpen: () => void;
+      };
     }
   | {
       /** One of several choices that each need a line of their own, such as a mode. */

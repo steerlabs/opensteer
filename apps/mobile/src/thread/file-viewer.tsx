@@ -1,3 +1,5 @@
+import { isPlayableMedia } from "@opensteer/shared/transcriptMedia";
+import { TranscriptMedia } from "../markdown/transcript-media.js";
 import { SelectableText } from "@opensteer/mobile-selectable-text";
 import { fileDeviceUpdateMessage } from "@opensteer/client/host";
 import type { HostClient, TranscriptFileState } from "@opensteer/client/host";
@@ -7,7 +9,16 @@ import { useNavigation, type StaticScreenProps } from "@react-navigation/native"
 import { Image } from "expo-image";
 import { clientIssueActions } from "@opensteer/client/feedback";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { FlatList, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import {
+  Platform,
+  FlatList,
+  PixelRatio,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import {
   ImageHold,
   openImageSource,
@@ -174,6 +185,11 @@ function FileView(props: { readonly client: HostClient; readonly params: FileVie
       )}
       {shown.status === "loading" ? (
         <Skeleton />
+      ) : shown.status === "unavailable" && shown.offline ? (
+        <View style={styles.failed}>
+          <Banner text="The computer that holds this file is offline." />
+          <SecondaryButton compact label="Try again" onPress={retry} />
+        </View>
       ) : shown.status === "unavailable" ? (
         <UnavailableState />
       ) : shown.status === "update-required" ? (
@@ -203,6 +219,17 @@ function FileView(props: { readonly client: HostClient; readonly params: FileVie
             text={file.preview.text}
           />
         </>
+      ) : isPlayableMedia(file.mediaType) &&
+        !(file.mediaType === "application/pdf" && Platform.OS === "android") &&
+        client.getSnapshot().transcriptMediaAvailable ? (
+        <TranscriptImageContext value={{ client, threadId: params.threadId }}>
+          <TranscriptMedia
+            onStale={retry}
+            source={source}
+            title={file.name}
+            revision={file.resource.revision}
+          />
+        </TranscriptImageContext>
       ) : file.preview.kind === "image" ? (
         <TranscriptImageContext value={{ client, threadId: params.threadId }}>
           <ImageSurface

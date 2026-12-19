@@ -14,8 +14,7 @@ import { BrowserCdpRelay } from "../browser/browser-cdp-relay.js";
 import { harnessLaunchValidationHook } from "../shell/machine-access-setup.js";
 import { AttachmentCache } from "../attachments/attachment-cache.js";
 import { RunFileError, RunFiles } from "../attachments/run-files.js";
-import { agentTools, appHostingGuide } from "@opensteer/agent-tools";
-import { hostCommandPlatform } from "@opensteer/shared/command";
+import { agentTools } from "@opensteer/agent-tools";
 import { networkCredentialSecrets } from "@opensteer/shared/safeMessage";
 import {
   ignoreForeignTestRequest,
@@ -922,7 +921,6 @@ describe("RunnerRuntime", () => {
           "opensteer:plugins",
         );
         expect(scans).toEqual([]);
-        // Away from the Home computer there is no guide to this computer's shell for plugin servers.
         expect(execute.context.agentTools.tools).toContain("opensteer_plugin_publish");
         expect(context.platformGuide).toBe(execute.context.agentTools.instructions);
       } finally {
@@ -7120,13 +7118,7 @@ describe("RunnerRuntime", () => {
       });
       await waitUntil(() => runtime.activeRunIds().length === 0);
 
-      // The Host's guide, completed with how this computer runs an app's start.
-      expect(driver.context?.platformGuide).toBe(
-        `${command.context.agentTools.instructions}\n\n${appHostingGuide({
-          platform: hostCommandPlatform(),
-          tools: command.context.agentTools.tools,
-        })}`,
-      );
+      expect(driver.context?.platformGuide).toBe(command.context.agentTools.instructions);
       expect(driver.context?.agentTools.tools).toEqual(command.context.agentTools.tools);
       expect(reports).toEqual([
         ["release-notes", "research"],

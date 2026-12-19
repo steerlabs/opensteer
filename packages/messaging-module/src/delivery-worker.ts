@@ -7,40 +7,59 @@ import { CoalescedWake } from "@opensteer/shared/coalescedWake";
 import type { ChannelAdapterRegistry } from "./adapter-registry.js";
 import type { ChannelHostClient } from "./host-client.js";
 
+export interface ChannelDeliveryWorkerOptions {
+  readonly active?: boolean;
+}
+
 export class ChannelDeliveryWorker {
   readonly #adapters: ChannelAdapterRegistry;
   readonly #host: ChannelHostClient;
   #closed = false;
+  #started = false;
   #connected = false;
+  #active: boolean;
   readonly #drains = new CoalescedWake({ run: () => this.#drain() });
   #streamStop: AbortController | null = null;
   #timer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(host: ChannelHostClient, adapters: ChannelAdapterRegistry) {
+  constructor(
+    host: ChannelHostClient,
+    adapters: ChannelAdapterRegistry,
+    options: ChannelDeliveryWorkerOptions = {},
+  ) {
     this.#host = host;
     this.#adapters = adapters;
+    this.#active = options.active ?? true;
   }
 
   start(): void {
-    if (this.#closed || this.#timer) return;
-    this.#timer = setInterval(() => this.wake(), 500);
-    this.#timer.unref();
+    if (this.#closed || this.#started) return;
+    this.#started = true;
+    this.#syncTimer();
+  }
+
+  setActive(active: boolean): void {
+    if (this.#closed || this.#active === active) return;
+    this.#active = active;
+    this.#syncTimer();
+    if (active) this.wake();
   }
 
   wake(): void {
-    if (this.#closed || !this.#connected) return;
-    this.#drains.wake();
+    if (this.#mayClaim()) this.#drains.wake();
   }
 
   resume(): void {
     if (this.#closed || this.#connected) return;
     this.#connected = true;
     this.#streamStop = new AbortController();
+    this.#syncTimer();
     this.wake();
   }
 
   async pause(): Promise<void> {
     this.#connected = false;
+    this.#syncTimer();
     this.#streamStop?.abort(new Error("Messaging stream disconnected"));
     this.#streamStop = null;
     await this.#drains.stop();
@@ -48,15 +67,35 @@ export class ChannelDeliveryWorker {
 
   async close(): Promise<void> {
     this.#closed = true;
+    this.#started = false;
     this.#connected = false;
     this.#streamStop?.abort(new Error("Messaging delivery worker stopping"));
-    if (this.#timer) clearInterval(this.#timer);
-    this.#timer = null;
+    this.#syncTimer();
     await this.#drains.stop();
   }
 
+  #mayClaim(): boolean {
+    return !this.#closed && this.#connected && this.#active;
+  }
+
+  #syncTimer(): void {
+    const shouldPoll = this.#started && this.#mayClaim();
+    if (shouldPoll && !this.#timer) {
+      this.#timer = setInterval(() => this.wake(), 500);
+      this.#timer.unref();
+    } else if (!shouldPoll && this.#timer) {
+      clearInterval(this.#timer);
+      this.#timer = null;
+    }
+  }
+
+  /**
+   * Looks before each claim whether it may still take work: the last connection can go during a
+   * send, or while this pass waited behind another. A delivery already claimed is still sent and
+   * finished, since its claim carries the destination and the secrets the send needs.
+   */
   async #drain(): Promise<void> {
-    for (let processed = 0; processed < 100 && !this.#closed && this.#connected; processed += 1) {
+    for (let processed = 0; processed < 100 && this.#mayClaim(); processed += 1) {
       let claim;
       try {
         claim = await this.#host.claimDelivery();

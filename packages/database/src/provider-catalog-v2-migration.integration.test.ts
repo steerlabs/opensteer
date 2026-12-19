@@ -6,7 +6,7 @@ import { providerCatalogV2MigrationName } from "./provider-catalog-v2-migration.
 import { jsonValue } from "./store-primitives.js";
 import { describeStore } from "./store.integration.test-support.js";
 
-describeStore("0230_provider_catalog_v2 upgrade migration", (it) => {
+describeStore("0231_provider_catalog_v2 upgrade migration", (it) => {
   it("extracts legacy update-required rows out of models, initializes catalog/preference fields, and preserves user data", async ({
     storeFixture,
   }) => {

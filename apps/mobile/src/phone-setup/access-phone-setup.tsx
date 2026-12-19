@@ -29,7 +29,7 @@ import {
 import { deviceSections } from "../screens/device-access-sections.js";
 import { NativeSettingsPage } from "../screens/native-settings-page.js";
 import type { NativeSettingsSection as Section } from "../screens/native-settings-page.types.js";
-import { pluginListSection, pluginSections } from "../screens/plugin-access-sections.js";
+import { devicePluginSections, pluginSections } from "../screens/plugin-access-sections.js";
 import { failureWords, readLine, settingsFooter, useScreenRead } from "../ui/client-feedback.js";
 import { dismissPhoneSetup } from "./use-phone-setup.js";
 import { enrollPhone } from "./enroll-phone.js";
@@ -281,7 +281,7 @@ function SetupForm({
     custom = deviceSections(editor, device, open, { setup: true });
   if (destination?.page === "plugins") {
     title = words.plugins;
-    custom = [pluginListSection(view, open, device.deviceId)];
+    custom = devicePluginSections(editor, device, open);
   }
   if (destination?.page === "plugin") {
     const plugin = view.plugins.find((p) => p.pluginId === destination.pluginId);

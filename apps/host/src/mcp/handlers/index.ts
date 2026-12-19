@@ -17,6 +17,7 @@ import type { CommandTools } from "./commands.js";
 export function agentToolHandlers(options: {
   readonly administration: AdministrationToolHandlers;
   readonly product: ProductToolHandlers;
+  readonly visuals?: Pick<AgentToolHandlers, "html_preview" | "html_render">;
   readonly agentPerson?: AgentPersonTools;
   readonly devices: DeviceToolHandlers;
   readonly triggers: TriggerToolHandlers;
@@ -45,6 +46,7 @@ export function agentToolHandlers(options: {
   if (commands) p?.useDoor(commands);
   const handlers: Partial<AgentToolHandlers> = {
     ...administrationToolHandlers(options.administration),
+    ...options.visuals,
     ...(commands
       ? {
           opensteer_commands: (c: ToolCall<"opensteer_commands">) => commands.opensteer_commands(c),

@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const providerCatalogV2MigrationName = "0230_provider_catalog_v2";
+export const providerCatalogV2MigrationName = "0231_provider_catalog_v2";
 
 const legacyUpdateReasonPattern = /^Requires .+ (\d+\.\d+\.\d+) or later\./u;
 

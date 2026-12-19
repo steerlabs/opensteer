@@ -284,7 +284,20 @@ describe("the engines a work location reports", () => {
   });
 
   it("offers the engine's own check where there is no release to compare with", async () => {
-    const { client, container } = await mount();
+    const { client, container } = await mount((driver) => {
+      if (driver.driverKind !== "cursor" || driver.readiness === "unavailable") return driver;
+      const { managedRuntime: _, ...rest } = driver;
+      return {
+        ...rest,
+        installation: {
+          latestVersion: null,
+          manualCommand: "agent update",
+          scope: "all" as const,
+          update: "unknown" as const,
+          version: "2026.09.15-d2fe57e",
+        },
+      };
+    });
     const card = await openEngine(container, "Cursor");
     // No state to claim: the version alone, its build hash left to the tooltip.
     expect(card.querySelector(".settings-engine__label")).toBeNull();
@@ -325,10 +338,20 @@ describe("the engines a work location reports", () => {
   });
 
   it("offers no account to add for an engine whose only sign-in is the CLI's own", async () => {
-    const { container } = await mount();
+    const { container } = await mount((driver) =>
+      driver.driverKind === "cursor" && driver.readiness !== "unavailable" && driver.sources
+        ? {
+            ...driver,
+            sources: driver.sources.map((source) => ({
+              ...source,
+              stateKinds: ["ambient" as const],
+            })),
+          }
+        : driver,
+    );
 
-    // Cursor's one source is `ambient`: the credential lives in this
-    // computer's keychain, so there is nothing for Opensteer to add.
+    // An engine whose only source is `ambient` keeps credentials in this
+    // computer's local CLI store, so there is nothing for Opensteer to add.
     expect(button(container, "Add account for Cursor")).toBeNull();
   });
 

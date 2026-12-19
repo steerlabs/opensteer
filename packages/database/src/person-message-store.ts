@@ -1,3 +1,4 @@
+import { visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { createHash } from "node:crypto";
 import { personalTransactionDatabase } from "./personal-transaction.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -11,6 +12,7 @@ import {
   MessageIdSchema,
   OpensteerError,
   PersonMessageSchema,
+  type AttachmentId,
   type Message,
   type MessageAuthor,
   type MessageId,
@@ -25,6 +27,7 @@ import { jsonValue, systemPrincipalId } from "./store-primitives.js";
 import { messageFromRow } from "./thread-row-mappers.js";
 export interface PersonMessageInput {
   readonly admission: RunToolAdmissionInput;
+  readonly visual?: { id: AttachmentId; sha256: string };
   readonly message: string;
 }
 export interface PersonMessageResult {
@@ -102,6 +105,21 @@ export async function publishPersonMessage(
         .where("kind", "=", "system")
         .executeTakeFirstOrThrow();
       const beforeUnread = await unreadTaskContribution(transaction, admission.sourceThreadId);
+      const visual = input.visual
+        ? await transaction
+            .selectFrom("attachments")
+            .select(["id", "name", "sizeBytes", "mediaType"])
+            .where("id", "=", input.visual.id)
+            .where("sha256", "=", input.visual.sha256)
+            .where("mediaType", "=", visualMediaType)
+            .where("state", "=", "ready")
+            .where("uploaderId", "=", run.requestedBy)
+            .where("messageId", "is", null)
+            .where("requestId", "is", null)
+            .where("expiresAt", ">", new Date())
+            .forNoKeyUpdate()
+            .executeTakeFirstOrThrow()
+        : undefined;
       const row = await transaction
         .insertInto("messages")
         .values({
@@ -124,6 +142,17 @@ export async function publishPersonMessage(
               type: "text",
               text,
             },
+            ...(visual
+              ? [
+                  {
+                    type: "artifact" as const,
+                    artifactId: visual.id,
+                    mediaType: visual.mediaType,
+                    name: visual.name,
+                    sizeBytes: visual.sizeBytes,
+                  },
+                ]
+              : []),
           ]),
           sequence: thread.nextMessageSequence,
         })
@@ -139,6 +168,12 @@ export async function publishPersonMessage(
         })
         .where("id", "=", admission.sourceThreadId)
         .executeTakeFirstOrThrow();
+      if (visual)
+        await transaction
+          .updateTable("attachments")
+          .set({ messageId: row.id, threadId: row.threadId })
+          .where("id", "=", visual.id)
+          .executeTakeFirstOrThrow();
       const message = messageFromRow(row);
       await syncTranscriptMessage(transaction, message.id);
       const unreadDelta =
@@ -155,7 +190,7 @@ export async function publishPersonMessage(
         .executeTakeFirstOrThrow();
       const source = personalTransactionDatabase(transaction);
       const wake = source && messageWakes.get(source);
-      if (wake)
+      if (wake && !visual)
         mutation.reaction(() =>
           wake({
             messageId: message.id,

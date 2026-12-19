@@ -52,6 +52,7 @@ const row = (key: string, page = state.page) =>
   page?.sections.flatMap((s) => s.rows).find((r) => r.key === key);
 const tap = async (key: string, page = state.page) => {
   const r = row(key, page);
+  if (r?.kind === "chips" && r.thing) return act(async () => r.thing!.onOpen());
   if (!r || !(r.kind === "primary" || r.kind === "button" || r.kind === "choice") || r.disabled)
     throw new Error(
       "cannot tap " + key + " in " + page?.sections.flatMap((s) => s.rows.map((r) => r.key)),

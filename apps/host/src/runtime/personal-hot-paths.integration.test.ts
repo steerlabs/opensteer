@@ -345,6 +345,8 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * `isSessionCurrent` instead of re-running 4-query `requireSession` ("home startup": 290 -> 287).
  * Startup and grant reads now identify each server installation separately, with the same statement counts.
  * A tab request's receipt binds its authority as every other receipt does; its insert is one statement still.
+ * The Host settles a delivery lease that runs out while no messaging runtime asks for work, so Home
+ * startup reads once when the next such lease ends ("home startup": 287 -> 288). No other path changes.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",

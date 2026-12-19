@@ -6,7 +6,7 @@
  * Ways this journey can fail, each checked below:
  *  1. An absolute file link replaces the app document, opens a page, or fails
  *     to open the in-app file viewer.
- *  2. A relative file link navigates instead of staying words.
+ *  2. A relative file link leaves the task or fails to open its file viewer.
  *  3. A plain HTTPS click fails to open exactly one tab beside the task
  *     at the exact address, loses the conversation, or opens a device page.
  *  4. A click beside an existing tab loses its covered place's default profile.
@@ -143,23 +143,23 @@ try {
   await check("a relative file link keeps the app on its page", async () => {
     const { document, reply } = await open(storageTaskPath, sourcesReplyText);
     const label = reply.getByText("storage-contract.md", { exact: true });
-    // Bring the reply into view via the stable link text so the unavailable local image
-    // (`![Mount sequence]`) enters near-viewport loading and finishes replacing its
-    // `.asset-image` placeholder with fallback words before scrolling to it.
     await label.scrollIntoViewIfNeeded();
-    await reply.locator(".asset-image").waitFor({ state: "detached" });
-    await reply.getByText("Mount sequence", { exact: true }).scrollIntoViewIfNeeded();
+    await reply.getByRole("button", { name: "Reload Mount sequence", exact: true }).waitFor();
     await page.screenshot({ path: path.join(artifactDirectory, "sources-reply.png") });
-    const isLink = await label.evaluate((element) => element.closest("a") !== null);
+    const isChip = await label.evaluate((element) => element.closest(".ref-chip--file") !== null);
     const before = requests.length;
     const opened = await clickWithoutOpening(page, label);
     const after = await documentState(page, document);
     const navigations = appNavigations(requests.slice(before));
-    const observed = { after, isLink, navigations, opened };
+    const observed = { after, isChip, navigations, opened };
     expectThat(observed, navigations.length === 0, "the click navigated the app's document");
     expectThat(observed, after.sameDocument, "the app document changed");
     expectThat(observed, after.path === storageTaskPath, "the app route changed");
-    expectThat(observed, !isLink && !opened, "a file path was offered as a link");
+    expectThat(observed, isChip && !opened, "the relative path did not open in the app");
+    const viewer = page.locator(".file-viewer");
+    await viewer.waitFor();
+    await page.keyboard.press("Escape");
+    await viewer.waitFor({ state: "detached" });
     return observed;
   });
 
@@ -473,27 +473,24 @@ try {
     return observed;
   });
 
-  await check(
-    "internet images are never fetched; an unavailable image keeps its words",
-    async () => {
-      const before = requests.length;
-      const { reply } = await open(storageTaskPath, sourcesReplyText);
-      const fetched = requests
-        .slice(before)
-        .filter(({ url }) => /mount-sequence|grant-flow/u.test(url));
-      const observed = {
-        fetched,
-        images: await reply.locator("img").count(),
-        nestedLinks: await reply.locator("a a").count(),
-        text: await reply.innerText(),
-      };
-      expectThat(observed, fetched.length === 0, "an agent's image was fetched");
-      expectThat(observed, observed.images === 0, "an agent's image was rendered");
-      expectThat(observed, observed.nestedLinks === 0, "a linked image nests links");
-      expectThat(observed, observed.text.includes("Mount sequence"), "an image lost its words");
-      return observed;
-    },
-  );
+  await check("images wait for consent and unavailable images keep their labels", async () => {
+    const before = requests.length;
+    const { reply } = await open(storageTaskPath, sourcesReplyText);
+    const fetched = requests
+      .slice(before)
+      .filter(({ url }) => /mount-sequence|grant-flow/u.test(url));
+    const observed = {
+      fetched,
+      images: await reply.locator("img").count(),
+      nestedLinks: await reply.locator("a a, a button").count(),
+      text: await reply.innerText(),
+    };
+    expectThat(observed, fetched.length === 0, "an agent's image was fetched");
+    expectThat(observed, observed.images === 0, "an agent's image was rendered");
+    expectThat(observed, observed.nestedLinks === 0, "a linked image nests links");
+    expectThat(observed, observed.text.includes("Mount sequence"), "an image lost its words");
+    return observed;
+  });
   await context.close();
 } catch (error) {
   abort(error);

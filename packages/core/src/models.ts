@@ -152,6 +152,7 @@ export const RunnerCapabilitySchema = z.enum([
   // Takes over Agent home from the Host after a move (a welcome's `agentHomeHandover`) and gives
   // the Host a copy of it (`host.home-files.pack`): a main Runner on its own machine.
   "agent-home-transfer-v1",
+  "task-files-v1",
   // Reports computer power transitions (such as going to sleep) on the primary connection.
   "runner-power-state-v1",
   // Says it was asked to stop (update, quit, restart) before it starts stopping.

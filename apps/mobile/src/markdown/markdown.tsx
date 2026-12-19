@@ -1,5 +1,7 @@
+import { embeddedMediaType } from "@opensteer/shared/transcriptMedia";
+import { TranscriptMedia, ExternalImage } from "./transcript-media.js";
 import { MenuView, type MenuComponentRef } from "../ui/platform-menu.js";
-import { useTranscriptImages } from "@opensteer/client/react";
+import { useTranscriptImages, useTranscriptMedia, useTranscriptRun } from "@opensteer/client/react";
 import { SelectableText } from "@opensteer/mobile-selectable-text";
 import { classifyMarkdownImageSource } from "@opensteer/shared/markdownImages";
 import type { MarkdownProfile } from "@opensteer/shared/personMarkdown";
@@ -25,7 +27,6 @@ import {
 } from "react-native-enriched-markdown";
 import { color, radius, space, type } from "../theme.js";
 import { useConversationLinks, type LinkAction } from "../thread/link-context.js";
-import { CopyMark } from "../ui/copy-mark.js";
 import { monoFontFamily } from "../ui/primitives.js";
 import { AssetImage } from "./asset-image.js";
 import { prepareMarkdown } from "./prepare-markdown.js";
@@ -199,11 +200,12 @@ export const Markdown = memo(function Markdown(props: {
   const selectable = look !== "bubble";
 
   const navigation = useReferenceNavigation();
-  const images = useTranscriptImages();
+  const hasTranscriptImages = useTranscriptImages();
+  const media = useTranscriptMedia();
+  const run = useTranscriptRun();
   const conversationLinks = useConversationLinks();
   const { fontScale } = useWindowDimensions();
 
-  const hasTranscriptImages = images !== null;
   const allowInternalLinks = navigation !== null;
 
   const prepared = useMemo(
@@ -245,18 +247,34 @@ export const Markdown = memo(function Markdown(props: {
   const renderers = useMemo(
     () => ({
       // Code is the native block's: its header, wrap toggle, copy and drawing near the screen only.
-      // A draft is prose rather than code, and the native header's copy cannot be taken off an
-      // excerpt, so those two are drawn here.
-      code: (block: MarkdownCodeBlock) => {
-        const draft = block.language === "draft";
-        if (!draft && !excerpt) return undefined;
-        return (
-          <OwnBlock draft={draft} excerpt={excerpt} selectable={selectable} text={block.code} />
-        );
-      },
+      code: (block: MarkdownCodeBlock) =>
+        excerpt ? (
+          <View style={styles.block}>
+            <CodeLines selectable={selectable} text={block.code} />
+          </View>
+        ) : undefined,
       image: (block: MarkdownImageBlock) => {
         const source = classifyMarkdownImageSource(block.url);
+        if (hasTranscriptImages && source.kind === "remote")
+          return <ExternalImage url={source.url} alt={block.altText} />;
         if (hasTranscriptImages && source.kind === "local") {
+          const mediaType = embeddedMediaType(source.path);
+          if (media && mediaType === "application/pdf" && Platform.OS === "android" && navigation)
+            return (
+              <Text
+                accessibilityRole="link"
+                onPress={() =>
+                  void navigation.ports.openFile({
+                    source: { kind: "path", path: source.path, ...run },
+                  })
+                }
+                style={{ color: color.text }}
+              >
+                {block.altText || source.path}
+              </Text>
+            );
+          if (media && mediaType)
+            return <TranscriptMedia source={source.path} title={block.altText || "Media"} />;
           return <AssetImage alt={block.altText} path={source.path} />;
         }
         return (
@@ -276,7 +294,7 @@ export const Markdown = memo(function Markdown(props: {
         );
       },
     }),
-    [excerpt, hasTranscriptImages, look, selectable],
+    [excerpt, hasTranscriptImages, look, selectable, media, navigation, run],
   );
 
   // Android link long-press menu: lazily mounted only while open.
@@ -382,40 +400,6 @@ export function CodeLines(props: {
 }
 
 /**
- * A fence the native code block cannot stand for. A draft is words a person
- * will send as their own, so it reads as words and wraps, its copy mark in the
- * corner because the column leaves no gutter. An excerpt, draft or code, has no
- * copy at all.
- */
-function OwnBlock(props: {
-  readonly draft: boolean;
-  readonly excerpt: boolean;
-  readonly selectable: boolean;
-  readonly text: string;
-}): ReactNode {
-  return (
-    <View style={styles.block}>
-      {props.draft ? (
-        <SelectableText
-          selectable={props.selectable}
-          selectionColor={color.selectionHighlight}
-          style={styles.draftText}
-        >
-          {props.text}
-        </SelectableText>
-      ) : (
-        <CodeLines selectable={props.selectable} text={props.text} />
-      )}
-      {props.excerpt ? null : (
-        <View style={styles.blockCopy}>
-          <CopyMark accessibilityLabel="Copy draft" text={props.text} />
-        </View>
-      )}
-    </View>
-  );
-}
-
-/**
  * Prose with no Markdown in it at all, drawn in the same type as a paragraph;
  * `reply` is a bubble's words on Opensteer's side, held rather than selected.
  */
@@ -447,16 +431,6 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     overflow: "hidden",
   },
-  blockCopy: {
-    alignItems: "center",
-    backgroundColor: color.surfaceElevated,
-    height: 38,
-    justifyContent: "center",
-    position: "absolute",
-    right: 0,
-    top: 0,
-    width: 38,
-  },
   bubbleText: { ...type.bubble, color: color.text },
   codeScroll: { maxHeight: 320 },
   codeText: {
@@ -465,13 +439,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 18,
     paddingHorizontal: space[12],
-    paddingVertical: space[10],
-  },
-  draftText: {
-    ...type.reading,
-    color: color.text,
-    paddingLeft: space[12],
-    paddingRight: 42,
     paddingVertical: space[10],
   },
   markdownContainer: { flexShrink: 1, minWidth: 0 },

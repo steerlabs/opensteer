@@ -1,5 +1,6 @@
 import { appIdFromAppHost, isAppNavigation, isAppOriginUrl } from "@opensteer/shared/appFrame";
 import { isDesktopUiOrigin } from "@opensteer/protocol/desktop";
+import { isPdfViewerOrigin, isPdfViewerUrl } from "../browser/extensions/pdf-viewer.js";
 import { desktopUrlOrigin } from "./app-protocol.js";
 import { isPublishedAppUrl } from "./published-app-protocol.js";
 
@@ -182,6 +183,22 @@ export class DesktopAppOriginPolicy {
     if (frame?.resourceType === "subFrame" && this.isAttachedApp(value)) return true;
     if (frame?.resourceType === "mainFrame") return false;
     const source = frame?.initiatorOrigin ?? frame?.url;
+    // Electron renders a PDF through Chromium's own component extension.
+    // Only its embedded viewer and its own resources are part of the UI.
+    if (
+      frame?.resourceType === "subFrame" &&
+      url.protocol === "chrome-extension:" &&
+      url.pathname === "/index.html" &&
+      isPdfViewerUrl(value)
+    )
+      return true;
+    if (
+      frame &&
+      frame.resourceType !== "subFrame" &&
+      isPdfViewerOrigin(source) &&
+      (isPdfViewerUrl(value) || value.startsWith("chrome://resources/"))
+    )
+      return true;
     if (frame?.windowId !== undefined) {
       const id = frame.windowId;
       const initiator = source ? parseUrl(source) : null;
@@ -209,6 +226,13 @@ export class DesktopAppOriginPolicy {
       frame &&
       isPublishedAppUrl(frame.url) &&
       ["script", "stylesheet", "image", "font", "media"].includes(frame.resourceType)
+    )
+      return true;
+    if (
+      url.protocol === "https:" &&
+      frame?.resourceType === "image" &&
+      source &&
+      this.isUiOrigin(source)
     )
       return true;
     if (url.protocol === "blob:") {

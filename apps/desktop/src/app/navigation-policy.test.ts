@@ -286,3 +286,27 @@ it("admits one browser frame origin per lease for that window, its door redirect
   policy.clearBrowserOrigins(17);
   expect(policy.allowsNetworkRequest(entry, ui)).toBe(false);
 });
+
+it("allows Chromium's embedded PDF viewer and only its own internal resources", () => {
+  const policy = new DesktopAppOriginPolicy();
+  const viewer = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai";
+  const frame = { url: "about:blank", resourceType: "subFrame" };
+  const script = { ...frame, resourceType: "script", initiatorOrigin: viewer };
+  expect(policy.allowsNetworkRequest(viewer + "/index.html", frame)).toBe(true);
+  expect(
+    policy.allowsNetworkRequest(viewer + "/index.html", { ...frame, resourceType: "mainFrame" }),
+  ).toBe(false);
+  expect(
+    policy.allowsNetworkRequest(
+      "chrome-extension://abcdefghijklmnopabcdefghijklmnop/index.html",
+      frame,
+    ),
+  ).toBe(false);
+  for (const path of [viewer + "/main.js", "chrome://resources/js/assert.js"]) {
+    expect(policy.allowsNetworkRequest(path, script)).toBe(true);
+    expect(
+      policy.allowsNetworkRequest(path, { ...script, initiatorOrigin: "app://opensteer" }),
+    ).toBe(false);
+  }
+  expect(policy.allowsNetworkRequest("chrome://settings/", script)).toBe(false);
+});

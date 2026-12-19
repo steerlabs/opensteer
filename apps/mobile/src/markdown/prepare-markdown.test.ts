@@ -22,21 +22,20 @@ describe("prepareMarkdown", () => {
     expect(result.markdown).not.toContain("opensteer:thr_123");
   });
 
-  it("rewrites remote images to plain words and never leaves remote image markdown", () => {
+  it("isolates remote images for the opt-in renderer", () => {
     const result = prepareMarkdown(
       "Look ![a chart](https://a.co/chart.png) and ![](https://b.co/x.png)",
       defaults,
     );
-    expect(result.markdown).toBe("Look a chart and https://b.co/x.png");
-    expect(result.markdown).not.toContain("![");
+    expect(result.markdown).toContain("\n\n![a chart](https://a.co/chart.png)\n\n");
   });
 
-  it("resolves reference links and turns referenced remote images into plain words", () => {
+  it("resolves reference links and keeps referenced images behind the same renderer", () => {
     const result = prepareMarkdown(
       "[docs][ref] ![a chart][img]\n\n[ref]: https://a.co/x\n[img]: https://a.co/c.png",
       defaults,
     );
-    expect(result.markdown).toBe("[docs](https://a.co/x) a chart");
+    expect(result.markdown).toContain("![a chart](https://a.co/c.png)");
     expect(result.links).toEqual([{ label: "docs", url: "https://a.co/x" }]);
   });
 
@@ -119,7 +118,7 @@ describe("prepareMarkdown", () => {
 
     // CommonMark indented code cannot interrupt a paragraph; 4 spaces on line 2 is prose.
     const continuation = prepareMarkdown("Hello\n    ![a chart](https://a.co/chart.png)", defaults);
-    expect(continuation.markdown).toBe("Hello\n    a chart");
+    expect(continuation.markdown).toContain("\n\n![a chart](https://a.co/chart.png)");
     expect(continuation.links).toEqual([]);
   });
 

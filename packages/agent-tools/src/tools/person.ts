@@ -109,9 +109,7 @@ export const ask_person = defineAgentTool({
       .min(1)
       .max(requestTextMaxLength)
       .optional()
-      .describe(
-        "Markdown above the questions. The work comes first: words the person would send go in a draft fence exactly as they would go out, then at most two short sentences the decision needs. IDs, timestamps and how the work got here add nothing.",
-      ),
+      .describe("Markdown shown above the questions"),
     questions: z.array(AskPersonQuestionSchema).min(1).max(askPersonQuestionLimit),
     taskId: directInput.taskId,
     operationKey: OperationKeySchema.optional(),

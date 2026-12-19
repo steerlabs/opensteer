@@ -1,6 +1,7 @@
 import {
   allTools,
   decideAccess,
+  readOnlyTools,
   desktopAppKey,
   deviceReachRule,
   deviceThingDecision,
@@ -19,6 +20,7 @@ import {
   computerUseView,
   deviceAccessRows,
   deviceAccessView,
+  devicePluginsView,
   filesView,
   previewAccessChange,
   setupAccessChanges,
@@ -59,7 +61,7 @@ describe("Devices", () => {
     expect(page.rows.map((r) => [r.title, r.summary])).toEqual([
       ["Computer Use", "All apps"],
       ["Files and commands", "Always on"],
-      ["Plugins", "4"],
+      ["Plugins", "2 of 4 allowed"],
     ]);
     expect(page.rows[0]?.detail).toBe("2 apps set differently");
     expect(page.rows[1]?.destination).toBeNull();
@@ -113,43 +115,125 @@ describe("Devices", () => {
     });
     expect(filesView(phone, studio.name)).toBeNull();
     expect(deviceAccessView(view, { ...phone, screen: null }).rows).toHaveLength(1);
-    const cloud = deviceAccessView(view, { ...studio, platform: "cloud", apps: null, plugins: [] });
+    const cloud = deviceAccessView(
+      { ...view, plugins: [] },
+      { ...studio, platform: "cloud", apps: null, plugins: [] },
+    );
     expect(cloud).toMatchObject({
       cloud: true,
       preset: null,
       rows: [{ summary: "Always on", destination: null }],
     });
   });
-  it("lists installed server plugins on a device alongside built-in plugins", () => {
-    const withInstalled: AccessView = {
+});
+describe("A device’s plugins", () => {
+  /** The MacBook with `count` plugins of the person's own beside the four it comes with. */
+  function withInstalled(count: number): AccessView {
+    return {
       ...view,
       plugins: [
         ...view.plugins,
-        {
-          pluginId: "plg_notes_search",
-          name: "Notes Search",
+        ...Array.from({ length: count }, (_, i) => ({
+          pluginId: `plg_${i}`,
+          name: `Page ${i}`,
           icon: null,
           fromDevice: false,
           revision: "1",
-          tools: null,
+          tools: [{ name: "search_notes", title: "Look through notes", readOnly: true }],
           sources: [
             {
               name: air.name,
-              source: { kind: "device", deviceId: air.deviceId },
-              grantTarget: { kind: "installed", pluginId: "plg_notes_search" },
-              decision: "allow",
+              source: { kind: "device" as const, deviceId },
+              grantTarget: { kind: "installed" as const, pluginId: `plg_${i}` },
+              decision: "allow" as const,
               own: null,
               tools: allTools,
               needs: null,
               agents: [],
             },
           ],
-        },
+        })),
       ],
     };
-    const row = deviceAccessView(withInstalled, air).rows.find((r) => r.title === "Plugins");
-    expect(row).toMatchObject({ summary: "5" });
-    expect(row?.detail).toContain("Notes Search");
+  }
+  const summed = (current: AccessView) => {
+    const row = deviceAccessView(
+      current,
+      current.devices.find((d) => d.deviceId === deviceId)!,
+    ).rows.find((r) => r.title === "Plugins")!;
+    return [row.summary, row.detail];
+  };
+  const choose = (current: AccessView, title: string, rule: AccessDecision) => {
+    const row = devicePluginsView(current, current.devices[1]!)
+      .groups.flatMap((g) => g.rows)
+      .find((r) => r.title === title)!;
+    return previewAccessChange(current, row.change(rule));
+  };
+  it("says what holds in one line, however many there are", () => {
+    const usual = "Use apps and accounts";
+    let current = withInstalled(21);
+    expect(summed(current)).toEqual(["All 25 allowed", usual]);
+    current = choose(current, "Messages", "ask");
+    expect(summed(current)).toEqual(["24 of 25 allowed", "1 asks first"]);
+    current = choose(choose(current, "Page 3", "refuse"), "Calendar", "ask");
+    expect(summed(current)).toEqual(["22 of 25 allowed", "2 ask first, 1 not allowed"]);
+    const off = previewAccessChange(current, { kind: "device", deviceId, access: "none" });
+    expect(summed(off)).toEqual(["Don’t allow", usual]);
+    const asking = previewAccessChange(view, { kind: "device", deviceId, access: "ask" });
+    expect(summed(asking)).toEqual(["Ask first", usual]);
+    const one = { ...view, plugins: view.plugins.filter((p) => p.name === "Calendar") };
+    expect(summed(one)).toEqual(["Allow", usual]);
+  });
+  it("groups what came with the device and what was installed, and searches names and tools", () => {
+    const current = withInstalled(21);
+    const titles = (query?: string) =>
+      devicePluginsView(current, air, query).groups.map((g) => [g.title, g.rows.length]);
+    expect(titles()).toEqual([
+      ["Comes with this Mac", 4],
+      ["Installed by you", 21],
+    ]);
+    expect(titles(" CALENDAR ")).toEqual([["Comes with this Mac", 1]]);
+    expect(titles("look through")).toEqual([["Installed by you", 21]]);
+    const none = devicePluginsView(current, air, "nothing like it");
+    expect(none).toMatchObject({
+      groups: [],
+      empty: "No plugins match your search.",
+      // The search narrows the rows, never what the device is said to allow.
+      total: 25,
+      summary: "All 25 allowed",
+      search: "Search 25 plugins",
+    });
+    expect(devicePluginsView(view, air)).toMatchObject({ total: 4, search: null, empty: null });
+    expect(devicePluginsView({ ...view, plugins: [] }, air).empty).toBe("No plugins yet.");
+  });
+  it("follows the device for what came with it, and keeps an installed plugin’s own choice", () => {
+    const current = withInstalled(1);
+    const rows = devicePluginsView(current, air).groups.flatMap((g) => g.rows);
+    expect(rows.find((r) => r.title === "Calendar")!.change("allow")).toMatchObject({ rule: null });
+    expect(rows.find((r) => r.title === "Page 0")!.change("allow")).toMatchObject({
+      rule: "allow",
+      source: { kind: "device", deviceId },
+    });
+  });
+  it("names a tool limit only where there is one, and offers no choice on a device that is off", () => {
+    const limited = previewAccessChange(view, {
+      kind: "plugin",
+      pluginId: "apple-calendar",
+      source: { kind: "device", deviceId },
+      tools: readOnlyTools,
+    });
+    const details = (current: AccessView) =>
+      devicePluginsView(current, current.devices[1]!).groups[0]!.rows.map((r) => r.detail);
+    expect(details(view)).toEqual([null, null, null, null]);
+    expect(details(limited)).toEqual(["Read-only tools", null, null, null]);
+    const off = previewAccessChange(limited, { kind: "device", deviceId, access: "none" });
+    const page = devicePluginsView(off, off.devices[1]!);
+    expect(page.note).toContain("No access");
+    expect(page.groups[0]!.rows[0]).toMatchObject({
+      decision: "refuse",
+      detail: null,
+      choices: [],
+    });
   });
 });
 describe("Computer Use", () => {

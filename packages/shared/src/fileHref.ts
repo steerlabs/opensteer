@@ -11,10 +11,15 @@ export function isNetworkPath(path: string): boolean {
 }
 
 const controls = /\p{Cc}/u;
-const absolute = (path: string): boolean =>
+const filePath = (path: string): boolean =>
   !controls.test(path) &&
   !isNetworkPath(path) &&
-  (path.startsWith("/") || /^[a-z]:[\\/]/iu.test(path));
+  (path.startsWith("/") ||
+    /^[a-z]:[\\/]/iu.test(path) ||
+    (path !== "" &&
+      !/^[?#\\]|^[a-z][a-z\d+.-]*:/iu.test(path) &&
+      !path.split(/[\\/]/u).includes("..") &&
+      (/[\\/]/u.test(path) || /^[^?#]+\.[a-z0-9]+$/iu.test(path))));
 const positive = (value: number): boolean => Number.isSafeInteger(value) && value > 0;
 
 /** Position syntax is split before the filename is decoded, exactly once. */
@@ -28,7 +33,7 @@ export function parseFileHref(href: string): FileLinkTarget | null {
   } catch {
     return null;
   }
-  if (!absolute(path)) return null;
+  if (!filePath(path)) return null;
   if (!position) return { path };
   const line = Number(position[1] ?? position[4] ?? position[5]);
   const column = position[2] ?? position[6];
@@ -50,7 +55,7 @@ export function parseFileHref(href: string): FileLinkTarget | null {
 export function fileHref(target: FileLinkTarget): string {
   const { path, line, column, endLine } = target;
   if (
-    !absolute(path) ||
+    !filePath(path) ||
     (line !== undefined && !positive(line)) ||
     (column !== undefined && (line === undefined || !positive(column))) ||
     (endLine !== undefined &&

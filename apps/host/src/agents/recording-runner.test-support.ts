@@ -160,7 +160,7 @@ export async function startRunner(
 }
 
 /** An engine that answers each message and records what its session was started with. */
-function recordingDriver(
+export function recordingDriver(
   contexts: HarnessSessionContext[],
   onExecute?: (context: HarnessSessionContext) => Promise<void>,
 ): HarnessDriver {

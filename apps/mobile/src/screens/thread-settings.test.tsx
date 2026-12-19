@@ -52,8 +52,24 @@ import {
 // readiness or access declarations, and access must precede execution.
 describe("Expo engine/account/model journeys", () => {
   const fixture = new MockHostClient({ automations: "absent", latencyMs: 0 });
-  const base = fixture.getSnapshot();
+  const rawBase = fixture.getSnapshot();
   fixture.dispose();
+  // Narrow the fixture's Cursor driver to three access modes (omitting "auto") so
+  // these mobile tests continue exercising unsupported-access-mode enforcement.
+  const base: HostSnapshot = {
+    ...rawBase,
+    environments: rawBase.environments.map((environment) => ({
+      ...environment,
+      harnessDrivers: environment.harnessDrivers.map((driver) =>
+        driver.driverKind === "cursor" && "accessModes" in driver && driver.accessModes
+          ? {
+              ...driver,
+              accessModes: driver.accessModes.filter((mode) => mode !== "auto"),
+            }
+          : driver,
+      ),
+    })),
+  };
   const placements = threadPlacementOptions(base.environments, base.harnesses);
   const codex = placements.find((p) => p.available && p.driverKind === "codex")!;
   const second = placements.find(

@@ -1079,6 +1079,8 @@ export interface RunAttemptTable {
   startedAt: Timestamp;
   supersededAt: NullableTimestamp;
   supersededBy: RunAttemptId | null;
+  /** Absolute Agent home on the runner at dispatch. Null for an away workspace. */
+  agentHomePath: Generated<string | null>;
   /** The binding this attempt last executed under, once dispatched. */
   bindingGeneration: number | null;
   runnerId: RunnerId | null;

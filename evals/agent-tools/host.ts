@@ -158,6 +158,8 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
     opensteer_subagent_stop: async () => unavailable(),
     ask_person: async () => unavailable(),
     send_to_person: async () => unavailable(),
+    html_preview: async () => unavailable(),
+    html_render: async () => unavailable(),
     show_to_person: async () => unavailable(),
     opensteer_request_list: async () => unavailable(),
     opensteer_request_read: async () => unavailable(),

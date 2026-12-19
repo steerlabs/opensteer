@@ -29,7 +29,7 @@ import { ShellContext } from "../app-shell.js";
 import { AccessEditor, type Editor } from "./editor.js";
 import { DeviceRules, ComputerRules, FileRules } from "./device.js";
 import { AgentRules } from "./agent.js";
-import { PluginRules, PluginRulesList } from "./plugins.js";
+import { DevicePluginRules, PluginRules, PluginRulesList } from "./plugins.js";
 import { AlreadyOn, applySetupRules } from "./setup.js";
 import * as here from "../computers/here.js";
 import { searchSettings } from "../settings/settings-search.js";
@@ -159,6 +159,27 @@ it("shows only exceptions on Computer Use and lets the person remove one", async
   expect(
     (await client.getAccess()).devices.find((d) => d.main)?.apps?.set.map((a) => a.app.displayName),
   ).not.toContain("Slack");
+});
+it("changes a plugin from a device’s list, beside the link that opens it", async () => {
+  start();
+  await edit((editor) => <DevicePluginRules editor={editor} device={air(editor.view)} />);
+  await wait("Comes with this Mac");
+  const choice = () => document.querySelector<HTMLSelectElement>('select[aria-label="Calendar"]')!;
+  expect(choice().closest("a")).toBeNull();
+  expect(choice().parentElement!.querySelector("a")!.getAttribute("href")).toContain(
+    "apple-calendar?device=" + macBook,
+  );
+  expect(choice().classList).toContain("settings-select--quiet");
+  await act(async () => {
+    choice().value = "ask";
+    choice().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await vi.waitFor(() => expect(choice()).toMatchObject({ value: "ask", disabled: false }));
+  expect(choice().classList).not.toContain("settings-select--quiet");
+  const calendar = (await client.getAccess()).plugins.find((p) => p.name === "Calendar")!;
+  expect(
+    calendar.sources.find((s) => s.source.kind === "device" && s.source.deviceId === macBook),
+  ).toMatchObject({ decision: "ask", own: "ask" });
 });
 it("adds local folders with the desktop picker, rejects overlap, and hides Run tasks here", async () => {
   start();

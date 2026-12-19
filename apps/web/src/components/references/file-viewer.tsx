@@ -1,3 +1,5 @@
+import { isPlayableMedia } from "@opensteer/shared/transcriptMedia";
+import { TranscriptMedia } from "../transcript-media.js";
 import { fileDeviceUpdateMessage } from "@opensteer/client/host";
 import {
   useEffect,
@@ -220,6 +222,15 @@ function FileBody({
     );
   switch (state.status) {
     case "unavailable":
+      if (state.offline)
+        return (
+          <ViewerState
+            title="Computer offline"
+            body="Reconnect the computer that holds this file."
+            icon="help-circle"
+            action={<RetryButton retry={retry} />}
+          />
+        );
       return <Unavailable />;
     case "update-required":
       return (
@@ -256,6 +267,17 @@ function FileBody({
             ) : null}
             <TextLines input={input} text={preview.text} />
           </>
+        );
+      if (isPlayableMedia(state.mediaType) && client.getSnapshot().transcriptMediaAvailable)
+        return (
+          <TranscriptImageContext value={{ client, threadId }}>
+            <TranscriptMedia
+              onStale={retry}
+              source={input.source}
+              title={name}
+              revision={state.resource.revision}
+            />
+          </TranscriptImageContext>
         );
       if (preview.kind === "image")
         return (

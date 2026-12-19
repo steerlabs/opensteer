@@ -1,3 +1,4 @@
+import { isNetworkPath } from "@opensteer/shared/fileHref";
 import { mkdir, realpath, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
@@ -12,7 +13,7 @@ import { ensurePrivateDirectory, readBoundedRegularFile } from "@opensteer/share
 /** Runner-private directory for temporary per-session instructions files (swept at startup). */
 export const runInstructionsDirectoryName = "run-instructions";
 
-function isOutsideRoot(rel: string): boolean {
+export function isOutsideRoot(rel: string): boolean {
   return rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../") || isAbsolute(rel);
 }
 
@@ -188,7 +189,7 @@ export class AgentHomeManager implements AgentHomeAccess {
       const path = await this.#away();
       input.signal.throwIfAborted();
       const workingDirectory = input.taskFolder
-        ? await resolveAwayTaskFolder(input.taskFolder, input.signal)
+        ? await resolveTaskFolder(null, input.taskFolder, input.signal)
         : path;
       const homeInstructions =
         workspace.instructions === null
@@ -219,7 +220,7 @@ export class AgentHomeManager implements AgentHomeAccess {
       };
     }
     const workingDirectory = input.taskFolder
-      ? await resolveTaskFolder(path, input.taskFolder, input.signal)
+      ? await resolveTaskFolder(path, input.taskFolder, input.signal, { createMissing: true })
       : path;
     input.signal.throwIfAborted();
     const homeRead = await readInstructions(path, "Agent home");
@@ -293,26 +294,33 @@ export class AgentHomeManager implements AgentHomeAccess {
   }
 }
 
-async function resolveTaskFolder(
-  home: string,
+/** Resolve the same authorized working folder at startup and when reopening a file.
+ * Only starting a task may create a missing subfolder of Agent home. */
+export async function resolveTaskFolder(
+  home: string | null,
   taskFolder: string,
   signal: AbortSignal,
+  options: { createMissing?: boolean } = {},
 ): Promise<string> {
   signal.throwIfAborted();
   const normalized = normalizeThreadFolder(taskFolder);
-  if (!normalized) throw new Error(`Task folder "${taskFolder}" is not a valid path`);
-  const absolute = isAbsoluteThreadFolder(normalized);
-  const candidate = absolute ? normalized : join(home, normalized);
-  const relFromHome = relative(home, candidate);
-  const insideHome = !isOutsideRoot(relFromHome);
-
-  if (!absolute || insideHome) {
-    // Subfolders inside Agent home are auto-created on first run, after verifying
-    // no existing ancestor symlinks outside Agent home.
-    await assertExistingAncestorInside(home, candidate);
-    signal.throwIfAborted();
-    await mkdir(candidate, { recursive: true });
-    signal.throwIfAborted();
+  if (
+    !normalized ||
+    isNetworkPath(taskFolder) ||
+    isAbsoluteThreadFolder(normalized) !== isAbsolute(normalized)
+  )
+    throw new Error(`Task folder ${taskFolder} is not a valid path`);
+  const absolute = isAbsolute(normalized);
+  if (!absolute && !home)
+    throw new Error("A folder given by a relative path works only on the main computer");
+  const candidate = absolute ? normalized : join(home!, normalized);
+  if (home && (!absolute || !isOutsideRoot(relative(home, candidate)))) {
+    if (options.createMissing) {
+      await assertExistingAncestorInside(home, candidate);
+      signal.throwIfAborted();
+      await mkdir(candidate, { recursive: true });
+      signal.throwIfAborted();
+    }
     const canonical = await realpath(candidate);
     const canonicalRel = relative(home, canonical);
     if (isOutsideRoot(canonicalRel)) {
@@ -365,23 +373,6 @@ async function assertCanonicalAncestors(path: string): Promise<void> {
   if (canonical === null) return assertCanonicalAncestors(dirname(path));
   if (canonical !== path)
     throw new Error(`Agent home path ${path} now resolves to ${canonical}. Restore it.`);
-}
-
-async function resolveAwayTaskFolder(taskFolder: string, signal: AbortSignal): Promise<string> {
-  signal.throwIfAborted();
-  const normalized = normalizeThreadFolder(taskFolder);
-  if (!normalized) throw new Error(`Task folder "${taskFolder}" is not a valid path`);
-  if (!isAbsoluteThreadFolder(normalized)) {
-    throw new Error("A folder given by a relative path works only on the main computer");
-  }
-  const canonical = await realpath(normalized).catch((cause: unknown) => {
-    throw new Error(`Task folder ${normalized} does not exist`, { cause });
-  });
-  signal.throwIfAborted();
-  if (!(await stat(canonical)).isDirectory()) {
-    throw new Error(`Task folder ${normalized} is not a directory`);
-  }
-  return canonical;
 }
 
 /** `root` is canonical Agent home or canonical task folder. */

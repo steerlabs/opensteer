@@ -15,6 +15,7 @@ vi.mock("@expo/ui/swift-ui", () => {
       label,
       modifiers,
       onPress,
+      onSelectionChange,
       allowsFullSwipe,
       systemImage,
     }: {
@@ -22,6 +23,7 @@ vi.mock("@expo/ui/swift-ui", () => {
       label?: string;
       modifiers?: readonly unknown[];
       onPress?: () => void;
+      onSelectionChange?: (value: string) => void;
       allowsFullSwipe?: boolean;
       systemImage?: string;
     }) => (
@@ -32,6 +34,9 @@ vi.mock("@expo/ui/swift-ui", () => {
         data-system-image={systemImage}
       >
         {onPress ? <button onClick={onPress}>{label}</button> : label}
+        {onSelectionChange ? (
+          <input onInput={(event) => onSelectionChange(event.currentTarget.value)} />
+        ) : null}
         {children}
       </div>
     );
@@ -88,10 +93,13 @@ vi.mock("@expo/ui/swift-ui/modifiers", () => ({
   textSelection: (value: boolean) => ({ textSelection: value }),
   tint: () => ({}),
   disabled: () => ({}),
+  fixedSize: () => ({}),
   frame: () => ({}),
+  labelsHidden: () => ({ labelsHidden: true }),
   navigationTitle: () => ({}),
+  onTapGesture: () => ({}),
   tag: () => ({}),
-  pickerStyle: () => ({}),
+  pickerStyle: (style: string) => ({ pickerStyle: style }),
   searchable: (_query: unknown, options: { onChange: (value: string) => void }) => {
     state.search = options;
     return {};
@@ -406,6 +414,69 @@ it("announces expanded plugin sources as buttons, with the current decision", as
     });
     await act(async () => button.querySelector("button")!.click());
     expect(press).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("opens a thing from its name and changes its choice from a menu beside it", async () => {
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  const open = vi.fn();
+  const change = vi.fn();
+  try {
+    await act(async () =>
+      root.render(
+        <NativeSettingsPage
+          sections={[
+            {
+              key: "plugins",
+              title: "Installed by you",
+              rows: [
+                {
+                  key: "recipes",
+                  kind: "chips",
+                  label: "Recipe Box",
+                  value: "allow",
+                  choices: [
+                    { value: "allow", label: "Allow" },
+                    { value: "ask", label: "Ask first" },
+                    { value: "refuse", label: "Don’t allow" },
+                  ],
+                  onChange: change,
+                  thing: {
+                    mark: { definitionId: "recipes", name: "Recipe Box" },
+                    detail: "Needs setup",
+                    quiet: true,
+                    onOpen: open,
+                  },
+                },
+              ],
+            },
+          ]}
+        />,
+      ),
+    );
+    const button = element.querySelector('[data-native="Button"]')!;
+    expect(element.querySelector('[data-mark="recipes"]')).not.toBeNull();
+    expect(button.textContent).toContain("Recipe Box");
+    expect(button.textContent).toContain("Needs setup");
+    const picker = element.querySelector('[data-native="Picker"]')!;
+    expect(button.contains(picker)).toBe(false);
+    // Three choices are a menu here, whose name VoiceOver reads though the row already shows it.
+    const modifiers = JSON.parse(picker.getAttribute("data-modifiers")!);
+    expect(modifiers).toContainEqual({ pickerStyle: "menu" });
+    expect(modifiers).toContainEqual({ labelsHidden: true });
+    expect(picker.textContent).toContain("Recipe Box");
+
+    await act(async () => button.querySelector("button")!.click());
+    expect(open).toHaveBeenCalledOnce();
+    expect(change).not.toHaveBeenCalled();
+    const input = picker.querySelector("input")!;
+    input.value = "ask";
+    await act(async () => void input.dispatchEvent(new Event("input", { bubbles: true })));
+    expect(change).toHaveBeenCalledExactlyOnceWith("ask");
+    expect(open).toHaveBeenCalledOnce();
   } finally {
     act(() => root.unmount());
   }

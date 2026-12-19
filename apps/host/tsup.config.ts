@@ -25,6 +25,8 @@ export default defineConfig((options) => {
       ...hostProcessEntries.processes,
     },
     external: [
+      // Chromium launch resolves browser metadata and resources beside its installed package.
+      "playwright-core",
       // Native image decoder selects platform binaries at runtime.
       "sharp",
       // Selects its platform binary from a package at runtime.

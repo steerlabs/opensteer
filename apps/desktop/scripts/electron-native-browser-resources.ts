@@ -14,6 +14,7 @@ import {
   stageNativeFsHelper,
   stageNodeService,
   stagePluginRuntime,
+  stageVisualRuntime,
 } from "./build-personal-runtime.js";
 import { personalRuntimeLayout } from "./personal-runtime-layout.js";
 import { hostProcessEntries } from "../../host/src/process-entries.js";
@@ -135,7 +136,14 @@ await upsertArtifact(
 
 // Stage the plugin runtime externals (`ws`, `workerd`, `typescript-5`, `@alchemy.run/cloudflare-runtime`)
 // and the Host's plugin framework bridge so an older native seed can boot the current Host.
-const pluginModuleRoots = ["workerd", "@cloudflare", "typescript-5", "ws", "@alchemy.run"];
+const pluginModuleRoots = [
+  "playwright-core",
+  "workerd",
+  "@cloudflare",
+  "typescript-5",
+  "ws",
+  "@alchemy.run",
+];
 for (const pkg of pluginModuleRoots) {
   const prefix = `${personalRuntimeLayout.serviceModules}/${pkg}`;
   await rm(path.join(release, ...prefix.split("/")), { recursive: true, force: true });
@@ -143,6 +151,8 @@ for (const pkg of pluginModuleRoots) {
     (file) => file.path !== prefix && !file.path.startsWith(`${prefix}/`),
   );
 }
+for (const artifact of await stageVisualRuntime(release, manifest.operatingSystem))
+  await upsertArtifact(artifact);
 for (const artifact of await stagePluginRuntime(
   release,
   manifest.operatingSystem,

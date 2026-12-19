@@ -25,8 +25,10 @@ export class MessagingModule {
   constructor(adapters: readonly ChannelAdapter[]) {
     this.#adapters = new ChannelAdapterRegistry(adapters);
     const host = new RoutedChannelHostClient(this.#router);
-    this.#connections = new ChannelConnectionSupervisor(host, this.#adapters);
-    this.#worker = new ChannelDeliveryWorker(host, this.#adapters);
+    this.#worker = new ChannelDeliveryWorker(host, this.#adapters, { active: false });
+    this.#connections = new ChannelConnectionSupervisor(host, this.#adapters, {
+      onAssignedConnectionsChanged: (hasConnections) => this.#worker.setActive(hasConnections),
+    });
     this.#router.setHandler((request, context) => this.#connections.handle(request, context));
     this.#worker.start();
   }

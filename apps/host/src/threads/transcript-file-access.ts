@@ -1,3 +1,6 @@
+import { executionEnvironmentAdmitted } from "@opensteer/database";
+import { sql } from "kysely";
+import { embeddedMediaType } from "@opensteer/shared/transcriptMedia";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,12 +9,14 @@ import {
   attachmentMaxBytes,
   type ExecutionNodeId,
   type RunnerId,
+  type RunId,
   type ThreadId,
   type ToolOutputImage,
   type UserId,
 } from "@opensteer/core";
 import {
   type FileResource,
+  type HomeFileRootKind,
   type FileSource,
   transcriptFileContentMaxBytes,
 } from "@opensteer/protocol";
@@ -36,6 +41,82 @@ export type ResolvedTranscriptFile = {
   sizeBytes: number;
   mediaType: string;
 };
+type TaskPlacement = {
+  computerId: RunnerId;
+  root?: Extract<HomeFileRootKind, { kind: "task" }>;
+  movedFrom?: string;
+};
+
+/** Translate only descendants of the former Agent home, using its OS's path rules. */
+function homeRelativePath(home: string, file: string): string | null {
+  const paths = home.startsWith("/") ? path.posix : path.win32;
+  if (
+    !paths.isAbsolute(file) ||
+    file.startsWith("/") !== home.startsWith("/") ||
+    isNetworkPath(file) ||
+    file.split(/[/\\]/u).includes("..")
+  )
+    return null;
+  const rel = paths.relative(home, file);
+  if (rel === ".." || rel.startsWith(".." + paths.sep) || paths.isAbsolute(rel)) return null;
+  return rel.split(paths.sep).join("/");
+}
+
+/** Derive both machine and folder from stored execution state, never from a client-supplied path. */
+export async function transcriptTaskRoot(
+  database: Kysely<DatabaseSchema>,
+  context: FileContext,
+  runId: RunId,
+): Promise<TaskPlacement | null> {
+  if (!context.threadId) return null;
+  const row = await database
+    .selectFrom("runs")
+    .innerJoin("threads", "threads.id", "runs.threadId")
+    .innerJoin("executionEnvironments", "executionEnvironments.id", "runs.environmentId")
+    .innerJoin("runAttempts", "runAttempts.runId", "runs.id")
+    .innerJoin("personalSettings", "personalSettings.ownerId", "runs.requestedBy")
+    .where("personalSettings.agentHomeRebind", "=", false)
+    .where("runs.id", "=", runId)
+    .where("runs.threadId", "=", context.threadId)
+    .where("runs.requestedBy", "=", context.userId)
+    .where("runAttempts.status", "=", "current")
+    .whereRef("runAttempts.runnerId", "=", "executionEnvironments.runnerId")
+    .where("runs.connectionId", "is", null)
+    .where(executionEnvironmentAdmitted(sql.ref("runs.environmentId"), context.userId))
+    .select([
+      "threads.folder",
+      "runAttempts.runnerId",
+      "runAttempts.agentHomePath as dispatchHome",
+      "personalSettings.agentHomeComputerId",
+      "personalSettings.agentHomePath",
+    ])
+    .executeTakeFirst();
+  if (!row?.runnerId) return null;
+
+  // Agent home travels with Home. An away workspace and a project outside
+  // Agent home stay on their original computer, even if the two swap roles.
+  const movedFrom =
+    row.dispatchHome &&
+    (row.runnerId !== row.agentHomeComputerId || row.dispatchHome !== row.agentHomePath)
+      ? row.dispatchHome
+      : undefined;
+  let folder = row.folder;
+  let useHome = row.dispatchHome !== null;
+  if (movedFrom && folder && isAbsoluteAnyPlatform(folder)) {
+    const relative = homeRelativePath(movedFrom, folder);
+    if (relative === null) useHome = false;
+    else folder = relative;
+  }
+  const placement: TaskPlacement = { computerId: useHome ? row.agentHomeComputerId : row.runnerId };
+  if (movedFrom) placement.movedFrom = movedFrom;
+  if (!useHome || folder)
+    placement.root = {
+      kind: "task",
+      workspace: useHome ? "home" : "away",
+      ...(folder ? { folder } : {}),
+    };
+  return placement;
+}
 type OutputImage = Pick<ToolOutputImage, "path" | "mediaType"> & {
   id: string;
   runnerId?: RunnerId | null;
@@ -62,7 +143,7 @@ const types: Readonly<Record<string, string>> = {
   ".pdf": "application/pdf",
 };
 export const transcriptMediaType = (name: string) =>
-  types[path.extname(name).toLowerCase()] ?? "application/octet-stream";
+  embeddedMediaType(name) ?? types[path.extname(name).toLowerCase()] ?? "application/octet-stream";
 
 function privateReadError(error: unknown, signal?: AbortSignal): never {
   signal?.throwIfAborted();
@@ -111,6 +192,7 @@ export async function transcriptRelativeToAgentHome(
 export class TranscriptFileAccess {
   readonly options: {
     home: AgentHomeFiles;
+    taskRoot?: (context: FileContext, runId: RunId) => Promise<TaskPlacement | null>;
     attachments: AttachmentService;
     outputImageStore: HostOutputImageStore;
     admit: (context: FileContext) => Promise<boolean>;
@@ -179,14 +261,14 @@ export class TranscriptFileAccess {
     )
       throw fileUnavailable();
     // Preserve `~/` and relative paths so the hosting Runner expands them against its own home.
-    return { kind: "path", path: value };
+    return { ...source, path: value };
   }
 
   async resolveMany(
     sources: readonly FileSource[],
     context: FileContext,
     signal?: AbortSignal,
-    onUpdateRequired?: (index: number) => void,
+    onDeviceFailure?: (index: number, reason: "offline" | "update") => void,
   ) {
     await this.admit(context);
     signal?.throwIfAborted();
@@ -196,7 +278,9 @@ export class TranscriptFileAccess {
       return outputImageFilenamePattern.test(name) ? [s.path] : [];
     });
     // Asked once per call, and only when a link is relative or `~/`; a failure refuses those.
-    const local = sources.some((s) => s.kind === "path" && !isAbsoluteAnyPlatform(s.path))
+    const local = sources.some(
+      (s) => s.kind === "path" && !s.runId && !isAbsoluteAnyPlatform(s.path),
+    )
       ? this.options.relativeToAgentHome(context)
       : Promise.resolve(false);
     local.catch(() => undefined);
@@ -213,13 +297,10 @@ export class TranscriptFileAccess {
         try {
           return await this.#resolve(source, context, images, local, signal);
         } catch (error) {
-          if (
-            !onUpdateRequired ||
-            !(error instanceof OpensteerError) ||
-            error.reason !== "unsupported-runner"
-          )
-            throw error;
-          onUpdateRequired(index);
+          if (!onDeviceFailure || !(error instanceof OpensteerError)) throw error;
+          if (error.code === "runner_offline") onDeviceFailure(index, "offline");
+          else if (error.reason === "unsupported-runner") onDeviceFailure(index, "update");
+          else throw error;
           return null;
         }
       }),
@@ -268,24 +349,69 @@ export class TranscriptFileAccess {
         const image = images.find((i) => i.path === source.path);
         if (image) return await this.#resolveImage(image, undefined, signal);
       }
-      // `~` is the home of the computer that wrote it: a relative path's rule.
-      if (!isAbsoluteAnyPlatform(source.path) && !(await local)) return null;
-      const f = await this.options.home.resolvePath(
-        source.path,
-        { allowRelative: true, allowTilde: true },
-        signal,
-      );
-      return {
-        resource: { kind: "home", key: f.key, revision: f.revision },
-        name: f.name,
-        sizeBytes: f.sizeBytes,
-        mediaType: transcriptMediaType(f.name),
-      };
+      const options = { allowRelative: true, allowTilde: true };
+      if (source.runId) {
+        const task = await this.options.taskRoot?.(context, source.runId);
+        if (!task) return null;
+        const { movedFrom, ...placement } = task;
+        if (movedFrom && isAbsoluteAnyPlatform(source.path)) {
+          const relative = homeRelativePath(movedFrom, source.path);
+          if (relative !== null) return await this.#homeFile(relative, signal);
+          if (placement.root?.workspace !== "away") return null;
+        }
+        try {
+          const f = await this.options.home.resolvePath(
+            source.path,
+            { ...placement, ...options },
+            signal,
+          );
+          return {
+            resource: { kind: "task", runId: source.runId, key: f.key, revision: f.revision },
+            name: f.name,
+            sizeBytes: f.sizeBytes,
+            mediaType: transcriptMediaType(f.name),
+          };
+        } catch (error) {
+          // Home tasks can also link Agent home. Prefer the working folder when both
+          // contain the same relative name. A moved absolute path was already handled above.
+          if (
+            (movedFrom
+              ? isAbsoluteAnyPlatform(source.path)
+              : placement.root?.workspace !== "home") ||
+            !placement.root?.folder ||
+            !(error instanceof OpensteerError) ||
+            error.code !== "not_found"
+          )
+            throw error;
+        }
+      } else if (!isAbsoluteAnyPlatform(source.path) && !(await local)) return null;
+      return await this.#homeFile(source.path, signal);
     } catch (e) {
       signal?.throwIfAborted();
+      if (
+        source.kind === "path" &&
+        source.runId &&
+        e instanceof OpensteerError &&
+        e.code === "runner_offline"
+      )
+        throw e;
       if (e instanceof OpensteerError && e.reason !== "unsupported-runner") return null;
       throw e;
     }
+  }
+
+  async #homeFile(file: string, signal?: AbortSignal): Promise<ResolvedTranscriptFile> {
+    const f = await this.options.home.resolvePath(
+      file,
+      { allowRelative: true, allowTilde: true },
+      signal,
+    );
+    return {
+      resource: { kind: "home", key: f.key, revision: f.revision },
+      name: f.name,
+      sizeBytes: f.sizeBytes,
+      mediaType: transcriptMediaType(f.name),
+    };
   }
 
   async #resolveImage(
@@ -350,7 +476,7 @@ export class TranscriptFileAccess {
   async read(
     resource: FileResource,
     context: FileContext,
-    options: { maxBytes: number; full?: boolean },
+    options: { maxBytes: number; full?: boolean; offset?: number },
     signal?: AbortSignal,
   ) {
     await this.admit(context);
@@ -381,7 +507,10 @@ export class TranscriptFileAccess {
         privateReadError(e, signal);
       }
     }
-    if (resource.kind === "home") {
+    if (resource.kind === "home" || resource.kind === "task") {
+      const placement =
+        resource.kind === "task" ? await this.options.taskRoot?.(context, resource.runId) : {};
+      if (!placement) throw fileUnavailable();
       const key = resource.key;
       let name: string;
       try {
@@ -394,12 +523,14 @@ export class TranscriptFileAccess {
         const result = options.full
           ? await this.options.home.readContent(
               key,
-              { expectedRevision: resource.revision, maxBytes: options.maxBytes },
+              { ...placement, expectedRevision: resource.revision, maxBytes: options.maxBytes },
               signal,
             )
           : await this.options.home.read(
               key,
               {
+                ...placement,
+                offset: options.offset ?? 0,
                 expectedRevision: resource.revision,
                 maxBytes: Math.min(options.maxBytes, 512 * 1024),
               },
@@ -418,6 +549,8 @@ export class TranscriptFileAccess {
           },
         };
       } catch (e) {
+        if (resource.kind === "task" && e instanceof OpensteerError && e.code === "runner_offline")
+          throw e;
         privateReadError(e, signal);
       }
     }

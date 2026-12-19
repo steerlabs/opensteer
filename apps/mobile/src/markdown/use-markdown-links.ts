@@ -1,3 +1,4 @@
+import { useTranscriptRun } from "@opensteer/client/react";
 import {
   fileIcon,
   referenceIcon,
@@ -248,6 +249,7 @@ export function useMarkdownLinks(
     return content;
   }, [chips]);
 
+  const run = useTranscriptRun();
   const openLink = useCallback(
     (href: string): void => {
       const parsed = classifyHref(href);
@@ -258,7 +260,7 @@ export function useMarkdownLinks(
           return;
         case "file":
           if (navigation === null) return;
-          void navigation.open(href);
+          void navigation.open(href, run.runId);
           return;
         case "web":
         case "mail":
@@ -272,7 +274,7 @@ export function useMarkdownLinks(
           return;
       }
     },
-    [chips, conversationLinks, navigation],
+    [chips, conversationLinks, navigation, run],
   );
 
   const menuFor = useCallback(

@@ -19,7 +19,7 @@ import {
   hostLeasePath,
   HostLeaseRequestSchema,
 } from "@opensteer/control-plane-protocol/main-computer";
-import { createId } from "@opensteer/core";
+import { createId, ModelIdSchema, ModelProviderIdSchema } from "@opensteer/core";
 import { createDatabase, findPersonalSettings } from "@opensteer/database";
 import {
   cloneTestDatabase,
@@ -43,6 +43,7 @@ import {
   ReconnectingHostConnection,
   RunnerRuntime,
 } from "@opensteer/runner";
+import { recordingDriver } from "../agents/recording-runner.test-support.js";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
@@ -243,6 +244,8 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
       hostOrigin: new URL(`http://127.0.0.1:${port}`),
       mode: "development",
     });
+    const harnesses = new HarnessRegistry();
+    harnesses.registerDriver(recordingDriver([]));
     const runtime = new RunnerRuntime({
       agentHome: new AgentHomeManager(mainId, data),
       agentSkills: await loadAgentSkillBundle(resolve("apps/runner/agent-skills")),
@@ -256,7 +259,7 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
       dataDirectory: data,
       deploymentShape: { kind: "personal" },
       environmentId: mainEnvironment,
-      harnesses: new HarnessRegistry(),
+      harnesses,
       hostTransport,
       maxConcurrentTriggerPrograms: 1,
       mode: "development",
@@ -379,6 +382,69 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
     await mkdir(join(macHome, "memory"), { recursive: true });
     await writeFile(join(macHome, "AGENTS.md"), "from the Mac\n", { mode: 0o640 });
     await writeFile(join(macHome, "memory", "MEMORY.md"), "remember the Mac\n");
+    const ownerId = (await findPersonalSettings(initial.host.store.database))!.ownerId;
+    const store = initial.host.store;
+    const originalEnvironment = source.personal!.environmentId;
+    const harness = await vi.waitFor(
+      async () => {
+        const instance = (
+          await store.listHarnessInstances({ environmentIds: [originalEnvironment] })
+        ).find((row) => row.driverKind === "native");
+        if (
+          !instance ||
+          (await store.getHarnessCatalog(originalEnvironment, instance.id))?.status !== "ready"
+        )
+          throw new Error("Waiting for the test engine");
+        return instance;
+      },
+      { timeout: 20000 },
+    );
+    const {
+      thread: { id: threadId },
+    } = await store.createThread({
+      createdBy: ownerId,
+      environmentId: originalEnvironment,
+      harnessInstanceId: harness.id,
+      idempotencyKey: "handover",
+      title: "Links across a move",
+      modelSelection: {
+        providerId: ModelProviderIdSchema.parse("native"),
+        modelId: ModelIdSchema.parse("test-model"),
+        options: {},
+      },
+    });
+    const { run } = await store.enqueueThreadInput({
+      requestedBy: ownerId,
+      threadId,
+      policy: "queue",
+      source: { kind: "human" },
+      idempotencyKey: "read-file",
+      content: [{ type: "text", text: "Read a file" }],
+    });
+    const runId = run!.id;
+    await vi.waitFor(
+      async () => {
+        const row = await store.database
+          .selectFrom("runs")
+          .select("status")
+          .where("id", "=", runId)
+          .executeTakeFirstOrThrow();
+        expect(row.status).toBe("completed");
+      },
+      { timeout: 20000 },
+    );
+    const checkLinks = async (expected: string) => {
+      const files = (captured.servers.at(-1) as HostServerDependencies).transcriptFiles!;
+      for (const path of [join(macHome, "AGENTS.md"), "AGENTS.md"]) {
+        expect(
+          await files.open(
+            { threadId, source: { kind: "path", runId, path } },
+            { userId: ownerId, sessionId: "transfer" },
+          ),
+        ).toMatchObject({ status: "ok", preview: { kind: "text", text: expected } });
+      }
+    };
+    await checkLinks("from the Mac\n");
     const toCloud = await seal(source, 1);
     await sourceRunner.stop();
     await initial.close();
@@ -410,6 +476,7 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
       { timeout: 20_000, interval: 50 },
     );
     expect(await readFile(join(linuxHome, "AGENTS.md"), "utf8")).toBe("from the Mac\n");
+    await checkLinks("from the Mac\n");
     expect(await readFile(join(linuxHome, "memory", "MEMORY.md"), "utf8")).toBe(
       "remember the Mac\n",
     );
@@ -537,6 +604,7 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
       { timeout: 15_000, interval: 100 },
     );
     expect(await readFile(join(localHome, "AGENTS.md"), "utf8")).toBe("survived sleep\n");
+    await checkLinks("survived sleep\n");
     expect(await readFile(join(localHome, "memory", "MEMORY.md"), "utf8")).toBe(
       "remember the Mac\n",
     );

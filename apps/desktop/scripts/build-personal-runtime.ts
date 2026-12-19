@@ -256,6 +256,7 @@ async function main(): Promise<void> {
       )),
     );
     artifacts.push(...(await stageSharpRuntime(staging, targetOs, targetArch)));
+    artifacts.push(...(await stageVisualRuntime(staging, targetOs)));
     const pluginArtifacts = await stagePluginRuntime(
       staging,
       targetOs,
@@ -795,7 +796,7 @@ export async function bundleNodeService(
   // Both resolve the native decoder staged beside them by `stageSharpRuntime`.
   const unbundled =
     service === "host"
-      ? ["sharp", ...pluginEngineExternals]
+      ? ["sharp", "playwright-core", ...pluginEngineExternals]
       : service === "runner"
         ? ["sharp"]
         : [];
@@ -879,6 +880,22 @@ export async function stageSharpRuntime(
     );
   }
   return artifacts;
+}
+
+/** Playwright uses its adjacent registry, driver and platform-specific resources. */
+export async function stageVisualRuntime(staging: string, targetOs: TargetOperatingSystem) {
+  const hostRequire = createRequire(path.join(repositoryRoot, "apps/host/package.json"));
+  const directory = await installedPackageDirectory(
+    hostRequire.resolve("playwright-core"),
+    "playwright-core",
+  );
+  return stageRuntimeTree(
+    directory,
+    staging,
+    layout.serviceModules + "/playwright-core",
+    targetOs,
+    { shape: "tree" },
+  );
 }
 
 export async function stagePluginRuntime(

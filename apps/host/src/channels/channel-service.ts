@@ -45,7 +45,11 @@ import {
   type ChannelCredentialPurpose,
   type RuntimeChannelRequest,
 } from "@opensteer/channel-protocol";
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import {
+  type BackoffNoLaterThan,
+  DeadlineDrain,
+  retryWithBackoff,
+} from "../runtime/deadline-drain.js";
 import type { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { resolveBridgeCaller } from "./bridge-caller.js";
 import type { MessagingRelayHub } from "./messaging-relay-hub.js";
@@ -588,6 +592,8 @@ export class ChannelService {
       Math.min(120, Math.max(5, leaseSeconds)) * 1_000,
     );
     if (!claim) return null;
+    // Its lease is a deadline the drain keeps, in case its runtime stops answering.
+    this.wake();
     const secrets =
       claim.connection.credentialId === null
         ? {}
@@ -622,7 +628,7 @@ export class ChannelService {
     );
   }
 
-  finishDelivery(input: {
+  async finishDelivery(input: {
     readonly claimToken: string;
     readonly deliveryId: string;
     readonly error?: string;
@@ -630,7 +636,7 @@ export class ChannelService {
     readonly receipt?: Readonly<Record<string, unknown>>;
     readonly retryAfterSeconds?: number | null;
   }): Promise<void> {
-    return this.#channels.finishDelivery({
+    await this.#channels.finishDelivery({
       claimToken: input.claimToken,
       deliveryId: ChannelDeliveryIdSchema.parse(input.deliveryId),
       ...(input.error ? { error: input.error } : {}),
@@ -643,6 +649,8 @@ export class ChannelService {
         ? { retryAfterMs: Math.min(86_400, Math.max(1, input.retryAfterSeconds)) * 1_000 }
         : {}),
     });
+    // One that may be tried again may have reached the retry limit: the drain settles it.
+    if (input.outcome === "retryable-failed") this.wake();
   }
 
   async runtimeConnected(runnerIdInput: string): Promise<void> {
@@ -702,7 +710,7 @@ export class ChannelService {
     await this.#relay.request(runnerId, "connections.sync", { connections });
   }
 
-  async #drainIngress(): Promise<Date | null | typeof retryWithBackoff> {
+  async #drainIngress(): Promise<Date | null | typeof retryWithBackoff | BackoffNoLaterThan> {
     const now = new Date();
     // A message that arrives while this Home may not start work waits in its queue, unclaimed;
     // the drain is woken when the Home may start work again.
@@ -743,7 +751,13 @@ export class ChannelService {
     // not claim (another transaction holds it) backs off rather than spinning;
     // after a claim a due one simply runs again.
     const next = await this.#channels.nextIngressDeadline(now);
-    return next && next.getTime() <= now.getTime() && claimed === 0 ? retryWithBackoff : next;
+    // A send whose runtime stopped answering is settled here too, so it becomes `unknown` when
+    // its lease runs out even while no runtime holds a chat account and none asks for work.
+    const leases = await this.#channels.settleDeliveryLeases(new Date());
+    if (next && next.getTime() <= now.getTime() && claimed === 0) {
+      return leases ? { backoffNoLaterThan: leases } : retryWithBackoff;
+    }
+    return next && (!leases || next.getTime() <= leases.getTime()) ? next : leases;
   }
 
   /**

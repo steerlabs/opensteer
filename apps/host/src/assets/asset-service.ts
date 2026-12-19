@@ -1,3 +1,7 @@
+import { Readable } from "node:stream";
+import { visualFrame } from "../visuals/frame.js";
+import { isPlayableMedia, visualMediaType, visualCsp } from "@opensteer/shared/transcriptMedia";
+import type { FastifyReply } from "fastify";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, readdir, rename, stat, unlink } from "node:fs/promises";
@@ -14,7 +18,7 @@ import {
 } from "@opensteer/protocol";
 import { noFollowFlag, readBounded } from "@opensteer/shared/privateFiles";
 import type { FastifyInstance } from "fastify";
-import { rpcSuccess, AssetUrlsSchema, type HostApiServerContext } from "@opensteer/protocol";
+import { rpcSuccess, assetUrlsResponse, type HostApiServerContext } from "@opensteer/protocol";
 import { requireSession } from "../server/rpc-context.js";
 import {
   TranscriptFileAccess,
@@ -24,6 +28,18 @@ import {
 } from "../threads/transcript-file-access.js";
 import { fileUnavailable } from "../threads/rooted-file-reader.js";
 
+/** Native media players probe with open-ended and suffix ranges. */
+export function mediaByteRange(range: string | undefined, size: number) {
+  if (!range) return { start: 0, end: size - 1 };
+  const match = /^bytes=(\d*)-(\d*)$/iu.exec(range);
+  if (!match || (!match[1] && !match[2])) return null;
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start <= end
+    ? { start, end }
+    : null;
+}
+
 const Claims = z.strictObject({
   v: z.literal(2),
   deploymentId: z.string().min(1),
@@ -31,11 +47,15 @@ const Claims = z.strictObject({
   userId: UserIdSchema,
   threadId: ThreadIdSchema.nullable(),
   resource: FileResourceSchema,
-  variant: z.enum(["preview", "original"]),
+  variant: z.enum(["preview", "original", "media"]),
+  size: z.number().int().nonnegative().optional(),
   exp: z.number().int(),
 });
 type Claims = z.infer<typeof Claims>;
 const bucket = 5 * 60 * 1000;
+// Native players reuse one URL for later seeks. Each range still checks the
+// session, access to the originating task and the pinned file revision.
+const playbackLifetime = 8 * 60 * 60 * 1000;
 const previewMaxBytes = 512 * 1024;
 const unavailable = (): AssetUrl => ({ status: "unavailable", reason: "missing" });
 const updateRequiredAsset = (): AssetUrl => ({
@@ -105,9 +125,18 @@ export class AssetService {
       }),
     );
     const valid = sources.flatMap((s) => (s ? [s] : []));
-    const updateRequired = new Set<number>();
-    const resolved = await this.options.access.resolveMany(valid, context, signal, (index) =>
-      updateRequired.add(index),
+    const failures = new Map<number, AssetUrl>();
+    const resolved = await this.options.access.resolveMany(
+      valid,
+      context,
+      signal,
+      (index, reason) =>
+        failures.set(
+          index,
+          reason === "offline"
+            ? { status: "unavailable", reason: "missing", offline: true }
+            : updateRequiredAsset(),
+        ),
     );
     let index = 0;
     return {
@@ -115,7 +144,8 @@ export class AssetService {
         sources.map((source, i) => {
           if (!source) return unavailable();
           const current = index++;
-          if (updateRequired.has(current)) return updateRequiredAsset();
+          const failure = failures.get(current);
+          if (failure) return failure;
           const file = resolved[current];
           return file
             ? this.urlForResource(file, input.assets[i]!.variant, actor, context.threadId, signal)
@@ -135,23 +165,36 @@ export class AssetService {
     try {
       if (!(await this.options.authorizeMedia({ ...context, sessionId: actor.sessionId })))
         return unavailable();
-      const metadata = await this.#slot(async () => {
-        const result = await this.options.access.read(
-          file.resource,
-          context,
-          { maxBytes: transcriptFileContentMaxBytes, full: true },
-          signal,
-        );
-        return this.#metadata(result.bytes, result.mediaType, variant);
-      }, signal);
+      const metadata =
+        variant === "media"
+          ? isPlayableMedia(file.mediaType) ||
+            (file.mediaType === visualMediaType && file.resource.kind === "attachment")
+            ? {
+                type: file.mediaType as Extract<AssetUrl, { status: "ok" }>["mediaType"],
+                width: null,
+                height: null,
+              }
+            : null
+          : await this.#slot(async () => {
+              const result = await this.options.access.read(
+                file.resource,
+                context,
+                { maxBytes: transcriptFileContentMaxBytes, full: true },
+                signal,
+              );
+              return this.#metadata(result.bytes, result.mediaType, variant);
+            }, signal);
       if (!metadata) return { status: "unavailable", reason: "unsupported" };
-      const exp = Math.floor(this.#now() / bucket) * bucket + 2 * bucket;
+      const playback = variant === "media" && /^(audio|video)\//u.test(metadata.type);
+      const exp =
+        Math.floor(this.#now() / bucket) * bucket + (playback ? playbackLifetime : 2 * bucket);
       const claims: Claims = {
         v: 2,
         deploymentId: this.options.deploymentId,
         sessionId: actor.sessionId,
         ...context,
         resource: file.resource,
+        ...(variant === "media" ? { size: file.sizeBytes } : {}),
         variant,
         exp,
       };
@@ -189,7 +232,7 @@ export class AssetService {
       const c = Claims.parse(JSON.parse(Buffer.from(payload, "base64url").toString()));
       return c.deploymentId === this.options.deploymentId &&
         c.exp > this.#now() &&
-        c.exp <= this.#now() + 2 * bucket
+        c.exp <= this.#now() + (c.variant === "media" ? playbackLifetime : 2 * bucket)
         ? c
         : null;
     } catch {
@@ -302,6 +345,85 @@ export class AssetService {
       this.#pending.delete(key);
     }
   }
+  async #serveMedia(
+    c: Claims,
+    name: string,
+    range: string | undefined,
+    reply: FastifyReply,
+    signal: AbortSignal,
+    current: () => boolean,
+  ) {
+    const size = c.size;
+    if (!size || c.resource.kind === "output-image") throw fileUnavailable();
+    const span = mediaByteRange(range, size);
+    if (!span)
+      return reply
+        .code(416)
+        .header("content-range", "bytes */" + size)
+        .send();
+    const { start, end } = span;
+    // Attachments already have a bounded, digest-verified read. On machines, ask the
+    // existing rooted reader for just the requested bytes, pinned to one revision.
+    const attachment = c.resource.kind === "attachment";
+    const read = async (offset: number) => {
+      if (!current() || !(await this.options.authorizeMedia(c))) throw fileUnavailable();
+      const result = await this.options.access.read(
+        c.resource,
+        c,
+        attachment
+          ? { maxBytes: transcriptFileContentMaxBytes, full: true }
+          : { maxBytes: Math.min(512 * 1024, end - offset + 1), offset },
+        signal,
+      );
+      if (
+        !current() ||
+        signal.aborted ||
+        result.name !== name ||
+        result.metadata.sizeBytes !== size ||
+        !result.bytes.length
+      )
+        throw fileUnavailable();
+      return result;
+    };
+    const first = await read(start);
+    const visual = attachment && first.mediaType === visualMediaType;
+    if (!visual && !isPlayableMedia(first.mediaType)) throw fileUnavailable();
+    // An arbitrary byte slice must never become an executable HTML response.
+    const document = visual ? visualFrame(first.bytes) : null;
+    const partial = range && !document;
+    const policy = visual ? visualCsp : "default-src 'none'";
+    reply.code(partial ? 206 : 200).headers({
+      "content-type": visual ? "text/html; charset=utf-8" : first.mediaType,
+      "accept-ranges": document ? "none" : "bytes",
+      "content-length": document?.length ?? end - start + 1,
+      ...(partial ? { "content-range": "bytes " + start + "-" + end + "/" + size } : {}),
+      "content-security-policy":
+        visual || first.mediaType === "application/pdf"
+          ? policy + "; frame-ancestors 'self'"
+          : policy,
+      "content-disposition": "inline",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "cache-control": "private, no-store",
+      "cross-origin-resource-policy": "cross-origin",
+    });
+    if (document) return reply.send(document);
+    if (attachment) return reply.send(first.bytes.subarray(start, end + 1));
+    async function* chunks() {
+      let chunk = first;
+      let offset = start;
+      for (;;) {
+        if (!current() || signal.aborted || chunk.bytes.length > end - offset + 1)
+          throw fileUnavailable();
+        yield chunk.bytes;
+        offset += chunk.bytes.length;
+        if (offset > end) return;
+        chunk = await read(offset);
+      }
+    }
+    return reply.send(Readable.from(chunks()));
+  }
+
   register(app: FastifyInstance) {
     app.get<{ Params: { token: string; name: string } }>(
       "/media/:token/:name",
@@ -314,6 +436,20 @@ export class AssetService {
         const guard = c && this.options.guardRead?.(c);
         try {
           if (!c || !(await this.options.authorizeMedia(c))) return reply.code(404).send();
+          if (c.variant === "media") {
+            // Hold the read guard until the last chunk or a disconnect.
+            const stop = () => abort.abort();
+            reply.raw.once("close", stop);
+            await this.#serveMedia(
+              c,
+              request.params.name,
+              request.headers.range,
+              reply,
+              abort.signal,
+              () => guard?.current() !== false,
+            );
+            return reply;
+          }
           const result = await this.#slot(async () => {
             if (!(await this.options.authorizeMedia(c))) throw fileUnavailable();
             const file = await this.options.access.read(
@@ -357,7 +493,7 @@ export function createAssetUrlHandlers(assets: AssetService | undefined) {
       const session = requireSession(context);
       if (!assets) throw fileUnavailable();
       return rpcSuccess(
-        AssetUrlsSchema.parse(
+        assetUrlsResponse(input).parse(
           await assets.urls(
             input,
             { userId: session.user.id, sessionId: session.id },

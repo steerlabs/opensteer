@@ -46,6 +46,7 @@ const actions = {
   opensteer_task_delegate: "thread.delegate",
   opensteer_task_send: "thread.message",
   send_to_person: "person.message",
+  html_render: "person.message",
   show_to_person: "person.show",
   opensteer_task_update: "thread.write",
   opensteer_delegation_cancel: "assignment.cancel",

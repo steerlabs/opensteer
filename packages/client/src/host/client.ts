@@ -1105,6 +1105,7 @@ export interface HostSnapshot {
   harnessUpdateAvailable?: boolean;
   /** The Host serves `agent-images-v1`: transcript images load from the hosting computer. */
   agentImagesAvailable?: boolean;
+  transcriptMediaAvailable?: boolean;
   tabReopenAvailable?: boolean;
   /** This Host keeps pinned tabs. An older one lists tabs without pins, so apps offer none. */
   tabPinsAvailable?: boolean;

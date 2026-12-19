@@ -25,6 +25,7 @@ import type {
 import { createId, OpensteerError, placeInputFailure } from "@opensteer/core";
 import {
   agentHomeFilesCapability,
+  taskFilesCapability,
   hostPluginsSyncMaxVersionsPerChunk,
   pluginServersCapability,
   pluginServersUpdateReason,
@@ -2569,10 +2570,19 @@ export class RunnerRegistry {
         reason: "unsupported-runner",
         message: "Update the Home computer to access Agent home files",
       });
-    const readsOutputImage = "root" in request && request.root === "output-images";
-    if (!readsOutputImage && connection.identity.runnerKind !== "main")
+    const task = "root" in request && typeof request.root === "object" ? request.root : undefined;
+    if (task && !connection.identity.capabilities.includes(taskFilesCapability))
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "unsupported-runner",
+        message: "Update Opensteer on the computer holding the task files.",
+      });
+    const needsHome = task
+      ? task.workspace === "home"
+      : !("root" in request && request.root === "output-images");
+    if (needsHome && connection.identity.runnerKind !== "main")
       throw new OpensteerError({ code: "forbidden", message: "This is not the Home computer" });
-    if (!readsOutputImage && !connection.agentHomeReady)
+    if (needsHome && !connection.agentHomeReady)
       throw new OpensteerError({
         code: "folder_unavailable",
         message: "Agent home is not ready on the Home computer",

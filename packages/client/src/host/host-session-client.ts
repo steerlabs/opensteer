@@ -6604,6 +6604,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       taskGroupPinsAvailable: available.has("task-group-pins-v1"),
       harnessUpdateAvailable: available.has("harness-update-v1"),
       agentImagesAvailable: available.has("agent-images-v1"),
+      transcriptMediaAvailable: available.has("transcript-media-v1"),
       tabReopenAvailable: available.has("tab-reopen-v1"),
       tabPinsAvailable: available.has("tab-pins-v1"),
       browserProfileManageAvailable: available.has("browser-profile-manage-v1"),

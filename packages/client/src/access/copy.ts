@@ -124,6 +124,20 @@ export const accessCopy = {
   plugins: "Plugins",
   pluginsNote: "What agents can do with your apps and accounts.",
   seePlugins: "See all plugins",
+  pluginsLead: (kind: string) => `What agents can use on this ${kind}.`,
+  pluginsFromDevice: (kind: string) => `Comes with this ${kind}`,
+  pluginsSummary: (allowed: number, total: number) =>
+    allowed === total ? `All ${total} allowed` : `${allowed} of ${total} allowed`,
+  pluginsDetail: (asking: number, refused: number) =>
+    [
+      asking && `${asking} ${asking === 1 ? "asks" : "ask"} first`,
+      refused && `${refused} not allowed`,
+    ]
+      .filter(Boolean)
+      .join(", ") || "Use apps and accounts",
+  searchPlugins: (n: number) => `Search ${count(n, "plugin")}`,
+  noPluginMatch: "No plugins match your search.",
+  noPlugins: "No plugins yet.",
   on: (name: string) => `On ${name}`,
   varies: "Varies",
   account: "Account",
