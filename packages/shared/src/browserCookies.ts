@@ -118,20 +118,23 @@ const transitions = new WeakMap<object, CookieTransition>();
 
 /** Declared where a route is registered. Only a document or one of the
  * bound browser protocols can use cookies on an arrival from another site. */
-export type BrowserRoute =
-  | "page"
-  | "action"
-  | "api"
-  | "protocol"
-  | "handoff"
-  | "shell"
-  | "authorization"
-  | "portal-return"
-  | "provider-return"
-  | "broker-return"
-  | "identity-return"
-  | "integration-return"
-  | "mcp-return";
+const browserRoutes = [
+  "page",
+  "action",
+  "api",
+  "protocol",
+  "handoff",
+  "shell",
+  "authorization",
+  "portal-return",
+  "provider-return",
+  "broker-return",
+  "identity-return",
+  "integration-return",
+  "mcp-return",
+] as const;
+export type BrowserRoute = (typeof browserRoutes)[number];
+const knownRoutes: ReadonlySet<unknown> = new Set(browserRoutes);
 
 // Each registration gets its own Fastify options. Routes with other options
 // put the same declaration directly in their config.
@@ -248,7 +251,11 @@ export function withBrowserCookies(
   const isolated = new WeakSet<FastifyRequest>();
   app.addHook("onRoute", (route) => {
     const where = shown([route.method].flat().join(",")) + " " + shown(route.url);
-    if (!route.config?.browser) refuseRoute("Declare the browser policy on " + where);
+    const kind: unknown = route.config?.browser;
+    if (!kind) refuseRoute("Declare the browser policy on " + where);
+    // A misspelt kind would otherwise get some other route's treatment without a word.
+    if (!knownRoutes.has(kind))
+      refuseRoute('Unknown browser policy "' + shown(kind) + '" on ' + where);
   });
   app.addHook("onRequest", async (request, reply) => {
     const surface = select(request);
