@@ -545,7 +545,8 @@ export default async function opensteerExtension(pi) {
   let piModulePromise;
 
   const loadPiModule = () => {
-    piModulePromise ??= import("@earendil-works/pi-coding-agent").catch(() => undefined);
+    const piPackageSpecifier = ["@earendil-works", "pi-coding-agent"].join("/");
+    piModulePromise ??= import(piPackageSpecifier).catch(() => undefined);
     return piModulePromise;
   };
 

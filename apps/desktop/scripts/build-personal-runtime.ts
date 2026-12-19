@@ -985,7 +985,10 @@ export async function stageCursorSdkRuntime(
     zodDirectory,
     `${modules}/zod`,
     (relFromPkg, name) =>
-      relFromPkg === "package.json" || relFromPkg === "LICENSE" || name.endsWith(".js"),
+      name === "package.json" ||
+      relFromPkg === "LICENSE" ||
+      name.endsWith(".js") ||
+      name.endsWith(".cjs"),
     async () => "data",
   );
 

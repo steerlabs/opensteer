@@ -45,11 +45,18 @@ catalog:
   nanostores: 1.4.2
   "@opencode/cli": 2.5.1
 
-# @expo/ui's typings import React's but do not declare @types/react, so they took
-# whichever version pnpm hoisted: the web's when an install held both apps, and
-# the phone's menu then failed to typecheck. Tied to the app that uses it instead.
+# @expo/ui and react-native-reanimated typings import React's but do not declare
+# @types/react, so they took whichever version pnpm hoisted: the web's when an
+# install held both apps, and the phone then failed to typecheck. Tie both to
+# the app that uses them instead.
 packageExtensions:
   "@expo/ui":
+    peerDependencies:
+      "@types/react": "*"
+    peerDependenciesMeta:
+      "@types/react":
+        optional: true
+  "react-native-reanimated":
     peerDependencies:
       "@types/react": "*"
     peerDependenciesMeta:
