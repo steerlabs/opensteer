@@ -282,13 +282,13 @@ function FileChip({
 
 /**
  * A web page an agent named opens as a workspace tab, as if its address were
- * typed on the start page: the agent's computer can reach its own localhost
- * and network, and its profiles hold its sign-ins, where the reader's device
- * may not. A browser keeps its own gestures for a link; the desktop window has
+ * typed on the start page. An address on a private network means the computer
+ * the agent works on, so it opens there. A browser keeps its own gestures for a link; the desktop window has
  * none, so there a middle click opens it too.
  */
 function WebLink({ children, href }: { readonly children: ReactNode; readonly href: string }) {
   const workspace = useOptionalWorkspace();
+  const threadId = useReferenceScope()?.context.threadId ?? null;
   const mail = href.startsWith("mailto:");
   if (mail)
     return desktopBridge() ? (
@@ -303,7 +303,7 @@ function WebLink({ children, href }: { readonly children: ReactNode; readonly hr
     // A right click raises auxclick too; it never opens a link.
     if (desktopBridge() ? event.button > 1 : gesture) return;
     event.preventDefault();
-    workspace.openWebLink(href);
+    workspace.openWebLink(href, threadId);
   };
   return (
     <a href={href} onAuxClick={open} onClick={open} rel="noreferrer" target="_blank">

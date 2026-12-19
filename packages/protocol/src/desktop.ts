@@ -2758,6 +2758,7 @@ export interface OpensteerDesktopBridge {
   setBadgeCount(input: DesktopBadgeCountInput): Promise<void>;
   setNotificationPreference?(input: DesktopNotificationPreferenceInput): Promise<void>;
   openExternalUrl(input: DesktopOpenExternalUrlInput): Promise<DesktopOpenExternalUrlResult>;
+  openAuthorizationUrl?(input: DesktopOpenExternalUrlInput): Promise<DesktopOpenExternalUrlResult>;
   /**
    * Captures a loopback OAuth redirect in this computer's browser for an AI
    * engine running on a remote Home (e.g. an Opensteer Cloud Computer).

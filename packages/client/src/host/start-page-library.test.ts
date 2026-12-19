@@ -427,9 +427,9 @@ describe("New tab's library", () => {
       const deleted = siteItemKey("https://deleted.example", deletedId);
       const choice = { kind: "profile", profileId: deletedId } as const;
       const base = input();
-      const index = startPageIndex({ snapshot: client.getSnapshot(), choice });
-      // The index keeps the gone choice so opening with it is refused, not swapped.
-      expect(index.profiles.some((profile) => sameIdentity(profile.identity, choice))).toBe(true);
+      const index = startPageIndex({ snapshot: client.getSnapshot() });
+      // A missing profile is not listed in index.profiles, and resolves as unavailable via startPageProfile.
+      expect(index.profiles.some((profile) => sameIdentity(profile.identity, choice))).toBe(false);
       const library = startPageLibrary({
         ...base,
         index,

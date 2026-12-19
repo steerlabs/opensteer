@@ -43,7 +43,8 @@ vi.mock("react-native-reanimated", () => ({
   useSharedValue: (value: unknown) => ({ value }),
   withTiming: (value: unknown) => value,
 }));
-vi.mock("@opensteer/client/react", () => ({
+vi.mock("@opensteer/client/react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@opensteer/client/react")>()),
   useAppView: () => ({
     view: { title: "Thread", url: "https://key.apps.example.test:8443/thread?row=t1" },
     failed: false,

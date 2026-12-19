@@ -71,6 +71,7 @@ export class BrowserHistoryStore {
       .selectFrom("browserProfiles")
       .select("id")
       .where("id", "=", profileId)
+      .where("purpose", "=", "person")
       .where("archivedAt", "is", null);
     if (ownerId) query = query.where("ownerId", "=", ownerId);
     return (lock ? query.forNoKeyUpdate() : query).executeTakeFirst(databaseOperationOptions());
@@ -294,6 +295,7 @@ export class BrowserHistoryStore {
           "browserHistoryEntries.lastVisitAt",
         ])
         .where("browserProfiles.ownerId", "=", ownerId)
+        .where("browserProfiles.purpose", "=", "person")
         .where("browserProfiles.archivedAt", "is", null)
         .where(
           "browserHistoryEntries.lastVisitAt",

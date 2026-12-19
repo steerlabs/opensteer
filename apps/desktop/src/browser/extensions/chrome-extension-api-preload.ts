@@ -315,9 +315,10 @@ function installExtensionApis(): void {
       }
       addListener(callback: EventCallback, filter?: unknown): void {
         if (typeof callback !== "function" || this.#callbacks.has(callback)) return;
-        const matches = this.#name.startsWith("webNavigation.")
-          ? compileNavigationFilter(filter)
-          : undefined;
+        const matches =
+          this.#name.startsWith("webNavigation.") && this.#name !== "webNavigation.onTabReplaced"
+            ? compileNavigationFilter(filter)
+            : undefined;
         const listener: EventCallback = matches
           ? (...args) => {
               if (isRecord(args[0]) && matches(args[0].url)) callback(...args);
@@ -393,6 +394,7 @@ function installExtensionApis(): void {
       if (existing && typeof existing === "object") {
         try {
           for (const [key, value] of Object.entries(additions)) {
+            if (name === "privacy" && key in existing) continue;
             Object.defineProperty(existing, key, {
               value,
               enumerable: true,
@@ -402,6 +404,18 @@ function installExtensionApis(): void {
           }
           return;
         } catch {
+          // Preserve native privacy getters even on a non-extensible namespace.
+          if (name === "privacy") {
+            const augmented = Object.create(
+              Object.getPrototypeOf(existing),
+              Object.getOwnPropertyDescriptors(existing),
+            );
+            for (const [key, value] of Object.entries(additions)) {
+              if (!(key in existing)) augmented[key] = value;
+            }
+            Reflect.defineProperty(chromeObj, name, { value: augmented });
+            return;
+          }
           // Fall back to defining a fresh merged namespace if the native object is non-extensible.
         }
       }
@@ -505,7 +519,61 @@ function installExtensionApis(): void {
       onDOMContentLoaded: new ExtensionEvent("webNavigation.onDOMContentLoaded"),
       onHistoryStateUpdated: new ExtensionEvent("webNavigation.onHistoryStateUpdated"),
       onCreatedNavigationTarget: new ExtensionEvent("webNavigation.onCreatedNavigationTarget"),
+      onTabReplaced: new ExtensionEvent("webNavigation.onTabReplaced"),
     });
+
+    const existingPrivacy = chromeObj.privacy;
+    if (
+      Array.isArray(manifest.permissions) &&
+      manifest.permissions.includes("privacy") &&
+      !(existingPrivacy && typeof existingPrivacy === "object" && "services" in existingPrivacy)
+    ) {
+      const readOnlySetting = <T>(group: string, name: string, value: T) => {
+        const refuse = withCallback(async () => {
+          throw new Error(`chrome.privacy.${group}.${name} is not controllable.`);
+        });
+        return {
+          get: withCallback(async () => ({ value, levelOfControl: "not_controllable" })),
+          set: refuse,
+          clear: refuse,
+          onChange: new ExtensionEvent(`privacy.${group}.${name}.onChange`),
+        };
+      };
+      const services = [
+        "alternateErrorPagesEnabled",
+        "autofillAddressEnabled",
+        "autofillCreditCardEnabled",
+        "autofillEnabled",
+        "passwordSavingEnabled",
+        "safeBrowsingEnabled",
+        "safeBrowsingExtendedReportingEnabled",
+        "searchSuggestEnabled",
+        "spellingServiceEnabled",
+        "translationServiceEnabled",
+      ];
+      const websites = [
+        "adMeasurementEnabled",
+        "doNotTrackEnabled",
+        "fledgeEnabled",
+        "hyperlinkAuditingEnabled",
+        "protectedContentEnabled",
+        "referrersEnabled",
+        "thirdPartyCookiesAllowed",
+        "topicsEnabled",
+      ];
+      extendNamespace("privacy", {
+        network: {
+          networkPredictionEnabled: readOnlySetting("network", "networkPredictionEnabled", false),
+          webRTCIPHandlingPolicy: readOnlySetting("network", "webRTCIPHandlingPolicy", "default"),
+        },
+        services: Object.fromEntries(
+          services.map((name) => [name, readOnlySetting("services", name, false)]),
+        ),
+        websites: Object.fromEntries(
+          websites.map((name) => [name, readOnlySetting("websites", name, false)]),
+        ),
+      });
+    }
 
     extendNamespace("notifications", {
       create: callApi("notifications.create"),

@@ -25,6 +25,7 @@ import {
   drainLegacyRunCdp,
   withLegacyRunCdpDrain,
 } from "../browser/trigger-cdp-bridge.js";
+import { BrowserProfileSeeder } from "./browser-profile-seeder.js";
 import { ResourceRevisions } from "./personal-resource-revisions.js";
 import { PersonalLiveText } from "./personal-live-text.js";
 import {
@@ -583,6 +584,7 @@ export interface HostRuntimeOptions {
     import("../plugins/plugin-service.js").PluginServiceOptions,
     "npmRegistry" | "catalogUrl" | "selfOrigin" | "limits" | "processEntry" | "bridge" | "idleMs"
   >;
+  readonly defaultBrowserProfileName?: string;
   readonly defaultPlugins?: readonly DefaultPlugin[];
   /** Override the REPL worker entry; test Hosts run the built JS worker instead of source under tsx. */
   readonly replWorkerEntry?: URL;
@@ -728,7 +730,12 @@ export async function createHostRuntime(
   let catalogConvergence: ReturnType<typeof createHarnessCatalogConvergence> | undefined;
   let taskQuestions: TaskQuestionNotices | undefined;
   let pluginService: PluginService | undefined;
+  let browserProfileSeeder: BrowserProfileSeeder | undefined;
   let defaultPluginsSeeder: DefaultPluginSeeder | undefined;
+  const wakeDefaults = () => {
+    defaultPluginsSeeder?.wake();
+    browserProfileSeeder?.wake();
+  };
   let pluginOAuth: PluginOAuthService | undefined;
   let pluginExecutions: PluginExecutions | undefined;
   let localProviders: HostProviders | undefined;
@@ -802,7 +809,7 @@ export async function createHostRuntime(
           // The owner's first name is in place before anyone reads it.
           if (execution) await ownerProfile.seed(config.ownerNameSeed ?? null);
           initializedPersonal = execution;
-          if (execution) defaultPluginsSeeder?.wake();
+          if (execution) wakeDefaults();
           return execution;
         })
         .finally(() => {
@@ -4109,7 +4116,7 @@ export async function createHostRuntime(
                 catalogConvergence?.wake();
               }
               memoryProvisioning?.wake();
-              defaultPluginsSeeder?.wake();
+              wakeDefaults();
             }
           },
         ),
@@ -5863,7 +5870,7 @@ export async function createHostRuntime(
     const wakeMainComputerWork = () => {
       coordinator.wake();
       followSharedApps();
-      defaultPluginsSeeder?.wake();
+      wakeDefaults();
       wakeTriggerSchedules?.();
       channels.wake();
       void watchService?.deploymentChanged().catch((error: unknown) => {
@@ -6013,7 +6020,16 @@ export async function createHostRuntime(
       publisher,
       onError: (error) => app.log.error({ err: error }, "Default plugin provisioning failed"),
     });
-    if (!leaseKeeper?.superseded) defaultPluginsSeeder.wake();
+    browserProfileSeeder = BrowserProfileSeeder.forHome(
+      options.defaultBrowserProfileName,
+      Boolean(config.managedHome?.browserPool),
+      {
+        seed: (name) => browser.seedPersonalBrowserProfile(name),
+        onError: (error) =>
+          app.log.error({ err: error }, "Default browser profile provisioning failed"),
+      },
+    );
+    if (!leaseKeeper?.superseded) wakeDefaults();
     // A Cloud Computer is reached at its Opensteer's stable address the way a Mac is: through
     // the Connect route, whose connector runs here beside the Host instead of in the Mac app.
     managedConnector =
@@ -6268,6 +6284,7 @@ export async function createHostRuntime(
         await step("task result returns", () => assignmentReturns?.close());
         await step("memory passes", () => memoryPasses.close());
         await step("interface updates", () => ui.close());
+        await step("default browser profile", () => browserProfileSeeder?.close());
         await step("default plugins", () => defaultPluginsSeeder?.close());
         await step("Request deadlines", () => deadlines?.close());
         removeMutationHooks?.();
@@ -6302,6 +6319,7 @@ export async function createHostRuntime(
     await closeTemporaryComputers?.();
     hostedHome?.close();
     await managedBrowserPool?.close();
+    await browserProfileSeeder?.close();
     await defaultPluginsSeeder?.close();
     await pluginService?.close();
     await pluginExecutions?.close();

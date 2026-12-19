@@ -63,12 +63,11 @@ it("opens the matching native page offline without requesting an address or open
 it("does not start a desktop engine sign-in or assume an unplaced Guest belongs to the phone", () => {
   const { workspace, client, target, runnerId } = setup();
   const snapshot = client.getSnapshot();
+  // Engine sign-in profiles are partitioned out of `browserProfiles` into `engineSignInProfiles`.
   vi.mocked(client.getSnapshot).mockReturnValue({
     ...snapshot,
-    browserProfiles: snapshot.browserProfiles.map((profile) => ({
-      ...profile,
-      purpose: "engine-sign-in",
-    })),
+    browserProfiles: [],
+    engineSignInProfiles: snapshot.browserProfiles,
   });
   const launch = vi.fn();
   const here = { runnerId, computerId: "this-device" };

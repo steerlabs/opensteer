@@ -107,6 +107,7 @@ import {
   app,
   BaseWindow,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -217,6 +218,7 @@ import { AccountBrokeredHostSessions, HostSession } from "@opensteer/client/auth
 import { DirectHostRouteService } from "@opensteer/client/connections";
 import { NativeOAuthManager } from "@opensteer/client/auth";
 import { OAuthDeepLinkBroker } from "@opensteer/client/auth";
+import { createAuthorizationOpener } from "./account/oauth-browser.js";
 import { registerDesktopOAuthProtocolClient } from "./account/oauth-protocol-client.js";
 import { DesktopProtectedAuthStore } from "./secrets/protected-auth-store.js";
 import { openDesktopLog } from "./app/desktop-log.js";
@@ -1172,6 +1174,13 @@ async function runDesktop(
     hasSession: (deploymentId, origin) => hostNetwork.hasDeploymentCookies(deploymentId, origin),
     clearDeploymentSession: (deploymentId) => hostNetwork.clearDeploymentSession(deploymentId),
   });
+  const openAuthorization = createAuthorizationOpener({
+    platform: process.platform,
+    isDefaultProtocolClient: (scheme) => app.isDefaultProtocolClient(scheme),
+    openExternal: (url) => shell.openExternal(url),
+    showMessageBox: (options) => dialog.showMessageBox(options),
+    writeText: (url) => clipboard.writeText(url),
+  });
   const nativeAuth = new NativeOAuthManager({
     beforeHostChange: async (connection) => {
       hostTransport.closeDeploymentConnections(connection.authority.document.deploymentId);
@@ -1187,9 +1196,7 @@ async function runDesktop(
     accountSessions: accountBrokeredHostSessions,
     catalog: deploymentCatalog,
     fetch: serviceNetwork.fetch.bind(serviceNetwork),
-    openExternal: async (url) => {
-      await shell.openExternal(url, { activate: true });
-    },
+    openExternal: openAuthorization,
     oauth: loaded.config.release.oauth,
     store: protectedAuthStore,
   });
@@ -2699,6 +2706,7 @@ async function runDesktop(
       status: () => personalRemote.tailscaleStatus(),
     },
     portal: {
+      openAuthorization,
       listInstalledBrowsers: () => listInstalledChromiumBrowsers(),
       openExternal: async (url, browser) => {
         if (browser) {

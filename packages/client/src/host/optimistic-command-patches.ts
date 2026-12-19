@@ -131,6 +131,13 @@ export const optimisticCommandPatches = {
   "browser.profile.delete": (snapshot, { profileId, deletion }) => ({
     ...snapshot,
     browserProfiles: snapshot.browserProfiles.filter((profile) => profile.id !== profileId),
+    ...(snapshot.engineSignInProfiles
+      ? {
+          engineSignInProfiles: snapshot.engineSignInProfiles.filter(
+            (profile) => profile.id !== profileId,
+          ),
+        }
+      : {}),
     browserProfileDeletions: deletion
       ? [
           ...(snapshot.browserProfileDeletions ?? []).filter(

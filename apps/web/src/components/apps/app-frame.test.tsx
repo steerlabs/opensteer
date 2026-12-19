@@ -224,7 +224,7 @@ it("keeps links, press-gated UI actions, and reload re-handshake working on isol
     // External link works with a trusted press report.
     await harness.postOverPort(firstPort, { press: true });
     await harness.postOverPort(firstPort, { url: "https://example.com/docs" });
-    expect(harness.openWebLink).toHaveBeenCalledExactlyOnceWith("https://example.com/docs");
+    expect(harness.openWebLink).toHaveBeenCalledExactlyOnceWith("https://example.com/docs", null);
 
     // UI actions work on isolated origins when press-gated.
     await harness.postOverPort(firstPort, { press: true });
@@ -301,7 +301,10 @@ it("issues at most one port, revokes it on subsequent load, and refuses UI actio
     // Legitimate external link on the initial document still works before any navigation.
     await harness.postOverPort(initialPort, { press: true });
     await harness.postOverPort(initialPort, { url: "https://example.com/initial" });
-    expect(harness.openWebLink).toHaveBeenCalledExactlyOnceWith("https://example.com/initial");
+    expect(harness.openWebLink).toHaveBeenCalledExactlyOnceWith(
+      "https://example.com/initial",
+      null,
+    );
 
     // A second ready message (e.g. from a navigated third-party page with origin "null")
     // must NOT receive a new MessagePort.
@@ -328,7 +331,7 @@ it("issues at most one port, revokes it on subsequent load, and refuses UI actio
     const freshPort = harness.transferredPorts[1]!.port;
     await harness.postOverPort(freshPort, { press: true });
     await harness.postOverPort(freshPort, { url: "https://example.com/fresh" });
-    expect(harness.openWebLink).toHaveBeenCalledExactlyOnceWith("https://example.com/fresh");
+    expect(harness.openWebLink).toHaveBeenCalledExactlyOnceWith("https://example.com/fresh", null);
   } finally {
     await harness.cleanup();
   }
@@ -349,7 +352,10 @@ it("revokes the opaque-origin port on navigation even when initial load fires be
     // Initial document link works before navigation.
     await harness.postOverPort(initialPort, { press: true });
     await harness.postOverPort(initialPort, { url: "https://example.com/ordered" });
-    expect(harness.openWebLink).toHaveBeenCalledExactlyOnceWith("https://example.com/ordered");
+    expect(harness.openWebLink).toHaveBeenCalledExactlyOnceWith(
+      "https://example.com/ordered",
+      null,
+    );
 
     // Subsequent navigation load still revokes the initial port and blocks new ports.
     await act(async () => frame.dispatchEvent(new Event("load")));

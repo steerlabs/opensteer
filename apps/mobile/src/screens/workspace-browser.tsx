@@ -40,7 +40,6 @@ import {
   type BrowserPageContentPart,
   type Tab,
   type TabId,
-  type TabTarget,
   type TabUnavailableCode,
   type WorkOwner,
 } from "@opensteer/core";
@@ -90,6 +89,13 @@ import {
   type ReservedRegion,
 } from "react-native-reserved-regions";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  newTabChoice,
+  opensHere,
+  pageTargetFrom,
+  tabLinkTarget,
+  useBrowserHere,
+} from "../browser/browser-here.js";
 import { BrowserPage, type PageDevice, type PagePairChrome } from "../browser/browser-page.js";
 import {
   AppPill,
@@ -108,7 +114,6 @@ import { openMobileTab, type OpeningTabRoute } from "../browser/open-tab.js";
 import { resumableProfile, tabRoute, type TabRoute } from "../browser/surface-route.js";
 import { newTaskDraftKey } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
-import { useHereDeviceId } from "../computers/here-device.js";
 import { usePhoneBrowserManager } from "../phone-browser/runtime.js";
 import type { PhonePresentationAdmission, PhoneTabPresentation } from "../phone-browser/manager.js";
 import { usePhoneTabSelector } from "../phone-browser/presentation.js";
@@ -795,7 +800,7 @@ function Focused(
   );
 
   // A new tab asked for from this page's bar answers over the page.
-  const hereId = useHereDeviceId(deploymentId);
+  const here = useBrowserHere(hostClient, deploymentId);
   const opening = useScreenAction(
     hostClient,
     tabActionKey("newTab", tab.tabId),
@@ -806,28 +811,34 @@ function Focused(
   const onOpenTab = useCallback(
     (url: string) => {
       if (tab.kind !== "page") return;
-      const local =
-        phoneManager?.localPresentation(deploymentId, tab.tabId) ||
-        localTabStarting(hostClient, tab.tabId);
-      // On this phone the tab exists synchronously, even offline. For a remote
-      // page let the user type immediately and open the destination in one trip.
-      if (!local && url === "about:blank") {
+      const { browserProfiles, machines } = hostClient.getSnapshot();
+      const blank = url === "about:blank";
+      const chosen = blank ? newTabChoice(hostClient, here) : null;
+      const chosenHere = chosen !== null && opensHere(chosen, here, browserProfiles);
+      // A new tab is this phone's own, whichever page asked for it. Here it exists
+      // synchronously, even offline; elsewhere let the person type at once and open
+      // the destination in one trip.
+      if (blank && !chosenHere) {
         navigation.dispatch(
           StackActions.push("OpenApp", {
             deploymentId,
-            fromPage: {
-              browser: tab.profile
-                ? { profileId: tab.profile.profileId }
-                : { computerId: tab.computer.computerId },
-              ...(route.threadId === undefined ? {} : { threadId: route.threadId }),
-            },
+            fromPage: route.threadId === undefined ? {} : { threadId: route.threadId },
           }),
         );
         return;
       }
-      const target: TabTarget = tab.profile
-        ? { kind: "page", profileId: tab.profile.profileId, url }
-        : { computerId: tab.computer.computerId, guest: true, kind: "page", url };
+      const target = chosenHere
+        ? pageTargetFrom(chosen, url, here, machines)
+        : tabLinkTarget(
+            hostClient,
+            here,
+            { computerId: tab.computer.computerId, profileId: tab.profile?.profileId },
+            url,
+          );
+      const local =
+        chosenHere ||
+        phoneManager?.localPresentation(deploymentId, tab.tabId) ||
+        localTabStarting(hostClient, tab.tabId);
       const open = () =>
         openMobileTab({
           openerTabId: tab.tabId,
@@ -835,7 +846,7 @@ function Focused(
           navigation,
           hostClient,
           deploymentId,
-          localMachineId: hereId,
+          localMachineId: here.runnerId,
           target,
           address: url,
           ...(route.threadId === undefined ? {} : { threadId: route.threadId }),
@@ -850,7 +861,7 @@ function Focused(
     [
       deploymentId,
       hostClient,
-      hereId,
+      here,
       navigation,
       opening,
       route.threadId,
@@ -1124,7 +1135,7 @@ function Focused(
         presence={props.presence}
         connected={props.connected}
         deploymentId={deploymentId}
-        hereId={hereId}
+        hereId={here.runnerId}
         editAddress={route.editAddress === true}
         hostClient={hostClient}
         notices={notices}

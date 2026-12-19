@@ -13,6 +13,7 @@ export function sameStableHostSnapshot(previous: HostSnapshot, next: HostSnapsho
     previous === next ||
     (previous.browserProfileDeletions === next.browserProfileDeletions &&
       previous.browserProfiles === next.browserProfiles &&
+      previous.engineSignInProfiles === next.engineSignInProfiles &&
       previous.browserProfileHomes === next.browserProfileHomes &&
       previous.connection === next.connection &&
       // Drafts, positions and sign-ins are keyed by it under every route.

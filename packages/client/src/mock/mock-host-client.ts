@@ -4021,11 +4021,19 @@ async function executeMockCommand(
     case "browser.profile.delete": {
       client.places!.history(command.profileId);
       client.places!.deleteHistory(command.profileId);
+      const current = client.getSnapshot();
       client.updatePlaces({
-        ...client.getSnapshot(),
-        browserProfiles: client
-          .getSnapshot()
-          .browserProfiles.filter((profile) => profile.id !== command.profileId),
+        ...current,
+        browserProfiles: current.browserProfiles.filter(
+          (profile) => profile.id !== command.profileId,
+        ),
+        ...(current.engineSignInProfiles
+          ? {
+              engineSignInProfiles: current.engineSignInProfiles.filter(
+                (profile) => profile.id !== command.profileId,
+              ),
+            }
+          : {}),
       });
       return rpcSuccess({ type: command.type });
     }

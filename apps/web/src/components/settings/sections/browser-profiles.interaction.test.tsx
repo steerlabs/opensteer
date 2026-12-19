@@ -9,7 +9,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ShellContext } from "../../app-shell.js";
-import { lastBrowsingChoice, rememberBrowsingChoice } from "../../workspace/start-page.js";
 import { settingsGroups } from "../copy.js";
 import { BrowserProfilesSection } from "./browser-profiles.js";
 
@@ -120,8 +119,8 @@ describe("Settings → Browser profiles", () => {
   });
 
   it("says what deleting takes before it deletes, and stops defaulting to the profile", async () => {
-    const { dispatch, page, scope } = await mount();
-    rememberBrowsingChoice(scope, { kind: "profile", profileId: "bpr_shopping" });
+    const { dispatch, hostClient, page } = await mount();
+    hostClient.browserPreferences.pickBrowser({ kind: "profile", profileId: "bpr_shopping" });
     await click(button(page, "Manage Shopping"));
     await click(menuItem("Delete profile"));
     expect(dispatch).not.toHaveBeenCalled();
@@ -132,7 +131,39 @@ describe("Settings → Browser profiles", () => {
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ profileId: "bpr_shopping", type: "browser.profile.delete" }),
     );
-    expect(lastBrowsingChoice(scope)).toEqual({ kind: "guest" });
+    expect(hostClient.browserPreferences.browserChoice).toBeNull();
+  });
+
+  it("keeps the choice of another profile when one is deleted", async () => {
+    const { hostClient, page } = await mount();
+    const work = { kind: "profile", profileId: "bpr_work" } as const;
+    hostClient.browserPreferences.pickBrowser(work);
+    await click(button(page, "Manage Shopping"));
+    await click(menuItem("Delete profile"));
+    await click(button(page, "Delete profile"));
+    expect(hostClient.browserPreferences.browserChoice).toEqual(work);
+  });
+
+  it("lists each device's AI engine sign-in once, to erase and nothing else", async () => {
+    const { dispatch, page } = await mount({
+      engineSignIns: [
+        {
+          homeRunnerId: "rnr_99999999-9999-4999-8999-999999999999",
+          id: "bpr_engine",
+          name: "Harness sign-in",
+        },
+      ],
+    });
+    expect(rows(page).filter((row) => row.includes("AI engine sign-in"))).toHaveLength(1);
+    expect(page.textContent).not.toContain("Harness sign-in");
+    expect(page.querySelector('[aria-label="Manage AI engine sign-in"]')).toBeNull();
+    await click(button(page, "Erase AI engine sign-in on Desk Mac"));
+    expect(menuItems()).toEqual([]);
+    expect(dispatch).not.toHaveBeenCalled();
+    await click(button(page, "Erase sign-in"));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ profileId: "bpr_engine", type: "browser.profile.delete" }),
+    );
   });
 
   it("offers a Host without profile management nothing to manage", async () => {
@@ -271,6 +302,7 @@ async function mount(
     readonly deletions?: HostSnapshot["browserProfileDeletions"];
     readonly browserExit?: HostSnapshot["browserExit"];
     readonly pools?: HostSnapshot["browserPools"];
+    readonly engineSignIns?: HostSnapshot["engineSignInProfiles"];
     readonly unreadable?: boolean;
     /** Whether a complete inventory of the profiles was read before the failure. */
     readonly held?: boolean;
@@ -297,6 +329,7 @@ async function mount(
     browserProfileManageAvailable: input.manageable ?? true,
     browserProfileDeletions: input.deletions,
     browserPools: input.pools,
+    engineSignInProfiles: input.engineSignIns,
     browserExit: input.browserExit,
     machines: [
       {
@@ -354,9 +387,9 @@ async function mount(
       await act(async () => paint());
     },
     dispatch,
+    hostClient,
     page: container,
     retry,
-    scope: { deploymentId: snapshot.deploymentId, userId: snapshot.user?.id ?? null },
   };
 }
 

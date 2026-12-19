@@ -11,6 +11,7 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import { publishThreadSummary } from "./thread-status.js";
 import { itemView } from "./personal-sync-store.js";
 import { transcriptIdentity, transcriptPreview } from "./transcript-store.js";
+import { findPersonalSettings } from "./personal-settings-store.js";
 import { lockBrowserHomeRunner } from "./browser-home-store.js";
 import {
   administrationCommand,
@@ -115,6 +116,7 @@ export interface BrowserSessionWithAttachmentCountRecord extends BrowserSessionR
 export function ownedBrowserSession(
   expression: ExpressionBuilder<DatabaseSchema, "browserProfiles" | "browserSessions">,
   ownerId: UserId,
+  forAgent = false,
 ) {
   return expression.and([
     expression.exists(
@@ -129,10 +131,92 @@ export function ownedBrowserSession(
       expression.and([
         expression("browserProfiles.ownerId", "=", ownerId),
         expression("browserProfiles.archivedAt", "is", null),
+        ...(forAgent ? [expression("browserProfiles.purpose", "=", "person")] : []),
       ]),
       expression("browserSessions.profileId", "is", null),
     ]),
   ]);
+}
+
+async function lockOwnerProfiles(transaction: Transaction<DatabaseSchema>, ownerId: UserId) {
+  await sql`select pg_advisory_xact_lock(hashtextextended(${`browser-profile:${ownerId}`}, 0))`.execute(
+    transaction,
+    databaseOperationOptions(),
+  );
+}
+
+export async function ensureEngineSignInProfile(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly ownerId: UserId; readonly runnerId: RunnerId; readonly name: string },
+  onInserted?: (ownerId: UserId) => Promise<void>,
+): Promise<BrowserProfileRecord> {
+  const { ownerId, runnerId, name } = input;
+  const result = await commitPersonalMutation(database, async (tx) => {
+    const homeRunnerId = await lockBrowserHomeRunner(tx, ownerId, runnerId);
+    await lockOwnerProfiles(tx, ownerId);
+    const existing = await tx
+      .selectFrom("browserProfiles")
+      .select(["id", "name", "ownerId", "homeRunnerId", "purpose"])
+      .where("ownerId", "=", ownerId)
+      .where("homeRunnerId", "=", homeRunnerId)
+      .where("purpose", "=", "engine-sign-in")
+      .where("archivedAt", "is", null)
+      .orderBy("createdAt")
+      .executeTakeFirst(databaseOperationOptions());
+    if (existing) return { profile: existing, inserted: false };
+    const profile = await insertLockedBrowserProfile(tx, {
+      ownerId,
+      homeRunnerId,
+      name,
+      purpose: "engine-sign-in",
+    });
+    return { profile, inserted: true };
+  });
+  if (result.inserted) await onInserted?.(ownerId);
+  return result.profile;
+}
+
+export async function seedPersonalBrowserProfile(
+  database: Kysely<DatabaseSchema>,
+  name: string,
+  onInserted?: (ownerId: UserId) => Promise<void>,
+): Promise<"settled" | "waiting"> {
+  // Before initial setup there may be no mutation state to lock yet. Re-read the
+  // actual owner and computer inside the fence in case the Home moved meanwhile.
+  if (
+    !(await database
+      .selectFrom("personalSettings")
+      .select("singletonKey")
+      .where("singletonKey", "=", "personal")
+      .executeTakeFirst(databaseOperationOptions()))
+  )
+    return "waiting";
+  const result = await commitPersonalMutation(database, async (tx) => {
+    const settings = await findPersonalSettings(tx);
+    if (!settings) return "waiting" as const;
+    const { ownerId, agentHome } = settings;
+    let homeRunnerId: RunnerId;
+    try {
+      homeRunnerId = await lockBrowserHomeRunner(tx, ownerId, agentHome.computerId);
+    } catch (error) {
+      if (error instanceof OpensteerError && error.code === "forbidden") return "waiting" as const;
+      throw error;
+    }
+    await lockOwnerProfiles(tx, ownerId);
+    // An archived profile is the durable record that the person already had one.
+    const { existed } = await tx
+      .selectNoFrom(
+        sql<boolean>`exists (
+          select 1 from browser_profiles where owner_id = ${ownerId} and purpose = 'person'
+        )`.as("existed"),
+      )
+      .executeTakeFirstOrThrow(databaseOperationOptions());
+    if (existed) return "settled" as const;
+    return insertLockedBrowserProfile(tx, { ownerId, homeRunnerId, name, purpose: "person" });
+  });
+  if (typeof result === "string") return result;
+  await onInserted?.(result.ownerId);
+  return "settled";
 }
 
 /**
@@ -145,14 +229,23 @@ export async function insertBrowserProfileOnLockedHome(
     readonly name: string;
     readonly ownerId: UserId;
     readonly homeRunnerId: RunnerId | null;
-    readonly purpose?: "person" | "engine-sign-in";
   },
 ): Promise<BrowserProfileRecord> {
   await assertPersonalOwner(transaction, input.ownerId);
-  await sql`select pg_advisory_xact_lock(hashtextextended(${`browser-profile:${input.ownerId}`}, 0))`.execute(
-    transaction,
-    databaseOperationOptions(),
-  );
+  await lockOwnerProfiles(transaction, input.ownerId);
+  return insertLockedBrowserProfile(transaction, { ...input, purpose: "person" });
+}
+
+/** The caller has checked the owner and holds the Home runner and owner profile locks. */
+async function insertLockedBrowserProfile(
+  transaction: Transaction<DatabaseSchema>,
+  input: {
+    readonly name: string;
+    readonly ownerId: UserId;
+    readonly homeRunnerId: RunnerId | null;
+    readonly purpose: "person" | "engine-sign-in";
+  },
+): Promise<BrowserProfileRecord> {
   const existing = await transaction
     .selectFrom("browserProfiles")
     .select("id")
@@ -185,7 +278,7 @@ export async function insertBrowserProfileOnLockedHome(
         name: outsideName(input.name, 120) || "Browser profile",
         ownerId: input.ownerId,
         homeRunnerId: input.homeRunnerId,
-        purpose: input.purpose ?? "person",
+        purpose: input.purpose,
       })
       .returning(["id", "name", "ownerId", "homeRunnerId", "purpose"])
       .executeTakeFirstOrThrow(databaseOperationOptions());
@@ -201,7 +294,6 @@ export async function createBrowserProfile(
     readonly homeRunnerId?: RunnerId | null;
     readonly name: string;
     readonly ownerId: UserId;
-    readonly purpose?: "person" | "engine-sign-in";
   },
 ): Promise<BrowserProfileRecord> {
   const { administration } = input;
@@ -217,7 +309,6 @@ export async function createBrowserProfile(
             name: input.name,
             ownerId: input.ownerId,
             homeRunnerId,
-            ...(input.purpose ? { purpose: input.purpose } : {}),
           });
         });
       } catch (error) {
@@ -252,6 +343,7 @@ export async function createBrowserProfile(
         .select(["id", "name", "ownerId", "homeRunnerId", "purpose"])
         .where("id", "=", recorded.data.profileId)
         .where("ownerId", "=", input.ownerId)
+        .where("purpose", "=", "person")
         .where("archivedAt", "is", null)
         .executeTakeFirst(databaseOperationOptions());
       // A replay after deletion must not hand the deleted profile back.
@@ -264,7 +356,11 @@ export async function createBrowserProfile(
       input.homeRunnerId === null
         ? null
         : await lockBrowserHomeRunner(transaction, input.ownerId, input.homeRunnerId);
-    const profile = await insertBrowserProfileOnLockedHome(transaction, { ...input, homeRunnerId });
+    const profile = await insertBrowserProfileOnLockedHome(transaction, {
+      name: input.name,
+      ownerId: input.ownerId,
+      homeRunnerId,
+    });
     await transaction
       .insertInto("commands")
       .values({
@@ -299,12 +395,31 @@ export async function getBrowserProfile(
   profileId: BrowserProfileId,
   ownerId: UserId,
 ): Promise<BrowserProfileRecord | null> {
+  return readBrowserProfile(database, profileId, ownerId, true);
+}
+
+/** Internal session lifecycle only. Includes engine sign-ins. */
+export async function getStoredBrowserProfile(
+  database: Kysely<DatabaseSchema>,
+  profileId: BrowserProfileId,
+  ownerId: UserId,
+): Promise<BrowserProfileRecord | null> {
+  return readBrowserProfile(database, profileId, ownerId, false);
+}
+
+async function readBrowserProfile(
+  database: Kysely<DatabaseSchema>,
+  profileId: BrowserProfileId,
+  ownerId: UserId,
+  personOnly: boolean,
+): Promise<BrowserProfileRecord | null> {
   await assertPersonalOwner(database, ownerId);
   const row = await database
     .selectFrom("browserProfiles")
     .select(["id", "name", "ownerId", "homeRunnerId", "purpose"])
     .where("id", "=", profileId)
     .where("ownerId", "=", ownerId)
+    .$if(personOnly, (query) => query.where("purpose", "=", "person"))
     .where("archivedAt", "is", null)
     .executeTakeFirst(databaseOperationOptions());
   return row ?? null;
@@ -319,6 +434,7 @@ export async function listBrowserProfiles(
     .selectFrom("browserProfiles")
     .select(["id", "name", "ownerId", "homeRunnerId", "purpose"])
     .where("ownerId", "=", ownerId)
+    .where("purpose", "=", "person")
     .where("archivedAt", "is", null)
     .orderBy("createdAt", "asc")
     .limit(129)
@@ -343,6 +459,7 @@ export async function renameBrowserProfile(
         .set({ name: outsideName(input.name, 120) || "Browser profile", updatedAt: new Date() })
         .where("id", "=", input.profileId)
         .where("ownerId", "=", input.ownerId)
+        .where("purpose", "=", "person")
         .where("archivedAt", "is", null)
         .returning(["id", "name", "ownerId", "homeRunnerId", "purpose"])
         .executeTakeFirst(databaseOperationOptions());
@@ -1705,6 +1822,7 @@ export async function getBrowserSessionForOwner(
   database: Kysely<DatabaseSchema>,
   sessionId: BrowserSessionId,
   ownerId: UserId,
+  options?: { readonly forAgent?: boolean },
 ): Promise<BrowserSessionRecord | null> {
   const row = await database
     .selectFrom("browserSessions")
@@ -1722,7 +1840,7 @@ export async function getBrowserSessionForOwner(
       "browserSessions.updatedAt",
     ])
     .where("browserSessions.id", "=", sessionId)
-    .where((expression) => ownedBrowserSession(expression, ownerId))
+    .where((expression) => ownedBrowserSession(expression, ownerId, options?.forAgent))
     .where((eb) =>
       eb.exists(
         eb
@@ -1752,6 +1870,7 @@ export async function listBrowserSessions(
   database: Kysely<DatabaseSchema>,
   ownerId: UserId,
   options?: {
+    readonly forAgent?: boolean;
     readonly pooled?: boolean;
     readonly ready?: { readonly runnerId: RunnerId; readonly profileId: BrowserProfileId | null };
   },
@@ -1772,7 +1891,7 @@ export async function listBrowserSessions(
         "browserSessions.state",
         "browserSessions.updatedAt",
       ])
-      .where((expression) => ownedBrowserSession(expression, ownerId));
+      .where((expression) => ownedBrowserSession(expression, ownerId, options?.forAgent));
     if (options?.ready) {
       const { runnerId, profileId } = options.ready;
       query = query
@@ -1813,7 +1932,7 @@ export async function listBrowserSessions(
         )
       )`.as("closeUnconfirmed"),
     ])
-    .where((expression) => ownedBrowserSession(expression, ownerId))
+    .where((expression) => ownedBrowserSession(expression, ownerId, options?.forAgent))
     .where("browserPoolSessions.dismissedAt", "is", null)
     .orderBy(
       sql<number>`case

@@ -624,6 +624,9 @@ describeStore("Hosted Home", (it) => {
     });
 
     try {
+      await expect(
+        browser.ensureEngineSignInProfile({ ownerId, runnerId, name: "AI engine sign-in" }),
+      ).rejects.toMatchObject({ code: "conflict", message: "This cloud browser has one profile." });
       const agentBindingId = "watch:" + watch.id;
       const fresh = await browser.openAgentSession({ ownerId, agentBindingId, fresh: true });
       expect(fresh.session.id).not.toBe(catalog.sessionId);

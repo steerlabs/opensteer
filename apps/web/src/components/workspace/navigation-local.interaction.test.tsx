@@ -25,7 +25,6 @@ import {
   localOpening,
   reconcileClose,
 } from "./navigation.js";
-import { rememberBrowsingChoice } from "./start-page.js";
 import {
   click,
   client,
@@ -352,10 +351,7 @@ it.each([
     const { bridge, send } = await mountDesktop(device === "main");
     const snapshot = client.getSnapshot();
     const profile = snapshot.browserProfiles.find((entry) => entry.name === name)!;
-    rememberBrowsingChoice(
-      { deploymentId: snapshot.deploymentId, userId: snapshot.user!.id },
-      { kind: "profile", profileId: profile.id },
-    );
+    client.browserPreferences.pickBrowser({ kind: "profile", profileId: profile.id });
     const { registration, release } = holdRegistration();
     const open = vi.spyOn(client, "openTab");
     const activate = vi.spyOn(client, "activateTab");
@@ -497,14 +493,71 @@ it.each([false, true])(
   },
 );
 
+it("offers this computer a profile of its own in one press, then browses with it", async () => {
+  // Personal is on another Mac: having it never hides either offer.
+  const { runnerId } = await mountDesktop();
+  const design = client.getSnapshot().browserProfiles.find((entry) => entry.name === "Design")!;
+  expect(design.homeRunnerId).toBe(runnerId);
+  await act(async () => {
+    await client.dispatch({
+      type: "browser.profile.delete",
+      idempotencyKey: "delete-design",
+      profileId: design.id,
+    });
+  });
+  Object.assign(client.rpc, {
+    "browser.sources.get": async () => ({ ok: true, data: { sources: [] } }),
+  });
+  const dispatch = vi
+    .spyOn(client, "dispatch")
+    .mockRejectedValueOnce(new Error("The answer was lost"));
+  await click(element(".side-new__main"));
+  const offer = () => element<HTMLButtonElement>(".start-page__link");
+  expect(client.getSnapshot().browserProfiles.map(({ name }) => name)).toContain("Personal");
+  expect(document.querySelectorAll(".start-page__link")).toHaveLength(1);
+  expect(offer().textContent).toBe("Create a profile on this computer");
+  await click(element(".start-page__pill"));
+  expect(
+    [...document.querySelectorAll('[role="menuitem"]')].filter(
+      (item) => item.textContent === "Create a profile on this computer",
+    ),
+  ).toHaveLength(1);
+  await click(element(".start-page__pill"));
+
+  await click(offer());
+  await until("The lost answer was never said", () => element(".start-page__refusal"));
+  expect(client.browserPreferences.browserChoice).toBeNull();
+  await click(offer());
+  await until("The new profile was never chosen", () =>
+    expect(element(".start-page__pill").textContent).toContain("Studio Mac"),
+  );
+  const [first, second] = dispatch.mock.calls.map(([command]) => command);
+  expect(first).toMatchObject({
+    type: "browser.profile.create",
+    input: { homeRunnerId: runnerId },
+  });
+  // The same request both times: an answer that was lost never makes a second profile.
+  expect(second).toEqual(first);
+  const made = client
+    .getSnapshot()
+    .browserProfiles.filter(({ homeRunnerId }) => homeRunnerId === runnerId);
+  expect(made).toHaveLength(1);
+  expect(client.browserPreferences.browserChoice).toEqual({
+    kind: "profile",
+    profileId: made[0]!.id,
+  });
+  // Chrome's sign-ins take the one line, with a profile here or not.
+  await until("Chrome was never offered", () =>
+    expect(offer().textContent).toBe("Use Chrome sign-ins"),
+  );
+  expect(document.querySelectorAll(".start-page__link")).toHaveLength(1);
+});
+
 it("opens a profile on its own computer from a connected desktop", async () => {
   const { bridge } = await mountDesktop();
   const snapshot = client.getSnapshot();
   const profile = snapshot.browserProfiles.find((entry) => entry.name === "Personal")!;
-  rememberBrowsingChoice(
-    { deploymentId: snapshot.deploymentId, userId: snapshot.user!.id },
-    { kind: "profile", profileId: profile.id },
-  );
+  client.browserPreferences.pickBrowser({ kind: "profile", profileId: profile.id });
   const open = vi.spyOn(client, "openTab");
   await click(element(".side-new__main"));
   const field = element<HTMLInputElement>(".start-page__input");
@@ -529,6 +582,7 @@ it("focuses New Tab on a connected desktop offline, then opens Guest locally and
   const open = vi.spyOn(client, "openTab");
   const activate = vi.spyOn(client, "activateTab");
   const sync = vi.spyOn(client, "syncLocalTabs");
+  client.browserPreferences.pickBrowser({ kind: "guest" });
   const get = vi.spyOn(client, "getSnapshot").mockReturnValue({
     ...snapshot,
     connection: "offline",

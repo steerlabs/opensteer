@@ -759,8 +759,6 @@ export interface BrowserProfileSummary {
   homeRunnerId: string | null;
   id: string;
   name: string;
-  /** The profile an AI engine signs in through; never offered to a connected agent. */
-  purpose?: "engine-sign-in" | undefined;
 }
 
 /** A public incarnation and its one Home profile. Never a credential. */
@@ -982,6 +980,8 @@ export interface HostSnapshot {
   browserAvailable: boolean;
   browserPlacements: BrowserPlacementSummary[];
   browserProfiles: BrowserProfileSummary[];
+  /** Private AI engine sign-in storage, partitioned out of `browserProfiles` on install. */
+  engineSignInProfiles?: BrowserProfileSummary[] | undefined;
   /**
    * The computers this person may make a profile on, as the Host decides.
    * Absent from a Host older than profile homes, which is offered no choice.
@@ -1820,6 +1820,7 @@ export const resourceBackedFields = {
   harnesses: ["harness"],
   tabs: ["tab", "tab-layout"],
   browserProfiles: ["browser-profile"],
+  engineSignInProfiles: ["browser-profile"],
   browserProfileDeletions: ["browser-profile"],
   browserPlacements: ["browser-placement"],
   // A pooled browser's report rides the placement resource: reading it watches that kind.

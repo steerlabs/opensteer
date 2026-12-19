@@ -188,16 +188,15 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
     ]);
     const profileId = required(opened[0]?.profile?.profileId);
     expect(profileId).not.toBe(personalProfile.id);
-    expect(await stack.host.browser.listProfiles(ownerId)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: profileId,
-          name: "AI engine sign-in",
-          purpose: "engine-sign-in",
-          home: expect.objectContaining({ runnerId }),
-        }),
-      ]),
-    );
+    expect((await stack.host.browser.listProfiles(ownerId)).map((profile) => profile.id)).toEqual([
+      personalProfile.id,
+    ]);
+    expect(await stack.host.store.getStoredBrowserProfile(profileId, ownerId)).toMatchObject({
+      id: profileId,
+      name: "AI engine sign-in",
+      purpose: "engine-sign-in",
+      homeRunnerId: runnerId,
+    });
     await expect(
       new AgentConnectionStore(stack.host.store.database).create({
         userId: ownerId,

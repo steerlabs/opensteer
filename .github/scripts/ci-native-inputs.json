@@ -579,6 +579,7 @@
     "apps/host/src/process-entries.ts",
     "apps/host/src/references/resolve.ts",
     "apps/host/src/runtime/assignment-return-pass.ts",
+    "apps/host/src/runtime/browser-profile-seeder.ts",
     "apps/host/src/runtime/deadline-drain.ts",
     "apps/host/src/runtime/development-database.ts",
     "apps/host/src/runtime/execution-leases.ts",

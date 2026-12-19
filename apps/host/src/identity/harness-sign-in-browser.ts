@@ -21,22 +21,7 @@ export const harnessSignInProfileName = "AI engine sign-in";
 export interface HarnessSignInBrowserDependencies {
   /** Whether the browser on this computer can open a page now. */
   readonly browserAvailable: (runnerId: RunnerId) => boolean;
-  readonly listProfiles: (ownerId: UserId) => Promise<
-    readonly {
-      readonly home: { readonly runnerId: RunnerId } | null;
-      readonly id: BrowserProfileId;
-      readonly name: string;
-      readonly purpose?: "person" | "engine-sign-in";
-    }[]
-  >;
-  readonly createProfile: (input: {
-    readonly homeRunnerId: RunnerId;
-    readonly idempotencyKey: string;
-    readonly name: string;
-    readonly ownerId: UserId;
-    /** Marks it so no connected agent's grant can name it. */
-    readonly purpose: "engine-sign-in";
-  }) => Promise<{ readonly id: BrowserProfileId }>;
+  readonly ensureProfile: (ownerId: UserId, runnerId: RunnerId) => Promise<BrowserProfileId>;
   readonly openTab: (
     ownerId: UserId,
     target: { readonly kind: "page"; readonly profileId: BrowserProfileId; readonly url: string },
@@ -67,7 +52,6 @@ export class HarnessSignInBrowser {
   readonly #dependencies: HarnessSignInBrowserDependencies;
   readonly #open = new Map<string, OpenSignIn>();
   readonly #closing = new Map<string, Set<Promise<void>>>();
-  readonly #profiles = new Map<string, Promise<BrowserProfileId>>();
 
   constructor(dependencies: HarnessSignInBrowserDependencies) {
     this.#dependencies = dependencies;
@@ -165,7 +149,7 @@ export class HarnessSignInBrowser {
             "The computer this AI engine runs on has no browser to finish this sign-in in. Open the sign-in page on this device instead.",
         }),
       );
-    const profileId = await this.#profile(ownerId, runnerId);
+    const profileId = await this.#dependencies.ensureProfile(ownerId, runnerId);
     await this.#waitForCloses(profileKey);
     if (remaining() === 0) throw signInEnded();
     const tabId = await this.#dependencies.openTab(
@@ -188,36 +172,6 @@ export class HarnessSignInBrowser {
     timer.unref?.();
     this.#open.set(key, { ownerId, profileKey, tabId, timer, url });
     return tabId;
-  }
-
-  /** One sign-in profile per person and computer, made the first time it is needed. */
-  #profile(ownerId: UserId, runnerId: RunnerId): Promise<BrowserProfileId> {
-    const key = `${ownerId}:${runnerId}`;
-    const pending = this.#profiles.get(key);
-    if (pending) return pending;
-    const created = (async () => {
-      const profiles = await this.#dependencies.listProfiles(ownerId);
-      const existing = profiles.find(
-        (profile) => profile.purpose === "engine-sign-in" && profile.home?.runnerId === runnerId,
-      );
-      if (existing) return existing.id;
-      const profile = await this.#dependencies.createProfile({
-        homeRunnerId: runnerId,
-        idempotencyKey: `harness-sign-in-profile:${randomUUID()}`,
-        name: harnessSignInProfileName,
-        ownerId,
-        purpose: "engine-sign-in",
-      });
-      return profile.id;
-    })();
-    // Only concurrent opens share one lookup; a later one reads the profiles again,
-    // since the person may have renamed or deleted it.
-    this.#profiles.set(key, created);
-    void created.then(
-      () => this.#profiles.delete(key),
-      () => this.#profiles.delete(key),
-    );
-    return created;
   }
 
   #close(ownerId: UserId, tabId: TabId, profileKey: string): Promise<void> {

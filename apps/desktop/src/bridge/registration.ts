@@ -148,6 +148,7 @@ import {
   handleGetWindowFullScreen,
   handleListInstalledBrowsers,
   handleOpenExternalUrl,
+  handleOpenAuthorizationUrl,
   handleOpenInChrome,
   handlePickFolder,
 } from "./methods/window.js";
@@ -522,6 +523,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     return webLinkOwner?.handle(event.sender, { ...parsed, deploymentId }) ?? null;
   });
   register(desktopBridgeChannels.openExternalUrl, handleOpenExternalUrl(context));
+  register(desktopBridgeChannels.openAuthorizationUrl, handleOpenAuthorizationUrl(context));
   register(
     desktopBridgeChannels.receiveLoopbackAuthCallback,
     handleReceiveLoopbackAuthCallback(context),

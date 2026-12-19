@@ -163,6 +163,7 @@ export function AccountSignInDialog({
   };
   const openPage = (url: string, label: string, primary: boolean, onOpen?: () => void) => (
     <ExternalLink
+      authorization
       className={primary ? "btn btn--primary" : "btn"}
       href={url}
       onOpen={() => {
@@ -170,7 +171,10 @@ export function AccountSignInDialog({
         setOpened(true);
         setOpenError(null);
       }}
-      onOpenError={() => setOpenError("Couldn’t open this page. Try again.")}
+      onOpenError={(reason) => {
+        if (reason instanceof Error && reason.message === "Sign-in canceled.") return;
+        setOpenError("Couldn’t open this page. Try again.");
+      }}
       {...(primary ? { ref: primaryRef } : {})}
     >
       {label}

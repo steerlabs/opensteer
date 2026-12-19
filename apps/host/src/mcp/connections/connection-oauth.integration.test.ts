@@ -1539,16 +1539,19 @@ integration("external MCP OAuth over HTTP", () => {
 
   it("keeps the AI engine sign-in profile out of a selected grant, at consent and on edit", async () => {
     const f = await fixture();
-    const profile = (name: string, purpose?: "engine-sign-in") =>
-      f.store.createBrowserProfile({
-        ownerId: f.owner.user.id,
-        name,
-        idempotencyKey: `profile:${name}`,
-        homeRunnerId: null,
-        ...(purpose ? { purpose } : {}),
-      });
-    const signIn = await profile("AI engine sign-in", "engine-sign-in");
-    const shopping = await profile("Shopping");
+    const ownerId = f.owner.user.id;
+    const runnerId = await f.enrollBrowserRunner(ownerId, "Browser");
+    const signIn = await f.store.ensureEngineSignInProfile({
+      ownerId,
+      runnerId,
+      name: "AI engine sign-in",
+    });
+    const shopping = await f.store.createBrowserProfile({
+      ownerId,
+      name: "Shopping",
+      idempotencyKey: "profile:Shopping",
+      homeRunnerId: runnerId,
+    });
     const selected = (profileId: string) => ({
       scope: "selected" as const,
       tasks: false,

@@ -119,6 +119,16 @@ export interface DeviceElsewhere {
   readonly online: boolean;
 }
 
+function resolveMachine(
+  machines: readonly MachineSummary[],
+  id: string | null,
+): MachineSummary | null {
+  if (id === null) return null;
+  return (
+    machines.find((machine) => machine.id === id || machineSelfRunnerId(machine) === id) ?? null
+  );
+}
+
 /**
  * The device to name beside something that lives on `deviceId`, or null when
  * that is where the reader is: what is here needs no label. A reader that
@@ -130,8 +140,10 @@ export function deviceElsewhere(
   hereId: string | null,
 ): DeviceElsewhere | null {
   if (deviceId === null || deviceId === hereId) return null;
-  const machine = machines.find(({ id }) => id === deviceId);
+  const machine = resolveMachine(machines, deviceId);
   if (!machine) return null;
+  const here = resolveMachine(machines, hereId);
+  if (here && machine.id === here.id) return null;
   return {
     glyph: computerGlyph(machine),
     id: machine.id,

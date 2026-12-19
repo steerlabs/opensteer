@@ -157,6 +157,7 @@ import type {
   BrowserFrameStore,
   BrowserSessionSummary,
   CreateThreadInput,
+  BrowserProfileSummary,
   EnvironmentSummary,
   HarnessSummary,
   HostSnapshot,
@@ -3055,12 +3056,28 @@ export class HttpHostClient {
       case "tab":
       case "tab-layout":
         return snapshot;
-      case "browser-profile":
+      case "browser-profile": {
+        const personProfiles: BrowserProfileSummary[] = [];
+        const engineProfiles: BrowserProfileSummary[] = [];
+        for (const profile of data.profiles) {
+          const summary: BrowserProfileSummary = {
+            id: profile.id,
+            name: profile.name,
+            homeRunnerId: profile.homeRunnerId,
+          };
+          if (profile.purpose === "engine-sign-in") engineProfiles.push(summary);
+          else personProfiles.push(summary);
+        }
         return {
           ...snapshot,
           browserProfiles: mergeResourceRows(
             append ? snapshot.browserProfiles : [],
-            data.profiles,
+            personProfiles,
+            (row) => row.id,
+          ),
+          engineSignInProfiles: mergeResourceRows(
+            append ? (snapshot.engineSignInProfiles ?? []) : [],
+            engineProfiles,
             (row) => row.id,
           ),
           browserProfileDeletions: mergeResourceRows(
@@ -3069,6 +3086,7 @@ export class HttpHostClient {
             (row) => row.profileId,
           ),
         };
+      }
       case "browser-placement":
         return {
           ...snapshot,

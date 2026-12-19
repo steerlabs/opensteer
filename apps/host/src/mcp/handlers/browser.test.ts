@@ -113,12 +113,6 @@ function fixture(overrides: Partial<BrowserToolPorts> = {}) {
     profiles: async () => [
       { id: mine, name: "Shopping", home: { runnerId: runner, name: "Studio Mac" } },
       { id: theirs, name: "Banking", home: { runnerId: runner, name: "Studio Mac" } },
-      {
-        id: signIn,
-        name: "AI engine sign-in",
-        purpose: "engine-sign-in",
-        home: { runnerId: runner, name: "Studio Mac" },
-      },
     ],
     requireDevice: async () => device,
     issueTicket: vi.fn(async () => ({

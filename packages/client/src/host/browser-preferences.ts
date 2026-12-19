@@ -17,11 +17,26 @@ export interface BrowserPreferencesStorage {
 
 const startPagePinKeyMax = 400;
 
+const browserIdentityChoiceSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("profile"), profileId: z.string().min(1).max(200) }),
+  z.strictObject({ kind: z.literal("guest") }),
+]);
+
+function sameBrowserChoice(
+  a: BrowserIdentityChoice | null,
+  b: BrowserIdentityChoice | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.kind !== b.kind) return false;
+  return a.kind === "guest" || a.profileId === (b as typeof a).profileId;
+}
+
 /** Device-local preference scoped to the signed-in person and deployment. */
 export class BrowserPreferences {
   #scope: ViewerIdentity | null = null;
   #enabled = true;
   #choice: BrowserIdentityChoice | null = null;
+  #choiceLoaded = false;
   #pinned: readonly string[] | null = null;
   #place: string | null = null;
   readonly #listeners = new Set<() => void>();
@@ -48,6 +63,7 @@ export class BrowserPreferences {
       return;
     this.#scope = scope;
     this.#choice = null;
+    this.#choiceLoaded = false;
     this.#enabled = true;
     this.#pinned = null;
     this.#place = null;
@@ -66,36 +82,104 @@ export class BrowserPreferences {
   }
   #choiceKey(): string | null {
     return this.#scope
+      ? `opensteer.browse-with.v2:${encodeURIComponent(this.#scope.deploymentId)}:${encodeURIComponent(this.#scope.userId)}`
+      : null;
+  }
+  #legacyChoiceKey(): string | null {
+    return this.#scope
       ? `opensteer.browse-with.v1:${encodeURIComponent(this.#scope.deploymentId)}:${encodeURIComponent(this.#scope.userId)}`
       : null;
   }
-  get lastBrowsingChoice(): BrowserIdentityChoice | null {
+  #readStoredChoice(): BrowserIdentityChoice | null | undefined {
+    const key = this.#choiceKey();
+    if (!key || !this.storage) return undefined;
     try {
-      const key = this.#choiceKey();
-      const raw = key ? this.storage?.getItem(key) : null;
-      if (raw && raw.length <= 512)
-        return z
-          .discriminatedUnion("kind", [
-            z.strictObject({ kind: z.literal("profile"), profileId: z.string().min(1).max(200) }),
-            z.strictObject({ kind: z.literal("guest") }),
-          ])
-          .parse(JSON.parse(raw));
+      const raw = this.storage.getItem(key);
+      if (raw !== null) {
+        const legacyKey = this.#legacyChoiceKey();
+        if (legacyKey && this.storage.getItem(legacyKey) !== null) {
+          this.storage.removeItem(legacyKey);
+        }
+        if (raw.length <= 512) {
+          const parsed = browserIdentityChoiceSchema.safeParse(JSON.parse(raw));
+          if (parsed.success) return parsed.data;
+        }
+        return null;
+      }
+      // Migrate v1: save v2 before removing v1; if saving fails, retain v1 and keep the choice in memory.
+      const legacyKey = this.#legacyChoiceKey();
+      const legacyRaw = legacyKey ? this.storage.getItem(legacyKey) : null;
+      if (legacyRaw !== null && legacyKey) {
+        if (legacyRaw.length <= 512) {
+          const parsed = browserIdentityChoiceSchema.safeParse(JSON.parse(legacyRaw));
+          if (parsed.success && parsed.data.kind === "profile") {
+            try {
+              this.storage.setItem(key, JSON.stringify(parsed.data));
+              this.storage.removeItem(legacyKey);
+            } catch {
+              /* Storage may be full: keep v1 intact and retain the parsed choice in memory. */
+            }
+            return parsed.data;
+          }
+        }
+        try {
+          this.storage.removeItem(legacyKey);
+        } catch {
+          /* Ignore cleanup failures for discarded v1 Guests or corrupt entries. */
+        }
+      }
+      return null;
     } catch {
       /* A preference never prevents opening. */
+      return undefined;
+    }
+  }
+  /** The person's explicitly chosen browser identity on this device, cached for React subscriptions. */
+  get browserChoice(): BrowserIdentityChoice | null {
+    if (this.#choiceLoaded) return this.#choice;
+    const stored = this.#readStoredChoice();
+    if (stored !== undefined) {
+      if (!sameBrowserChoice(this.#choice, stored)) this.#choice = stored;
+      // Only cache non-null reads: mobile file storage returns null while temporarily unreadable,
+      // and returning null directly is already referentially stable for React subscriptions.
+      if (stored !== null) this.#choiceLoaded = true;
     }
     return this.#choice;
   }
-  set lastBrowsingChoice(choice: BrowserIdentityChoice | null) {
-    this.#choice = choice;
+  /** Records an explicit browser identity pick on this device and notifies subscribers. */
+  pickBrowser(choice: BrowserIdentityChoice): void {
+    const normalized: BrowserIdentityChoice =
+      choice.kind === "guest"
+        ? { kind: "guest" }
+        : { kind: "profile", profileId: choice.profileId };
+    const changed = !this.#choiceLoaded || !sameBrowserChoice(this.#choice, normalized);
+    if (!sameBrowserChoice(this.#choice, normalized)) this.#choice = normalized;
+    this.#choiceLoaded = true;
     try {
       const key = this.#choiceKey();
-      if (key) {
-        if (choice) this.storage?.setItem(key, JSON.stringify(choice));
-        else this.storage?.removeItem(key);
-      }
+      if (key) this.storage?.setItem(key, JSON.stringify(normalized));
+      const legacyKey = this.#legacyChoiceKey();
+      if (legacyKey) this.storage?.removeItem(legacyKey);
     } catch {
       /* The in-memory choice still applies. */
     }
+    if (changed) this.#notify();
+  }
+  /** Clears the saved preference only if it currently names `profileId`. */
+  forgetBrowser(profileId: string): void {
+    const current = this.browserChoice;
+    if (current?.kind !== "profile" || current.profileId !== profileId) return;
+    this.#choice = null;
+    this.#choiceLoaded = false;
+    try {
+      const key = this.#choiceKey();
+      if (key) this.storage?.removeItem(key);
+      const legacyKey = this.#legacyChoiceKey();
+      if (legacyKey) this.storage?.removeItem(legacyKey);
+    } catch {
+      /* The in-memory change still applies. */
+    }
+    this.#notify();
   }
   /**
    * The place New tab last showed the apps of because the person chose it (`StartPagePlace.key`),
@@ -167,16 +251,24 @@ export class BrowserPreferences {
     if (!keys.some((key) => current.includes(key))) return;
     this.pinnedItems = current.filter((key) => !keys.includes(key));
   }
-  /** Calls back whenever `pinnedItems` may read differently: a pin, an unpin, another person. */
+  /** Calls back whenever `pinnedItems` or `browserChoice` may read differently. */
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
-    // Another window's pins are heard only while someone here is listening; without anyone, the
-    // next read goes to storage again.
+    // Another window's preferences are heard only while someone here is listening; without anyone,
+    // the next read goes to storage again.
     if (this.#listeners.size === 1 && this.storage?.subscribe)
       this.#unwatchStorage = this.storage.subscribe((key) => {
-        const prefix = this.#pinPrefix();
-        if (key !== null && (!prefix || !key.startsWith(prefix))) return;
-        this.#pinned = null;
+        const pinPrefix = this.#pinPrefix();
+        const choiceKey = this.#choiceKey();
+        const legacyChoiceKey = this.#legacyChoiceKey();
+        const pinsChanged = key === null || (pinPrefix !== null && key.startsWith(pinPrefix));
+        const choiceChanged =
+          key === null ||
+          (choiceKey !== null && key === choiceKey) ||
+          (legacyChoiceKey !== null && key === legacyChoiceKey);
+        if (!pinsChanged && !choiceChanged) return;
+        if (pinsChanged) this.#pinned = null;
+        if (choiceChanged) this.#choiceLoaded = false;
         this.#notify();
       });
     return () => {
@@ -185,8 +277,9 @@ export class BrowserPreferences {
       if (this.#unwatchStorage) {
         this.#unwatchStorage();
         this.#unwatchStorage = null;
-        // Drop the in-memory copy only when storage can supply it again on the next mount.
+        // Drop the in-memory copies only when storage can supply them again on the next mount.
         if (this.#storedPins() !== null) this.#pinned = null;
+        if (this.#readStoredChoice() !== undefined) this.#choiceLoaded = false;
       }
     };
   };
