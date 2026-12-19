@@ -1779,6 +1779,33 @@ describe("mobile pages", () => {
     expect(state.goBack).not.toHaveBeenCalled();
   });
 
+  it("stays on a restored pin when its page gets a new ID", async () => {
+    const pin = hostedTabId("cloud", "pin");
+    const fresh = hostedTabId("cloud", "fresh");
+    const saved = { ...firstPage, id: pin, tabState: "asleep" } as PageInput;
+    state.pinned = [pin];
+    await setup(
+      { sessionId: "chosen", tabId: pin },
+      { snapshot: snapshot([session("chosen", "ready", [saved, firstPage])]) },
+    );
+    act(() => {
+      tabs.upsertLocalTab(
+        { ...tabs.get(pin)!, tabId: fresh, state: "open" },
+        {
+          replaces: pin,
+          reopenAt: { groupId: null, beforeTabId: null, pinned: true },
+        },
+      );
+    });
+    await settle();
+    expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
+      editAddress: false,
+      popup: false,
+      tabId: fresh,
+    });
+    expect(state.goBack).not.toHaveBeenCalled();
+  });
+
   it("lands on a tab still listed when its neighbour closed along with it", async () => {
     const third = { id: "page-3", title: "Third", url: "https://third.example.com" };
     const { render } = await setup(

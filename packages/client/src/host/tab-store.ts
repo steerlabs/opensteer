@@ -25,6 +25,8 @@ export interface TabCommandEffect {
 }
 
 export interface LocalTabInsertOptions {
+  /** A confirmed restore replaces its sleeping pin in the same publication. */
+  readonly replaces?: TabId | undefined;
   readonly reopenAt?: ClosedPosition | undefined;
   readonly afterTabId?: TabId | undefined;
 }
@@ -133,6 +135,7 @@ export class TabStore implements TabsReadModel {
   readonly #localPatches = new Map<TabId, LocalTabPatch>();
   /** A missing row only confirms a local close after the layout advances or the RPC acknowledges it. */
   readonly #localClosed = new Map<TabId, number>();
+  readonly #replacements = new Map<TabId, TabId>();
   /** A descriptor can change without a new layout. Keep it until that row's next stream update. */
   readonly #syncedRows = new Map<TabId, { base: Tab | undefined; tab: Tab }>();
 
@@ -167,7 +170,11 @@ export class TabStore implements TabsReadModel {
   /** The layout as drawn: stable while only tab fields change. */
   get strip(): TabStrip {
     if (this.#strip && this.#stripVersion === this.#structureVersion) return this.#strip;
-    this.#strip = tabStrip(this.#layout, this.#rows, this.#strip ?? undefined);
+    const strip = tabStrip(this.#layout, this.#rows, this.#strip ?? undefined);
+    this.#strip =
+      strip !== this.#strip && this.#replacements.size
+        ? { ...strip, replacements: new Map(this.#replacements) }
+        : strip;
     this.#stripVersion = this.#structureVersion;
     return this.#strip;
   }
@@ -202,6 +209,12 @@ export class TabStore implements TabsReadModel {
    * the Host stream or command response confirms `tab.tabId`.
    */
   upsertLocalTab(tab: Tab, options?: LocalTabInsertOptions): void {
+    const from = options?.replaces;
+    if (from && from !== tab.tabId && options?.reopenAt && this.get(from)?.state === "asleep") {
+      // A separate close would pick the neighbouring tab before the new ID was visible.
+      this.#removeLocal(from);
+      this.#replacements.set(from, tab.tabId);
+    }
     const wasClosed = this.#localClosed.delete(tab.tabId);
     if (this.#authoritativeRows.has(tab.tabId) && options?.reopenAt) {
       // A split receipt can restore a tab already known to Home. Project
@@ -237,6 +250,7 @@ export class TabStore implements TabsReadModel {
         options?.afterTabId !== undefined ? options.afterTabId : previous?.afterTabId;
       const reopenAt = options?.reopenAt ?? previous?.reopenAt;
       if (
+        !from &&
         !wasClosed &&
         previous &&
         previous.afterTabId === afterTabId &&
@@ -337,11 +351,14 @@ export class TabStore implements TabsReadModel {
    * Host close/sync finishes.
    */
   markLocalClosed(tabId: TabId): void {
+    if (this.#removeLocal(tabId)) this.#publish();
+  }
+  #removeLocal(tabId: TabId): boolean {
     const hadLocal = this.#localTabs.delete(tabId);
     const hadPatch = this.#localPatches.delete(tabId);
-    if (this.#localClosed.has(tabId) && !hadLocal && !hadPatch) return;
+    if (this.#localClosed.has(tabId) && !hadLocal && !hadPatch) return false;
     this.#localClosed.set(tabId, this.#layout.revision);
-    this.#publish();
+    return true;
   }
 
   /** Apply a partial sync atomically, preserving every untouched row and newer stream layout. */
@@ -635,7 +652,11 @@ export class TabStore implements TabsReadModel {
     }
     if (!sameLayout) this.#layout = layout;
     const structural = !sameLayout || touched.some((id) => previous.has(id) !== this.#rows.has(id));
-    if (structural) this.#structureVersion++;
+    if (structural) {
+      for (const [from, to] of this.#replacements)
+        if (this.#rows.has(from) || !this.#rows.has(to)) this.#replacements.delete(from);
+      this.#structureVersion++;
+    }
     const status =
       this.#complete !== this.#status.complete || this.#syncing !== this.#status.syncing;
     this.#status = { complete: this.#complete, syncing: this.#syncing };

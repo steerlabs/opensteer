@@ -3,6 +3,7 @@ import {
   TabIdSchema,
   TabSchema,
   type Tab,
+  type TabId,
   type ClosedPosition,
 } from "@opensteer/core";
 import type { HostedBrowserTab } from "@opensteer/protocol/hosted-browser";
@@ -83,12 +84,13 @@ export class HostedBrowserCatalog {
         this.#client.patchLocalTab(tabId, { state: "asleep", loading: false, pendingUrl: null });
       else this.#client.markLocalClosed(tabId);
     }
+    let replaces: TabId | undefined;
     if (reopened) {
       this.#restores.set(reopened.id, reopened.from);
       const from = TabIdSchema.parse(reopened.from);
       if (host.tabs.get(from)?.state === "asleep") {
         reopenAt = tabPosition(host.tabs.layout.items, from);
-        this.#client.markLocalClosed(from);
+        replaces = from;
       }
     }
     const previousRows = this.#current;
@@ -109,7 +111,10 @@ export class HostedBrowserCatalog {
       // A list may have inserted this row before its create receipt.
       // Only the receipt can associate it with the old pin.
       if (previous && reopened?.id === id && reopenAt) {
-        this.#client.upsertLocalTab({ ...previous, ...changes, updatedAt: stamp }, { reopenAt });
+        this.#client.upsertLocalTab(
+          { ...previous, ...changes, updatedAt: stamp },
+          { reopenAt, replaces },
+        );
       } else if (!previous) {
         const tab = TabSchema.parse({
           tabId,
@@ -127,7 +132,7 @@ export class HostedBrowserCatalog {
         this.#client.upsertLocalTab(
           tab,
           reopened?.id === id && reopenAt
-            ? { reopenAt }
+            ? { reopenAt, replaces }
             : openerId
               ? { afterTabId: hostedTabId(browserId, openerId) }
               : undefined,

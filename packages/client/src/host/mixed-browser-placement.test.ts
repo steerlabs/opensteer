@@ -10,6 +10,7 @@ import { MockHostClient } from "../mock/mock-host-client.js";
 import { BrowserSurfaceIdSchema, createBrowserSessionId } from "@opensteer/protocol";
 import { readPageCandidate } from "../composer-shelf/read-place.js";
 import { createWorkspaceBrowsers, workspaceBrowsers } from "./browser-controller.js";
+import { tabSuccessor } from "./tab-strip.js";
 import type { HostedBrowserHome, HostedOpenAnswer } from "./hosted-browser-home.js";
 import type { HostedFrameHost } from "./hosted-browser-frame.js";
 
@@ -1686,7 +1687,13 @@ it.each(["provisional", "registered", "interrupted"])(
       complete: true,
       tabs: [saved, rows.get(first)!, ...(confirmed ? [rows.get(fresh)!] : [])],
     });
+    const before = rows.strip;
+    const published: string[][] = [];
+    const stop = rows.subscribeStructure(() => published.push([...rows.strip.pinned]));
     frame.receive({ ...list, tabId: "fresh", requestId: "1" });
+    stop();
+    expect(published).toEqual([[first, fresh]]);
+    expect(tabSuccessor(before, rows.strip, pin)).toBe(fresh);
     expect(rows.strip.pinned).toEqual([first, fresh]);
     expect(rows.strip.ordered).toEqual([first, fresh]);
     expect((await restoring).tabId).toBe(fresh);

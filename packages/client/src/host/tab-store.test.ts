@@ -3,6 +3,7 @@ import { TabLocalSyncResultSchema, type TabStream } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { placeByKey, placeList, placeOf } from "./places.js";
 import { TabStore } from "./tab-store.js";
+import { tabSuccessor } from "./tab-strip.js";
 import { createTabsClient } from "./tabs-client.js";
 
 const computer = { computerId: createId("runner"), name: "Studio Mac" };
@@ -32,6 +33,38 @@ const begin = (generation = "g1", prefix?: number): TabStream =>
   prefix === undefined ? { op: "begin", generation } : { op: "begin", generation, prefix };
 
 describe("TabStore", () => {
+  it.each([false, true])(
+    "replaces a sleeping pin in one strip update (already listed %s)",
+    (listed) => {
+      const store = new TabStore();
+      const pin = tab("old", "Saved", { state: "asleep" });
+      const other = tab("other");
+      const fresh = tab("new");
+      const tabs = listed ? [pin, other, fresh] : [pin, other];
+      const layout = {
+        revision: 1,
+        items: tabs.map(({ tabId }) => ({
+          kind: "tab" as const,
+          tabId,
+          pinned: tabId === pin.tabId,
+        })),
+      };
+      store.seed({ complete: true, tabs, layout });
+      const before = store.strip;
+      const updates: string[][] = [];
+      store.subscribe(() => updates.push([...store.strip.ordered]));
+      store.upsertLocalTab(fresh, {
+        replaces: pin.tabId,
+        reopenAt: { groupId: null, beforeTabId: null, pinned: true },
+      });
+      expect(updates).toEqual([[fresh.tabId, other.tabId]]);
+      expect(tabSuccessor(before, store.strip, pin.tabId)).toBe(fresh.tabId);
+      const after = store.strip;
+      store.markLocalClosed(fresh.tabId);
+      expect(tabSuccessor(after, store.strip, fresh.tabId)).toBe(other.tabId);
+      expect(tabSuccessor(before, store.strip, pin.tabId)).toBe(other.tabId);
+    },
+  );
   it("carries the restore anchor to the first guest row without changing the Home group", async () => {
     const store = new TabStore();
     const groupId = createId("tabGroup");

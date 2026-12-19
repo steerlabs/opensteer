@@ -394,7 +394,7 @@ it("keeps the group and tells the person when a cloud page refuses Close group",
   expect(tabs.strip.ordered).toContain(tabId);
 });
 
-it("keeps a pin when its page ends and does not show a different guest page under it", async () => {
+async function endedPin() {
   const { tabId, browser, page, open } = await hostedWorkspace();
   const tabs = client.getSnapshot().tabs;
   const tab = tabs.get(tabId)!;
@@ -414,23 +414,108 @@ it("keeps a pin when its page ends and does not show a different guest page unde
   expect(tabs.get(tabId)?.state).toBe("asleep");
   expect(wire.post.mock.calls.filter(([m]) => m.t === "new-tab")).toHaveLength(0);
   const restore = vi.spyOn(client, "reopenTab").mockResolvedValue(tabs.get(tabId)!);
+  return { tabId, browser, page, open, tabs, other, restore };
+}
+
+it("leaves the pin selected when reopening fails", async () => {
+  const { tabId, tabs, restore } = await endedPin();
+  restore.mockRejectedValueOnce(new Error("Unavailable"));
   await click(element(".browser-stage .place-state button"));
-  await settle(35);
-  expect(restore).toHaveBeenCalledExactlyOnceWith(tabId);
-  expect(page.textContent).toContain("Opening your browser");
-  expect(wire.post.mock.calls.filter(([m]) => m.t === "new-tab")).toHaveLength(1);
-  expect(open).toHaveBeenCalledOnce();
-  await act(async () =>
-    receive({
+  expect(tabs.strip.pinned).toEqual([tabId]);
+  expect(element("[data-browser-tab]").getAttribute("data-browser-tab")).toBe(tabId);
+  expect(element(".browser-stage .place-state button").textContent).toBe("Open page");
+});
+
+it.each(["receipt only", "list first", "person switched"])(
+  "keeps the restored pin selected unless the person moved on (%s)",
+  async (order) => {
+    const { tabId, browser, page, open, tabs, other, restore } = await endedPin();
+    await click(element(".browser-stage .place-state button"));
+    await settle(35);
+    expect(restore).toHaveBeenCalledExactlyOnceWith(tabId);
+    expect(page.textContent).toContain("Opening your browser");
+    expect(wire.post.mock.calls.filter(([m]) => m.t === "new-tab")).toHaveLength(1);
+    expect(open).toHaveBeenCalledOnce();
+    const selected = () => element("[data-browser-tab]").getAttribute("data-browser-tab");
+    const list = {
       t: "tabs",
       active: "fresh",
       tabs: [other, { ...other, id: "fresh", title: "Saved" }],
-      tabId: "fresh",
-      requestId: "1",
-    }),
-  );
-  await settle(50);
-  expect(tabs.strip.pinned).toEqual([browser.id("fresh")]);
+    };
+    if (order !== "receipt only") {
+      await act(async () => receive(list));
+      await settle();
+      expect(selected()).toBe(tabId);
+      expect(tabs.strip.pinned).toEqual([tabId]);
+    }
+    if (order === "person switched") {
+      await act(async () => goTo!("/" + tabSearch({ key: browser.id("other") })));
+      await settle();
+      expect(selected()).toBe(browser.id("other"));
+    }
+    await act(async () => receive({ ...list, tabId: "fresh", requestId: "1" }));
+    await settle(50);
+    expect(tabs.strip.pinned).toEqual([browser.id("fresh")]);
+    expect(selected()).toBe(browser.id(order === "person switched" ? "other" : "fresh"));
+    if (order !== "person switched") {
+      expect(wire.post).not.toHaveBeenCalledWith({ t: "select-tab", tabId: "other" });
+      expect(browser.inputTab()).toBe("fresh");
+    }
+  },
+);
+
+it("refuses typing on the waiting cover and hands the next keys to the restored page only", async () => {
+  const { browser, other } = await endedPin();
+  await click(element(".browser-stage .place-state button"));
+  // A third page is still in front as the restore completes. The frame
+  // acknowledges the strip's selection only after the first key.
+  const list = {
+    t: "tabs",
+    active: "third",
+    tabs: [other, { ...other, id: "third" }, { ...other, id: "fresh" }],
+  };
+  await act(async () => receive(list));
+  await act(async () => receive({ ...list, requestId: "1", tabId: "fresh" }));
+  await settle();
+  const cover = element<HTMLElement>(".browser-input-cover");
+  await act(async () => {
+    cover.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  });
+  expect(document.activeElement).toBe(cover);
+  const press = async (key: string) => {
+    const down = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
+    await act(async () => {
+      document.activeElement!.dispatchEvent(down);
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key }));
+    });
+    return down.defaultPrevented;
+  };
+  expect(await press("a")).toBe(true);
+  expect(element(".browser-input-notice").textContent).toContain("Type again");
+  const requested = wire.post.mock.calls.findLast(([m]) => m.t === "select-tab")![0].tabId;
+  const keys: [string | null, string][] = [];
+  // Stand in for the focus transfer at the existing port boundary.
+  const child = document.createElement("input");
+  child.onkeydown = (event) => {
+    keys.push([browser.inputTab(), event.key]);
+  };
+  document.body.append(child);
+  wire.post.mockImplementation((message) => {
+    if (message.t === "focus") child.focus();
+  });
+  try {
+    await act(async () => receive({ ...list, active: requested }));
+    await settle();
+    await press("b");
+    await press("c");
+    expect(keys).toEqual([
+      ["fresh", "b"],
+      ["fresh", "c"],
+    ]);
+  } finally {
+    wire.post.mockReset();
+    child.remove();
+  }
 });
 
 it.each(frontTabCases)(
