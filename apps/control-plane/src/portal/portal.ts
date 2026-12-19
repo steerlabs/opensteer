@@ -641,6 +641,11 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         void reply.header("cache-control", "no-store");
         const session = await readSession(request, reply);
         if (!session) return signInReturning(reply, portalInstallPath);
+        // A waiting page that reloads itself (its poll couldn't see the session) moves on here.
+        const { destination } = await destinationFor(
+          ControlPlaneAccountIdSchema.parse(session.accountId),
+        );
+        if (destinationReady(destination)) return reply.redirect("/", 303);
         const nonce = randomBytes(18).toString("base64url");
         return sendBrowserPage(reply, {
           body: installBody({
@@ -660,7 +665,8 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         guard(request);
         void reply.header("cache-control", "no-store");
         const session = await readSession(request, reply);
-        if (!session) return { ready: false };
+        // Without Fetch Metadata this read carries no cookie. Say so; the page reloads itself.
+        if (!session) return { ready: false, signedIn: false };
         const { destination } = await destinationFor(
           ControlPlaneAccountIdSchema.parse(session.accountId),
         );

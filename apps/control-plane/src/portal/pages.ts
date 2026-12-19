@@ -383,10 +383,15 @@ const downloadLabels: Readonly<Record<BrowserPlatform, string>> = {
   windows: "Download for Windows",
 };
 
-/** Moves the tab on once `/` would open Opensteer, asking every few seconds. */
+/**
+ * Moves the tab on once `/` would open Opensteer, asking every few seconds. A browser without
+ * Fetch Metadata (Safari and iOS before 16.4) sends no cookie with this read, so the answer says
+ * it can't see the session; then the page reloads itself as a document, which does carry the
+ * cookie, every ten seconds while it's in view. It holds nothing a person typed.
+ */
 export const statePath = "/state";
 function pollScript(): string {
-  return `const poll=async()=>{try{const response=await fetch(${JSON.stringify(statePath)},{cache:"no-store",credentials:"same-origin"});if(response.ok&&(await response.json()).ready){location.replace("/");return}}catch{}setTimeout(poll,3000)};setTimeout(poll,3000);`;
+  return `const poll=async()=>{let state=null;try{const response=await fetch(${JSON.stringify(statePath)},{cache:"no-store",credentials:"same-origin"});if(response.ok)state=await response.json()}catch{}if(state&&state.ready){location.replace("/");return}if(state&&state.signedIn===false){const reload=()=>document.hidden?document.addEventListener("visibilitychange",reload,{once:true}):location.reload();setTimeout(reload,10000);return}setTimeout(poll,3000)};setTimeout(poll,3000);`;
 }
 
 /**

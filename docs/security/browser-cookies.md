@@ -13,6 +13,23 @@ Account, the portal and the Home install `withBrowserCookies` when constructing 
 - The Home's safe-mode query sets a local recovery preference. A document visit to `/?safe-mode=1` opens the standard interface from any site, including before sign-in. The first secure visit moves an existing safe-mode preference to the host-only name and expires the old one. A link from another site asking to restore the custom interface shows a local confirmation button. A same-origin or typed visit can restore it directly.
 - The app gateway takes over requests for isolated app authorities. They cannot fall through to a Home handler. The gateway rewrites each app cookie separately. Its partitioned fields retain browser-compatible names and comma values on the isolated app origin. The host prefix, Secure flag, root path and Domain prohibition apply there too. App launch tickets, app-origin admission and the separate hosted-app domain remain necessary.
 
+## Browsers without Fetch Metadata
+
+The rules above need Fetch Metadata for a same-origin read that is not a document. Chrome 76, Edge 79, Firefox 90 and Safari 16.4 send it. Every browser on iOS before 16.4 uses WebKit, so none of them send it. These older browsers still send `Origin` on a change. They still get their cookies on a document (the legacy `Accept: text/html` path). A `fetch` GET from these browsers has no `Origin` and no `Sec-Fetch-Site`, so it proceeds without cookies on Account and the portal. On HTTPS the Home has the same rule. This is the floor. Below it, a page script that reads with `fetch` cannot see the session.
+
+No page may leave a person waiting for ever below the floor. On Account and the portal, two page scripts use `fetch` and need the session:
+
+- The waiting pages (`/` with no Opensteer yet on a phone, and `/install`) poll `/state`. When the poll cannot see a session, `/state` answers `signedIn: false`. The page then reloads itself as a document every ten seconds while it is in view. The document carries the cookie. When Opensteer is ready, `/install` sends the person on to `/`, which opens it. A person who really is signed out gets the sign-in page.
+- The personal link page posts to `/personal-host-link/…`. A POST carries `Origin`, so this works in these browsers.
+
+No other Account or portal page reads with `fetch`. A new page script that does must turn "cannot see the session" into something a person can act on, such as a reload or a link.
+
+**Option, not taken here (for the owner).** When `Origin` and `Sec-Fetch-Site` are both missing, accept a GET read whose `Referer` has exactly the selected origin. The fallback would apply to the Home and Account alike, in `ownBrowserRequest`.
+
+- For: older browsers get their reads back, and no page needs its own fallback. A cross-site or sibling page cannot make a browser send a `Referer` on this origin. A missing `Referer` fails closed.
+- Against: it adds a policy concept, and it relies on a header that is often removed. Privacy tools, `Referrer-Policy: no-referrer` (which several Account pages set) and proxies all remove it, so it fails without a sign. It also changes the Home's rule, and a change about Account is not the place for that.
+- If the owner takes it, make it one change for both services. It needs a test for each `Referrer-Policy` that the pages set.
+
 ## Writing cookies
 
 Use `writeCookies` from `@opensteer/shared/browserCookies` for Fetch headers, RPC and Fastify. Use `cookieHeaders` for an app proxy's raw response or upgrade. The writer rejects Domain attributes and ambiguous fields. Every HTTPS cookie needs a literal `__Host-` prefix, Secure and a single root path. The Fastify response hook also checks the configured transport. The provider's named logout confirmation is normalized to a root path before validation. Plain HTTP development names remain available. Keep private cookies HttpOnly.
