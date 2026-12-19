@@ -260,6 +260,11 @@ export function withBrowserCookies(
     if (surface.transition) transitions.set(reply, surface.transition);
     const header = request.headers.cookie;
     delete request.headers.cookie;
+    // Node keeps every field as received in rawHeaders. Withheld means withheld there too. Only
+    // Cookie pairs go, so a reader counting other fields (the Home's duplicate check) is unchanged.
+    const raw = request.raw.rawHeaders;
+    for (let index = raw.length - 2; index >= 0; index -= 2)
+      if (raw[index]!.toLowerCase() === "cookie") raw.splice(index, 2);
     const route = request.routeOptions.config?.browser;
     const own = ownBrowserRequest(request, surface, route);
     const read = request.method === "GET" && request.headers.origin === undefined;
@@ -303,7 +308,10 @@ export function withBrowserCookies(
     const kept = transition
       ? await transition.read(request, cookies)
       : Array.from(cookies, ([name, value]) => value && name + "=" + value).filter(Boolean);
-    if (kept.length) request.headers.cookie = kept.join("; ");
+    if (kept.length) {
+      request.headers.cookie = kept.join("; ");
+      raw.push("Cookie", request.headers.cookie);
+    }
   });
   // The gateway takes ownership in onRequest. An app authority must never fall through
   // to an ordinary Home handler if registration or routing changes.
