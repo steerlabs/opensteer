@@ -71,7 +71,8 @@ export function createMockHostPort(
     connection.authority.document.deploymentId !== mockSignedOutDeploymentId;
   const attach: MobileHostPort["attach"] = ({ connection, connectionController, clientScope }) => {
     const hostOptions = {
-      accessRulesAvailable: process.env.EXPO_PUBLIC_OPENSTEER_MOCK_ACCESS === "1",
+      accessRulesAvailable: !!process.env.EXPO_PUBLIC_OPENSTEER_MOCK_ACCESS,
+      manyPlugins: process.env.EXPO_PUBLIC_OPENSTEER_MOCK_ACCESS === "many",
       ...(connectionController ? { connectionController } : {}),
       ...(clientScope ? { clientScope } : {}),
       ...(options.subagents ? { subagents: options.subagents } : {}),

@@ -85,7 +85,8 @@ a {
   text-decoration: none;
 }
 
-a:hover {
+/* As weak as `a`, so a row or a chip that turns the underline off keeps it off while hovered. */
+a:where(:hover) {
   text-decoration: underline;
   text-underline-offset: 3px;
 }

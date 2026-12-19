@@ -231,7 +231,9 @@ async function renderOpensteer(): Promise<void> {
                   : {}),
                 ...(browserConnection ? { connectionController: browserConnection } : {}),
                 ...(browserUnanswered ? { unanswered: true } : {}),
+                // `?mock-access=many`: a MacBook with a long list of plugins.
                 accessRulesAvailable: search.has("mock-access"),
+                manyPlugins: search.get("mock-access") === "many",
                 ...(cloudScene ? { portalOrigin: "https://app.opensteer.example" } : {}),
                 ...(mockHome === "server" ||
                 mockHome === "cloud" ||

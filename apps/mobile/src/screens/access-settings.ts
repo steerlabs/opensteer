@@ -45,6 +45,11 @@ export function useOpenAccess(deploymentId: string): OpenAccess {
           pluginId: destination.pluginId,
           source: destination.source,
         });
+      case "plugins":
+        return navigation.navigate("SettingsDevicePlugins", {
+          deploymentId,
+          deviceId: destination.deviceId,
+        });
       default:
         return navigation.navigate("SettingsAccess", {
           deploymentId,

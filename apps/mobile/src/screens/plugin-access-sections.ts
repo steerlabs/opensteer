@@ -1,7 +1,9 @@
 import {
   accessCopy as words,
+  devicePluginsView,
   pluginAccessRows,
   pluginAccessView,
+  type AccessDeviceView,
   type AccessPluginView,
   type AccessView,
   type PluginSource,
@@ -11,6 +13,7 @@ import {
   accessLink,
   choices,
   detail,
+  note,
   toolSections,
   type AccessEditor,
   type OpenAccess,
@@ -20,8 +23,9 @@ import type {
   NativeSettingsSection as Section,
 } from "./native-settings-page.types.js";
 
-export function pluginListSection(view: AccessView, open: OpenAccess, deviceId?: string): Section {
-  const plugins = pluginAccessRows(view, deviceId);
+/** Every plugin, wherever it is used. */
+export function pluginListSection(view: AccessView, open: OpenAccess): Section {
+  const plugins = pluginAccessRows(view);
   return {
     key: "plugins-access",
     title: "",
@@ -35,8 +39,56 @@ export function pluginListSection(view: AccessView, open: OpenAccess, deviceId?:
           opens: true,
           onPress: () => open(item.destination),
         }))
-      : [{ key: "empty", kind: "text", label: "No plugins yet" }],
+      : [{ key: "empty", kind: "text", label: words.noPlugins }],
   };
+}
+
+/** The plugins on one device, each with its choice beside it. */
+export function devicePluginSections(
+  { view, disabled, save }: AccessEditor,
+  device: AccessDeviceView,
+  open: OpenAccess,
+  query = "",
+): Section[] {
+  const page = devicePluginsView(view, device, query);
+  return [
+    note("about", page.note ?? page.lead),
+    ...page.groups.map((group): Section => ({
+      key: group.key,
+      title: group.title,
+      rows: group.rows.map((row): Row => {
+        const { pluginId } = row.plugin;
+        const mark = { definitionId: pluginId, name: row.title };
+        const onOpen = () => open(row.destination);
+        return row.choices.length
+          ? {
+              key: pluginId,
+              kind: "chips",
+              label: row.title,
+              value: row.decision,
+              choices: row.choices,
+              disabled,
+              onChange: (value) => {
+                const choice = row.choices.find((c) => c.value === value);
+                if (choice && value !== row.decision) save(choice.change);
+              },
+              thing: { mark, detail: row.detail, quiet: row.decision === "allow", onOpen },
+            }
+          : {
+              key: pluginId,
+              kind: "button",
+              label: row.title,
+              detail: row.summary,
+              mark,
+              opens: true,
+              onPress: onOpen,
+            };
+      }),
+    })),
+    ...((page.empty
+      ? [{ key: "empty", title: "", rows: [{ key: "empty", kind: "text", label: page.empty }] }]
+      : []) satisfies Section[]),
+  ];
 }
 
 export function pluginSections(

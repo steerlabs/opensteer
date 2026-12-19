@@ -1,7 +1,10 @@
+import type { AccessDecision } from "@opensteer/core";
 import type { AccessChange, AccessDeviceView, AccessView } from "@opensteer/protocol";
-import { accessCopy as words, accessList } from "./copy.js";
+import { accessCopy as words } from "./copy.js";
 import { computerUseView } from "./computer-use.js";
 import { filesView } from "./files.js";
+import { pluginMatches, pluginSourceRule } from "./plugins.js";
+import { toolsSummary } from "./tools.js";
 import type { AccessDestination } from "./destinations.js";
 
 export function deviceKind(platform: string) {
@@ -90,23 +93,12 @@ export function deviceAccessView(
       summary: files.summary,
       destination: device.files?.alwaysOn ? null : { page: "files", deviceId },
     });
-  const builtIns = device.plugins.flatMap(
-    (id) => view.plugins.find((plugin) => plugin.pluginId === id)?.name ?? [],
-  );
-  const installed = view.plugins.flatMap((plugin) =>
-    !plugin.fromDevice &&
-    plugin.sources.some(
-      (source) => source.source.kind === "device" && source.source.deviceId === deviceId,
-    )
-      ? [plugin.name]
-      : [],
-  );
-  const plugins = [...builtIns, ...installed];
-  if (plugins.length)
+  const plugins = devicePluginsView(view, device);
+  if (plugins.total)
     rows.push({
-      title: words.plugins,
-      detail: accessList(plugins),
-      summary: String(plugins.length),
+      title: plugins.title,
+      detail: plugins.detail,
+      summary: plugins.summary,
       destination: { page: "plugins", deviceId },
     });
   return {
@@ -130,5 +122,58 @@ export function deviceAccessView(
             label: words.seeAgents,
             destination: { page: "agents" } as const,
           },
+  };
+}
+
+/** The plugins agents can use on one device, each with its own choice. A search narrows the rows alone. */
+export function devicePluginsView(view: AccessView, device: AccessDeviceView, query = "") {
+  const { deviceId, name, access } = device;
+  const all = view.plugins.flatMap((plugin) => {
+    const item = plugin.sources.find(
+      ({ source }) => source.kind === "device" && source.deviceId === deviceId,
+    );
+    if (!item) return [];
+    const rule = pluginSourceRule(view, plugin, item);
+    return [
+      {
+        ...rule,
+        plugin,
+        title: plugin.name,
+        // Every tool is the usual answer, so a row only says where there are fewer.
+        detail:
+          rule.decision === "refuse" || item.tools.kind === "all"
+            ? null
+            : toolsSummary(plugin, item.tools),
+        destination: {
+          page: "plugin",
+          pluginId: plugin.pluginId,
+          source: item.source,
+        } as const,
+      },
+    ];
+  });
+  const rows = all.filter((row) => pluginMatches(row, query));
+  const count = (decision: AccessDecision) => all.filter((r) => r.decision === decision).length;
+  // One word where one answer holds for all of them; "All 25 allowed" says more than "Allow".
+  const same =
+    all[0] && count(all[0].decision) === all.length && count("allow") < 2 ? all[0].summary : null;
+  const kind = deviceKind(device.platform);
+  return {
+    title: words.plugins,
+    lead: words.pluginsLead(kind),
+    note: access === "none" ? words.disabled(name) : null,
+    total: all.length,
+    summary: same ?? words.pluginsSummary(count("allow"), all.length),
+    detail: same ? words.pluginsDetail(0, 0) : words.pluginsDetail(count("ask"), count("refuse")),
+    /** Null while there are few enough to read at a glance. */
+    search: all.length > 8 ? words.searchPlugins(all.length) : null,
+    groups: [
+      { key: "device", title: words.pluginsFromDevice(kind), fromDevice: true },
+      { key: "installed", title: words.installed, fromDevice: false },
+    ].flatMap(({ fromDevice, ...group }) => {
+      const held = rows.filter((row) => row.plugin.fromDevice === fromDevice);
+      return held.length ? [{ ...group, rows: held }] : [];
+    }),
+    empty: rows.length ? null : query.trim() ? words.noPluginMatch : words.noPlugins,
   };
 }

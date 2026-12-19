@@ -9,7 +9,6 @@ import {
   readAppPage,
   type AccessDeviceView,
   type AccessDestination,
-  type AccessDecision,
   type InstalledAppPage,
 } from "@opensteer/client/access";
 import { createClientRead } from "@opensteer/client/reads";
@@ -23,6 +22,7 @@ import { deviceRoute } from "../devices/device-routes.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { LoadingRows } from "../loading-rows.js";
+import { pluginsPath } from "../plugins/plugin-paths.js";
 import { SegmentedControl } from "../segmented-control.js";
 import {
   SectionHeader,
@@ -33,7 +33,16 @@ import {
   SettingsUnreadable,
 } from "../settings/primitives.js";
 import { act, failureWords, useDisposedWithView } from "../use-action.js";
-import { AccessEditor, Choices, RuleLink, RuleRow, accessPath, type Editor } from "./editor.js";
+import {
+  AccessEditor,
+  Choices,
+  Decision,
+  RuleLink,
+  RuleRow,
+  accessPath,
+  type Editor,
+} from "./editor.js";
+import { DevicePluginRules } from "./plugins.js";
 
 type DeviceProps = { editor: Editor; device: AccessDeviceView };
 
@@ -127,7 +136,7 @@ export function DeviceRules({
   );
 }
 
-export function DeviceRulePage({ page }: { page: "apps" | "files" }) {
+export function DeviceRulePage({ page }: { page: "apps" | "files" | "plugins" }) {
   const { deviceId } = useParams();
   const { hostClient, snapshot } = useShell();
   const here = useHereId();
@@ -143,6 +152,15 @@ export function DeviceRulePage({ page }: { page: "apps" | "files" }) {
           {(editor) => {
             const device = editor.view.devices.find((d) => d.deviceId === deviceId);
             if (!device) return <p className="settings-footnote">{words.missing}</p>;
+            if (page === "plugins")
+              return (
+                <>
+                  <DevicePluginRules editor={editor} device={device} />
+                  <Link className="settings-link" to={pluginsPath}>
+                    {words.seePlugins}
+                  </Link>
+                </>
+              );
             return (
               <>
                 <SectionHeader
@@ -266,27 +284,6 @@ function Remove({
     >
       <Icon name="close" />
     </button>
-  );
-}
-function Decision({
-  title,
-  value,
-  editor,
-  change,
-}: {
-  title: string;
-  value: AccessDecision;
-  editor: Editor;
-  change: ReturnType<typeof computerUseView>["rows"][number]["change"];
-}) {
-  return (
-    <SettingsSelect
-      label={title}
-      options={words.decisions}
-      value={value}
-      disabled={editor.busy}
-      onChange={(next) => void editor.save(change(next as AccessDecision))}
-    />
   );
 }
 function AppPicker({

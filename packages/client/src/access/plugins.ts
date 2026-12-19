@@ -16,37 +16,71 @@ export function pluginSourceTarget(plugin: AccessPluginView, { source }: AccessP
   return { kind: "plugin", pluginId: plugin.pluginId, source } as const;
 }
 
-export function pluginAccessRows(view: AccessView, deviceId?: string) {
-  return view.plugins.flatMap((plugin) => {
-    const sources = plugin.sources.filter(
-      ({ source }) => !deviceId || (source.kind === "device" && source.deviceId === deviceId),
-    );
-    const first = sources[0];
-    if (deviceId && !first) return [];
-    const summary = first
-      ? sources.every((s) => s.decision === first.decision)
-        ? words.rule[first.decision]
-        : words.varies
-      : words.missing;
-    return [
-      {
+/** Every plugin, wherever it is used, whose name, sources or tools match. */
+export function pluginAccessRows(view: AccessView, query = "") {
+  return view.plugins
+    .map((plugin) => {
+      const { sources } = plugin;
+      const first = sources[0];
+      return {
         plugin,
         title: plugin.name,
-        icon: plugin.icon,
-        summary,
+        summary: first
+          ? sources.every((s) => s.decision === first.decision)
+            ? words.rule[first.decision]
+            : words.varies
+          : words.missing,
         detail:
-          deviceId && first
-            ? toolsSummary(plugin, first.tools)
-            : accessList(sources.filter((s) => s.source.kind !== "plugin").map((s) => s.name)) ||
-              null,
+          accessList(sources.filter((s) => s.source.kind !== "plugin").map((s) => s.name)) || null,
         destination: {
           page: "plugin",
           pluginId: plugin.pluginId,
           source: first?.source ?? { kind: "plugin" },
         } as const,
-      },
-    ];
+      };
+    })
+    .filter((row) => pluginMatches(row, query));
+}
+
+export function pluginMatches(
+  row: { plugin: AccessPluginView; title: string; detail: string | null; summary: string },
+  query: string,
+) {
+  return [row.title, row.detail, row.summary, ...(row.plugin.tools?.map((t) => t.title) ?? [])]
+    .join(" ")
+    .toLowerCase()
+    .includes(query.trim().toLowerCase());
+}
+
+/** What holds for a plugin at one of its sources, and the change each choice there makes. */
+export function pluginSourceRule(
+  view: AccessView,
+  plugin: AccessPluginView,
+  item: AccessPluginSourceView,
+) {
+  const target = pluginSourceTarget(plugin, item);
+  const { source } = item;
+  const device =
+    source.kind === "device" ? view.devices.find((d) => d.deviceId === source.deviceId) : undefined;
+  const off = device?.access === "none" ? device : null;
+  const decision = off ? "refuse" : item.decision;
+  // A built-in plugin follows its device's preset when set to the same decision.
+  // An installed plugin's computer follows the plugin's own rule instead, so keep its choice explicit.
+  const change = (rule: AccessDecision | null): AccessChange => ({
+    ...target,
+    rule: plugin.fromDevice && device && rule === device.access ? null : rule,
   });
+  return {
+    target,
+    /** The device, where it is set to No access: nothing chosen here holds until that changes. */
+    off,
+    decision,
+    summary: words.rule[decision],
+    choices: off
+      ? []
+      : words.decisions.map((choice) => ({ ...choice, change: change(choice.value) })),
+    change,
+  };
 }
 
 export function pluginAccessView(
@@ -58,45 +92,28 @@ export function pluginAccessView(
   } = {},
 ) {
   const sources = plugin.sources.flatMap((item) => {
-    const target = pluginSourceTarget(plugin, item);
     const id = item.source.kind === "device" ? item.source.deviceId : null;
     if (options.setupDeviceId && id !== options.setupDeviceId) return [];
-    const device = view.devices.find((d) => d.deviceId === id);
-    const disabled = device?.access === "none";
-    const decision = disabled ? "refuse" : item.decision;
-    // A built-in plugin follows its device's preset when set to the same decision.
-    // An installed plugin's computer follows the plugin's own rule instead, so keep its choice explicit.
-    const change = (rule: AccessDecision | null): AccessChange => ({
-      ...target,
-      rule: plugin.fromDevice && device && rule === device.access ? null : rule,
-    });
+    const { off, ...rule } = pluginSourceRule(view, plugin, item);
+    const { target, decision } = rule;
     const needs = decision === "refuse" ? null : item.needs;
     // Only a permission the device's own setup grants leads there; an update need is just said.
     const needsPermission = needs?.kind === "permission";
     return [
       {
+        ...rule,
         key: accessTargetKey(target),
-        target,
         title: item.name,
-        decision,
-        summary: words.rule[decision],
         detail: decision === "refuse" ? null : toolsSummary(plugin, item.tools),
-        note: disabled ? words.sourceOff(item.name) : decision === "ask" ? words.ask : null,
-        link: disabled
+        note: off ? words.sourceOff(item.name) : decision === "ask" ? words.ask : null,
+        link: off
           ? {
               label: words.open(item.name),
-              destination: { page: "device", deviceId: device.deviceId } as const,
+              destination: { page: "device", deviceId: off.deviceId } as const,
             }
           : null,
         needs,
         needsPermission,
-        choices: disabled
-          ? []
-          : words.decisions.map((choice) => ({
-              ...choice,
-              change: change(choice.value),
-            })),
-        change,
         picker: decision === "refuse" ? null : toolPickerView(plugin, item.tools),
         changeTools: (tools: ToolScope): AccessChange => ({ ...target, tools }),
         agents: item.agents,

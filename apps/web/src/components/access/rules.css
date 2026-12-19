@@ -56,8 +56,45 @@ a.rule-row {
   background: transparent;
 }
 button.rule-row:hover,
-a.rule-row:hover {
+a.rule-row:hover,
+.rule-row:has(> .rule-row__open:hover) {
   background: var(--fill-quiet);
+}
+.rule-row:has(> .rule-row__open) {
+  position: relative;
+}
+.rule-row__open {
+  color: inherit;
+  text-decoration: none;
+}
+/* The row opens wherever its own control isn't: the control comes later and is positioned, so it
+   stands above this. */
+.rule-row__open::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+.rule-row__open:focus-visible {
+  outline: none;
+}
+.rule-row__open:focus-visible::after {
+  outline: 2px solid var(--ember);
+  outline-offset: -2px;
+}
+.rule-row__open ~ .settings-select {
+  position: relative;
+}
+/* A list that can run long: shorter rows, each one line where its name allows. */
+.rule-list {
+  --intg-icon-size: 28px;
+}
+.rule-list .card__row {
+  min-height: 48px;
+  padding-block: var(--space-8);
+}
+.rule-count {
+  color: var(--muted);
+  font-weight: var(--weight-normal);
 }
 .rule-row .card__row-title,
 .rule-row .card__row-detail {
@@ -159,6 +196,12 @@ a.rule-row:hover {
   }
   .rule-fold-body {
     padding-inline: var(--space-12);
+  }
+}
+/* Beside a choice, the narrowest screens need the arrow's room for the name. */
+@media (max-width: 360px) {
+  .rule-row__open ~ svg {
+    display: none;
   }
 }
 .settings-content h1[tabindex="-1"]:focus,
