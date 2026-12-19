@@ -1,4 +1,4 @@
-import { useTranscriptRun } from "@opensteer/client/react";
+import { TranscriptImageContext, useTranscriptRun } from "@opensteer/client/react";
 import {
   Children,
   isValidElement,
@@ -76,7 +76,12 @@ function Link({ children, href, "data-trailing": trailing }: LinkProps) {
         : words(<span>{children}</span>);
     case "web":
     case "mail":
-      return words(<WebLink href={target.url}>{children}</WebLink>);
+      // A linked image supplies the link label. Its load or open button cannot sit inside an anchor.
+      return words(
+        <WebLink href={target.url}>
+          <TranscriptImageContext value={null}>{children}</TranscriptImageContext>
+        </WebLink>,
+      );
     case "none":
       return words(<span>{children}</span>);
   }
