@@ -385,13 +385,13 @@ function TaskMenu({
   const { assignmentId, canBeDone, handedOut, isDone, requester, stopBlocked, thread } =
     useHostSelector(hostClient, selectFacts, sameFields);
   const { review, ask, dismiss } = useActionReview(hostClient);
+  const [stopping, setStopping] = useState(false);
   const runQueue = useThreadTranscriptSelector(hostClient, threadId, selectTranscriptRunQueue);
   const voice = thread?.purpose === "voice";
+  const stopTarget = thread !== null ? threadStopTarget({ runQueue, thread }) : null;
   const stoppable =
     handedOut ||
-    (thread !== null &&
-      (threadStopTarget({ runQueue, thread }) !== null ||
-        (!voice && taskWorkView(thread).stoppable)));
+    (thread !== null && (stopTarget !== null || (!voice && taskWorkView(thread).stoppable)));
   if (review) {
     return (
       <div className="conversation-menu__confirm" role="group" aria-label={`Stop ${title}?`}>
@@ -399,11 +399,7 @@ function TaskMenu({
         <p className="task-stop__detail">
           {review.action.kind === "stop-assignment" && requester !== null
             ? `It stops for good, and ${requester} is told. Nothing it already did is undone.`
-            : review.action.kind === "stop-task"
-              ? "This stops its work and the tasks it handed out. Nothing it already did is undone."
-              : review.action.kind === "stop-run"
-                ? "This stops the reply in progress. Nothing it already did is undone."
-                : "Its run stops now and it waits for you. Nothing it already did is undone."}
+            : "It stops for good. Nothing it already did is undone."}
         </p>
         <div className="task-stop__actions">
           <button autoFocus className="btn btn--small btn--ghost" onClick={dismiss} type="button">
@@ -418,7 +414,7 @@ function TaskMenu({
             }}
             type="button"
           >
-            {review.action.kind === "stop-run" ? "Stop the reply" : "Stop task"}
+            Stop task
           </button>
         </div>
       </div>
@@ -459,15 +455,20 @@ function TaskMenu({
         ) : null}
         {stoppable ? (
           <button
-            aria-disabled={stopBlocked ? true : undefined}
-            className="picker__row picker__row--danger"
+            aria-disabled={stopBlocked || stopping ? true : undefined}
+            className={handedOut ? "picker__row picker__row--danger" : "picker__row"}
             onClick={() => {
-              if (!stopBlocked)
-                ask(
-                  handedOut && assignmentId !== null
-                    ? { kind: "stop-assignment", assignmentId }
-                    : { kind: voice ? "stop-run" : "stop-task", threadId },
-                );
+              if (stopBlocked || stopping) return;
+              if (handedOut && assignmentId !== null) {
+                ask({ kind: "stop-assignment", assignmentId });
+                return;
+              }
+              setStopping(true);
+              const result = voice
+                ? hostClient.stopRun(threadId, stopTarget?.id)
+                : hostClient.stopTask(threadId);
+              onDone();
+              void result.catch(reportActionError).finally(() => setStopping(false));
             }}
             type="button"
           >
@@ -476,7 +477,7 @@ function TaskMenu({
             </span>
             <span className="picker__label-stack">
               <span className="picker__label">
-                {voice && !handedOut ? "Stop the reply…" : "Stop task…"}
+                {handedOut ? "Stop task…" : voice ? "Stop the reply" : "Stop task"}
               </span>
               {stopBlocked ? <span className="picker__detail">{stopBlocked}</span> : null}
             </span>

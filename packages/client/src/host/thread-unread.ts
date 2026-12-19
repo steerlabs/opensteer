@@ -27,3 +27,27 @@ export function isThreadUnread(
   const newsAt = latestThreadNewsAt(thread);
   return newsAt != null && (thread?.lastVisitedAt == null || newsAt > thread.lastVisitedAt);
 }
+
+/**
+ * Whether a failed Thread's failure has not yet been seen by this reader.
+ * Compares only `latestRunCompletedAt` against `lastVisitedAt` (never direct
+ * messages or aggregate `unread`). If either timestamp is missing or unparseable,
+ * conservatively treats the failure as unseen so a live failure is never hidden.
+ */
+export function hasUnseenRunFailure(
+  thread:
+    | {
+        readonly status?: string | null | undefined;
+        readonly latestRunCompletedAt?: string | null | undefined;
+        readonly lastVisitedAt?: string | null | undefined;
+      }
+    | null
+    | undefined,
+): boolean {
+  if (thread?.status !== "failed") return false;
+  if (thread.latestRunCompletedAt == null || thread.lastVisitedAt == null) return true;
+  const completedMs = Date.parse(thread.latestRunCompletedAt);
+  const visitedMs = Date.parse(thread.lastVisitedAt);
+  if (Number.isNaN(completedMs) || Number.isNaN(visitedMs)) return true;
+  return completedMs > visitedMs;
+}

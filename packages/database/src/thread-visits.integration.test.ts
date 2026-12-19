@@ -44,7 +44,7 @@ describeStore("thread visits", (it) => {
       (await f.store.notificationState.visitPage({ userId: task.userId, limit: 1 })).visits,
     ).toEqual([future]);
   });
-  it.for(["completed", "failed", "interrupted"] as const)(
+  it.for(["completed", "failed"] as const)(
     "makes an empty $0 completion readable, with Host time and a newer active run hiding it",
     async (status, { storeFixture: f }) => {
       const task = await f.startRunFixture(`visit-${status}`);
@@ -60,13 +60,11 @@ describeStore("thread visits", (it) => {
       const event =
         status === "completed"
           ? pendingEvent({ ...common, type: "run.completed", data: { status: "completed" } })
-          : status === "failed"
-            ? pendingEvent({
-                ...common,
-                type: "run.failed",
-                data: { code: "failed", message: "Failed", retryable: false, status: "failed" },
-              })
-            : pendingEvent({ ...common, type: "run.interrupted", data: { status: "interrupted" } });
+          : pendingEvent({
+              ...common,
+              type: "run.failed",
+              data: { code: "failed", message: "Failed", retryable: false, status: "failed" },
+            });
       await f.store.commitRunnerEvent({
         environmentId: task.environmentId,
         runnerId: task.runnerId,
@@ -96,6 +94,42 @@ describeStore("thread visits", (it) => {
       expect(
         (await f.store.getThreadForOwner(thread.id, task.userId))?.latestRunCompletedAt,
       ).toBeNull();
+      expect(await count(f.database)).toBe(0);
+    },
+  );
+  it.for(["interrupted", "unproven"] as const)(
+    "never marks a task unread when its Run ends as %s",
+    async (kind, { storeFixture: f }) => {
+      const task = await f.startRunFixture(`visit-${kind}`);
+      const common = {
+        environmentId: task.environmentId,
+        threadId: task.thread.id,
+        runId: task.run.id,
+        bindingGeneration: task.bindingGeneration,
+        ordinal: 1,
+        emittedAt: "2099-01-01T00:00:00.000Z",
+      };
+      const event =
+        kind === "interrupted"
+          ? pendingEvent({ ...common, type: "run.interrupted", data: { status: "interrupted" } })
+          : pendingEvent({
+              ...common,
+              type: "run.failed",
+              data: {
+                code: "execution_termination_unproven",
+                message: "Could not confirm stop",
+                retryable: false,
+                status: "failed",
+              },
+            });
+      await f.store.commitRunnerEvent({
+        environmentId: task.environmentId,
+        runnerId: task.runnerId,
+        runnerBootId: task.runnerBootId,
+        event: { ...event, emittedAt: "2099-01-01T00:00:00.000Z" },
+      });
+      const thread = (await f.store.getThreadForOwner(task.thread.id, task.userId))!;
+      expect(thread.latestRunCompletedAt).toBeNull();
       expect(await count(f.database)).toBe(0);
     },
   );

@@ -3503,8 +3503,17 @@ export function activityFeedPresentation(entry: ActivityFeedEntry): ActivityFeed
       return {
         detail: runInterruptedMessage(entry) ?? "",
         detailKind: "prose",
-        icon: isRunEngineRetired(entry) ? "alert-circle" : "stop",
+        icon: "stop",
         label: runInterruptedTitle(entry),
+        marker: "stopped",
+      };
+    }
+    if (isRunTerminationUnproven(entry)) {
+      return {
+        detail: runOutcomeMessage(entry) ?? "",
+        detailKind: "prose",
+        icon: "stop",
+        label: runOutcomeTitle(entry),
         marker: "stopped",
       };
     }

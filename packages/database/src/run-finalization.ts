@@ -61,6 +61,8 @@ interface FinalizeRunRequest {
   readonly completedAt: Date;
   readonly expectedCommandId?: CommandRow["id"];
   readonly failure?: RunFailure;
+  /** Preserve provider-session rotation when a broken-session failure is coerced to stopped. */
+  readonly rotateBrokenSession?: boolean;
   /** Caller has already proven the current attempt never reached a Runner (e.g. `provenNotStarted`, pre-handoff disconnect, or unconfirmed stop). */
   readonly currentAttemptUnsent?: boolean;
   readonly interruptedCause?: RunInterruptedCause;
@@ -119,14 +121,12 @@ export async function finalizeRunTransaction(
       code: "internal",
       message: "A Host cannot prove a successful Run completion",
     });
-  // A Run someone stopped ended because they stopped it, whatever the Host
-  // found first: a lost Runner, an expired lease, a refused dispatch. What a
-  // Runner reports is its own record and stands, and so does an end the Host
-  // cannot prove: a stop that was asked for and never confirmed is no stop.
+  // A Run someone stopped ended because they stopped it, whatever the Host or
+  // Runner found first — unless its end could not be proven, which keeps the
+  // containment hold until confirmed.
   const input: FinalizeRunRequest =
-    requested.source === "host" &&
     requested.status === "failed" &&
-    !outcomeUnproven(requested) &&
+    requested.failure?.code !== runTerminationUnprovenCode &&
     (await runWasStopped(transaction, run.id))
       ? stoppedOutcome(requested)
       : requested;
@@ -193,6 +193,7 @@ export async function finalizeRunTransaction(
         completedAt: input.completedAt.toISOString(),
         replyMessageId: reply?.id ?? null,
         ...(input.failure ? { failure: input.failure } : {}),
+        ...(input.rotateBrokenSession ? { rotateBrokenSession: true } : {}),
         ...(input.currentAttemptUnsent ? { currentAttemptUnsent: true } : {}),
         ...(input.interruptedCause ? { interruptedCause: input.interruptedCause } : {}),
         ...(input.statement ? { statement: input.statement } : {}),
@@ -554,6 +555,7 @@ export async function drainRunFinish(
         source:
           (intent.mode ?? (intent.statement ? "runner" : "host")) === "runner" ? "runner" : "host",
         ...(intent.failure ? { failure: intent.failure } : {}),
+        ...(intent.rotateBrokenSession ? { rotateBrokenSession: true } : {}),
         ...(intent.currentAttemptUnsent ? { currentAttemptUnsent: true } : {}),
         ...(intent.interruptedCause ? { interruptedCause: intent.interruptedCause } : {}),
         ...(intent.requestCancellationReason
@@ -674,9 +676,11 @@ async function finalizeRunOutcome(
   if (!run.personWaited) await recordPersonWaited(transaction, run.id);
   if (run.runStatus !== "queued") {
     const rotateBrokenSession =
-      input.status === "failed" && input.failure?.code === harnessSessionBrokenFailureCode;
+      input.rotateBrokenSession === true ||
+      (input.status === "failed" && input.failure?.code === harnessSessionBrokenFailureCode);
     const sessionUpdate = {
-      status: (input.status === "failed" ? "broken" : "ready") as "broken" | "ready",
+      status: (input.status === "failed" || rotateBrokenSession ? "broken" : "ready") as
+        "broken" | "ready",
       updatedAt: input.completedAt,
       ...(offline && run.bindingGeneration !== null
         ? {
@@ -1020,10 +1024,11 @@ function outcomeUnproven(input: FinalizeRunRequest): boolean {
   );
 }
 function stoppedOutcome(requested: FinalizeRunRequest): FinalizeRunRequest {
-  const { failure: _failure, ...stopped } = requested;
+  const { failure, ...stopped } = requested;
   return {
     ...stopped,
     status: "interrupted",
+    ...(failure?.code === harnessSessionBrokenFailureCode ? { rotateBrokenSession: true } : {}),
   };
 }
 

@@ -474,8 +474,9 @@ integration("notification decision boundary", () => {
         readonly runId: RunId;
         readonly threadId: ThreadId;
       } = fixture,
+      code = "runner_execution_error",
     ): Promise<void> {
-      await recordTerminal(target, "failed", null, message);
+      await recordTerminal(target, "failed", null, message, code);
     }
     async function appendRunInterrupted(fixture: Fixture): Promise<void> {
       await recordTerminal(fixture, "interrupted", null);
@@ -485,6 +486,7 @@ integration("notification decision boundary", () => {
       outcome: "completed" | "failed" | "interrupted",
       messageId: MessageId | null,
       failureMessage?: string,
+      failureCode = "runner_execution_error",
     ) {
       await commitPersonalMutation(database, async (tx, mutation) => {
         await tx
@@ -497,7 +499,7 @@ integration("notification decision boundary", () => {
             ...(failureMessage
               ? {
                   failure: {
-                    code: "runner_execution_error",
+                    code: failureCode,
                     message: failureMessage,
                     retryable: false,
                     status: "failed" as const,
@@ -1841,7 +1843,7 @@ integration("notification decision boundary", () => {
       await decideCommitted(fixture);
       expect(await observedViews()).toEqual([]);
     });
-    it("treats an interruption nobody asked for, after the Run started, as a failure", async ({
+    it("never manufactures a failure notification for an interrupted Run (local stop, engine retirement, or restart)", async ({
       storeFixture,
     }) => {
       const { createFixture, markRunning, appendRunInterrupted, decideCommitted, observedViews } =
@@ -1850,14 +1852,79 @@ integration("notification decision boundary", () => {
       await markRunning(fixture);
       await appendRunInterrupted(fixture);
       await decideCommitted(fixture);
-      expect(await observedViews()).toEqual([
-        expect.objectContaining({
-          body: "Opensteer stopped before it finished.",
-          kind: "run-failed",
-          runId: fixture.runId,
-          userId: fixture.ownerId,
-        }),
-      ]);
+      expect(await observedViews()).toEqual([]);
+    });
+    it("says nothing for an unproven stop hold (execution_termination_unproven)", async ({
+      storeFixture,
+    }) => {
+      const { createFixture, markRunning, appendRunFailed, decideCommitted, observedViews } =
+        storeFixture;
+      const fixture = await createFixture("unproven-stop", true);
+      await markRunning(fixture);
+      await appendRunFailed(
+        fixture,
+        "The Runner could not verify that all Run processes stopped.",
+        fixture,
+        "execution_termination_unproven",
+      );
+      await decideCommitted(fixture);
+      expect(await observedViews()).toEqual([]);
+    });
+    it("skips a decided run-failed publication if the Run is later stopped or promoted to interrupted", async ({
+      storeFixture,
+    }) => {
+      const {
+        createFixture,
+        appendRunFailed,
+        decideCommitted,
+        publicationEntries,
+        notifications,
+        database,
+      } = storeFixture;
+      const fixture = await createFixture("late-stop-confirm", true);
+      await appendRunFailed(fixture, "Engine crashed");
+      await decideCommitted(fixture);
+      const [entry] = await publicationEntries();
+      await expect(notifications.publicationSkipReason(entry!)).resolves.toBeNull();
+      await database
+        .updateTable("runs")
+        .set({ failure: null, status: "interrupted" })
+        .where("id", "=", fixture.runId)
+        .execute();
+      await expect(notifications.publicationSkipReason(entry!)).resolves.toBe(
+        "Run is no longer failed",
+      );
+    });
+    it("skips a run-failed notification once the owner has visited the Thread at or after the failure", async ({
+      storeFixture,
+    }) => {
+      const {
+        createFixture,
+        appendRunFailed,
+        decideCommitted,
+        publicationEntries,
+        notifications,
+        store,
+        database,
+      } = storeFixture;
+      const fixture = await createFixture("seen-failure", true);
+      await appendRunFailed(fixture, "Engine crashed");
+      await decideCommitted(fixture);
+      const [entry] = await publicationEntries();
+      await expect(notifications.publicationSkipReason(entry!)).resolves.toBeNull();
+      const failedRun = await database
+        .selectFrom("runs")
+        .select("completedAt")
+        .where("id", "=", fixture.runId)
+        .executeTakeFirstOrThrow();
+      await store.recordThreadVisit({
+        threadId: fixture.threadId,
+        userId: fixture.ownerId,
+        visitedAt: failedRun.completedAt!.toISOString(),
+      });
+      await expect(notifications.publicationSkipReason(entry!)).resolves.toBe(
+        "Failure was read before publication",
+      );
     });
     it("says nothing about a Run interrupted before it started", async ({ storeFixture }) => {
       const {

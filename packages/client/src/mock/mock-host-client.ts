@@ -75,6 +75,7 @@ import {
   DeviceIdSchema,
   harnessRuntimeVersion,
   isPhoneDisplayDefinitionId,
+  runTerminationUnprovenCode,
   type DeviceId,
   type WorkOwner,
 } from "@opensteer/core";
@@ -8189,7 +8190,6 @@ class MockHostState {
 
   private readonly activeRuns = new Map<string, ActiveMockRun>();
   /** Runs a person stopped: as on the Host, their end is never news. */
-  private readonly stoppedRuns = new Set<string>();
   private readonly integrations = createInitialIntegrationState(mockUserId);
   readonly chrome: MockChromeSignIns;
   private readonly nextRunOrdinals = new Map<string, number>();
@@ -15632,7 +15632,6 @@ class MockHostState {
     if (runId === undefined) throw new Error("This Thread has nothing to stop.");
     if (active) active.cancelled = true;
     this.activeRuns.delete(threadId);
-    this.stoppedRuns.add(runId);
 
     const timestamp = this.now().toISOString();
     const runQueue = this.snapshot.runQueue.filter((entry) => entry.id !== runId);
@@ -16384,8 +16383,8 @@ class MockHostState {
     const run = entries.findLast((entry) => entry.kind === "run");
     const completedAt =
       run?.kind === "run" &&
-      (["completed", "failed"].includes(run.status) ||
-        (run.status === "interrupted" && (run.runId === null || !this.stoppedRuns.has(run.runId))))
+      (run.status === "completed" ||
+        (run.status === "failed" && run.error?.code !== runTerminationUnprovenCode))
         ? (run.endedAt ?? run.createdAt)
         : null;
     this.update({
@@ -16692,11 +16691,13 @@ class MockHostState {
               (entry.pages?.length ?? 0) > 0),
         );
         const latestRun = transcript.findLast((entry) => entry.kind === "run");
+        const failureCode = latestRun?.status === "failed" ? (latestRun.error?.code ?? null) : null;
         return {
           failure:
             latestRun?.status === "failed" && latestRun.error
               ? this.lineExcerpt(latestRun.error.message)
               : null,
+          ...(failureCode ? { failureCode } : {}),
           lastReply: reply ? this.lineExcerpt(reply.body) : null,
           thread,
         };
@@ -16706,7 +16707,8 @@ class MockHostState {
       const before = previous.get(entry.thread.id);
       return before?.thread === entry.thread &&
         before.lastReply === entry.lastReply &&
-        before.failure === entry.failure
+        before.failure === entry.failure &&
+        (before.failureCode ?? null) === (entry.failureCode ?? null)
         ? before
         : entry;
     });

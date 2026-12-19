@@ -737,6 +737,7 @@ export class RunnerRuntime {
         done: boolean;
         readonly settled: Promise<void>;
         readonly lastResort?: () => Promise<void>;
+        retiring?: Promise<boolean> | undefined;
       }>;
       readonly cancel: () => void;
       readonly runLastResort: () => Promise<boolean>;
@@ -3199,12 +3200,14 @@ export class RunnerRuntime {
           done: boolean;
           readonly settled: Promise<void>;
           readonly lastResort?: () => Promise<void>;
+          retiring?: Promise<boolean> | undefined;
         }>();
     if (engineStopping) {
       const stop: {
         done: boolean;
         settled: Promise<void>;
         readonly lastResort?: () => Promise<void>;
+        retiring?: Promise<boolean> | undefined;
       } = {
         done: false,
         settled: Promise.resolve(),
@@ -3261,8 +3264,7 @@ export class RunnerRuntime {
           const termination = await this.#containment
             .terminate(scope)
             .catch(() => "unknown" as const);
-          if (termination === "proven" && deleteProven) {
-            scopes.delete(scope);
+          if (termination === "proven" && deleteProven && scopes.delete(scope)) {
             await this.#releaseScopedPluginPackages(scope);
           }
         }),
@@ -3280,14 +3282,21 @@ export class RunnerRuntime {
         await Promise.all(
           pendingStops.map(async (stop) => {
             if (!stop.lastResort) return;
-            const settled = await settleBy(
-              stop.lastResort().then(
-                () => true,
-                () => false,
-              ),
-              Date.now() + this.#sharedEngineSettleMs,
-            );
-            if (settled === true) stop.done = true;
+            if (!stop.retiring) {
+              const attempt = stop.lastResort().then(
+                () => {
+                  stop.done = true;
+                  check();
+                  return true;
+                },
+                () => {
+                  if (stop.retiring === attempt) stop.retiring = undefined;
+                  return false;
+                },
+              );
+              stop.retiring = attempt;
+            }
+            await settleBy(stop.retiring, Date.now() + this.#sharedEngineSettleMs);
           }),
         );
         await recheckScopes(allEngineStopsDone());
@@ -3325,7 +3334,14 @@ export class RunnerRuntime {
       ensurePolling();
     } else {
       for (const stop of hold.engineStops) {
-        if (!stop.done) void stop.settled.then(check);
+        if (!stop.done) {
+          void stop.settled.then(check);
+          if (stop.retiring) {
+            void stop.retiring.then((ok) => {
+              if (ok) check();
+            });
+          }
+        }
       }
     }
     if ([...hold.engineStops].some((stop) => !stop.done && stop.lastResort) || scopes.size > 0) {
@@ -3353,10 +3369,14 @@ export class RunnerRuntime {
     for (const [key, pending] of this.#unverifiedRunEnds.entries()) {
       if (pending.report.event.threadId !== threadId) continue;
       matchedUnverified = true;
+      if (pending.engineStopped?.done === false) {
+        stillUnproven = true;
+        continue;
+      }
       const proof = pending.scope
         ? await this.#containment.terminate(pending.scope).catch(() => "unknown")
         : "proven";
-      if (proof !== "proven" || pending.engineStopped?.done === false) {
+      if (proof !== "proven") {
         stillUnproven = true;
         continue;
       }
@@ -3428,11 +3448,15 @@ export class RunnerRuntime {
     readonly abortLifetime?: (() => void) | undefined;
   }): Promise<EngineSessionEndResult> {
     let asked: Promise<void> | undefined;
+    let askedSettledBeforeContainment = false;
     let termination = await this.#containment
       .terminate(input.scope, async () => {
         input.abortLifetime?.();
         asked = input.session ? stopEvidence(input.session) : undefined;
-        if (asked) await settleBy(asked, Date.now() + this.#stopGraceMs);
+        if (asked) {
+          askedSettledBeforeContainment =
+            (await settleBy(asked, Date.now() + this.#stopGraceMs)) !== boundPassed;
+        }
       })
       .catch(() => "unknown" as const);
     const settled = await this.#settleEngineStop(
@@ -3440,6 +3464,7 @@ export class RunnerRuntime {
       input.opening,
       asked,
       input.sharedEngineProcess === true,
+      askedSettledBeforeContainment,
     );
     if (settled?.recheckContainment) {
       termination = await this.#containment.terminate(input.scope).catch(() => "unknown" as const);
@@ -3467,6 +3492,7 @@ export class RunnerRuntime {
     opening: Promise<HarnessSession> | undefined,
     asked: Promise<void> | undefined,
     sharedEngine = false,
+    askedSettledBeforeContainment = false,
   ): Promise<
     | {
         readonly stopping: Promise<void>;
@@ -3581,7 +3607,9 @@ export class RunnerRuntime {
     const stopping = asked ?? stopEvidence(current);
     return (await settleBy(stopping, deadline)) === boundPassed
       ? { stopping, lastResort: retireFor(current) }
-      : undefined;
+      : askedSettledBeforeContainment
+        ? undefined
+        : { recheckContainment: true };
   }
 
   /**
@@ -6256,12 +6284,32 @@ export class RunnerRuntime {
       if (pending) {
         if (pending.report.event.threadId !== threadId)
           return reject("forbidden", "Interrupt targets a different thread", false);
+        const hold = this.#uncontainedThreads.get(threadId);
+        // Never treat process containment evidence collected before the shared
+        // engine finished stopping as proof that the Run stopped.
+        if (
+          pending.engineStopped?.done === false ||
+          (hold !== undefined && [...hold.engineStops].some((stop) => !stop.done))
+        ) {
+          return reject("conflict", "Run containment could not be verified", true);
+        }
         const proof = pending.scope
           ? await this.#containment.terminate(pending.scope).catch(() => "unknown")
           : "proven";
-        if (proof !== "proven" || pending.engineStopped?.done === false)
+        if (proof !== "proven")
           return reject("conflict", "Run containment could not be verified", true);
-        this.#confirmRunEnd(key, pending, sink);
+        if (hold && this.#uncontainedThreads.get(threadId) === hold) {
+          if (pending.scope && hold.scopes.delete(pending.scope)) {
+            await this.#releaseScopedPluginPackages(pending.scope);
+          }
+          if (hold.scopes.size === 0 && [...hold.engineStops].every((stop) => stop.done)) {
+            hold.cancel();
+            this.#uncontainedThreads.delete(threadId);
+          }
+        }
+        if (this.#unverifiedRunEnds.get(key) === pending) {
+          this.#confirmRunEnd(key, pending, sink);
+        }
         return { status: "accepted" };
       }
     }
