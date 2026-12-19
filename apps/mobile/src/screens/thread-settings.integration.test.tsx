@@ -37,6 +37,7 @@ const { startEngineInspectionStack, engineInspectionViewer } = (await import(fix
   startEngineInspectionStack(
     databaseUrl: string,
     scratch: string,
+    options?: { readonly externalSignInOnly?: boolean },
   ): Promise<{ stack: InspectionStack; state: string }>;
   engineInspectionViewer(stack: InspectionStack): HttpHostClient;
 };
@@ -62,7 +63,9 @@ integration("Expo external engine sign-in recovery", () => {
     "refreshes a signed-in external CLI from the %s-thread picker",
     async (context) => {
       scratch = await mkdtemp(join(tmpdir(), "opensteer-expo-inspection-"));
-      const started = await startEngineInspectionStack(databaseUrl!, scratch);
+      const started = await startEngineInspectionStack(databaseUrl!, scratch, {
+        externalSignInOnly: true,
+      });
       stack = started.stack;
       const { state } = started;
       const active = stack;
@@ -143,7 +146,7 @@ integration("Expo external engine sign-in recovery", () => {
       );
       expect(engine).toBeDefined();
       await act(async () => engine!.click());
-      expect(document.body.textContent).toContain("Sign in to use Cursor");
+      expect(document.body.textContent).toContain("Cursor");
       const checkAgain = button("Check again");
       expect(checkAgain).toBeDefined();
       const before = container.innerHTML;

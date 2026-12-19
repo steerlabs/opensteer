@@ -880,4 +880,130 @@ describe("ACP adapter runtime hardening", () => {
     await obs.done;
     await adapter.close();
   });
+
+  it("passes client terminal/create launches through the current context wrapProcessLaunch", async () => {
+    const dir = await makeTempDir("acp-terminal-wrap-");
+    const wrappedCalls: Array<{ readonly args: readonly string[]; readonly executable: string }> = [];
+    const spawnedCalls: Array<{
+      readonly args: readonly string[];
+      readonly environment: Readonly<Record<string, string>>;
+      readonly executable: string;
+    }> = [];
+    const ctx = makeSessionContext(dir, {
+      wrapProcessLaunch: (launch) => {
+        wrappedCalls.push({ args: launch.args, executable: launch.executable });
+        return {
+          ...launch,
+          args: ["--wrapped", launch.executable, ...launch.args],
+          environment: {
+            ...launch.environment,
+            OPENSTEER_WRAPPED_SCOPE: "run-scope-1",
+          },
+          executable: "/usr/bin/env",
+        };
+      },
+    });
+    const { proc } = makeFakeProc();
+    const { proc: termProc, exited: termExited } = makeFakeProc();
+    let handlersRef: Parameters<AcpAdapterDependencies["createClient"]>[0]["handlers"] | undefined;
+    let spawnCount = 0;
+
+    const adapter = new AcpHarnessAdapter(
+      ctx.harnessInstanceId,
+      {
+        capabilities: {
+          approvals: true,
+          attachments: true,
+          interruption: true,
+          mcpImageContent: false,
+          resume: true,
+          steering: false,
+          toolCalls: true,
+          userInput: true,
+        },
+        engineLabel: "Terminal Wrap ACP",
+        hooks: {
+          classifyError: (e) =>
+            e instanceof OpensteerError
+              ? e
+              : new OpensteerError({ code: "harness_error", message: String(e) }),
+          permissionChoices: () => [],
+        },
+        launch: () => ({
+          args: ["--acp"],
+          cwd: dir,
+          environment: {},
+          executable: "/fake/acp-agent",
+        }),
+        policy: {
+          cancel: { behavior: "wait-for-prompt" },
+          clientCapabilities: { fileSystem: "none", terminal: true },
+          clientInfo: { name: "opensteer", version: "1.0.0" },
+          eagerAuthentication: false,
+          inactivityTimeoutMs: 0,
+          initializeDeadlineMs: 1_000,
+          model: { type: "set-model" },
+          protocolVersion: 1,
+          resume: { method: "load", suppressReplay: true },
+          steering: "prompt",
+        },
+      },
+      {
+        createClient: ({ handlers }): AcpProtocolClient => {
+          handlersRef = handlers;
+          return {
+            authenticate: async () => undefined,
+            cancel: async () => undefined,
+            close: () => undefined,
+            closeSession: async () => undefined,
+            initialize: async () => ({
+              agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } },
+              authMethods: [],
+              metadata: {},
+              protocolVersion: 1,
+            }),
+            logout: async () => undefined,
+            newSession: async () => ({ configOptions: [], metadata: {}, sessionId: "s-term" }),
+            prompt: async () => ({ stopReason: "end_turn" }),
+            resumeSession: async (ref) => ({ configOptions: [], metadata: {}, sessionId: ref }),
+            setConfigOption: async () => [],
+            setMode: async () => undefined,
+            setModel: async () => undefined,
+            version: 1,
+          };
+        },
+        spawn: (options) => {
+          spawnCount += 1;
+          if (spawnCount === 1) return proc;
+          spawnedCalls.push({
+            args: options.args,
+            environment: options.environment ?? {},
+            executable: options.executable,
+          });
+          return termProc;
+        },
+      },
+    );
+
+    const session = await adapter.startSession(ctx);
+    expect(handlersRef?.terminal).toBeDefined();
+    const created = await handlersRef!.terminal!.create({
+      args: ["hello"],
+      command: "echo",
+      sessionId: "s-term",
+    });
+    expect(created.terminalId).toMatch(/^opensteer-term-/u);
+    expect(wrappedCalls.some((call) => call.executable === "echo")).toBe(true);
+    expect(spawnedCalls).toEqual([
+      expect.objectContaining({
+        args: ["--wrapped", "echo", "hello"],
+        environment: expect.objectContaining({ OPENSTEER_WRAPPED_SCOPE: "run-scope-1" }),
+        executable: "/usr/bin/env",
+      }),
+    ]);
+
+    termExited.resolve({ code: 0, signal: null });
+    await session.stop();
+    await adapter.close();
+  });
 });

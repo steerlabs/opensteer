@@ -4,7 +4,9 @@ asar: true
 asarUnpack:
   - "**/node_modules/sharp/**/*"
   - "**/node_modules/@img/**/*"
+  - "**/node_modules/@cursor/sdk/**/*"
   - "**/node_modules/@cursor/sdk-*/**/*"
+  - "**/node_modules/zod/**/*"
   - "**/dist/passkeys/*.node"
   - "**/dist/passkeys/opensteer-passkeys.exe"
 beforePack: scripts/before-pack.cjs

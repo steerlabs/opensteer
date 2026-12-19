@@ -1,6 +1,7 @@
 import { constants as fsConstants } from "node:fs";
 import { open, readdir, readFile } from "node:fs/promises";
 import { isRecord } from "@opensteer/shared/isRecord";
+import { noFollowFlag } from "@opensteer/shared/privateFiles";
 import { z } from "zod";
 import { antigravityManagedPath, antigravityProfileRoot, protoFields } from "./profile-paths.js";
 
@@ -463,7 +464,7 @@ async function readTranscriptTail(
     "file",
   );
   if (!entry) return undefined;
-  const handle = await open(entry.path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  const handle = await open(entry.path, fsConstants.O_RDONLY | noFollowFlag());
   try {
     const info = await handle.stat();
     if (!info.isFile()) return undefined;

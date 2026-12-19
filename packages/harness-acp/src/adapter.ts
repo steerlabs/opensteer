@@ -351,10 +351,16 @@ class AcpHarnessSession implements HarnessSession {
     this.#terminals =
       options.policy.clientCapabilities.terminal === true
         ? createAcpClientTerminals({
-            defaultCwd: context.workspacePath,
-            environment: context.environment,
+            defaultCwd: () => this.#context.workspacePath,
+            environment: () => this.#context.environment,
             shellCommands: true,
+            signal: () => this.#context.signal,
             spawn: dependencies.spawn,
+            wrapProcessLaunch: (launch) => {
+              const wrapped = this.#context.wrapProcessLaunch(launch);
+              this.#sanitizer.addEnvironment(wrapped.environment);
+              return wrapped;
+            },
           })
         : undefined;
     this.#client = dependencies.createClient({

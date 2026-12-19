@@ -73,20 +73,30 @@ export function createScenarioCursorCatalogClient(
 }
 
 /** A repository-owned Cursor SDK stub, isolated from every installed engine and account. */
-export async function startEngineInspectionStack(databaseUrl: string, scratch: string) {
+export async function startEngineInspectionStack(
+  databaseUrl: string,
+  scratch: string,
+  options?: { readonly externalSignInOnly?: boolean },
+) {
   const state = join(scratch, "scenario");
   await writeFile(state, "happy");
   const stack = await startVerticalStack({
     databaseUrl,
     harnesses: () => {
       const registry = new HarnessRegistry();
-      registry.registerDriver(
-        new CursorHarnessDriver({
-          catalogClient: createScenarioCursorCatalogClient(state),
-          nodeExecutable: process.execPath,
-          resolveApiKey: async () => "key_test_inspection",
-        }),
-      );
+      const driver = new CursorHarnessDriver({
+        catalogClient: createScenarioCursorCatalogClient(state),
+        nodeExecutable: process.execPath,
+        resolveApiKey: async () => "key_test_inspection",
+      });
+      if (options?.externalSignInOnly) {
+        const inspect = driver.inspect.bind(driver);
+        driver.inspect = async (input) => {
+          const catalog = await inspect(input);
+          return { ...catalog, setupMethods: [] };
+        };
+      }
+      registry.registerDriver(driver);
       return registry;
     },
     harnessInstance: { config: {}, driverKind: "cursor", sourceId: "cursor", stateKind: "ambient" },

@@ -369,11 +369,9 @@
 }
 
 /* The AI page holds a list and what it opened side by side, so it takes the
-   width the pane has; everything else keeps a reading measure. */
-.settings-content {
-  container: settings-pane / inline-size;
-}
-
+   width the pane has; everything else keeps a reading measure. Never put
+   `container-type` on `.settings-content`: it traps `position: fixed` nested
+   dialogs and their window drag bands inside the settings pane. */
 @media (min-width: 901px) {
   .settings-layout:has(.ai-bar) {
     --settings-measure: 48rem;

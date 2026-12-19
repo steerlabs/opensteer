@@ -2981,7 +2981,8 @@ class ClaudeHarnessSession implements HarnessSession {
       const abort = new AbortController();
       const liveInput = new ClaudeTurnInput();
       const targetMcpServers = this.#buildMcpServers(abort, builtInOnly);
-      const deferMcp = this.#dependencies.sdk.twoPhaseMcpRegistration === true;
+      const deferMcp =
+        this.#dependencies.sdk.twoPhaseMcpRegistration === true && !this.#context.worker;
       let spawnedChild: SupervisedProcess | undefined;
       let spawnedStderrCollector: StderrTailCollector | undefined;
       const liveRef: { current?: LiveQuery } = {};
@@ -3031,7 +3032,7 @@ class ClaudeHarnessSession implements HarnessSession {
       this.#live = live;
       void this.#readQuery(live);
 
-      const supportsSetMcpServers = typeof query.setMcpServers === "function";
+      const supportsSetMcpServers = deferMcp && typeof query.setMcpServers === "function";
       if (!supportsSetMcpServers) {
         for (const msg of active.initialMessages) liveInput.push(msg);
         active.input.drainTo(liveInput);

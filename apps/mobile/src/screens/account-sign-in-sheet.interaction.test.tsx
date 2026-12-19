@@ -393,7 +393,7 @@ describe("a sign-in in the browser", () => {
     await render(fakeFlow(browser()).flow);
     await press("Copy sign-in link");
     expect(document.body.textContent).toContain("Select the link and copy it yourself.");
-    expect(document.body.textContent).toContain(page);
+    expect(document.body.textContent?.replace(/[\u2060\u200B]/gu, "")).toContain(page);
     await press("Copy sign-in link");
     expect(document.body.textContent).not.toContain("Select the link and copy it yourself.");
   });

@@ -214,19 +214,35 @@ function verifyPackagedRuntimeImports(archivePath) {
   const extracted = mkdtempSync(join(tmpdir(), "opensteer-packaged-imports-"));
   try {
     asar.extractAll(archivePath, extracted);
-    esbuild.buildSync({
+    const { createRequire } = require("node:module");
+    const result = esbuild.buildSync({
       absWorkingDir: extracted,
       bundle: true,
       entryPoints: ["dist/main.js", "dist/preload.cjs", "dist/runner-worker.js"],
-      external: ["electron"],
+      // `@cursor/sdk` is pre-bundled with dynamic chunk imports (`import("./" + expr)`) and
+      // optional `bun:sqlite`. Keep it external to esbuild and verify its presence below whenever
+      // the packaged runtime references it.
+      external: ["electron", "@cursor/sdk", "@cursor/sdk/*"],
       format: "esm",
       logLevel: "silent",
+      metafile: true,
       outdir: ".opensteer-import-verification",
       platform: "node",
       target: "node24",
       treeShaking: false,
       write: false,
     });
+    const referencesCursorSdk = Object.values(result.metafile?.outputs ?? {}).some((output) =>
+      output.imports.some(
+        (entry) => entry.path === "@cursor/sdk" || entry.path.startsWith("@cursor/sdk/"),
+      ),
+    );
+    if (referencesCursorSdk) {
+      const asarRequire = createRequire(join(extracted, "package.json"));
+      asarRequire.resolve("@cursor/sdk");
+      asarRequire.resolve("@cursor/sdk/sqlite");
+      asarRequire.resolve("zod");
+    }
   } catch (error) {
     const details = Array.isArray(error?.errors)
       ? error.errors.map((failure) => failure.text).join(", ")

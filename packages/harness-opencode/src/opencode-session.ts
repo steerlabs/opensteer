@@ -244,7 +244,7 @@ export class OpencodeHarnessSession implements HarnessSession {
     } catch (error) {
       const failure = session.#failure(error, "OpenCode session could not open");
       if (permanentOpencodeFailure(error)) {
-        await session.#lease?.retire().catch(() => undefined);
+        await session.#lease?.releaseAndStopIfIdle().catch(() => undefined);
       }
       await session.#stop(false).catch(() => undefined);
       throw failure;
@@ -487,8 +487,8 @@ export class OpencodeHarnessSession implements HarnessSession {
       this.context.agentTools.url,
       authorization,
     );
-    // Retire the current server so the replacement starts with OPENCODE_CONFIG_CONTENT.
-    await this.#lease?.retire();
+    // Release our lease and retire the server once idle so the replacement starts with OPENCODE_CONFIG_CONTENT.
+    await this.#lease?.retireWhenIdle(signal);
     this.#lease = undefined;
     this.#server = undefined;
     const lease = await this.#acquireServer(signal, staticConfig);
@@ -720,20 +720,24 @@ export class OpencodeHarnessSession implements HarnessSession {
       !isDeepStrictEqual(previous.skills, context.skills);
     const previousConfig = this.#writtenProfileConfig;
 
+    let restartedServer = false;
     try {
       const profileConfigChanged = await this.#prepareSessionArtifacts();
 
       if (toolsChanged) {
         if (this.#useStaticMcpFallback) {
+          restartedServer = true;
           await this.#retireAndReopen();
         } else {
           const server = this.#server;
           if (!server || !server.isRunning) {
+            restartedServer = true;
             await this.#retireAndReopen();
           } else {
             const api = this.#api();
             const mode = await this.#configureDynamicMcp(api, server, this.#life.signal);
             if (mode === "fallback-required") {
+              restartedServer = true;
               await this.#closeFollowerOnly();
               await this.#switchToStaticMcpFallback(this.#life.signal);
               await this.#openServer({ type: "resume", reference: this.#reference });
@@ -743,6 +747,7 @@ export class OpencodeHarnessSession implements HarnessSession {
       }
 
       if (profileConfigChanged) {
+        let reloadSucceeded = false;
         try {
           const config = this.#writtenProfileConfig!;
           const deadline = AbortSignal.any([this.#life.signal, AbortSignal.timeout(10_000)]);
@@ -756,12 +761,18 @@ export class OpencodeHarnessSession implements HarnessSession {
           ) {
             await delay(250, undefined, { signal: deadline });
           }
-          if (!isDeepStrictEqual(previousConfig?.providers, config.providers)) {
-            this.#modelCatalog.clear();
-            await this.#validatedModel(api, deadline);
-          }
+          reloadSucceeded = true;
         } catch {
+          restartedServer = true;
           await this.#retireAndReopen();
+        }
+        if (
+          reloadSucceeded &&
+          !isDeepStrictEqual(previousConfig?.providers, this.#writtenProfileConfig?.providers)
+        ) {
+          const deadline = AbortSignal.any([this.#life.signal, AbortSignal.timeout(10_000)]);
+          this.#modelCatalog.clear();
+          await this.#validatedModel(this.#api().withSignal(deadline), deadline);
         }
       } else if (modelChanged) {
         // Warm model / variant switch: validate against the live catalog on the
@@ -780,8 +791,11 @@ export class OpencodeHarnessSession implements HarnessSession {
     } catch (error) {
       const failure = this.#failure(error, "OpenCode could not rebind the session");
       this.#publisher.latchUnusable(failure);
-      // Ensure any broken replacement process started during a failed restart is stopped.
-      await this.#lease?.retire().catch(() => undefined);
+      if (restartedServer) {
+        // Stop a broken replacement process when no sibling borrows it, without
+        // interrupting healthy sibling sessions on a shared server.
+        await this.#lease?.releaseAndStopIfIdle().catch(() => undefined);
+      }
       await this.stop().catch(() => undefined);
       throw failure;
     }
@@ -796,7 +810,7 @@ export class OpencodeHarnessSession implements HarnessSession {
   async #retireAndReopen(): Promise<void> {
     await this.#closeFollowerOnly();
     await this.#removeRegisteredMcp();
-    await this.#lease?.retire();
+    await this.#lease?.retireWhenIdle(this.#life.signal);
     this.#detachStderrLogger?.();
     this.#detachStderrLogger = undefined;
     this.#lease = undefined;
@@ -1784,13 +1798,21 @@ export class OpencodeHarnessSession implements HarnessSession {
   }
 
   async #stop(notify: boolean): Promise<void> {
+    const hadUnsettledTurn = this.#turn !== undefined && !this.#turn.terminal;
     this.#life.abort();
     this.context.signal.removeEventListener("abort", this.#stopForAbort);
     if (this.#turn) this.#finish(this.#turn, { status: "interrupted" });
     try {
       await this.#removeRegisteredMcp();
       await this.#follower?.done;
-      await this.#lease?.release();
+      if (hadUnsettledTurn) {
+        // When stopped before the server settled the turn, do not leave a stuck
+        // idle process alive to poison the conversation's next Run; stop it if no
+        // healthy sibling borrows it.
+        await this.#lease?.releaseAndStopIfIdle();
+      } else {
+        await this.#lease?.release();
+      }
       if (this.#ownsServerOwner) await this.#owner.close();
     } finally {
       this.#detachStderrLogger?.();

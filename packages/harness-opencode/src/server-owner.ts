@@ -31,8 +31,19 @@ export interface OpencodeServerLease {
   readonly mode: OpencodeServerMode;
   readonly shared: boolean;
   release(): Promise<void>;
+  /**
+   * Releases this lease and immediately stops the server if no other borrower
+   * holds a lease on it. Healthy sibling borrowers keep running undisturbed.
+   */
+  releaseAndStopIfIdle(): Promise<void>;
   /** Stops ONLY the server instance this lease attached to. */
   retire(): Promise<void>;
+  /**
+   * Releases this lease, waits for any sibling borrowers on the same server
+   * to release (honoring `signal`), and stops that server once drained so
+   * another session's active turn is never killed mid-flight.
+   */
+  retireWhenIdle(signal?: AbortSignal): Promise<void>;
 }
 
 export interface OpencodeServerAcquireRequest {
@@ -315,7 +326,9 @@ export class OpencodeServerOwner {
         mode: acquired.mode,
         shared: acquired.shared,
         release: () => this.#release(acquired),
+        releaseAndStopIfIdle: () => this.#releaseAndStopIfIdle(acquired),
         retire: () => this.retire(acquired.server),
+        retireWhenIdle: (signal) => this.#retireWhenIdle(acquired, signal),
       };
     }
   }
@@ -342,6 +355,42 @@ export class OpencodeServerOwner {
       }, this.#idleShutdownMs);
       this.#idleTimer.unref?.();
     });
+  }
+
+  async #releaseAndStopIfIdle(lease: InternalLease): Promise<void> {
+    await this.#withMutex(async () => {
+      if (!lease.released) {
+        lease.released = true;
+        this.#borrowers.delete(lease);
+        this.#notifyDrained();
+      }
+      if (this.#server !== lease.server || this.#borrowers.size > 0) return;
+      this.#cancelIdleTimer();
+      await this.#stopCurrent(lease.server);
+    });
+  }
+
+  async #retireWhenIdle(lease: InternalLease, signal?: AbortSignal): Promise<void> {
+    while (true) {
+      let drainWaiter: Promise<void> | undefined;
+      const done = await this.#withMutex(async () => {
+        if (!lease.released) {
+          lease.released = true;
+          this.#borrowers.delete(lease);
+          this.#notifyDrained();
+        }
+        if (this.#server !== lease.server) return true;
+        if (!lease.server.isRunning || this.#borrowers.size === 0) {
+          this.#cancelIdleTimer();
+          await this.#stopCurrent(lease.server);
+          return true;
+        }
+        drainWaiter = this.#createDrainWaiter(signal);
+        return false;
+      });
+      if (done) return;
+      if (drainWaiter) await drainWaiter;
+    }
   }
 
   async retire(server?: RunningOpencodeServer): Promise<void> {

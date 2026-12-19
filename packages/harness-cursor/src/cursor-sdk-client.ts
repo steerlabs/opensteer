@@ -1,4 +1,7 @@
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
+import { sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import type {
   AgentMessage,
   InteractionUpdate,
@@ -132,10 +135,29 @@ interface ActiveRunCallbacks {
 
 const requireFromHere = createRequire(import.meta.url);
 
+function preferUnpackedAsarPath(filePath: string): string {
+  const marker = `${sep}app.asar${sep}`;
+  if (!filePath.includes(marker)) return filePath;
+  const unpacked = filePath.replace(marker, `${sep}app.asar.unpacked${sep}`);
+  return existsSync(unpacked) ? unpacked : filePath;
+}
+
+function resolveCursorSdkPath(specifier: string): string {
+  try {
+    const resolved = import.meta.resolve(specifier);
+    if (resolved.startsWith("file:")) {
+      return preferUnpackedAsarPath(fileURLToPath(resolved));
+    }
+  } catch {
+    // Fall back to CJS resolution in test/custom loader environments.
+  }
+  return preferUnpackedAsarPath(requireFromHere.resolve(specifier));
+}
+
 function resolveCursorSdkPaths(): { readonly sdkPath: string; readonly sqlitePath: string } {
   return {
-    sdkPath: requireFromHere.resolve("@cursor/sdk"),
-    sqlitePath: requireFromHere.resolve("@cursor/sdk/sqlite"),
+    sdkPath: resolveCursorSdkPath("@cursor/sdk"),
+    sqlitePath: resolveCursorSdkPath("@cursor/sdk/sqlite"),
   };
 }
 

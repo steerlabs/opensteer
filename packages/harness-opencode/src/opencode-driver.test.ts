@@ -929,6 +929,45 @@ describe("OpenCode v2 adapter", () => {
     await second.stop();
   });
 
+  it("keeps healthy sibling sessions running when another session's rebind fails", async () => {
+    const fx = await setup("happy");
+    const first = await fx.open();
+    const second = await fx.open({
+      threadId: createId("thread"),
+      threadStateDirectory: join(fx.directory, "thread-2"),
+    });
+    expect(first.usable).toBe(true);
+    expect(second.usable).toBe(true);
+
+    // Rebinding `first` to a missing model fails validation on the shared server.
+    await expect(
+      first.rebind!({
+        ...fx.context,
+        modelSelection: {
+          ...fx.context.modelSelection,
+          modelId: "opencode/nonexistent-model",
+          nativeModelId: "nonexistent-model",
+        },
+      }),
+    ).rejects.toThrow();
+    expect(first.usable).toBe(false);
+
+    // Sibling session `second` must still be healthy and able to execute a turn
+    // on the same shared server without a restart.
+    expect(second.usable).toBe(true);
+    const events: HarnessSessionEvent[] = [];
+    const done = (async () => {
+      for await (const event of second.events) events.push(event);
+    })();
+    await second.execute(fx.turn("sibling still works"));
+    await second.stop();
+    await done;
+
+    expect(events.at(-1)?.type).toBe("run.completed");
+    const launches = (await fx.capture()).filter((row) => row.kind === "launch");
+    expect(launches).toHaveLength(1);
+  }, 15_000);
+
   it("retries startup up to 3 times on SQLITE_BUSY database locks", async () => {
     const fx = await setup("sqlite-busy");
     const session = await fx.open();

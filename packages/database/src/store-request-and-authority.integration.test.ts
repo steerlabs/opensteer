@@ -1046,6 +1046,8 @@ describeStore("PostgreSQL store", (it) => {
     });
     expect(supervised).toEqual({
       accessMode: "approval-required",
+      favorites: [],
+      hiddenModels: [],
       history: reopened.history,
     });
 
@@ -1060,6 +1062,8 @@ describeStore("PostgreSQL store", (it) => {
     });
     expect(both).toEqual({
       accessMode: "auto",
+      favorites: [],
+      hiddenModels: [],
       history: [
         {
           environmentId,

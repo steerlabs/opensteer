@@ -17,6 +17,7 @@ import {
 } from "react";
 import { ActivityIndicator, BackHandler, Linking, Pressable, StyleSheet, View } from "react-native";
 import { color, radius, space, touchTarget } from "../theme.js";
+import { AddressText } from "../ui/address-text.js";
 import { useCopy } from "../ui/copy-mark.js";
 import {
   AppText,
@@ -204,9 +205,7 @@ function useAccountSignInView(props: AccountSignInProps): {
           <AppText role="secondary" tone="danger">
             Couldn’t copy. Select the link and copy it yourself.
           </AppText>
-          <AppText role="secondary" selectable style={styles.linkText}>
-            {url}
-          </AppText>
+          <AddressText role="secondary" style={styles.linkText} value={url} />
         </View>
       ) : null}
     </>

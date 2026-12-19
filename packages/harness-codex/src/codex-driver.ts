@@ -4287,6 +4287,10 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     const active = this.#activeTurn;
     const { threadId, turnId } = update;
     if (!active || active.terminal || !active.turns.get(threadId)?.has(turnId)) return;
+    // Once the root turn has emitted `turn/completed`, any later usage frame for
+    // the root thread is a late statement arriving while subagent discovery or
+    // terminal reconciliation finishes; update the ledger baseline only.
+    if (threadId === this.#codexThreadId && !active.providerTurnOpen) return;
     active.tokens = addTokenCounts(active.tokens, added);
     if (active.childTurns.get(threadId) === turnId && active.nodes.nodeId(threadId)) {
       active.nodeTokens.set(threadId, addTokenCounts(active.nodeTokens.get(threadId), added));

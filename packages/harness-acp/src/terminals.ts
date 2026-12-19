@@ -1,5 +1,10 @@
 import { RequestError } from "@agentclientprotocol/sdk";
-import { Deferred, spawnSupervised, type SupervisedProcess } from "@opensteer/harness";
+import {
+  Deferred,
+  spawnSupervised,
+  type HarnessProcessLaunchWrapper,
+  type SupervisedProcess,
+} from "@opensteer/harness";
 
 export interface AcpTerminalCreateParams {
   readonly args?: readonly string[];
@@ -120,10 +125,12 @@ function mergeEnvironment(
  * (such as Devin).
  */
 export function createAcpClientTerminals(options: {
-  readonly defaultCwd: string;
-  readonly environment: Readonly<Record<string, string>>;
+  readonly defaultCwd: string | (() => string);
+  readonly environment: Readonly<Record<string, string>> | (() => Readonly<Record<string, string>>);
   readonly shellCommands?: boolean;
+  readonly signal?: AbortSignal | (() => AbortSignal);
   readonly spawn?: typeof spawnSupervised;
+  readonly wrapProcessLaunch?: HarnessProcessLaunchWrapper;
 }): AcpClientTerminals {
   const spawn = options.spawn ?? spawnSupervised;
   const terminals = new Map<string, ManagedTerminal>();
@@ -204,12 +211,25 @@ export function createAcpClientTerminals(options: {
 
       let child: SupervisedProcess;
       try {
-        child = spawn({
+        const baseCwd =
+          typeof options.defaultCwd === "function" ? options.defaultCwd() : options.defaultCwd;
+        const baseEnvironment =
+          typeof options.environment === "function" ? options.environment() : options.environment;
+        const baseSignal =
+          typeof options.signal === "function" ? options.signal() : options.signal;
+        const rawLaunch = {
           args,
-          cwd: params.cwd ?? options.defaultCwd,
-          environment: mergeEnvironment(options.environment, params.env),
+          cwd: params.cwd ?? baseCwd,
+          environment: mergeEnvironment(baseEnvironment, params.env),
           executable,
+        };
+        const wrappedLaunch = options.wrapProcessLaunch
+          ? options.wrapProcessLaunch(rawLaunch)
+          : rawLaunch;
+        child = spawn({
+          ...wrappedLaunch,
           output: "raw",
+          ...(baseSignal ? { signal: baseSignal } : {}),
           stdin: "closed",
         });
       } catch (error) {

@@ -2083,8 +2083,9 @@ p.ai-servers__empty {
   color: var(--ember);
 }
 
-/* The pane, not the window, decides: Settings is a dialog of its own width. */
-@container settings-pane (max-width: 640px) {
+/* Switch to single-pane AI settings when the pane is <= 640px (either a narrow
+   viewport <= 640px, or the modal dialog with the 224px nav sidebar at 901–928px). */
+@media (max-width: 640px), (min-width: 901px) and (max-width: 928px) {
   .ai-workbench {
     display: block;
   }
@@ -2129,7 +2130,7 @@ p.ai-servers__empty {
   }
 }
 
-@container settings-pane (max-width: 420px) {
+@media (max-width: 420px) {
   .ai-detail__body {
     padding: var(--space-16) var(--space-14);
   }

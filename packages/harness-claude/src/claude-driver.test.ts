@@ -369,7 +369,7 @@ describe("Claude Agent SDK harness", () => {
     expect(catalog.setupMethods?.map(({ methodId }) => methodId)).toEqual(
       process.platform === "darwin"
         ? ["claude-api-key"]
-        : ["claude-subscription", "claude-api-key"],
+        : ["claude-subscription", "claude-console", "claude-sso", "claude-api-key"],
     );
   });
 
