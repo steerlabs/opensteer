@@ -1470,20 +1470,12 @@ export class TabService implements TabServicePort {
     /** The members the person was shown: only these close (`tab.group.close` `tabIds`). */
     only?: readonly TabId[],
   ): Promise<TabCloseResult & { groupClosed: boolean; layout: TabLayout }> {
-    const permitted = new Set<TabId>(),
+    const permitted = new Map<TabId, number>(),
       cleanup: { row: TabRecord; closePage: boolean }[] = [];
-    let confirmed = new Set<TabId>();
-    if (actor.kind !== "person" && this.options.pages.hasHostedPages?.()) {
-      const db = this.options.store.database;
-      await readmit?.(db);
-      const { layout } = await this.options.store.snapshot(owner(actor));
-      const item = layout.items.find((x) => x.kind === "group" && x.group.groupId === groupId);
-      if (item?.kind === "group")
-        confirmed = await this.#confirmedCloses(
-          actor,
-          item.group.tabIds.filter((id) => !only || only.includes(id)),
-        );
-    }
+    const confirmHosted =
+      actor.kind !== "person" && this.options.pages.hasHostedPages?.()
+        ? (ids: readonly TabId[]) => this.#confirmedCloses(actor, ids)
+        : undefined;
     const result = await this.options.store.closeGroup(
       owner(actor),
       groupId,
@@ -1498,24 +1490,32 @@ export class TabService implements TabServicePort {
         for (const tabId of item.group.tabIds) {
           const row = rows.find((row) => row.id === tabId);
           if (!row || row.ownerId !== owner(actor) || denied.has(row.id)) continue;
-          if (tabId.startsWith("hbt:") && !confirmed.has(tabId)) continue;
-          permitted.add(tabId);
+          if (
+            tabId.startsWith("hbt:") &&
+            !confirmHosted &&
+            (actor.kind !== "person" || row.pageBinding)
+          )
+            continue;
+          permitted.set(tabId, row.generation);
           // As a close of each: the member's page ends with it.
           cleanup.push({ row, closePage: true });
         }
       }, readmit),
-      (row) => permitted.has(row.id),
+      (row) => permitted.get(row.id) === row.generation,
       only,
+      confirmHosted,
     );
-    // The members this close left in its group are the ones that could not close.
-    const failed: TabCloseResult["failed"] = result.keptTabIds.map((tabId) => ({
-      tabId,
-      error: normalizeToolError({
-        code: "not_found",
-        message: "This tab is no longer in the list.",
-        next: null,
-      }),
-    }));
+    // A later arrival keeps the group, but was never asked to close.
+    const failed: TabCloseResult["failed"] = result.keptTabIds
+      .filter((id) => !only || only.includes(id))
+      .map((tabId) => ({
+        tabId,
+        error: normalizeToolError({
+          code: "not_found",
+          message: "This tab is no longer in the list.",
+          next: null,
+        }),
+      }));
     // As a close of each member finishes: viewers end and the catalog moves, once.
     const meta = tabMutationMeta(result);
     if (!meta.replayed) {

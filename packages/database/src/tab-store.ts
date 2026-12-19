@@ -1039,7 +1039,7 @@ export class TabStore {
    * once it has none left. A member that may not close keeps the group, with the members that
    * remain. A group already empty is removed. A single tab's close keeps its group (Undo needs it).
    */
-  closeGroup(
+  async closeGroup(
     ownerId: UserId,
     groupId: TabGroupId,
     key: string,
@@ -1051,35 +1051,78 @@ export class TabStore {
      * said "close this group and its tabs"; that is what happens, or nothing.
      */
     only?: readonly TabId[],
+    confirmHosted?: (members: readonly TabId[]) => Promise<ReadonlySet<TabId>>,
   ): Promise<TabGroupCloseMutation> {
+    const request = {
+      key,
+      type: "tab.group.close",
+      asked: { groupId, ...(only ? { tabIds: [...only] } : {}) },
+    };
+    const group = (layout: TabLayout) =>
+      layout.items.find((item) => item.kind === "group" && item.group.groupId === groupId);
+    const admit = (layout: TabLayout) => {
+      const item = group(layout);
+      if (item?.kind !== "group") failure("not_found", "Tab group not found.");
+      const members = new Set(item.group.tabIds);
+      if (
+        only &&
+        (only.length !== members.size ||
+          new Set(only).size !== members.size ||
+          only.some((tabId) => !members.has(tabId)))
+      )
+        failure("conflict", "This group changed since you read it. Look at it again.");
+      return members;
+    };
+    // Admit the entire command, including its replay key, before a guest
+    // can lose a page. The guest refreshes this same catalog during close,
+    // so it must never run inside the layout transaction.
+    let admitted: ReadonlySet<TabId> | undefined;
+    let confirmed: ReadonlySet<TabId> | undefined;
+    if (confirmHosted) {
+      z.string().min(1).max(255).parse(key);
+      const plan = await commitPersonalMutation(this.database, async (tx) => {
+        const { rows, layout } = await this.#lock(tx, ownerId);
+        const earlier = await this.#replay(tx, ownerId, request, groupCloseResultSchema);
+        await authorize?.(tx, rows, layout, earlier?.result?.tabIds);
+        if (earlier) {
+          if (!earlier.result) keyAlreadyUsed();
+          const answer = { ...earlier.result, layout };
+          mutationMeta.set(answer, { replayed: true });
+          return { answer };
+        }
+        const members = admit(layout);
+        return {
+          members,
+          hosted: rows
+            .filter(
+              (row) =>
+                members.has(row.id) && row.id.startsWith("hbt:") && (!canClose || canClose(row)),
+            )
+            .map((row) => row.id),
+        };
+      });
+      if (plan.answer) return plan.answer;
+      admitted = plan.members;
+      confirmed = await confirmHosted(plan.hosted);
+    }
     return this.#request(
       ownerId,
-      {
-        key,
-        type: "tab.group.close",
-        asked: { groupId, ...(only ? { tabIds: [...only] } : {}) },
-      },
-      authorize,
+      request,
+      admitted ? undefined : authorize,
       groupCloseResultSchema,
       async (tx, { rows, layout }) => {
-        const item = layout.items.find(
-          (item) => item.kind === "group" && item.group.groupId === groupId,
-        );
-        if (item?.kind !== "group") failure("not_found", "Tab group not found.");
-        const members = new Set(item.group.tabIds);
-        if (
-          only &&
-          (only.length !== members.size ||
-            new Set(only).size !== members.size ||
-            only.some((tabId) => !members.has(tabId)))
-        )
-          failure("conflict", "This group changed since you read it. Look at it again.");
-        const shown = only ? new Set(only) : members;
+        // The accepted set is immutable. Concurrent joiners never close,
+        // and a guest observation of our own close cannot reject it retroactively.
+        const item = group(layout);
+        const members = admitted ?? admit(layout);
+        const current = new Set(item?.kind === "group" ? item.group.tabIds : []);
         const open = rows.filter(
           (row) =>
             !row.closedAt &&
             members.has(row.id) &&
-            shown.has(row.id) &&
+            (confirmed && row.id.startsWith("hbt:")
+              ? confirmed.has(row.id)
+              : current.has(row.id)) &&
             (!canClose || canClose(row)),
         );
         await this.#closeRows(tx, open, layout);
@@ -1088,7 +1131,9 @@ export class TabStore {
         );
         const keptTabIds = remaining?.kind === "group" ? remaining.group.tabIds : [];
         if (!keptTabIds.length) layout.items = layout.items.filter((item) => item !== remaining);
-        return { tabIds: open.map((row) => row.id), keptTabIds };
+        const tabIds = new Set(open.map((row) => row.id));
+        for (const id of confirmed ?? []) tabIds.add(id);
+        return { tabIds: [...tabIds], keptTabIds };
       },
     );
   }

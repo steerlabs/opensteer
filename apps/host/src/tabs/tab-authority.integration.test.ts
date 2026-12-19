@@ -18,6 +18,8 @@ import {
   tabReadAuthority,
   tabWriteAuthority,
 } from "./tab-authority.js";
+import { HostedCatalog } from "../browser/hosted-catalog.js";
+import { page } from "../browser/hosted-browser.test-support.js";
 import { TabService } from "./tab-service.js";
 import type { NativeTargetAcquiredHandler, TabActor } from "./ports.js";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
@@ -122,6 +124,109 @@ integration("production tab authority", () => {
       capture: () => capture!,
     };
   }
+  async function hostedGroup(t: Awaited<ReturnType<typeof fixture>>, sleeping = false) {
+    const { userId, runnerId, environmentId } = t.run;
+    await t.f.database
+      .updateTable("runners")
+      .set({ allowedModules: sql`'["agents","browser"]'::jsonb` })
+      .where("id", "=", runnerId)
+      .execute();
+    const catalog = await HostedCatalog.create(
+      t.f.store,
+      "browser",
+      userId,
+      runnerId,
+      [environmentId],
+      () => {},
+    );
+    const hint = {
+      browserId: catalog.browserId,
+      tabs: ["a", "b", "c"].map(page),
+      visits: [],
+      closed: [],
+    };
+    await catalog.hint(hint);
+    const tabIds = [catalog.id("a"), catalog.id("b")];
+    if (sleeping) {
+      await t.store.organize(userId, { tabIds, group: null, pinned: true }, "pin");
+      await catalog.hint({ ...hint, tabs: [], closed: ["a", "b"] });
+    }
+    const { layout } = await t.store.organize(
+      userId,
+      { tabIds, pinned: false, group: { name: "Review", color: "blue" } },
+      "group",
+    );
+    const item = layout.items.find((x) => x.kind === "group");
+    if (item?.kind !== "group") throw Error("Expected group");
+    const close = vi.fn(async () => {});
+    t.service.options.pages.hasHostedPages = () => true;
+    t.service.options.pages.confirmHostedClose = close;
+    return { groupId: item.group.groupId, tabIds, third: catalog.id("c"), close };
+  }
+  it("checks every approved group member before asking the guest to close any page", async () => {
+    const t = await fixture();
+    try {
+      const { groupId, tabIds, third, close } = await hostedGroup(t);
+      await t.store.organize(t.run.userId, { tabIds: [third], group: { groupId } }, "join");
+      await expect(
+        t.service.closeGroup(t.actor, groupId, "close", undefined, tabIds),
+      ).rejects.toMatchObject({ code: "conflict" });
+      expect(close).not.toHaveBeenCalled();
+      expect((await t.store.snapshot(t.run.userId)).rows).toHaveLength(3);
+    } finally {
+      t.service.dispose();
+      await t.f.close();
+    }
+  });
+  it("keeps later joiners out of an admitted guest close and never dispatches a replay", async () => {
+    const t = await fixture();
+    try {
+      const { groupId, tabIds, third, close } = await hostedGroup(t);
+      close.mockImplementationOnce(async () => {
+        await t.store.organize(t.run.userId, { tabIds: [third], group: { groupId } }, "join");
+      });
+      const execute = () => t.service.closeGroup(t.actor, groupId, "close", undefined, tabIds);
+      const first = await execute();
+      expect(first).toMatchObject({ groupClosed: false, failed: [] });
+      expect(new Set(first.closed)).toEqual(new Set(tabIds));
+      expect((await t.store.snapshot(t.run.userId)).rows.map((row) => row.id)).toEqual([third]);
+      expect((await execute()).closed).toEqual(first.closed);
+      await expect(
+        t.service.closeGroup(t.actor, groupId, "close", undefined, [third]),
+      ).rejects.toThrow();
+      expect(close).toHaveBeenCalledTimes(2);
+    } finally {
+      t.service.dispose();
+      await t.f.close();
+    }
+  });
+  it("leaves a person's live hosted pages to the guest", async () => {
+    const t = await fixture();
+    try {
+      const { groupId, close } = await hostedGroup(t);
+      const person = { kind: "person", ownerId: t.run.userId } as const;
+      const answer = await t.service.closeGroup(person, groupId, "close");
+      expect(answer).toMatchObject({ groupClosed: false, closed: [] });
+      expect(close).not.toHaveBeenCalled();
+    } finally {
+      t.service.dispose();
+      await t.f.close();
+    }
+  });
+  it("lets the person close sleeping hosted members without sending a guest close", async () => {
+    const t = await fixture();
+    try {
+      const { groupId, tabIds, close } = await hostedGroup(t, true);
+      const person = { kind: "person", ownerId: t.run.userId } as const;
+      const answer = await t.service.closeGroup(person, groupId, "close");
+      expect(answer).toMatchObject({ groupClosed: true, failed: [] });
+      expect(new Set(answer.closed)).toEqual(new Set(tabIds));
+      expect(close).not.toHaveBeenCalled();
+    } finally {
+      t.service.dispose();
+      await t.f.close();
+    }
+  });
   async function secondDevice(t: Awaited<ReturnType<typeof fixture>>) {
     const other = createId("runner");
     const source = await t.f.database
