@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useAssetImage } from "@opensteer/client/react";
 import type { FileSource } from "@opensteer/protocol";
-import { visualMediaType, visualEvent } from "@opensteer/shared/transcriptMedia";
 import { useNearViewport } from "./use-near-viewport.js";
 
 export function TranscriptMedia({
@@ -16,7 +15,6 @@ export function TranscriptMedia({
   onStale?: () => void;
 }) {
   const container = useRef<HTMLSpanElement>(null);
-  const frame = useRef<HTMLIFrameElement>(null);
   const near = useNearViewport(container);
   const {
     image: media,
@@ -45,32 +43,6 @@ export function TranscriptMedia({
     },
     onError,
   };
-  const [height, setHeight] = useState(320);
-  const [expanded, setExpanded] = useState(false);
-  const [link, setLink] = useState<string | null>(null);
-  const visual = media?.mediaType === visualMediaType;
-  useEffect(() => {
-    if (!document.fullscreenEnabled) return;
-    const changed = () => setExpanded(document.fullscreenElement === container.current);
-    document.addEventListener("fullscreenchange", changed);
-    return () => document.removeEventListener("fullscreenchange", changed);
-  }, []);
-  useEffect(() => {
-    if (!visual) return;
-    const receive = (event: MessageEvent) => {
-      if (
-        !frame.current?.contentWindow ||
-        event.source !== frame.current.contentWindow ||
-        event.origin !== "null"
-      )
-        return;
-      const action = visualEvent(event.data);
-      if (action?.type === "height") setHeight(action.height);
-      if (action?.type === "link") setLink(action.url);
-    };
-    window.addEventListener("message", receive);
-    return () => window.removeEventListener("message", receive);
-  }, [visual]);
   return (
     <span className="transcript-media" ref={container}>
       {failed || (revision && media && revision !== media.revision) ? (
@@ -102,42 +74,14 @@ export function TranscriptMedia({
           {...playerEvents}
         />
       ) : (
-        <>
-          <iframe
-            key={retry}
-            ref={frame}
-            title={title}
-            src={media.source}
-            height={visual ? height : 540}
-            sandbox={visual ? "allow-scripts" : undefined}
-            referrerPolicy="no-referrer"
-            onError={onError}
-          />
-          <span className="transcript-media__actions">
-            {link && (
-              <>
-                <a href={link} target="_blank" rel="noreferrer noopener">
-                  Open {new URL(link).hostname}
-                </a>
-                <button type="button" onClick={() => setLink(null)}>
-                  Dismiss
-                </button>
-              </>
-            )}
-            {document.fullscreenEnabled && (
-              <button
-                type="button"
-                onClick={() =>
-                  document.fullscreenElement === container.current
-                    ? void document.exitFullscreen()
-                    : void container.current?.requestFullscreen()
-                }
-              >
-                {expanded ? "Exit full screen" : "Full screen"}
-              </button>
-            )}
-          </span>
-        </>
+        <iframe
+          key={retry}
+          title={title}
+          src={media.source}
+          height={540}
+          referrerPolicy="no-referrer"
+          onError={onError}
+        />
       )}
     </span>
   );

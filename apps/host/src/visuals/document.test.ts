@@ -16,9 +16,8 @@ it("embeds only authorized images relative to the document, keeping the same pag
     "report/assets/my image.png",
   ]);
   expect(html).toContain("data:image/png;base64,aW1hZ2U=");
-  expect(html).toContain("ResizeObserver");
-  expect(html).toContain("prefers-color-scheme");
-  expect(html).not.toContain("window.opensteer");
+  expect(html).toContain("<head><!--opensteer-visual-runtime--></head>");
+  expect(html).not.toMatch(/<style|<script/u);
 });
 it.each([
   "<style>body{height:100vh}</style>",
@@ -29,11 +28,13 @@ it.each([
 ])("rejects dependencies and layouts that cannot be displayed safely %s", async (html) => {
   await expect(prepareVisual({ html }, vi.fn())).rejects.toThrow();
 });
-it("accepts bounded frame heights and ordinary web links only", () => {
+it("accepts bounded frame heights, ordinary web links and Escape only", () => {
   expect(visualEvent({ type: "visual-height", height: 1e9 })).toEqual({
     type: "height",
-    height: 2000,
+    height: 20_000,
   });
+  expect(visualEvent({ type: "visual-height", height: 3 })).toEqual({ type: "height", height: 80 });
+  expect(visualEvent({ type: "visual-escape", key: "a" })).toEqual({ type: "escape" });
   expect(visualEvent({ type: "visual-link", url: "javascript:1" })).toBeNull();
   expect(visualEvent({ type: "visual-link", url: "opensteer:task" })).toBeNull();
 });

@@ -2,8 +2,10 @@
 
 ## T3 Code
 
-The HTML visual layout checks, filename handling and document bootstrap in
-`apps/host/src/visuals` are adapted from T3 Code (0a039e5c611).
+The HTML visual layout checks, filename handling, base sheet, frame bridge and preview measurement
+in `apps/host/src/visuals`, the theme variable contract in `packages/shared/src/visualTheme.ts`, and
+the layout and theme guide in `packages/agent-tools/src/tools/html.ts` are adapted from T3 Code
+(0a039e5c611).
 
 [T3 Code](https://github.com/pingdotgg/t3code) shaped much of Opensteer: our agent
 orchestration design is adapted from theirs, and the tunnel that connects your other devices
@@ -127,6 +129,14 @@ Latin subset the web app loads through `@fontsource-variable/fraunces`.
 Copyright 2020 The Fraunces Project Authors (github.com/undercasetype/Fraunces). Licensed under
 the SIL Open Font License, Version 1.1; the full licence is in
 `apps/mobile/assets/fonts/Fraunces-OFL.txt`.
+
+## Inter
+
+Visuals carry the Latin subset of [Inter](https://github.com/rsms/inter) from
+`@fontsource-variable/inter`, embedded in each page by `apps/host/src/visuals/runtime.ts`.
+
+Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter). Licensed under the SIL
+Open Font License, Version 1.1; the full licence is at https://openfontlicense.org.
 
 ## Lucide
 

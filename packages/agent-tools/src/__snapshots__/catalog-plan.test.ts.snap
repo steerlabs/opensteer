@@ -3977,7 +3977,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
     "callers": [
       "run",
     ],
-    "description": "Inspect a visual privately. Returns a screenshot, height and console diagnostics. Supply html or a task file path. Inline CSS and JS. Local images are embedded. No network access. The frame fits content, so avoid viewport height units.",
+    "description": "Check a visual privately before html_render. Returns a screenshot, height and console output. Default width is 724px; use 390 for phones. Page rules are in html_render.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3990,13 +3990,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         "path": {
           "maxLength": 4096,
           "minLength": 1,
-          "type": "string",
-        },
-        "theme": {
-          "enum": [
-            "light",
-            "dark",
-          ],
           "type": "string",
         },
         "width": {
@@ -4014,12 +4007,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
     "callers": [
       "run",
     ],
-    "description": "Display a chart, diagram or interactive HTML document inline in this conversation. Supports --background, --foreground, --muted, --primary and --border. Supply html or a task file path. Inline CSS and JS. Local images are embedded. No network access. The frame fits content, so avoid viewport height units.",
+    "description": "Show a chart, diagram or interactive HTML page inline in this conversation. Supply html or a task file path. Inline CSS and JS. Local images are embedded. No network access. The page sits directly on the conversation, 724px wide on a computer and about 360px on a phone. No page background, outer card, border, side padding or heading repeating the title. Use fluid widths and fixed pixel heights for charts. Content sets the height, so no vh units. Give a box with its own background 16px padding and var(--radius) corners. The theme is dark, with background, text and font already set. Use its CSS variables, not fixed colors: --background, --foreground, --muted, --card, --popover, --secondary, --border, --input, --ring, --primary, --accent, --destructive, --warning, --success, --info, --code-background, most with a matching -foreground (text in that color for destructive, warning, success and info), -surface tints for accent, destructive and warning, --chart-1 to --chart-6, --radius, --font-sans, --font-mono.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "height": {
+          "description": "Usually omit. Used only when the content has no height of its own.",
           "maximum": 2000,
           "minimum": 80,
           "type": "integer",

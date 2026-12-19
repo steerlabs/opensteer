@@ -157,11 +157,10 @@ export function WaitingHold(props: {
   );
 }
 
-/** The same actions under a task's words, which a hold has to leave free to select. */
-export function MessageMore(props: {
-  readonly reportId: string;
-  readonly text: string;
-}): ReactNode {
+/** The same actions under what a hold has to leave alone: a task's selectable words, a visual. */
+export function MessageMore(
+  props: Pick<MessageOptions, "onActivity" | "onReply" | "text"> & { readonly reportId: string },
+): ReactNode {
   const { act, actions } = useMessageActions({ ...props, selectable: true });
   return <MessageMenu actions={actions} onAction={act} />;
 }

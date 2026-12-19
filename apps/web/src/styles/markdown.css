@@ -270,16 +270,6 @@
 .transcript-media video {
   max-height: 75vh;
 }
-.transcript-media:fullscreen iframe {
-  flex: 1;
-}
-.transcript-media__actions {
-  display: flex;
-  justify-content: end;
-  gap: var(--space-8);
-  padding-inline: var(--space-8);
-}
-.transcript-media__actions button,
 .external-image {
   color: var(--text-soft);
   font: inherit;

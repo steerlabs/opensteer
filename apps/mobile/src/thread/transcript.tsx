@@ -77,6 +77,7 @@ import {
 } from "@opensteer/client/host";
 import { voiceCallSeed } from "@opensteer/core";
 import { replyParts, type ReplyPart } from "@opensteer/shared/markdown";
+import { visualMediaType } from "@opensteer/shared/transcriptMedia";
 import {
   createContext,
   memo,
@@ -611,7 +612,9 @@ function ReplyBubble(props: {
     true,
   );
   const { onReply } = props;
-  const parts = useMemo(() => replyParts(message.body), [message.body]);
+  const visual = carriesVisual(message);
+  const words = visual ? "" : message.body;
+  const parts = useMemo(() => replyParts(words), [words]);
   const reply = useMemo(
     () => (onReply === undefined ? undefined : () => onReply(message)),
     [message, onReply],
@@ -634,7 +637,20 @@ function ReplyBubble(props: {
             whole={parts.length > 1 ? message.body : undefined}
           />
         ))}
-        {parts.length === 0 ? (
+        {visual ? (
+          // A hold here would be taken from the page, so its actions stand under it.
+          <>
+            <MessageAttachments attachments={message.attachments ?? []} title={message.body} />
+            <View style={styles.marks}>
+              <MessageMore
+                onActivity={props.onActivity}
+                onReply={reply}
+                reportId={message.id}
+                text=""
+              />
+            </View>
+          </>
+        ) : parts.length === 0 ? (
           // With no words to hold, the files are what offers Reply, Run Details and Report.
           <MessageHold
             onActivity={props.onActivity}
@@ -1578,6 +1594,11 @@ function ThoughtRow(props: {
 
 /* ---- Messages ---- */
 
+/** A visual's message is its title, so the page stands alone and the words only name it. */
+function carriesVisual(message: MessageEntry): boolean {
+  return message.attachments?.some((part) => part.mediaType === visualMediaType) === true;
+}
+
 function AssistantMessage(props: {
   /** The turn's finished last word, which is what a person came to copy. */
   readonly answer: boolean;
@@ -1592,7 +1613,7 @@ function AssistantMessage(props: {
     props.message,
     true,
   );
-  const { body } = message;
+  const body = carriesVisual(message) ? "" : message.body;
   return (
     // No bubble, and the full measure: an agent's turn is long markdown with
     // headings, lists and code in it, and a bubble around that is a column
@@ -1603,7 +1624,7 @@ function AssistantMessage(props: {
         {body ? <Markdown streaming={message.streaming === true} text={body} /> : null}
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
-        <MessageAttachments attachments={message.attachments ?? []} />
+        <MessageAttachments attachments={message.attachments ?? []} title={message.body} />
         {/* Only the turn's finished last word carries actions: a
           narration line mid-trace is part of the work, and a row of marks under each one
           reads as stray glyphs in the middle of the output. What the reply used trails

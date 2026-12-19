@@ -5,6 +5,7 @@ import {
   checkoutSourceRevision,
   validSourceRevision,
 } from "../apps/host/src/ui/source-revision.js";
+import { readVisualFont } from "../apps/host/src/visuals/font.js";
 import { embedSource } from "./embed-source.js";
 import { pluginEngineBuildPlugin } from "./plugin-engine/node-build.js";
 
@@ -28,4 +29,5 @@ export const hostBuildPlugins: readonly Plugin[] = [
   embedSource("default-plugins", "__OPENSTEER_DEFAULT_PLUGIN_SOURCES__", () =>
     readDefaultPluginSources(),
   ),
+  embedSource("visual-font", "__OPENSTEER_VISUAL_FONT__", () => readVisualFont()),
 ];

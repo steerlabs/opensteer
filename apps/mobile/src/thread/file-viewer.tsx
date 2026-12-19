@@ -1,5 +1,6 @@
-import { isPlayableMedia } from "@opensteer/shared/transcriptMedia";
+import { isPlayableMedia, visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { TranscriptMedia } from "../markdown/transcript-media.js";
+import { TranscriptVisual } from "../markdown/transcript-visual.js";
 import { SelectableText } from "@opensteer/mobile-selectable-text";
 import { fileDeviceUpdateMessage } from "@opensteer/client/host";
 import type { HostClient, TranscriptFileState } from "@opensteer/client/host";
@@ -219,6 +220,12 @@ function FileView(props: { readonly client: HostClient; readonly params: FileVie
             text={file.preview.text}
           />
         </>
+      ) : file.mediaType === visualMediaType &&
+        source.kind === "attachment" &&
+        client.getSnapshot().transcriptMediaAvailable ? (
+        <TranscriptImageContext value={{ client, threadId: params.threadId }}>
+          <TranscriptVisual fill source={source} title={file.name} />
+        </TranscriptImageContext>
       ) : isPlayableMedia(file.mediaType) &&
         !(file.mediaType === "application/pdf" && Platform.OS === "android") &&
         client.getSnapshot().transcriptMediaAvailable ? (

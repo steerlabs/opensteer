@@ -147,7 +147,7 @@ const webView = vi.hoisted(() =>
       onLoad: () => void;
       onMessage: (event: { nativeEvent: { data: string } }) => void;
       source: { html?: string };
-      onShouldStartLoadWithRequest: (input: { url: string; isTopFrame?: boolean }) => boolean;
+      onShouldStartLoadWithRequest: (input: { url: string }) => boolean;
     }) => null,
   ),
 );
@@ -160,8 +160,6 @@ vi.mock("../ui/symbol.js", () => ({
 import { TranscriptImageContext, TranscriptRunContext } from "@opensteer/client/react";
 import type { HostClient } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
-import { visualMediaType } from "@opensteer/shared/transcriptMedia";
-import { TranscriptMedia } from "./transcript-media.js";
 import { createId, RequestIdSchema, tabReferenceHref } from "@opensteer/core";
 import { color } from "../theme.js";
 import { ConversationLinksContext } from "../thread/link-context.js";
@@ -700,103 +698,58 @@ describe("References on a phone", () => {
   });
 });
 
-it.each(["ios", "android"] as const)(
-  "isolates published visuals and keeps audio controls on %s",
-  async (platform) => {
-    env.os = platform;
-    const client = new MockHostClient({ latencyMs: 0 });
-    const runId = createId("run"),
-      threadId = createId("thread");
-    const snapshot = { ...client.getSnapshot(), transcriptMediaAvailable: true };
-    vi.spyOn(client, "getSnapshot").mockReturnValue(snapshot);
-    const read = vi
-      .spyOn(client.assetUrls, "imageResult")
-      .mockImplementation(async (_deployment, _thread, source) => ({
-        status: "ok",
-        width: null,
-        height: null,
-        revision: "r1",
-        expiresAt: new Date(Date.now() + 60000).toISOString(),
-        url: "/media/token/file",
-        source: "https://home.invalid/media/token/file",
-        mediaType:
-          typeof source !== "string" && source.kind === "attachment"
-            ? visualMediaType
-            : "audio/mpeg",
-      }));
-    const container = document.createElement("div");
-    const root = createRoot(container);
-    webView.mockClear();
-    try {
-      await act(async () =>
-        root.render(
-          <TranscriptImageContext value={{ client, threadId }}>
-            <TranscriptRunContext value={runId}>
-              <Markdown text="![Voice](media/voice.mp3)" />
-              <TranscriptMedia
-                title="Report"
-                source={{ kind: "attachment", attachmentId: createId("attachment") }}
-              />
-            </TranscriptRunContext>
-          </TranscriptImageContext>,
-        ),
-      );
-      expect(read).toHaveBeenCalledWith(
-        snapshot.deploymentId,
-        threadId,
-        { kind: "path", path: "media/voice.mp3", runId },
-        "media",
-        expect.anything(),
-      );
-      const views = webView.mock.calls.map((args) => args[0]);
-      const visual = views.find((view) => !view.source.html);
-      expect(visual).toMatchObject({
-        incognito: true,
-        allowFileAccess: false,
-        sharedCookiesEnabled: false,
-        domStorageEnabled: false,
-      });
-      expect(visual?.onShouldStartLoadWithRequest({ url: "https://other.invalid/" })).toBe(false);
-      expect(
-        visual?.onShouldStartLoadWithRequest({ url: "https://home.invalid/media/token/file" }),
-      ).toBe(true);
-      expect(visual?.onShouldStartLoadWithRequest({ url: "about:srcdoc", isTopFrame: false })).toBe(
-        true,
-      );
-      expect(visual?.onShouldStartLoadWithRequest({ url: "about:srcdoc", isTopFrame: true })).toBe(
-        false,
-      );
-      linking.openURL.mockClear();
-      const sendLink = (url: string) =>
-        visual?.onMessage({ nativeEvent: { data: JSON.stringify({ type: "visual-link", url }) } });
-      act(() => {
-        sendLink("file:///ignored");
-      });
-      expect(container.querySelector('[data-role="link"]')).toBeNull();
-      act(() => {
-        sendLink("https://example.invalid/report");
-      });
-      expect(linking.openURL).not.toHaveBeenCalled();
-      const confirm = container.querySelector<HTMLElement>('[data-role="link"]');
-      expect(confirm?.textContent).toContain("Open ");
-      act(() => confirm!.click());
-      expect(linking.openURL).toHaveBeenCalledWith("https://example.invalid/report");
-      const audio = views.find((view) => view.source.html)!;
-      expect(audio.source.html).toContain("<audio playsinline controls");
-      expect(
-        audio.onShouldStartLoadWithRequest({ url: "https://home.invalid/media/token/file" }),
-      ).toBe(false);
-      const injectJavaScript = vi.fn();
-      audio.ref.current = { injectJavaScript };
-      audio.onMessage({ nativeEvent: { data: JSON.stringify({ time: 152, playing: false }) } });
-      audio.onLoad();
-      expect(injectJavaScript).toHaveBeenCalledWith(
-        expect.stringContaining('"time":152,"playing":false'),
-      );
-      audio.ref.current = null;
-    } finally {
-      act(() => root.unmount());
-      client.dispose();
-    }
-  },
-);
+it.each(["ios", "android"] as const)("keeps audio controls on %s", async (platform) => {
+  env.os = platform;
+  const client = new MockHostClient({ latencyMs: 0 });
+  const runId = createId("run"),
+    threadId = createId("thread");
+  const snapshot = { ...client.getSnapshot(), transcriptMediaAvailable: true };
+  vi.spyOn(client, "getSnapshot").mockReturnValue(snapshot);
+  const read = vi.spyOn(client.assetUrls, "imageResult").mockImplementation(async () => ({
+    status: "ok",
+    width: null,
+    height: null,
+    revision: "r1",
+    expiresAt: new Date(Date.now() + 60000).toISOString(),
+    url: "/media/token/file",
+    source: "https://home.invalid/media/token/file",
+    mediaType: "audio/mpeg",
+  }));
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  webView.mockClear();
+  try {
+    await act(async () =>
+      root.render(
+        <TranscriptImageContext value={{ client, threadId }}>
+          <TranscriptRunContext value={runId}>
+            <Markdown text="![Voice](media/voice.mp3)" />
+          </TranscriptRunContext>
+        </TranscriptImageContext>,
+      ),
+    );
+    expect(read).toHaveBeenCalledWith(
+      snapshot.deploymentId,
+      threadId,
+      { kind: "path", path: "media/voice.mp3", runId },
+      "media",
+      expect.anything(),
+    );
+    const audio = webView.mock.calls[0]![0];
+    expect(audio.source.html).toContain("<audio playsinline controls");
+    expect(
+      audio.onShouldStartLoadWithRequest({ url: "https://home.invalid/media/token/file" }),
+    ).toBe(false);
+    const injectJavaScript = vi.fn();
+    audio.ref.current = { injectJavaScript };
+    audio.onMessage({ nativeEvent: { data: JSON.stringify({ time: 152, playing: false }) } });
+    audio.onLoad();
+    expect(injectJavaScript).toHaveBeenCalledWith(
+      expect.stringContaining('"time":152,"playing":false'),
+    );
+    audio.ref.current = null;
+  } finally {
+    act(() => root.unmount());
+    client.dispose();
+  }
+});

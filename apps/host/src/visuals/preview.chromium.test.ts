@@ -1,4 +1,5 @@
 import Fastify from "fastify";
+import sharp from "sharp";
 import { chromium } from "playwright-core";
 import { createId } from "@opensteer/core";
 import { visualMediaType } from "@opensteer/shared/transcriptMedia";
@@ -30,11 +31,23 @@ it("renders a real isolated PNG with JavaScript but no network", async () => {
     },
     vi.fn(),
   );
-  const result = await previewVisual(html, 375, "dark");
-  expect(result.content[1]?.data).toMatch(/^iVBOR/);
-  expect(result.structuredContent.contentHeight).toBe(135);
+  const result = await previewVisual(html, 375);
+  // The page's own 135px and the 8px gutter around it.
+  expect(result.structuredContent).toMatchObject({ contentHeight: 151, width: 375 });
+  const png = sharp(Buffer.from(result.content[1]!.data!, "base64"));
+  expect(await png.metadata()).toMatchObject({ format: "png", width: 375, height: 151 });
+  // Transparent, as it is served, on the conversation's ground.
+  const { channels } = await png.stats();
+  expect(channels.slice(0, 3).map(({ min }) => min)).toEqual([8, 8, 8]);
   expect(result.structuredContent.consoleMessages.join(" ")).toContain("chart-ready");
   expect(result.structuredContent.consoleMessages.join(" ")).toContain("blocked");
+});
+
+it("waits for layout a page finishes late, at the conversation's width", async () => {
+  const result = await previewVisual(
+    '<div id="chart"></div><script>document.fonts.ready.then(()=>requestAnimationFrame(()=>{chart.style.height=innerWidth+"px"}))</script>',
+  );
+  expect(result.structuredContent).toMatchObject({ contentHeight: 724 + 16, width: 724 });
 });
 
 it("runs signed visuals under the Home frame policy without allowing outside navigation", async () => {
@@ -108,7 +121,7 @@ it("runs signed visuals under the Home frame policy without allowing outside nav
     const inner = page.frameLocator("iframe").frameLocator("iframe");
     await inner.getByText("Calculate").click({ timeout: 5000 });
     expect(await inner.getByText("42").count()).toBe(1);
-    expect(await page.locator("html").getAttribute("data-height")).toBe("120");
+    expect(await page.locator("html").getAttribute("data-height")).toBe("136");
     await inner.getByText("Source").click();
     await page.waitForSelector("html[data-link]", { state: "attached", timeout: 3000 });
     expect(await page.locator("html").getAttribute("data-link")).toBe("https://example.invalid/");

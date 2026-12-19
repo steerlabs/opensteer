@@ -1,8 +1,9 @@
 import path from "node:path";
-import { parse, parseFragment, serialize, type DefaultTreeAdapterMap } from "parse5";
+import { parse, type DefaultTreeAdapterMap } from "parse5";
 import { refused } from "@opensteer/core";
 import { classifyMarkdownImageSource } from "@opensteer/shared/markdownImages";
 import { findInCss, findInScript } from "./layout.js";
+import { markVisual } from "./runtime.js";
 
 const maxDocumentBytes = 12 * 1024 * 1024;
 export const maxSourceBytes = 2 * 1024 * 1024;
@@ -16,38 +17,6 @@ function* elements(root: Node): Generator<Element> {
     if ("tagName" in node) yield node;
     if ("childNodes" in node) for (const child of node.childNodes) pending.push(child);
   }
-}
-function bootstrap(height: number) {
-  return `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <style>
-    :root {color-scheme:light dark;--background:#fff;--foreground:#161616;--muted:#f2f3f4;--muted-foreground:#60636a;--primary:#2563eb;--border:#dedfe2}
-    @media(prefers-color-scheme:dark){:root{--background:#171718;--foreground:#f7f7f8;--muted:#272729;--muted-foreground:#a3a3ac;--primary:#82adff;--border:#39393c}}
-    body{font:15px/1.5 system-ui,sans-serif;color:var(--foreground);background:var(--background);margin:0;display:flow-root}
-    img,svg,canvas,video{max-width:100%}*{box-sizing:border-box}
-  </style><script>
-  (function(){
-    function emit(value){
-      if(parent!==window) parent.postMessage(value,"*");
-      else if(window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify(value));
-    }
-    addEventListener("DOMContentLoaded",function(){
-      let previous=0;
-      const resize=function(){
-        const body=document.body, style=getComputedStyle(body);
-        const height=Math.ceil(Math.max(body.scrollHeight,body.getBoundingClientRect().height)+parseFloat(style.marginTop)+parseFloat(style.marginBottom));
-        if(height!==previous){ previous=height;emit({type:"visual-height",height:height||${height}}); }
-      };
-      new ResizeObserver(resize).observe(document.body);
-      resize();
-    });
-    addEventListener("click",function(e){
-      const a=e.target.closest && e.target.closest("a[href]");
-      if(!a || a.getAttribute("href").startsWith("#"))return;
-      e.preventDefault();
-      if(/^https?:$/.test(a.protocol))emit({type:"visual-link",url:a.href});
-    },true);
-  })();
-  </script>`;
 }
 
 export type VisualFile = { bytes: Buffer; mediaType: string };
@@ -68,13 +37,11 @@ export async function prepareVisual(
   const page = parse(text);
   const fs = input.path && /^[a-z]:[\\/]/iu.test(input.path) ? path.win32 : path.posix;
   const directory = input.path ? fs.dirname(input.path) : ".";
-  let head: Element | undefined;
   let count = 0,
     size = Buffer.byteLength(text);
   for (const element of elements(page)) {
     const { tagName, attrs, childNodes } = element;
     const attr = (name: string) => attrs.find((a) => a.name === name);
-    if (tagName === "head" && element.parentNode?.nodeName === "html") head = element;
     if (
       tagName === "base" ||
       (tagName === "meta" && attr("http-equiv")?.value.toLowerCase() === "refresh")
@@ -114,13 +81,7 @@ export async function prepareVisual(
     if (size > maxDocumentBytes)
       throw refused("bad_request", "Visual and embedded images exceed 12 MiB.");
   }
-  if (!head) throw refused("bad_request", "Expected a valid HTML page.");
-  const fragment = parseFragment(bootstrap(input.height ?? 320));
-  for (const child of fragment.childNodes) child.parentNode = head;
-  head.childNodes.unshift(...fragment.childNodes);
-  const html =
-    (page.childNodes.some((n) => n.nodeName === "#documentType") ? "" : "<!doctype html>") +
-    serialize(page);
+  const html = markVisual(page, input.height);
   if (Buffer.byteLength(html) > maxDocumentBytes)
     throw refused("bad_request", "Visual and embedded images exceed 12 MiB.");
   return html;

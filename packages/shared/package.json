@@ -16,6 +16,7 @@
     "./atomicPrivateFile": "./src/atomicPrivateFile.ts",
     "./base64url": "./src/base64url.ts",
     "./transcriptMedia": "./src/transcriptMedia.ts",
+    "./visualTheme": "./src/visualTheme.ts",
     "./markdownImages": "./src/markdownImages.ts",
     "./boundedAsyncInbox": "./src/boundedAsyncInbox.ts",
     "./boundedCache": "./src/boundedCache.ts",

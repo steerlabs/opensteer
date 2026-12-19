@@ -40,6 +40,7 @@ import {
   readDefaultPluginSources,
   type DefaultPluginSources,
 } from "../apps/host/src/plugins/default-plugin-source.js";
+import { readVisualFont } from "../apps/host/src/visuals/font.js";
 import { hostProcessEntries } from "../apps/host/src/process-entries.js";
 
 it("omits debugger maps while retaining runnable script code and runtime metadata within the manifest budget", async () => {
@@ -77,6 +78,7 @@ describe("the desktop runtime's Host bundle", () => {
     readonly computer: (code: string) => Promise<ComputerReplResult>;
     readonly browser: (code: string) => Promise<ComputerReplResult>;
     readonly defaultPluginSources: DefaultPluginSources;
+    readonly visualFont: string;
   };
   beforeAll(async () => {
     root = await mkdtemp(path.join(tmpdir(), "runtime-host-"));
@@ -90,6 +92,7 @@ describe("the desktop runtime's Host bundle", () => {
       `import { ComputerReplService } from ${source("computer-use/computer-repl/computer-repl-service.ts")};
 import { BrowserReplService } from ${source("browser-use/browser-repl-service.ts")};
 export { defaultPluginSources } from ${source("plugins/default-plugin-source.ts")};
+export { visualFont } from ${source("visuals/font.ts")};
 const target = { tabId: "tab", targetId: "target", sessionId: "session" };
 async function run(service, execute) {
   try {
@@ -136,6 +139,7 @@ export const browser = (code) =>
         computer: z.function(),
         browser: z.function(),
         defaultPluginSources: z.record(z.string(), z.unknown()),
+        visualFont: z.string(),
       })
       .parse(await import(pathToFileURL(script).href)) as typeof bundled;
   });
@@ -171,6 +175,11 @@ export const browser = (code) =>
       "package.json",
     ]);
     expect(bundled.defaultPluginSources).toEqual(sources);
+  });
+
+  it("carries the typeface visuals are set in", () => {
+    expect(bundled.visualFont).toMatch(/^d09GMg/u);
+    expect(bundled.visualFont === readVisualFont()).toBe(true);
   });
 });
 

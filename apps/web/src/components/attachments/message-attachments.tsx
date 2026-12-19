@@ -1,8 +1,9 @@
 import { visualMediaType, isPlayableMedia } from "@opensteer/shared/transcriptMedia";
 import { TranscriptMedia } from "../transcript-media.js";
+import { TranscriptVisual } from "../transcript-visual.js";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AttachmentIdSchema, type ArtifactContentPart } from "@opensteer/core";
-import type { HostClient } from "@opensteer/client/host";
+import type { HostClient, MessageEntry } from "@opensteer/client/host";
 import { act, failureWords } from "../use-action.js";
 import { saveFile } from "../file-actions.js";
 import { Icon } from "../icon.js";
@@ -17,23 +18,42 @@ import { useNearViewport } from "../use-near-viewport.js";
  */
 export const TranscriptHostClientContext = createContext<HostClient | null>(null);
 
+/**
+ * The title of a message that is an interactive visual, null for any other. Such a message's
+ * words are only that title, so the visual is named by it and nothing is written above it.
+ * Where the visual can't be drawn, the words stay.
+ */
+export function visualMessageTitle(
+  client: HostClient | null,
+  message: MessageEntry,
+): string | null {
+  const visual = message.attachments?.find((part) => part.mediaType === visualMediaType);
+  return visual && client?.getSnapshot().transcriptMediaAvailable
+    ? message.body.trim() || visual.name
+    : null;
+}
+
 /** The files a message carries, in the order they were sent. */
 export function MessageAttachments({
   attachments,
+  visualTitle,
 }: {
   readonly attachments: readonly ArtifactContentPart[];
+  /** Names the message's visual, when it is one (`visualMessageTitle`). */
+  readonly visualTitle?: string | null;
 }) {
   const client = useContext(TranscriptHostClientContext);
   if (attachments.length === 0) return null;
+  const media = client?.getSnapshot().transcriptMediaAvailable === true;
   return (
     <ul aria-label="Attachments" className="message-attachments">
       {attachments.map((part) => {
         const id = AttachmentIdSchema.safeParse(part.artifactId).data;
         return (
           <li key={part.artifactId}>
-            {id &&
-            (part.mediaType === visualMediaType || isPlayableMedia(part.mediaType)) &&
-            client?.getSnapshot().transcriptMediaAvailable ? (
+            {id && media && part.mediaType === visualMediaType ? (
+              <TranscriptVisual attachmentId={id} title={visualTitle ?? part.name} />
+            ) : id && media && isPlayableMedia(part.mediaType) ? (
               <>
                 <TranscriptMedia
                   title={part.name}
@@ -42,9 +62,7 @@ export function MessageAttachments({
                     attachmentId: id,
                   }}
                 />
-                {part.mediaType !== visualMediaType && (
-                  <FileAttachment client={client} part={part} />
-                )}
+                <FileAttachment client={client} part={part} />
               </>
             ) : client && isInlineImageType(part.mediaType) ? (
               <ImageAttachment client={client} part={part} />

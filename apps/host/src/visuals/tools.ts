@@ -32,8 +32,7 @@ export function visualTools(
     });
   };
   return {
-    html_preview: async (call) =>
-      previewVisual(await prepare(call), call.input.width, call.input.theme, call.signal),
+    html_preview: async (call) => previewVisual(await prepare(call), call.input.width, call.signal),
     html_render: async (call) => {
       const caller = requireRun(call.caller);
       const html = await prepare(call);
