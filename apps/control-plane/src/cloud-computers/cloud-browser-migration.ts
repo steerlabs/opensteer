@@ -4,6 +4,9 @@ import type { Migration } from "kysely/migration";
 // The job is the due time on its subject. Neither queue contains a request body.
 export const cloudBrowserMigration: Migration = {
   async up(db) {
+    // PostgreSQL runs the pending migrations in one transaction. Bound each
+    // lock wait before the first ALTER and the foreign key to auth_sessions.
+    await sql`set local lock_timeout = '10s'`.execute(db);
     await sql`
  alter table cloud_computer_egress_endpoints add column country text check(country ~ '^[A-Z]{2}$');
  create table cloud_computer_browsers(
@@ -146,7 +149,6 @@ export const fleetEgressMigration: Migration = {
 export const nativeBrowserGrantsMigration: Migration = {
   async up(db) {
     await sql`
-      set local lock_timeout = '10s';
       alter table cloud_browser_grants
         alter column session_id drop not null,
         add column native_client_id text,

@@ -796,10 +796,15 @@ export async function migrateControlPlaneTo(
 function assertMigrationSucceeded(result: MigrationResultSet): void {
   const failure = result.results?.find((entry) => entry.status === "Error");
   if (result.error || failure) {
-    throw new Error(
-      `Control-plane migration failed${failure ? ` at ${failure.migrationName}` : ""}`,
-      { cause: result.error },
-    );
+    const cause = result.error;
+    const message = `Control-plane migration failed${failure ? ` at ${failure.migrationName}` : ""}`;
+    if (cause instanceof Error && "code" in cause && cause.code === "55P03") {
+      throw new Error(
+        `${message} waiting for a database lock. Check blocking transactions and retry startup.`,
+        { cause },
+      );
+    }
+    throw new Error(message, { cause });
   }
 }
 
