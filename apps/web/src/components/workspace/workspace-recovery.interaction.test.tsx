@@ -189,10 +189,10 @@ describe("the review's findings", () => {
     await mount((source) => {
       // A profile has its own computer; Guest with two to choose from would be asked which.
       const snapshot = source.getSnapshot();
-      localStorage.setItem(
-        `opensteer.browse-with.v1:${encodeURIComponent(snapshot.deploymentId!)}:${encodeURIComponent(snapshot.user!.id)}`,
-        JSON.stringify({ kind: "profile", profileId: snapshot.browserProfiles[0]!.id }),
-      );
+      source.browserPreferences.pickBrowser({
+        kind: "profile",
+        profileId: snapshot.browserProfiles[0]!.id,
+      });
       return "/";
     });
     const real = client.openTab;
@@ -782,11 +782,7 @@ describe("a desktop that is its own computer in another Mac's Opensteer", () => 
     const open = vi.fn<(target: TabTarget) => void>();
     await mount(
       (source) => {
-        const snapshot = source.getSnapshot();
-        localStorage.setItem(
-          `opensteer.browse-with.v1:${encodeURIComponent(snapshot.deploymentId!)}:${encodeURIComponent(snapshot.user!.id)}`,
-          '{"kind":"guest"}',
-        );
+        source.browserPreferences.pickBrowser({ kind: "guest" });
         const openTab = source.openTab;
         vi.spyOn(source, "openTab").mockImplementation((target) => {
           open(target);

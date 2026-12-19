@@ -32,7 +32,7 @@ export const handleReceiveLoopbackAuthCallback =
     try {
       const result = await receiveLoopbackOAuthCallback(
         authorizationUrl,
-        (url) => context.options.portal.openExternal(url),
+        (url) => context.options.portal.openAuthorization(url),
         { signal: controller.signal },
       );
       return DesktopLoopbackAuthCallbackResultSchema.parse(result);

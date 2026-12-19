@@ -54,7 +54,8 @@ const appView = vi.hoisted(() => ({
     reason: null,
   } as { view: { title: string; url: string } | null; failed: boolean; reason: string | null },
 }));
-vi.mock("@opensteer/client/react", () => ({
+vi.mock("@opensteer/client/react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@opensteer/client/react")>()),
   useAppView: () => ({ ...appView.shown, retry: () => undefined }),
 }));
 vi.mock("@react-navigation/native", () => ({
@@ -73,6 +74,11 @@ vi.mock("@react-navigation/native", () => ({
   }),
 }));
 vi.mock("@expo/ui/community/menu", () => ({ MenuView: () => null }));
+vi.mock("../browser/local-tabs.js", async (actual) => ({
+  ...(await actual<typeof import("../browser/local-tabs.js")>()),
+  // Whether this phone's own browser is running; its tabs are still the mock Host's.
+  useLocalBrowserRunner: () => mockIphoneRunnerId,
+}));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn(async () => undefined) }));
 vi.mock("../ui/primitives.js", () => ({

@@ -2,9 +2,9 @@ import { expect, test, vi } from "vitest";
 import { BrowserPreferences } from "@opensteer/client/host";
 import { createBrowsingChoiceStorage } from "./browsing-choice-storage.js";
 
-const prior = "opensteer.browse-with.v1:prior";
-const other = "opensteer.browse-with.v1:other";
-const next = "opensteer.browse-with.v1:next";
+const prior = "opensteer.browse-with.v2:prior";
+const other = "opensteer.browse-with.v2:other";
+const next = "opensteer.browse-with.v2:next";
 
 test("holds edits across a transient read failure and merges them with existing choices", () => {
   let bytes = JSON.stringify({ [prior]: "mobile", [other]: "desktop" });
@@ -202,4 +202,37 @@ test("ignores keys that are neither a browsing choice nor a pin", () => {
   expect(storage.keys()).toEqual([]);
   storage.setItem("opensteer.other.v1:z", "w");
   expect(storage.getItem("opensteer.other.v1:z")).toBeNull();
+});
+
+test("carries an earlier version's chosen profile over once, and drops its Guest", () => {
+  const scope = { deploymentId: "deployment", userId: "alice" };
+  const stored = (choice: unknown) => {
+    let bytes = JSON.stringify({
+      "opensteer.browse-with.v1:deployment:alice": JSON.stringify(choice),
+    });
+    const storage = createBrowsingChoiceStorage({
+      exists: true,
+      get size() {
+        return bytes.length;
+      },
+      textSync: () => bytes,
+      create: () => undefined,
+      writeSync: (value) => {
+        bytes = value;
+      },
+    });
+    const preferences = new BrowserPreferences(storage);
+    preferences.setScope(scope);
+    return { choice: preferences.browserChoice, saved: () => JSON.parse(bytes) as object };
+  };
+  const work = { kind: "profile", profileId: "work" } as const;
+  const kept = stored(work);
+  expect(kept.choice).toEqual(work);
+  expect(kept.saved()).toEqual({
+    "opensteer.browse-with.v2:deployment:alice": JSON.stringify(work),
+  });
+  // Guest was once written by an ordinary open, so it says nothing of what the person chose.
+  const dropped = stored({ kind: "guest" });
+  expect(dropped.choice).toBeNull();
+  expect(dropped.saved()).toEqual({});
 });

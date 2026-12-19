@@ -776,9 +776,20 @@ export class OpensteerStore {
     readonly idempotencyKey: string;
     readonly name: string;
     readonly ownerId: UserId;
-    readonly purpose?: "person" | "engine-sign-in";
   }): Promise<BrowserProfileRecord> {
     return browserSessionStore.createBrowserProfile(this.#database, input);
+  }
+  ensureEngineSignInProfile(
+    input: { readonly ownerId: UserId; readonly runnerId: RunnerId; readonly name: string },
+    onInserted?: (ownerId: UserId) => Promise<void>,
+  ) {
+    return browserSessionStore.ensureEngineSignInProfile(this.#database, input, onInserted);
+  }
+  seedPersonalBrowserProfile(name: string, onInserted?: (ownerId: UserId) => Promise<void>) {
+    return browserSessionStore.seedPersonalBrowserProfile(this.#database, name, onInserted);
+  }
+  getStoredBrowserProfile(profileId: BrowserProfileId, ownerId: UserId) {
+    return browserSessionStore.getStoredBrowserProfile(this.#database, profileId, ownerId);
   }
   async getBrowserProfile(
     profileId: BrowserProfileId,
@@ -980,12 +991,18 @@ export class OpensteerStore {
   async getBrowserSessionForOwner(
     sessionId: BrowserSessionId,
     ownerId: UserId,
+    options?: { readonly forAgent?: boolean },
   ): Promise<BrowserSessionRecord | null> {
-    return browserSessionStore.getBrowserSessionForOwner(this.#database, sessionId, ownerId);
+    return browserSessionStore.getBrowserSessionForOwner(
+      this.#database,
+      sessionId,
+      ownerId,
+      options,
+    );
   }
   async listBrowserSessions(
     ownerId: UserId,
-    options?: { readonly pooled?: boolean },
+    options?: Parameters<typeof browserSessionStore.listBrowserSessions>[2],
   ): Promise<readonly BrowserSessionRecord[]> {
     return browserSessionStore.listBrowserSessions(this.#database, ownerId, options);
   }

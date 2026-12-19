@@ -41,10 +41,11 @@ import {
   classifyNavigationError,
   deriveBrowserSecurityState,
   type BrowserSurfaceId,
-  TabTargetSchema,
 } from "@opensteer/core";
 import { BrowserErrorPage } from "./browser-error-page.js";
+import { browserHere } from "../computers/here.js";
 import { beginLocalPage, finishLocalOpening } from "../workspace/navigation.js";
+import { tabLinkTarget } from "./tab-link-target.js";
 import type { DesktopBrowserPresentationTarget } from "@opensteer/protocol/desktop";
 import {
   useCallback,
@@ -790,11 +791,21 @@ export function PlaceBrowserView({
     if (size) send({ ...size, surfaceId: tabId, type: "viewport.set" });
   };
   const manageProfiles = () => void navigate("/settings/sign-ins/browsers");
+  const targetForLink = (url: string) =>
+    tabLinkTarget(
+      hostClient,
+      browserHere(hostClient.getSnapshot().machines, workspace?.localMachine?.machineId ?? null),
+      {
+        profileId: listed?.profile?.profileId ?? profileId,
+        computerId: listed?.computer.computerId,
+      },
+      url,
+    );
   // Only saved profiles keep extensions, so the store and extension options open in this page's profile.
   const openInProfile = (url: string) => {
     if (!profileId) return;
     const show = workspace?.nav.beginPlaceOperation();
-    const target = TabTargetSchema.parse({ kind: "page", url, profileId });
+    const target = targetForLink(url);
     const opening = beginLocalPage(hostClient, target, workspace?.localMachine?.machineId ?? null);
     if (opening) {
       show?.({ kind: "tab", tabId: opening });
@@ -1342,11 +1353,7 @@ export function PlaceBrowserView({
                 onCommand={send}
                 onPictureState={setMediaState}
                 onOpenLink={(url) => {
-                  const target = TabTargetSchema.parse(
-                    listed?.profile
-                      ? { kind: "page", url, profileId: listed.profile.profileId }
-                      : { kind: "page", url, guest: true, computerId: listed?.computer.computerId },
-                  );
+                  const target = targetForLink(url);
                   const opening = beginLocalPage(
                     hostClient,
                     target,

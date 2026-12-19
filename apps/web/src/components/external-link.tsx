@@ -10,17 +10,24 @@ export const ExternalLink = forwardRef<
   HTMLAnchorElement,
   Omit<ComponentProps<"a">, "href" | "onClick" | "ref" | "rel" | "target"> & {
     readonly href: string;
+    /** A provider's sign-in page: the app opens it where the provider can return to it. */
+    readonly authorization?: boolean;
     /** Runs inside the press, so it may use what only a person's gesture allows. */
     readonly onOpen?: () => void;
     readonly onOpenError?: (reason: unknown) => void;
   }
->(function ExternalLink({ href, onOpen, onOpenError, ...props }, ref) {
+>(function ExternalLink({ authorization = false, href, onOpen, onOpenError, ...props }, ref) {
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
     onOpen?.();
     const bridge = desktopBridge();
     if (!bridge) return;
     event.preventDefault();
-    void bridge.openExternalUrl({ url: href }).catch((reason: unknown) => {
+    // An older app has no opener of its own for a sign-in; it opens as any page does.
+    const opened =
+      authorization && bridge.openAuthorizationUrl
+        ? bridge.openAuthorizationUrl({ url: href })
+        : bridge.openExternalUrl({ url: href });
+    void opened.catch((reason: unknown) => {
       if (onOpenError) onOpenError(reason);
       else globalThis.reportError(reason);
     });

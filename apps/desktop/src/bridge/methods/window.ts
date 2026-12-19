@@ -28,6 +28,15 @@ export const handleOpenExternalUrl =
     return DesktopOpenExternalUrlResultSchema.parse({ opened: true });
   };
 
+export const handleOpenAuthorizationUrl =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    const { url } = DesktopOpenExternalUrlInputSchema.parse(envelope.input);
+    await context.options.portal.openAuthorization(url);
+    return DesktopOpenExternalUrlResultSchema.parse({ opened: true });
+  };
+
 /** The same pages `openExternalUrl` opens, in Google Chrome itself. */
 export const handleOpenInChrome =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>

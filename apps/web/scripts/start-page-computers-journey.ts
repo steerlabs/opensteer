@@ -284,7 +284,7 @@ try {
         observed,
         JSON.stringify(rows) ===
           JSON.stringify([
-            ["k", "Search the web · Guest", false],
+            ["k", "Search the web · Work", false],
             ["Keynote", "Offline", true],
           ]),
         "the search is not first, or the offline app is not found, said and inert after it",

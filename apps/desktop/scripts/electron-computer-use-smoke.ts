@@ -226,7 +226,7 @@ async function run(): Promise<void> {
     ipcMain,
     notifications: { openSettings: unused },
     tailscale: { share: unused, status: unused },
-    portal: { openExternal: unused, pickFolder: unused },
+    portal: { openAuthorization: unused, openExternal: unused, pickFolder: unused },
     runner: {
       prepareDeviceSetup: () => {
         throw new Error("Device setup is unavailable in this fixture");

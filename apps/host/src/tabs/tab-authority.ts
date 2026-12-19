@@ -209,7 +209,7 @@ function tabTargetAuthority(
   let native: ReturnType<typeof connectionRows.execute> | undefined;
   const profileRows = database
     .selectFrom("browserProfiles")
-    .select(["id", "homeRunnerId"])
+    .select(["id", "homeRunnerId", "purpose"])
     .where("ownerId", "=", ownerId)
     .where("archivedAt", "is", null);
   let profiles: ReturnType<typeof profileRows.execute> | undefined;
@@ -256,6 +256,8 @@ function tabTargetAuthority(
       );
       if (
         !profile ||
+        (profile.purpose === "engine-sign-in" &&
+          (actor.kind !== "person" || (!("id" in target) && !actor.engineSignIn))) ||
         (computerId &&
           profile.homeRunnerId !==
             (await new OpensteerStore(database).requireDeviceSelfRunnerId(computerId)))
@@ -439,10 +441,25 @@ export async function deniedTabRows(
     actor.kind === "connection"
       ? actor.caller.connectionId
       : await bindingAgentConnectionId(database, scope(actor).agentBindingId!);
-  if (!agentConnectionId) return new Set();
-  const connection = await admitTabActor(actor, database, "read-write");
-  if (connection?.grant.scope !== "selected")
-    return new Set(rows.filter(isHumanGuest).map((row) => row.id));
+  const connection = agentConnectionId ? await admitTabActor(actor, database, "read-write") : null;
+  if (connection?.grant.scope !== "selected") {
+    // Membership edits may close even an offline or removed target. They must
+    // still leave engine tabs alone, including for tasks without a connection.
+    const denied = new Set(connection ? rows.filter(isHumanGuest).map((row) => row.id) : []);
+    const ids = [...new Set(rows.flatMap((row) => (row.profileId ? [row.profileId] : [])))];
+    if (ids.length) {
+      const engines = await database
+        .selectFrom("browserProfiles")
+        .select("id")
+        .where("id", "in", ids)
+        .where("purpose", "=", "engine-sign-in")
+        .execute();
+      const privateIds = new Set(engines.map(({ id }) => id));
+      for (const row of rows)
+        if (row.profileId && privateIds.has(row.profileId)) denied.add(row.id);
+    }
+    return denied;
+  }
   const check = tabTargetAuthority(actor, database, connection);
   const denied = new Set<TabRecord["id"]>();
   for (const row of rows) if (!(await check(row, "read-write"))) denied.add(row.id);

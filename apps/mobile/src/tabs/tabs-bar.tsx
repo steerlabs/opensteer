@@ -446,6 +446,7 @@ export const TabsBar = memo(function TabsBar(props: TabsBarProps): ReactNode {
             )}
             {omnibox.showBrowseWith && omnibox.selected !== null ? (
               <BrowseWith
+                localProfile={omnibox.localProfile}
                 onPick={omnibox.pick}
                 profiles={omnibox.profiles}
                 selected={omnibox.selected}

@@ -120,7 +120,6 @@ export class BrowserScriptConfinement {
 interface BrowserToolProfile {
   readonly id: BrowserProfileId;
   readonly name: string;
-  readonly purpose?: "person" | "engine-sign-in";
   readonly home: { readonly runnerId: RunnerId; readonly name: string } | null;
 }
 
@@ -532,9 +531,8 @@ export class BrowserToolHandlers {
         : (caller.agentConnection?.grant ?? { scope: "everything" as const });
     const profiles = (await this.#ports.profiles(caller.userId)).filter(
       (profile) =>
-        profile.purpose !== "engine-sign-in" &&
         agentGrantAccess(grant, { kind: "browser-profile", profileId: profile.id }) ===
-          "read-write",
+        "read-write",
     );
     let tabId: TabId | null = null;
     let generation: number | null = null;

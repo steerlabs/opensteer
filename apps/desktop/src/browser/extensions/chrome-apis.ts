@@ -5,6 +5,9 @@ import {
   Menu,
   MenuItem,
   nativeImage,
+  screen,
+  type Rectangle,
+  type Size,
   type ContextMenuParams,
   type Cookie,
   type Extension,
@@ -36,16 +39,16 @@ import {
   resolveExtensionPageUrl,
   validateExtensionUrl,
 } from "./permissions.js";
+import {
+  extensionPopupContentBounds,
+  minimumPopupSize,
+  type PopupFrame,
+} from "./popup-geometry.js";
 import { ExtensionWebNavigation } from "./web-navigation.js";
 
 const WINDOW_ID_NONE = -1;
 const WINDOW_ID_CURRENT = -2;
 const TAB_ID_NONE = -1;
-const POPUP_MIN_WIDTH = 25;
-const POPUP_MIN_HEIGHT = 25;
-const POPUP_MAX_WIDTH = 800;
-const POPUP_MAX_HEIGHT = 600;
-const POPUP_PADDING = 5;
 const MAX_ACTION_TITLE_LEN = 512;
 const MAX_BADGE_TEXT_LEN = 64;
 const MAX_BADGE_COLOR_LEN = 64;
@@ -349,13 +352,15 @@ const cookieCauseMap: Record<string, string> = {
   "expired-overwrite": "expired_overwrite",
 };
 
-/** Frameless native Electron popup anchored directly under a clicked extension toolbar button. */
+/** Native Electron popup anchored directly under a clicked extension toolbar button. */
 class ExtensionPopupWindow {
   readonly extensionId: string;
   readonly window: BrowserWindow;
   readonly #parent: BaseWindow;
   readonly #anchorRect: AnchorRect;
   readonly #originPrefix: string;
+  readonly #frame: PopupFrame;
+  #lastTarget?: Rectangle;
   #destroyed = false;
   #hidden = true;
 
@@ -384,8 +389,9 @@ class ExtensionPopupWindow {
       resizable: false,
       backgroundColor: "#ffffff",
       roundedCorners: true,
-      width: POPUP_MIN_WIDTH,
-      height: POPUP_MIN_HEIGHT,
+      useContentSize: true,
+      width: minimumPopupSize,
+      height: minimumPopupSize,
       webPreferences: {
         session: options.session,
         sandbox: true,
@@ -395,6 +401,16 @@ class ExtensionPopupWindow {
         enablePreferredSizeMode: true,
       },
     });
+    // Measure once. Fractional display scaling can round a later bounds read
+    // differently from the requested size, which must never feed the next resize.
+    const outer = this.window.getBounds();
+    const content = this.window.getContentBounds();
+    this.#frame = {
+      left: content.x - outer.x,
+      top: content.y - outer.y,
+      width: outer.width - content.width,
+      height: outer.height - content.height,
+    };
     // Keep the trusted native title bar pinned to the verified extension name so
     // popup web content cannot spoof its attribution via document.title.
     this.window.on("page-title-updated", (event) => event.preventDefault());
@@ -454,7 +470,7 @@ class ExtensionPopupWindow {
     });
     contents.on("preferred-size-changed", (_event, size) => {
       if (this.#destroyed || this.window.isDestroyed() || this.#parent.isDestroyed()) return;
-      this.#resizeAndPosition(size.width, size.height);
+      this.#resizeAndPosition(size);
       if (this.#hidden) {
         this.#hidden = false;
         this.window.show();
@@ -475,26 +491,31 @@ class ExtensionPopupWindow {
     return this.#destroyed || this.window.isDestroyed();
   }
 
-  #resizeAndPosition(rawWidth: number, rawHeight: number): void {
-    const width = Math.floor(Math.min(POPUP_MAX_WIDTH, Math.max(rawWidth || 0, POPUP_MIN_WIDTH)));
-    const height = Math.floor(
-      Math.min(POPUP_MAX_HEIGHT, Math.max(rawHeight || 0, POPUP_MIN_HEIGHT)),
-    );
-    const parentBounds = this.#parent.getBounds();
-    const contentBounds = this.#parent.getContentBounds();
-    const titlebarHeight = parentBounds.height - contentBounds.height;
-    let x = parentBounds.x + this.#anchorRect.x + this.#anchorRect.width - width;
-    const minX = parentBounds.x + POPUP_PADDING;
-    const maxX = parentBounds.x + parentBounds.width - width - POPUP_PADDING;
-    x = Math.floor(Math.max(minX, Math.min(x, Math.max(minX, maxX))));
-    const y = Math.floor(
-      parentBounds.y +
-        titlebarHeight +
-        this.#anchorRect.y +
-        this.#anchorRect.height +
-        POPUP_PADDING,
-    );
-    this.window.setBounds({ x, y, width, height });
+  #resizeAndPosition(preferred: Size): void {
+    const parentContent = this.#parent.getContentBounds();
+    const anchor = this.#anchorRect;
+    const { workArea } = screen.getDisplayNearestPoint({
+      x: Math.round(parentContent.x + anchor.x + anchor.width / 2),
+      y: Math.round(parentContent.y + anchor.y + anchor.height / 2),
+    });
+    const target = extensionPopupContentBounds({
+      parentContent,
+      workArea,
+      anchor,
+      preferred,
+      frame: this.#frame,
+    });
+    const last = this.#lastTarget;
+    if (
+      last &&
+      last.x === target.x &&
+      last.y === target.y &&
+      last.width === target.width &&
+      last.height === target.height
+    )
+      return;
+    this.window.setContentBounds(target);
+    this.#lastTarget = target;
   }
 }
 

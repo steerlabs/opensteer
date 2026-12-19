@@ -14,7 +14,6 @@ import {
   newTabProfiles,
   newTabTarget,
   recentProfileOn,
-  replyLinkTarget,
 } from "./link-places.js";
 import type { StartPageProfileChoice } from "./start-page-model.js";
 
@@ -138,55 +137,36 @@ describe("linkPlaces", () => {
   const recent = world({
     tabs: tabStoreFixture([page(phone, shopping, "2026-11-10T10:00:00.000Z")]),
   });
-  const read = (url: string, snapshot: Source = recent, hereId: string | null = phone) =>
-    linkPlaces(snapshot, { conversationRunnerId: studio, hereId, url });
+  const read = (snapshot: Source = recent, hereId: string | null = phone) =>
+    linkPlaces(snapshot, { conversationRunnerId: studio, hereId });
 
-  it("opens a web link here, in the recent profile, and offers here, the conversation's computer, then the rest", () => {
-    const places = read("https://example.com/");
-    expect(places.tap).toMatchObject({
+  it("offers here, the conversation's computer, then the rest for hold menu", () => {
+    const places = read();
+    expect(places.hold.map(({ name }) => name)).toEqual(["iPhone", "Studio Mac", "Mac mini"]);
+    expect(places.hold[0]).toMatchObject({
       id: phone,
       here: true,
       target: { identity: { kind: "profile", profileId: shopping } },
     });
-    expect(places.hold.map(({ name }) => name)).toEqual(["iPhone", "Studio Mac", "Mac mini"]);
     expect(places.hold[1]!.target).toEqual({
       identity: { kind: "guest" },
       placement: { kind: "runner", runnerId: studio },
     });
   });
 
-  it("opens a Guest here when no profile was used here", () => {
-    expect(read("https://example.com/", world()).tap?.target).toEqual({
-      identity: { kind: "guest" },
-      placement: { kind: "runner", runnerId: phone },
-    });
-  });
-
-  it("opens the computer's own network on the conversation's computer", () => {
-    expect(read("http://localhost:3000/").tap?.id).toBe(studio);
-    expect(read("http://[::1]:3000/").tap?.id).toBe(studio);
-  });
-
-  it("leaves a computer address as it was when the conversation's computer can't browse", () => {
-    const away = world({
-      machines: [machine(studio, "Studio Mac", { status: "offline" }), machine(phone, "iPhone")],
-    });
-    expect(read("http://localhost:3000/", away).tap).toBeNull();
-  });
-
-  it("leaves links as they were where this device is not one that lends a browser here", () => {
-    const none = { tap: null, hold: [] };
-    expect(read("https://example.com/", recent, null)).toEqual(none);
+  it("leaves hold empty where this device is not one that lends a browser here", () => {
+    const none = { hold: [] };
+    expect(read(recent, null)).toEqual(none);
     const withoutBrowser = world({
       machines: [machine(studio, "Studio Mac"), machine(phone, "iPhone", { modules: {} })],
     });
-    expect(read("https://example.com/", withoutBrowser)).toEqual(none);
+    expect(read(withoutBrowser)).toEqual(none);
     const offline = world({
       machines: [machine(studio, "Studio Mac"), machine(phone, "iPhone", { status: "offline" })],
     });
-    expect(read("https://example.com/", offline)).toEqual(none);
+    expect(read(offline)).toEqual(none);
     const notOffered = world({ browserProfileHomes: [studio, mini] });
-    expect(read("https://example.com/", notOffered)).toEqual(none);
+    expect(read(notOffered)).toEqual(none);
   });
 });
 
@@ -239,16 +219,6 @@ describe("new tab", () => {
     expect(newTabTarget(snapshot, profiles[0]!.identity, phone)).toEqual({
       identity: { kind: "profile", profileId: work },
     });
-  });
-
-  it("opens a reply link here, except an address on the agent's computer's own network", () => {
-    const guest = { kind: "guest" } as const;
-    expect(replyLinkTarget(snapshot, guest, studio, "https://example.com/a")).toEqual({
-      identity: guest,
-      placement: { kind: "runner", runnerId: studio },
-    });
-    for (const url of ["http://localhost:5173/", "http://192.168.1.20/", "http://nas.local/"])
-      expect(replyLinkTarget(snapshot, guest, studio, url)).toEqual({ identity: guest });
   });
 });
 

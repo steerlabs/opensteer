@@ -120,10 +120,12 @@ export function preconnectPage(
 ): (() => void) | undefined {
   if (target.kind !== "page" || workspaceBrowsers(hostClient).forTarget(target).hosted) return;
   if (hereId !== null) {
-    if ("computerId" in target && target.computerId === hereId) return;
+    const { machines, browserProfiles } = hostClient.getSnapshot();
+    const here = machines.find(
+      (machine) => machine.id === hereId || machineSelfRunnerId(machine) === hereId,
+    );
+    if ("computerId" in target && target.computerId === (here?.id ?? hereId)) return;
     if ("profileId" in target) {
-      const { machines, browserProfiles } = hostClient.getSnapshot();
-      const here = machines.find((machine) => machine.id === hereId);
       const home = browserProfiles.find((profile) => profile.id === target.profileId)?.homeRunnerId;
       if (here && home && machineSelfRunnerId(here) === home) return;
     }

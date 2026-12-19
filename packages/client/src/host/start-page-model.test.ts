@@ -54,7 +54,15 @@ describe("start page projection", () => {
       const missing = placeList({ ...snapshot, browserProfiles: [] }).find(
         (place) => place.identity?.kind === "profile",
       );
-      expect(missing?.identity).toMatchObject({ kind: "profile", available: false });
+      expect(missing?.identity).toMatchObject({
+        kind: "profile",
+        name: missing?.tab.kind === "page" ? missing.tab.profile?.name : undefined,
+        initial:
+          missing?.tab.kind === "page" && missing.tab.profile?.name
+            ? Array.from(missing.tab.profile.name.trim())[0]?.toLocaleUpperCase()
+            : undefined,
+        available: missing?.tab.state !== "unavailable",
+      });
       expect(profileTint("immutable")).toBe(profileTint("immutable"));
       expect(profileBadgesVisible(web)).toBe(true);
       expect(profileBadgesVisible(web.filter((place) => place.identity?.kind === "guest"))).toBe(
@@ -142,7 +150,7 @@ describe("start page projection", () => {
       client.dispose();
     }
   });
-  it("uses source identity then explicit choice then Guest; ranks explicit actions and groups local apps first", async () => {
+  it("uses device default (explicit preference then availability); ranks explicit actions and groups local apps first", async () => {
     const client = new MockHostClient({ latencyMs: 0, now });
     try {
       const snapshot = client.getSnapshot();
@@ -154,12 +162,12 @@ describe("start page projection", () => {
       const model = startPageModel({
         snapshot,
         approvedApps: approved,
-        sourcePlace: source,
-        lastChoice: { kind: "guest" },
+        preference: { kind: "guest" },
         query: "calendar",
         localMachineId: approved[0]!.machineId,
       });
-      expect(model.choice).toEqual({ kind: "profile", profileId });
+      // Rule 1: New tab uses this device's preference, never inheriting from an open tab.
+      expect(model.choice).toEqual({ kind: "guest" });
       expect(
         model.results.some(
           (row) => row.action.kind === "open-tab" && row.label.startsWith("Open "),
@@ -176,22 +184,18 @@ describe("start page projection", () => {
       );
       expect(notes.filter((row) => row.title === "Notes")).toHaveLength(1);
       expect(model.groups[0]?.machineId).toBe(approved[0]!.machineId);
+      // Missing preference falls back via availability rather than staying stuck on the missing ID.
       expect(
         startPageModel({
           snapshot,
           query: "",
-          lastChoice: { kind: "profile", profileId: "bpr_missing" },
+          preference: { kind: "profile", profileId: "bpr_missing" },
         }).choice,
-      ).toEqual({ kind: "profile", profileId: "bpr_missing" });
-      expect(startPageModel({ snapshot, query: "" }).choice).toEqual({ kind: "guest" });
-      const guest = placeList(snapshot).find(
-        (place) => place.identity?.kind === "guest" && place.tab.openedBy !== "person",
-      )!;
-      expect(guest).toBeDefined();
+      ).not.toEqual({ kind: "profile", profileId: "bpr_missing" });
       const explicit = { kind: "profile" as const, profileId };
-      expect(
-        startPageModel({ snapshot, query: "", sourcePlace: guest, lastChoice: explicit }).choice,
-      ).toEqual(explicit);
+      expect(startPageModel({ snapshot, query: "", preference: explicit }).choice).toEqual(
+        explicit,
+      );
       // Word prefixes, not substrings: "otes" is inside "Notes" but begins no word.
       expect(
         startPageModel({ snapshot, approvedApps: approved, query: "otes" }).results.some(
@@ -950,5 +954,41 @@ describe("start page projection", () => {
     } finally {
       client.dispose();
     }
+  });
+
+  it("handles an empty profile list and an unlisted profile choice without crashing or mislabeling as Guest", () => {
+    const emptyIndex = {
+      profiles: [],
+      groups: [],
+      places: [],
+      apps: [],
+      plugins: [],
+      connected: true,
+    };
+    const rows = startPageResults(emptyIndex, {
+      query: "example.com",
+      choice: { kind: "profile", profileId: "bpr_deleted" },
+    });
+    expect(rows[0]?.label).not.toContain("Guest");
+    expect(rows[0]?.available).toBe(false);
+
+    const guestOnly = {
+      ...emptyIndex,
+      profiles: [
+        {
+          identity: { kind: "guest" as const },
+          presentation: { kind: "guest" as const, name: "Guest" as const },
+          device: null,
+          away: null,
+          available: true,
+        },
+      ],
+    };
+    const deletedRows = startPageResults(guestOnly, {
+      query: "example.com",
+      choice: { kind: "profile", profileId: "bpr_deleted" },
+    });
+    expect(deletedRows[0]?.label).not.toContain("Guest");
+    expect(deletedRows[0]?.available).toBe(false);
   });
 });

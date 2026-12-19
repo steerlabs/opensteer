@@ -799,11 +799,15 @@ export function connectionAccessLabel(mode: AgentConnection["accessMode"]): stri
  */
 export async function createDedicatedProfile(
   client: Pick<ChatScreenHost, "dispatch">,
-  input: { readonly name: string; readonly homeRunnerId: string | null },
+  input: {
+    readonly name: string;
+    readonly homeRunnerId: string | null;
+    readonly idempotencyKey?: string;
+  },
 ): Promise<string> {
   const result = await client.dispatch({
     type: "browser.profile.create",
-    idempotencyKey: mutationIdempotencyKey("agent-profile"),
+    idempotencyKey: input.idempotencyKey ?? mutationIdempotencyKey("agent-profile"),
     input: {
       name: input.name.trim().slice(0, 120),
       ...(input.homeRunnerId ? { homeRunnerId: RunnerIdSchema.parse(input.homeRunnerId) } : {}),

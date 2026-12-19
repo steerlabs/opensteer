@@ -62,7 +62,15 @@ const manifest = {
   manifest_version: 3,
   name: "Smoke Extension",
   version: "1.0.0",
-  permissions: ["storage", "tabs", "contextMenus", "offscreen", "notifications", "webNavigation"],
+  permissions: [
+    "storage",
+    "tabs",
+    "contextMenus",
+    "offscreen",
+    "notifications",
+    "webNavigation",
+    "privacy",
+  ],
   host_permissions: ["<all_urls>"],
   icons: { 32: "icon.png" },
   background: { service_worker: "worker.js" },
@@ -88,6 +96,20 @@ interface KnownMainFault {
   readonly phases?: readonly string[];
 }
 
+const extensionApiProbe = `(async () => {
+  const listener = () => {};
+  const replaced = chrome.webNavigation.onTabReplaced;
+  replaced.addListener(listener);
+  const subscribed = replaced.hasListener(listener);
+  replaced.removeListener(listener);
+  const setting = chrome.privacy.services.passwordSavingEnabled;
+  const { value, levelOfControl } = await setting.get({});
+  const refused = await new Promise(resolve => setting.clear({}, () => {
+    resolve(Boolean(chrome.runtime.lastError?.message));
+  }));
+  return { subscribed, value, levelOfControl, refused };
+})()`;
+
 const files: Record<string, string> = {
   "manifest.json": JSON.stringify(manifest),
   "worker.js": `
@@ -111,7 +133,8 @@ chrome.webNavigation.onCompleted.addListener((details) => {
   }
 });
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if (message.open) chrome.tabs.create({ url: message.open, active: false }).then((tab) => reply({ opened: tab.id }));
+  if (message.probe) ${extensionApiProbe}.then(reply, error => reply({ error: String(error) }));
+  else if (message.open) chrome.tabs.create({ url: message.open, active: false }).then((tab) => reply({ opened: tab.id }));
   else if (message.window)
     (async () => {
       let stage = "create";
@@ -362,6 +385,21 @@ async function main(): Promise<void> {
     assert.equal(popup.getParentWindow(), appWindow, "the popup is not over the app window");
     await waitFor(() => popup.webContents.getTitle().startsWith("tab:"));
     assert.equal(popup.webContents.getTitle(), `tab:${contents(page).id}`);
+    const expectedApis = {
+      subscribed: true,
+      value: false,
+      levelOfControl: "not_controllable",
+      refused: true,
+    };
+    assert.deepEqual(await popup.webContents.executeJavaScript(extensionApiProbe), expectedApis);
+    assert.deepEqual(
+      await popup.webContents.executeJavaScript("chrome.runtime.sendMessage({ probe: true })"),
+      expectedApis,
+    );
+    await waitFor(() => popup.getContentBounds().height >= 60);
+    checks.push(
+      "popup content size, tab replacement and read-only privacy services in popup and worker",
+    );
     const contexts = await popup.webContents.executeJavaScript("chrome.runtime.getContexts()");
     assert.ok(
       contexts.some((entry: { contextType: string }) => entry.contextType === "BACKGROUND"),

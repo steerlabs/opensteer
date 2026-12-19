@@ -1,4 +1,4 @@
-import { browserCapabilities } from "./browser-controller.js";
+import { browserChoices, resolveBrowserChoice, type BrowserHere } from "./browser-choice.js";
 import { machineSelfRunnerId } from "./device-projection.js";
 import { parseNavigationInput, webSearchUrl, type NavigationInput } from "./navigation-input.js";
 import {
@@ -12,7 +12,7 @@ import {
   newOwnerViewReadiness,
   type ComputerNotReady,
 } from "../integrations/computer-reasons.js";
-import { deviceElsewhere, type DeviceElsewhere } from "../computers/computers.js";
+import type { DeviceElsewhere } from "../computers/computers.js";
 import type { HostSnapshot } from "./client.js";
 import type { BrowserHistoryPage } from "./browser-history.js";
 import { placeList, placeSearchFields, type PlaceItem } from "./places.js";
@@ -190,42 +190,14 @@ export interface StartPageModel {
 export interface StartPageModelInput {
   readonly snapshot: HostSnapshot;
   readonly query: string;
-  readonly sourcePlace?: PlaceItem | null;
-  readonly lastChoice?: BrowserIdentityChoice | null;
+  readonly preference?: BrowserIdentityChoice | null;
+  readonly here?: BrowserHere;
   readonly localMachineId?: string | null;
   readonly approvedApps?: readonly ApprovedComputerApp[];
   readonly history?: readonly BrowserHistoryPage[];
 }
 /** Includes the default action. */
 export const startPageResultLimit = 8;
-
-/**
- * The default identity, frozen by the caller at entry: the source tab's identity
- * (an agent's Guest has none to give), then the person's last explicit choice,
- * then Guest.
- */
-/** A browser offering only a persistent profile cannot open a Guest tab. */
-export function availableBrowserChoice(
-  choice: BrowserIdentityChoice,
-  placements: HostSnapshot["browserPlacements"],
-): BrowserIdentityChoice {
-  const first = placements[0]?.hosted;
-  return choice.kind === "guest" && first && !placements.some((p) => browserCapabilities(p).guest)
-    ? { kind: "profile", profileId: first.profileId }
-    : choice;
-}
-
-export function startPageChoice(input: {
-  readonly sourcePlace?: PlaceItem | null;
-  readonly lastChoice?: BrowserIdentityChoice | null;
-}): BrowserIdentityChoice {
-  const source = input.sourcePlace?.identity;
-  return source?.kind === "profile"
-    ? { kind: "profile", profileId: source.profileId }
-    : source?.kind === "guest" && input.sourcePlace?.tab.openedBy === "person"
-      ? { kind: "guest" }
-      : (input.lastChoice ?? { kind: "guest" });
-}
 
 interface IndexedPlace {
   readonly fillText: string;
@@ -272,9 +244,8 @@ export function startPageIndex(
         readonly approvedApps?: readonly ApprovedComputerApp[];
         /** The person's own Opensteer apps (plugins with a page), as `plugins.installed.list` gives them. */
         readonly plugins?: readonly PluginSummaryView[];
+        readonly here?: BrowserHere;
         readonly localMachineId?: string | null;
-        /** The current choice, listed even when its profile has gone, so it is refused, not swapped. */
-        readonly choice?: BrowserIdentityChoice;
       }
     | {
         readonly snapshot: StartPageIndexSnapshot;
@@ -282,63 +253,31 @@ export function startPageIndex(
         readonly approvedApps?: readonly ApprovedComputerApp[];
         /** The person's own Opensteer apps (plugins with a page), as `plugins.installed.list` gives them. */
         readonly plugins?: readonly PluginSummaryView[];
+        readonly here?: BrowserHere;
         readonly localMachineId?: string | null;
-        /** The current choice, listed even when its profile has gone, so it is refused, not swapped. */
-        readonly choice?: BrowserIdentityChoice;
       },
 ): StartPageIndex {
   const { snapshot } = input;
   const connected = snapshot.connection === "connected";
-  const identities: BrowserIdentityChoice[] = [
-    ...snapshot.browserProfiles.map((profile) => ({
-      kind: "profile" as const,
-      profileId: profile.id,
-    })),
-    ...(snapshot.browserPlacements.length === 0 ||
-    snapshot.browserPlacements.some((placement) => browserCapabilities(placement).guest)
-      ? [{ kind: "guest" as const }]
-      : []),
-  ];
-  const choice = input.choice;
-  if (
-    choice?.kind === "profile" &&
-    !snapshot.browserProfiles.some((profile) => profile.id === choice.profileId)
-  )
-    identities.unshift(choice);
-  const anyBrowser = snapshot.browserPlacements.some((placement) => placement.available);
-  const profiles = identities.map((identity): StartPageProfileChoice => {
-    const presentation = browserIdentity(
-      identity.kind === "profile" ? identity.profileId : null,
-      snapshot.browserProfiles,
-    );
-    const homeId =
-      identity.kind === "profile"
-        ? (snapshot.browserProfiles.find(({ id }) => id === identity.profileId)?.homeRunnerId ??
-          null)
-        : null;
-    const home =
-      homeId === null
-        ? undefined
-        : snapshot.machines.find((machine) => machineSelfRunnerId(machine) === homeId);
-    // The hosted browser runs independently of its Linux computer.
-    const hosted =
-      identity.kind === "profile"
-        ? snapshot.browserPlacements.find((p) => p.hosted?.profileId === identity.profileId)
-        : undefined;
-    const away = !hosted && home && home.status !== "online" ? home.name : null;
-    return {
-      identity,
-      presentation,
-      device: deviceElsewhere(snapshot.machines, home?.id ?? null, input.localMachineId ?? null),
-      away,
-      // A profile with a home opens only there; Guest and a profile with no
-      // home yet open wherever the Host places them.
-      available:
-        connected &&
-        (presentation.kind === "guest" || presentation.available) &&
-        (hosted ? hosted.available : home ? away === null : anyBrowser),
-    };
-  });
+  const localMachine =
+    input.localMachineId != null
+      ? snapshot.machines.find(
+          (machine) =>
+            machine.id === input.localMachineId ||
+            machineSelfRunnerId(machine) === input.localMachineId,
+        )
+      : undefined;
+  const here: BrowserHere = input.here ?? {
+    runnerId: localMachine ? machineSelfRunnerId(localMachine) : null,
+    local: false,
+  };
+  const resolvedLocalMachineId =
+    localMachine?.id ??
+    (here.runnerId !== null
+      ? (snapshot.machines.find((machine) => machineSelfRunnerId(machine) === here.runnerId)?.id ??
+        null)
+      : null);
+  const profiles = browserChoices(snapshot, here);
   const groups: StartPageGroup[] = [];
   for (const app of input.approvedApps ?? []) {
     const machine = snapshot.machines.find((machine) => machine.id === app.machineId);
@@ -351,7 +290,7 @@ export function startPageIndex(
       groups.push({
         machineId: app.machineId,
         label: machine.name,
-        local: app.machineId === input.localMachineId,
+        local: app.machineId === resolvedLocalMachineId,
         kind,
         readiness: newOwnerViewReadiness(machine, kind === "phone"),
         items: [app],
@@ -492,9 +431,7 @@ export function startPageResults(
   const lead = input.lead ?? "web";
   const limit = input.limit ?? startPageResultLimit;
   const target = { identity: input.choice };
-  const selected =
-    index.profiles.find((profile) => sameIdentity(profile.identity, input.choice)) ??
-    index.profiles.at(-1)!;
+  const selected = startPageProfile(index, input.choice);
   const name = selected.presentation.name;
   // A page opens in the profile it was visited in, so each says its own; one from a profile not
   // listed now is left out, as Recent leaves it.
@@ -828,15 +765,29 @@ export function displayAddress(url: string): string {
 /** Computes presentation and explicit intents only. Placement and session reuse remain Host decisions. */
 export function startPageModel(input: StartPageModelInput): StartPageModel {
   const { snapshot } = input;
-  const choice = startPageChoice({
-    sourcePlace: input.sourcePlace ?? null,
-    lastChoice: input.lastChoice ?? null,
+  const localMachine =
+    input.localMachineId != null
+      ? snapshot.machines.find(
+          (machine) =>
+            machine.id === input.localMachineId ||
+            machineSelfRunnerId(machine) === input.localMachineId,
+        )
+      : undefined;
+  const here: BrowserHere = input.here ?? {
+    runnerId: localMachine ? machineSelfRunnerId(localMachine) : null,
+    local: false,
+  };
+  const resolved = resolveBrowserChoice({
+    snapshot,
+    here,
+    preference: input.preference ?? null,
   });
+  const choice: BrowserIdentityChoice = resolved?.identity ?? input.preference ?? { kind: "guest" };
   const index = startPageIndex({
     snapshot,
     approvedApps: input.approvedApps ?? [],
+    here,
     localMachineId: input.localMachineId ?? null,
-    choice,
   });
   return {
     choice,

@@ -7,6 +7,7 @@ import {
   browserProfileDeleteConsequence,
   browserProfileDeletionRows,
   browserProfileSettingsRows,
+  engineSignInSettingsRows,
   mutationIdempotencyKey,
   type BrowserProfileSettingsRow,
   type HostSnapshot,
@@ -21,7 +22,6 @@ import { Popover } from "../../popover.js";
 import { ProfileHomeControl } from "../../profile-home-control.js";
 import { Icon } from "../../icon.js";
 import { ProfileAvatar } from "../../workspace/identity.js";
-import { lastBrowsingChoice, rememberBrowsingChoice } from "../../workspace/start-page.js";
 
 /**
  * Settings → Browser profiles. Each profile is its own browser with its own
@@ -36,6 +36,7 @@ export function BrowserProfilesSection() {
   const profilesRead = useUnreadableResources(hostClient, profileKinds);
   const hereId = useHereId();
   const rows = browserProfileSettingsRows(snapshot, hereId);
+  const engineRows = engineSignInSettingsRows(snapshot, hereId);
   const browserPools = useHostSelector(hostClient, selectBrowserPools);
   const deletions = browserProfileDeletionRows({
     browserProfileDeletions: snapshot.browserProfileDeletions,
@@ -69,6 +70,9 @@ export function BrowserProfilesSection() {
             ) : (
               rows.map((row) => <BrowserProfileRow key={row.profile.id} row={row} />)
             )}
+            {engineRows.map((row) => (
+              <BrowserProfileRow engineSignIn key={row.profile.id} row={row} />
+            ))}
             {deletions.map((deletion) => (
               <div className="settings-item" key={deletion.profileId}>
                 <div className="card__row">
@@ -199,9 +203,19 @@ function NewProfileForm({
 
 /* ---- One profile ---- */
 
-function BrowserProfileRow({ row }: { readonly row: BrowserProfileSettingsRow }) {
+function BrowserProfileRow({
+  engineSignIn = false,
+  row,
+}: {
+  /** What a device keeps from signing its AI engines in: erased here, never browsed with or named. */
+  readonly engineSignIn?: boolean;
+  readonly row: BrowserProfileSettingsRow;
+}) {
   const { hostClient, snapshot } = useShell();
   const { profile } = row;
+  const title = engineSignIn ? "AI engine sign-in" : profile.name;
+  const subject = engineSignIn && row.device ? `${title} on ${row.device.name}` : title;
+  const removal = engineSignIn ? "Erase sign-in" : "Delete profile";
   // An older Host can list, create and share profiles but not rename or delete them.
   const manageable = snapshot.browserProfileManageAvailable === true;
   const [mode, setMode] = useState<"view" | "rename" | "delete">("view");
@@ -270,18 +284,15 @@ function BrowserProfileRow({ row }: { readonly row: BrowserProfileSettingsRow })
         profileId: profile.id,
         type: "browser.profile.delete",
       });
-      // New tabs and links here stop defaulting to a profile that is gone.
-      const scope = { deploymentId: snapshot.deploymentId, userId: snapshot.user?.id ?? null };
-      const last = lastBrowsingChoice(scope);
-      if (last?.kind === "profile" && last.profileId === profile.id)
-        rememberBrowsingChoice(scope, { kind: "guest" });
+      // New tabs and links here stop asking for a profile that is gone.
+      hostClient.browserPreferences.forgetBrowser(profile.id);
     });
 
   return (
     <div className="settings-item">
       <div className="card__row">
         <span className="card__row-glyph browser-profile-settings__avatar">
-          <ProfileAvatar identity={row.identity} size={26} />
+          {engineSignIn ? <Icon name="key" /> : <ProfileAvatar identity={row.identity} size={26} />}
         </span>
         {mode === "rename" ? (
           <form className="settings-item__rename" onSubmit={rename}>
@@ -314,7 +325,7 @@ function BrowserProfileRow({ row }: { readonly row: BrowserProfileSettingsRow })
         ) : (
           <>
             <span className="card__row-body">
-              <span className="card__row-title">{profile.name}</span>
+              <span className="card__row-title">{title}</span>
             </span>
             {row.device ? (
               <DeviceLabel className="browser-profile-settings__device" device={row.device} />
@@ -324,16 +335,20 @@ function BrowserProfileRow({ row }: { readonly row: BrowserProfileSettingsRow })
             {manageable ? (
               <span className="card__row-actions">
                 <button
-                  aria-expanded={menuOpen}
-                  aria-haspopup="menu"
-                  aria-label={`Manage ${profile.name}`}
+                  {...(engineSignIn
+                    ? { "aria-label": `Erase ${subject}`, title: "Erase" }
+                    : {
+                        "aria-expanded": menuOpen,
+                        "aria-haspopup": "menu" as const,
+                        "aria-label": `Manage ${profile.name}`,
+                        title: "Manage",
+                      })}
                   className="icon-btn icon-btn--small"
-                  onClick={() => setMenuOpen((open) => !open)}
+                  onClick={() => (engineSignIn ? choose("delete") : setMenuOpen((open) => !open))}
                   ref={menuRef}
-                  title="Manage"
                   type="button"
                 >
-                  <Icon name="more" />
+                  <Icon name={engineSignIn ? "trash" : "more"} />
                 </button>
               </span>
             ) : null}
@@ -376,7 +391,11 @@ function BrowserProfileRow({ row }: { readonly row: BrowserProfileSettingsRow })
         </Popover>
       ) : null}
       {mode === "delete" ? (
-        <div aria-label={`Delete ${profile.name}`} className="settings-item__confirm" role="group">
+        <div
+          aria-label={engineSignIn ? `Erase ${subject}` : `Delete ${profile.name}`}
+          className="settings-item__confirm"
+          role="group"
+        >
           <p>{browserProfileDeleteConsequence(row)}</p>
           <div className="settings-item__confirm-actions">
             <button className="btn btn--small" onClick={close} type="button">
@@ -389,7 +408,7 @@ function BrowserProfileRow({ row }: { readonly row: BrowserProfileSettingsRow })
               ref={confirmRef}
               type="button"
             >
-              {pending === "delete" ? "Deleting…" : "Delete profile"}
+              {pending === "delete" ? (engineSignIn ? "Erasing…" : "Deleting…") : removal}
             </button>
           </div>
         </div>

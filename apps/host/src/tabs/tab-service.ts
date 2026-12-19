@@ -1885,6 +1885,7 @@ export class TabService implements TabServicePort {
             database
               .selectFrom("browserProfiles")
               .select(["id", "name", "homeRunnerId", "storageRunnerId", "archivedAt"])
+              .where("purpose", "=", "person")
               .where("ownerId", "=", ownerId)
               .where("id", "in", profileIds)
               .execute(),

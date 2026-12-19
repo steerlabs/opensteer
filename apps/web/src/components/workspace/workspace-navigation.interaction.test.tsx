@@ -15,6 +15,7 @@ import {
   taskAttention,
   taskUnderWay,
   unwrapRpcResult,
+  type BrowserIdentityChoice,
   type PlaceOccupant,
   type TranscriptFixtureSnapshot,
   type TaskRow,
@@ -47,7 +48,9 @@ import {
   firstTaskId,
   setRoot,
   resetHistory,
+  pressEnter,
   pushWithoutRouterState,
+  typeInto,
 } from "./workspace.interaction.test-support.js";
 import { composerText, rewrite } from "../composer-editor.test-support.js";
 /** The task that handed work to another, which the mock's family and task line belong to. */
@@ -929,12 +932,8 @@ describe("a link arriving at the start page", () => {
   const address = "https://storage.example/docs/mounts";
   const state = { startId: "reply-link", startAddress: address, startOpen: true, startFrom: null };
   const replyTask = "/tasks/thr_00000000-0000-4000-8000-000000000002";
-  function remember(source: MockHostClient, choice: unknown) {
-    const snapshot = source.getSnapshot();
-    localStorage.setItem(
-      `opensteer.browse-with.v1:${encodeURIComponent(snapshot.deploymentId!)}:${encodeURIComponent(snapshot.user!.id)}`,
-      JSON.stringify(choice),
-    );
+  function remember(source: MockHostClient, choice: BrowserIdentityChoice) {
+    source.browserPreferences.pickBrowser(choice);
   }
   /** A page tab browsing as a profile, as the place a start page covers. */
   function profileTab(source: MockHostClient) {
@@ -1055,7 +1054,13 @@ describe("a link arriving at the start page", () => {
     let open!: MockInstance<MockHostClient["openTab"]>;
     await mount((source) => {
       open = vi.spyOn(source, "openTab");
-      remember(source, { kind: "profile", profileId: "missing-profile" });
+      // Nothing here can browse: no profile, and no computer to lend one.
+      const snapshot = source.getSnapshot();
+      vi.spyOn(source, "getSnapshot").mockReturnValue({
+        ...snapshot,
+        browserPlacements: [],
+        browserProfiles: [],
+      });
       return { pathname: "/", search: "?panel=browser", state };
     });
     expect(open).not.toHaveBeenCalled();
@@ -1064,34 +1069,56 @@ describe("a link arriving at the start page", () => {
     expect(historyState).toEqual({ ...state, startOpen: false });
   });
 
-  it("browses as the tab the start page covers, ahead of a remembered Guest", async () => {
-    let open!: MockInstance<MockHostClient["openTab"]>;
-    let covered!: ReturnType<typeof profileTab>;
-    await mount((source) => {
-      covered = profileTab(source);
-      remember(source, { kind: "guest" });
-      open = vi.spyOn(source, "openTab");
-      return {
-        pathname: "/",
-        search: "?panel=browser",
-        state: { ...state, startFrom: `panel=browser&tab=${covered.key}` },
-      };
-    });
-    await vi.waitFor(() => expect(open, "The arrival never opened").toHaveBeenCalled(), {
-      timeout: 1_000,
-    });
-    expect(open).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ url: address, profileId: covered.profileId }),
-      { typed: true },
-    );
-  });
+  it.each(["a profile tab", "a tab an AI engine signed in with"])(
+    "browses as this device does, not as %s the start page covers",
+    async (covering) => {
+      let open!: MockInstance<MockHostClient["openTab"]>;
+      let chosen!: string;
+      await mount((source) => {
+        const covered = profileTab(source);
+        const snapshot = source.getSnapshot();
+        const engine = covering !== "a profile tab";
+        if (engine)
+          vi.spyOn(source, "getSnapshot").mockReturnValue({
+            ...snapshot,
+            browserProfiles: snapshot.browserProfiles.filter(({ id }) => id !== covered.profileId),
+            engineSignInProfiles: snapshot.browserProfiles.filter(
+              ({ id }) => id === covered.profileId,
+            ),
+          });
+        chosen = snapshot.browserProfiles.find(
+          ({ id, name }) => id !== covered.profileId && (name === "Work" || name === "Personal"),
+        )!.id;
+        // Chosen by the person, or the one this device would choose for them.
+        if (!engine) remember(source, { kind: "profile", profileId: chosen });
+        open = vi.spyOn(source, "openTab");
+        return {
+          pathname: "/",
+          search: "?panel=browser",
+          state: { ...state, startFrom: `panel=browser&tab=${covered.key}` },
+        };
+      });
+      await vi.waitFor(() => expect(open, "The arrival never opened").toHaveBeenCalled(), {
+        timeout: 1_000,
+      });
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ url: address, profileId: chosen }),
+        { typed: true },
+      );
+    },
+  );
 
-  it("a reply link from an open start page browses as the tab it covers", async () => {
+  it("a reply link from an open start page opens with the person's choice, not the covered tab's", async () => {
     let open!: MockInstance<MockHostClient["openTab"]>;
-    let covered!: ReturnType<typeof profileTab>;
+    let chosen!: string;
     await mount((source) => {
-      covered = profileTab(source);
-      remember(source, { kind: "guest" });
+      const covered = profileTab(source);
+      chosen = source
+        .getSnapshot()
+        .browserProfiles.find(
+          ({ id, name }) => id !== covered.profileId && (name === "Work" || name === "Personal"),
+        )!.id;
+      remember(source, { kind: "profile", profileId: chosen });
       open = vi.spyOn(source, "openTab");
       return {
         pathname: replyTask,
@@ -1101,9 +1128,52 @@ describe("a link arriving at the start page", () => {
     });
     await click(await replyLink());
     expect(open).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ url: address, profileId: covered.profileId }),
+      expect.objectContaining({ url: address, profileId: chosen }),
       { typed: true },
     );
+  });
+
+  it("keeps the profile a person began typing with when its computer goes offline", async () => {
+    const listeners = new Set<() => void>();
+    let shown: TranscriptFixtureSnapshot | null = null;
+    await mount((source) => {
+      const read = source.getSnapshot;
+      vi.spyOn(source, "getSnapshot").mockImplementation(() => shown ?? read());
+      const subscribe = source.subscribe;
+      vi.spyOn(source, "subscribe").mockImplementation((listener) => {
+        listeners.add(listener);
+        const off = subscribe(listener);
+        return () => {
+          listeners.delete(listener);
+          off();
+        };
+      });
+      return "/?panel=browser";
+    });
+    const pill = () => element(".start-page__pill").textContent;
+    const before = pill();
+    const live = client.getSnapshot();
+    const main = live.machines.find(({ name }) => name === "Mac mini")!;
+    const offline = {
+      ...live,
+      machines: live.machines.map((machine) =>
+        machine.id === main.id ? { ...machine, status: "offline" as const } : machine,
+      ),
+      browserPlacements: live.browserPlacements.map((placement) =>
+        placement.label === main.name ? { ...placement, available: false } : placement,
+      ),
+    };
+    await typeInto(element<HTMLInputElement>(".start-page__input"), "example.com");
+    await act(async () => {
+      shown = offline;
+      for (const listener of listeners) listener();
+    });
+    expect(pill()).toBe(before);
+    const open = vi.spyOn(client, "openTab");
+    await pressEnter(element(".start-page__input"));
+    expect(open).not.toHaveBeenCalled();
+    expect(element(".start-page__refusal").textContent).toContain("Mac mini");
+    expect(client.browserPreferences.browserChoice).toBeNull();
   });
 
   it.each([

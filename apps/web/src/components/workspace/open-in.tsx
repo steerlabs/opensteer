@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from "react";
 import {
   workspaceBrowsers,
-  newTabTarget,
+  openInputForIdentity,
   pageOpenTarget,
   parseNavigationInput,
   sameIdentity,
@@ -14,7 +14,7 @@ import {
 import { useHostSelector } from "@opensteer/client/react";
 import { act, toastFailure } from "../use-action.js";
 import { DeviceLabel } from "../computers/device-label.js";
-import { useHereId } from "../computers/here.js";
+import { browserHere, useBrowserHere, useHereId } from "../computers/here.js";
 import { SurfaceSubmenuRow } from "../surface-submenu-row.js";
 import { useToast } from "../toast.js";
 import { ProfileAvatar, type BrowserPresentation } from "./identity.js";
@@ -55,10 +55,15 @@ export function useOpenPageIn(hostClient: HostClient) {
         hostClient,
         { label: "open this page", done: "opened", happened: "this page opened" },
         () => {
+          const snapshot = hostClient.getSnapshot();
           const target = pageOpenTarget(
-            newTabTarget(hostClient.getSnapshot(), profile.identity, hereId),
+            openInputForIdentity(
+              snapshot,
+              browserHere(snapshot.machines, hereId),
+              profile.identity,
+            ),
             parsed.url,
-            hostClient.getSnapshot().machines,
+            snapshot.machines,
           );
           return workspaceBrowsers(hostClient).forTarget(target).openTab(target);
         },
@@ -79,13 +84,13 @@ export function useOpenInChoices(
   presentation: BrowserPresentation | null,
 ): readonly StartPageProfileChoice[] {
   const snapshot = useHostSelector(hostClient, selectProfiles, sameProfiles);
-  const hereId = useHereId();
+  const here = useBrowserHere(snapshot.machines);
   return useMemo(() => {
     const identity = presentation?.identity ?? null;
-    return startPageIndex({ snapshot, places: [], localMachineId: hereId }).profiles.filter(
+    return startPageIndex({ snapshot, places: [], here }).profiles.filter(
       (profile) => !identity || !sameIdentity(profile.identity, identity),
     );
-  }, [hereId, presentation, snapshot]);
+  }, [here, presentation, snapshot]);
 }
 
 /**

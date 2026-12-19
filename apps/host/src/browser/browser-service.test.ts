@@ -6609,6 +6609,18 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
     );
   }
 
+  async ensureEngineSignInProfile(): Promise<never> {
+    throw new Error("Unexpected engine sign-in");
+  }
+
+  async seedPersonalBrowserProfile(): Promise<never> {
+    throw new Error("Unexpected profile seeding");
+  }
+
+  async getStoredBrowserProfile(profileId: BrowserProfileId, ownerId: UserId) {
+    return this.getBrowserProfile(profileId, ownerId);
+  }
+
   async getBrowserProfile(
     profileId: BrowserProfileId,
     ownerId: UserId,

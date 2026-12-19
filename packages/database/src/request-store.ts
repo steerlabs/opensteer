@@ -2302,6 +2302,7 @@ export class RequestStore {
               .selectFrom("browserProfiles")
               .select(["id", "name", "ownerId", "homeRunnerId"])
               .where("id", "=", decision.profileId)
+              .where("purpose", "=", "person")
               .where("ownerId", "=", input.resolvedBy)
               .where("archivedAt", "is", null)
               .executeTakeFirst()) ?? null;
