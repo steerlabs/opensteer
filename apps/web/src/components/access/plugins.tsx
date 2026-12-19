@@ -1,17 +1,17 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Link, Navigate, useParams, useSearchParams } from "react-router";
 import {
   accessCopy as words,
+  devicePluginsView,
   pluginAccessRows,
   pluginAccessView,
+  type AccessDeviceView,
   type AccessPluginView,
   type AccessView,
-  type AccessDestination,
 } from "@opensteer/client/access";
 import { useConnectedAgents } from "@opensteer/client/react";
 import { ComputerUseDataAppIdSchema } from "@opensteer/protocol";
 import { useShell } from "../app-shell.js";
-import { deviceRoute } from "../devices/device-routes.js";
 import { useHereId } from "../computers/here.js";
 import { Icon } from "../icon.js";
 import { IntegrationIcon } from "../integration-icon.js";
@@ -21,28 +21,22 @@ import {
   SectionHeader,
   SettingsError,
   SettingsRow,
+  SettingsSearchField,
   SettingsUnreadable,
 } from "../settings/primitives.js";
 import { act, failureWords } from "../use-action.js";
-import { AccessEditor, accessPath, RuleLink, RuleRow, ToolPicker, type Editor } from "./editor.js";
+import {
+  AccessEditor,
+  accessPath,
+  Decision,
+  RuleLink,
+  RuleRow,
+  ToolPicker,
+  type Editor,
+} from "./editor.js";
 
-export function PluginRulesList({
-  view,
-  deviceId,
-  query = "",
-  setup,
-}: {
-  view: AccessView;
-  deviceId?: string | undefined;
-  query?: string;
-  setup?: (destination: AccessDestination) => void;
-}) {
-  const rows = pluginAccessRows(view, deviceId).filter((row) =>
-    [row.title, row.detail, row.summary, ...(row.plugin.tools?.map((t) => t.title) ?? [])]
-      .join(" ")
-      .toLowerCase()
-      .includes(query.toLowerCase()),
-  );
+export function PluginRulesList({ view, query = "" }: { view: AccessView; query?: string }) {
+  const rows = pluginAccessRows(view, query);
   return rows.length ? (
     <div className="card">
       {rows.map((row) => (
@@ -51,56 +45,74 @@ export function PluginRulesList({
           title={row.title}
           detail={row.detail}
           summary={row.summary}
-          mark={
-            <IntegrationIcon
-              id={row.plugin.pluginId}
-              icon={row.icon ?? undefined}
-              name={row.title}
-            />
-          }
-          {...(setup
-            ? { onClick: () => setup(row.destination) }
-            : {
-                to: deviceId
-                  ? accessPath(row.destination)
-                  : accessPath({ ...row.destination, source: { kind: "plugin" } }),
-              })}
+          mark={<RuleMark row={row} />}
+          to={accessPath({ ...row.destination, source: { kind: "plugin" } })}
         />
       ))}
     </div>
   ) : (
     <p className="settings-footnote" role="status">
-      {query ? "No plugins match your search." : "No plugins yet."}
+      {query ? words.noPluginMatch : words.noPlugins}
     </p>
   );
 }
 
-export function DevicePlugins({ deviceId }: { deviceId: string }) {
-  const { hostClient } = useShell();
+function RuleMark({ row }: { row: { plugin: AccessPluginView; title: string } }) {
+  const { icon, pluginId } = row.plugin;
+  return <IntegrationIcon id={pluginId} icon={icon ?? undefined} name={row.title} />;
+}
+
+export function DevicePluginRules({
+  editor,
+  device,
+}: {
+  editor: Editor;
+  device: AccessDeviceView;
+}) {
+  const [query, setQuery] = useState("");
+  const page = devicePluginsView(editor.view, device, query);
+  const id = useId();
   return (
-    <div className="plugins-area">
-      <AccessEditor client={hostClient}>
-        {({ view }) => {
-          const device = view.devices.find((d) => d.deviceId === deviceId);
-          return (
-            <>
-              <Link className="plugins-back" to={deviceRoute(deviceId)}>
-                <Icon name="arrow-left" />
-                {device?.name ?? "Device"}
-              </Link>
-              <SectionHeader
-                title={words.plugins}
-                lead={device ? "On " + device.name : words.missing}
-              />
-              <PluginRulesList view={view} deviceId={deviceId} />
-              <Link className="settings-link" to={pluginsPath}>
-                {words.seePlugins}
-              </Link>
-            </>
-          );
-        }}
-      </AccessEditor>
-    </div>
+    <>
+      <SectionHeader title={page.title} lead={page.lead} />
+      {page.note ? <p className="settings-footnote">{page.note}</p> : null}
+      {page.search ? (
+        <SettingsSearchField label={page.search} value={query} onChange={setQuery} />
+      ) : null}
+      {page.groups.map((group) => (
+        <section className="settings-group" key={group.key} aria-labelledby={id + group.key}>
+          <h2 className="settings-group__title" id={id + group.key}>
+            {group.title} <span className="rule-count">{group.rows.length}</span>
+          </h2>
+          <div className="card rule-list">
+            {group.rows.map((row) => (
+              <RuleRow
+                key={row.plugin.pluginId}
+                title={row.title}
+                detail={row.detail}
+                mark={<RuleMark row={row} />}
+                to={accessPath(row.destination)}
+                {...(page.note ? { summary: row.summary } : {})}
+              >
+                {page.note ? null : (
+                  <Decision
+                    title={row.title}
+                    value={row.decision}
+                    editor={editor}
+                    change={row.change}
+                  />
+                )}
+              </RuleRow>
+            ))}
+          </div>
+        </section>
+      ))}
+      {page.empty ? (
+        <p className="settings-footnote" role="status">
+          {page.empty}
+        </p>
+      ) : null}
+    </>
   );
 }
 
@@ -332,13 +344,17 @@ export function LegacyApp({
   view: AccessView;
   definitionId: string;
 }) {
-  const match = pluginAccessRows(view, deviceId).find(
-    (row) => row.plugin.pluginId === definitionId,
-  );
+  const here = view.plugins
+    .find((plugin) => plugin.pluginId === definitionId)
+    ?.sources.find(({ source }) => source.kind === "device" && source.deviceId === deviceId);
   return (
     <Navigate
       replace
-      to={match ? accessPath(match.destination) : accessPath({ page: "plugins", deviceId })}
+      to={accessPath(
+        here
+          ? { page: "plugin", pluginId: definitionId, source: here.source }
+          : { page: "plugins", deviceId },
+      )}
     />
   );
 }

@@ -709,6 +709,14 @@ const RootStack = createNativeStackNavigator({
       ),
       options: { title: "" },
     },
+    SettingsDevicePlugins: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/access-page.js") as typeof import("./screens/access-page.js"))
+            .DevicePluginsScreen,
+      ),
+      options: { title: "Plugins", headerShown: Platform.OS !== "ios" },
+    },
     SettingsChooseApps: {
       screen: lazyScreen(
         () =>
@@ -1009,6 +1017,7 @@ type OpensteerRootParamList = {
   readonly YourName: YourNameParams;
   readonly SettingsSessionDetail: { readonly deploymentId: string; readonly sessionId: string };
   readonly SettingsAccess: AccessPageParams;
+  readonly SettingsDevicePlugins: { readonly deploymentId: string; readonly deviceId: string };
   readonly SettingsChooseApps: { readonly deploymentId: string; readonly deviceId: string };
   readonly SettingsDevices: { readonly deploymentId: string };
   readonly SettingsMessaging: { readonly deploymentId: string };

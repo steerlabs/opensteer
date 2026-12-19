@@ -56,7 +56,7 @@ describe("Plugin access", () => {
     expect(row.change("allow")).toMatchObject({ rule: "allow" });
   });
 
-  it("groups accounts and devices and filters to the source on a device", () => {
+  it("sums up each plugin across its accounts and devices", () => {
     const all = pluginAccessRows(view);
     expect(all).toHaveLength(8);
     expect(all.find((r) => r.title === "Gmail")).toMatchObject({
@@ -65,14 +65,7 @@ describe("Plugin access", () => {
     });
     expect(all.find((r) => r.title === "Calendar")!.summary).toBe("Varies");
     expect(all.find((r) => r.title === "Slack")!.summary).toBe("Ask first");
-    const local = pluginAccessRows(view, mac.deviceId);
-    expect(local).toHaveLength(4);
-    expect(local[0]).toMatchObject({
-      title: "Calendar",
-      detail: "All tools",
-      summary: "Ask first",
-      destination: { source: { deviceId: mac.deviceId } },
-    });
+    expect(pluginAccessRows(view, "work.example").map((r) => r.title)).toEqual(["Gmail"]);
     const calendar = pluginAccessView(view, plugin("Calendar"));
     expect(calendar.who.map((row) => row.title)).toEqual(["Your tasks", "Claude Code", "Codex"]);
     expect(calendar.sources[0]!.note).toContain("Asks the first time");

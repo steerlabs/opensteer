@@ -226,17 +226,20 @@ export function SettingsSelect({
   options,
   onChange,
   disabled = false,
+  quiet = false,
 }: {
   readonly label: string;
   readonly value: string;
   readonly options: readonly { readonly value: string; readonly label: string }[];
   readonly onChange: (value: string) => void;
   readonly disabled?: boolean;
+  /** It holds the usual answer, one of many in a list: drawn without its box until pointed at. */
+  readonly quiet?: boolean;
 }) {
   return (
     <select
       aria-label={label}
-      className="select-input settings-select"
+      className={`select-input settings-select${quiet ? " settings-select--quiet" : ""}`}
       disabled={disabled}
       value={value}
       onChange={(event) => onChange(event.currentTarget.value)}
@@ -247,6 +250,34 @@ export function SettingsSelect({
         </option>
       ))}
     </select>
+  );
+}
+
+/** The search over a list in Settings, named by what it asks for. */
+export function SettingsSearchField({
+  label,
+  value,
+  onChange,
+  autoFocus = false,
+}: {
+  readonly label: string;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+  readonly autoFocus?: boolean;
+}) {
+  return (
+    <label className="settings-search-field">
+      <Icon name="search" />
+      <input
+        aria-label={label}
+        autoFocus={autoFocus}
+        maxLength={200}
+        onChange={(event) => onChange(event.currentTarget.value)}
+        placeholder={label}
+        type="search"
+        value={value}
+      />
+    </label>
   );
 }
 

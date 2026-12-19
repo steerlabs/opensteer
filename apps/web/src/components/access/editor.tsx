@@ -6,6 +6,7 @@ import {
   saveAccess,
   accessCopy as words,
   type AccessChange,
+  type AccessDecision,
   type AccessDestination,
   type AccessView,
   type ToolScope,
@@ -14,9 +15,9 @@ import {
 import { useClientRead } from "@opensteer/client/react";
 import type { HostClient } from "@opensteer/client/host";
 import { deviceRoute } from "../devices/device-routes.js";
-import { pluginPath, pluginsPath } from "../plugins/plugin-paths.js";
+import { pluginPath } from "../plugins/plugin-paths.js";
 import { act, failureWords } from "../use-action.js";
-import { SettingsUnreadable, SettingsError } from "../settings/primitives.js";
+import { SettingsUnreadable, SettingsError, SettingsSelect } from "../settings/primitives.js";
 import { LoadingRows } from "../loading-rows.js";
 import { OptionRow } from "../option-row.js";
 import { SegmentedControl } from "../segmented-control.js";
@@ -34,7 +35,7 @@ export function accessPath(to: AccessDestination) {
     case "files":
       return deviceRoute(to.deviceId) + "/files";
     case "plugins":
-      return pluginsPath + "?device=" + encodeURIComponent(to.deviceId);
+      return deviceRoute(to.deviceId) + "/plugins";
     case "plugin":
       return (
         pluginPath(to.pluginId) +
@@ -173,6 +174,30 @@ export function Choices<T extends { value: string; label: string; note: string }
   );
 }
 
+/** What holds for one app or plugin, chosen in its row. */
+export function Decision({
+  title,
+  value,
+  editor,
+  change,
+}: {
+  title: string;
+  value: AccessDecision;
+  editor: Editor;
+  change: (value: AccessDecision) => AccessChange;
+}) {
+  return (
+    <SettingsSelect
+      label={title}
+      options={words.decisions}
+      value={value}
+      quiet={value === "allow"}
+      disabled={editor.busy}
+      onChange={(next) => void editor.save(change(next as AccessDecision))}
+    />
+  );
+}
+
 export function RuleRow({
   id,
   title,
@@ -194,19 +219,34 @@ export function RuleRow({
   to?: string;
   children?: ReactNode;
 }) {
+  const lines = (
+    <>
+      <span className="card__row-title">{title}</span>
+      {detail ? <span className="card__row-detail">{detail}</span> : null}
+    </>
+  );
   const content = (
     <>
       {mark}
-      <span className="card__row-body">
-        <span className="card__row-title">{title}</span>
-        {detail ? <span className="card__row-detail">{detail}</span> : null}
-      </span>
+      <span className="card__row-body">{lines}</span>
       {summary ? <span className="rule-summary">{summary}</span> : null}
       {children}
       {onClick || to ? <Icon name={open ? "chevron-down" : "chevron-right"} /> : null}
     </>
   );
   const className = "card__row rule-row";
+  // A control can't stand inside a link: the link is the lines, and covers the rest of the row.
+  if (to && children)
+    return (
+      <div className={className} id={id}>
+        {mark}
+        <Link className="card__row-body rule-row__open" to={to}>
+          {lines}
+        </Link>
+        {children}
+        <Icon name="chevron-right" />
+      </div>
+    );
   return to ? (
     <Link className={className} to={to}>
       {content}

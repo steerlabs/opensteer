@@ -17,7 +17,7 @@ import {
   useOpenAccess,
 } from "./access-settings.js";
 import { appMenu, computerSections, fileSections } from "./device-access-sections.js";
-import { pluginListSection } from "./plugin-access-sections.js";
+import { devicePluginSections } from "./plugin-access-sections.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type {
@@ -28,7 +28,7 @@ import type {
 export type AccessPageParams = {
   readonly deploymentId: string;
   readonly destination: {
-    page: "apps" | "files" | "plugins";
+    page: "apps" | "files";
     deviceId: string;
     focus?: string | null;
   };
@@ -44,7 +44,6 @@ export function AccessScreen({ route }: StaticScreenProps<AccessPageParams>) {
 
 function AccessPage({ host, destination, deploymentId }: AccessPageParams & { host: HostClient }) {
   const navigation = useNavigation();
-  const open = useOpenAccess(deploymentId);
   const { deviceId, page } = destination;
   const { editor, status, available } = useAccessSettings(host, page + ":" + deviceId);
   const device = editor?.view.devices.find((d) => d.deviceId === deviceId);
@@ -54,8 +53,7 @@ function AccessPage({ host, destination, deploymentId }: AccessPageParams & { ho
     setPath(null);
     setProblem(null);
   };
-  const title =
-    page === "apps" ? words.computerUse : page === "files" ? words.filesTitle : words.plugins;
+  const title = page === "apps" ? words.computerUse : words.filesTitle;
   useLayoutEffect(() => {
     navigation.setOptions({ title });
   }, [navigation, title]);
@@ -63,7 +61,7 @@ function AccessPage({ host, destination, deploymentId }: AccessPageParams & { ho
   if (!available) sections.push(note("update", words.update));
   else if (editor && !device) sections.push(missingAccess());
   if (!editor || !device) return <NativeSettingsPage sections={sections} />;
-  sections.push(note("device", page === "plugins" ? words.on(device.name) : device.name));
+  sections.push(note("device", device.name));
   if (page === "apps")
     sections.push(
       ...computerSections(editor, device, () =>
@@ -71,20 +69,6 @@ function AccessPage({ host, destination, deploymentId }: AccessPageParams & { ho
       ),
     );
   if (page === "files") sections.push(...fileSections(editor, device, () => setPath("")));
-  if (page === "plugins")
-    sections.push(pluginListSection(editor.view, open, deviceId), {
-      key: "all",
-      title: "",
-      rows: [
-        {
-          kind: "button",
-          key: "all",
-          label: words.seePlugins,
-          opens: true,
-          onPress: () => navigation.navigate("SettingsPlugins", { deploymentId }),
-        },
-      ],
-    });
   const add = path === null ? null : filesView(device, undefined)?.add;
   const submit = () => {
     if (!add || path === null || editor.disabled) return;
@@ -141,8 +125,54 @@ function AccessPage({ host, destination, deploymentId }: AccessPageParams & { ho
   );
 }
 
-type PickerParams = { readonly deploymentId: string; readonly deviceId: string };
-export function ChooseAppsScreen({ route }: StaticScreenProps<PickerParams>) {
+type DeviceParams = { readonly deploymentId: string; readonly deviceId: string };
+export function DevicePluginsScreen({ route }: StaticScreenProps<DeviceParams>) {
+  const host = useAttachedHost(route.params.deploymentId);
+  return host ? (
+    <DevicePlugins host={host} key={route.params.deviceId} {...route.params} />
+  ) : (
+    <DeploymentGate deploymentId={route.params.deploymentId} />
+  );
+}
+
+function DevicePlugins({ host, deploymentId, deviceId }: DeviceParams & { host: HostClient }) {
+  const navigation = useNavigation();
+  const open = useOpenAccess(deploymentId);
+  const { editor, status, available } = useAccessSettings(host, "plugins:" + deviceId);
+  const device = editor?.view.devices.find((d) => d.deviceId === deviceId);
+  const [query, setQuery] = useState("");
+  const sections = [...status];
+  if (!available) sections.push(note("update", words.update));
+  else if (editor && !device) sections.push(missingAccess());
+  if (editor && device)
+    sections.push(...devicePluginSections(editor, device, open, query), {
+      key: "all",
+      title: "",
+      rows: [
+        {
+          kind: "button",
+          key: "all",
+          label: words.seePlugins,
+          opens: true,
+          onPress: () => navigation.navigate("SettingsPlugins", { deploymentId }),
+        },
+      ],
+    });
+  return (
+    <NativeSettingsPage
+      search={{
+        value: query,
+        onChange: setQuery,
+        prompt: "Search plugins",
+        title: words.plugins,
+        returnsTo: device?.name ?? "Device",
+      }}
+      sections={sections}
+    />
+  );
+}
+
+export function ChooseAppsScreen({ route }: StaticScreenProps<DeviceParams>) {
   const host = useAttachedHost(route.params.deploymentId);
   return host ? (
     <ChooseApps host={host} key={route.params.deviceId} {...route.params} />
@@ -151,7 +181,7 @@ export function ChooseAppsScreen({ route }: StaticScreenProps<PickerParams>) {
   );
 }
 
-function ChooseApps({ host, deviceId }: PickerParams & { host: HostClient }) {
+function ChooseApps({ host, deviceId }: DeviceParams & { host: HostClient }) {
   const navigation = useNavigation();
   const { editor, status, available } = useAccessSettings(host, "choose:" + deviceId);
   const device = editor?.view.devices.find((d) => d.deviceId === deviceId);

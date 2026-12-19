@@ -544,6 +544,19 @@
   background-color: var(--fill-plate-hover);
 }
 
+/* The usual answer in a long list stays quiet, so the others stand out. */
+.settings-select--quiet {
+  field-sizing: content;
+}
+
+.settings-select--quiet:not(:hover, :focus-visible) {
+  --sheen: none;
+  border-color: transparent;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--muted);
+}
+
 .settings-disclosure + .settings-disclosure {
   border-top: 1px solid var(--line);
 }
@@ -1202,7 +1215,7 @@ button.card__row > .card__row-body {
 }
 
 /* ---- Plugins: search, the catalog and adding ---- */
-.settings-plugin-search {
+.settings-search-field {
   display: flex;
   align-items: center;
   gap: var(--space-8);
@@ -1214,16 +1227,16 @@ button.card__row > .card__row-body {
   color: var(--muted);
   transition: border-color var(--duration-fast) var(--ease-out);
 }
-.settings-plugin-search:focus-within {
+.settings-search-field:focus-within {
   border-color: var(--ember-line);
   box-shadow: var(--ring-ember);
 }
-.settings-plugin-search > svg {
+.settings-search-field > svg {
   width: 16px;
   height: 16px;
   flex: none;
 }
-.settings-plugin-search input {
+.settings-search-field input {
   flex: 1;
   min-width: 0;
   border: 0;

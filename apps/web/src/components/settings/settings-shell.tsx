@@ -220,6 +220,7 @@ export function SettingsSectionRoute({ section }: { readonly section: SettingsRo
             <>
               <Route path=":deviceId/apps" element={<DeviceRulePage page="apps" />} />
               <Route path=":deviceId/files" element={<DeviceRulePage page="files" />} />
+              <Route path=":deviceId/plugins" element={<DeviceRulePage page="plugins" />} />
             </>
           ) : null}
           <Route

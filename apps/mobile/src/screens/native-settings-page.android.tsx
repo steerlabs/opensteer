@@ -142,6 +142,23 @@ function Row_({ row }: { readonly row: NativeSettingsRow }): ReactNode {
           onChange={row.onChange}
           title={row.label}
           value={row.value}
+          {...(row.thing
+            ? {
+                thing: {
+                  detail: row.thing.detail,
+                  lead: (
+                    <Box modifiers={[]}>
+                      <RNHostView matchContents>
+                        <RowMarkIcon mark={row.thing.mark} size={28} />
+                      </RNHostView>
+                    </Box>
+                  ),
+                  leadAbove: stacked,
+                  onPress: row.thing.onOpen,
+                  quiet: row.thing.quiet,
+                },
+              }
+            : {})}
         />
       );
     case "choice":

@@ -1,8 +1,6 @@
 import { accessCopy as words } from "@opensteer/client/access";
-import { useSearchParams } from "react-router";
-import { useAccessRead, AccessEditor } from "../access/editor.js";
-import { DevicePlugins, PluginRulesList, PluginAccessPage } from "../access/plugins.js";
-import { SettingsSelect, SettingsUnreadable } from "../settings/primitives.js";
+import { accessPath, useAccessRead, AccessEditor } from "../access/editor.js";
+import { PluginRulesList, PluginAccessPage } from "../access/plugins.js";
 import { act, failureWords, readWords } from "../use-action.js";
 import { useId, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
@@ -31,7 +29,14 @@ import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { PluginIcon } from "../integration-icon.js";
 import { LoadingRows } from "../loading-rows.js";
-import { SectionHeader, SettingsError, SettingsSegmented } from "../settings/primitives.js";
+import {
+  SectionHeader,
+  SettingsError,
+  SettingsSearchField,
+  SettingsSegmented,
+  SettingsSelect,
+  SettingsUnreadable,
+} from "../settings/primitives.js";
 import { AgentHomeSkills } from "./agent-home-skills.js";
 import { PluginAccounts } from "./plugin-accounts.js";
 import { PluginPage } from "./plugin-page.js";
@@ -72,7 +77,6 @@ export function EngineNotice({ engine }: { readonly engine: PluginEngineStateVie
  */
 export function PluginsArea() {
   const { hostClient } = useShell();
-  const [search] = useSearchParams();
   const rules = hostClient.accessRulesAvailable?.();
   const { pathname } = useLocation();
   const suffix = pathname.slice(pluginsPath.length).split("/").filter(Boolean);
@@ -96,7 +100,6 @@ export function PluginsArea() {
     return <PluginPage key={suffix[1]} pluginId={decodeURIComponent(suffix[1])} />;
   if (suffix[0] === "skills") return <AgentHomeSkills />;
   if (suffix[0] === "accounts") return <PluginAccounts />;
-  if (rules && search.get("device")) return <DevicePlugins deviceId={search.get("device")!} />;
   return <InstalledPlugins />;
 }
 
@@ -131,17 +134,7 @@ function InstalledPlugins() {
           </Link>
         }
       />
-      <label className="settings-plugin-search">
-        <Icon name="search" />
-        <input
-          aria-label="Search plugins"
-          maxLength={200}
-          onChange={(event) => setSearch(event.currentTarget.value)}
-          placeholder="Search plugins"
-          type="search"
-          value={search}
-        />
-      </label>
+      <SettingsSearchField label="Search plugins" value={search} onChange={setSearch} />
       {access.issue ? <SettingsUnreadable label={words.read} onRetry={access.refresh} /> : null}
       {access.data ? (
         <>
@@ -164,7 +157,7 @@ function InstalledPlugins() {
                 )
                 .map((d) => ({ value: d.deviceId, label: d.name })),
             ]}
-            onChange={(id) => void nav(pluginsPath + "?device=" + encodeURIComponent(id))}
+            onChange={(deviceId) => void nav(accessPath({ page: "plugins", deviceId }))}
           />
           <PluginRulesList view={access.data} query={query} />
         </>
@@ -344,17 +337,7 @@ function PluginCatalog() {
         title="Plugin catalog"
         lead="Browse plugins reviewed for the catalog. Connect an account to give a plugin access to it."
       />
-      <label className="settings-plugin-search">
-        <Icon name="search" />
-        <input
-          aria-label="Search the catalog"
-          autoFocus
-          onChange={(event) => setQuery(event.currentTarget.value)}
-          placeholder="Search the catalog"
-          type="search"
-          value={query}
-        />
-      </label>
+      <SettingsSearchField autoFocus label="Search the catalog" value={query} onChange={setQuery} />
       <EngineNotice engine={list.loading ? engine : null} />
       <SettingsError
         message={

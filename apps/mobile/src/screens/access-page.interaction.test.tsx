@@ -31,7 +31,7 @@ vi.mock("./native-settings-page.js", () => ({
     return null;
   },
 }));
-const { AccessScreen, ChooseAppsScreen } = await import("./access-page.js");
+const { AccessScreen, ChooseAppsScreen, DevicePluginsScreen } = await import("./access-page.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 afterEach(() => {
@@ -92,7 +92,9 @@ async function setup() {
         route={{ params: { deploymentId: "home", deviceId: studio!.deviceId } } as never}
       />,
     );
-  return { host, open, picker, studio: studio!, air: air!, phone: phone! };
+  const plugins = (deviceId = air!.deviceId) =>
+    mount(<DevicePluginsScreen route={{ params: { deploymentId: "home", deviceId } } as never} />);
+  return { host, open, picker, plugins, studio: studio!, air: air!, phone: phone! };
 }
 function installed(host: MockHostClient) {
   const key = "integration.computer.apps.installed";
@@ -233,11 +235,22 @@ it("shows held access after a conflict, without silently resubmitting", async ()
   expect(get("All files and commands")).toMatchObject({ selected: true });
   expect(save).toHaveBeenCalledTimes(1);
 });
-it("opens a built-in plugin on the device in view", async () => {
-  const { open, air } = await setup();
-  await open("plugins");
+it("changes, finds and opens the plugins on the device in view", async () => {
+  const { host, plugins, air } = await setup();
+  await plugins();
   await shows("Calendar");
-  await tap("Calendar");
+  expect(state.page?.search).toMatchObject({ title: "Plugins", returnsTo: air.name });
+  expect(state.page?.sections.map((s) => s.title)).toContain("Comes with this Mac");
+  await change("Calendar", "ask");
+  await vi.waitFor(() => expect(get("Calendar")).toMatchObject({ value: "ask", disabled: false }));
+  await act(async () => state.page?.search?.onChange("calen"));
+  expect(rows().map((r) => r.label)).toEqual(["Calendar", "See all plugins"]);
+  await act(async () => state.page?.search?.onChange("nothing like it"));
+  expect(rows()[0]?.label).toBe("No plugins match your search.");
+  await act(async () => state.page?.search?.onChange(""));
+  const calendar = get("Calendar");
+  if (calendar?.kind !== "chips") throw new Error("Calendar has no choice");
+  await act(async () => calendar.thing!.onOpen());
   expect(state.navigate).toHaveBeenCalledWith("PluginDetail", {
     deploymentId: "home",
     pluginId: "apple-calendar",
@@ -245,6 +258,13 @@ it("opens a built-in plugin on the device in view", async () => {
   });
   await tap("See all plugins");
   expect(state.navigate).toHaveBeenCalledWith("SettingsPlugins", { deploymentId: "home" });
+  // Where the device is off there is nothing to choose, and a plugin still opens.
+  await act(async () => {
+    await host.setAccess({ kind: "device", deviceId: air.deviceId, access: "none" });
+  });
+  await vi.waitFor(() =>
+    expect(get("Calendar")).toMatchObject({ kind: "button", detail: "Don’t allow" }),
+  );
 });
 
 it("rolls back a cancelled presence check, and says when sign-in is required", async () => {

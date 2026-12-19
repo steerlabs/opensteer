@@ -392,3 +392,64 @@ it("announces a collapsed source's current choice to TalkBack and opens it", asy
     act(() => root.unmount());
   }
 });
+
+it("opens a thing from its Android row and changes its choice from a menu of its own", async () => {
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  const open = vi.fn();
+  const change = vi.fn();
+  try {
+    await act(async () =>
+      root.render(
+        <NativeSettingsPage
+          sections={[
+            {
+              key: "plugins",
+              title: "Installed by you",
+              rows: [
+                {
+                  key: "recipes",
+                  kind: "chips",
+                  label: "Recipe Box",
+                  value: "allow",
+                  choices: [
+                    { value: "allow", label: "Allow" },
+                    { value: "ask", label: "Ask first" },
+                    { value: "refuse", label: "Don’t allow" },
+                  ],
+                  onChange: change,
+                  thing: {
+                    mark: { definitionId: "recipes", name: "Recipe Box" },
+                    detail: "Needs setup",
+                    quiet: true,
+                    onOpen: open,
+                  },
+                },
+              ],
+            },
+          ]}
+        />,
+      ),
+    );
+    const menu = element.querySelector<HTMLElement>("[data-menu]")!;
+    const trigger = element.querySelector<HTMLElement>('[aria-label="Recipe Box, Allow"]')!;
+    expect(menu.contains(trigger)).toBe(true);
+    expect(menu.dataset["expanded"]).toBe("false");
+    await act(async () => trigger.click());
+    expect(menu.dataset["expanded"]).toBe("true");
+    const ask = [...menu.querySelectorAll("button")].find((item) =>
+      item.textContent?.includes("Ask first"),
+    )!;
+    await act(async () => ask.click());
+    expect(change).toHaveBeenCalledExactlyOnceWith("ask");
+    expect(menu.dataset["expanded"]).toBe("false");
+    const name = [...element.querySelectorAll<HTMLElement>("*")].find(
+      (node) => node.children.length === 0 && node.textContent === "Recipe Box",
+    )!;
+    open.mockClear();
+    await act(async () => name.click());
+    expect(open).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+  }
+});

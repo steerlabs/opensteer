@@ -443,11 +443,22 @@ export function ChoiceRow(props: {
   /** Always a menu from the row naming the choice. */
   readonly menu?: boolean | undefined;
   readonly onChange: (value: string) => void;
+  /** The row opens a page about this thing, with the choice a menu of its own beside its name. */
+  readonly thing?:
+    | {
+        readonly detail: string | null;
+        readonly lead: ReactNode;
+        readonly leadAbove: boolean;
+        readonly onPress: () => void;
+        /** The choice is the usual answer, drawn quieter so the others stand out. */
+        readonly quiet: boolean;
+      }
+    | undefined;
   readonly title: string;
   readonly value: string;
 }): ReactNode {
   const [open, setOpen] = useState(false);
-  if (props.choices.length <= 3 && props.menu !== true)
+  if (props.choices.length <= 3 && props.menu !== true && !props.thing)
     return (
       <Column modifiers={[padding(gutter, 8, gutter, 8)]}>
         <Text color={color.text} modifiers={[padding(0, 0, 0, 8)]}>
@@ -478,20 +489,13 @@ export function ChoiceRow(props: {
       </Column>
     );
   const current = props.choices.find((choice) => choice.value === props.value)?.label ?? "";
-  return (
+  const arrow = <Glyph name="arrow_drop_down" size={24} tint={color.muted} />;
+  const menu = (trigger: ReactNode) => (
     <DropdownMenu
       expanded={open && props.disabled !== true}
       onDismissRequest={() => setOpen(false)}
     >
-      <DropdownMenu.Trigger>
-        <LinkRow
-          disabled={props.disabled}
-          detail={current}
-          onPress={() => setOpen(true)}
-          title={props.title}
-          trailing={<Glyph name="arrow_drop_down" size={24} tint={color.muted} />}
-        />
-      </DropdownMenu.Trigger>
+      <DropdownMenu.Trigger>{trigger}</DropdownMenu.Trigger>
       <DropdownMenu.Items>
         {props.choices.map((choice) => (
           <DropdownMenuItem
@@ -510,6 +514,35 @@ export function ChoiceRow(props: {
         ))}
       </DropdownMenu.Items>
     </DropdownMenu>
+  );
+  if (props.thing)
+    return (
+      <LinkRow
+        detail={props.thing.detail}
+        lead={props.thing.lead}
+        leadAbove={props.thing.leadAbove}
+        onPress={props.thing.onPress}
+        title={props.title}
+        trailing={menu(
+          <TextButton
+            enabled={props.disabled !== true}
+            modifiers={[semantics({ contentDescription: `${props.title}, ${current}` })]}
+            onClick={() => setOpen(true)}
+          >
+            <Text color={props.thing.quiet ? color.muted : color.text}>{current}</Text>
+            {arrow}
+          </TextButton>,
+        )}
+      />
+    );
+  return menu(
+    <LinkRow
+      disabled={props.disabled}
+      detail={current}
+      onPress={() => setOpen(true)}
+      title={props.title}
+      trailing={arrow}
+    />,
   );
 }
 

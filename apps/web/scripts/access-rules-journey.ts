@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import type { MockHostClient } from "@opensteer/client/mock";
+import type { Locator } from "playwright-core";
 import { openMockWeb, journeyChecks, finishJourney } from "./mock-web-journey.js";
 
 const directory =
@@ -282,6 +283,43 @@ try {
           await button("Continue").click();
           await text("Allow Computer Use").waitFor();
           await shot("first-macos");
+          // However many plugins a device has, its page gives them one line; their own page finds one.
+          await open("settings/devices?mock-access=many");
+          await root.getByText("MacBook Air", { exact: true }).click();
+          const pluginsRow = root.locator(".rule-row", { hasText: "Plugins" });
+          await pluginsRow.getByText("All 25 allowed").waitFor();
+          await shot("many-plugins-device");
+          const height = async (row: Locator) => (await row.boundingBox())!.height;
+          const usual = await height(root.locator(".rule-row", { hasText: "Computer Use" }));
+          // A row under another has the line between them too.
+          assert.ok(Math.abs((await height(pluginsRow)) - usual) <= 1);
+          await pluginsRow.hover();
+          assert.equal(
+            await pluginsRow.evaluate((row) => getComputedStyle(row).textDecorationLine),
+            "none",
+          );
+          await pluginsRow.click();
+          await page.getByRole("heading", { name: "Installed by you 21" }).waitFor();
+          await page.getByRole("combobox", { name: "Messages" }).selectOption("ask");
+          await page.getByRole("combobox", { name: "Budget 2026" }).selectOption("refuse");
+          await shot("many-plugins");
+          const find = page.getByRole("searchbox", { name: "Search 25 plugins" });
+          await find.fill("northwind");
+          await page.getByRole("combobox", { name: /^Northwind/ }).waitFor();
+          assert.equal(await page.getByRole("combobox").count(), 1);
+          await shot("many-plugins-search");
+          await find.fill("no such plugin");
+          await text("No plugins match your search.").waitFor();
+          await find.fill("");
+          // Anywhere in the row but its choice opens the plugin: its link lies over its arrow too.
+          const recipe = root.locator(".rule-row", { hasText: "Recipe Box" });
+          await recipe.locator("svg").last().click({ force: true });
+          await page.waitForURL(/plg_recipe_box\?device=/);
+          await root.locator(".plugins-back").click();
+          await root.locator(".plugins-back").click();
+          await pluginsRow.getByText("23 of 25 allowed").waitFor();
+          await pluginsRow.getByText("1 asks first, 1 not allowed").waitFor();
+          await shot("many-plugins-changed");
           assert.deepEqual(errors, []);
           return { screens: count };
         } catch (e) {
