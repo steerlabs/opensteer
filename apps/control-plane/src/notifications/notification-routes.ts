@@ -1,3 +1,4 @@
+import { apiRead, browserAction, protocolRoute } from "@opensteer/shared/browserCookies";
 import {
   ListNotificationDevicesResponseSchema,
   HostNotificationPublicationSchema,
@@ -41,43 +42,57 @@ export function registerNotificationRoutes(
   app: FastifyInstance,
   dependencies: NotificationRouteDependencies,
 ): void {
-  app.put("/v1/account/notification-devices/:installationId", async (request, reply) => {
-    const notifications = requirePush(dependencies.notifications);
-    const { installationId } = InstallationParamsSchema.parse(request.params);
-    const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
-      mutation: true,
-      scope: "deployments:write",
-    });
-    requireMobileApplication(principal.application);
-    const body = RegisterNotificationDeviceRequestSchema.parse(request.body);
-    if (!dependencies.notificationPlatforms?.includes(body.platform)) throw pushNotConfigured();
-    void reply.header("cache-control", "no-store");
-    return RegisterNotificationDeviceResponseSchema.parse({
-      device: await notifications.registerDevice({
-        accountId: principal.accountId,
-        ...body,
+  app.put(
+    "/v1/account/notification-devices/:installationId",
+    browserAction(),
+    async (request, reply) => {
+      const notifications = requirePush(dependencies.notifications);
+      const { installationId } = InstallationParamsSchema.parse(request.params);
+      const principal = await dependencies.authenticator.authenticate(
+        toWebHeaders(request.headers),
+        {
+          mutation: true,
+          scope: "deployments:write",
+        },
+      );
+      requireMobileApplication(principal.application);
+      const body = RegisterNotificationDeviceRequestSchema.parse(request.body);
+      if (!dependencies.notificationPlatforms?.includes(body.platform)) throw pushNotConfigured();
+      void reply.header("cache-control", "no-store");
+      return RegisterNotificationDeviceResponseSchema.parse({
+        device: await notifications.registerDevice({
+          accountId: principal.accountId,
+          ...body,
+          installationId,
+        }),
+      });
+    },
+  );
+
+  app.delete(
+    "/v1/account/notification-devices/:installationId",
+    browserAction(),
+    async (request, reply) => {
+      const notifications = requirePush(dependencies.notifications);
+      const { installationId } = InstallationParamsSchema.parse(request.params);
+      const principal = await dependencies.authenticator.authenticate(
+        toWebHeaders(request.headers),
+        {
+          mutation: true,
+          scope: "deployments:write",
+        },
+      );
+      requireMobileApplication(principal.application);
+      await notifications.unregisterDevice({ accountId: principal.accountId, installationId });
+      void reply.header("cache-control", "no-store");
+      return UnregisterNotificationDeviceResponseSchema.parse({
         installationId,
-      }),
-    });
-  });
+        unregistered: true,
+      });
+    },
+  );
 
-  app.delete("/v1/account/notification-devices/:installationId", async (request, reply) => {
-    const notifications = requirePush(dependencies.notifications);
-    const { installationId } = InstallationParamsSchema.parse(request.params);
-    const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
-      mutation: true,
-      scope: "deployments:write",
-    });
-    requireMobileApplication(principal.application);
-    await notifications.unregisterDevice({ accountId: principal.accountId, installationId });
-    void reply.header("cache-control", "no-store");
-    return UnregisterNotificationDeviceResponseSchema.parse({
-      installationId,
-      unregistered: true,
-    });
-  });
-
-  app.get("/v1/account/notification-devices", async (request, reply) => {
+  app.get("/v1/account/notification-devices", apiRead(), async (request, reply) => {
     const notifications = requirePush(dependencies.notifications);
     const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
       scope: "deployments:read",
@@ -89,7 +104,7 @@ export function registerNotificationRoutes(
     });
   });
 
-  app.post("/v1/host/notifications", async (request, reply) => {
+  app.post("/v1/host/notifications", protocolRoute(), async (request, reply) => {
     const notifications = requirePush(dependencies.notifications);
     if (!dependencies.notificationPlatforms?.length) throw pushNotConfigured();
     const authority = await dependencies.store.authenticateHostCredential(

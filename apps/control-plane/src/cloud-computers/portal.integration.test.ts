@@ -248,6 +248,22 @@ integration("Cloud Computer website pages", () => {
       paidNotice,
     );
     const customer = await complete(person.id, requestId!);
+    // Stripe returns to the read-only landing. The lookup is scoped to the signed-in
+    // account and a completed checkout, and a direct visit never opens another session.
+    const returned = await send("GET", `/cloud-computer?checkout=${requestId}`, {
+      host: portalOrigin.host,
+      cookie: person.cookie,
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+    });
+    expect(returned.status).toBe(200);
+    expect(returned.body).toContain("Setting up your Cloud Computer");
+    expect(returned.body).toContain(
+      `data-state="done">${escapeHtml(cloudWords("cloud.step.payment"))}</li>`,
+    );
+    expect(stripe.portal).not.toHaveBeenCalled();
+
     const preparing = await page(`/cloud-computer?checkout=${requestId}`, person);
     expect(preparing.body).toContain(
       `data-state="done">${escapeHtml(cloudWords("cloud.step.payment"))}</li>`,
@@ -267,7 +283,28 @@ integration("Cloud Computer website pages", () => {
     expect(again.status).toBe(303);
     expect(again.headers.get("location")).toBe("/cloud-computer");
 
-    const billing = await page("/cloud-computer/billing", person);
+    const visit = {
+      host: portalOrigin.host,
+      cookie: person.cookie,
+      "sec-fetch-site": "same-site",
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+    };
+    for (const misuse of [
+      { "sec-fetch-dest": "iframe" },
+      { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" },
+      { origin: publicOrigin.origin },
+    ]) {
+      const response = await send("GET", "/cloud-computer/billing", { ...visit, ...misuse });
+      expect(response.headers.get("location")).not.toBe(billingUrl);
+    }
+    expect(stripe.portal).not.toHaveBeenCalled();
+    const billing = await send(
+      "GET",
+      "/cloud-computer/billing?customer=other&return_to=/account",
+      visit,
+    );
+    expect(stripe.portal).toHaveBeenCalledTimes(1);
     expect(billing.status).toBe(303);
     expect(billing.headers.get("location")).toBe(billingUrl);
     expect(stripe.portal).toHaveBeenCalledWith(customer, pagesUrl, "bpc_cloud");
@@ -647,7 +684,7 @@ integration("Cloud Computer website pages", () => {
   function page(path: string, as?: { readonly cookie: string } | { readonly host: string }) {
     return send("GET", path, {
       host: as && "host" in as ? as.host : portalOrigin.host,
-      ...(as && "cookie" in as ? { cookie: as.cookie } : {}),
+      ...(as && "cookie" in as ? { cookie: as.cookie, "sec-fetch-site": "same-origin" } : {}),
     });
   }
 

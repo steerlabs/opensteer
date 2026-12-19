@@ -1,3 +1,4 @@
+import { apiRead } from "@opensteer/shared/browserCookies";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -38,16 +39,20 @@ export function loadPageFonts(): PageFonts {
   return {
     hrefs,
     register(app) {
-      app.get<{ Params: { file: string } }>(`${pageFontsPath}/:file`, async (request, reply) => {
-        const bytes = files.get(request.params.file);
-        if (!bytes) return reply.code(404).header("cache-control", "no-store").send();
-        return reply
-          .header("cache-control", "public, max-age=31536000, immutable")
-          .header("content-type", "font/woff2")
-          .header("cross-origin-resource-policy", "same-origin")
-          .header("x-content-type-options", "nosniff")
-          .send(bytes);
-      });
+      app.get<{ Params: { file: string } }>(
+        `${pageFontsPath}/:file`,
+        apiRead(),
+        async (request, reply) => {
+          const bytes = files.get(request.params.file);
+          if (!bytes) return reply.code(404).header("cache-control", "no-store").send();
+          return reply
+            .header("cache-control", "public, max-age=31536000, immutable")
+            .header("content-type", "font/woff2")
+            .header("cross-origin-resource-policy", "same-origin")
+            .header("x-content-type-options", "nosniff")
+            .send(bytes);
+        },
+      );
     },
   };
 }

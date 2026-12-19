@@ -36,7 +36,10 @@ import {
 import { hostedOAuthDeploymentAuthorityDigest } from "../packages/control-plane-protocol/src/broker-sealing.js";
 import { createControlPlaneDatabase } from "../apps/control-plane/src/database/database.js";
 import { HostedOAuthBrokerStore } from "../apps/control-plane/src/auth/hosted-oauth-broker-store.js";
-import { HostedOAuthBrokerService } from "../apps/control-plane/src/auth/hosted-oauth-broker-service.js";
+import {
+  hostedOAuthBindingCookieName,
+  HostedOAuthBrokerService,
+} from "../apps/control-plane/src/auth/hosted-oauth-broker-service.js";
 import { ControlPlaneError } from "../apps/control-plane/src/server/errors.js";
 import { brokerProviderFixture } from "../apps/control-plane/src/auth/hosted-oauth-broker.test-support.js";
 import { HostedOAuthBrokerClient } from "../apps/host/src/access/hosted-oauth-broker-client.js";
@@ -258,7 +261,7 @@ async function consent(
   const completion = await broker.completeAuthorization({
     provider: launched.authorization.searchParams.get("redirect_uri")!.split("/").at(-1)!,
     parameters,
-    cookieHeader: `__Secure-opensteer.oauth.${launched.id}=${launched.ticket}`,
+    cookieHeader: `${hostedOAuthBindingCookieName(launched.id)}=${launched.ticket}`,
   });
   expect(completion.status).toMatch(/held|sealed/);
   return completion.returnUrl ? new URL(completion.returnUrl).searchParams.get("return") : null;

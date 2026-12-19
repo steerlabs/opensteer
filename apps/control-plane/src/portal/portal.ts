@@ -1,3 +1,10 @@
+import {
+  apiRead,
+  browserAction,
+  renderPage,
+  authorizeEntry,
+} from "@opensteer/shared/browserCookies";
+import { takePortalReplacement } from "../server/browser-cookies.js";
 import { registerCloudComputerPortal } from "../cloud-computers/portal-routes.js";
 import {
   cloudComputerBillingPortalPath,
@@ -56,6 +63,7 @@ import {
   deleteAccountBody,
   differentAccountBody,
   installBody,
+  installRecheckPath,
   openingBody,
   openPhoneBody,
   personalLinkBody,
@@ -513,7 +521,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     const created = await portalSessions.signIn({
       accountId: identity.accountId,
       accountSessionId: identity.accountSessionId,
-      replacing: readCookie(request, sessionCookieName),
+      replacing: takePortalReplacement(request),
     });
     appendSetCookie(reply, sessionCookie(created.token, created.expiresAt));
     return reply.redirect(flow.returnPath ?? "/", 303);
@@ -595,12 +603,12 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         signOutPath: portalSignOutPath,
       });
 
-      app.get("/mac", async (request, reply) => {
+      app.get("/mac", renderPage(), async (request, reply) => {
         guard(request);
         return reply.redirect(dependencies.desktopDownloadUrl ?? "/", 302);
       });
 
-      app.get("/open", async (request, reply) => {
+      app.get("/open", authorizeEntry(), async (request, reply) => {
         guard(request);
         const nonce = randomBytes(18).toString("base64url");
         return sendBrowserPage(reply, {
@@ -620,7 +628,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
       const signInReturning = (reply: FastifyReply, returnPath: string) =>
         reply.redirect(`${portalSignInPath}?${new URLSearchParams({ return: returnPath })}`, 303);
 
-      app.get(portalAccountPath, async (request, reply) => {
+      app.get(portalAccountPath, renderPage(), async (request, reply) => {
         guard(request);
         void reply.header("cache-control", "no-store");
         const session = await readSession(request, reply);
@@ -629,15 +637,22 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
       });
 
       // After the download starts: how to install it here, while the page waits for Opensteer.
-      app.get(portalInstallPath, async (request, reply) => {
+      app.get(portalInstallPath, renderPage(), async (request, reply) => {
         guard(request);
         void reply.header("cache-control", "no-store");
         const session = await readSession(request, reply);
         if (!session) return signInReturning(reply, portalInstallPath);
+        // Readiness is account-wide. Someone installing on another computer still needs the steps.
+        const { destination } = await destinationFor(
+          ControlPlaneAccountIdSchema.parse(session.accountId),
+        );
+        const alreadyReady = destinationReady(destination);
+        if (alreadyReady && request.url === installRecheckPath) return reply.redirect("/", 303);
         const nonce = randomBytes(18).toString("base64url");
         return sendBrowserPage(reply, {
           body: installBody({
             account: signedIn(session),
+            alreadyReady,
             downloadUrl: dependencies.desktopDownloadUrl ?? null,
             nonce,
             platform: browserPlatform(request.headers),
@@ -649,18 +664,19 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
       });
 
       // What a waiting page asks every few seconds: would `/` open Opensteer now?
-      app.get(statePath, async (request, reply) => {
+      app.get(statePath, apiRead(), async (request, reply) => {
         guard(request);
         void reply.header("cache-control", "no-store");
         const session = await readSession(request, reply);
-        if (!session) return { ready: false };
+        // Without Fetch Metadata this read carries no cookie. Say so; the page reloads itself.
+        if (!session) return { ready: false, signedIn: false };
         const { destination } = await destinationFor(
           ControlPlaneAccountIdSchema.parse(session.accountId),
         );
         return { ready: destinationReady(destination) };
       });
 
-      app.get("/personal-host-link", async (request, reply) => {
+      app.get("/personal-host-link", authorizeEntry(), async (request, reply) => {
         guard(request);
         const query = z
           .strictObject({
@@ -670,7 +686,13 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           })
           .parse(request.query);
         const parent = new URL(query.origin);
-        if (parent.origin !== query.origin || !["http:", "https:"].includes(parent.protocol))
+        const openerHost = parent.hostname.replace(/\.+$/u, "");
+        if (
+          parent.origin !== query.origin ||
+          !["http:", "https:"].includes(parent.protocol) ||
+          openerHost === "browser.opensteer.com" ||
+          openerHost.endsWith(".browser.opensteer.com")
+        )
           throw new ControlPlaneError("bad_request", "Invalid return origin");
         const session = await readSession(request, reply);
         if (!session)
@@ -697,7 +719,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           title: "Link this computer · Opensteer",
         });
       });
-      app.post("/personal-host-link/challenge", async (request, reply) => {
+      app.post("/personal-host-link/challenge", browserAction(), async (request, reply) => {
         guard(request);
         requireExactOrigin(request, origin.origin);
         const session = await readSession(request, reply);
@@ -710,7 +732,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         );
         return reply.header("cache-control", "no-store").send(result);
       });
-      app.post("/personal-host-link/complete", async (request, reply) => {
+      app.post("/personal-host-link/complete", browserAction(), async (request, reply) => {
         guard(request);
         requireExactOrigin(request, origin.origin);
         const session = await readSession(request, reply);
@@ -724,7 +746,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         return reply.header("cache-control", "no-store").send(result);
       });
 
-      app.get(portalSignInPath, async (request, reply) => {
+      app.get(portalSignInPath, authorizeEntry(), async (request, reply) => {
         guard(request);
         void reply.header("cache-control", "no-store");
         const query = SignInQuerySchema.parse(request.query);
@@ -761,39 +783,43 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         return reply.redirect(authorize.toString(), 302);
       });
 
-      app.get(portalCallbackPath, async (request, reply) => {
-        guard(request);
-        void reply.header("cache-control", "no-store");
-        const query = CallbackQuerySchema.parse(request.query);
-        const flow = readFlow(readCookie(request, flowCookieName));
-        appendSetCookie(reply, clearFlowCookie());
-        // State binds the answer to this browser's request; `iss` binds it to
-        // the one authorization server the portal ever asks.
-        if (!flow || !query.state || !matchesState(flow.state, query.state)) {
-          return renderRestart(reply);
-        }
-        if (query.iss !== undefined && query.iss !== publicOrigin.origin) {
-          return renderRestart(reply);
-        }
-        if (query.error) {
-          // A silent refusal returns to the ordinary signed-out page.
-          if (silentSignInErrors.has(query.error)) return renderWelcome(request, reply);
-          // The person declined at the provider: back to the front door, as whoever they were.
-          if (query.error === "access_denied") return reply.redirect("/", 303);
-          return renderRestart(reply);
-        }
-        if (!query.code) return renderRestart(reply);
-        try {
-          return await establishSession(request, reply, flow, query.code);
-        } catch (error) {
-          if (error instanceof ControlPlaneError && error.status < 500) {
+      app.get(
+        portalCallbackPath,
+        { config: { browser: "portal-return" } },
+        async (request, reply) => {
+          guard(request);
+          void reply.header("cache-control", "no-store");
+          const query = CallbackQuerySchema.parse(request.query);
+          const flow = readFlow(readCookie(request, flowCookieName));
+          appendSetCookie(reply, clearFlowCookie());
+          // State binds the answer to this browser's request; `iss` binds it to
+          // the one authorization server the portal ever asks.
+          if (!flow || !query.state || !matchesState(flow.state, query.state)) {
             return renderRestart(reply);
           }
-          throw error;
-        }
-      });
+          if (query.iss !== undefined && query.iss !== publicOrigin.origin) {
+            return renderRestart(reply);
+          }
+          if (query.error) {
+            // A silent refusal returns to the ordinary signed-out page.
+            if (silentSignInErrors.has(query.error)) return renderWelcome(request, reply);
+            // The person declined at the provider: back to the front door, as whoever they were.
+            if (query.error === "access_denied") return reply.redirect("/", 303);
+            return renderRestart(reply);
+          }
+          if (!query.code) return renderRestart(reply);
+          try {
+            return await establishSession(request, reply, flow, query.code);
+          } catch (error) {
+            if (error instanceof ControlPlaneError && error.status < 500) {
+              return renderRestart(reply);
+            }
+            throw error;
+          }
+        },
+      );
 
-      app.post(portalSignOutPath, async (request, reply) => {
+      app.post(portalSignOutPath, browserAction(), async (request, reply) => {
         guard(request);
         void reply.header("cache-control", "no-store");
         // Opensteer at its own address signs its owner out here too. Its post comes from that
@@ -842,14 +868,14 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         return session;
       };
 
-      app.get(portalDeleteAccountPath, async (request, reply) => {
+      app.get(portalDeleteAccountPath, renderPage(), async (request, reply) => {
         guard(request);
         void reply.header("cache-control", "no-store");
         const session = await provenSessionOrRedirect(request, reply);
         return session ? renderDeleteAccount(reply, session) : reply;
       });
 
-      app.post(portalDeleteAccountPath, async (request, reply) => {
+      app.post(portalDeleteAccountPath, browserAction(), async (request, reply) => {
         guard(request);
         void reply.header("cache-control", "no-store");
         requireExactOrigin(request, origin.origin);
@@ -881,7 +907,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         });
       });
 
-      app.post("/deployments/:deploymentId/connect", async (request, reply) => {
+      app.post("/deployments/:deploymentId/connect", browserAction(), async (request, reply) => {
         guard(request);
         void reply.header("cache-control", "no-store");
         requireExactOrigin(request, origin.origin);

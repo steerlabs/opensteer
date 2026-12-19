@@ -77,6 +77,7 @@ integration("Opensteer Account host", () => {
     await migrateControlPlaneToLatest(database);
     auth = createControlPlaneAuth(database, config);
     server = await createControlPlaneServer({
+      accountCookieStage: "move",
       auth,
       authenticator: new ControlPlaneAuthenticator(auth, database, publicOrigin),
       connectLifecycle,
@@ -108,6 +109,42 @@ integration("Opensteer Account host", () => {
   afterAll(async () => {
     await server.close();
     await database.destroy();
+  });
+
+  it("moves a verified Account session once with its existing expiry, and never reverses sign-out", async () => {
+    const cookie = await signedSessionCookie(auth, accountId);
+    const current = cookie.replace("__Secure-", "");
+    const headers = { host: publicOrigin.host, cookie, "sec-fetch-site": "same-origin" };
+    const session = await auth.api.getSession({ headers: new Headers({ cookie }) });
+    const expires = new Date(session!.session.expiresAt).toUTCString();
+    const migrated = await server.inject({ method: "GET", url: "/", headers });
+    const fields = [migrated.headers["set-cookie"]].flat();
+    expect(fields).toContain(
+      `${current}; Path=/; Expires=${expires}; Secure; HttpOnly; SameSite=Lax`,
+    );
+    expect(fields).toContain(
+      "__Secure-__Host-opensteer.account=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax",
+    );
+    const settled = await server.inject({
+      method: "GET",
+      url: "/",
+      headers: { ...headers, cookie: current },
+    });
+    expect(settled.headers["set-cookie"]).toBeUndefined();
+    const ended = await server.inject({
+      method: "POST",
+      url: "/sign-out",
+      headers: { host: publicOrigin.host, cookie, origin: publicOrigin.origin },
+    });
+    expect(ended.statusCode).toBe(303);
+    expect([ended.headers["set-cookie"]].flat().some((value) => value?.startsWith(current))).toBe(
+      false,
+    );
+    expect(await auth.api.getSession({ headers: new Headers({ cookie }) })).toBeNull();
+    const expired = await server.inject({ method: "GET", url: "/", headers });
+    expect([expired.headers["set-cookie"]].flat().some((value) => value?.startsWith(current))).toBe(
+      false,
+    );
   });
 
   describe("Sign in with Apple", () => {

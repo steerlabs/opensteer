@@ -169,43 +169,47 @@ export function registerTelemetryRoutes(
   const rateLimiter = new TelemetryRateLimiter(dependencies.limits);
   const now = dependencies.now ?? (() => new Date());
 
-  app.post(telemetryEventsPath, { bodyLimit: telemetryMaxBatchBytes }, async (request, reply) => {
-    const envelope = TelemetryBatchEnvelopeSchema.parse(request.body);
-    const validEvents: TelemetryEvent[] = [];
-    for (const candidate of envelope.events) {
-      const parsed = TelemetryEventSchema.safeParse(candidate);
-      if (parsed.success) validEvents.push(parsed.data);
-    }
-    if (validEvents.length === 0) {
-      void reply.code(400).header("cache-control", "no-store");
-      return { error: { code: "bad_request", message: "Request is invalid" } };
-    }
+  app.post(
+    telemetryEventsPath,
+    { config: { browser: "action" }, bodyLimit: telemetryMaxBatchBytes },
+    async (request, reply) => {
+      const envelope = TelemetryBatchEnvelopeSchema.parse(request.body);
+      const validEvents: TelemetryEvent[] = [];
+      for (const candidate of envelope.events) {
+        const parsed = TelemetryEventSchema.safeParse(candidate);
+        if (parsed.success) validEvents.push(parsed.data);
+      }
+      if (validEvents.length === 0) {
+        void reply.code(400).header("cache-control", "no-store");
+        return { error: { code: "bad_request", message: "Request is invalid" } };
+      }
 
-    const batch: TelemetryBatchRequest = { ...envelope, events: validEvents };
-    const current = now();
-    if (
-      !rateLimiter.allow({
-        installId: batch.installId,
-        sourceAddress: requestSourceAddress(request),
-        eventCount: batch.events.length,
-        now: current,
-      })
-    ) {
-      void reply.code(429).header("cache-control", "no-store");
-      return { error: { code: "rate_limited", message: "Too many telemetry batches" } };
-    }
+      const batch: TelemetryBatchRequest = { ...envelope, events: validEvents };
+      const current = now();
+      if (
+        !rateLimiter.allow({
+          installId: batch.installId,
+          sourceAddress: requestSourceAddress(request),
+          eventCount: batch.events.length,
+          now: current,
+        })
+      ) {
+        void reply.code(429).header("cache-control", "no-store");
+        return { error: { code: "rate_limited", message: "Too many telemetry batches" } };
+      }
 
-    const ingested = await dependencies.store.ingestBatch(batch, current);
-    if (dependencies.forwarder && ingested.insertedEvents.length > 0) {
-      void dependencies.forwarder
-        .forward(batch, ingested.insertedEvents)
-        .catch((error: unknown) => {
-          if (dependencies.onForwardError) dependencies.onForwardError(error);
-          else request.log.warn({ err: error }, "Telemetry sink forward failed");
-        });
-    }
+      const ingested = await dependencies.store.ingestBatch(batch, current);
+      if (dependencies.forwarder && ingested.insertedEvents.length > 0) {
+        void dependencies.forwarder
+          .forward(batch, ingested.insertedEvents)
+          .catch((error: unknown) => {
+            if (dependencies.onForwardError) dependencies.onForwardError(error);
+            else request.log.warn({ err: error }, "Telemetry sink forward failed");
+          });
+      }
 
-    void reply.code(202).header("cache-control", "no-store");
-    return TelemetryBatchResponseSchema.parse({ accepted: ingested.accepted });
-  });
+      void reply.code(202).header("cache-control", "no-store");
+      return TelemetryBatchResponseSchema.parse({ accepted: ingested.accepted });
+    },
+  );
 }

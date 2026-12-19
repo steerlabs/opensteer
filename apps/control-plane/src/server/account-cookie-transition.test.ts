@@ -1,9 +1,8 @@
 import Fastify from "fastify";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  installAccountCookieTransition,
-  type AccountCookieStage,
-} from "./account-cookie-transition.js";
+import { withBrowserCookies, writeCookies } from "@opensteer/shared/browserCookies";
+import type { AccountCookieStage } from "./account-cookie-transition.js";
+import { accountCookiePolicy } from "./browser-cookies.js";
 
 const publicOrigin = new URL("https://account.example.test");
 const old = "__Secure-__Host-opensteer.account";
@@ -25,20 +24,42 @@ function fixture(stage?: AccountCookieStage, origin = publicOrigin) {
   const getSession = vi.fn(async ({ headers }: { headers: Headers }) =>
     headers.get("cookie") === old + "=signed" ? { session: { expiresAt } } : null,
   );
-  installAccountCookieTransition(app, {
-    publicOrigin: origin,
-    auth: { api: { getSession } } as never,
-    ...(stage ? { accountCookieStage: stage } : {}),
-  });
+  withBrowserCookies(
+    app,
+    accountCookiePolicy({
+      portalOrigin: new URL("https://portal.example.test"),
+      publicOrigin: origin,
+      auth: { api: { getSession } } as never,
+      ...(stage ? { accountCookieStage: stage } : {}),
+    }),
+  );
   let writes: string[] = [];
-  app.get("/*", async (req, reply) => {
-    if (writes.length) reply.header("set-cookie", writes);
-    return { cookies: req.headers.cookie ?? "" };
-  });
-  return (cookie: string, output: string[] = [], host = origin.host) => {
+  for (const [path, browser] of [
+    ["/*", "api"],
+    ["/callback", "provider-return"],
+  ] as const)
+    app.get(path, { config: { browser } }, async (req, reply) => {
+      writeCookies(reply, writes);
+      return { cookies: req.headers.cookie ?? "" };
+    });
+  return (cookie: string, output: string[] = [], host = origin.host, provider = false) => {
     writes = output;
     return app
-      .inject({ method: "GET", url: "/fixture?hidden=never-print", headers: { host, cookie } })
+      .inject({
+        method: "GET",
+        url: provider ? "/callback" : "/fixture?hidden=never-print",
+        headers: {
+          host,
+          cookie,
+          ...(provider
+            ? {
+                "sec-fetch-site": "cross-site",
+                "sec-fetch-mode": "navigate",
+                "sec-fetch-dest": "document",
+              }
+            : { "sec-fetch-site": "same-origin" }),
+        },
+      })
       .then((reply) => ({
         body: reply.json().cookies as string,
         fields: [reply.headers["set-cookie"] ?? []].flat(),
@@ -96,6 +117,7 @@ it("never publishes an invalid or duplicate old credential and never falls back 
     old + "=signed; " + old + "=bad",
     current + "=a; " + current + "=b; " + old + "=signed",
     current + "=; " + old + "=signed",
+    current + "; " + old + "=signed",
   ]) {
     const res = await visit(cookie);
     expect(res.fields).toEqual([removed(old)]);
@@ -161,3 +183,44 @@ it("after the cutoff never validates an old session and leaves portal and loopba
   expect(plain.body).toBe("opensteer.account=dev");
   expect(plain.fields).toEqual([]);
 });
+
+it("preserves the broker's Secure per-attempt binding on a development Account", async () => {
+  const visit = fixture("only-new", new URL("http://127.0.0.1:4142"));
+  const name = "__Secure-opensteer.oauth." + id;
+  const binding = set(name, "flow", "/v1/oauth-broker");
+  expect((await visit("", [binding])).fields).toEqual([binding]);
+  expect((await visit(name + "=flow")).body).toBe(name + "=flow");
+});
+
+it.each([
+  ["prepare", current, old],
+  ["move", old, current],
+  ["only-new", old, current],
+] as const)(
+  "replaces the earlier sign-in on a provider return to %s",
+  async (stage, previous, next) => {
+    const visit = fixture(stage);
+    const state = "__Host-opensteer.state=flow";
+    const incoming = previous + "=earlier; " + state;
+    const failed = await visit(incoming, [], publicOrigin.host, true);
+    expect(failed.body).toBe("__Secure-better-auth.state=flow");
+    expect(failed.fields).toEqual([]);
+    expect(failed.getSession).not.toHaveBeenCalled();
+    const returned = await visit(incoming, [set(old, "signed")], publicOrigin.host, true);
+    expect(returned.body).toBe("__Secure-better-auth.state=flow");
+    expect(returned.getSession).not.toHaveBeenCalled();
+    const jar = new Map([[previous as string, "earlier"]]);
+    for (const field of returned.fields) {
+      const [name, value] = field.split(";")[0]!.split("=");
+      if (value) jar.set(name!, value);
+      else jar.delete(name!);
+    }
+    const read = await visit(Array.from(jar, ([name, value]) => name + "=" + value).join("; "));
+    expect(read.body).toBe(old + "=signed");
+    expect([...jar]).toEqual([[next, "signed"]]);
+    const clear = await visit(incoming, [set(old, "") + "; Max-Age=0"], publicOrigin.host, true);
+    expect(clear.fields).toEqual(
+      expect.arrayContaining([removed(previous), expect.stringContaining(next + "=;")]),
+    );
+  },
+);

@@ -1,3 +1,12 @@
+import {
+  apiRead,
+  browserAction,
+  protocolRoute,
+  authorizeEntry,
+  withBrowserCookies,
+  writeCookies,
+} from "@opensteer/shared/browserCookies";
+import { accountCookiePolicy } from "./browser-cookies.js";
 import { registerAgentDirectoryRoutes } from "../agent-directory/routes.js";
 import type { AgentDirectoryReader } from "../agent-directory/store.js";
 import {
@@ -7,10 +16,7 @@ import {
 import type { FastifyReply, FastifyRequest } from "fastify";
 import Fastify, { type FastifyInstance } from "fastify";
 import { randomBytes } from "node:crypto";
-import {
-  installAccountCookieTransition,
-  type AccountCookieStage,
-} from "./account-cookie-transition.js";
+import type { AccountCookieStage } from "./account-cookie-transition.js";
 import { decodeBasicCredentials, parseAccessTokenAuthorization } from "@better-auth/core/oauth2";
 import { z } from "zod";
 import {
@@ -140,15 +146,17 @@ export async function createControlPlaneServer(
   },
   options: { readonly logger?: boolean | Record<string, unknown> } = {},
 ): Promise<FastifyInstance> {
-  const app = Fastify({
-    bodyLimit: maxHttpBodyBytes,
-    // OAuth callbacks carry one-use codes and opaque state in the URL. Request-line logging is
-    // disabled for the whole narrow Account process so no logger configuration can capture them.
-    disableRequestLogging: true,
-    logger: options.logger ?? false,
-    requestIdHeader: false,
-  });
-  installAccountCookieTransition(app, dependencies);
+  const app = withBrowserCookies(
+    Fastify({
+      bodyLimit: maxHttpBodyBytes,
+      // OAuth callbacks carry one-use codes and opaque state in the URL. Request-line logging is
+      // disabled for the whole narrow Account process so no logger configuration can capture them.
+      disableRequestLogging: true,
+      logger: options.logger ?? false,
+      requestIdHeader: false,
+    }),
+    accountCookiePolicy(dependencies),
+  );
   app.addContentTypeParser(
     ["application/octet-stream", "application/x-www-form-urlencoded", "text/plain"],
     { parseAs: "buffer" },
@@ -275,7 +283,7 @@ export async function createControlPlaneServer(
     return page ?? payload;
   });
 
-  app.get("/healthz", async () => ({ ok: true }));
+  app.get("/healthz", apiRead(), async () => ({ ok: true }));
   pageFonts.register(app);
   registerControlPlaneRoutes(app, { ...dependencies, accountDeletion });
   registerHostedAppPublishTokenRoute(app, {
@@ -330,14 +338,14 @@ export async function createControlPlaneServer(
   const requireAccountHost = accountHostGuard(portal);
   const authorizationMetadata = oauthProviderAuthServerMetadata(dependencies.auth);
   const oidcMetadata = oauthProviderOpenIdConfigMetadata(dependencies.auth);
-  app.get("/.well-known/oauth-authorization-server", async (request, reply) => {
+  app.get("/.well-known/oauth-authorization-server", apiRead(), async (request, reply) => {
     requireAccountHost(request);
     return sendWebResponse(
       reply,
       await authorizationMetadata(toFetchRequest(request, dependencies.publicOrigin)),
     );
   });
-  app.get("/.well-known/openid-configuration", async (request, reply) => {
+  app.get("/.well-known/openid-configuration", apiRead(), async (request, reply) => {
     requireAccountHost(request);
     return sendWebResponse(
       reply,
@@ -439,8 +447,14 @@ export async function createControlPlaneServer(
     void reply.header("cache-control", "no-store");
     return sendWebResponse(reply, response);
   };
-  app.all(controlPlaneAuthPath, authHandler);
-  app.all(`${controlPlaneAuthPath}/*`, authHandler);
+  app.get(`${controlPlaneAuthPath}/oauth2/authorize`, authorizeEntry(), authHandler);
+  app.all(
+    `${controlPlaneAuthPath}/callback/:provider`,
+    { config: { browser: "provider-return" } },
+    authHandler,
+  );
+  app.all(controlPlaneAuthPath, protocolRoute(), authHandler);
+  app.all(`${controlPlaneAuthPath}/*`, protocolRoute(), authHandler);
   await app.ready();
   return app;
 }
@@ -499,7 +513,7 @@ function registerAccountPages(
       );
     return callAuth(auth, request, publicOrigin, "/sign-out", {});
   };
-  app.get("/", async (request, reply) => {
+  app.get("/", { config: { browser: "handoff" } }, async (request, reply) => {
     void reply.header("cache-control", "no-store");
     if (portal?.ownsRequest(request)) return portal.home(request, reply);
     if (portal) return reply.redirect(`${portal.origin.origin}/`, 302);
@@ -533,7 +547,7 @@ function registerAccountPages(
       ...(providerHint ? { providerHint } : {}),
     };
   };
-  app.get("/sign-in", async (request, reply) => {
+  app.get("/sign-in", protocolRoute(), async (request, reply) => {
     const input = signInRequest(request);
     // An explicit choice goes straight to the provider. A stale choice falls
     // back to the available methods without changing the signed query.
@@ -546,10 +560,11 @@ function registerAccountPages(
     const { returnTo, oauthQuery } = signInRequest(request);
     return unavailable(reply, returnTo, oauthQuery);
   };
-  if (!googleSignIn) app.get("/sign-in/google", unavailablePage);
-  if (!appleSignIn) app.get("/sign-in/apple", unavailablePage);
+  if (!googleSignIn) app.get("/sign-in/google", protocolRoute(), unavailablePage);
+  if (!appleSignIn) app.get("/sign-in/apple", protocolRoute(), unavailablePage);
   app.get(
     "/sign-in/app-review",
+    protocolRoute(),
     appReviewSignIn
       ? async (request, reply) => sendAppReviewSignInPage(reply, signInRequest(request))
       : unavailablePage,
@@ -558,7 +573,7 @@ function registerAccountPages(
    * Where a sign-in that failed ends. The app that asked is told, as OAuth has it, so it stops
    * waiting; only a sign-in that lapsed, or one with no request this server signed, ends here.
    */
-  app.get(signInFailedPath, async (request, reply) => {
+  app.get(signInFailedPath, protocolRoute(), async (request, reply) => {
     requireAccountHost(request);
     void reply.header("cache-control", "no-store").header("referrer-policy", "no-referrer");
     const parameters = new URL(request.url, publicOrigin).searchParams;
@@ -622,7 +637,7 @@ function registerAccountPages(
     return sendAccountPage(reply, title, body);
   };
 
-  app.post("/sign-out", async (request, reply) => {
+  app.post("/sign-out", browserAction(), async (request, reply) => {
     requireAccountHost(request);
     void reply.header("cache-control", "no-store");
     requireExactOrigin(request, publicOrigin.origin);
@@ -769,11 +784,11 @@ function registerAccountPages(
       ? reply.redirect(`${controlPlaneAuthPath}/oauth2/authorize?${original.toString()}`, 303)
       : sendSignInEndedPage(reply);
   }
-  app.post("/sign-in/google", signInWith("google", googleSignIn));
-  app.post("/sign-in/apple", signInWith("apple", appleSignIn));
-  app.post("/sign-in/app-review", signInWith("app-review", appReviewSignIn));
+  app.post("/sign-in/google", browserAction(), signInWith("google", googleSignIn));
+  app.post("/sign-in/apple", browserAction(), signInWith("apple", appleSignIn));
+  app.post("/sign-in/app-review", browserAction(), signInWith("app-review", appReviewSignIn));
 
-  app.get("/consent", async (request, reply) => {
+  app.get("/consent", authorizeEntry(), async (request, reply) => {
     requireAccountHost(request);
     const oauthQuery = rawQuery(request.url);
     const presentation = accountConsentPresentation(oauthQuery);
@@ -809,7 +824,7 @@ function registerAccountPages(
     );
   });
 
-  app.post("/consent", async (request, reply) => {
+  app.post("/consent", browserAction(), async (request, reply) => {
     requireAccountHost(request);
     void reply.header("cache-control", "no-store");
     requireExactOrigin(request, publicOrigin.origin);
@@ -964,7 +979,7 @@ async function sendWebResponse(reply: FastifyReply, response: Response): Promise
 
 function copySetCookies(reply: FastifyReply, response: Response): void {
   const cookies = response.headers.getSetCookie();
-  if (cookies.length > 0) void reply.header("set-cookie", cookies);
+  writeCookies(reply, cookies);
 }
 
 /**

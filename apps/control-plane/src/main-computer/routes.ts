@@ -1,3 +1,4 @@
+import { apiRead, browserAction } from "@opensteer/shared/browserCookies";
 import {
   HostLeaseReleaseRequestSchema,
   HostLeaseReleaseResponseSchema,
@@ -58,7 +59,7 @@ export function registerMainComputerRoutes(
   authenticator: ControlPlaneAuthenticator,
   connectLifecycle?: Pick<ConnectLifecycleService, "settleHandoff">,
 ): void {
-  app.post(hostLeasePath, async (request, reply) => {
+  app.post(hostLeasePath, browserAction(), async (request, reply) => {
     const response = await dependencies.lease.renew(
       firstHeader(request.headers.authorization),
       HostLeaseRequestSchema.parse(request.body),
@@ -66,7 +67,7 @@ export function registerMainComputerRoutes(
     void reply.header("cache-control", "no-store");
     return HostLeaseResponseSchema.parse(response);
   });
-  app.delete(hostLeasePath, async (request, reply) => {
+  app.delete(hostLeasePath, browserAction(), async (request, reply) => {
     const response = await dependencies.lease.release(
       firstHeader(request.headers.authorization),
       HostLeaseReleaseRequestSchema.parse(request.body),
@@ -91,7 +92,7 @@ export function registerMainComputerRoutes(
     });
 
   // The main computer starts, prepares and abandons a change of computer.
-  app.post(hostTransfersPath, async (request, reply) => {
+  app.post(hostTransfersPath, browserAction(), async (request, reply) => {
     const response = await transfers().begin(
       firstHeader(request.headers.authorization),
       request.body as never,
@@ -99,7 +100,7 @@ export function registerMainComputerRoutes(
     void reply.header("cache-control", "no-store");
     return HostTransferBeginResponseSchema.parse(response);
   });
-  app.post(`${hostTransfersPath}/:transferId/archive`, async (request) => {
+  app.post(`${hostTransfersPath}/:transferId/archive`, browserAction(), async (request) => {
     const { transferId } = TransferParamsSchema.parse(request.params);
     return HostTransferArchiveResponseSchema.parse(
       await transfers().attachArchive(
@@ -109,14 +110,14 @@ export function registerMainComputerRoutes(
       ),
     );
   });
-  app.delete(`${hostTransfersPath}/:transferId`, async (request) => {
+  app.delete(`${hostTransfersPath}/:transferId`, browserAction(), async (request) => {
     const { transferId } = TransferParamsSchema.parse(request.params);
     return TransferCancelResponseSchema.parse(
       await transfers().cancelBySource(firstHeader(request.headers.authorization), transferId),
     );
   });
   // The adopted Host on the target, before it holds any credential: the token and its key prove it.
-  app.post(`${hostTransfersPath}/:transferId/complete`, async (request, reply) => {
+  app.post(`${hostTransfersPath}/:transferId/complete`, browserAction(), async (request, reply) => {
     const { transferId } = TransferParamsSchema.parse(request.params);
     const response = await transfers().complete(transferId, request.body as never);
     void reply.header("cache-control", "no-store");
@@ -124,16 +125,20 @@ export function registerMainComputerRoutes(
   });
 
   // The owner, from an app.
-  app.post("/v1/account/deployments/:deploymentId/abandon", async (request, reply) => {
-    const principal = await owner(request, true);
-    const { deploymentId } = DeploymentParamsSchema.parse(request.params);
-    const response = dependencies.abandon
-      ? await dependencies.abandon(principal.accountId, deploymentId)
-      : await transfers().abandon(principal.accountId, deploymentId, connectLifecycle);
-    void reply.header("cache-control", "no-store");
-    return AccountDeploymentAbandonResponseSchema.parse(response);
-  });
-  app.get("/v1/account/transfers/:transferId", async (request, reply) => {
+  app.post(
+    "/v1/account/deployments/:deploymentId/abandon",
+    browserAction(),
+    async (request, reply) => {
+      const principal = await owner(request, true);
+      const { deploymentId } = DeploymentParamsSchema.parse(request.params);
+      const response = dependencies.abandon
+        ? await dependencies.abandon(principal.accountId, deploymentId)
+        : await transfers().abandon(principal.accountId, deploymentId, connectLifecycle);
+      void reply.header("cache-control", "no-store");
+      return AccountDeploymentAbandonResponseSchema.parse(response);
+    },
+  );
+  app.get("/v1/account/transfers/:transferId", apiRead(), async (request, reply) => {
     const principal = await authenticator.authenticate(toWebHeaders(request.headers), {
       scope: "deployments:read",
     });
@@ -147,14 +152,14 @@ export function registerMainComputerRoutes(
     void reply.header("cache-control", "no-store");
     return AccountTransferViewSchema.parse(view);
   });
-  app.delete("/v1/account/transfers/:transferId", async (request) => {
+  app.delete("/v1/account/transfers/:transferId", browserAction(), async (request) => {
     const principal = await owner(request, false);
     const { transferId } = TransferParamsSchema.parse(request.params);
     return TransferCancelResponseSchema.parse(
       await transfers().cancelByOwner(principal.accountId, transferId),
     );
   });
-  app.post("/v1/account/transfers/:transferId/claim", async (request, reply) => {
+  app.post("/v1/account/transfers/:transferId/claim", browserAction(), async (request, reply) => {
     const principal = await owner(request, true);
     const { transferId } = TransferParamsSchema.parse(request.params);
     const claim = await transfers().claimForMac(
