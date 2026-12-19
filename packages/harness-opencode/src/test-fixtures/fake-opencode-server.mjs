@@ -93,6 +93,8 @@ capture({
     browserCdp: process.env.OPENSTEER_BROWSER_CDP_WS,
     executionScope: process.env.OPENSTEER_EXECUTION_SCOPE,
     path: process.env.PATH,
+    projectConfigDisabled: process.env.OPENCODE_DISABLE_PROJECT_CONFIG,
+    runConfiguration: process.env.OPENCODE_CONFIG_CONTENT,
   },
 });
 

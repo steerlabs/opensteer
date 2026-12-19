@@ -61,7 +61,7 @@ it("records a successful Codex command with large inline arguments without faili
         tools: agentTools.filter((tool) => tool.callers.includes("run")).map(({ name }) => name),
         toolsRevision: "test-tools-v1",
         instructions: "Host Opensteer instructions",
-        skills: ["opensteer:tasks"],
+        skills: ["opensteer:plugins"],
       },
       runToken: "opaque-agent-tools-token",
 
@@ -132,7 +132,6 @@ it("records a successful Codex command with large inline arguments without faili
         "opensteer:computer-use": skillPath("computer-use"),
         "opensteer:computers": skillPath("computers"),
         "opensteer:devices": skillPath("devices"),
-        "opensteer:tasks": skillPath("tasks"),
         "opensteer:interface": skillPath("interface"),
         "opensteer:automations": skillPath("automations"),
       },

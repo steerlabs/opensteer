@@ -290,10 +290,8 @@ export class CodexStdioClient {
     const result = await response;
     const steps: Record<string, string> = {
       initialize: "initializeDone",
-      "experimentalFeature/list": "featuresDone",
       "config/read": this.#readConfig ? "configRead2Done" : "configRead1Done",
       "account/login/start": "loginDone",
-      "skills/list": "skillsDone",
       "thread/start": "threadStartDone",
       "thread/resume": "threadStartDone",
       "mcpServerStatus/list": "mcpStatusDone",

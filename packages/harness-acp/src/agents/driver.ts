@@ -17,7 +17,6 @@ import {
   type ThreadAccessMode,
 } from "@opensteer/core";
 import {
-  assertEngineMayRun,
   providerSecretFile,
   secretInputAuthentication,
   type HarnessAuthenticationSelection,
@@ -553,7 +552,6 @@ export class AcpAgentDriver implements HarnessDriver {
   async create(context: HarnessDriverCreateContext) {
     const config = this.#config(context);
     const launchForRun = async (run: HarnessSessionContext) => {
-      assertEngineMayRun(this.kind, run);
       const launch = await this.#launch(
         config,
         context.sourceId,

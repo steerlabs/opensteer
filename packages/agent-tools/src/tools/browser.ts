@@ -81,7 +81,7 @@ export const saved_login_request = defineAgentTool({
   opensRequest: true,
   title: "Request a saved login",
   description:
-    'Sign in with a login saved in Opensteer Passwords, with the person\'s approval (websites in a Mac\'s browser, from that Mac\'s own saved logins; omit tabId for a genuine Mac or phone app). With loginRef, focus each field and call fillLogin(loginRef, "username" | "password" | "code"), or in an app type {loginRef, field}; then submit and check the account. Opensteer fills the value without returning it. The reference lasts about an hour; call again to sign back in. When Passwords lacks the login or is off, Opensteer shows the person how to fix it and tells you once a login is saved; that status holds only when returned, so call again when the person says it is fixed.',
+    'Sign in with a login saved in Opensteer Passwords, with the person\'s approval (websites in a Mac\'s browser, from that Mac\'s own saved logins; omit tabId for a genuine Mac or phone app). With loginRef, focus each field and call fillLogin(loginRef, "username" | "password" | "code"), or in an app type {loginRef, field}; then submit and check the account. Opensteer fills the value without returning it. A sign-in the person asked for covers its emailed or texted code: read it through a plugin you already have and enter it only into the genuine challenge. The reference lasts about an hour; call again to sign back in. When Passwords lacks the login or is off, Opensteer shows the person how to fix it and tells you once a login is saved; that status holds only when returned, so call again when the person says it is fixed.',
   input: z
     .strictObject({
       reason: ReasonInputSchema,

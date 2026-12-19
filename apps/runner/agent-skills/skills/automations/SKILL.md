@@ -5,23 +5,22 @@ description: Create, inspect or repair schedules, reminders, webhooks and contin
 
 # Opensteer automations
 
-An automation is a script that runs on a schedule, at a webhook URL, or continuously (watch). Write a normal file in the folder you work in, run it in your shell to test it like any file, then register its text and source with `opensteer_automation_create` (default interpreter: Node; pass `interpreter` argv such as `["python3"]` or `["bash"]` otherwise). To change it, edit the file, test it, and register the updated text with `opensteer_automation_update`.
+An automation is a script that runs on a schedule, at a webhook URL, or continuously (a watch). Write a normal file in the folder you work in, run it in your shell to test it like any file, then register its text and source with `opensteer_automation_create`. To change it, edit the file, test it, and register the updated text with `opensteer_automation_update`. Automations act later with their task's authority; tell the person when you create or change one.
 
-When an action's outcome arrives later and the person would want to hear it (e.g., message to a seller, submitted application), offer once via `ask_person` to watch for it (naming what and how often); build only on their yes.
+## Where it runs and what it can do
 
-Check `opensteer_automation_list` before creating overlapping work. Placement and monitor pattern:
+- A script runs on its task's computer, in that task's working folder, with its authority, and calls Opensteer through the `opensteer` CLI or MCP ([running scripts](references/scripts.md)). It cannot approve Requests, grant access, handle sign-in credentials or raise its access ceiling.
+- A reminder stays on the asking task. An ongoing monitor uses `ownTask: true` and keeps its state under `automations/<automation-id>/` in its working folder; when a check needs a model, it queues its own task with `freshContext: true`, and that task sends real finds to the asking task with `opensteer_task_send` `delivery: "queue"` or by email through a connected plugin. A `report` never notifies anyone. A script that should start a new listed task per run calls `opensteer_task_create`.
+- Opensteer never retries a firing and never pauses an automation for failing: failures and watch crash loops notify its task. Pause it yourself if nothing should run while you repair it, and keep any pause the person made.
+- Respect site blocks, rate limits and `Retry-After`; never change identity or session to get around them. For a CAPTCHA, missing credentials or a needed approval, notify once and suspend the affected checks until it is resolved.
+- Your work stops when your turn ends, so a retry or follow-up exists only once an automation or delegated task carries it; never promise one you haven't confirmed.
 
-- **Reminders:** stay in the asking task (omit `taskId` inside a Run).
-- **Ongoing monitors:** create with `ownTask: true` (unlisted linked task). Check in code first; store state under `automations/<automation-id>/` in the script's working folder. When a model check is needed, queue the monitor task with `freshContext: true` and include criteria, asking-task ID or email destination, and state path in every wake. Start child checks from the monitor task so results return there. Send real finds to the asking task via `opensteer_task_send` `delivery: "queue"` (a `report` never notifies) or email via a connected plugin. On each background wake, briefly record what happened even when nothing changed.
-- **New listed task per run:** have the script call `opensteer_task_create`.
+## Controls
 
-Automations are personal and require full access to create, edit scripts, change timing, run manually, or archive; tell the person when creating or changing one. Opensteer owns background memory jobs: pause/resume only, never archive or edit scripts.
+- `opensteer_automation_update` needs the `expectedRevisionId` from `opensteer_automation_read`. Pending occurrences stay pinned to the revision they were created under; `cancel_pending` drops them if unwanted.
+- `run_now` creates a real occurrence with real effects, never a dry run; watches can't be run manually. Don't repeat effects while an earlier outcome is `unknown`. `cancel_pending` stops only undispatched occurrences.
+- A one-shot `at` schedule activated after its `at` never fires (`nextFireAt` stays null); update it to a future `at`. A failed one-shot stays listed until fixed, rescheduled or archived; a succeeded one archives itself and cannot resume, so another reminder needs a new automation.
+- A webhook's address is returned to the creating task for setup; keep it out of version control and memory.
+- Opensteer owns the memory passes: pause, resume, run now and cron changes only.
 
-Scripts run on their task's computer in its working folder with its authority, calling Opensteer via `opensteer` CLI on `PATH` (or MCP via `OPENSTEER_MCP_URL`/`OPENSTEER_MCP_TOKEN`). Program tools include `computer_use`, `browser_*`, `app_*`, `plugin_*`, `ask_person`, `opensteer_task_send` and `opensteer_task_delegate`. They can wait on a `delegationId` (`opensteer_delegation_wait`, up to 100 seconds) or a `taskId` (`opensteer_task_wait`). They cannot approve, grant access, handle sign-in credentials, or raise their ceiling. Manual runs (`run_now`) have real side effects and apply only to non-archived schedules and webhooks. Failures and watch crash loops notify the task without auto-pausing; pause manually if nothing should run. Preserve person pauses and site limits (never change identity/session to bypass a block). Verify actual effects before claiming an automation works.
-
-- [Running scripts](references/scripts.md): CLI, `OPENSTEER_EVENT`, secrets, exit codes, output bounds.
-- [Controls](references/controls.md): creating, updating, `reschedule`, `run_now`, `cancel_pending`, repair.
-- [Reminders](references/reminders.md): one-shot reminders and time zones.
-- [Watches](references/watches.md): continuous scripts and proof rules.
-- [Recovery](references/recovery.md): retries, backoff and handoffs.
-- [Verification](references/verification.md): execution evidence and freshness.
+Read [running scripts](references/scripts.md) before writing one, [reminders](references/reminders.md) for one-shot reminders, [watches](references/watches.md) for continuous scripts, and [verification](references/verification.md) before saying an automation works.

@@ -17,16 +17,15 @@ await win.observe({ screenshot: true });
 - `Window.observe({ screenshot })`: returns that window's sheets/popovers/menus/child windows, window list, `blockedBy` (bind the blocking window to answer dialogs), and `[index] role "title" (x,y w×h)` in screenshot pixels. On a Mac, a window on another Space, fullscreen elsewhere, or in a hidden app returns `alone` (hidden apps ignore input — ask the person to show it).
 - `Window.click(target, { button, count })`, `type(text, { into })`, `key("cmd+s")` (`ctrl+s` on Windows/Linux), `setValue(index, value)`, `scroll(target, direction, amount)`, `act([...])`: target is element index (preferred) or `[x, y]` pixels. Untargeted `type` goes to current focus. Actions do not re-observe; call `observe()` after. Indices stay valid until the next `observe()`; if elements were omitted, narrow the view instead of guessing.
 - `phones()` / `phone(query)`: list/bind phones; see [phones](phones.md). `sleep(ms)` pauses.
-- Errors throw `ComputerError` (`code`, `message`, `performed`). Re-observe if state may have changed.
-- Only a Mac is operated in the background: the person may keep using it while you act. On Windows and Linux, acting moves the person's own pointer and keyboard and brings the window forward, so one task acts on that computer at a time (another gets `busy`), and the person taking the mouse or keyboard back stops the act — do not fight for it. Seeing a window never takes the pointer.
+- Errors throw `ComputerError` (`code`, `message`, `performed`).
+- Only a Mac is operated in the background: the person may keep using it while you act. On Windows and Linux, acting moves the person's own pointer and keyboard and brings the window forward, so one task acts on that computer at a time (another gets `busy`), and the person taking the mouse or keyboard back stops the act; don't take it back from them. Seeing a window never takes the pointer.
 
 ## Show & refusals
 
 Outside a delegation, show your work without being asked: call `show_to_person({ target: { tabId: win.tabId } })` once a requested/actionable window or phone is ready and when moving to another (`sent-unconfirmed` = delivered, not seen; don't repeat to force focus). On delegations, `queue` the `tabId` and reason to the delegating task unless told to show the person directly.
 
-- Busy with another task: carry on or tell the person (don't loop).
-- `stale-observation` / ended before sent: nothing ran; observe again.
-- `outcome-unknown`: observe before repeating anything.
-- Window closed: pick another from `windows()`.
-- Missing permission (macOS privacy setting; a Windows window running as administrator or the secure desktop; a declined Linux screen-sharing prompt), locked desktop, offline computer, outdated Opensteer: person must fix.
-- Stopped by person: do not use that computer/phone again in this task unless asked.
+- `busy`: another task is acting on that computer or phone.
+- `stale-observation` or ended before sent: nothing ran.
+- `outcome-unknown`: it may have happened; observe before repeating anything.
+- Missing permission (a macOS privacy setting; a Windows window running as administrator, or the secure desktop; a declined Linux screen-sharing prompt), a locked desktop, an offline computer or an outdated Opensteer: only the person can fix it.
+- Stopped by the person: don't use that computer or phone again in this task unless they ask.

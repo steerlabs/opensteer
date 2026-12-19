@@ -1,8 +1,8 @@
 # Continuous watches
 
-A watch works only when its activation is healthy and you observe its intended effect. Watches run continuously and cannot be manually run (`run_now`).
+A watch is a long-lived script that Opensteer keeps running; it cannot be run manually (`run_now`). A watch works only when its activation is healthy and you observe its intended effect.
 
-Write a long-lived script using `node:fs/promises` (or equivalent), a durable `operationKey` per logical event, and clean shutdown on signal; test in your shell, then register (see `SKILL.md` for `ownTask: true` monitor setup and [running scripts](scripts.md) for CLI/MCP):
+A watch needs a durable `operationKey` per logical event, so a restart doesn't repeat effects, and a clean shutdown on signal. For example, with `node:fs/promises`:
 
 ```js
 import { execFileSync } from "node:child_process";

@@ -13,4 +13,4 @@ const { id } = await cdp("Extensions.loadUnpacked", { path: "/absolute/path/to/e
 - `runtime.getContexts()` includes hosted toolbar popups and extension tabs alongside native background and offscreen contexts. A popup's `windowId` identifies its managed profile window. `runtime.onInstalled` fires after a committed install, Store update, or explicit unpacked reload. Reopening an unchanged profile does not trigger it.
 - Native `offscreen` documents expose runtime messaging and can navigate only within their own extension (no web iframes). They stay out of the tab list and cannot open windows.
 - Only Manifest V3 extensions are supported. Blocking `webRequest`, `declarativeNetRequest`, full `sidePanel` UI, `identity`, and native messaging are outside the supported surface.
-- Extensions persist in the person's browsing after the task ends; remove any they did not ask to keep.
+- Extensions stay in the person's browsing after the task ends; remove any they did not ask to keep.

@@ -11,78 +11,18 @@ import type { CodexStdioClient } from "./process.js";
 import { protocolError, requireObject, requireString } from "./protocol.js";
 
 /**
- * The Codex features a Run on the shipped binary has on. Every other feature
- * that executable lists is turned off, so a pin bump that adds a feature, or
- * turns one on by default, changes nothing until it is named here and qualified.
+ * Features off on a background-text thread on an ambient profile's Codex:
+ * every one that gives the model a tool, opens a channel to the person, or
+ * acts on its own. The person's CLI updates by itself, so only these are named
+ * and its other features keep its own defaults.
  */
-export const codexApprovedFeatures: ReadonlySet<string> = new Set([
-  // Since Codex 0.154.0 the model's `exec` tool runs inside the code-mode host,
-  // so turning it off would turn off every command.
-  "code_mode_host",
-  "compaction_image_budget",
-  "content_item_kinds",
-  // Stable and on since Codex 0.178.0, and only managed requirements may turn
-  // it off: neither a flag, `-c` nor config.toml does. It governs updates to
-  // the background daemon's package, which a Run never starts
-  // (`daemon_auto_start` stays off); a `--stdio` app-server spawns no daemon,
-  // no updater and no daemon package with it on.
-  "daemon_updates",
-  "enable_request_compression",
-  // Codex honours a turn's service tier only with this on. A turn names the
-  // tier its model selection chose, and clears a previous tier otherwise.
-  "fast_mode",
-  "guardian_reuse_parent_compaction",
-  // Codex saves generated images locally; Opensteer delivers their file references.
-  "image_generation",
-  "in_app_chat",
-  "in_app_dictation",
-  "in_app_local_automation",
-  "mentions_v2",
-  // Opensteer leaves Run-local worker scheduling to Codex. Only the current
-  // collaboration contract is exposed; the older `multi_agent` tool set is not.
-  "multi_agent_v2",
-  "shell_snapshot",
-  "shell_tool",
-  "sleep_tool",
-  "system_proxy_fallback",
-  "tool_call_mcp_elicitation",
-  "unbounded_connection_retries",
-  "unified_exec",
-  "unified_exec_tty",
-  "view_image",
-  "worktrees",
-]);
-
-/**
- * Features a Run on the person's own installed Codex CLI depends on. Every
- * other non-blocked flag follows the installed binary's own defaults so CLI
- * updates that add or lock stable flags (for example `daemon_updates`) never
- * break ambient Runs.
- */
-export const codexRequiredFeatures: ReadonlySet<string> = new Set([
-  // Since Codex 0.154.0 the model's `exec` tool runs inside the code-mode host.
-  "code_mode_host",
-  // Honours per-turn service tier overrides.
-  "fast_mode",
-  // Saves generated images locally for Opensteer to deliver.
-  "image_generation",
-  // Current Run-local collaboration contract.
-  "multi_agent_v2",
-  "shell_tool",
-  "view_image",
-]);
-
-/**
- * Features turned off on ambient installed Codex CLIs because they compete with
- * Opensteer's own surface, attach unmanaged MCP/plugin/hook channels outside
- * Opensteer approval routing, or trigger ambient side effects during a Run.
- */
-export const codexBlockedFeatures: ReadonlySet<string> = new Set([
+const codexTitleDisabledFeatures: readonly string[] = [
   "apps",
   "auth_elicitation",
   "browser_use",
   "browser_use_external",
   "browser_use_full_cdp_access",
+  "code_mode_host",
   "computer_use",
   "connectors",
   "daemon_auto_start",
@@ -90,55 +30,48 @@ export const codexBlockedFeatures: ReadonlySet<string> = new Set([
   "external_agent_memory_import",
   "goals",
   "hooks",
+  "image_generation",
   "in_app_browser",
   "in_app_updates",
   "in_app_voice",
   "memories",
   "multi_agent",
+  "multi_agent_v2",
   "plugin_sharing",
   "plugins",
   "remote_plugin",
+  "shell_tool",
   "skill_mcp_dependency_install",
   "skill_search",
   "standalone_web_search",
   "tool_suggest",
-  "workspace_dependencies",
-]);
-
-/** Features additionally turned off on ephemeral no-tool title threads. */
-const codexTitleDisabledFeatures: readonly string[] = [
-  "code_mode_host",
-  "image_generation",
-  "multi_agent_v2",
-  "shell_tool",
   "view_image",
+  "workspace_dependencies",
 ];
 
 /**
- * How strictly a Codex binary's feature table is enforced:
- * - `exact`: Opensteer ships and qualifies the exact binary, so every
- *   non-removed feature is pinned against `codexApprovedFeatures`.
- * - `invariants`: the person's own CLI updates independently, so only named
- *   required and blocked invariants are pinned and verified; unknown flags
- *   follow the CLI's own defaults.
+ * Features Codex keeps on whatever a client asks, so no boundary that turns
+ * them off could hold. Codex normalizes `unified_exec` back on unless managed
+ * policy pins it off, and since 0.178.0 only managed requirements may turn off
+ * `daemon_updates`. Turning `shell_tool` off removes the shell tools while
+ * `unified_exec` stays on.
+ */
+const codexClientLockedFeatures: ReadonlySet<string> = new Set(["daemon_updates", "unified_exec"]);
+
+/**
+ * How a background-text thread's features are pinned:
+ * - `exact`: an isolated profile's Codex is listed once, and every feature it
+ *   lists is pinned off but those it keeps on.
+ * - `invariants`: the person's own CLI updates independently, so only
+ *   `codexTitleDisabledFeatures` is pinned and verified.
  */
 export type CodexFeatureBoundaryMode = "exact" | "invariants";
 
-/** Every pinned feature mapped to whether a Run has it on. */
+/** Every pinned feature mapped to whether the thread has it on. */
 export type CodexFeatureBoundary = Readonly<Record<string, boolean>>;
 
-const ambientRunFeatureBoundary: CodexFeatureBoundary = Object.freeze(
-  Object.fromEntries([
-    ...[...codexRequiredFeatures].map((name) => [name, true] as const),
-    ...[...codexBlockedFeatures].map((name) => [name, false] as const),
-  ]),
-);
-
 const ambientTitleFeatureBoundary: CodexFeatureBoundary = Object.freeze(
-  Object.fromEntries([
-    ...[...codexBlockedFeatures].map((name) => [name, false] as const),
-    ...codexTitleDisabledFeatures.map((name) => [name, false] as const),
-  ]),
+  Object.fromEntries(codexTitleDisabledFeatures.map((name) => [name, false] as const)),
 );
 
 export function codexFeatureBoundaryMode(
@@ -153,18 +86,15 @@ const featureListPageLimit = 16;
 const configurableFeatures = new Map<string, Promise<readonly string[]>>();
 
 /**
- * The feature boundary for one Codex executable.
- *
- * For shipped binaries (`exact`), reads the executable's feature list once in
- * an empty home so neither local configuration nor a profile can add or hide a
- * feature. For ambient user CLIs (`invariants`), returns the static required
- * and blocked sets directly without spawning or parsing `codex features list`.
+ * The no-tool feature boundary for an ephemeral background-text thread. An
+ * `exact` one reads the executable's feature list once, in an empty home so
+ * neither local configuration nor a profile can add or hide a feature.
  */
-export async function codexFeatureBoundary(
+export async function codexTitleFeatureBoundary(
   launch: CodexLaunch,
   mode: CodexFeatureBoundaryMode = "exact",
 ): Promise<CodexFeatureBoundary> {
-  if (mode === "invariants") return ambientRunFeatureBoundary;
+  if (mode === "invariants") return ambientTitleFeatureBoundary;
   const key = [executableIdentity(launch.executable), ...launch.arguments].join("\0");
   let names = configurableFeatures.get(key);
   if (!names) {
@@ -172,34 +102,8 @@ export async function codexFeatureBoundary(
     configurableFeatures.set(key, names);
     names.catch(() => configurableFeatures.delete(key));
   }
-  return Object.fromEntries((await names).map((name) => [name, codexApprovedFeatures.has(name)]));
-}
-
-/**
- * Approved features the shipped Codex keeps on whatever a client asks, so no
- * boundary that turns them off could hold. Codex normalizes `unified_exec` back
- * on unless managed policy pins it off, and since 0.178.0 only managed
- * requirements may turn off `daemon_updates`.
- */
-const codexClientLockedFeatures: ReadonlySet<string> = new Set(["daemon_updates", "unified_exec"]);
-
-/**
- * The no-tool feature boundary for an ephemeral Thread title turn.
- *
- * Every approved feature is off but those Codex keeps on: turning `shell_tool`
- * off removes the shell tools while `unified_exec` stays on, without tripping
- * the exact-match assertion.
- */
-export async function codexTitleFeatureBoundary(
-  launch: CodexLaunch,
-  mode: CodexFeatureBoundaryMode = "exact",
-): Promise<CodexFeatureBoundary> {
-  if (mode === "invariants") return ambientTitleFeatureBoundary;
   return Object.fromEntries(
-    Object.entries(await codexFeatureBoundary(launch, "exact")).map(([name, approved]) => [
-      name,
-      approved && codexClientLockedFeatures.has(name),
-    ]),
+    (await names).map((name) => [name, codexClientLockedFeatures.has(name)]),
   );
 }
 

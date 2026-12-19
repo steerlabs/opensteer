@@ -34,7 +34,7 @@ export const show_to_person = defineAgentTool({
   name: "show_to_person",
   title: "Show the person",
   description:
-    "Show a tabId or taskId on a device following this task. In a live call, use referenceId for a run, message, request, automation, computer, attachment or connected agent. To navigate locally, use action and revision together from opensteer_state area view. A stale view requires reconsidering the action. Check the returned view. sent-unconfirmed means the outcome is unknown.",
+    "Show a tabId or taskId on a device following this task; an asleep tab may wake. On a delegation, queue the tabId and why it matters to the delegating task instead, unless told to show the person. In a live call, use referenceId for a run, message, request, automation, computer, attachment or connected agent. To navigate locally, use action and revision together from opensteer_state area view. A stale view requires reconsidering the action. Check the returned view. sent-unconfirmed means the outcome is unknown, and already-requested that Opensteer had this request already; neither says the person saw it. no-device-connected means nothing is following this task, so put a link in your reply.",
   input: z.strictObject({ target: WorkspaceTargetSchema }),
   output: PersonShowOutputSchema,
   access: "write",

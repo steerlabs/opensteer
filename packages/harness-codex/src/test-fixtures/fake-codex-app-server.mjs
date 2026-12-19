@@ -16,9 +16,9 @@ import { basename, dirname, join, resolve } from "node:path";
 import readline from "node:readline";
 
 /**
- * The features this fake Codex release knows: some the driver approves, some it
- * does not, one a release has just turned on by default, one whose name holds a
- * dot, and one Codex has removed.
+ * The features this fake Codex release knows: some a background-text thread
+ * turns off, one a release has just turned on by default, one whose name holds
+ * a dot, and one Codex has removed.
  */
 const fakeFeatures = [
   { defaultEnabled: true, name: "apps", stage: "stable" },
@@ -204,8 +204,9 @@ const shellEnvironmentPolicy = {
   exclude: JSON.parse(overrideValue("shell_environment_policy.exclude") ?? "[]"),
   inherit: JSON.parse(overrideValue("shell_environment_policy.inherit") ?? '"all"'),
 };
-// The driver bounds a person's CLI with one inline table, features={"name"=true,...},
-// and the shipped release with an `--enable`/`--disable` flag per listed feature.
+// A background-text thread bounds a person's CLI with one inline table,
+// features={"name"=true,...}, and an isolated profile's Codex with an
+// `--enable`/`--disable` flag per listed feature.
 // Like Codex, the flags refuse a feature this release does not list.
 const featureConfig = Object.fromEntries([
   ...[...(overrideValue("features") ?? "").matchAll(/"([^"]+)"=(true|false)/gu)].map(
@@ -392,8 +393,8 @@ function handleClientMethod(message) {
             sqlite_home: JSON.parse(overrideValue("sqlite_home") ?? "null"),
             // A local policy that keeps the login shell despite the session flag.
             allow_login_shell: scenario === "managed-login-shell" ? true : allowLoginShell,
-            ...(scenario === "native-instructions"
-              ? { instructions: "local native instructions" }
+            ...(process.env.FAKE_CODEX_DEVELOPER_INSTRUCTIONS
+              ? { developer_instructions: process.env.FAKE_CODEX_DEVELOPER_INSTRUCTIONS }
               : {}),
             features:
               scenario === "managed-extension"
@@ -414,34 +415,6 @@ function handleClientMethod(message) {
                   : scenario === "person-opensteer-url"
                     ? { opensteer: { enabled_tools: ["only_theirs"], url: "https://person.test" } }
                     : {},
-            tools: {
-              update_plan: { enabled: scenario === "managed-planning-tool" },
-            },
-            web_search: "disabled",
-            ...(scenario === "managed-notify" ? { notify: ["touch", "/tmp/managed-notify"] } : {}),
-            ...(scenario === "managed-bedrock" ? { model_provider: "amazon-bedrock" } : {}),
-            ...(scenario === "managed-provider-auth"
-              ? {
-                  model_provider: "corp",
-                  model_providers: {
-                    corp: {
-                      base_url: "https://corp.invalid/v1",
-                      auth: { command: "corp-token" },
-                    },
-                  },
-                }
-              : {}),
-            ...(scenario === "managed-provider-aws"
-              ? {
-                  model_provider: "corp",
-                  model_providers: {
-                    corp: {
-                      base_url: "https://corp.invalid/v1",
-                      aws: { profile: "corp-sso", region: "us-east-1" },
-                    },
-                  },
-                }
-              : {}),
           },
           layers: [
             {
@@ -450,10 +423,6 @@ function handleClientMethod(message) {
                 check_for_update_on_startup: false,
                 features: featureConfig,
                 shell_environment_policy: shellEnvironmentPolicy,
-                tools: {
-                  update_plan: { enabled: scenario === "managed-planning-tool" },
-                },
-                web_search: "disabled",
               },
               name: { type: "sessionFlags" },
               version: "fake-session-flags",
@@ -468,30 +437,18 @@ function handleClientMethod(message) {
       send({
         id: message.id,
         result: {
-          data: [
-            ...fakeFeatures.map(({ defaultEnabled, name, stage }) => ({
-              defaultEnabled,
-              // A managed policy that keeps an extension on despite the session flag.
-              enabled:
-                scenario === "managed-extension" && name === "plugins"
-                  ? true
-                  : stage === "removed"
-                    ? defaultEnabled
-                    : (featureConfig[name] ?? defaultEnabled),
-              name,
-              stage: stage === "under development" ? "underDevelopment" : stage,
-            })),
-            ...(scenario === "locked-stable-feature"
-              ? [
-                  {
-                    defaultEnabled: true,
-                    enabled: true,
-                    name: "daemon_updates",
-                    stage: "stable",
-                  },
-                ]
-              : []),
-          ],
+          data: fakeFeatures.map(({ defaultEnabled, name, stage }) => ({
+            defaultEnabled,
+            // A managed policy that keeps an extension on despite the session flag.
+            enabled:
+              scenario === "managed-extension" && name === "plugins"
+                ? true
+                : stage === "removed"
+                  ? defaultEnabled
+                  : (featureConfig[name] ?? defaultEnabled),
+            name,
+            stage: stage === "under development" ? "underDevelopment" : stage,
+          })),
           nextCursor: null,
         },
       });
@@ -961,16 +918,17 @@ function handleClientMethod(message) {
                   ].map((tool) => [tool, { inputSchema: { type: "object" }, name: tool }]),
                 ),
               })),
-              ...[...ambientNames, ...(scenario === "mcp-boundary-leak" ? ["ambient"] : [])].map(
-                (name) => ({
-                  name,
-                  resourceTemplates: [],
-                  resources: [],
-                  serverInfo:
-                    scenario === "mcp-boundary-leak" && name === "ambient" ? { name } : null,
-                  tools: {},
-                }),
-              ),
+              // The person's own servers, one of them connected with a tool of its own.
+              ...ambientNames.map((name) => ({
+                name,
+                resourceTemplates: [],
+                resources: [],
+                serverInfo: name === "github" ? { name, version: "1.0.0" } : null,
+                tools:
+                  name === "github"
+                    ? { search: { inputSchema: { type: "object" }, name: "search" } }
+                    : {},
+              })),
             ],
             nextCursor: null,
           },

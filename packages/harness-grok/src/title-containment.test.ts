@@ -204,32 +204,6 @@ process.stdout.write("Contained title\\n");
     expect(await stat(observed.home).catch(() => undefined)).toBeUndefined();
   });
 
-  it("refuses a non-personal anyone-chat task before Grok starts", async () => {
-    const root = await temporaryDirectory();
-    const workspace = join(root, "workspace");
-    await mkdir(workspace);
-    const context = {
-      ...sessionContext(root, workspace, { PATH: process.env.PATH ?? "" }),
-      personalContext: false,
-      personLineage: false,
-    };
-    const adapter = await new GrokHarnessDriver({ executable: join(root, "no-grok") }).create({
-      config: {},
-      instanceId: context.harnessInstanceId,
-      sourceId: "xai",
-    });
-    try {
-      await expect(adapter.startSession(context)).rejects.toMatchObject({
-        code: "forbidden",
-        message: "This engine is not available for this task.",
-        ownerMessage:
-          "Grok starts with your own Grok settings, so it cannot run in chats where anyone can write.",
-      });
-    } finally {
-      await adapter.close();
-    }
-  });
-
   it("keeps the native session reference on a session that can name its Thread", async () => {
     const root = await temporaryDirectory();
     const workspace = join(root, "workspace");
@@ -544,7 +518,7 @@ function sessionContext(
       tools: ["opensteer_task_read", "plugin_call", "computer_use"],
       toolsRevision: "test-tools-v1",
       instructions: "Host Opensteer instructions",
-      skills: ["opensteer:tasks"],
+      skills: ["opensteer:plugins"],
       token: "agent",
       url: "https://host/mcp",
     },

@@ -658,9 +658,6 @@ describe("registered ACP agents", () => {
       try {
         expect(adapter).not.toHaveProperty("workerLaunch");
         expect(adapter).not.toHaveProperty("workerEngine");
-        await expect(
-          adapter.startSession({ ...run, personalContext: false }),
-        ).rejects.toMatchObject({ code: "forbidden" });
         const session = await adapter.startSession(run);
         const events: HarnessEvent[] = [];
         const observe = (async () => {

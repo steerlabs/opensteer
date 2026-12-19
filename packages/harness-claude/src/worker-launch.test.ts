@@ -176,6 +176,11 @@ it("relays a subscription from the computer and has the computer's own Claude re
         // The computer's own Claude never updates itself during a renewal.
         DISABLE_AUTOUPDATER: "1",
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        // A renewal is Opensteer's own start, not the person's agent at work.
+        CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+        CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1",
+        CLAUDE_CODE_DISABLE_WORKFLOWS: "1",
+        ENABLE_CLAUDEAI_MCP_SERVERS: "false",
       });
       expect(JSON.stringify(options)).not.toContain("secret");
       // A second request while it runs joins it rather than starting another.

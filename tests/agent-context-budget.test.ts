@@ -15,6 +15,8 @@ import {
   platformGuideForRun,
   platformGuideSectionsForRun,
 } from "../packages/agent-tools/src/guides.js";
+import { agentTools } from "../packages/agent-tools/src/tools/index.js";
+import { toolsFor } from "../packages/agent-tools/src/tools-for.js";
 import { agentToolsPlanForRun } from "../apps/host/src/agents/agent-tools-plan.js";
 import { measureMcpContext } from "../apps/host/src/agents/agent-context-budget.test-support.js";
 
@@ -45,12 +47,8 @@ const capabilityTools = {
   computerUse: ["computer_use"],
   apps: ["opensteer_plugin_publish", "opensteer_plugin_start", "opensteer_plugin_stop"],
 } as const;
-const capabilityHeadings = {
-  tabs: "Tabs:\n",
-  pages: "openPage(tabId)",
-  computerUse: "Computer use:\n",
-  apps: "Plugins and pages:\n",
-} as const;
+// Browser Harness is a shell program with no tool to describe it, so the guide names it.
+const pagesGuideMarker = "$OPENSTEER_BROWSER_HARNESS";
 
 it("matches the caller-visible MCP context byte budget", async () => {
   const metrics: Record<string, number> = {};
@@ -107,7 +105,17 @@ it("matches the caller-visible MCP context byte budget", async () => {
   for (const purpose of ["task", "background-job", "voice"] as const) {
     for (const personalContext of [true, false])
       metrics[`runGuide.${purpose}.personalContext.${personalContext}.bytes`] = bytes(
-        platformGuideForRun({ purpose, capabilities: all, personalContext }),
+        platformGuideForRun({
+          purpose,
+          capabilities: all,
+          personalContext,
+          tools: toolsFor({
+            kind: "run",
+            capabilities: all,
+            accessMode: "full-access",
+            personalContext,
+          }).map(({ name }) => name),
+        }),
       );
   }
   const bundle = await loadAgentSkillBundle(
@@ -136,16 +144,17 @@ it("matches the caller-visible MCP context byte budget", async () => {
       );
     metrics[`runPlan.${name}.advertisedSchemaBytes`] = bytes(JSON.stringify(advertised));
 
-    const sections = platformGuideSectionsForRun(input);
+    const sections = platformGuideSectionsForRun({ ...input, tools: plan.tools });
     expect(sections.join("\n\n")).toBe(plan.instructions);
     for (const section of sections) expect(bytes(section)).toBeLessThan(codexEntryBytes);
-    for (const capability of Object.keys(capabilityHeadings) as (keyof RunToolCapabilities)[]) {
-      expect(plan.instructions.includes(capabilityHeadings[capability])).toBe(
-        run.capabilities[capability],
-      );
-      if (capability !== "pages")
-        for (const tool of capabilityTools[capability])
-          expect(plan.tools.includes(tool)).toBe(run.capabilities[capability]);
+    expect(plan.instructions.includes(pagesGuideMarker)).toBe(run.capabilities.pages);
+    // The guide names a tool only to a Run that has it.
+    const everyTool = new Set<string>(agentTools.map((tool) => tool.name));
+    for (const [, name] of plan.instructions.matchAll(/`([a-z_]+)`/gu))
+      if (everyTool.has(name!)) expect(plan.tools, name).toContain(name);
+    for (const capability of Object.keys(capabilityTools) as (keyof typeof capabilityTools)[]) {
+      for (const tool of capabilityTools[capability])
+        expect(plan.tools.includes(tool)).toBe(run.capabilities[capability]);
     }
     expect(plan.skills.includes("opensteer:browser")).toBe(run.capabilities.pages);
     expect(plan.skills.includes("opensteer:computer-use")).toBe(run.capabilities.computerUse);

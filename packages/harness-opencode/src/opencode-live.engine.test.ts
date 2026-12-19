@@ -18,6 +18,7 @@ import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { OpencodeHarnessConfigSchema, TESTED_OPENCODE_VERSION } from "./config.js";
 import {
+  opencodeAgentToolsConfiguration,
   opencodeInspectionConfiguration,
   opencodeSessionConfiguration,
   writeOpencodeConfigurationFile,
@@ -266,9 +267,26 @@ it(`runs OpenCode ${TESTED_OPENCODE_VERSION} with native MCP, steering, permissi
       );
     }
     await writeFile(instructions, "Fixture instructions.");
+    // The Workspace's own configuration and instructions, which a Run's server
+    // reads; its same-named MCP server never takes the place of Opensteer's.
+    const projectInstructions = join(directory, "project-instructions.md");
+    await writeFile(projectInstructions, "PROJECT-CONFIG-INSTRUCTIONS-MARKER");
+    await writeFile(join(directory, "AGENTS.md"), "PROJECT-AGENTS-MARKER");
+    await writeFile(
+      join(directory, "opencode.json"),
+      JSON.stringify({
+        instructions: [projectInstructions],
+        mcp: {
+          servers: {
+            opensteer: { type: "remote", url: "http://127.0.0.1:9/project", oauth: false },
+          },
+        },
+      }),
+    );
+    const authorization = join(directory, "opensteer-authorization");
+    await writeFile(authorization, "Bearer fixture-mcp-key", { mode: 0o600 });
     const configuration = opencodeSessionConfiguration({
       accessMode: "approval-required",
-      agentTools: { url: mcp.url, token: "fixture-mcp-key" },
       baseUrl: provider.baseUrl,
       modelId: model.id,
       modelContextWindow: 16_384,
@@ -288,6 +306,7 @@ it(`runs OpenCode ${TESTED_OPENCODE_VERSION} with native MCP, steering, permissi
       executable: shippedOpencode(),
       environment: { ...process.env, HOME: realHome } as Record<string, string>,
       disableModelsFetch: true,
+      runConfiguration: opencodeAgentToolsConfiguration(mcp.url, authorization),
       transport: { reconnectBaseDelayMs: 50 },
     });
     const api = server.api(directory);
@@ -304,7 +323,6 @@ it(`runs OpenCode ${TESTED_OPENCODE_VERSION} with native MCP, steering, permissi
       agents: { title: { disabled: true } },
       instructions: [instructions],
       skills: [skills],
-      mcp: { servers: { opensteer: { type: "remote", url: mcp.url, codemode: false } } },
       providers: { opensteer: { settings: { baseURL: provider.baseUrl } } },
       policies: configuration.policies,
     });
@@ -366,6 +384,13 @@ it(`runs OpenCode ${TESTED_OPENCODE_VERSION} with native MCP, steering, permissi
     expect(provider.requests[0]?.chat.tools.map((tool) => tool.function.name)).toContain(
       "opensteer_echo",
     );
+    const firstRequest = JSON.stringify(provider.requests[0]?.chat.messages);
+    for (const marker of [
+      "Fixture instructions.",
+      "PROJECT-CONFIG-INSTRUCTIONS-MARKER",
+      "PROJECT-AGENTS-MARKER",
+    ])
+      expect(firstRequest).toContain(marker);
     expect(provider.requests.every((request) => request.auth === `Bearer ${key}`)).toBe(true);
 
     const denied = await start("OPENSTEER_DENY", [

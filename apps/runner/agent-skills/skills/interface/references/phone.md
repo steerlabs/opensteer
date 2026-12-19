@@ -76,9 +76,9 @@ nothing: the ask reaches the person on its own.
 A tree reaches only its own plugin (a screen can combine plugins), within 128 KiB and 500
 elements.
 
-Voice can open the current sidebar's labelled `screen` and `page` destinations. Give each
-one a short, distinct title or accessibility label safe to share with the agent. The app
-refreshes these choices with the tree. Long-press menus, external links, plugin calls and
+Voice can open the current sidebar's labelled `screen` and `page` destinations, using each
+one's title or accessibility label, which is shared with the agent. The app refreshes these
+choices with the tree. Long-press menus, external links, plugin calls and
 forms stay with the person.
 
 The phone reads the tree when first shown, on `ctx.opensteer.changed()`, when the plugin is turned
@@ -88,8 +88,7 @@ the answer would change. It keeps the last tree meanwhile and while the Home is 
 the tool can't be read (plugin Off or gone, not a read, failed, timed out, no `tree`) it draws the
 standard sidebar with one quiet line saying why.
 
-The tree is plain JSON, so build it however reads best: object literals, small helper functions,
-or JSX with a tiny runtime of your own: a `.tsx` file starting with
+The tree is plain JSON. JSX works with a tiny runtime of your own: a `.tsx` file starting with
 `/** @jsxImportSource ./phone */`, and a `phone/jsx-runtime.ts` exporting `jsx` and `jsxs` as
 `(type, props) => (typeof type === "function" ? type(props) : { type, ...props })`, `Fragment`
 as `(props) => props.children`, and `const Row = "Row"` and so on for the element names.
@@ -141,7 +140,7 @@ page can't.
 
 ## Stage a sidebar
 
-A plugin's output is live. For changes to the current sidebar, use a separate plugin or new read tool that leaves the existing sidebar unchanged until the person switches. Keep older tools working for rollback.
+A plugin's output is live, so a change to the current sidebar goes in a separate plugin or a new read tool, leaving the existing sidebar unchanged until the person switches; older tools must keep working for rollback.
 
 Call `opensteer_command` with `type: "ui.publish"`, `platform: "mobile"`, `activate: false` and the folder's `path`
 in Agent home (`ui/phone`). The Home checks `layout.json` (at most 16 KiB), calls the sidebar tool

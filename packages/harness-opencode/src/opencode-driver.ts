@@ -15,7 +15,6 @@ import {
   type ThreadAccessMode,
 } from "@opensteer/core";
 import {
-  assertEngineMayRun,
   assertFreshProviderSessionContext,
   compatibleEndpointFailureDetail,
   CompatibleEndpointHttpError,
@@ -101,6 +100,8 @@ const opencodeHarnessCapabilities: HarnessCapabilities = Object.freeze({
   // OpenCode hands an MCP tool result's content straight to the AI SDK, so an
   // image content block reaches the model as an image.
   mcpImageContent: true,
+  // A Run's server reads `AGENTS.md` (or `CLAUDE.md`) from the Workspace up to its project root.
+  readsWorkingFolderInstructions: true,
   resume: true,
   steering: true,
   toolCalls: true,
@@ -491,7 +492,6 @@ class OpencodeHarnessAdapter implements HarnessAdapter {
 
   async startSession(context: HarnessSessionContext): Promise<HarnessSession> {
     this.#sessions.assertOpen();
-    assertEngineMayRun("opencode", context);
     assertFreshProviderSessionContext(context);
     // OpenCode mints the session id, so the reference is only known once the
     // server has answered.
@@ -503,7 +503,6 @@ class OpencodeHarnessAdapter implements HarnessAdapter {
     context: HarnessSessionContext,
   ): Promise<HarnessSession> {
     this.#sessions.assertOpen();
-    assertEngineMayRun("opencode", context);
     const reference = validateProviderReference(providerSessionReference);
     return this.#sessions.open(reference, () => this.#open(context, { reference, type: "resume" }));
   }

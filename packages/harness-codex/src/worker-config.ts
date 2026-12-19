@@ -1,120 +1,28 @@
-import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
-import { createHash } from "node:crypto";
-import { link, lstat, readFile, realpath, rm, stat, symlink } from "node:fs/promises";
-import { linkNames } from "./directory-links.js";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
-import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
-import { z } from "zod";
 
 /**
- * Result of checking whether Opensteer can build a clean, Opensteer-owned
- * `CODEX_HOME` for a task that is not the person's own.
- */
-export type CodexOthersHomeCheck =
-  | { readonly ok: true; readonly mode: "isolated" }
-  | {
-      readonly ok: true;
-      readonly mode: "ambient";
-      readonly authPath: string;
-      readonly configTomlText: string;
-      readonly sourceHome: string;
-    }
-  | { readonly ok: false; readonly message: string };
-
-/**
- * The person's ambient Codex home from the process environment. Never falls
- * back to `os.homedir()` when no home variable is supplied, so tests and callers
- * with an absent or partial environment fail closed instead of reading the host's `~/.codex`.
- */
-export function codexAmbientHome(
-  environment?: Readonly<Record<string, string>>,
-): string | undefined {
-  const configured = environment?.CODEX_HOME?.trim();
-  if (configured) return configured;
-  const home =
-    environment?.HOME?.trim() ||
-    (process.platform === "win32"
-      ? environment?.USERPROFILE?.trim() ||
-        (environment?.HOMEDRIVE && environment?.HOMEPATH
-          ? `${environment.HOMEDRIVE}${environment.HOMEPATH}`.trim()
-          : undefined)
-      : undefined);
-  if (home) return join(home, ".codex");
-  return undefined;
-}
-
-/**
- * Decides whether Codex can run a task that is not the person's own from an
- * Opensteer-owned `CODEX_HOME` that shares their file login.
+ * The `config.toml` a worker's Codex starts with on an ambient profile: only
+ * the settings of the person's own that reach and sign in to their model
+ * provider. A worker runs on another filesystem, so the person's rules, hooks,
+ * notify commands, instructions, agents, trusted folders, MCP servers, skills,
+ * features and sandbox settings are left out.
  *
- * Codex 0.162.0 writes `auth.json` in place through a symbolic link on both
- * login and OAuth token refresh (`FileAuthStorage::save`), while its keyring
- * stores key credentials by a hash of `CODEX_HOME.canonicalize()`. So another
- * home can share a file login, never a keyring login.
+ * Undefined, and the Run stays on the computer, when the person's
+ * `config.toml` cannot be read, keeps the sign-in outside a file, or reaches
+ * the active provider through a local credential program.
  */
-export function checkCodexOthersHome(context: {
-  readonly environment?: Readonly<Record<string, string>>;
-  readonly providerState?: { readonly kind: "ambient" | "isolated" };
-}): CodexOthersHomeCheck {
-  if (context.providerState?.kind === "isolated") {
-    return { ok: true, mode: "isolated" };
-  }
-  const sourceHome = codexAmbientHome(context.environment);
-  if (!sourceHome) {
-    return {
-      ok: false,
-      message:
-        'Codex has no file login (auth.json) Opensteer can locate, so it runs only tasks you started yourself. Sign in with codex login (with cli_auth_credentials_store = "file") to allow Codex on tasks a connected agent or chat started.',
-    };
-  }
-  let parsedConfig: Record<string, unknown> = {};
-  const configPath = join(sourceHome, "config.toml");
+export async function codexWorkerConfigToml(codexHome: string): Promise<string | undefined> {
+  let parsed: Record<string, unknown> = {};
   try {
-    const raw = readFileSync(configPath, "utf8");
-    parsedConfig = parseCodexConfigToml(raw);
+    parsed = parseToml(await readFile(join(codexHome, "config.toml"), "utf8"));
   } catch (error) {
-    if (nodeErrorCode(error) !== "ENOENT") {
-      return {
-        ok: false,
-        message:
-          "Opensteer could not read your Codex config.toml to build a separate Codex home for tasks a connected agent or chat started. Fix your Codex config.toml or run this task on another engine.",
-      };
-    }
+    if (nodeErrorCode(error) !== "ENOENT") return undefined;
   }
-  const extracted = extractCodexModelConfig(parsedConfig);
-  if (!extracted.ok) return extracted;
-
-  const authPath = join(sourceHome, "auth.json");
-  let hasFileLogin = false;
-  try {
-    hasFileLogin = statSync(authPath).isFile();
-  } catch (error) {
-    if (nodeErrorCode(error) !== "ENOENT") {
-      return {
-        ok: false,
-        message:
-          "Opensteer could not read your Codex auth.json to share your sign-in for tasks a connected agent or chat started.",
-      };
-    }
-  }
-  if (!hasFileLogin) {
-    return {
-      ok: false,
-      message:
-        extracted.storeMode === "auto"
-          ? 'Codex has no auth.json file in your Codex home (your sign-in may be in your system keyring). Set cli_auth_credentials_store = "file" in your Codex config.toml and run codex login again to allow Codex on tasks a connected agent or chat started.'
-          : 'Codex has no file login (auth.json) in your Codex home, so Opensteer cannot share your sign-in into a separate Codex home for tasks a connected agent or chat started. Sign in with codex login (with cli_auth_credentials_store = "file") to allow Codex on those tasks.',
-    };
-  }
-  return {
-    ok: true,
-    mode: "ambient",
-    authPath,
-    configTomlText: serializeCodexOthersConfigToml(extracted.modelConfig),
-    sourceHome,
-  };
+  const config = codexModelConfig(parsed);
+  return config && serializeCodexModelConfig(config);
 }
 
 interface CodexModelConfig {
@@ -158,17 +66,9 @@ const safeProviderStringMapKeys = ["query_params", "http_headers", "env_http_hea
 const builtInBedrockProviderIds = new Set(["amazon-bedrock", "amazon-bedrock-runtime"]);
 const amazonBedrockProviderNames = new Set(["Amazon Bedrock", "Amazon Bedrock Runtime"]);
 
-function isAmazonBedrockProvider(
-  providerId: string,
-  provider?: Readonly<Record<string, unknown>>,
-): boolean {
-  if (builtInBedrockProviderIds.has(providerId)) return true;
-  return typeof provider?.name === "string" && amazonBedrockProviderNames.has(provider.name);
-}
-
 /**
- * Returns a refusal reason when a Codex model provider can execute a local
- * program to obtain credentials:
+ * Whether a Codex model provider can execute a local program to obtain
+ * credentials:
  * - `model_providers.<id>.auth` (`codex-rs/login/src/auth/external_bearer.rs`)
  * - `model_providers.<id>.aws.credential_export`
  *   (`codex-rs/model-provider/src/amazon_bedrock/credential_export.rs`)
@@ -180,65 +80,14 @@ function isAmazonBedrockProvider(
  *   which load `~/.aws/config` via the AWS SDK credential chain and can invoke
  *   `credential_process` or an AWS SSO helper.
  */
-function providerCredentialProgramRefusal(
+function runsCredentialProgram(
   providerId: string,
   provider?: Readonly<Record<string, unknown>>,
-): string | undefined {
-  if (provider?.auth !== undefined && provider?.auth !== null) {
-    return "Your Codex model provider runs a local command to sign in, which Opensteer does not run for tasks a connected agent or chat started.";
-  }
-  if (
-    (provider?.aws !== undefined && provider?.aws !== null) ||
-    isAmazonBedrockProvider(providerId, provider)
-  ) {
-    return "Your Codex model provider uses AWS credentials (which can run a local credential command or SSO helper from your AWS configuration), which Opensteer does not run for tasks a connected agent or chat started.";
-  }
-  return undefined;
-}
-
-/**
- * Checks Codex's merged effective configuration (returned by `config/read` in
- * stripped mode) so settings inherited from system or managed layers (such as
- * `/etc/codex/config.toml`, MDM, or enterprise-managed bundles) cannot bypass
- * Opensteer's per-user home isolation.
- */
-export function checkCodexEffectiveConfig(
-  effective: Readonly<Record<string, unknown>>,
-): { readonly ok: true } | { readonly ok: false; readonly message: string } {
-  const notify = effective.notify;
-  const hasNotify = Array.isArray(notify)
-    ? notify.length > 0
-    : typeof notify === "string"
-      ? notify.trim().length > 0
-      : notify !== undefined && notify !== null && notify !== false;
-  if (hasNotify) {
-    return {
-      ok: false,
-      message:
-        "Your Codex configuration sets a notify command (for example in system or managed configuration), which Opensteer does not run for tasks a connected agent or chat started.",
-    };
-  }
-  const profileTable =
-    typeof effective.profile === "string" &&
-    isRecord(effective.profiles) &&
-    isRecord(effective.profiles[effective.profile])
-      ? (effective.profiles[effective.profile] as Record<string, unknown>)
-      : undefined;
-  const activeProviderId =
-    typeof profileTable?.model_provider === "string"
-      ? profileTable.model_provider
-      : typeof effective.model_provider === "string"
-        ? effective.model_provider
-        : "openai";
-  const rawProvider =
-    isRecord(effective.model_providers) && isRecord(effective.model_providers[activeProviderId])
-      ? (effective.model_providers[activeProviderId] as Record<string, unknown>)
-      : undefined;
-  const refusal = providerCredentialProgramRefusal(activeProviderId, rawProvider);
-  if (refusal) {
-    return { ok: false, message: refusal };
-  }
-  return { ok: true };
+): boolean {
+  if (provider?.auth !== undefined && provider?.auth !== null) return true;
+  if (provider?.aws !== undefined && provider?.aws !== null) return true;
+  if (builtInBedrockProviderIds.has(providerId)) return true;
+  return typeof provider?.name === "string" && amazonBedrockProviderNames.has(provider.name);
 }
 
 function sanitizeSafeTomlObject(value: unknown): Record<string, TomlValue> | undefined {
@@ -264,37 +113,10 @@ function sanitizeStringMap(value: unknown): Record<string, string> | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-/**
- * Extracts ONLY the settings Codex needs to reach and sign in to its model
- * provider. Every personal rule, hook, notify command, instruction, agent,
- * project trust entry, MCP server, skill, feature or sandbox setting is left out.
- */
-export function extractCodexModelConfig(parsed: Record<string, unknown>):
-  | {
-      readonly ok: true;
-      readonly storeMode: "file" | "auto";
-      readonly modelConfig: CodexModelConfig;
-    }
-  | { readonly ok: false; readonly message: string } {
-  const rawStore = parsed.cli_auth_credentials_store;
-  let storeMode: "file" | "auto" = "file";
-  if (rawStore !== undefined) {
-    if (rawStore === "file" || rawStore === "auto") {
-      storeMode = rawStore;
-    } else if (rawStore === "keyring") {
-      return {
-        ok: false,
-        message:
-          'Codex stores your sign-in in your system keyring, which Opensteer cannot share into a separate Codex home for tasks a connected agent or chat started. Set cli_auth_credentials_store = "file" in your Codex config.toml and run codex login again to allow Codex on those tasks.',
-      };
-    } else {
-      return {
-        ok: false,
-        message:
-          'Codex is not configured to store its sign-in in a file, so Opensteer cannot share it into a separate Codex home for tasks a connected agent or chat started. Set cli_auth_credentials_store = "file" in your Codex config.toml and run codex login again to allow Codex on those tasks.',
-      };
-    }
-  }
+/** The reach-the-model settings of a parsed `config.toml`, or undefined when a worker cannot use them. */
+function codexModelConfig(parsed: Record<string, unknown>): CodexModelConfig | undefined {
+  const store = parsed.cli_auth_credentials_store;
+  if (store !== undefined && store !== "file" && store !== "auto") return undefined;
 
   const profileTable =
     typeof parsed.profile === "string" &&
@@ -325,19 +147,13 @@ export function extractCodexModelConfig(parsed: Record<string, unknown>):
         : undefined;
 
   const activeProviderId = model_provider ?? "openai";
-  const builtInRefusal = providerCredentialProgramRefusal(activeProviderId);
-  if (builtInRefusal) {
-    return { ok: false, message: builtInRefusal };
-  }
+  if (runsCredentialProgram(activeProviderId)) return undefined;
   const model_providers: Record<string, Record<string, TomlValue>> = {};
   if (isRecord(parsed.model_providers)) {
     for (const [providerId, rawProvider] of Object.entries(parsed.model_providers)) {
       if (!isRecord(rawProvider)) continue;
-      const refusal = providerCredentialProgramRefusal(providerId, rawProvider);
-      if (refusal) {
-        if (providerId === activeProviderId) {
-          return { ok: false, message: refusal };
-        }
+      if (runsCredentialProgram(providerId, rawProvider)) {
+        if (providerId === activeProviderId) return undefined;
         continue;
       }
       const clean: Record<string, TomlValue> = {};
@@ -362,17 +178,13 @@ export function extractCodexModelConfig(parsed: Record<string, unknown>):
   }
 
   return {
-    ok: true,
-    storeMode,
-    modelConfig: {
-      ...(model_provider !== undefined ? { model_provider } : {}),
-      ...(openai_base_url !== undefined ? { openai_base_url } : {}),
-      ...(chatgpt_base_url !== undefined ? { chatgpt_base_url } : {}),
-      ...(forced_chatgpt_workspace_id !== undefined ? { forced_chatgpt_workspace_id } : {}),
-      ...(forced_login_method !== undefined ? { forced_login_method } : {}),
-      ...(oss_provider !== undefined ? { oss_provider } : {}),
-      model_providers,
-    },
+    ...(model_provider !== undefined ? { model_provider } : {}),
+    ...(openai_base_url !== undefined ? { openai_base_url } : {}),
+    ...(chatgpt_base_url !== undefined ? { chatgpt_base_url } : {}),
+    ...(forced_chatgpt_workspace_id !== undefined ? { forced_chatgpt_workspace_id } : {}),
+    ...(forced_login_method !== undefined ? { forced_login_method } : {}),
+    ...(oss_provider !== undefined ? { oss_provider } : {}),
+    model_providers,
   };
 }
 
@@ -394,7 +206,7 @@ function formatTomlValue(value: TomlValue): string {
   return `{ ${entries.join(", ")} }`;
 }
 
-export function serializeCodexOthersConfigToml(config: CodexModelConfig): string {
+function serializeCodexModelConfig(config: CodexModelConfig): string {
   const lines: string[] = ['cli_auth_credentials_store = "file"'];
   if (config.model_provider !== undefined) {
     lines.push(`model_provider = ${JSON.stringify(config.model_provider)}`);
@@ -432,7 +244,7 @@ export function serializeCodexOthersConfigToml(config: CodexModelConfig): string
  * single- and multi-line strings, arrays, inline tables, numbers, booleans,
  * comments, and RFC 3339 date/time literals as strings).
  */
-export function parseCodexConfigToml(source: string): Record<string, unknown> {
+function parseToml(source: string): Record<string, unknown> {
   const input = source.charCodeAt(0) === 0xfeff ? source.slice(1) : source;
   let index = 0;
   const length = input.length;
@@ -823,141 +635,4 @@ export function parseCodexConfigToml(source: string): Record<string, unknown> {
   }
 
   return root;
-}
-
-/**
- * Codex and Pi both refresh their file login in place. A hard link shares those
- * writes on NTFS without requiring the file-symlink privilege. Across volumes,
- * publish a changed copy only while the original login is still current.
- */
-export class ManagedAuthFile {
-  sync?: () => Promise<void>;
-
-  async share(source: string, destination: string): Promise<void> {
-    const existing = await lstat(destination, { bigint: true }).catch((error: unknown) => {
-      if (nodeErrorCode(error) !== "ENOENT") throw error;
-      return undefined;
-    });
-    if (existing) {
-      if (existing.isSymbolicLink() && (await linkNames(destination, source))) return;
-      if (existing.isFile()) {
-        const original = await stat(source, { bigint: true });
-        if (existing.ino !== 0n && existing.dev === original.dev && existing.ino === original.ino)
-          return;
-      }
-      await rm(destination, { force: true, recursive: true });
-    }
-    if (process.platform !== "win32") {
-      try {
-        await symlink(source, destination);
-        return;
-      } catch (error) {
-        const code = nodeErrorCode(error);
-        if (code === "EEXIST" && (await linkNames(destination, source))) return;
-        if (code !== "EPERM" && code !== "ENOTSUP") throw error;
-      }
-    }
-
-    const original = await realpath(source);
-    try {
-      await link(original, destination);
-      return;
-    } catch (error) {
-      if (!["EXDEV", "EPERM", "EACCES", "ENOTSUP", "ENOSYS"].includes(nodeErrorCode(error) ?? ""))
-        throw error;
-    }
-
-    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-    const initial = await readFile(original, "utf8");
-    await replacePrivateFileAtomically(destination, initial);
-    let baseline = hash(initial);
-    const changed = new Error("The original file login changed");
-    this.sync = async () => {
-      if (!(await lstat(destination)).isFile())
-        throw new Error("Expected a regular auth.json file");
-      const text = await readFile(destination, "utf8");
-      const next = hash(text);
-      if (next === baseline) return;
-      try {
-        if (!isRecord(JSON.parse(text.replace(/^\uFEFF/u, "")))) throw new Error();
-      } catch {
-        throw new Error("The refreshed auth.json is incomplete");
-      }
-      try {
-        await replacePrivateFileAtomically(original, text, async () => {
-          if (hash(await readFile(original, "utf8")) !== baseline) throw changed;
-        });
-        baseline = next;
-      } catch (error) {
-        // A separate refresh, sign-in or logout wins over a stale managed home.
-        if (error !== changed && nodeErrorCode(error) !== "ENOENT") throw error;
-      }
-    };
-  }
-}
-
-const codexCommandHook = z.looseObject({
-  type: z.literal("command"),
-  command: z.string().regex(/\S/u),
-  timeout: z.number().int().positive().optional(),
-});
-const codexPromptHook = z.looseObject({
-  type: z.literal("prompt"),
-  prompt: z.string().regex(/\S/u),
-  timeout: z.number().int().positive().optional(),
-});
-const codexHookHandler = z.union([codexCommandHook, codexPromptHook]);
-const codexHookGroupHeader = z.looseObject({
-  matcher: z.string().optional(),
-  hooks: z.array(z.unknown()),
-});
-const codexHooksRoot = z.object({
-  hooks: z.record(z.string(), z.unknown()),
-});
-const codexHookEventName = /^[A-Z][a-zA-Z]+$/u;
-
-/**
- * Only the workspace's event map may enter a thread config. Codex's bypass
- * also trusts home hooks, so any entry there (even a dangling link) rules it out.
- * Validates each handler independently so an empty event array or unsupported
- * handler type does not discard the rest of the workspace's hooks.
- */
-export async function readCodexWorkspaceHooks(
-  workspace: string,
-  managedHome: string,
-): Promise<Record<string, unknown> | undefined> {
-  const directory = join(workspace, ".codex");
-  const path = join(directory, "hooks.json");
-  try {
-    if (!(await lstat(directory)).isDirectory()) return;
-    const file = await lstat(path);
-    if (!file.isFile() || file.size > 1024 * 1024) return;
-    const root = codexHooksRoot.safeParse(JSON.parse(await readFile(path, "utf8")));
-    if (!root.success) return;
-    try {
-      await lstat(join(managedHome, "hooks.json"));
-      return;
-    } catch (error) {
-      if (nodeErrorCode(error) !== "ENOENT") return;
-    }
-    const validEvents: Record<string, unknown[]> = {};
-    for (const [event, rawGroups] of Object.entries(root.data.hooks)) {
-      if (!codexHookEventName.test(event) || !Array.isArray(rawGroups)) continue;
-      const groups: unknown[] = [];
-      for (const rawGroup of rawGroups) {
-        const parsedGroup = codexHookGroupHeader.safeParse(rawGroup);
-        if (!parsedGroup.success) continue;
-        const handlers = parsedGroup.data.hooks.flatMap((rawHandler) => {
-          const parsedHandler = codexHookHandler.safeParse(rawHandler);
-          return parsedHandler.success ? [parsedHandler.data] : [];
-        });
-        if (handlers.length === 0) continue;
-        groups.push({ ...parsedGroup.data, hooks: handlers });
-      }
-      if (groups.length > 0) validEvents[event] = groups;
-    }
-    return Object.keys(validEvents).length > 0 ? validEvents : undefined;
-  } catch {
-    return;
-  }
 }

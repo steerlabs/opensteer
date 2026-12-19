@@ -335,8 +335,14 @@ async function main() {
                 host?.close(),
                 engineClose?.(),
                 transcript.close(),
-                ...(root ? [rm(root, { recursive: true, force: true })] : []),
               ]);
+              // An engine still flushes its logs into the sample as its process exits.
+              if (root)
+                cleanup.push(
+                  ...(await Promise.allSettled([
+                    rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }),
+                  ])),
+                );
               const cleanupFailure = cleanup.find((result) => result.status === "rejected");
               if (cleanupFailure?.status === "rejected") {
                 complete = false;

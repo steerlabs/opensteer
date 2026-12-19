@@ -13,7 +13,6 @@ import {
   type HarnessModelDescriptor,
   resolveLightModel,
 } from "@opensteer/harness";
-import { claudeHookSettings } from "./workspace-hooks.js";
 import { ClaudeWorkflowNodes } from "./workflow-nodes.js";
 import {
   CLAUDE_WORKFLOW_TASK_TYPE,
@@ -46,7 +45,7 @@ import { ClaudeContextMeasurement } from "./context-measurement.js";
 import { mergeEnvironment } from "@opensteer/shared/userEnvironment";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { closeSync, constants, openSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
@@ -57,7 +56,6 @@ import {
   startup as anthropicStartup,
   type AccountInfo,
   type CanUseTool,
-  type HookCallbackMatcher,
   type ModelInfo,
   type Options,
   type PermissionMode,
@@ -150,7 +148,6 @@ import {
   type HarnessObservedConnection,
   type HarnessProviderState,
   type HarnessProviderStoreScope,
-  isolateEngineHome,
   profileHarnessProviderStoreScope,
   spawnSupervised,
   type HarnessInput,
@@ -169,84 +166,8 @@ import {
 
 const requiredRuntimeCapabilities = ["interrupt_receipt_v1", "interrupt_cancel_queued_v1"] as const;
 
-const claudeBuiltinTools = [
-  "AskUserQuestion",
-  "Edit",
-  "Glob",
-  "Grep",
-  "NotebookEdit",
-  "Read",
-  "Skill",
-  "ToolSearch",
-  "Write",
-] as const;
-/**
- * Claude Code's shell tools. On Windows it runs PowerShell beside Git Bash, or
- * instead of it when Git Bash is absent, and approval must gate both.
- */
-function claudeShellTools(platform: NodeJS.Platform = process.platform): readonly string[] {
-  return platform === "win32" ? ["Bash", "PowerShell"] : ["Bash"];
-}
-/** Asks the person before any shell tool runs, whatever Claude Code's own rules would allow. */
-export function claudeShellApprovalHook(
-  platform: NodeJS.Platform = process.platform,
-): HookCallbackMatcher {
-  return {
-    matcher: claudeShellTools(platform).join("|"),
-    hooks: [
-      async () => ({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse" as const,
-          permissionDecision: "ask" as const,
-          permissionDecisionReason: "Opensteer requires approval for shell commands",
-        },
-      }),
-    ],
-  };
-}
+/** The tools that start a subagent or workflow; `Task` is the subagent tool's older name. */
 const claudeDelegationTools = ["Agent", "Task", "Workflow"] as const;
-/** The subagent tool Claude Code runs in the foreground; `Task` is its older name. */
-const claudeSubagentTool = "Agent";
-/** Stops a background task, which runs on after its turn inside the same Run. */
-const claudeTaskStopTool = "TaskStop";
-
-function claudeKnownTools(platform: NodeJS.Platform = process.platform): ReadonlySet<string> {
-  return new Set<string>([
-    ...claudeBuiltinTools,
-    ...claudeShellTools(platform),
-    ...claudeDelegationTools,
-    claudeTaskStopTool,
-    backgroundWaitTool,
-  ]);
-}
-
-/**
- * Call-time approval guard for tools added by a newer Claude Code CLI or
- * enterprise policy: anything outside Opensteer's known built-in set and
- * `mcp__opensteer__*` asks the person instead of inheriting silent allow rules.
- */
-export function claudeUnknownToolApprovalHook(
-  platform: NodeJS.Platform = process.platform,
-): HookCallbackMatcher {
-  const known = claudeKnownTools(platform);
-  return {
-    hooks: [
-      async (input) => {
-        if (input.hook_event_name !== "PreToolUse") return {};
-        if (known.has(input.tool_name) || input.tool_name.startsWith("mcp__opensteer__")) {
-          return {};
-        }
-        return {
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse" as const,
-            permissionDecision: "ask" as const,
-            permissionDecisionReason: "Opensteer requires approval for unrecognized tools",
-          },
-        };
-      },
-    ],
-  };
-}
 /** How long a subagent's question waits for the report that names its subagent. */
 const startupTimeoutMs = 30_000;
 /** On a starved computer, ending a start early could lose the sign-in it is renewing. */
@@ -281,14 +202,26 @@ const claudeCommandTaskTypes: ReadonlySet<string> = new Set([
 ]);
 const localMcpServerName = "opensteer-local";
 const backgroundWaitTool = `mcp__${localMcpServerName}__background_wait`;
-const opensteerMcpServerNames = new Set(["opensteer", localMcpServerName]);
 const currentRunContextHeading = "Opensteer current Run context — computer inventory:";
-const claudeManagedBoundarySettings = Object.freeze({
+/**
+ * Model inspection, sign-in renewal, the worker engine check and background
+ * text are starts Opensteer makes for itself, not the person's agent at work:
+ * they run with none of the person's hooks, skills, connectors or remote
+ * control.
+ */
+const claudeUtilityManagedSettings = Object.freeze({
   disableAllHooks: true,
   disableBundledSkills: true,
   disableClaudeAiConnectors: true,
   disableRemoteControl: true,
 }) satisfies NonNullable<Options["managedSettings"]>;
+/** The environment half of `claudeUtilityManagedSettings`. */
+const claudeUtilityEnvironment = Object.freeze({
+  CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+  CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1",
+  CLAUDE_CODE_DISABLE_WORKFLOWS: "1",
+  ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+});
 
 const providerRouteFlags = [
   "CLAUDE_CODE_USE_ANTHROPIC_AWS",
@@ -529,22 +462,25 @@ interface ActiveTurn {
 }
 
 interface ClaudeSkillPlugin {
+  /** One synthetic plugin per namespace, each loaded as a session plugin. */
   readonly paths: readonly string[];
-  readonly skills: readonly string[];
-  readonly projectRoot: string;
+  /**
+   * A directory whose `.claude/skills` holds the loose skills. Claude Code
+   * loads the skills of every added directory under their bare names, beside
+   * the person's own.
+   */
+  readonly looseRoot?: string;
 }
 
-/**
- * Each real namespace gets a synthetic plugin. Loose skills live in a private
- * project config root so Claude exposes their bare names without ambient settings.
- * Claude retains skill paths across Runs of a provider session, so
- * the wrapper is rebuilt in place inside the deterministic per-Thread directory
- * the Runner supplies.
- */
 /**
  * Moves the SDK's inline `--mcp-config` document, which carries the tool
  * endpoints' secret, into a private file the flag names instead: any user can
  * read a process's arguments, but only its owner can read that file.
+ *
+ * The document also names the in-process server. Claude Code ranks a
+ * same-named server from the person's settings above an SDK server handed over
+ * at initialize, but ranks `--mcp-config` above both, so Opensteer's own
+ * servers win by name while every other server of the person's is untouched.
  */
 function privateMcpConfig(
   args: readonly string[],
@@ -556,6 +492,11 @@ function privateMcpConfig(
   if (inline === undefined || !inline.trimStart().startsWith("{")) {
     return { args: [...args], remove: () => undefined };
   }
+  const document = JSON.parse(inline) as { mcpServers?: Record<string, unknown> };
+  document.mcpServers = {
+    ...document.mcpServers,
+    [localMcpServerName]: { name: localMcpServerName, type: "sdk" },
+  };
   const path = prepared ?? join(directory, `mcp-config-${randomUUID()}.json`);
   const fd = openSync(
     path,
@@ -563,7 +504,7 @@ function privateMcpConfig(
     0o600,
   );
   try {
-    writeFileSync(fd, inline);
+    writeFileSync(fd, JSON.stringify(document));
   } finally {
     closeSync(fd);
   }
@@ -573,6 +514,14 @@ function privateMcpConfig(
   };
 }
 
+/**
+ * Lays out the Thread's selected skills the way Claude Code discovers them,
+ * in addition to the person's own: each namespace as a synthetic plugin, whose
+ * skills Claude names `namespace:skill`, and the loose skills in a directory
+ * added to the session, under their bare names. Claude retains skill paths
+ * across Runs of a provider session, so the layout is rebuilt in place inside
+ * the deterministic per-Thread directory the Runner supplies.
+ */
 async function synthesizeSkillPlugin(
   context: Pick<HarnessSessionContext, "skills" | "threadStateDirectory">,
 ): Promise<ClaudeSkillPlugin | undefined> {
@@ -581,12 +530,13 @@ async function synthesizeSkillPlugin(
   const root = join(context.threadStateDirectory, "claude-plugin");
   await rm(root, { force: true, recursive: true });
   const paths: string[] = [];
-  const projectRoot = join(root, "loose");
-  await mkdir(join(projectRoot, ".claude", "skills"), { recursive: true, mode: 0o700 });
+  let looseRoot: string | undefined;
   for (const namespace of new Set(selected.map((skill) => skill.plugin))) {
     if (namespace === null) {
+      looseRoot = join(root, "loose");
+      await mkdir(join(looseRoot, ".claude", "skills"), { recursive: true, mode: 0o700 });
       for (const skill of selected.filter((skill) => skill.plugin === null)) {
-        await linkDirectory(skill.path, join(projectRoot, ".claude", "skills", skill.localName));
+        await linkDirectory(skill.path, join(looseRoot, ".claude", "skills", skill.localName));
       }
       continue;
     }
@@ -603,7 +553,7 @@ async function synthesizeSkillPlugin(
     }
     paths.push(await realpath(path));
   }
-  return { paths, projectRoot, skills: selected.map((skill) => skill.fullName) };
+  return { paths, ...(looseRoot ? { looseRoot } : {}) };
 }
 
 /** Every Claude adapter runs with the same provider capabilities. */
@@ -657,7 +607,7 @@ function spawnClaudeAuthenticationProcess(
 /** A start of Claude that reads the account and runs nothing. */
 const claudeInspectionOptions = {
   disallowedTools: [...claudeDelegationTools],
-  managedSettings: claudeManagedBoundarySettings,
+  managedSettings: claudeUtilityManagedSettings,
   settings: { disableAllHooks: true },
   permissionMode: "default",
   persistSession: false,
@@ -1305,6 +1255,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
           config.provider,
           context.providerState,
         )),
+        ...claudeUtilityEnvironment,
         CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
       };
       const signInFile =
@@ -1571,7 +1522,10 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
       ...(skillPlugin
         ? {
             skillPlugin,
-            requiredDirectories: [skillPlugin.projectRoot, ...skillPlugin.paths],
+            requiredDirectories: [
+              ...(skillPlugin.looseRoot ? [skillPlugin.looseRoot] : []),
+              ...skillPlugin.paths,
+            ],
             requiredFiles: skillPlugin.paths.map((path) =>
               join(path, ".claude-plugin", "plugin.json"),
             ),
@@ -1604,9 +1558,9 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
           const options: Options = {
             abortController,
             cwd: directory,
-            env: environment,
+            env: { ...environment, ...claudeUtilityEnvironment },
             pathToClaudeCodeExecutable: this.#dependencies.executable,
-            managedSettings: claudeManagedBoundarySettings,
+            managedSettings: claudeUtilityManagedSettings,
             settings: { disableAllHooks: true },
             skills: [],
             plugins: [],
@@ -1787,7 +1741,6 @@ class ClaudeHarnessSession implements HarnessSession {
         input: ClaudeTurnInput;
         abort: AbortController;
         selection: ModelSelection;
-        hookDigest: string;
       }
     | undefined;
   #ledger: SDKResultMessage | undefined;
@@ -2288,11 +2241,6 @@ class ClaudeHarnessSession implements HarnessSession {
           throw new OpensteerError({ code: "bad_request", message: "Compaction seed is missing" });
         await this.#pushInput(active, seed, { prompt: "/compact", shouldQuery: true });
       } else await this.#pushTurnInputs(active, run.inputs, run, run.attachments);
-      const hookSettings = run.maintenance
-        ? { disableAllHooks: true }
-        : await claudeHookSettings(this.#context, this.#dependencies.nodeExecutable);
-      const hookDigest = createHash("sha256").update(JSON.stringify(hookSettings)).digest("hex");
-      if (this.#live && this.#live.hookDigest !== hookDigest) this.#closeQuery();
       await this.#applySelection();
       active.sawInit = this.#live !== undefined;
       active.usageBaseline = this.#ledger;
@@ -2333,15 +2281,9 @@ class ClaudeHarnessSession implements HarnessSession {
         }
       } else {
         const abort = new AbortController();
-        const options = this.#queryOptions(environment, abort, hookSettings);
+        const options = this.#queryOptions(environment, abort);
         const query = this.#dependencies.sdk.query({ options, prompt: active.input });
-        const live = {
-          query,
-          input: active.input,
-          abort,
-          hookDigest,
-          selection: this.#context.modelSelection,
-        };
+        const live = { query, input: active.input, abort, selection: this.#context.modelSelection };
         this.#live = live;
         void this.#readQuery(live);
       }
@@ -2552,7 +2494,6 @@ class ClaudeHarnessSession implements HarnessSession {
   #queryOptions(
     environment: Record<string, string | undefined>,
     abortController: AbortController,
-    hookSettings: Awaited<ReturnType<typeof claudeHookSettings>>,
   ): Omit<Options, "maxTurns" | "maxBudgetUsd"> {
     const access = claudeAccessModeConfiguration(this.#context.accessMode);
     const systemAppend = this.#systemPromptAppend();
@@ -2575,17 +2516,11 @@ class ClaudeHarnessSession implements HarnessSession {
               message: "No Run holds this session",
             });
       },
-      // Native safe-command rules can allow Bash before canUseTool is consulted.
-      // SDK hooks remain active while our settings suppress ordinary ambient hooks.
-      // Organization-managed policy and hooks can override these settings.
-      ...(this.#context.accessMode === "approval-required" ||
-      this.#context.accessMode === "auto-accept-edits"
-        ? { hooks: { PreToolUse: [claudeShellApprovalHook(), claudeUnknownToolApprovalHook()] } }
-        : {}),
       cwd: this.#context.workspacePath,
       additionalDirectories: [
         ...this.#context.writableRoots.filter((root) => root !== this.#context.workspacePath),
         ...(this.#context.attachmentDirectory ? [this.#context.attachmentDirectory] : []),
+        ...(this.#skillPlugin?.looseRoot ? [this.#skillPlugin.looseRoot] : []),
       ],
       env: {
         ...environment,
@@ -2597,7 +2532,8 @@ class ClaudeHarnessSession implements HarnessSession {
       title: "Opensteer",
       promptSuggestions: false,
       includePartialMessages: true,
-      managedSettings: claudeManagedBoundarySettings,
+      // Opensteer's two servers join the person's own; `privateMcpConfig`
+      // makes them win over same-named entries from the person's settings.
       mcpServers: {
         [localMcpServerName]: createSdkMcpServer({
           name: localMcpServerName,
@@ -2634,24 +2570,18 @@ class ClaudeHarnessSession implements HarnessSession {
             })),
           }
         : {}),
-      skills: this.#skillPlugin ? [...this.#skillPlugin.skills] : [],
       persistSession: true,
-      ...(this.#skillPlugin ? { projectConfigRoot: this.#skillPlugin.projectRoot } : {}),
-      settingSources: this.#skillPlugin ? ["project"] : [],
-      strictMcpConfig: true,
+      // Claude Code runs as the person installed it: their settings, hooks,
+      // instruction files, MCP servers, skills, plugins and full tool set. On a
+      // private profile `CLAUDE_CONFIG_DIR` is that profile's home, so "user"
+      // reads the profile's own settings.
+      settingSources: ["user", "project", "local"],
       systemPrompt: {
         append: systemAppend,
         excludeDynamicSections: true,
         preset: "claude_code",
         type: "preset",
       },
-      tools: [
-        ...claudeBuiltinTools,
-        ...claudeShellTools(),
-        claudeSubagentTool,
-        "Workflow",
-        claudeTaskStopTool,
-      ],
       stderr: (chunk) => this.#activeTurn?.stderr.append(chunk),
       // The Runner's containment and the process supervisor have to enclose the
       // whole harness process tree, and a custom spawn is the SDK's only seam
@@ -2700,7 +2630,8 @@ class ClaudeHarnessSession implements HarnessSession {
       // Flag settings are the Agent SDK's opt-in to fast mode; without one
       // Claude Code refuses it as `sdk_opt_in_required`.
       settings: {
-        ...hookSettings,
+        // A worker's workspace is on another filesystem, where hooks cannot run.
+        ...(this.#context.worker ? { disableAllHooks: true } : {}),
         ...(selectedOptions[claudeFastModeOptionId] === true ? { fastMode: true } : {}),
       },
     };
@@ -4041,29 +3972,7 @@ class ClaudeHarnessSession implements HarnessSession {
         `Claude Code loaded an MCP server named ${localMcpServerName} from ${local.source} settings in place of Opensteer's own`,
       );
     }
-    const unexpectedMcpServers = message.mcp_servers
-      .map(({ name }) => name)
-      .filter((name) => !opensteerMcpServerNames.has(name));
-    if (unexpectedMcpServers.length > 0) {
-      this.#markUnusable(
-        `Claude exposed MCP servers outside the Opensteer runtime boundary: ${unexpectedMcpServers.join(", ")}`,
-      );
-    }
-    const strictBoundary = isolateEngineHome(this.#context);
-    const knownTools = claudeKnownTools();
-    const unexpectedTools = message.tools.filter(
-      (name) => !knownTools.has(name) && !name.startsWith("mcp__opensteer__"),
-    );
-    if (unexpectedTools.length > 0) {
-      if (strictBoundary) {
-        this.#markUnusable(
-          `Claude exposed tools outside the Opensteer runtime boundary: ${unexpectedTools.join(", ")}`,
-        );
-      } else {
-        this.#log?.("warn", "claude.tools.unexpected", { tools: unexpectedTools.join(", ") });
-      }
-    }
-    // Other plugins belong to the CLI, but none may impersonate the skills
+    // The person's plugins are theirs, but none may stand in for the skills
     // supplied from this Thread's synthetic plugin directories.
     for (const path of this.#skillPlugin?.paths ?? []) {
       const name = basename(path);
@@ -4325,6 +4234,7 @@ async function claudeRenewal(
           cwd,
           env: {
             ...(await claudeProviderEnvironment(environment, "anthropic", providerState)),
+            ...claudeUtilityEnvironment,
             ...additions,
           },
           pathToClaudeCodeExecutable: copy,
@@ -4386,7 +4296,10 @@ const claudeOverridingEnvironment = [
 /** How long placing a Run waits for a renewal; the Runner allows three seconds in all. */
 const claudePlacementRenewalWaitMs = 2_000;
 
-/** An installed Claude, examined with the environment and managed settings its Runs get. */
+/**
+ * An installed Claude, examined with the environment its Runs get, in a start
+ * that loads nothing of the person's.
+ */
 export function claudeWorkerEngine(
   dependencies: ClaudeRenewalDependencies,
   installed: {
@@ -4418,7 +4331,7 @@ export function claudeWorkerEngine(
         ...(installed.renewalHoldMs ? { renewalHoldMs: installed.renewalHoldMs } : {}),
         sdk,
         runEnvironment: (supplied) => buildClaudeEnvironment(supplied, "anthropic"),
-        managedSettings: claudeManagedBoundarySettings,
+        managedSettings: claudeUtilityManagedSettings,
         // On macOS the sign-in is in the keychain, which workers are never served
         // from, and a check there would leave its own entry behind.
         ...(platform === "darwin"
@@ -4616,10 +4529,6 @@ function buildClaudeEnvironment(
   if (provider === "vertex") environment.CLAUDE_CODE_USE_VERTEX = "1";
   if (provider === "foundry") environment.CLAUDE_CODE_USE_FOUNDRY = "1";
 
-  environment.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
-  environment.CLAUDE_CODE_DISABLE_BUNDLED_SKILLS = "1";
-  environment.CLAUDE_CODE_DISABLE_WORKFLOWS = "1";
-  environment.ENABLE_CLAUDEAI_MCP_SERVERS = "false";
   // An engine that updates or reports on its own while a Run uses it can end
   // that Run; Opensteer updates the engines it runs itself.
   environment.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";

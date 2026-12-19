@@ -38,6 +38,20 @@ session, or choose **Start fresh**, the next reply starts a new session that
 includes your recent messages. If you change your mind before then, choose the
 previous setting again and nothing is lost.
 
+## Your engine, as you set it up
+
+An engine you signed in to yourself runs in Opensteer the way it runs in your
+terminal: with its own settings, instruction files such as `CLAUDE.md` or
+`~/.codex/AGENTS.md`, MCP servers, skills, hooks and permission rules. Opensteer
+adds its tools, a short note about itself, and Agent home's `AGENTS.md`. It
+removes nothing.
+
+A task's access mode sets the engine's own permission and sandbox mode. Rules
+you already saved in the engine, such as "always allow", still apply.
+
+An account you added inside Opensteer keeps its own engine home, so it starts
+without the settings of your terminal's account.
+
 ## Keeping engines current
 
 In **Settings → AI**, choose the computer that runs your tasks. Each installed

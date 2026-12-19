@@ -5,13 +5,10 @@ description: Use Opensteer SSH access for another computer’s files, commands o
 
 # Opensteer Computers
 
-The latest other-computers note is this Run's SSH inventory (aliases, platform, online state, live memory/tasks/power, shared folders, command/forwarding permissions, Mac Full Disk Access, and Home alias/Agent home path when running remotely). Ordinary `ssh`, `scp`, `sftp`, `rsync` and `git` use those aliases directly; omitted computers cannot be addressed here (relay the note's reason rather than inventing setup advice).
+The latest other-computers note is this Run's SSH inventory: aliases, platform, online state, live memory, tasks and power, shared folders, whether commands and port forwarding are allowed, Mac Full Disk Access, and, when this Run is away from Home, the Home's alias and Agent home path. Ordinary `ssh`, `scp`, `sftp`, `rsync` and `git` use those aliases directly. A computer the note omits cannot be addressed from this Run; relay the note's reason rather than inventing setup advice.
 
-`computer_list` lists all visible computers/phones (`computerId`, online, `canRunTasks`, `temporary`, live stats, switches, sessions) without granting SSH. Pass `computerId` to `opensteer_task_delegate`/`opensteer_task_create` to run tasks elsewhere. Use `opensteer_command` for `machine.rename`, `machine.revoke`, or `machine.access.session.stop` when authorized; enrollment/pairing/new grants need the person.
+`computer_list` shows every visible computer and phone without granting SSH. `opensteer_command` covers `machine.rename`, `machine.revoke` and `machine.access.session.stop`; enrolling, pairing and new grants need the person.
 
-Use opensteer:computer-use to see or operate Mac app interfaces and phone screens (Android Agent Phones and Mac-driven iPhones). Phones are not SSH hosts; reach Mac-driven iPhones only through `computer_use`, never their Mac's shell (removing the iPhone leaves its Mac; removing the Mac leaves the iPhone disconnected). Other USB Android phones attached to a computer use `adb` in that computer's authorized shell.
+Use opensteer:computer-use to see or operate Mac app interfaces and phone screens (Android Agent Phones and Mac-driven iPhones). Phones are not SSH hosts: a Mac-driven iPhone is reached only through `computer_use`, never its Mac's shell. Other USB Android phones attached to a computer use `adb` in that computer's authorized shell.
 
-Shared folders constrain SFTP and default SCP, not authorized commands. Preserve generated SSH config and host-key pins (report failures rather than bypassing). Keep the SSH process alive while remote work runs and verify terminal outcomes.
-
-- [SSH](references/ssh.md): session lifetime, path rules, sandbox limits.
-- [Access](references/access.md): omitted computers, macOS Full Disk Access, refusal messages.
+Read [SSH](references/ssh.md) for session lifetime, paths and sandbox limits, and [access](references/access.md) for omitted computers, Full Disk Access and refusal messages.

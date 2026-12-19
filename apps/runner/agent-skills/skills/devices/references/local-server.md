@@ -4,13 +4,11 @@ A device's server is a plugin with a `launch` server part. Read opensteer:plugin
 plugin reference for the server part, secrets, `PLUGIN_DATA`, testing and updates; this page covers
 only what is particular to devices.
 
-## Choosing the computer
+## The computer
 
-Place the server on a computer that reaches the device: on the same network, online most of the
-time, and where you proved the device from the shell. Use that computer's `computerId` from
-`computer_list` as `targetDeviceId`. A laptop that leaves home loses the device; prefer a desktop
-or server and tell the person which computer runs it. Placing a server needs that computer in this
-task's grant and Full access.
+The server runs on the computer given as `targetDeviceId` (its `computerId` from `computer_list`),
+which must reach the device on its network; a laptop that leaves home loses it. Placing a server
+needs that computer in this task's grant and Full access.
 
 ## Layout
 
@@ -53,11 +51,11 @@ Publish it on that computer:
 }
 ```
 
-- Give each action its own plainly named tool, such as `pause` or `launch_app`, that returns the
-  device's new state. Mark reads as read-only.
-- Keep pairing credentials in `PLUGIN_DATA`; removing the plugin deletes them from that computer.
+- Each action is its own tool, such as `pause` or `launch_app`, returning the device's new state;
+  reads are marked read-only.
 - If the shell reaches the device but the server can't, macOS may need Local Network access for
-  Opensteer in System Settings › Privacy & Security › Local Network. Tell the person.
+  Opensteer in System Settings › Privacy & Security › Local Network, which only the person can
+  grant.
 
 ## Asking for a code
 
@@ -89,6 +87,4 @@ async def pair(ctx: Context) -> str:
 
 The card appears in the task that called the tool, and the code reaches only the server. Never
 return or log the code. When the person can't answer in time, or the engine can't wait for a card,
-the call reports that; tell the person and try again when they're ready.
-
-Every elicitation field must be required.
+the call reports that. Every elicitation field must be required.

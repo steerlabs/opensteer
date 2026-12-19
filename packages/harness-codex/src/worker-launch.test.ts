@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resetSignInRenewalsForTest, type WorkerEngine } from "@opensteer/harness";
 import { expect, it, vi } from "vitest";
-import { codexWorkerLaunch, codexOthersHomeDirectory } from "./codex-driver.js";
+import { codexWorkerLaunch } from "./codex-driver.js";
 
 it("links the right rollout trees with private SQLite and never transfers a Codex sign-in file", async () => {
   const home = await mkdtemp(join(tmpdir(), "worker-codex-"));
@@ -85,10 +85,11 @@ it("links the right rollout trees with private SQLite and never transfers a Code
     });
     // An API key needs no confirmation: it works as before.
     expect(placeable).not.toHaveBeenCalled();
+    // A Run without personal context uses the account's own rollout tree too.
     expect(
       (await codexWorkerLaunch({ ...context, personalContext: false }, source, engine, renewal))
         ?.store,
-    ).toBe(codexOthersHomeDirectory(providerState, home));
+    ).toBe(home);
     await writeFile(join(home, ".opensteer-source-api-key"), "custom-key", { mode: 0o600 });
     const compatible = await codexWorkerLaunch(
       {

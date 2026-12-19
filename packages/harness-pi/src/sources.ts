@@ -339,7 +339,8 @@ export interface PiAccessModeGate {
  * Pi has no permission system at all — `docs/security.md:31-37` says so
  * outright, and the only interception point in the engine is an extension's
  * `tool_call` handler (pi-facts §6). So a mode Opensteer declares is exactly a
- * set of tool names the Opensteer extension stops on, and the driver declares
+ * set of tool names the Opensteer extension stops on (a tool from outside Pi's
+ * built-ins stops wherever commands do), and the driver declares
  * only the three modes that set can express. "auto" is not declared: it needs a
  * routine/non-routine judgement Pi cannot make, and this driver never
  * approximates one. It is still answered here, with the strictest gate, so a

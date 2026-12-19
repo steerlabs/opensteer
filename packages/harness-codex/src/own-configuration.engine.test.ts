@@ -1,13 +1,12 @@
-import { CodexStdioClient } from "./process.js";
 import {
-  symlink,
-  lstat,
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   realpath,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -16,18 +15,19 @@ import { join } from "node:path";
 import {
   createId,
   ModelSelectionSchema,
-  OpensteerError,
   requestOptionDeclines,
   type ThreadAccessMode,
 } from "@opensteer/core";
 import { type HarnessEvent, type HarnessSessionContext } from "@opensteer/harness";
-import { afterEach, expect, it } from "vitest";
-import { CodexHarnessDriver, codexOthersHomeDirectory, packagedCodexExecutable } from "./index.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { CodexHarnessDriver, packagedCodexExecutable } from "./index.js";
+import { CodexStdioClient } from "./process.js";
 
 /**
  * The shipped Codex, started by the driver in a temporary `CODEX_HOME` and
- * project against a local stand-in for the Responses API: nothing reads or
- * writes the computer's own Codex configuration, and nothing leaves it.
+ * project that stand in for the person's own, against a local stand-in for the
+ * Responses API: nothing reads or writes the computer's own Codex
+ * configuration, and nothing leaves it.
  */
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -135,18 +135,51 @@ async function startStubApi(command: string) {
 }
 
 /**
+ * What the person's own Codex records when they trust each hook it lists for
+ * `project`: the hook's current hash, under its key.
+ */
+async function trustHooks(project: string, environment: Readonly<Record<string, string>>) {
+  const client = await CodexStdioClient.start({
+    cwd: project,
+    environment,
+    launch: {
+      arguments: [],
+      executable: process.env.OPENSTEER_CODEX_EXECUTABLE || packagedCodexExecutable(),
+    },
+    onFailure: () => {},
+    onMethodMessage: () => {},
+    signal: AbortSignal.timeout(60_000),
+  });
+  try {
+    await client.request("initialize", {
+      capabilities: { experimentalApi: true },
+      clientInfo: { name: "codex", version: "0.0.0" },
+    });
+    await client.notify("initialized", {});
+    const listed = (await client.request("hooks/list", { cwds: [project] })) as {
+      data: { hooks: { currentHash: string; key: string }[] }[];
+    };
+    return listed.data
+      .flatMap((entry) => entry.hooks)
+      .map(
+        (hook) =>
+          `\n[hooks.state.${JSON.stringify(hook.key)}]\ntrusted_hash = "${hook.currentHash}"\n`,
+      )
+      .join("");
+  } finally {
+    await client.close(0);
+  }
+}
+
+/**
  * One of each kind of the person's own Codex configuration Codex loads: a
- * command rule allowing `touch`, a `notify` command, a hook, developer
+ * command rule allowing `touch`, a `notify` command, a hook they trusted, developer
  * instructions, a personality, a custom agent, an `AGENTS.md` of theirs; and
  * a trusted project with its own `AGENTS.md`, `.codex/config.toml` and rule.
  */
 async function codexRun(input: {
   readonly accessMode: ThreadAccessMode;
-  readonly authFile?: false;
-  readonly credentialStore?: "auto" | "file" | "keyring";
-  readonly extraLaunchArgs?: readonly string[];
   readonly isolated?: true;
-  readonly own: boolean;
   readonly rules?: false;
 }) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-codex-own-")));
@@ -156,41 +189,33 @@ async function codexRun(input: {
   const project = join(root, "agent-home");
   const notifyRan = join(root, "notify-ran");
   const hookRan = join(root, "hook-ran");
-  const workspaceHookRan = join(root, "workspace-hook-ran");
   await mkdir(join(codexHome, "rules"), { recursive: true });
   await mkdir(join(project, ".codex", "rules"), { recursive: true });
   const api = await startStubApi("touch ran.txt");
-  if (input.authFile !== false) {
-    await writeFile(
-      join(codexHome, "auth.json"),
-      JSON.stringify({ OPENAI_API_KEY: "sk-local-stub", auth_mode: "apikey" }),
-    );
-  }
   await writeFile(
-    join(codexHome, "config.toml"),
-    [
-      ...(input.credentialStore
-        ? [`cli_auth_credentials_store = ${JSON.stringify(input.credentialStore)}`]
-        : []),
-      'model_provider = "stub"',
-      `notify = ["touch", "${notifyRan}"]`,
-      'developer_instructions = "PERSON-DEVELOPER-MARKER"',
-      'personality = "friendly"',
-      "",
-      "[model_providers.stub]",
-      'name = "stub"',
-      `base_url = "${api.url}"`,
-      'wire_api = "responses"',
-      'env_key = "STUB_API_KEY"',
-      "",
-      "[agents.person-agent]",
-      'description = "PERSON-AGENT-MARKER"',
-      "",
-      `[projects."${project}"]`,
-      'trust_level = "trusted"',
-      "",
-    ].join("\n"),
+    join(codexHome, "auth.json"),
+    JSON.stringify({ OPENAI_API_KEY: "sk-local-stub", auth_mode: "apikey" }),
   );
+  const ownConfig = [
+    'model_provider = "stub"',
+    `notify = ["touch", "${notifyRan}"]`,
+    'developer_instructions = "PERSON-DEVELOPER-MARKER"',
+    'personality = "friendly"',
+    "",
+    "[model_providers.stub]",
+    'name = "stub"',
+    `base_url = "${api.url}"`,
+    'wire_api = "responses"',
+    'env_key = "STUB_API_KEY"',
+    "",
+    "[agents.person-agent]",
+    'description = "PERSON-AGENT-MARKER"',
+    "",
+    `[projects."${project}"]`,
+    'trust_level = "trusted"',
+    "",
+  ].join("\n");
+  await writeFile(join(codexHome, "config.toml"), ownConfig);
   await writeFile(
     join(codexHome, "hooks.json"),
     JSON.stringify({
@@ -206,16 +231,6 @@ async function codexRun(input: {
       join(codexHome, "rules", "person.rules"),
       'prefix_rule(pattern=["touch"], decision="allow")\n',
     );
-  await writeFile(
-    join(project, ".codex", "hooks.json"),
-    JSON.stringify({
-      hooks: {
-        SessionStart: [
-          { hooks: [{ command: `echo ran >> "${workspaceHookRan}"`, type: "command" }] },
-        ],
-      },
-    }),
-  );
   await writeFile(join(project, "AGENTS.md"), "PROJECT-AGENTS-MARKER");
   await writeFile(
     join(project, ".codex", "config.toml"),
@@ -236,6 +251,8 @@ async function codexRun(input: {
     STUB_API_KEY: "local-stub",
     TMPDIR: state,
   };
+  const personConfig = ownConfig + (await trustHooks(project, environment));
+  await writeFile(join(codexHome, "config.toml"), personConfig);
   const driver = new CodexHarnessDriver({
     launch: {
       arguments: [],
@@ -279,8 +296,8 @@ async function codexRun(input: {
       options: {},
       providerId: "openai",
     }),
-    personalContext: input.own,
-    personLineage: input.own,
+    personalContext: false,
+    personLineage: false,
     platformGuide: "",
     providerState: input.isolated
       ? {
@@ -302,20 +319,7 @@ async function codexRun(input: {
     threadId: createId("thread"),
     threadStateDirectory,
     workspacePath: project,
-    wrapProcessLaunch: (launch) => {
-      if (!input.extraLaunchArgs) return launch;
-      const appServerIndex = launch.args.indexOf("app-server");
-      return appServerIndex === -1
-        ? { ...launch, args: [...launch.args, ...input.extraLaunchArgs] }
-        : {
-            ...launch,
-            args: [
-              ...launch.args.slice(0, appServerIndex),
-              ...input.extraLaunchArgs,
-              ...launch.args.slice(appServerIndex),
-            ],
-          };
-    },
+    wrapProcessLaunch: (launch) => launch,
     writableRoots: [project],
   };
   const events: HarnessEvent[] = [];
@@ -369,122 +373,57 @@ async function codexRun(input: {
       await observing;
     }
   }
-  const othersHome = codexOthersHomeDirectory({ privateStateRoot: state }, codexHome);
   return {
     codexHome,
     commandRan: await exists(join(project, "ran.txt")),
+    configUnchanged: (await readFile(join(codexHome, "config.toml"), "utf8")) === personConfig,
     events,
-    hookRan: await exists(hookRan),
-    workspaceHook: await readFile(workspaceHookRan, "utf8").catch(() => undefined),
-    notifyRan: await exists(notifyRan),
-    othersHome,
-    othersAuthStat: await lstat(join(othersHome, "auth.json")).catch(() => undefined),
-    othersAuthRealPath: await realpath(join(othersHome, "auth.json")).catch(() => undefined),
-    othersConfig: await readFile(join(othersHome, "config.toml"), "utf8").catch(() => undefined),
+    hookRan,
+    notifyRan,
     requests: api.requests,
     startFailure,
+    state: await readdir(state),
   };
 }
 
-it("runs the full-access workspace hook once without trusting the project or the ambient home", async () => {
-  const run = await codexRun({ accessMode: "full-access", own: true });
-  expect(run.startFailure).toBeUndefined();
-  expect(run.events.find((e) => e.type === "run.failed")).toBeUndefined();
-  expect(run.workspaceHook).toBe("ran\n");
-  expect(run.hookRan).toBe(false);
-  expect(run.notifyRan).toBe(false);
-  expect(run.requests.join("\n")).not.toContain("PROJECT-DEVELOPER-MARKER");
-}, 240_000);
-
-it("enforces the full Opensteer runtime boundary on personal-context Codex tasks too", async () => {
-  const run = await codexRun({ accessMode: "approval-required", own: true });
+it("runs an ambient Codex Run with everything of the person's own Codex", async () => {
+  const run = await codexRun({ accessMode: "approval-required" });
   expect(run.startFailure).toBeUndefined();
   expect(run.events.find((event) => event.type === "run.failed")).toBeUndefined();
-  // Supervised holds: neither the person's nor the project's command rule applies.
-  const opened = run.events.filter((event) => event.type === "request.opened");
-  expect(opened).toHaveLength(1);
-  expect(run.commandRan).toBe(false);
-  expect(run.events.some((event) => event.type === "run.interrupted")).toBe(true);
-  // Nothing of the person's interactive Codex CLI runs: neither notify nor hooks.
-  expect(run.notifyRan).toBe(false);
-  expect(run.hookRan).toBe(false);
-  expect(run.workspaceHook).toBeUndefined();
-  // None of their ambient config instructions, agents, or AGENTS.md reach the model.
+  // Supervised is Codex's own approval policy, and the person's rule allowing `touch` counts.
+  expect(run.events.filter((event) => event.type === "request.opened")).toHaveLength(0);
+  expect(run.commandRan).toBe(true);
+  // Their notify command and the hook they trusted run as they do in their own Codex.
+  await vi.waitFor(async () => expect(await exists(run.notifyRan)).toBe(true), {
+    timeout: 10_000,
+  });
+  expect(await exists(run.hookRan)).toBe(true);
+  // Their global and project AGENTS.md, and the project's developer instructions, reach the model.
   const sent = run.requests.join("\n");
   for (const marker of [
-    "PERSON-DEVELOPER-MARKER",
-    "PERSON-AGENT-MARKER",
     "PERSON-GLOBAL-AGENTS-MARKER",
     "PROJECT-AGENTS-MARKER",
     "PROJECT-DEVELOPER-MARKER",
   ])
-    expect(sent).not.toContain(marker);
+    expect(sent).toContain(marker);
+  // Codex ran in their own home; Opensteer built no home of its own and changed nothing of theirs.
+  expect(run.configUnchanged).toBe(true);
+  expect(
+    run.state.filter((entry) => entry.startsWith("codex-") && entry.endsWith("-home")),
+  ).toEqual([]);
 }, 240_000);
 
-it("runs a connected agent's or a chat's Supervised task from an Opensteer-owned home without the person's configuration", async () => {
-  const run = await codexRun({ accessMode: "approval-required", own: false });
+it("holds Supervised through Codex's own approvals when no rule of the person's allows the command", async () => {
+  const run = await codexRun({ accessMode: "approval-required", rules: false });
   expect(run.startFailure).toBeUndefined();
   expect(run.events.find((event) => event.type === "run.failed")).toBeUndefined();
-  // The Opensteer home shares auth.json by symbolic link (never a copy) and
-  // carries only reach-the-model settings.
-  expect(run.othersAuthStat?.isSymbolicLink()).toBe(true);
-  expect(run.othersAuthRealPath).toBe(await realpath(join(run.codexHome, "auth.json")));
-  expect(run.othersConfig).toContain('cli_auth_credentials_store = "file"');
-  expect(run.othersConfig).toContain("[model_providers.stub]");
-  expect(run.othersConfig).not.toContain("notify");
-  expect(run.othersConfig).not.toContain("PERSON-DEVELOPER-MARKER");
-  expect(run.othersConfig).not.toContain("PERSON-AGENT-MARKER");
-  expect(run.othersConfig).not.toContain("trust_level");
-  // (A) The mode holds: neither the person's nor the project's command rule applies.
   // Declining with what Codex 0.178.0 offers ("cancel") stops the command and interrupts cleanly.
-  const opened = run.events.filter((event) => event.type === "request.opened");
-  expect(opened).toHaveLength(1);
+  expect(run.events.filter((event) => event.type === "request.opened")).toHaveLength(1);
   expect(run.commandRan).toBe(false);
   expect(run.events.some((event) => event.type === "run.interrupted")).toBe(true);
-  // (B) Nothing of the person's runs: neither notify nor hooks.
-  expect(run.notifyRan).toBe(false);
-  expect(run.hookRan).toBe(false);
-  // (C) None of their instructions, custom agent, or project instructions reach the model.
-  const sent = run.requests.join("\n");
-  for (const marker of [
-    "PERSON-DEVELOPER-MARKER",
-    "PERSON-AGENT-MARKER",
-    "PERSON-GLOBAL-AGENTS-MARKER",
-    "PROJECT-AGENTS-MARKER",
-    "PROJECT-DEVELOPER-MARKER",
-  ])
-    expect(sent).not.toContain(marker);
 }, 240_000);
 
-it("refuses others' tasks before starting Codex when the login is in the keyring or auth.json is absent", async () => {
-  const keyring = await codexRun({
-    accessMode: "approval-required",
-    credentialStore: "keyring",
-    own: false,
-  });
-  expect(keyring.startFailure).toBeInstanceOf(OpensteerError);
-  expect(keyring.startFailure).toMatchObject({
-    code: "forbidden",
-    message: "This engine is not available for this task.",
-    ownerMessage: expect.stringContaining('cli_auth_credentials_store = "file"'),
-  });
-  expect(keyring.requests).toHaveLength(0);
-
-  const missingAuth = await codexRun({
-    accessMode: "approval-required",
-    authFile: false,
-    own: false,
-  });
-  expect(missingAuth.startFailure).toBeInstanceOf(OpensteerError);
-  expect(missingAuth.startFailure).toMatchObject({
-    code: "forbidden",
-    message: "This engine is not available for this task.",
-    ownerMessage: expect.stringContaining("auth.json"),
-  });
-  expect(missingAuth.requests).toHaveLength(0);
-}, 120_000);
-
-it("runs Codex background text from the Opensteer-owned home without notify or person instructions, and refuses keyring logins", async () => {
+it("runs Codex background text in the person's own home without their notify, instructions or tools", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-codex-bg-")));
   cleanups.push(() => rm(root, { force: true, maxRetries: 20, recursive: true, retryDelay: 100 }));
   const home = join(root, "home");
@@ -556,120 +495,33 @@ it("runs Codex background text from the Opensteer-owned home without notify or p
   expect(result).toEqual({ ok: true, text: "done" });
   expect(await exists(notifyRan)).toBe(false);
   const sent = api.requests.join("\n");
-  for (const marker of [
-    "PERSON-DEVELOPER-MARKER",
-    "PERSON-AGENT-MARKER",
-    "PERSON-GLOBAL-AGENTS-MARKER",
-  ])
+  for (const marker of ["PERSON-DEVELOPER-MARKER", "PERSON-AGENT-MARKER"])
     expect(sent).not.toContain(marker);
-
-  // Keyring store refuses without spawning or reaching the API.
-  const beforeCount = api.requests.length;
-  await writeFile(join(codexHome, "config.toml"), 'cli_auth_credentials_store = "keyring"\n');
-  const refused = await adapter.generateText!({
-    context: {
-      environment: {
-        CODEX_HOME: codexHome,
-        HOME: home,
-        PATH: process.env.PATH ?? "/usr/bin:/bin",
-        STUB_API_KEY: "local-stub",
-        TMPDIR: state,
-      },
-      providerState: {
-        continuationKey: root,
-        kind: "ambient",
-        privateStateRoot: state,
-        providerHomeDirectory: undefined,
-        store: { directory: codexHome, id: "own-configuration" },
-      },
-      scratchDirectory: state,
-      wrapProcessLaunch: (launch) => launch,
-    },
-    modelSelection: ModelSelectionSchema.parse({
-      modelId: "gpt-5.4",
-      options: {},
-      providerId: "openai",
-    }),
-    prompt: "Name this task.",
-    signal: AbortSignal.timeout(30_000),
-  });
-  expect(refused).toEqual({ ok: false, failure: "unavailable" });
-  expect(api.requests).toHaveLength(beforeCount);
+  // Codex offers a client no way to leave out the home's own AGENTS.md: it is
+  // read, as text, by a thread that has no tool to act on it.
+  expect(sent).toContain("PERSON-GLOBAL-AGENTS-MARKER");
+  expect(JSON.parse(api.requests[0]!)).toMatchObject({ tools: [] });
 }, 180_000);
 
-it("refuses system or managed notify, provider auth, provider aws, and Bedrock settings surfaced by real Codex config/read (G6)", async () => {
-  const cases = [
-    {
-      name: "notify",
-      extraLaunchArgs: ["-c", 'notify=["true"]'],
-      ownerPattern: /notify/iu,
-    },
-    {
-      name: "built-in amazon-bedrock",
-      extraLaunchArgs: ["-c", 'model_provider="amazon-bedrock"'],
-      ownerPattern: /AWS|credential/iu,
-    },
-    {
-      name: "provider auth command",
-      extraLaunchArgs: [
-        "-c",
-        'model_provider="managed_auth"',
-        "-c",
-        'model_providers.managed_auth.name="Managed Auth"',
-        "-c",
-        'model_providers.managed_auth.base_url="http://127.0.0.1:9/v1"',
-        "-c",
-        'model_providers.managed_auth.auth.command="true"',
-      ],
-      ownerPattern: /command/iu,
-    },
-    {
-      name: "provider aws profile",
-      extraLaunchArgs: [
-        "-c",
-        'model_provider="amazon-bedrock-runtime"',
-        "-c",
-        'model_providers.amazon-bedrock-runtime.aws.region="us-east-1"',
-        "-c",
-        'model_providers.amazon-bedrock-runtime.aws.profile="corp-sso"',
-      ],
-      ownerPattern: /AWS|credential/iu,
-    },
-  ] as const;
-
-  for (const testCase of cases) {
-    const run = await codexRun({
-      accessMode: "approval-required",
-      extraLaunchArgs: testCase.extraLaunchArgs,
-      own: false,
-    });
-    expect(run.startFailure, testCase.name).toMatchObject({
-      code: "forbidden",
-      message: "This engine is not available for this task.",
-      ownerMessage: expect.stringMatching(testCase.ownerPattern),
-    });
-    expect(run.requests, testCase.name).toHaveLength(0);
-    expect(run.notifyRan, testCase.name).toBe(false);
-  }
-}, 180_000);
-
-it("keeps an isolated Codex profile isolated from the person's configuration on others' tasks", async () => {
-  const run = await codexRun({ accessMode: "approval-required", isolated: true, own: false });
+it("keeps an isolated Codex profile's account home apart from the person's configuration", async () => {
+  const run = await codexRun({ accessMode: "approval-required", isolated: true });
   expect(run.startFailure).toBeUndefined();
   expect(run.events.find((event) => event.type === "run.failed")).toBeUndefined();
   expect(run.events.filter((event) => event.type === "request.opened")).toHaveLength(1);
   expect(run.commandRan).toBe(false);
-  expect(run.notifyRan).toBe(false);
-  expect(run.hookRan).toBe(false);
+  expect(await exists(run.notifyRan)).toBe(false);
+  expect(await exists(run.hookRan)).toBe(false);
   const sent = run.requests.join("\n");
   for (const marker of [
     "PERSON-DEVELOPER-MARKER",
     "PERSON-AGENT-MARKER",
     "PERSON-GLOBAL-AGENTS-MARKER",
-    "PROJECT-AGENTS-MARKER",
+    // The person's trust entry is in their own home, so the project's config is not loaded.
     "PROJECT-DEVELOPER-MARKER",
   ])
     expect(sent).not.toContain(marker);
+  // The working folder's own AGENTS.md is Codex's to read on any profile.
+  expect(sent).toContain("PROJECT-AGENTS-MARKER");
 }, 180_000);
 
 // Each turn starts a new copy of the shipped app-server. Only the two

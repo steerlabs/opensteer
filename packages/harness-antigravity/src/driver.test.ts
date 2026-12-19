@@ -12,6 +12,7 @@ import {
   workerEligibility,
   spawnSupervised,
   type HarnessEvent,
+  type HarnessProcessLaunch,
   type HarnessRunInput,
   type HarnessSessionContext,
 } from "@opensteer/harness";
@@ -710,7 +711,7 @@ async function setupTurn(scenario: TurnScenario, deadlineMs = 500) {
       tools: ["opensteer_task_read", "plugin_call", "computer_use"],
       toolsRevision: "test-tools-v1",
       instructions: "Host Opensteer instructions",
-      skills: ["opensteer:tasks"],
+      skills: ["opensteer:plugins"],
       token: "agent-token",
       url: "https://host/mcp",
     },
@@ -848,21 +849,56 @@ it("delivers two namespaced review skills and a loose review through Antigravity
   await fixture.adapter.close();
 });
 
-it("runs connected-agent and stripped tasks on Antigravity without refusing", async () => {
+it("starts every session on the person's own HOME", async () => {
   const fixture = await setupTurn("skills");
+  const prepared = vi.spyOn(antigravityRuntime, "prepareAntigravityRuntime").mockResolvedValue({
+    directory: fixture.context.workspacePath,
+    executable: process.execPath,
+    protocolVersion: 1,
+    version: "1.5.16",
+  });
+  const driver = new AntigravityHarnessDriver({
+    nodeExecutable: process.execPath,
+    runtimeCacheDirectory: fixture.context.workspacePath,
+  });
   try {
-    for (const overrides of [
-      { personalContext: true, personLineage: false },
-      { personalContext: false, personLineage: false },
-    ] as const) {
-      const session = await fixture.adapter.startSession({
-        ...fixture.context,
-        ...overrides,
-        threadId: createId("thread"),
-      });
-      await session.stop();
+    await driver.prepare({
+      config: {},
+      environment: fixture.context.environment,
+      providerState: fixture.context.providerState,
+      signal: AbortSignal.timeout(2_000),
+      sourceId: "google",
+      workingDirectory: fixture.context.workspacePath,
+    });
+    const adapter = await driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "google",
+    });
+    try {
+      const launches: HarnessProcessLaunch[] = [];
+      await adapter
+        .startSession({
+          ...fixture.context,
+          environment: { ...fixture.context.environment, HOME: "/Users/person" },
+          personalContext: false,
+          personLineage: false,
+          wrapProcessLaunch: (launch) => {
+            launches.push(launch);
+            throw new Error("Stop before spawning Antigravity");
+          },
+        })
+        .catch(() => undefined);
+      expect(launches).toHaveLength(1);
+      expect(launches[0]?.environment.HOME).toBe("/Users/person");
+      expect(launches[0]?.environment.GEMINI_HOME).toBe(
+        fixture.context.providerState.providerHomeDirectory,
+      );
+    } finally {
+      await adapter.close();
     }
   } finally {
+    prepared.mockRestore();
     await fixture.adapter.close();
   }
 });

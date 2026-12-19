@@ -5,7 +5,7 @@ Two phone types lend screens through `Phone`:
 - **Android Agent Phone** (`android-phone`): Android with Agent Phone app over USB.
 - **Mac-driven iPhone** (`iphone-screen`): stock iPhone controlled by a Mac over cable or same Wi‑Fi. Independent device and approval (Mac approval never covers it; iPhone never lends Mac apps/files/shell).
 
-Not screens: Opensteer mobile app on Android lends only its browser (`opensteer:browser`); Opensteer iPhone app lends Calendar/Contacts/Reminders as plugin tools (separate approval from screen). Prefer data plugins/APIs/browsers over screens.
+Not screens: Opensteer mobile app on Android lends only its browser (`opensteer:browser`); Opensteer iPhone app lends Calendar/Contacts/Reminders as plugin tools (separate approval from screen).
 
 ## Bind & operate
 
@@ -24,7 +24,7 @@ Not screens: Opensteer mobile app on Android lends only its browser (`opensteer:
 
 ## Unavailable & finish
 
-Re-check an approved iPhone when the person says they unlocked/woke it. An unreadable display state is uncertain even when lock state is known; do not repeat unchanged checks. An iPhone whose Mac was disconnected shows Not connected until the person sets it up again on a Mac. Only the person can add/attach/set up a phone.
+An unreadable display state is uncertain even when lock state is known. An iPhone whose Mac was disconnected shows Not connected until the person sets it up again on a Mac. Only the person can add/attach/set up a phone.
 
 Underlying reasons, and what to ask the person:
 

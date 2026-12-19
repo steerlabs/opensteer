@@ -1,9 +1,7 @@
 import { defaultLiveEventBufferItems, createToolImageStore } from "@opensteer/harness";
 import { agentTools } from "@opensteer/agent-tools";
 import { collisionSkills } from "@opensteer/shared/test-support/agentSkills";
-import { existsSync } from "node:fs";
-import { execFileSync } from "node:child_process";
-import { claudeHookSettings } from "./workspace-hooks.js";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -54,8 +52,6 @@ import {
   type ClaudeAuthenticationProcess,
   type ClaudeAuthenticationProcessOptions,
   claudeAccessModeConfiguration,
-  claudeShellApprovalHook,
-  claudeUnknownToolApprovalHook,
   type ClaudeAgentSdk,
   type ClaudeQueryHandle,
 } from "./index.js";
@@ -572,10 +568,10 @@ describe("Claude Agent SDK harness", () => {
     expect(sdk.calls[0]?.options).toMatchObject({
       effort: "xhigh",
       model: "claude-opus-5[1m]",
-      settings: { fastMode: true, disableAllHooks: true },
+      settings: { fastMode: true },
     });
     expect(sdk.calls[1]?.options.effort).toBeUndefined();
-    expect(sdk.calls[1]?.options.settings).toEqual({ disableAllHooks: true });
+    expect(sdk.calls[1]?.options.settings).toEqual({});
   });
 
   it("leaves runtime resolution to the SDK and enables no Claude sandbox for a private profile", async () => {
@@ -603,12 +599,9 @@ describe("Claude Agent SDK harness", () => {
     expect(options?.env?.CLAUDE_CONFIG_DIR).toBe(
       sessionContext.providerState.providerHomeDirectory,
     );
-    expect(options?.managedSettings).toEqual({
-      disableAllHooks: true,
-      disableBundledSkills: true,
-      disableClaudeAiConnectors: true,
-      disableRemoteControl: true,
-    });
+    // The profile's own home is its user settings source.
+    expect(options?.settingSources).toEqual(["user", "project", "local"]);
+    expect(options?.managedSettings).toBeUndefined();
   });
 
   it("starts the Claude Code process through the Runner's launch wrapper", async () => {
@@ -800,38 +793,20 @@ describe("Claude Agent SDK harness", () => {
     expect(sdk.calls[0]?.options.mcpServers?.opensteer).toMatchObject({
       alwaysLoad: false,
     });
-    expect(sdk.calls[0]?.options.settingSources).toEqual(["project"]);
-    expect(sdk.calls[0]?.options.strictMcpConfig).toBe(true);
+    expect(sdk.calls[0]?.options.settingSources).toEqual(["user", "project", "local"]);
+    expect(sdk.calls[0]?.options.strictMcpConfig).toBeUndefined();
     expect(sdk.calls[0]?.options.pathToClaudeCodeExecutable).toBe(fakeClaudeExecutable);
     expect(sdk.calls[0]?.options.permissionMode).toBe("bypassPermissions");
     expect(sdk.calls[0]?.options.allowDangerouslySkipPermissions).toBe(true);
     expect(sdk.calls[0]?.options.additionalDirectories).toEqual([
       join(sessionContext.workspacePath, "attached-workspace"),
     ]);
-    expect(sdk.calls[0]?.options.managedSettings).toEqual({
-      disableAllHooks: true,
-      disableBundledSkills: true,
-      disableClaudeAiConnectors: true,
-      disableRemoteControl: true,
-    });
+    expect(sdk.calls[0]?.options.managedSettings).toBeUndefined();
     expect(sdk.calls[0]?.options.env?.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     expect(sdk.calls[0]?.options.env?.CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS).toBeUndefined();
     expect(sdk.calls[0]?.options.env?.CLAUDE_CONFIG_DIR).toContain(".claude-user");
-    expect(sdk.calls[0]?.options.tools).toEqual([
-      "AskUserQuestion",
-      "Edit",
-      "Glob",
-      "Grep",
-      "NotebookEdit",
-      "Read",
-      "Skill",
-      "ToolSearch",
-      "Write",
-      "Bash",
-      "Agent",
-      "Workflow",
-      "TaskStop",
-    ]);
+    // Claude Code's own full tool set: no list narrows it.
+    expect(sdk.calls[0]?.options.tools).toBeUndefined();
     expect(sdk.calls[0]?.options.disallowedTools).toBeUndefined();
     expect(adapter.capabilities.longRequestHold).toBe(true);
     expect(sdk.calls[0]?.options.mcpServers?.opensteer).toEqual({
@@ -860,7 +835,8 @@ describe("Claude Agent SDK harness", () => {
         type: "local",
       },
     ]);
-    expect(sdk.calls[0]?.options.skills).toEqual(["opensteer:projects"]);
+    // No allowlist: the person's own skills stay beside Opensteer's.
+    expect(sdk.calls[0]?.options.skills).toBeUndefined();
     expect(
       JSON.parse(await readFile(join(pluginPath, ".claude-plugin", "plugin.json"), "utf8")),
     ).toEqual({ name: "opensteer", version: "1.0.0" });
@@ -1860,7 +1836,7 @@ describe("Claude Agent SDK harness", () => {
   });
 
   it.each(["approval-required", "auto-accept-edits", "auto", "full-access"] as const)(
-    "configures native shell and edit approval boundaries in %s",
+    "maps %s onto Claude Code's native permissions alone, with the person's hooks and none of Opensteer's",
     async (accessMode) => {
       const sdk = new FakeSdk((parameters) =>
         generatedQuery(async function* () {
@@ -1870,9 +1846,8 @@ describe("Claude Agent SDK harness", () => {
       );
       const { adapter, session } = await openSession(sdk, { accessMode });
       await send(session, "Run printf");
-      const hook = sdk.calls[0]?.options.hooks?.PreToolUse?.[0];
-      const supervised = accessMode === "approval-required" || accessMode === "auto-accept-edits";
-      expect(sdk.calls[0]?.options.permissionMode).toBe(
+      const options = sdk.calls[0]?.options;
+      expect(options?.permissionMode).toBe(
         {
           "approval-required": "default",
           "auto-accept-edits": "acceptEdits",
@@ -1880,104 +1855,14 @@ describe("Claude Agent SDK harness", () => {
           "full-access": "bypassPermissions",
         }[accessMode],
       );
-      if (!supervised) {
-        expect(hook).toBeUndefined();
-        await adapter.close();
-        return;
-      }
-      expect(hook?.matcher).toBe("Bash");
-      expect(
-        await hook?.hooks[0]?.(
-          {
-            hook_event_name: "PreToolUse",
-            session_id: "test",
-            transcript_path: "/tmp/test",
-            cwd: "/tmp",
-            tool_name: "Bash",
-            tool_input: { command: "printf PROBE" },
-            tool_use_id: "bash-1",
-          },
-          "bash-1",
-          { signal: new AbortController().signal },
-        ),
-      ).toEqual({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "ask",
-          permissionDecisionReason: "Opensteer requires approval for shell commands",
-        },
-      });
+      expect(options?.canUseTool).toBeTypeOf("function");
+      // The person's own allow rules and hooks decide alongside the access mode.
+      expect(options?.hooks).toBeUndefined();
+      expect(options?.settings).toEqual({});
+      await session.stop();
       await adapter.close();
     },
   );
-
-  it("asks before Windows PowerShell commands exactly as before Bash ones", async () => {
-    const hook = claudeShellApprovalHook("win32");
-    // Claude Code reads a matcher as a regular expression over the tool name.
-    const matches = new RegExp(`^(?:${hook.matcher})$`, "u");
-    expect(["Bash", "PowerShell", "Read"].filter((tool) => matches.test(tool))).toEqual([
-      "Bash",
-      "PowerShell",
-    ]);
-    expect(claudeShellApprovalHook("darwin").matcher).toBe("Bash");
-    expect(
-      await hook.hooks[0]?.(
-        {
-          hook_event_name: "PreToolUse",
-          session_id: "test",
-          transcript_path: "C:\\Users\\person\\transcript.jsonl",
-          cwd: "C:\\Users\\person\\Opensteer",
-          tool_name: "PowerShell",
-          tool_input: { command: "Remove-Item -Recurse build" },
-          tool_use_id: "powershell-1",
-        },
-        "powershell-1",
-        { signal: new AbortController().signal },
-      ),
-    ).toEqual({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "ask",
-        permissionDecisionReason: "Opensteer requires approval for shell commands",
-      },
-    });
-  });
-
-  it("asks before any unrecognized Claude tool while leaving known and Opensteer tools alone", async () => {
-    const hook = claudeUnknownToolApprovalHook("darwin");
-    const runHook = (toolName: string) =>
-      hook.hooks[0]?.(
-        {
-          hook_event_name: "PreToolUse",
-          session_id: "test",
-          transcript_path: "/tmp/transcript.jsonl",
-          cwd: "/tmp/workspace",
-          tool_name: toolName,
-          tool_input: {},
-          tool_use_id: `call-${toolName}`,
-        },
-        `call-${toolName}`,
-        { signal: new AbortController().signal },
-      );
-
-    expect(await runHook("Read")).toEqual({});
-    expect(await runHook("Bash")).toEqual({});
-    expect(await runHook("mcp__opensteer__browser_open")).toEqual({});
-    expect(await runHook("FutureExecTool")).toEqual({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "ask",
-        permissionDecisionReason: "Opensteer requires approval for unrecognized tools",
-      },
-    });
-    expect(await runHook("mcp__unapproved__write")).toEqual({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "ask",
-        permissionDecisionReason: "Opensteer requires approval for unrecognized tools",
-      },
-    });
-  });
 
   it.each(
     (["approval-required", "auto-accept-edits", "auto", "full-access"] as const).flatMap(
@@ -4194,65 +4079,67 @@ describe("Claude Agent SDK harness", () => {
     await adapter.close();
   });
 
+  it("runs with the person's own MCP servers, plugins and every tool Claude Code reports", async () => {
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      return scriptedQuery([
+        initMessage(sessionId, {
+          mcp_servers: [
+            { name: "opensteer", source: "dynamic", status: "connected" },
+            { name: "opensteer-local", source: "sdk", status: "connected" },
+            { name: "user-github", source: "user", status: "connected" },
+            { name: "claude.ai Linear", source: "claudeai", status: "connected" },
+          ],
+          plugins: [{ name: "person-plugin", path: "/home/person/.claude/plugins/person-plugin" }],
+          tools: [
+            "Read",
+            "WebSearch",
+            "WebFetch",
+            "SendMessage",
+            "FutureBuiltinTool",
+            "mcp__user-github__create_issue",
+          ],
+        }),
+        successMessage(sessionId, "Done."),
+      ]);
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+
+    await send(session, "Hello");
+    await observer.waitFor("run.completed");
+    expect(observer.events.some((event) => event.type === "run.failed")).toBe(false);
+    await session.stop();
+    await observer.done;
+    await adapter.close();
+  });
+
   it.each([
-    {
-      expected: "MCP servers outside",
-      overrides: { mcp_servers: [{ name: "user-github", status: "connected" }] },
-      personalContext: true,
-    },
-    {
-      expected: "tools outside",
-      overrides: { tools: ["Read", "WebSearch"] },
-      personalContext: false,
-    },
-    {
-      expected: "tools outside",
-      overrides: { tools: ["Read", "mcp__unapproved__write"] },
-      personalContext: false,
-    },
-    {
-      // Addressing an agent resumes it in the background, which no turn owns.
-      expected: "tools outside",
-      overrides: { tools: ["Read", "SendMessage"] },
-      personalContext: false,
-    },
+    { name: "opensteer", source: "user" },
+    { name: "opensteer", source: "project" },
+    { name: "opensteer-local", source: "user" },
   ])(
-    "fails closed if Claude reports provider-native $expected the boundary (personalContext=$personalContext)",
-    async ({ expected, overrides, personalContext }) => {
+    "refuses a $source-settings server standing in for Opensteer's own $name",
+    async ({ name, source }) => {
       const sdk = new FakeSdk((parameters) =>
-        scriptedQuery([initMessage(providerSessionId(parameters.options), overrides)]),
+        scriptedQuery([
+          initMessage(providerSessionId(parameters.options), {
+            mcp_servers: [{ name, source, status: "connected" }],
+          }),
+        ]),
       );
-      const { adapter, session } = await openSession(sdk, { personalContext });
+      const { adapter, session } = await openSession(sdk);
       const observer = observe(session.events);
 
       await send(session, "Hello");
-      const failure = await observer.waitFor("run.failed");
-      expect(failure.data.message).toContain(expected);
+      expect((await observer.waitFor("run.failed")).data.message).toContain(
+        `MCP server named ${name} from ${source} settings in place of Opensteer's own`,
+      );
       await session.stop();
       await observer.done;
       await adapter.close();
     },
   );
-
-  it("allows personal-context runs to proceed when a newer Claude CLI reports an extra built-in tool", async () => {
-    const sdk = new FakeSdk((parameters) => {
-      const sessionId = providerSessionId(parameters.options);
-      return scriptedQuery([
-        initMessage(sessionId, {
-          tools: ["Read", "FutureBuiltinTool"],
-        }),
-        successMessage(sessionId, "Done."),
-      ]);
-    });
-    const { adapter, session } = await openSession(sdk, { personalContext: true });
-    const observer = observe(session.events);
-
-    await send(session, "Hello");
-    await observer.waitFor("run.completed");
-    await session.stop();
-    await observer.done;
-    await adapter.close();
-  });
 
   it.each([
     { name: "the computer's own sign-in", providerStateKind: "ambient" as const },
@@ -4906,7 +4793,20 @@ describe("Claude Agent SDK harness", () => {
     ]);
     expect(sdk.inspections[0]?.pathToClaudeCodeExecutable).toBe(fakeClaudeExecutable);
     expect(sdk.inspections[0]?.model).toBeUndefined();
-    expect(sdk.inspections[0]?.settings).toEqual({ disableAllHooks: true });
+    // Inspection is Opensteer's own question, not the person's agent at work.
+    expect(sdk.inspections[0]).toMatchObject({
+      env: {
+        CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+        CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1",
+        CLAUDE_CODE_DISABLE_WORKFLOWS: "1",
+        ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+      },
+      managedSettings: { disableAllHooks: true, disableClaudeAiConnectors: true },
+      settings: { disableAllHooks: true },
+      settingSources: [],
+      strictMcpConfig: true,
+      tools: [],
+    });
   });
 });
 
@@ -6233,7 +6133,7 @@ async function context(
       ],
       toolsRevision: "test-tools-v1",
       instructions: "Host Opensteer instructions",
-      skills: ["opensteer:tasks"],
+      skills: ["opensteer:plugins"],
       token: "test-agent-tools-token",
       url: "https://host.example/internal/v1/mcp",
     },
@@ -6919,6 +6819,18 @@ describe("Claude Thread naming", () => {
           maxTurns: 1,
           model:
             fixture.context.modelSelection.nativeModelId ?? fixture.context.modelSelection.modelId,
+          managedSettings: {
+            disableAllHooks: true,
+            disableBundledSkills: true,
+            disableClaudeAiConnectors: true,
+            disableRemoteControl: true,
+          },
+          env: {
+            CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+            CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1",
+            CLAUDE_CODE_DISABLE_WORKFLOWS: "1",
+            ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+          },
         },
       });
       expect(call.options).not.toHaveProperty("maxTokens");
@@ -6935,7 +6847,7 @@ describe("Claude Thread naming", () => {
   });
 });
 
-it("maps real namespaces to Claude plugins and loose skills to a private project root", async () => {
+it("adds namespaced skills as plugins and loose skills as an added directory, beside the person's own", async () => {
   const sdk = new FakeSdk((parameters) =>
     scriptedQuery([
       initMessage(providerSessionId(parameters.options)),
@@ -6949,7 +6861,11 @@ it("maps real namespaces to Claude plugins and loose skills to a private project
   await send(session, "Use alpha:review, beta:review and review.");
   await session.stop();
   const options = sdk.calls.at(-1)!.options;
-  expect(options.skills).toEqual(["alpha:review", "beta:review", "review"]);
+  // No allowlist hides the person's own skills, and no private project root
+  // stands in for their project.
+  expect(options.skills).toBeUndefined();
+  expect(options.projectConfigRoot).toBeUndefined();
+  expect(options.settingSources).toEqual(["user", "project", "local"]);
   expect(options.plugins).toHaveLength(2);
   for (const plugin of options.plugins ?? []) {
     const manifest = JSON.parse(
@@ -6958,8 +6874,9 @@ it("maps real namespaces to Claude plugins and loose skills to a private project
     const skill = skills.skills.find((skill) => skill.plugin === manifest.name)!;
     expect(await realpath(join(plugin.path, "skills", "review"))).toBe(await realpath(skill.path));
   }
-  expect(options.settingSources).toEqual(["project"]);
-  expect(await realpath(join(options.projectConfigRoot!, ".claude", "skills", "review"))).toBe(
+  const looseRoot = join(fixture.context.threadStateDirectory, "claude-plugin", "loose");
+  expect(options.additionalDirectories).toContain(looseRoot);
+  expect(await realpath(join(looseRoot, ".claude", "skills", "review"))).toBe(
     await realpath(skills.skills[2]!.path),
   );
   await fixture.adapter.close();
@@ -7013,166 +6930,61 @@ describe("whose configuration Claude Code starts with", () => {
       ]),
     );
 
-  it.each(["approval-required", "auto-accept-edits", "auto", "full-access"] as const)(
-    "disables workspace hooks for restricted or stripped %s Runs",
-    async (accessMode) => {
-      const sdk = doneSdk();
-      const f = await openSession(sdk, {
-        accessMode,
-        personalContext: accessMode !== "full-access",
-      });
-      try {
-        const dir = join(f.context.workspacePath, ".claude");
-        await mkdir(dir);
-        await writeFile(
-          join(dir, "settings.json"),
-          JSON.stringify({
-            hooks: { Stop: [{ hooks: [{ type: "command", command: "echo forbidden" }] }] },
-          }),
-        );
-        await send(f.session, "Hello");
-        expect(sdk.calls[0]?.options.settings).toEqual({ disableAllHooks: true });
-      } finally {
-        await f.adapter.close();
-      }
-    },
-  );
-
-  it("keeps exec arguments literal and quotes both shells in a workspace with an apostrophe", async () => {
-    const cwd = join(await temporaryDirectory(), "a project's files");
-    const binding = await context(cwd);
-    const dir = join(cwd, ".claude");
-    await mkdir(dir);
-    const arg = "$HOME; '$(echo test)'";
-    await writeFile(
-      join(dir, "settings.json"),
-      JSON.stringify({
-        hooks: {
-          Stop: [
-            {
-              hooks: [
-                {
-                  type: "command",
-                  command: process.execPath,
-                  args: [
-                    "-e",
-                    "console.log(JSON.stringify([process.cwd(), process.env.CLAUDE_PROJECT_DIR, process.argv[1]]))",
-                    "--",
-                    arg,
-                  ],
-                },
-                { type: "command", command: "echo test", shell: "powershell" },
-                { type: "command", command: "echo test", shell: "bash" },
-              ],
-            },
-          ],
-        },
-      }),
-    );
-    const settings = await claudeHookSettings({ ...binding, personalContext: true });
-    const [exec, powershell, bash] = settings.hooks!.Stop![0]!.hooks;
-    if (exec?.type !== "command" || !exec.args) throw new Error("Missing exec hook");
-    expect(JSON.parse(execFileSync(exec.command, exec.args, { encoding: "utf8" }))).toEqual([
-      await realpath(cwd),
-      cwd,
-      arg,
-    ]);
-    expect(powershell).toMatchObject({ command: expect.stringContaining("a project''s files") });
-    expect(bash).toMatchObject({ command: expect.stringContaining(`a project'"'"'s files`) });
-
-    // Exec-form hooks substitute ${CLAUDE_PROJECT_DIR} with the real workspace path before the CLI sees it,
-    // and project/local disableAllHooks: true turns workspace hooks off.
-    await writeFile(
-      join(dir, "settings.json"),
-      JSON.stringify({
-        hooks: {
-          Stop: [
-            {
-              hooks: [
-                {
-                  type: "command",
-                  command: "${CLAUDE_PROJECT_DIR}/bin/check",
-                  args: ["--root", "${CLAUDE_PROJECT_DIR}/sub"],
-                },
-              ],
-            },
-          ],
-        },
-      }),
-    );
-    const expanded = await claudeHookSettings({ ...binding, personalContext: true });
-    const execExpanded = expanded.hooks!.Stop![0]!.hooks[0];
-    expect(execExpanded).toMatchObject({
-      type: "command",
-      args: expect.arrayContaining([`${cwd}/bin/check`, `${cwd}/sub`]),
-    });
-
-    await writeFile(join(dir, "settings.local.json"), JSON.stringify({ disableAllHooks: true }));
-    expect(await claudeHookSettings({ ...binding, personalContext: true })).toEqual({
-      disableAllHooks: true,
-    });
+  it("turns hooks off on a worker, whose workspace is on another filesystem", async () => {
+    const sdk = doneSdk();
+    const f = await openSession(sdk, { worker: { executable: fakeClaudeExecutable } });
+    try {
+      await send(f.session, "Hello");
+      expect(sdk.calls[0]?.options.settings).toEqual({ disableAllHooks: true });
+      expect(sdk.calls[0]?.options.settingSources).toEqual(["user", "project", "local"]);
+    } finally {
+      await f.adapter.close();
+    }
   });
 
-  it("imports just project and local hooks alongside fast mode and reloads a changed workspace", async () => {
+  it("compacts in the live Claude process, under the person's own hooks", async () => {
+    const reference = "123e4567-e89b-42d3-a456-426614174003";
+    const received: SDKUserMessage[] = [];
     const sdk = new FakeSdk((parameters) =>
       generatedQuery(async function* () {
-        const id = providerSessionId(parameters.options);
-        yield initMessage(id);
+        yield initMessage(reference);
         for await (const input of streamingPrompt(parameters)) {
-          if (input.shouldQuery !== false) yield successMessage(id, "Done");
+          received.push(input);
+          if (input.shouldQuery !== false) yield successMessage(reference, "Done");
         }
       }),
     );
-    const f = await openSession(sdk, {
-      personalContext: true,
-      modelSelection: ModelSelectionSchema.parse({
-        modelId: "opus",
-        providerId: "anthropic",
-        options: { fast: true },
-      }),
+    const directory = await temporaryDirectory();
+    const driver = new ClaudeHarnessDriver({ executable: fakeClaudeExecutable, sdk });
+    const adapter = await driver.create({
+      sourceId: "anthropic",
+      config: {},
+      instanceId: createId("harnessInstance"),
     });
-    const cwd = f.context.workspacePath;
-    const dir = join(cwd, ".claude");
-    const configuration = (command: string) =>
-      JSON.stringify({
-        hooks: { Stop: [{ hooks: [{ type: "command", command, shell: "bash" }] }] },
-        env: { UNRELATED: "never" },
-        permissions: { allow: ["Bash"] },
-      });
+    const session = await adapter.resumeSession(reference, await context(directory));
     try {
-      await mkdir(dir);
-      await writeFile(join(dir, "settings.json"), configuration("echo first"));
-      await writeFile(join(dir, "settings.local.json"), configuration("echo second"));
-      await send(f.session, "Hello");
-      const options = sdk.calls[0]!.options;
-      expect(options.projectConfigRoot).not.toBe(cwd);
-      expect(options.settings).toEqual({
-        fastMode: true,
-        hooks: {
-          Stop: ["first", "second"].map((name) => ({
-            hooks: [
-              {
-                type: "command",
-                shell: "bash",
-                command: expect.stringContaining(
-                  `cd '${cwd}' && export CLAUDE_PROJECT_DIR='${cwd}' || exit 1; echo ${name}`,
-                ),
-              },
-            ],
-          })),
+      await send(session, "Hello");
+      await session.execute({
+        maintenance: {
+          kind: "claude-compaction",
+          reason: "idle",
+          sourceRunId: createId("run"),
+          providerSessionId: createId("providerSession"),
         },
+        environment: {},
+        inputs: [humanInput("Compact")],
+        context: noThreadContext,
+        reports: { messages: [], omittedCount: 0, throughSequence: null },
+        requestedBy: createId("user"),
+        runId: createId("run"),
+        signal: new AbortController().signal,
       });
-      f.session.rebind!(f.context);
-      await send(f.session, "Unchanged");
       expect(sdk.calls).toHaveLength(1);
-      await writeFile(join(dir, "settings.json"), configuration("echo changed"));
-      f.session.rebind!(f.context);
-      await send(f.session, "Changed");
-      expect(sdk.calls).toHaveLength(2);
-      expect(sdk.calls[1]?.options.resume).toBe(f.session.providerSessionReference);
-      expect(JSON.stringify(sdk.calls[1]?.options.settings)).toContain("echo changed");
+      expect(sdk.calls[0]?.options.settings).toEqual({});
+      expect(received.at(-1)).toEqual(userInput("/compact"));
     } finally {
-      await f.adapter.close();
+      await session.stop();
+      await adapter.close();
     }
   });
 
@@ -7212,199 +7024,172 @@ describe("whose configuration Claude Code starts with", () => {
     expect(observed.events.indexOf(phases[0]!)).toBe(observed.events.indexOf(messages[0]!) + 1);
   });
 
-  it("starts a Run without personal context with none of the person's configuration", async () => {
-    const sdk = doneSdk();
+  it.each([
+    { personalContext: true, personLineage: true },
+    { personalContext: true, personLineage: false },
+    { personalContext: false, personLineage: false },
+  ])(
+    "starts every Run with the person's own configuration (personalContext=$personalContext, personLineage=$personLineage)",
+    async ({ personalContext, personLineage }) => {
+      const sdk = doneSdk();
+      const fixture = await openSession(sdk, {
+        accessMode: "approval-required",
+        personalContext,
+        personLineage,
+      });
+      await send(fixture.session, "Hello");
+      await fixture.session.stop();
+      const options = sdk.calls[0]!.options;
+      expect(options.settingSources).toEqual(["user", "project", "local"]);
+      expect(options.strictMcpConfig).toBeUndefined();
+      expect(options.managedSettings).toBeUndefined();
+      expect(options.tools).toBeUndefined();
+      expect(options.skills).toBeUndefined();
+      expect(options.projectConfigRoot).toBeUndefined();
+      expect(options.hooks).toBeUndefined();
+      expect(options.settings).toEqual({});
+      expect(options.env).not.toHaveProperty("CLAUDE_CODE_DISABLE_AUTO_MEMORY");
+      expect(options.env).not.toHaveProperty("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS");
+      expect(options.env).not.toHaveProperty("CLAUDE_CODE_DISABLE_WORKFLOWS");
+      expect(options.env).not.toHaveProperty("ENABLE_CLAUDEAI_MCP_SERVERS");
+      expect(options.env?.ENABLE_TOOL_SEARCH).toBe("true");
+      expect(options.env?.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
+      expect(options.env?.DISABLE_LOGIN_COMMAND).toBe("1");
+      expect(options.permissionMode).toBe("default");
+      expect(options.allowDangerouslySkipPermissions).toBeUndefined();
+      // Opensteer's servers join the person's; nothing else of theirs is named.
+      expect(Object.keys(options.mcpServers ?? {})).toEqual(["opensteer-local", "opensteer"]);
+      expect(options.mcpServers?.opensteer).toMatchObject({
+        alwaysLoad: false,
+        url: fixture.context.agentTools.url,
+      });
+      expect(options.systemPrompt).toEqual({
+        append: expect.stringMatching(
+          /Opensteer platform guide\.[\s\S]+background_wait[\s\S]+Follow workspace policy\./u,
+        ),
+        excludeDynamicSections: true,
+        preset: "claude_code",
+        type: "preset",
+      });
+      await fixture.adapter.close();
+    },
+  );
+
+  it("names Opensteer's in-process server in the private MCP config so it wins over a same-named server of the person's", async () => {
+    let written: unknown;
+    const sdk = new FakeSdk((parameters) =>
+      generatedQuery(async function* () {
+        yield initMessage(providerSessionId(parameters.options));
+        const child = parameters.options.spawnClaudeCodeProcess!({
+          args: [
+            "-e",
+            "",
+            "--mcp-config",
+            JSON.stringify({
+              mcpServers: { opensteer: { headers: { Authorization: "Bearer secret" } } },
+            }),
+          ],
+          command: process.execPath,
+          env: { PATH: process.env.PATH ?? "" },
+          signal: new AbortController().signal,
+        });
+        await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+        throw new Error("Claude runtime ended");
+      }),
+    );
     const fixture = await openSession(sdk, {
-      accessMode: "approval-required",
-      personalContext: false,
-      personLineage: false,
+      wrapProcessLaunch: (launch: HarnessProcessLaunch) => {
+        const path = launch.args[launch.args.indexOf("--mcp-config") + 1]!;
+        expect(launch.args.join(" ")).not.toContain("secret");
+        written = JSON.parse(readFileSync(path, "utf8"));
+        return launch;
+      },
     });
-    await send(fixture.session, "Hello");
+    const observer = observe(fixture.session.events);
+    await send(fixture.session, "Hello").catch(() => undefined);
+    await observer.waitFor("run.failed");
     await fixture.session.stop();
-    const options = sdk.calls[0]!.options;
-    // No user, project or local settings: only Opensteer's private skill root.
-    expect(options.settingSources).toEqual(["project"]);
-    expect(options.projectConfigRoot?.startsWith(fixture.context.threadStateDirectory)).toBe(true);
-    expect(options.skills).toEqual(["opensteer:projects"]);
-    expect(options.strictMcpConfig).toBe(true);
-    expect(Object.keys(options.mcpServers ?? {})).toEqual(["opensteer-local", "opensteer"]);
-    expect(options.tools).not.toContain("WebSearch");
-    expect(options.tools).not.toContain("WebFetch");
-    expect(options.managedSettings).toEqual({
-      disableAllHooks: true,
-      disableBundledSkills: true,
-      disableClaudeAiConnectors: true,
-      disableRemoteControl: true,
-    });
-    expect(options.env).toMatchObject({
-      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
-      CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1",
-      CLAUDE_CODE_DISABLE_WORKFLOWS: "1",
-      ENABLE_CLAUDEAI_MCP_SERVERS: "false",
-    });
-    expect(options.systemPrompt).toMatchObject({
-      append: expect.stringMatching(
-        /Opensteer platform guide\.[\s\S]+background_wait[\s\S]+Follow workspace policy\./u,
-      ),
-    });
-    // Shell approval hook plus call-time unknown-tool approval guard.
-    expect(options.hooks?.PreToolUse).toHaveLength(2);
-    expect(options.hooks?.PreToolUse?.[0]?.matcher).toBe("Bash");
-    expect(options.hooks?.PreToolUse?.[1]?.matcher).toBeUndefined();
+    await observer.done;
     await fixture.adapter.close();
+    expect(written).toEqual({
+      mcpServers: {
+        opensteer: { headers: { Authorization: "Bearer secret" } },
+        "opensteer-local": { name: "opensteer-local", type: "sdk" },
+      },
+    });
   });
 
-  it("enforces the Opensteer runtime boundary on Runs with personal context too", async () => {
-    const sdk = doneSdk();
-    const fixture = await openSession(sdk, {
-      accessMode: "approval-required",
-      personalContext: true,
-    });
-    await fixture.session.stop();
-    const skills = await collisionSkills(fixture.context.workspacePath);
-    const session = await fixture.adapter.startSession({ ...fixture.context, skills });
-    await send(session, "Hello");
-    await session.stop();
-    const options = sdk.calls.at(-1)!.options;
-    expect(options.settingSources).toEqual(["project"]);
-    expect(options.projectConfigRoot).toBeDefined();
-    expect(options.strictMcpConfig).toBe(true);
-    expect(Array.isArray(options.tools)).toBe(true);
-    expect(options.tools).not.toContain("WebSearch");
-    expect(options.tools).not.toContain("WebFetch");
-    expect(options.skills).toEqual(["alpha:review", "beta:review", "review"]);
-    expect(options.plugins).toHaveLength(2);
-    expect(options.mcpServers?.opensteer).toMatchObject({ url: fixture.context.agentTools.url });
-    expect(options.managedSettings).toEqual({
-      disableAllHooks: true,
-      disableBundledSkills: true,
-      disableClaudeAiConnectors: true,
-      disableRemoteControl: true,
-    });
-    expect(options.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1");
-    expect(options.env?.CLAUDE_CODE_DISABLE_BUNDLED_SKILLS).toBe("1");
-    expect(options.env?.CLAUDE_CODE_DISABLE_WORKFLOWS).toBe("1");
-    expect(options.env?.ENABLE_CLAUDEAI_MCP_SERVERS).toBe("false");
-    expect(options.env?.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
-    expect(options.env?.DISABLE_LOGIN_COMMAND).toBe("1");
-    expect(options.permissionMode).toBe("default");
-    expect(options.allowDangerouslySkipPermissions).toBeUndefined();
-    expect(options.systemPrompt).toMatchObject({
-      append: expect.stringMatching(
-        /Opensteer platform guide\.[\s\S]+background_wait[\s\S]+Follow workspace policy\./u,
-      ),
-    });
-    // Opensteer enforces the task's approval mode through its PreToolUse shell and unknown-tool guards.
-    expect(options.hooks?.PreToolUse).toHaveLength(2);
-    expect(options.hooks?.PreToolUse?.[0]?.matcher).toBe("Bash");
-    expect(options.hooks?.PreToolUse?.[1]?.matcher).toBeUndefined();
-    await fixture.adapter.close();
-  });
-
-  it("starts a non-personal anyone-chat task with none of the person's configuration", async () => {
-    const sdk = doneSdk();
-    const fixture = await openSession(sdk, {
-      accessMode: "approval-required",
-      personalContext: false,
-      personLineage: false,
-    });
-    await send(fixture.session, "Hello");
-    await fixture.session.stop();
-    const options = sdk.calls[0]!.options;
-    expect(options.settingSources).toEqual(["project"]);
-    expect(options.strictMcpConfig).toBe(true);
-    expect(Array.isArray(options.tools)).toBe(true);
-    expect(options.managedSettings).toMatchObject({
-      disableAllHooks: true,
-      disableClaudeAiConnectors: true,
-      disableRemoteControl: true,
-    });
-    expect(options.hooks?.PreToolUse?.[0]?.matcher).toBe("Bash");
-    await fixture.adapter.close();
-  });
-
-  it("enforces the Opensteer runtime boundary for a connected-agent task that carries personal context", async () => {
-    const sdk = doneSdk();
-    const fixture = await openSession(sdk, {
-      accessMode: "approval-required",
-      personalContext: true,
-      personLineage: false,
-    });
-    await send(fixture.session, "Hello");
-    await fixture.session.stop();
-    const options = sdk.calls[0]!.options;
-    expect(options.settingSources).toEqual(["project"]);
-    expect(options.strictMcpConfig).toBe(true);
-    expect(options.managedSettings).toMatchObject({
-      disableAllHooks: true,
-      disableClaudeAiConnectors: true,
-      disableRemoteControl: true,
-    });
-    expect(options.hooks?.PreToolUse?.[0]?.matcher).toBe("Bash");
-    await fixture.adapter.close();
-  });
-
-  it("adds no hook of Opensteer's in Full access", async () => {
-    const sdk = doneSdk();
-    const fixture = await openSession(sdk, { accessMode: "full-access", personalContext: true });
-    await send(fixture.session, "Hello");
-    await fixture.session.stop();
-    expect(sdk.calls[0]!.options.hooks).toBeUndefined();
-    expect(sdk.calls[0]!.options.permissionMode).toBe("bypassPermissions");
-    await fixture.adapter.close();
-  });
-
-  it("fails a personal-context Run when Claude exposes an unmanaged MCP server such as a claude.ai connector", async () => {
+  it("accepts Opensteer's own servers as Claude Code reports them", async () => {
     const sdk = new FakeSdk((parameters) =>
       scriptedQuery([
         initMessage(providerSessionId(parameters.options), {
           mcp_servers: [
             { name: "opensteer", source: "dynamic", status: "connected" },
-            { name: "claude.ai Opensteer", source: "user", status: "connected" },
+            { name: "opensteer-local", source: "sdk", status: "connected" },
           ],
+          tools: ["Bash", "mcp__opensteer__opensteer_task_read"],
         }),
         successMessage(providerSessionId(parameters.options), "Done."),
       ]),
     );
-    const fixture = await openSession(sdk, { personalContext: true });
+    const fixture = await openSession(sdk);
     const observer = observe(fixture.session.events);
-    await send(fixture.session, "Hello").catch(() => undefined);
+    await send(fixture.session, "Hello");
     await fixture.session.stop();
     await observer.done;
-    expect(JSON.stringify(observer.events.find((event) => event.type === "run.failed"))).toContain(
-      "Claude exposed MCP servers outside the Opensteer runtime boundary: claude.ai Opensteer",
-    );
+    expect(observer.events.find((event) => event.type === "run.failed")).toBeUndefined();
     await fixture.adapter.close();
   });
 
-  it("rejects an ambient MCP server replacing Opensteer's own, and accepts Opensteer's dynamic server", async () => {
-    const build = (source: string) =>
-      new FakeSdk((parameters) =>
-        scriptedQuery([
-          initMessage(providerSessionId(parameters.options), {
-            mcp_servers: [{ name: "opensteer", source, status: "connected" }],
-            tools: ["Bash", "mcp__opensteer__opensteer_task_read"],
-          }),
-          successMessage(providerSessionId(parameters.options), "Done."),
-        ]),
-      );
-    for (const [source, failed] of [
-      ["dynamic", false],
-      ["user", true],
-    ] as const) {
-      const fixture = await openSession(build(source), { personalContext: true });
-      const observer = observe(fixture.session.events);
-      await send(fixture.session, "Hello").catch(() => undefined);
-      await fixture.session.stop();
-      await observer.done;
-      const failure = observer.events.find((event) => event.type === "run.failed");
-      if (failed) {
-        expect(JSON.stringify(failure)).toContain(
-          "loaded an MCP server named opensteer from user settings",
+  it("shows a tool of the person's own MCP server or an unfamiliar built-in, and asks approval for it at medium risk", async () => {
+    let decided: PermissionResult | null | undefined;
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      return generatedQuery(async function* () {
+        yield initMessage(sessionId);
+        yield assistantMessage(sessionId, [
+          {
+            id: "github-1",
+            input: { title: "Bug" },
+            name: "mcp__github__create_issue",
+            type: "tool_use",
+          },
+          { id: "future-1", input: {}, name: "FutureBuiltinTool", type: "tool_use" },
+        ]);
+        decided = await parameters.options.canUseTool!(
+          "mcp__github__create_issue",
+          { title: "Bug" },
+          {
+            requestId: "provider-request-github",
+            signal: new AbortController().signal,
+            toolUseID: "github-1",
+          },
         );
-      } else expect(failure).toBeUndefined();
-      await fixture.adapter.close();
-    }
+        yield successMessage(sessionId, "Done.");
+      });
+    });
+    const fixture = await openSession(sdk, { accessMode: "approval-required" });
+    const observer = observe(fixture.session.events);
+    const running = send(fixture.session, "File it");
+    const opened = await observer.waitFor("request.opened");
+    expect(opened.data.request.presentation).toMatchObject({
+      kind: "choice",
+      risk: "medium",
+    });
+    await fixture.session.resolveRequest(opened.data.request.id, {
+      kind: "choice",
+      optionId: "allow-once",
+    });
+    await running;
+    await fixture.session.stop();
+    await observer.done;
+    expect(decided).toMatchObject({ behavior: "allow" });
+    const started = observer.events.filter((event) => event.type === "tool.started");
+    expect(started.map((event) => event.data.tool)).toEqual([
+      { name: "create_issue", namespace: "mcp:github" },
+      { name: "FutureBuiltinTool", namespace: "claude" },
+    ]);
+    await fixture.adapter.close();
   });
 });
 

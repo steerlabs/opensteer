@@ -73,6 +73,11 @@ export interface HarnessCapabilities {
    */
   readonly longRequestHold?: true;
   readonly resume: boolean;
+  /**
+   * The engine reads `AGENTS.md` from its working folder itself, so the Runner
+   * hands it only the instructions it cannot find there.
+   */
+  readonly readsWorkingFolderInstructions?: true;
   /** The provider can accept new input into an already executing Opensteer Run. */
   readonly steering: boolean;
   readonly toolCalls: boolean;
@@ -310,8 +315,8 @@ export interface HarnessSessionContext {
   readonly modelSelection: ModelSelection;
   /**
    * The task carries the person's Opensteer personal context (Agent home,
-   * memory, skills, personal plugins) rather than running for an untrusted
-   * `"anyone"` chat. A driver checks home isolation through `isolateEngineHome`.
+   * memory, skills, personal plugins) rather than running for an `"anyone"`
+   * chat. It decides what Opensteer hands the Run, never how the engine starts.
    */
   readonly personalContext: boolean;
   /**
@@ -589,8 +594,7 @@ export interface HarnessWorkerCommand {
   readonly mcpConfig?: string;
   readonly skillPlugin?: {
     readonly paths: readonly string[];
-    readonly skills: readonly string[];
-    readonly projectRoot: string;
+    readonly looseRoot?: string;
   };
 }
 

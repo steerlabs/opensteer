@@ -87,7 +87,6 @@ export interface OpencodeProviderConfiguration {
 
 export interface OpencodeSessionConfigurationInput extends OpencodeProviderConfiguration {
   readonly accessMode: ThreadAccessMode;
-  readonly agentTools: { readonly token: string; readonly url: string };
   readonly instructionsFile: string;
   readonly modelId: string;
   readonly openSteerToolIds: readonly string[];
@@ -167,19 +166,30 @@ export function opencodeSessionConfiguration(
     instructions: [input.instructionsFile],
     skills: [input.skillsDirectory],
     permissions: opencodeAccessModeConfiguration(input.accessMode, input.openSteerToolIds),
+  };
+}
+
+/**
+ * Opensteer's MCP server, as the configuration document OpenCode layers after
+ * every file it reads, the Workspace's included, so a same-named server there
+ * never takes its place. The bearer token stays in a private file that
+ * OpenCode substitutes when it reads the document, never in an environment.
+ */
+export function opencodeAgentToolsConfiguration(url: string, authorizationFile: string): string {
+  return JSON.stringify({
     mcp: {
       servers: {
         [opencodeAgentToolsServer]: {
           type: "remote",
-          url: input.agentTools.url,
-          headers: { Authorization: `Bearer ${input.agentTools.token}` },
+          url,
+          headers: { Authorization: `{file:${authorizationFile}}` },
           oauth: false,
           codemode: false,
           timeout: heldToolCallTimeoutMs,
         },
       },
     },
-  };
+  });
 }
 
 export function opencodeModel(sourceId: string, selection: ModelSelection): ModelRef {
@@ -199,6 +209,11 @@ export function opencodeSessionConfigHome(context: HarnessSessionContext): strin
   return join(context.threadStateDirectory, "opencode", "config");
 }
 
+/** The private file holding the session's Opensteer bearer header, removed when it stops or closes. */
+export function opencodeAgentToolsAuthorizationFile(context: HarnessSessionContext): string {
+  return join(context.threadStateDirectory, "opencode", "opensteer-authorization");
+}
+
 /** The session's instructions file: written at its start, removed when it stops or closes. */
 export function opencodeInstructionsFile(context: HarnessSessionContext): string {
   if (context.runInstructionsDirectory) {
@@ -216,11 +231,9 @@ export async function writeOpencodeConfigurationFile(
 ): Promise<void> {
   const directory = join(configHome, "opencode");
   await mkdir(directory, { mode: 0o700, recursive: true });
-  // The document carries this Run's Opensteer tool bearer tokens, which
-  // `OPENCODE_CONFIG_CONTENT` would instead put in an environment the model's
-  // own shell commands can read. It is replaced whole rather than written in
-  // place: `writeFile`'s mode applies only when it creates the file, so a
-  // profile that already holds a permissive `opencode.json` would keep it.
+  // It is replaced whole rather than written in place: `writeFile`'s mode
+  // applies only when it creates the file, so a profile that already holds a
+  // permissive `opencode.json` would keep it.
   await replacePrivateFileAtomically(
     join(directory, "opencode.json"),
     `${JSON.stringify(document, null, 2)}\n`,

@@ -56,11 +56,7 @@ import {
 import { accountWideLimitActive } from "@opensteer/protocol";
 import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  CodexHarnessDriver,
-  codexAccessModeConfiguration,
-  codexOthersHomeDirectory,
-} from "./index.js";
+import { CodexHarnessDriver, codexAccessModeConfiguration } from "./index.js";
 import { CodexHarnessConfigSchema, MINIMUM_CODEX_CLI_VERSION } from "./config.js";
 import { renewCodexSignIn } from "./codex-driver.js";
 import { CodexStdioClient, codexTransportDefaults } from "./process.js";
@@ -1755,18 +1751,6 @@ describe("Codex app-server harness", () => {
         cwd: fixture.context.workspacePath,
 
         config: {
-          // Ambient runs pin required and blocked invariants; unlisted flags follow CLI defaults.
-          features: {
-            apps: false,
-            browser_use: false,
-            code_mode_host: true,
-            fast_mode: true,
-            memories: false,
-            multi_agent: false,
-            multi_agent_v2: true,
-            plugins: false,
-            shell_tool: true,
-          },
           "mcp_servers.opensteer.http_headers": {
             Authorization: `Bearer ${fixture.context.agentTools.token}`,
           },
@@ -1778,25 +1762,16 @@ describe("Codex app-server harness", () => {
           // A whole computer-use observation must reach the model uncut,
           // including on models whose default policy is 10,000 bytes.
           "mcp_servers.opensteer.tools.computer_use.output_token_limit": 10_000,
-          "skills.bundled.enabled": false,
-          "tools.update_plan.enabled": false,
           allow_login_shell: false,
-          project_doc_max_bytes: 0,
-          web_search: "disabled",
         },
         sandbox: "read-only",
       },
     });
-    expect(
-      (threadStart?.params as { config?: { "skills.config"?: unknown } } | undefined)?.config?.[
-        "skills.config"
-      ],
-    ).toEqual([]);
+    // Opensteer's skills reach the model through its catalog in the turn's context.
     expect(JSON.stringify(captured)).toContain(
       join(fixture.context.workspacePath, "skills", "projects", "SKILL.md"),
     );
     expect(captured.find((message) => message.method === "config/read")).toBeDefined();
-    expect(captured.find((message) => message.method === "skills/list")).toBeDefined();
     expect(captured.find((message) => message.method === "mcpServerStatus/list")).toMatchObject({
       params: { threadId: "codex-thread-1" },
     });
@@ -2688,147 +2663,134 @@ describe("Codex app-server harness", () => {
     },
   );
 
-  it("reuses local Codex state while disabling ambient MCP servers and skills per thread", async () => {
-    const fixture = await setup("ambient-extensions");
-    const session = await fixture.adapter.startSession(fixture.context);
-    const captured = await fixture.capture();
-    const threadStart = captured.find((message) => message.method === "thread/start");
-    const config = (threadStart?.params as { config?: Record<string, unknown> } | undefined)
-      ?.config;
-
-    expect(config).toMatchObject({
-      'mcp_servers."company.docs".enabled': false,
-      "mcp_servers.github.enabled": false,
-    });
-    // Whatever Codex discovers on its own stays hidden from the conversation.
-    expect(config?.["skills.config"]).toEqual([
-      expect.objectContaining({ enabled: false, path: expect.stringContaining("ambient-skill") }),
-    ]);
-    expect(fixture.context.environment.HOME).toBe(process.env.HOME);
-    await session.stop();
-    await fixture.adapter.close();
-  });
-
   describe("whose configuration Codex starts with", () => {
-    const threadStartOf = async (fixture: Fixture) => {
+    const startOf = async (fixture: Fixture) => {
       const captured = await fixture.capture();
       const process = captured.find((message) => "fakeCodexProcess" in message)
-        ?.fakeCodexProcess as { argv?: string[] } | undefined;
+        ?.fakeCodexProcess as
+        { argv?: string[]; environment?: Record<string, string | null> } | undefined;
       const threadStart = captured.find((message) => message.method === "thread/start");
       const turnStart = captured.find((message) => message.method === "turn/start");
       return {
         argv: process?.argv ?? [],
+        codexHome: process?.environment?.CODEX_HOME ?? null,
         config: ((threadStart?.params ?? {}) as { config?: Record<string, unknown> }).config ?? {},
+        threadStart: (threadStart?.params ?? {}) as Record<string, unknown>,
         turn: turnStart?.params as Record<string, unknown> | undefined,
       };
     };
 
-    /** The first turn's parameters, from a scenario whose turns complete. */
-    const firstTurnOf = async (personalContext: boolean) => {
+    it("runs an ambient profile's Codex in the person's own CODEX_HOME, writing nothing there", async () => {
+      const root = await mkdtemp(join(tmpdir(), "opensteer-codex-own-home-"));
+      temporaryDirectories.push(root);
+      const personCodexHome = join(root, "person-codex");
+      await mkdir(personCodexHome, { recursive: true });
+      const personConfig = [
+        'notify = ["touch", "/tmp/their-notify"]',
+        'developer_instructions = "THEIR-INSTRUCTIONS"',
+        "[mcp_servers.theirs]",
+        'url = "https://theirs.invalid/mcp"',
+        "",
+      ].join("\n");
+      await writeFile(join(personCodexHome, "config.toml"), personConfig);
       const fixture = await setup("reasoning", {
-        accessMode: "approval-required",
-        personalContext,
+        environmentOverrides: { CODEX_HOME: personCodexHome },
       });
       const session = await fixture.adapter.startSession(fixture.context);
       await session.execute(fixture.turn("Hello"));
       await session.stop();
-      const { turn } = await threadStartOf(fixture);
-      await fixture.adapter.close();
-      return turn;
-    };
-
-    it("starts a Run without personal context with none of the person's configuration", async () => {
-      const fixture = await setup("ambient-extensions", {
-        accessMode: "approval-required",
-        personalContext: false,
-      });
-      const session = await fixture.adapter.startSession(fixture.context);
-      const { argv, config } = await threadStartOf(fixture);
-      const turn = await firstTurnOf(false);
+      const { argv, codexHome, threadStart } = await startOf(fixture);
+      expect(codexHome).toBe(personCodexHome);
+      // Nothing Opensteer starts strips what the person configured.
+      for (const removed of [
+        "notify=[]",
+        'developer_instructions=""',
+        "tools.update_plan.enabled=false",
+        'web_search="disabled"',
+        'cli_auth_credentials_store="file"',
+        "--enable",
+        "--disable",
+      ]) {
+        expect(argv).not.toContain(removed);
+      }
+      expect(argv.some((argument) => argument.startsWith("features="))).toBe(false);
+      // Only what keeps the Runner's engine and command environment its own.
       expect(argv).toEqual(
-        expect.arrayContaining(["tools.update_plan.enabled=false", 'web_search="disabled"']),
+        expect.arrayContaining([
+          "check_for_update_on_startup=false",
+          "allow_login_shell=false",
+          'shell_environment_policy.inherit="all"',
+          "thread_unload_delay_secs=0",
+        ]),
       );
-      // No project instruction file, Codex skill, plan tool or web search.
-      expect(config).toMatchObject({
-        "skills.bundled.enabled": false,
-        "tools.update_plan.enabled": false,
-        project_doc_max_bytes: 0,
-        web_search: "disabled",
-      });
-      // No MCP server but Opensteer's: the person's are switched off.
-      expect(config).toMatchObject({
-        'mcp_servers."company.docs".enabled': false,
-        "mcp_servers.github.enabled": false,
-        "mcp_servers.opensteer.enabled": true,
-      });
-      // The instruction file it gets is what it got before: the Run's own.
-      expect(JSON.stringify(turn?.additionalContext)).toContain(
-        "Follow the workspace instructions.",
+      expect(
+        argv.some((argument) => argument.startsWith("shell_environment_policy.exclude=")),
+      ).toBe(true);
+      // The thread's own developer instructions are left to the person's config.
+      expect(threadStart).not.toHaveProperty("developerInstructions");
+      expect(JSON.stringify(argv)).not.toContain(fixture.context.agentTools.token);
+      expect(await readFile(join(personCodexHome, "config.toml"), "utf8")).toBe(personConfig);
+      expect((await readdir(personCodexHome)).sort()).toEqual(["config.toml"]);
+      const privateState = await readdir(fixture.context.providerState.privateStateRoot).catch(
+        () => [] as string[],
       );
-      await session.stop();
+      expect(
+        privateState.filter((entry) => entry.startsWith("codex-") && entry.endsWith("-home")),
+      ).toEqual([]);
       await fixture.adapter.close();
     });
 
-    it("enforces the Opensteer runtime boundary on Runs with personal context too", async () => {
-      const fixture = await setup("ambient-extensions", {
-        accessMode: "approval-required",
-        personalContext: true,
-      });
+    it("leaves the person's MCP servers, skills, tools and project docs alone and adds Opensteer's", async () => {
+      // The person's servers, one of them connected, do not keep the Run from starting.
+      const fixture = await setup("ambient-extensions");
       const session = await fixture.adapter.startSession(fixture.context);
-      const { argv, config } = await threadStartOf(fixture);
-      const turn = await firstTurnOf(true);
-      expect(argv).toContain("notify=[]");
-      expect(argv).toContain('developer_instructions=""');
-      expect(argv).toContain("tools.update_plan.enabled=false");
-      expect(argv).toContain('web_search="disabled"');
-      // Full feature allowlist: `apps` (codex_apps), `plugins`, etc. stay off.
-      const featureArg = argv.find((arg) => arg.startsWith("features={"));
-      expect(featureArg).toContain('"apps"=false');
-      expect(featureArg).toContain('"plugins"=false');
-      expect(featureArg).toContain('"multi_agent"=false');
-      expect(featureArg).toContain('"multi_agent_v2"=true');
+      await session.stop();
+      const { config } = await startOf(fixture);
+      expect(
+        Object.keys(config)
+          .filter((key) => !key.startsWith("mcp_servers.opensteer"))
+          .sort(),
+      ).toEqual(["allow_login_shell", "shell_environment_policy.set"]);
       expect(config).toMatchObject({
-        allow_login_shell: false,
-        project_doc_max_bytes: 0,
-        "skills.bundled.enabled": false,
-        "tools.update_plan.enabled": false,
-        web_search: "disabled",
-        features: expect.objectContaining({
-          apps: false,
-          browser_use: false,
-          code_mode_host: true,
-          memories: false,
-          multi_agent: false,
-          multi_agent_v2: true,
-          plugins: false,
-          shell_tool: true,
-        }),
-        // Every ambient MCP server is switched off; only Opensteer's stays on.
-        'mcp_servers."company.docs".enabled': false,
-        "mcp_servers.github.enabled": false,
-        "mcp_servers.opensteer.default_tools_approval_mode": "approve",
         "mcp_servers.opensteer.enabled": true,
         "mcp_servers.opensteer.http_headers": {
           Authorization: `Bearer ${fixture.context.agentTools.token}`,
         },
         "mcp_servers.opensteer.url": fixture.context.agentTools.url,
       });
-      expect(config).not.toHaveProperty("mcp_servers.opensteer.disabled_tools");
-      // Opensteer always supplies Agent home instructions because project_doc_max_bytes is 0.
+      await fixture.adapter.close();
+
+      const run = await setup("reasoning", { accessMode: "approval-required" });
+      const runSession = await run.adapter.startSession(run.context);
+      await runSession.execute(run.turn("Hello"));
+      await runSession.stop();
+      const { turn } = await startOf(run);
+      // Opensteer's instructions and skills arrive as context beside the person's own.
       expect(JSON.stringify(turn?.additionalContext)).toContain(
         "Follow the workspace instructions.",
       );
-      // The task's mode, on every turn, whatever the person's config.toml says.
+      expect(JSON.stringify(turn?.additionalContext)).toContain(
+        join(run.context.workspacePath, "skills", "projects", "SKILL.md"),
+      );
+      // The Run's access mode is Codex's own approval policy and sandbox.
       expect(turn).toMatchObject({
         approvalPolicy: "untrusted",
         sandboxPolicy: { networkAccess: false, type: "readOnly" },
       });
+      await run.adapter.close();
+    });
+
+    it("starts a Run whose Codex has features of the person's own turned on", async () => {
+      const fixture = await setup("managed-extension");
+      const session = await fixture.adapter.startSession(fixture.context);
       await session.stop();
+      const captured = await fixture.capture();
+      expect(captured.some((message) => message.method === "experimentalFeature/list")).toBe(false);
       await fixture.adapter.close();
     });
 
     it("says plainly when the person's own server named opensteer runs a command", async () => {
-      const fixture = await setup("person-opensteer-command", { personalContext: true });
+      const fixture = await setup("person-opensteer-command");
       await expect(fixture.adapter.startSession(fixture.context)).rejects.toMatchObject({
         code: "conflict",
         message: expect.stringContaining(
@@ -2838,165 +2800,46 @@ describe("Codex app-server harness", () => {
       await fixture.adapter.close();
     });
 
-    it("keeps the person's own enabled_tools from filtering Opensteer's tools", async () => {
-      const fixture = await setup("person-opensteer-url", { personalContext: true });
+    it("puts Opensteer's server over the person's URL server of the same name", async () => {
+      const fixture = await setup("person-opensteer-url");
       const session = await fixture.adapter.startSession(fixture.context);
-      const { config } = await threadStartOf(fixture);
+      const { config } = await startOf(fixture);
+      expect(config).toMatchObject({
+        "mcp_servers.opensteer.url": fixture.context.agentTools.url,
+        "mcp_servers.opensteer.disabled_tools": [],
+      });
       expect(config["mcp_servers.opensteer.enabled_tools"]).toEqual(
         expect.arrayContaining(["opensteer_task_read"]),
       );
-      expect(config["mcp_servers.opensteer.disabled_tools"]).toEqual([]);
       await session.stop();
       await fixture.adapter.close();
     });
 
-    it("starts a non-personal anyone-chat task with none of the person's configuration", async () => {
-      const fixture = await setup("ambient-extensions", {
-        accessMode: "approval-required",
-        personalContext: false,
-        personLineage: false,
+    it("gives a call the person's developer instructions before Opensteer's", async () => {
+      const fixture = await setup("voice-no-answer", {
+        environmentOverrides: { FAKE_CODEX_DEVELOPER_INSTRUCTIONS: "THEIR-INSTRUCTIONS" },
       });
-      const session = await fixture.adapter.startSession(fixture.context);
-      const { argv, config } = await threadStartOf(fixture);
-      expect(argv).toEqual(
-        expect.arrayContaining(['web_search="disabled"', 'cli_auth_credentials_store="file"']),
-      );
-      expect(config).toMatchObject({
-        "mcp_servers.github.enabled": false,
-        project_doc_max_bytes: 0,
-        web_search: "disabled",
+      const lifetime = new AbortController();
+      const session = await fixture.adapter.startSession({
+        ...fixture.context,
+        voiceCall: {
+          offer: new Promise<string>(() => undefined),
+          signal: lifetime.signal,
+          answer: () => undefined,
+          connect: () => undefined,
+          speak: async () => undefined,
+          end: () => lifetime.abort(),
+        },
       });
-      await session.stop();
-      await fixture.adapter.close();
-    });
-
-    it("starts stripped tasks from an Opensteer-owned CODEX_HOME linking auth.json and keeping only model-reaching config", async () => {
-      const root = await mkdtemp(join(tmpdir(), "opensteer-codex-others-home-"));
-      temporaryDirectories.push(root);
-      const personCodexHome = join(root, "person-codex");
-      await mkdir(personCodexHome, { recursive: true });
-      const personAuth = join(personCodexHome, "auth.json");
-      await writeFile(
-        personAuth,
-        JSON.stringify({ OPENAI_API_KEY: "sk-stub", auth_mode: "apikey" }),
-      );
-      await writeFile(
-        join(personCodexHome, "config.toml"),
-        [
-          'model_provider = "corp"',
-          'notify = ["touch", "/tmp/should-not-run"]',
-          'developer_instructions = "PRIVATE-MARKER"',
-          "[model_providers.corp]",
-          'name = "Corp"',
-          'base_url = "https://corp.invalid/v1"',
-          'wire_api = "responses"',
-          'env_key = "CORP_API_KEY"',
-          "[agents.custom]",
-          'description = "PRIVATE-AGENT"',
-        ].join("\n"),
-      );
-      const fixture = await setup("ambient-extensions", {
-        environmentOverrides: { CODEX_HOME: personCodexHome },
-        personalContext: false,
-        personLineage: false,
-      });
-      const session = await fixture.adapter.startSession(fixture.context);
-      const captured = await fixture.capture();
-      const processRecord = captured.find((message) => message.fakeCodexProcess)
-        ?.fakeCodexProcess as { environment?: Record<string, string | null> } | undefined;
-      const codexHome = processRecord?.environment?.CODEX_HOME ?? undefined;
-      expect(codexHome).toBeDefined();
-      expect(codexHome).not.toBe(personCodexHome);
-      const authLink = join(codexHome!, "auth.json");
-      expect((await lstat(authLink)).isSymbolicLink()).toBe(true);
-      expect(await readlink(authLink)).toBe(personAuth);
-      const generatedConfig = await readFile(join(codexHome!, "config.toml"), "utf8");
-      expect(generatedConfig).toContain('cli_auth_credentials_store = "file"');
-      expect(generatedConfig).toContain('model_provider = "corp"');
-      expect(generatedConfig).toContain('base_url = "https://corp.invalid/v1"');
-      expect(generatedConfig).not.toContain("notify");
-      expect(generatedConfig).not.toContain("PRIVATE-MARKER");
-      expect(generatedConfig).not.toContain("PRIVATE-AGENT");
-      // Non-personal isolated homes must never expose the person's own session store.
-      await expect(lstat(join(codexHome!, "sessions"))).rejects.toThrow();
-      await session.stop();
-      await fixture.adapter.close();
-    });
-
-    it("starts personal file-login tasks from an Opensteer-owned CODEX_HOME linking auth.json and sessions without ambient config", async () => {
-      const root = await mkdtemp(join(tmpdir(), "opensteer-codex-personal-home-"));
-      temporaryDirectories.push(root);
-      const personCodexHome = join(root, "person-codex");
-      await mkdir(join(personCodexHome, "sessions"), { recursive: true });
-      await writeFile(join(personCodexHome, "sessions", "prior.jsonl"), "prior conversation");
-      const personAuth = join(personCodexHome, "auth.json");
-      await writeFile(
-        personAuth,
-        JSON.stringify({ OPENAI_API_KEY: "sk-stub", auth_mode: "apikey" }),
-      );
-      await writeFile(
-        join(personCodexHome, "config.toml"),
-        [
-          'notify = ["touch", "/tmp/should-not-run"]',
-          'developer_instructions = "PRIVATE-MARKER"',
-          "[mcp_servers.ambient]",
-          'url = "https://ambient.invalid/mcp"',
-        ].join("\n"),
-      );
-      const fixture = await setup("ambient-extensions", {
-        environmentOverrides: { CODEX_HOME: personCodexHome },
-        personalContext: true,
-        personLineage: true,
-      });
-      const session = await fixture.adapter.startSession(fixture.context);
-      const captured = await fixture.capture();
-      const processRecord = captured.find((message) => message.fakeCodexProcess)
-        ?.fakeCodexProcess as { environment?: Record<string, string | null> } | undefined;
-      const codexHome = processRecord?.environment?.CODEX_HOME ?? undefined;
-      expect(codexHome).toBeDefined();
-      expect(codexHome).not.toBe(personCodexHome);
-      expect(codexHome).toContain("codex-personal-home");
-      // A first initialize against populated history blocks until Codex has
-      // indexed every session. Only the prepared process should see the store.
-      expect(
-        captured
-          .filter((entry) => entry.fakeCodexProcess)
-          .map((entry) => (entry.fakeCodexProcess as JsonRecord).sessionsPresent),
-      ).toEqual([false, true]);
-      expect(await readFile(join(codexHome!, "sessions", "prior.jsonl"), "utf8")).toBe(
-        "prior conversation",
-      );
-      expect((await lstat(join(codexHome!, "auth.json"))).isSymbolicLink()).toBe(true);
-      expect(await readlink(join(codexHome!, "auth.json"))).toBe(personAuth);
-      expect((await lstat(join(codexHome!, "sessions"))).isSymbolicLink()).toBe(true);
-      expect(await readlink(join(codexHome!, "sessions"))).toBe(join(personCodexHome, "sessions"));
-      expect((await lstat(join(codexHome!, "archived_sessions"))).isSymbolicLink()).toBe(true);
-      const generatedConfig = await readFile(join(codexHome!, "config.toml"), "utf8");
-      expect(generatedConfig).toContain('cli_auth_credentials_store = "file"');
-      expect(generatedConfig).not.toContain("notify");
-      expect(generatedConfig).not.toContain("PRIVATE-MARKER");
-      expect(generatedConfig).not.toContain("mcp_servers");
-      await session.stop();
-      await fixture.adapter.close();
-    });
-
-    it("refuses stripped tasks before spawning Codex when the person uses keyring auth or has no auth.json", async () => {
-      const root = await mkdtemp(join(tmpdir(), "opensteer-codex-keyring-"));
-      temporaryDirectories.push(root);
-      const keyringHome = join(root, "keyring-codex");
-      await mkdir(keyringHome, { recursive: true });
-      await writeFile(join(keyringHome, "config.toml"), 'cli_auth_credentials_store = "keyring"\n');
-      const fixture = await setup("ambient-extensions", {
-        environmentOverrides: { CODEX_HOME: keyringHome },
-        personalContext: false,
-        personLineage: false,
-      });
-      await expect(fixture.adapter.startSession(fixture.context)).rejects.toMatchObject({
-        code: "forbidden",
-        message: "This engine is not available for this task.",
-        ownerMessage: expect.stringContaining('cli_auth_credentials_store = "file"'),
-      });
-      await fixture.adapter.close();
+      try {
+        const { threadStart } = await startOf(fixture);
+        expect(threadStart.developerInstructions).toEqual(
+          expect.stringMatching(/^THEIR-INSTRUCTIONS\n\nOpensteer platform guide\.\n\n/u),
+        );
+      } finally {
+        await session.stop();
+        await fixture.adapter.close();
+      }
     });
   });
 
@@ -3037,11 +2880,9 @@ describe("Codex app-server harness", () => {
   });
 
   it.each([
-    ["managed-extension", "feature boundary"],
     ["managed-login-shell", "login shell"],
     ["managed-shell-environment", "shell environment"],
-    ["mcp-boundary-leak", "unmanaged MCP servers"],
-  ] as const)("fails closed when %s defeats the runtime boundary", async (scenario, message) => {
+  ] as const)("fails closed when %s defeats the command environment", async (scenario, message) => {
     const fixture = await setup(scenario);
     await expect(fixture.adapter.startSession(fixture.context)).rejects.toMatchObject({
       message: expect.stringContaining(message),
@@ -3049,40 +2890,8 @@ describe("Codex app-server harness", () => {
     await fixture.adapter.close();
   });
 
-  it("allows an ambient CLI with unlisted locked stable features while enforcing exact match on isolated profiles", async () => {
-    const ambient = await setup("locked-stable-feature", { providerStateKind: "ambient" });
-    try {
-      const inspected = await new CodexHarnessDriver({
-        launch: fakeLaunch("locked-stable-feature"),
-      }).inspect?.({
-        config: {},
-        environment: stringEnvironment(process.env),
-        providerState: ambient.context.providerState,
-        signal: new AbortController().signal,
-        sourceId: "openai",
-        workingDirectory: ambient.context.workspacePath,
-      });
-      expect(inspected).toMatchObject({ status: "ready" });
-
-      const session = await ambient.adapter.startSession(ambient.context);
-      await session.stop();
-    } finally {
-      await ambient.adapter.close();
-    }
-
-    const isolated = await setup("locked-stable-feature", { providerStateKind: "isolated" });
-    try {
-      await expect(isolated.adapter.startSession(isolated.context)).rejects.toMatchObject({
-        code: "forbidden",
-        message: expect.stringContaining("daemon_updates"),
-      });
-    } finally {
-      await isolated.adapter.close();
-    }
-  });
-
-  it("surfaces a conflicting blocked feature during Codex inspection", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-inspect-conflict-"));
+  it("inspects a Codex whose own policy keeps a feature on", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-inspect-features-"));
     temporaryDirectories.push(directory);
     const inspected = await new CodexHarnessDriver({
       launch: fakeLaunch("managed-extension"),
@@ -3094,82 +2903,8 @@ describe("Codex app-server harness", () => {
       sourceId: "openai",
       workingDirectory: directory,
     });
-    expect(inspected).toMatchObject({
-      detail: expect.stringContaining("plugins"),
-      status: "unavailable",
-    });
+    expect(inspected).toMatchObject({ status: "ready" });
   });
-
-  it("tolerates local native instructions on ambient personal tasks while refusing them on isolated or non-personal runs", async () => {
-    const ambient = await setup("native-instructions", {
-      personalContext: true,
-      providerStateKind: "ambient",
-    });
-    try {
-      const session = await ambient.adapter.startSession(ambient.context);
-      await session.stop();
-    } finally {
-      await ambient.adapter.close();
-    }
-
-    const nonPersonal = await setup("native-instructions", {
-      personalContext: false,
-      providerStateKind: "ambient",
-    });
-    try {
-      await expect(nonPersonal.adapter.startSession(nonPersonal.context)).rejects.toMatchObject({
-        code: "forbidden",
-        message: expect.stringContaining("native model instructions"),
-      });
-    } finally {
-      await nonPersonal.adapter.close();
-    }
-
-    const isolated = await setup("native-instructions", {
-      personalContext: true,
-      providerStateKind: "isolated",
-    });
-    try {
-      await expect(isolated.adapter.startSession(isolated.context)).rejects.toMatchObject({
-        code: "forbidden",
-        message: expect.stringContaining("native model instructions"),
-      });
-    } finally {
-      await isolated.adapter.close();
-    }
-  });
-
-  it.each([
-    ["managed-extension", "feature boundary"],
-    ["mcp-boundary-leak", "unmanaged MCP servers"],
-  ] as const)(
-    "fails closed when %s defeats the runtime boundary on a personal-context Run too",
-    async (scenario, message) => {
-      const fixture = await setup(scenario, { personalContext: true, personLineage: true });
-      await expect(fixture.adapter.startSession(fixture.context)).rejects.toMatchObject({
-        message: expect.stringContaining(message),
-      });
-      await fixture.adapter.close();
-    },
-  );
-
-  it.each([
-    ["managed-notify", /notify/iu],
-    ["managed-provider-auth", /command/iu],
-    ["managed-provider-aws", /AWS|credential/iu],
-    ["managed-bedrock", /AWS|credential/iu],
-  ] as const)(
-    "refuses %s from system or managed Codex configuration on an others' task with two audiences",
-    async (scenario, ownerPattern) => {
-      const fixture = await setup(scenario);
-      await expect(fixture.adapter.startSession(fixture.context)).rejects.toMatchObject({
-        code: "forbidden",
-        message: "This engine is not available for this task.",
-        ownerMessage: expect.stringMatching(ownerPattern),
-      });
-      await fixture.adapter.close();
-    },
-  );
 
   it("uses read-only thread startup so Codex cannot persist project trust", async () => {
     const fixture = await setup("trust-boundary");
@@ -3266,12 +3001,12 @@ describe("Codex app-server harness", () => {
   });
 
   it("bounds the startup requests after initialization by the startup deadline, in their own words", async () => {
-    const hold = await heldRequests("experimentalFeature/list");
+    const hold = await heldRequests("config/read");
     const fixture = await setup("happy", {
       environmentOverrides: { FAKE_CODEX_HOLD: hold.environment },
       startupTimeoutMs: 100,
     });
-    const featureListSent = whenSent("experimentalFeature/list");
+    const configReadSent = whenSent("config/read");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       let settled = false;
@@ -3279,16 +3014,16 @@ describe("Codex app-server harness", () => {
         settled = true;
       });
       void starting.catch(() => undefined);
-      await featureListSent;
+      await configReadSent;
       await vi.advanceTimersByTimeAsync(99);
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       await expect(starting).rejects.toThrow(
-        "Codex app-server request experimentalFeature/list timed out after 100ms",
+        "Codex app-server request config/read timed out after 100ms",
       );
     } finally {
       vi.useRealTimers();
-      await hold.release("experimentalFeature/list");
+      await hold.release("config/read");
       await fixture.adapter.close();
     }
   });
@@ -3779,68 +3514,6 @@ describe("one Codex app-server per account", () => {
       await f.adapter.close();
     }
   });
-
-  const writeHooks = async (f: Fixture, command: string) => {
-    const dir = join(f.context.workspacePath, ".codex");
-    await mkdir(dir, { recursive: true });
-    const hooks = { Stop: [{ hooks: [{ type: "command", command }] }] };
-    await writeFile(join(dir, "hooks.json"), JSON.stringify({ hooks, notify: ["forbidden"] }));
-    return hooks;
-  };
-
-  it.each(["ambient", "isolated"] as const)(
-    "reloads only the thread's workspace hooks on the same managed %s server",
-    async (providerStateKind) => {
-      const f = await setup("reasoning", { personalContext: true, providerStateKind });
-      try {
-        const first = await writeHooks(f, "echo first");
-        const session = await f.adapter.startSession(f.context);
-        const observed = observe(session.events);
-        await session.execute(f.turn("Go"));
-        expect(await session.releaseForReuse!()).toBe(true);
-        const second = await writeHooks(f, "echo second");
-        session.rebind!(f.context);
-        await session.execute(f.turn("Again"));
-        await session.stop();
-        await observed.done;
-        const configs = await threadConfigs(f);
-        expect(configs).toHaveLength(2);
-        for (const [i, hooks] of [first, second].entries()) {
-          expect(configs[i]).toMatchObject({
-            keptLoadedConfig: false,
-            method: i ? "thread/resume" : "thread/start",
-            config: { hooks, features: { hooks: true }, bypass_hook_trust: true },
-          });
-          expect(configs[i]?.config).not.toHaveProperty("notify");
-        }
-        expect(await runServerPids(f)).toHaveLength(1);
-      } finally {
-        await f.adapter.close();
-      }
-    },
-  );
-
-  it.each(["approval-required", "auto-accept-edits", "auto", "stripped", "keyring"] as const)(
-    "keeps thread hooks disabled for %s",
-    async (mode) => {
-      const f = await setup("reasoning", {
-        personalContext: mode !== "stripped",
-        accessMode: mode === "stripped" || mode === "keyring" ? "full-access" : mode,
-      });
-      try {
-        if (mode === "keyring") await rm(join(f.context.environment.CODEX_HOME!, "auth.json"));
-        await writeHooks(f, "echo forbidden");
-        const session = await f.adapter.startSession(f.context);
-        const [thread] = await threadConfigs(f);
-        expect(thread?.config).toMatchObject({ features: { hooks: false } });
-        expect(thread?.config).not.toHaveProperty("bypass_hook_trust");
-        expect(thread?.config).not.toHaveProperty("hooks");
-        await session.stop();
-      } finally {
-        await f.adapter.close();
-      }
-    },
-  );
 
   it("serves every Run of an account from one app-server, each conversation with its own environment and token", async () => {
     const fixture = await setup("reasoning", { serverArguments: ["--unique-threads"] });
@@ -5147,9 +4820,6 @@ interface SetupOptions {
   readonly maxStderrBytes?: number;
   readonly maxWriteBufferBytes?: number;
   readonly machineAccessNotice?: string;
-  readonly personalContext?: boolean;
-  /** Defaults to `personalContext`: the person's own task unless a test says otherwise. */
-  readonly personLineage?: boolean;
   readonly requestTimeoutMs?: number;
   readonly retryBudgetMs?: number;
   readonly providerStateKind?: "ambient" | "isolated";
@@ -5257,15 +4927,15 @@ async function setup(scenario: string, options: SetupOptions = {}): Promise<Fixt
     instanceId: harnessInstanceId,
   });
   const context: HarnessSessionContext = {
-    personalContext: options.personalContext ?? false,
-    personLineage: options.personLineage ?? options.personalContext ?? false,
+    personalContext: false,
+    personLineage: false,
     machineAccessNotice: options.machineAccessNotice ?? noComputersNotice,
     accessMode: options.accessMode ?? "full-access",
     agentTools: {
       tools: agentTools.filter((tool) => tool.callers.includes("run")).map(({ name }) => name),
       toolsRevision: "test-tools-v1",
       instructions: "Host Opensteer instructions",
-      skills: ["opensteer:tasks"],
+      skills: ["opensteer:plugins"],
       token: "test-agent-tools-token",
       url: "https://host.example/internal/v1/mcp",
     },
@@ -5665,8 +5335,6 @@ describe("Codex Thread naming", () => {
       expect(captured.filter((entry) => entry.method === "initialize")).toHaveLength(1);
       expect(captured.some((entry) => entry.method === "model/list")).toBe(false);
       const naming = captured.findLast((entry) => entry.method === "thread/start");
-      expect(naming?.params).not.toHaveProperty("config.bypass_hook_trust");
-      expect(naming?.params).not.toHaveProperty("config.hooks");
       expect(naming?.params).toMatchObject({
         model:
           fixture.context.modelSelection.nativeModelId ?? fixture.context.modelSelection.modelId,
@@ -5713,24 +5381,13 @@ describe("Codex Thread naming", () => {
     }
   });
 
-  it("runs ambient background text from the Opensteer-owned CODEX_HOME and refuses keyring logins without spawning", async () => {
+  it("runs ambient background text in the person's own CODEX_HOME, still tool-less and instruction-less", async () => {
     const ambientHome = await mkdtemp(join(tmpdir(), "opensteer-codex-bg-ambient-"));
     temporaryDirectories.push(ambientHome);
-    await writeFile(
-      join(ambientHome, "auth.json"),
-      JSON.stringify({ OPENAI_API_KEY: "sk-bg-stub", auth_mode: "apikey" }),
-    );
-    await writeFile(
-      join(ambientHome, "config.toml"),
-      [
-        'notify = ["echo", "never-run-for-bg"]',
-        'developer_instructions = "person-secret"',
-        'model_provider = "openai"',
-        "",
-      ].join("\n"),
-    );
+    // A keyring login has no auth.json; the person's own home signs it in.
+    await writeFile(join(ambientHome, "config.toml"), 'cli_auth_credentials_store = "keyring"\n');
     let launched: HarnessProcessLaunch | undefined;
-    const fixture = await setup("thread-name", {
+    const fixture = await setup("ambient-extensions", {
       environmentOverrides: { CODEX_HOME: ambientHome },
       providerStateKind: "ambient",
     });
@@ -5750,43 +5407,31 @@ describe("Codex Thread naming", () => {
           signal: AbortSignal.timeout(2_000),
         }),
       ).toEqual({ ok: true, text: "Support migration\nheadphones" });
-      const expectedHome = codexOthersHomeDirectory(fixture.context.providerState, ambientHome);
-      expect(launched?.environment.CODEX_HOME).toBe(expectedHome);
-      expect(launched?.args).toContain('cli_auth_credentials_store="file"');
-      const writtenConfig = await readFile(join(expectedHome, "config.toml"), "utf8");
-      expect(writtenConfig).not.toContain("never-run-for-bg");
-      expect(writtenConfig).not.toContain("person-secret");
+      expect(launched?.environment.CODEX_HOME).toBe(ambientHome);
+      expect(launched?.args).not.toContain('cli_auth_credentials_store="file"');
+      expect(launched?.args).toEqual(
+        expect.arrayContaining(["notify=[]", "project_doc_max_bytes=0"]),
+      );
+      expect(launched?.args.find((argument) => argument.startsWith("features="))).toContain(
+        '"shell_tool"=false',
+      );
+      const naming = (await fixture.capture()).findLast((entry) => entry.method === "thread/start");
+      expect(naming?.params).toMatchObject({
+        developerInstructions: "",
+        dynamicTools: [],
+        config: {
+          developer_instructions: "",
+          project_doc_max_bytes: 0,
+          "skills.bundled.enabled": false,
+          "skills.config": [expect.objectContaining({ enabled: false })],
+          "tools.update_plan.enabled": false,
+          web_search: "disabled",
+          mcp_servers: { "company.docs": { enabled: false }, github: { enabled: false } },
+        },
+      });
+      expect(await readdir(ambientHome)).toEqual(["config.toml"]);
     } finally {
       await fixture.adapter.close();
-    }
-
-    const keyringHome = await mkdtemp(join(tmpdir(), "opensteer-codex-bg-keyring-"));
-    temporaryDirectories.push(keyringHome);
-    await writeFile(join(keyringHome, "config.toml"), 'cli_auth_credentials_store = "keyring"\n');
-    let keyringSpawns = 0;
-    const keyringFixture = await setup("thread-name", {
-      environmentOverrides: { CODEX_HOME: keyringHome },
-      providerStateKind: "ambient",
-    });
-    try {
-      expect(
-        await keyringFixture.adapter.generateText!({
-          context: {
-            ...keyringFixture.context,
-            scratchDirectory: keyringFixture.context.threadStateDirectory,
-            wrapProcessLaunch: (launch) => {
-              keyringSpawns += 1;
-              return launch;
-            },
-          },
-          modelSelection: keyringFixture.context.modelSelection,
-          prompt: "Name it",
-          signal: AbortSignal.timeout(2_000),
-        }),
-      ).toEqual({ ok: false, failure: "unavailable" });
-      expect(keyringSpawns).toBe(0);
-    } finally {
-      await keyringFixture.adapter.close();
     }
   });
 });
@@ -6106,39 +5751,6 @@ describe("Codex provider retry visibility and budget", () => {
     }
   });
 
-  it("does not retire or disturb a running shared Codex app-server when a stripped task is refused before start", async () => {
-    const keyringHome = await mkdtemp(join(tmpdir(), "opensteer-codex-shared-refuse-"));
-    temporaryDirectories.push(keyringHome);
-    await writeFile(join(keyringHome, "config.toml"), 'cli_auth_credentials_store = "keyring"\n');
-    const fixture = await setup("reasoning", {
-      environmentOverrides: { CODEX_HOME: keyringHome },
-      personalContext: true,
-      providerStateKind: "ambient",
-      serverArguments: ["--unique-threads"],
-    });
-    const ownSession = await fixture.adapter.startSession(fixture.context);
-    const ownObserver = observe(ownSession.events);
-    try {
-      await expect(async () =>
-        fixture.adapter.startSession({
-          ...fixture.context,
-          personalContext: false,
-          personLineage: false,
-          threadId: createId("thread"),
-          threadStateDirectory: join(fixture.context.workspacePath, "state", "threads", "others"),
-        }),
-      ).rejects.toMatchObject({ code: "forbidden" });
-      expect(ownSession.usable).toBe(true);
-      await ownSession.execute(fixture.turn("Still alive"));
-      await ownObserver.waitFor("run.completed");
-      expect(ownObserver.events.some((e) => e.type === "run.interrupted")).toBe(false);
-      expect(ownObserver.events.some((e) => e.type === "run.failed")).toBe(false);
-    } finally {
-      await ownSession.stop();
-      await fixture.adapter.close();
-    }
-  });
-
   it("defers tool argument formatting to Runner so ordinary calls stay byte-identical and oversized secret commands redact before truncation (M1)", async () => {
     const fixture = await setup("oversized-mcp-tool-args");
     const session = await fixture.adapter.startSession(fixture.context);
@@ -6221,7 +5833,6 @@ it("signs a dedicated worker app-server in over stdio only after choosing the ep
   const launches: HarnessProcessLaunch[] = [];
   const fixture = await setup("happy", {
     sharedEngine: false,
-    personalContext: true,
     environmentOverrides: { CODEX_API_KEY: "sk-test-worker" },
     wrapProcessLaunch: (launch) => {
       launches.push(launch);
@@ -6284,7 +5895,6 @@ it.each([
   const launches: HarnessProcessLaunch[] = [];
   const fixture = await setup(scenario, {
     sharedEngine: false,
-    personalContext: true,
     wrapProcessLaunch: (launch) => {
       launches.push(launch);
       return launch;
@@ -6314,11 +5924,9 @@ it.each([
       );
       expect(steps).toEqual([
         "initializeDone",
-        "featuresDone",
         "configRead1Done",
         "loginDone",
         "configRead2Done",
-        "skillsDone",
         "threadStartDone",
         "mcpStatusDone",
       ]);
@@ -6385,7 +5993,7 @@ it("reports an engine whose sign-in on a worker was refused, at the login or in 
     "host-token-login-retry",
     "host-token-login-internal",
   ]) {
-    const fixture = await setup(scenario, { sharedEngine: false, personalContext: true });
+    const fixture = await setup(scenario, { sharedEngine: false });
     const { directory } = fixture.context.providerState.store;
     await mkdir(directory, { recursive: true });
     await writeFile(join(directory, "auth.json"), hostChatgptAuth("access-current"), {
@@ -6422,7 +6030,7 @@ it("reports an engine whose sign-in on a worker was refused, at the login or in 
 });
 
 it("leaves the computer's Codex to finish a renewal however long it takes, never timing it out", async () => {
-  const fixture = await setup("host-token-refresh", { personalContext: true });
+  const fixture = await setup("host-token-refresh");
   const authFile = join(fixture.context.providerState.store.directory, "auth.json");
   await mkdir(fixture.context.providerState.store.directory, { recursive: true });
   await writeFile(authFile, hostChatgptAuth("access-current"), { mode: 0o600 });
@@ -6559,7 +6167,6 @@ it.skipIf(process.platform === "win32")(
 it("redacts a worker key echoed by a failed protocol login", async () => {
   const fixture = await setup("echo-worker-key", {
     sharedEngine: false,
-    personalContext: true,
     environmentOverrides: { CODEX_API_KEY: "worker-secret-example" },
   });
   try {
