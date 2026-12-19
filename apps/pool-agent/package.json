@@ -21,7 +21,7 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "esbuild": "0.28.2",
+    "esbuild": "0.28.1",
     "tsup": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
