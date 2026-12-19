@@ -7,6 +7,8 @@ import {
 } from "@opensteer/protocol/desktop";
 import {
   pageOpenTarget,
+  resolveBrowserChoice,
+  type BrowserHere,
   type BrowserIdentityChoice,
   type BrowserIdentityOpenInput,
   type HostClient,
@@ -66,7 +68,8 @@ export function receiveDesktopWebLinks(
   scope: {
     deploymentId: DesktopWebLinkDelivery["deploymentId"];
     userId: DesktopWebLinkDelivery["userId"];
-    target: () => LinkTarget;
+    /** Where a link opens now, or null while no browser can take one. */
+    target: () => LinkTarget | null;
   },
   start: () => OpenDelivery,
   error: (error: unknown, actions?: WebLinkFailureActions) => void,
@@ -99,9 +102,11 @@ export function receiveDesktopWebLinks(
       busy = true;
       inFlight.add(command.id);
       try {
-        bound ??= await delivery({
-          bind: linkBinding(command.id, command.request ?? scope.target()),
-        });
+        if (!bound) {
+          const target = command.request ?? scope.target();
+          if (!target) throw new Error("No browser can open this link right now.");
+          bound = await delivery({ bind: linkBinding(command.id, target) });
+        }
         if (!active) return;
         const request = bound?.request;
         if (
@@ -151,13 +156,27 @@ export function receiveDesktopWebLinks(
   };
 }
 
-export function desktopWebLinksReady(personal: boolean, snapshot: HostSnapshot): boolean {
-  return (
-    personal &&
-    snapshot.connection === "connected" &&
-    snapshot.user !== null &&
-    snapshot.browserPlacements.some((placement) => placement.available)
-  );
+/** Links wait in the app until a signed-in person is connected and the resolved browser placement is available. */
+export function desktopWebLinksReady(
+  personal: boolean,
+  snapshot: HostSnapshot,
+  here: BrowserHere,
+  preference: BrowserIdentityChoice | null,
+): boolean {
+  if (!personal || snapshot.connection !== "connected" || snapshot.user === null) return false;
+  const target = resolveBrowserChoice({ snapshot, here, preference });
+  if (!target) return false;
+  const { identity } = target;
+  const runnerId =
+    identity.kind === "profile"
+      ? (snapshot.browserProfiles.find((p) => p.id === identity.profileId)?.homeRunnerId ?? null)
+      : (target.placement?.runnerId ?? null);
+  if (runnerId !== null) {
+    const exact = snapshot.browserPlacements.find((p) => p.runnerId === runnerId);
+    if (exact) return exact.available;
+    if (snapshot.browserPlacements.some((p) => p.runnerId !== undefined)) return false;
+  }
+  return snapshot.browserPlacements.some((p) => p.available);
 }
 
 export interface WebLinkView {

@@ -9,7 +9,7 @@
  *  2. A relative file link leaves the task or fails to open its file viewer.
  *  3. A plain HTTPS click fails to open exactly one tab beside the task
  *     at the exact address, loses the conversation, or opens a device page.
- *  4. A click beside an existing tab loses its covered place's default profile.
+ *  4. A click beside an existing tab takes that tab's profile over the person's choice.
  *  5. A plain HTTP click does not follow the same path as HTTPS.
  *  6. A modifier or middle click is intercepted or opens an Opensteer tab.
  *  7. Back/Forward or reload replays an already consumed arrival trigger.
@@ -166,14 +166,21 @@ try {
   const https = "https://storage.example/docs/mounts";
   const usePersonal = async () =>
     page.evaluate(() => {
-      const snapshot = (Reflect.get(window, "opensteerMock") as MockHostClient).getSnapshot();
-      const profile = snapshot.browserProfiles.find((item) => item.name === "Personal")!;
-      localStorage.setItem(
-        `opensteer.browse-with.v1:${encodeURIComponent(snapshot.deploymentId!)}:${encodeURIComponent(snapshot.user!.id)}`,
-        JSON.stringify({ kind: "profile", profileId: profile.id }),
-      );
+      const client = Reflect.get(window, "opensteerMock") as MockHostClient;
+      const profile = client
+        .getSnapshot()
+        .browserProfiles.find((item) => item.name === "Personal")!;
+      client.browserPreferences.pickBrowser({ kind: "profile", profileId: profile.id });
       return profile.id;
     });
+
+  /** Guest with several computers to open on: the one open that must ask which. */
+  const useGuest = async () =>
+    page.evaluate(() =>
+      (Reflect.get(window, "opensteerMock") as MockHostClient).browserPreferences.pickBrowser({
+        kind: "guest",
+      }),
+    );
 
   for (const { name, label, expected, besideTab, narrow } of [
     {
@@ -184,7 +191,7 @@ try {
       narrow: false,
     },
     {
-      name: "HTTPS using the adjacent tab's profile",
+      name: "HTTPS beside another profile's tab",
       label: "storage mount guide",
       expected: https,
       besideTab: true,
@@ -215,14 +222,13 @@ try {
     await check(`${name} opens exactly one tab beside the task at its exact URL`, async () => {
       await page.setViewportSize({ height: 900, width: narrow ? 390 : 1280 });
       const { document, reply } = await open(storageTaskPath, sourcesReplyText);
-      let profileId = await usePersonal();
+      const profileId = await usePersonal();
       let coveredKey: string | null = null;
       if (besideTab) {
         const covered = (await mockTabs(page)).find(
           (tab) => tab.profileId && tab.profileId !== profileId,
         )!;
         expectThat({ covered }, !!covered, "the mock has no other profile tab to cover");
-        profileId = covered.profileId!;
         coveredKey = covered.id;
         await page.locator(`.side-tab[data-place-key="${coveredKey}"] .side-tab__main`).click();
       }
@@ -374,7 +380,7 @@ try {
     "an ambiguous computer refusal keeps its address, consumes arrival across history and reload, then a chip completes it",
     async () => {
       const { reply } = await open(storageTaskPath, sourcesReplyText);
-      await page.evaluate(() => localStorage.clear());
+      await useGuest();
       const beforeTabs = await mockTabs(page);
       await reply.getByRole("link", { name: "storage mount guide", exact: true }).click();
       await page
@@ -412,7 +418,7 @@ try {
       await page.screenshot({ path: path.join(artifactDirectory, "computer-choice-opened.png") });
       // A fresh refusal lets reload recover the address without retrying it.
       await open(storageTaskPath, sourcesReplyText);
-      await page.evaluate(() => localStorage.clear());
+      await useGuest();
       await reply.getByRole("link", { name: "storage mount guide", exact: true }).click();
       await page.getByRole("alert").filter({ hasText: "Which computer" }).waitFor();
       await page.reload();

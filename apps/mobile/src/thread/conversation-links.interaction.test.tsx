@@ -9,6 +9,7 @@ import type { TabTarget } from "@opensteer/core";
 import { MockHostClient, mockIphoneRunnerId } from "@opensteer/client/mock";
 
 const linking = vi.hoisted(() => ({ openURL: vi.fn(async () => undefined) }));
+const phoneBrowser = vi.hoisted(() => ({ runnerId: null as string | null }));
 const navigation = vi.hoisted(() => ({
   dispatch: vi.fn(),
   pushes: 0,
@@ -55,6 +56,11 @@ vi.mock("@expo/ui/community/menu", () => ({ MenuView: () => null }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn(async () => undefined) }));
 vi.mock("expo-image", () => ({ Image: () => null }));
+vi.mock("../browser/local-tabs.js", async (actual) => ({
+  ...(await actual<typeof import("../browser/local-tabs.js")>()),
+  // Whether this phone's own browser is running; its tabs are still the mock Host's.
+  useLocalBrowserRunner: () => phoneBrowser.runnerId,
+}));
 vi.mock("../ui/copy-mark.js", () => ({ CopyMark: () => null }));
 vi.mock("../ui/primitives.js", () => ({ monoFontFamily: "Menlo" }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
@@ -96,7 +102,12 @@ function phone(deploymentId: string, enrolled: boolean): IphoneAppsController {
   } as unknown as IphoneAppsController;
 }
 
-function conversation(input: { readonly enrolled: boolean }) {
+function conversation(input: {
+  readonly enrolled: boolean;
+  /** Whether this phone's own browser is running: it is, once enrolled, unless a case says not. */
+  readonly browses?: boolean;
+}) {
+  phoneBrowser.runnerId = (input.browses ?? input.enrolled) ? mockIphoneRunnerId : null;
   const host = new MockHostClient({ latencyMs: 0 });
   const snapshot = host.getSnapshot();
   const deploymentId = snapshot.deploymentId!;
@@ -335,17 +346,36 @@ describe("a conversation's links on a phone that lends a browser", () => {
   });
 });
 
-it("leaves links as they were on a phone that is not one of the Deployment's devices", () => {
+it("leaves the web to the person's own browser on a phone that doesn't browse, until they choose a profile", () => {
   const { host, tap } = conversation({ enrolled: false });
   const open = vi.spyOn(host as unknown as TabsClient, "openTab");
   tap("the photo");
-  tap("the preview");
   expect(open).not.toHaveBeenCalled();
   expect(navigation.routes).toEqual([]);
-  expect(linking.openURL.mock.calls).toEqual([
-    ["https://unsplash.com/photos/tiger"],
-    ["http://localhost:5173/tiger"],
-  ]);
+  expect(linking.openURL.mock.calls).toEqual([["https://unsplash.com/photos/tiger"]]);
+  // The computer's own address means nothing to this phone's browser: it opens over there.
+  tap("the preview");
+  expect(open).toHaveBeenCalledOnce();
+  expect(linking.openURL).toHaveBeenCalledOnce();
+  const work = host.getSnapshot().browserProfiles.find(({ name }) => name === "Work")!;
+  host.browserPreferences.pickBrowser({ kind: "profile", profileId: work.id });
+  tap("the photo");
+  expect(open).toHaveBeenLastCalledWith({
+    kind: "page",
+    profileId: work.id,
+    url: "https://unsplash.com/photos/tiger",
+  });
+  expect(linking.openURL).toHaveBeenCalledOnce();
+});
+
+it("sends the computer's own address outside when that computer can't open it", () => {
+  const { host, tap } = conversation({ enrolled: true });
+  const open = vi.spyOn(host as unknown as TabsClient, "openTab");
+  const snapshot = host.getSnapshot();
+  vi.spyOn(host, "getSnapshot").mockReturnValue({ ...snapshot, connection: "offline" });
+  tap("the preview");
+  expect(open).not.toHaveBeenCalled();
+  expect(linking.openURL).toHaveBeenCalledExactlyOnceWith("http://localhost:5173/tiger");
 });
 
 it("opens a link to something in Opensteer here, never in a browser, and holds Open and Copy", () => {

@@ -4,6 +4,7 @@ import type { DesktopBridgeContext } from "../context.js";
 import {
   handleGetWindowFullScreen,
   handleListInstalledBrowsers,
+  handleOpenAuthorizationUrl,
   handleOpenExternalUrl,
   handleOpenInChrome,
   handlePickFolder,
@@ -13,6 +14,20 @@ const fromWebContents = vi.hoisted(() => vi.fn<() => unknown>(() => null));
 vi.mock("electron", () => ({
   BrowserWindow: { fromWebContents },
 }));
+
+it("routes authorized sign-in links separately with the same strict URL validation", async () => {
+  const openExternal = vi.fn(async () => undefined);
+  const context = bridgeContext(openExternal);
+  const open = (input: unknown, sender = event()) =>
+    handleOpenAuthorizationUrl(context)(sender, { bridgeToken: "b".repeat(43), input });
+  const url = "https://example.test/authorize";
+  await expect(open({ url })).resolves.toEqual({ opened: true });
+  await expect(open({ url, authorization: true })).rejects.toThrow();
+  await expect(open({ url: "file:///etc/passwd" })).rejects.toThrow();
+  await expect(open({ url }, event("https://example.test/"))).rejects.toThrow();
+  expect(context.options.portal.openAuthorization).toHaveBeenCalledExactlyOnceWith(url);
+  expect(openExternal).not.toHaveBeenCalled();
+});
 
 describe("openExternalUrl", () => {
   it("keeps the general external-link route to HTTPS", async () => {
@@ -64,6 +79,7 @@ describe("openExternalUrl", () => {
         bridgeToken: "b".repeat(43),
         portal: {
           listInstalledBrowsers: () => [{ id: "helium" as const, name: "Helium" }],
+          openAuthorization: vi.fn(),
           openExternal,
           pickFolder: async () => null,
         },
@@ -172,7 +188,15 @@ function bridgeContext(
     downloadsSenders: new Set(),
     accessSenders: new Set(),
     localExecutionSenders: new Map(),
-    options: { bridgeToken: "b".repeat(43), portal: { openExternal, openInChrome, pickFolder } },
+    options: {
+      bridgeToken: "b".repeat(43),
+      portal: {
+        openAuthorization: vi.fn(async () => undefined),
+        openExternal,
+        openInChrome,
+        pickFolder,
+      },
+    },
     personalRemoteSenders: new Set(),
     trackedHostSenders: new Set(),
   } as unknown as DesktopBridgeContext;

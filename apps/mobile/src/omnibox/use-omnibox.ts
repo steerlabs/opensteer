@@ -3,21 +3,19 @@ import {
   browserCapabilities,
   everyProfile,
   machineSelfRunnerId,
-  newTabProfiles,
-  newTabTarget,
-  pageOpenTarget,
+  openInputForIdentity,
   profileAwayWords,
   sameIdentity,
-  startPageChoice,
-  availableBrowserChoice,
   startPageEnterRow,
   startPageIndex,
   startPageProfile,
   startPageResultLimit,
   startPageResults,
   webSearchUrl,
+  type BrowserHere,
   type BrowserHistoryPage,
   type BrowserIdentityChoice,
+  type BrowserIdentityOpenInput,
   type HostClient,
   type HostSnapshot,
   type PlaceItem,
@@ -30,13 +28,14 @@ import { orderDevices } from "@opensteer/client/computers";
 import { browserPoolRefusalWords } from "@opensteer/client/feedback";
 import { computerReasonWords } from "@opensteer/client/integrations";
 import {
+  useBrowserChoice,
   useHostSelector,
   useHostSelectorWhen,
   usePlaceList,
   useStartPagePlugins,
 } from "@opensteer/client/react";
 import type { ClientReadState } from "@opensteer/client/reads";
-import { DeviceIdSchema, type DeviceId, type TabId, type TabTarget } from "@opensteer/core";
+import { DeviceIdSchema, type TabId, type TabTarget } from "@opensteer/core";
 import type { ApprovedComputerApp, PluginSummaryView } from "@opensteer/protocol";
 import * as Haptics from "expo-haptics";
 import {
@@ -49,12 +48,14 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { pageTargetFrom, useBrowserHere } from "../browser/browser-here.js";
 import { withOpeningViewport } from "../browser/browser-viewport.js";
-import { openOnPhone, useLocalBrowserRunner } from "../browser/local-tabs.js";
+import { openOnPhone } from "../browser/local-tabs.js";
 import { preconnectRemotePageMedia } from "../browser/preconnect-remote-page-media.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import type { ActionLineValue } from "../ui/action-line.js";
 import { useScreenAction, useScreenRead } from "../ui/client-feedback.js";
+import { useLocalProfile, type LocalProfile } from "./use-local-profile.js";
 
 /** Matches `ownAppsFilter` in `screens/own-apps.tsx`, kept free of UI-component imports. */
 const ownAppsFilter = { hasPage: true } as const;
@@ -102,7 +103,8 @@ export interface StartPageSources {
   readonly approvedAppsFresh: boolean;
   readonly browserProfileHomes: HostSnapshot["browserProfileHomes"];
   readonly browsing: boolean;
-  readonly localRunner: string | null;
+  /** Where this phone browses from. */
+  readonly here: BrowserHere;
   readonly connected: boolean;
   readonly hereId: string | null;
   readonly machines: HostSnapshot["machines"];
@@ -125,8 +127,8 @@ export function useStartPageSources(
   deploymentId: string,
   active: boolean,
 ): StartPageSources {
-  const localRunner = useLocalBrowserRunner(hostClient);
-  const browsing = useHostSelector(hostClient, selectBrowsing) || localRunner !== null;
+  const here = useBrowserHere(hostClient, deploymentId);
+  const browsing = useHostSelector(hostClient, selectBrowsing) || here.local;
   const machines = useHostSelectorWhen(hostClient, active, selectMachines, noMachines);
   const browserProfiles = useHostSelectorWhen(
     hostClient,
@@ -189,7 +191,7 @@ export function useStartPageSources(
     approvedApps,
     approvedAppsFresh,
     browserProfileHomes,
-    localRunner,
+    here,
     browsing,
     connected,
     hereId,
@@ -204,64 +206,9 @@ export function useStartPageSources(
   };
 }
 
-/** A saved profile has its own home. Guest is scoped to the opener's computer. */
-export type NewTabBrowser = { readonly profileId: string } | { readonly computerId: DeviceId };
-
-function initialChoice(
-  hostClient: HostClient,
-  guest: boolean,
-  browser: NewTabBrowser | undefined,
-): BrowserIdentityChoice {
-  if (browser)
-    return "profileId" in browser
-      ? { kind: "profile", profileId: browser.profileId }
-      : { kind: "guest" };
-  return guest
-    ? { kind: "guest" }
-    : startPageChoice({ lastChoice: hostClient.browserPreferences.lastBrowsingChoice });
-}
-
-/**
- * The profile sites open with. Persists picks to `lastBrowsingChoice` and re-reads preferences
- * whenever `active` turns true so an always-mounted Tabs screen sees choices made on New tab.
- */
-export function useBrowseChoice(
-  hostClient: HostClient,
-  options: {
-    readonly guest?: boolean;
-    readonly active: boolean;
-    readonly browser?: NewTabBrowser | undefined;
-  },
-): {
-  readonly choice: BrowserIdentityChoice;
-  readonly pick: (identity: BrowserIdentityChoice) => void;
-} {
-  const guest = options.guest === true;
-  const [held, setHeld] = useState(() => ({
-    active: options.active,
-    choice: initialChoice(hostClient, guest, options.browser),
-    guest,
-    hostClient,
-  }));
-  if (held.hostClient !== hostClient || held.guest !== guest || (options.active && !held.active)) {
-    setHeld({
-      active: options.active,
-      choice: initialChoice(hostClient, guest, options.browser),
-      guest,
-      hostClient,
-    });
-  } else if (held.active !== options.active) {
-    setHeld((current) => ({ ...current, active: options.active }));
-  }
-  const pick = useCallback(
-    (identity: BrowserIdentityChoice) => {
-      setHeld((current) => ({ ...current, choice: identity }));
-      hostClient.browserPreferences.lastBrowsingChoice = identity;
-    },
-    [hostClient],
-  );
-  return { choice: held.choice, pick };
-}
+const guest: BrowserIdentityChoice = { kind: "guest" };
+/** Held +: Guest for this one new tab, whatever the person browses with. */
+const guestOnce: BrowserIdentityOpenInput = { identity: guest };
 
 /**
  * Watches and loads the person's cross-profile browser history strictly while `active`. Staying
@@ -342,21 +289,21 @@ export interface TabOpener {
  */
 export function useTabOpener(config: {
   readonly actionKey: string;
-  readonly guestComputerId?: DeviceId | undefined;
   readonly viewport?: { width: number; height: number } | undefined;
-  readonly choice: BrowserIdentityChoice;
+  /** What typed addresses open with; null while nothing can take one. */
+  readonly target: BrowserIdentityOpenInput | null;
   readonly hostClient: HostClient;
   readonly index: Pick<StartPageIndex, "profiles">;
   readonly isCurrent: () => boolean;
   readonly onShow: (tabId: TabId) => void;
   readonly sources: Pick<
     StartPageSources,
-    "browserProfileHomes" | "browsing" | "hereId" | "machines" | "localRunner" | "snapshot"
+    "browserProfileHomes" | "browsing" | "here" | "hereId" | "machines" | "snapshot"
   >;
   /** The query and identity the person is still editing. */
   readonly scope: string;
 }): TabOpener {
-  const { actionKey, choice, hostClient, index, isCurrent, onShow, scope, sources } = config;
+  const { actionKey, hostClient, index, isCurrent, onShow, scope, sources, target } = config;
   const [opening, setOpening] = useState<Opening | null>(null);
   const [unavailable, setUnavailable] = useState<ActionLineValue | null>(null);
   const warnings = useRef(0);
@@ -508,25 +455,24 @@ export function useTabOpener(config: {
         warnUnavailable(profileAwayWords(targetProfile));
         return;
       }
-      hostClient.browserPreferences.lastBrowsingChoice = choice;
       // Built inside the thunk so a throw (e.g. a Runner without a browser device) becomes a
       // refusal line instead of an uncaught exception.
       void openResolvedTarget(
         () => {
-          const guestComputer = config.guestComputerId ?? sources.localRunner;
-          if (guestComputer && identity.kind === "guest")
-            return {
-              kind: "page",
-              guest: true,
-              computerId: DeviceIdSchema.parse(guestComputer),
-              url,
-            };
-          const input = newTabTarget(
-            { browserProfileHomes: sources.browserProfileHomes, machines: sources.machines },
-            identity,
-            sources.hereId,
-          );
-          return pageOpenTarget(input, url, sources.machines);
+          const { browserProfileHomes, here, machines } = sources;
+          const input =
+            target?.placement && sameIdentity(target.identity, identity)
+              ? target
+              : openInputForIdentity(
+                  {
+                    browserProfileHomes,
+                    browserPlacements: sources.snapshot.browserPlacements,
+                    machines,
+                  },
+                  here,
+                  identity,
+                );
+          return pageTargetFrom(input, url, here, machines);
         },
         key,
         "The new tab",
@@ -536,16 +482,14 @@ export function useTabOpener(config: {
       );
     },
     [
-      choice,
-      config.guestComputerId,
-      hostClient,
       index,
       openResolvedTarget,
       sources.browserProfileHomes,
-      sources.localRunner,
       sources.browsing,
-      sources.hereId,
+      sources.here,
       sources.machines,
+      sources.snapshot.browserPlacements,
+      target,
       warnUnavailable,
     ],
   );
@@ -650,6 +594,7 @@ export interface Omnibox {
   readonly history: readonly BrowserHistoryPage[];
   readonly index: StartPageIndex;
   readonly line: ActionLineValue | null;
+  readonly localProfile: LocalProfile;
   readonly openResolvedTarget: TabOpener["openResolvedTarget"];
   readonly openTarget: TabOpener["openTarget"];
   readonly openUrl: TabOpener["openUrl"];
@@ -671,10 +616,10 @@ export interface Omnibox {
  */
 export function useOmnibox(config: {
   readonly actionKey: string;
-  readonly browser?: NewTabBrowser | undefined;
   readonly viewport?: { width: number; height: number } | undefined;
   readonly active: boolean;
   readonly deploymentId: string;
+  /** Guest for this one tab; only a pick made here changes what later tabs use. */
   readonly guest?: boolean;
   readonly hostClient: HostClient;
   readonly isCurrent: () => boolean;
@@ -688,7 +633,6 @@ export function useOmnibox(config: {
     actionKey,
     active,
     deploymentId,
-    guest,
     hostClient,
     isCurrent,
     lead,
@@ -698,23 +642,13 @@ export function useOmnibox(config: {
     query,
   } = config;
   const sources = useStartPageSources(hostClient, deploymentId, active);
-  const { choice: selectedChoice, pick } = useBrowseChoice(hostClient, {
-    active,
-    guest: guest === true,
-    browser: config.browser,
-  });
-  const choice = useMemo(
-    () => availableBrowserChoice(selectedChoice, sources.snapshot.browserPlacements),
-    [selectedChoice, sources.snapshot.browserPlacements],
-  );
-  const profileId = choice.kind === "profile" ? choice.profileId : null;
   const history = useHistoryWhile(hostClient, active && sources.browsing);
-  const catalog = useMemo(
+  const index = useMemo(
     () =>
       active
         ? startPageIndex({
             approvedApps: sources.approvedApps ?? [],
-            choice,
+            here: sources.here,
             localMachineId: sources.hereId,
             places: sources.places,
             plugins: sources.plugins,
@@ -723,48 +657,34 @@ export function useOmnibox(config: {
         : emptyIndex,
     [
       active,
-      choice,
       sources.approvedApps,
+      sources.here,
       sources.hereId,
       sources.places,
       sources.plugins,
       sources.snapshot,
     ],
   );
-  // Local pages remain available when the Host cannot see this phone's placement.
-  const index = useMemo(() => {
-    const { localRunner, snapshot } = sources;
-    if (!active || !localRunner) return catalog;
-    const localProfiles = new Set(
-      snapshot.browserProfiles
-        .filter((item) => item.homeRunnerId === localRunner)
-        .map((item) => item.id),
-    );
-    return {
-      ...catalog,
-      profiles: catalog.profiles.map((profile) =>
-        profile.identity.kind === "guest" || localProfiles.has(profile.identity.profileId)
-          ? { ...profile, available: true, away: null }
-          : profile,
-      ),
-    };
-  }, [active, catalog, sources.localRunner, sources.snapshot]);
-  const profiles = useMemo(
-    () =>
-      active && sources.browsing
-        ? newTabProfiles(sources.snapshot, index.profiles, sources.hereId)
-        : noProfiles,
-    [active, index.profiles, sources.browsing, sources.hereId, sources.snapshot],
-  );
-  const selected =
-    profiles.find((profile) => sameIdentity(profile.identity, choice)) ?? profiles[0] ?? null;
+  const oneOff =
+    config.guest === true && index.profiles.some(({ identity }) => identity.kind === "guest")
+      ? guestOnce
+      : null;
+  const browser = useBrowserChoice(hostClient, { here: sources.here, active, oneOff });
+  const { hold, pick, target } = browser;
+  // The person has started: what they type opens with what it named when they began.
+  useLayoutEffect(() => {
+    if (active && query !== "") hold();
+  }, [active, hold, query]);
+  const localProfile = useLocalProfile(hostClient, sources.here, active, pick);
+  const choice = target?.identity ?? hostClient.browserPreferences.browserChoice ?? guest;
+  const profileId = choice.kind === "profile" ? choice.profileId : null;
+  const profiles = sources.browsing ? browser.profiles : noProfiles;
+  const selected = profiles.length > 0 ? startPageProfile({ profiles }, choice) : null;
   const choiceKey = choice.kind === "guest" ? "guest" : `profile:${choice.profileId}`;
   const opener = useTabOpener({
     viewport: config.viewport,
-    guestComputerId:
-      config.browser && "computerId" in config.browser ? config.browser.computerId : undefined,
     actionKey,
-    choice,
+    target,
     hostClient,
     index,
     isCurrent,
@@ -864,17 +784,24 @@ export function useOmnibox(config: {
     sources.browsing,
     typing,
   ]);
+  const { dismiss: dismissOpening } = opener;
+  const { dismiss: dismissCreation } = localProfile;
+  const dismiss = useCallback(() => {
+    dismissOpening();
+    dismissCreation();
+  }, [dismissCreation, dismissOpening]);
   const showBrowseWith = typing && sources.browsing && profiles.length > 1;
   return {
     browsing: sources.browsing,
     choice,
     choose,
-    dismiss: opener.dismiss,
+    dismiss,
     enterRow,
     guestPicker: opener.guestPicker,
     history,
     index,
-    line: opener.line,
+    line: opener.line ?? localProfile.line,
+    localProfile,
     openResolvedTarget: opener.openResolvedTarget,
     openTarget: opener.openTarget,
     openUrl: opener.openUrl,

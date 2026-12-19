@@ -1100,12 +1100,15 @@ export function beginLocalPage(
   const snapshot = client.getSnapshot();
   const deployment = DeploymentIdSchema.safeParse(snapshot.deploymentId);
   if (!deployment.success || !snapshot.user) return null;
-  const machine = snapshot.machines.find((candidate) => candidate.id === here);
+  // The desktop names this Mac by its Runner, which is not its device id.
+  const machine = snapshot.machines.find(
+    (candidate) => candidate.id === here || machineSelfRunnerId(candidate) === here,
+  );
   const runnerId = machine && machineSelfRunnerId(machine);
   if (!machine || !runnerId) return null;
   return workspaceBrowsers(client)
     .forTarget(target)
-    .openLocal(target, { platform: "desktop", computerId: here, runnerId }, (profile) => {
+    .openLocal(target, { platform: "desktop", computerId: machine.id, runnerId }, (profile) => {
       const tabId = createLocalTabId();
       const input: TabRegisterLocalInput = {
         runnerId,

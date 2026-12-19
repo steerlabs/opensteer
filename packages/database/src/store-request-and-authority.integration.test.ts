@@ -647,6 +647,22 @@ describeStore("PostgreSQL store", (it) => {
           },
         },
       });
+      if (choice === "existing") {
+        const engine = await store.ensureEngineSignInProfile({
+          ownerId: fixture.userId,
+          runnerId: fixture.runnerId,
+          name: "Sign in",
+        });
+        await expect(
+          store.requests.resolveBrowserRequest({
+            requestId: opened.request.id,
+            expectedRevision: (await store.requests.revision(opened.request.id))!,
+            resolvedBy: fixture.userId,
+            response: { kind: "external", value: { decision: "fulfilled", profileId: engine.id } },
+          }),
+        ).rejects.toMatchObject({ code: "forbidden" });
+        expect((await store.requests.get(opened.request.id))?.status).toBe("pending");
+      }
       const chosenHome =
         choice === "new"
           ? await storeFixture.enrollBrowserRunner(fixture.userId, "Chosen request home")

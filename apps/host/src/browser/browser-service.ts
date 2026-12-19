@@ -59,7 +59,7 @@ import {
   admitExecution,
   getBrowserPoolSessionForTeardown,
   listBrowserStandardCdpLeases,
-  listBrowserProfiles,
+  getStoredBrowserProfile,
   readLiveAgentConnectionRow,
   releaseBrowserStandardCdpLease,
   assertTaskScriptScope,
@@ -600,7 +600,10 @@ type BrowserAdmissionRepository = Pick<
   | "assertActiveGrant"
 >;
 
-export interface BrowserSessionRepository {
+export interface BrowserSessionRepository extends Pick<
+  OpensteerStore,
+  "ensureEngineSignInProfile" | "seedPersonalBrowserProfile"
+> {
   readonly database?: TabDatabase;
   recordRunTabPlace(input: {
     readonly runId: RunId;
@@ -678,7 +681,6 @@ export interface BrowserSessionRepository {
     readonly idempotencyKey: string;
     readonly name: string;
     readonly ownerId: UserId;
-    readonly purpose?: "person" | "engine-sign-in";
   }): Promise<BrowserProfileRecord>;
 
   createBrowserSession(input: {
@@ -750,6 +752,10 @@ export interface BrowserSessionRepository {
   findBrowserSessionHoldingProfilePlacement(
     profileId: BrowserProfileId,
   ): Promise<BrowserSessionRecord | null>;
+  getStoredBrowserProfile(
+    profileId: BrowserProfileId,
+    ownerId: UserId,
+  ): Promise<BrowserProfileRecord | null>;
   getBrowserProfile(
     profileId: BrowserProfileId,
     ownerId: UserId,
@@ -757,6 +763,7 @@ export interface BrowserSessionRepository {
   getBrowserSessionForOwner(
     sessionId: BrowserSessionId,
     ownerId: UserId,
+    options?: { readonly forAgent?: boolean },
   ): Promise<BrowserSessionRecord | null>;
 
   listBrowserProfiles(ownerId: UserId): Promise<readonly BrowserProfileRecord[]>;
@@ -785,6 +792,7 @@ export interface BrowserSessionRepository {
   listBrowserSessions(
     ownerId: UserId,
     options?: {
+      readonly forAgent?: boolean;
       readonly pooled?: boolean;
       readonly ready?: { readonly runnerId: RunnerId; readonly profileId: BrowserProfileId | null };
     },
@@ -2116,7 +2124,7 @@ export class BrowserService {
     )
       return [];
     const profile = record.profileId
-      ? await this.#repository.getBrowserProfile(record.profileId, ownerId)
+      ? await this.#repository.getStoredBrowserProfile(record.profileId, ownerId)
       : null;
     let identity: Parameters<BrowserAttachTicketSigner["issue"]>[0]["identity"] = { kind: "fresh" };
     if (record.profileId) {
@@ -2483,8 +2491,6 @@ export class BrowserService {
     readonly name: string;
     readonly ownerId: UserId;
     readonly idempotencyKey: string;
-    /** `engine-sign-in` keeps it out of every connected agent's grant. */
-    readonly purpose?: "person" | "engine-sign-in";
   }): Promise<BrowserProfile> {
     if (
       !input.administration &&
@@ -2516,14 +2522,31 @@ export class BrowserService {
     const homeRunnerId =
       input.homeRunnerId ??
       (await this.#defaultProfileHome(input.ownerId, undefined, input.homeRunnerId === undefined));
+    this.#checkProfileHome(homeRunnerId);
+    const profile = await this.#repository.createBrowserProfile({ ...input, homeRunnerId });
+    await this.#ownerProfilesChanged(input.ownerId);
+    return publicProfile(profile);
+  }
+
+  #checkProfileHome(homeRunnerId: RunnerId | null) {
     if (this.hosted && homeRunnerId === this.hosted.catalog.runnerId)
       throw new OpensteerError({
         code: "conflict",
         message: "This cloud browser has one profile.",
       });
-    const profile = await this.#repository.createBrowserProfile({ ...input, homeRunnerId });
-    await this.#ownerProfilesChanged(input.ownerId);
-    return publicProfile(profile);
+  }
+
+  async ensureEngineSignInProfile(input: { ownerId: UserId; runnerId: RunnerId; name: string }) {
+    this.#checkProfileHome(input.runnerId);
+    return this.#repository.ensureEngineSignInProfile(input, (ownerId) =>
+      this.#ownerProfilesChanged(ownerId),
+    );
+  }
+
+  seedPersonalBrowserProfile(name: string) {
+    return this.#repository.seedPersonalBrowserProfile(name, (ownerId) =>
+      this.#ownerProfilesChanged(ownerId),
+    );
   }
 
   async renameProfile(input: {
@@ -3044,7 +3067,9 @@ export class BrowserService {
     const profile =
       profileId &&
       (!grant || agentGrantAllows(grant, { kind: "browser-profile", profileId }, "read-write"))
-        ? await this.#repository.getBrowserProfile(profileId, ownerId)
+        ? agent
+          ? await this.#repository.getBrowserProfile(profileId, ownerId)
+          : await this.#repository.getStoredBrowserProfile(profileId, ownerId)
         : null;
     if (profileId && !profile)
       throw grant
@@ -5322,7 +5347,6 @@ export class BrowserService {
       id: profile.id,
       name: profile.name,
       home: this.#profileHome(profile, homes),
-      ...(profile.purpose === "engine-sign-in" ? { purpose: profile.purpose } : {}),
     }));
   }
 
@@ -5606,18 +5630,19 @@ export class BrowserService {
     database: TabDatabase,
     profiles?: ReadonlyMap<BrowserProfileId, { archivedAt: Date | null }>,
   ) {
-    const available =
-      !profiles && rows.some((row) => row.profileId)
-        ? new Set((await listBrowserProfiles(database, ownerId)).map((profile) => profile.id))
-        : undefined;
+    // Bulk projections supply profiles. Single-page lifecycle checks also cover sign-in tabs.
+    if (!profiles) {
+      const ids = new Set(rows.flatMap((row) => (row.profileId ? [row.profileId] : [])));
+      const active = new Map<BrowserProfileId, { archivedAt: null }>();
+      for (const id of ids) {
+        if (await getStoredBrowserProfile(database, id, ownerId))
+          active.set(id, { archivedAt: null });
+      }
+      profiles = active;
+    }
     return new Map<BrowserSurfaceId, import("../tabs/ports.js").NativeTabTargetState>(
       rows.map((row) => {
-        if (
-          row.profileId &&
-          (profiles
-            ? profiles.get(row.profileId)?.archivedAt !== null
-            : !available?.has(row.profileId))
-        )
+        if (row.profileId && profiles.get(row.profileId)?.archivedAt !== null)
           return [
             row.id,
             {
@@ -5746,7 +5771,9 @@ export class BrowserService {
     }
     const profile =
       "profileId" in target
-        ? await this.#repository.getBrowserProfile(target.profileId, ownerId)
+        ? actor.kind === "person" && actor.engineSignIn
+          ? await this.#repository.getStoredBrowserProfile(target.profileId, ownerId)
+          : await this.#repository.getBrowserProfile(target.profileId, ownerId)
         : null;
     if ("profileId" in target && !profile)
       throw new OpensteerError({ code: "not_found", message: "Browser profile not found." });
@@ -6373,9 +6400,7 @@ export class BrowserService {
     } = {},
   ): Promise<TabRecord | null> {
     const profile = record.profileId
-      ? (await this.#repository.listBrowserProfiles(ownerId)).find(
-          (profile) => profile.id === record.profileId,
-        )
+      ? await this.#repository.getStoredBrowserProfile(record.profileId, ownerId)
       : null;
     const write: PageWrite = {
       id: page.id,
@@ -9270,7 +9295,7 @@ export class BrowserService {
     const profile =
       record.profileId === null
         ? null
-        : await this.#repository.getBrowserProfile(record.profileId, input.ownerId);
+        : await this.#repository.getStoredBrowserProfile(record.profileId, input.ownerId);
     const broker = this.#brokers.get(record.id);
     let tabId =
       input.tabId ?? (input.surfaceId ? BrowserSurfaceIdSchema.parse(input.surfaceId) : undefined);
@@ -10432,7 +10457,7 @@ export class BrowserService {
     }
 
     const profile = input.profileId
-      ? await this.#repository.getBrowserProfile(input.profileId, input.ownerId)
+      ? await this.#repository.getStoredBrowserProfile(input.profileId, input.ownerId)
       : null;
     if (input.profileId && !profile) {
       throw new OpensteerError({ code: "not_found", message: "Browser profile not found." });
@@ -11391,7 +11416,11 @@ export class BrowserService {
         throw new BrowserCdpConnectionEnded("This task's browser access has ended.");
       // Its connection's own token check ends it; until then the command only answers.
       for (const record of records)
-        if (!(await repository.getBrowserSessionForOwner(record.id, input.ownerId)))
+        if (
+          !(await repository.getBrowserSessionForOwner(record.id, input.ownerId, {
+            forAgent: true,
+          }))
+        )
           throw new BrowserCdpConnectionEnded("This task's browser access has ended.");
       if (records.length) {
         await Promise.all(
@@ -11478,10 +11507,12 @@ export class BrowserService {
     if (records.length) {
       const owned = new Set(
         (records.length === 1
-          ? [await repository.getBrowserSessionForOwner(records[0]!.id, input.ownerId)].filter(
-              (record) => record !== null,
-            )
-          : await repository.listBrowserSessions(input.ownerId)
+          ? [
+              await repository.getBrowserSessionForOwner(records[0]!.id, input.ownerId, {
+                forAgent: true,
+              }),
+            ].filter((record) => record !== null)
+          : await repository.listBrowserSessions(input.ownerId, { forAgent: true })
         ).map((record) => record.id),
       );
       if (records.some((record) => !owned.has(record.id)))
@@ -11528,7 +11559,9 @@ export class BrowserService {
         ).execution.agentConnection?.grant
       : undefined;
     // A selected grant reaches only the sessions of the profiles it names.
-    const records = (await repository.listBrowserSessions(input.ownerId)).filter(
+    const records = (
+      await repository.listBrowserSessions(input.ownerId, { forAgent: true })
+    ).filter(
       (record) =>
         grant?.scope !== "selected" ||
         (record.profileId !== null &&

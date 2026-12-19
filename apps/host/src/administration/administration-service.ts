@@ -293,12 +293,8 @@ export class AdministrationService {
           command.type === "browser.profile.rename" ||
           command.type === "browser.profile.create"
         ) {
-          const { purpose, ...profile } = BrowserProfileSchema.extend({
-            purpose: z.enum(["person", "engine-sign-in"]).optional(),
-          }).parse(result);
-          fields = {
-            profile: { ...profile, ...(purpose === "engine-sign-in" ? { purpose } : {}) },
-          };
+          // Stored command receipts include purpose: "person", omitted on the wire.
+          fields = { profile: BrowserProfileSchema.omit({ purpose: true }).parse(result) };
         }
         return hostApi["commands.dispatch"].success.parse({
           type: command.type,

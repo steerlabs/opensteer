@@ -861,6 +861,7 @@ describe("unified omnibox", () => {
 
   it("keeps a Guest search in the grid until a required computer is chosen", async () => {
     const { container, host } = await mount();
+    host.browserPreferences.pickBrowser({ kind: "guest" });
     const studio = host.getSnapshot().machines.find((machine) => machine.name === "Studio Mac")!;
     const open = vi.spyOn(host, "openTab");
     await search(container, "weather in tokyo");
@@ -885,6 +886,7 @@ describe("unified omnibox", () => {
 
   it("opens typed addresses and web searches on Return, and opens Mac and Opensteer apps", async () => {
     const { container, host } = await mount();
+    host.browserPreferences.pickBrowser({ kind: "guest" });
     const phone = host.getSnapshot().machines.find((machine) => machine.name === "Alex's iPhone")!;
     harness.hereId = phone.id;
     const open = vi.spyOn(host, "openTab");
@@ -980,6 +982,7 @@ describe("unified omnibox", () => {
 
   it("shows Browse with only while typing with multiple profiles and uses the chosen profile", async () => {
     const { container, host } = await mount();
+    host.browserPreferences.pickBrowser({ kind: "guest" });
     const open = vi.spyOn(host, "openTab");
     const work = host.getSnapshot().browserProfiles.find((profile) => profile.name === "Work")!;
     expect(container.querySelector('[aria-label^="Browse with "]')).toBeNull();
@@ -988,7 +991,7 @@ describe("unified omnibox", () => {
     await search(container, "stripe.com");
     expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
     await press(button(container, "Work · Mac mini"));
-    expect(host.browserPreferences.lastBrowsingChoice).toEqual({
+    expect(host.browserPreferences.browserChoice).toEqual({
       kind: "profile",
       profileId: work.id,
     });

@@ -19,16 +19,16 @@ describe("mobile Host bundle boundary", () => {
     });
     const preferences = new BrowserPreferences(storage);
     preferences.setScope({ deploymentId: "deployment", userId: "alice" });
-    preferences.lastBrowsingChoice = { kind: "profile", profileId: "profile" };
+    preferences.pickBrowser({ kind: "profile", profileId: "profile" });
     const reopened = new BrowserPreferences(storage);
     reopened.setScope({ deploymentId: "deployment", userId: "alice" });
-    expect(reopened.lastBrowsingChoice).toEqual({ kind: "profile", profileId: "profile" });
+    expect(reopened.browserChoice).toEqual({ kind: "profile", profileId: "profile" });
     reopened.setScope({ deploymentId: "deployment", userId: "bob" });
-    expect(reopened.lastBrowsingChoice).toBeNull();
+    expect(reopened.browserChoice).toBeNull();
     storage.setItem("opensteer.browsing-history.v2:private", "private URL");
     expect(value).not.toContain("private URL");
     value = "invalid";
-    expect(reopened.lastBrowsingChoice).toBeNull();
+    expect(reopened.browserChoice).toBeNull();
   });
   it("keeps the network Host port independent of the mock client", () => {
     const source = readFileSync(new URL("./host-port.ts", import.meta.url), "utf8");

@@ -29,12 +29,18 @@ export function pageOpenTarget(
   });
 }
 
+function isHereMachine(machine: MachineSummary, hereId: string | null): boolean {
+  return hereId !== null && (machine.id === hereId || machineSelfRunnerId(machine) === hereId);
+}
+
 /**
  * Whether the device the reader is at lends a browser in this Deployment now,
  * as the Host reports it: one of its devices, online and offering one.
  */
 export function browserDeviceHere(snapshot: DeviceSource, hereId: string | null): boolean {
-  return hereId !== null && browserDevices(snapshot).some(({ id }) => id === hereId);
+  return (
+    hereId !== null && browserDevices(snapshot).some((machine) => isHereMachine(machine, hereId))
+  );
 }
 
 /** The devices this person can browse on now, as the Host lists them. */
@@ -156,49 +162,45 @@ export interface LinkPlace {
 }
 
 export interface LinkPlaces {
-  /** Where a tap opens it; null where links open as they always have. */
-  readonly tap: LinkPlace | null;
-  /** What holding it offers: here, then the conversation's computer, then the rest by name. */
+  /** What holding a link offers: here, then the conversation's computer, then the rest by name. */
   readonly hold: readonly LinkPlace[];
 }
 
-const noPlaces: LinkPlaces = { tap: null, hold: [] };
+const noPlaces: LinkPlaces = { hold: [] };
 
 /**
- * Where a link in a conversation opens, read from a device that lends a
- * browser: here, unless the address is the computer's own network, which the
- * conversation's computer opens. The Host still decides whether it may.
+ * Devices a conversation link can be explicitly opened on from the hold menu.
+ * Tap routing is handled by `replyLinkTarget` in `browser-choice.ts`.
  */
 export function linkPlaces(
   snapshot: DeviceSource & BrowsingSource,
   input: {
     readonly hereId: string | null;
     readonly conversationRunnerId: string | null;
-    readonly url: string;
   },
 ): LinkPlaces {
   const { hereId, conversationRunnerId } = input;
   if (hereId === null || !browserDeviceHere(snapshot, hereId)) return noPlaces;
   const devices = browserDevices(snapshot);
-  const ordered = orderDevices(devices, hereId);
+  const hereMachine = devices.find((machine) => isHereMachine(machine, hereId));
+  const hereDeviceId = hereMachine?.id ?? hereId;
+  const ordered = orderDevices(devices, hereDeviceId);
   const conversation = ordered.find(
-    (machine) => machineSelfRunnerId(machine) === conversationRunnerId && machine.id !== hereId,
+    (machine) =>
+      machineSelfRunnerId(machine) === conversationRunnerId && machine.id !== hereDeviceId,
   );
   const hold = [
-    ...ordered.filter(({ id }) => id === hereId),
+    ...ordered.filter(({ id }) => id === hereDeviceId),
     ...(conversation ? [conversation] : []),
-    ...ordered.filter(({ id }) => id !== hereId && id !== conversation?.id),
+    ...ordered.filter(({ id }) => id !== hereDeviceId && id !== conversation?.id),
   ].map((machine): LinkPlace => ({
     id: machine.id,
-    here: machine.id === hereId,
+    here: machine.id === hereDeviceId,
     name: machine.name,
     glyph: computerGlyph(machine),
     target: browsingOn(snapshot, machine.id),
   }));
-  const tap = linkOnComputerNetwork(input.url)
-    ? (hold.find(({ id }) => id === conversation?.id) ?? null)
-    : hold[0]!;
-  return { tap, hold };
+  return { hold };
 }
 
 /**
@@ -215,13 +217,14 @@ export function newTabProfiles(
     identity.kind === "profile"
       ? (snapshot.browserProfiles.find(({ id }) => id === identity.profileId)?.homeRunnerId ?? null)
       : null;
+  const hereMachine = snapshot.machines.find((machine) => isHereMachine(machine, hereId));
   const devices = orderDevices(
     snapshot.machines.filter(
       (machine) =>
         machineSelfRunnerId(machine) !== null &&
         profiles.some((profile) => homeOf(profile) === machineSelfRunnerId(machine)),
     ),
-    hereId,
+    hereMachine?.id ?? hereId,
   ).map<string>((machine) => machineSelfRunnerId(machine)!);
   const rank = (profile: StartPageProfileChoice): number => {
     if (profile.identity.kind === "guest") return devices.length + 1;
@@ -250,24 +253,10 @@ export function newTabTarget(
 ): BrowserIdentityOpenInput {
   const machine =
     identity.kind === "guest" && hereId !== null
-      ? browserDevices(snapshot).find(({ id }) => id === hereId)
+      ? browserDevices(snapshot).find((candidate) => isHereMachine(candidate, hereId))
       : null;
   const runnerId = machine ? machineSelfRunnerId(machine) : null;
   return runnerId ? { identity, placement: { kind: "runner", runnerId } } : { identity };
-}
-
-/**
- * A reply link opens as a new tab, except an address only the computer's own
- * network reaches: that keeps the Host's placement, which puts Guest on the
- * computer the agent works on.
- */
-export function replyLinkTarget(
-  snapshot: DeviceSource,
-  identity: BrowserIdentityChoice,
-  hereId: string | null,
-  url: string,
-): BrowserIdentityOpenInput {
-  return linkOnComputerNetwork(url) ? { identity } : newTabTarget(snapshot, identity, hereId);
 }
 
 /** The computer a conversation's agent works on, or null where the Host has not said. */

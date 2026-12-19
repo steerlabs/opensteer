@@ -1179,6 +1179,13 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
         DesktopOpenExternalUrlInputSchema.parse(input),
       ),
     ),
+  openAuthorizationUrl: async (input: DesktopOpenExternalUrlInput) =>
+    DesktopOpenExternalUrlResultSchema.parse(
+      await invoke<DesktopOpenExternalUrlResult>(
+        desktopBridgeChannels.openAuthorizationUrl,
+        DesktopOpenExternalUrlInputSchema.parse(input),
+      ),
+    ),
   receiveLoopbackAuthCallback: async (input: DesktopLoopbackAuthCallbackInput) =>
     DesktopLoopbackAuthCallbackResultSchema.parse(
       await invoke<DesktopLoopbackAuthCallbackResult>(

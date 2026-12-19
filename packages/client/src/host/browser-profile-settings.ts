@@ -25,7 +25,33 @@ export interface BrowserProfileSettingsRow {
 }
 
 export type BrowserProfileSettingsSource = PlaceListSource &
-  Pick<HostSnapshot, "browserProfileHomes" | "machines">;
+  Pick<HostSnapshot, "browserProfileHomes" | "engineSignInProfiles" | "machines">;
+
+function buildSettingsRow(
+  profile: BrowserProfileSummary,
+  catalog: BrowserProfileSummary[],
+  snapshot: BrowserProfileSettingsSource,
+  places: ReturnType<typeof placeList>,
+  hereId: string | null,
+  unopened: boolean,
+): BrowserProfileSettingsRow {
+  return {
+    profile,
+    identity: browserIdentity(profile.id, catalog),
+    device: deviceElsewhere(
+      snapshot.machines,
+      snapshot.machines.find(
+        (machine) =>
+          profile.homeRunnerId !== null && machineSelfRunnerId(machine) === profile.homeRunnerId,
+      )?.id ?? null,
+      hereId,
+    ),
+    unopened,
+    tabs: places.filter(
+      (place) => place.identity?.kind === "profile" && place.identity.profileId === profile.id,
+    ).length,
+  };
+}
 
 export function browserProfileSettingsRows(
   snapshot: BrowserProfileSettingsSource,
@@ -34,23 +60,38 @@ export function browserProfileSettingsRows(
   const places = placeList(snapshot);
   return [...snapshot.browserProfiles]
     .sort((left, right) => left.name.localeCompare(right.name))
-    .map((profile) => ({
-      profile,
-      identity: browserIdentity(profile.id, snapshot.browserProfiles),
-      device: deviceElsewhere(
-        snapshot.machines,
-        snapshot.machines.find(
-          (machine) =>
-            profile.homeRunnerId !== null && machineSelfRunnerId(machine) === profile.homeRunnerId,
-        )?.id ?? null,
+    .map((profile) =>
+      buildSettingsRow(
+        profile,
+        snapshot.browserProfiles,
+        snapshot,
+        places,
         hereId,
+        // An older Host says nothing of homes, so its profiles are not "unopened".
+        profile.homeRunnerId === null && snapshot.browserProfileHomes !== undefined,
       ),
-      // An older Host says nothing of homes, so its profiles are not "unopened".
-      unopened: profile.homeRunnerId === null && snapshot.browserProfileHomes !== undefined,
-      tabs: places.filter(
-        (place) => place.identity?.kind === "profile" && place.identity.profileId === profile.id,
-      ).length,
-    }));
+    );
+}
+
+/** Erase-only AI engine sign-in storage rows, one per device, kept separate from person profiles. */
+export function engineSignInSettingsRows(
+  snapshot: BrowserProfileSettingsSource,
+  hereId: string | null,
+): BrowserProfileSettingsRow[] {
+  const engineProfiles = snapshot.engineSignInProfiles ?? [];
+  if (engineProfiles.length === 0) return [];
+  const places = placeList(snapshot);
+  return [...engineProfiles]
+    .sort((left, right) => {
+      const leftName =
+        snapshot.machines.find((m) => machineSelfRunnerId(m) === left.homeRunnerId)?.name ??
+        left.name;
+      const rightName =
+        snapshot.machines.find((m) => machineSelfRunnerId(m) === right.homeRunnerId)?.name ??
+        right.name;
+      return leftName.localeCompare(rightName) || left.id.localeCompare(right.id);
+    })
+    .map((profile) => buildSettingsRow(profile, engineProfiles, snapshot, places, hereId, false));
 }
 
 /** A device a new profile can live on, as its menu lists it. */

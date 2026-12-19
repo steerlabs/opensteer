@@ -3746,10 +3746,14 @@
   font-weight: var(--weight-medium);
 }
 
-.start-page__link:hover {
+.start-page__link:hover:not(:disabled) {
   color: var(--text);
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.start-page__link:disabled {
+  color: var(--muted);
 }
 
 /* A refusal says what didn't happen and the one way on; the typed words stay. */

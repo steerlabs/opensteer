@@ -1409,7 +1409,7 @@ function bridgeOptions(
     },
     notifications: { openSettings: unavailable },
     tailscale: { share: unavailable, status: unavailable },
-    portal: { openExternal: unavailable, pickFolder: unavailable },
+    portal: { openAuthorization: unavailable, openExternal: unavailable, pickFolder: unavailable },
     runner: {
       prepareDeviceSetup: () => {
         throw new Error("Device setup is unavailable in this fixture");

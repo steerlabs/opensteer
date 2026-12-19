@@ -109,6 +109,7 @@ export async function startPrivateMachineHost(
   options: Pick<
     NonNullable<Parameters<typeof createHostRuntime>[1]>,
     | "logger"
+    | "defaultBrowserProfileName"
     | "defaultPlugins"
     | "phoneUpdateRelease"
     | "browserActivityClock"

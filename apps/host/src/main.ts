@@ -33,6 +33,7 @@ export async function main(environment: NodeJS.ProcessEnv = process.env): Promis
   let lastProgressAt = -Infinity;
   let lastStage: string | undefined;
   const runtime = await createHostRuntime(config, {
+    defaultBrowserProfileName: "Personal",
     defaultPlugins: [suggestionsDefaultPlugin],
     onPersonalUpgradeHeartbeat: () => {
       process.stdout.write(`${personalUpgradeHeartbeatLine}\n`);

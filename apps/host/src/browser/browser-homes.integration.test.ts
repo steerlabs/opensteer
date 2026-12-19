@@ -72,7 +72,14 @@ async function computer(fixture: StoreFixture, ownerId: UserId) {
   return runnerId;
 }
 
-function service(fixture: StoreFixture, options: { personal?: boolean; runnerId?: RunnerId } = {}) {
+function service(
+  fixture: StoreFixture,
+  options: {
+    personal?: boolean;
+    runnerId?: RunnerId;
+    onProfilesChanged?: (ownerId: UserId) => void;
+  } = {},
+) {
   const placements: BrowserRuntimePlacement[] = [];
   const browser = new BrowserService({
     deploymentId: createId("deployment"),
@@ -87,13 +94,54 @@ function service(fixture: StoreFixture, options: { personal?: boolean; runnerId?
     }),
     profileRequestRunner: async () => options.runnerId ?? null,
     onSessionsChanged: () => undefined,
-
+    ...(options.onProfilesChanged ? { onProfilesChanged: options.onProfilesChanged } : {}),
     targetResolver: { placements: () => placements, resolve: () => undefined },
   });
   return { browser, placements };
 }
 
 describeStore("Host browser homes", (it) => {
+  it("announces only newly inserted profiles and refuses agent access by sign-in profile or session ID", async ({
+    storeFixture: fixture,
+  }) => {
+    const run = await fixture.startRunFixture("engine-profiles");
+    const { userId: ownerId, runnerId } = run;
+    await fixture.enrollBrowserRunner(ownerId, "Browser");
+    const changed: UserId[] = [];
+    const { browser } = service(fixture, {
+      personal: true,
+      onProfilesChanged: (owner) => changed.push(owner),
+    });
+    try {
+      const ensure = () =>
+        browser.ensureEngineSignInProfile({ ownerId, runnerId, name: "Sign in" });
+      const engine = await ensure();
+      expect(await ensure()).toEqual(engine);
+      expect(changed).toEqual([ownerId]);
+      expect(await browser.hasBrowserProfiles(ownerId)).toBe(false);
+      const agent = { ownerId, agentBindingId: `run:${run.runId}` };
+      await expect(
+        browser.openAgentSession({ ...agent, profileId: engine.id }),
+      ).rejects.toMatchObject({ code: "forbidden" });
+      const sessionId = createBrowserSessionId();
+      await sql`insert into browser_sessions(id, tab_group_id, origin, profile_id, placement_key, runner_id, runtime_id, state)
+        values(${sessionId},${sessionId},'person',${engine.id},'ephemeral',${runnerId},'browser','ready')`.execute(
+        fixture.database,
+      );
+      expect(await fixture.store.getBrowserSessionForOwner(sessionId, ownerId)).toBeTruthy();
+      await expect(browser.openAgentSession({ ...agent, sessionId })).rejects.toMatchObject({
+        code: "forbidden",
+      });
+      expect((await browser.agentReachableSavedSessions(agent)).has(sessionId)).toBe(false);
+      expect(await browser.seedPersonalBrowserProfile("Personal")).toBe("settled");
+      expect(await browser.seedPersonalBrowserProfile("Personal")).toBe("settled");
+      expect(changed).toEqual([ownerId, ownerId]);
+      expect(await browser.hasBrowserProfiles(ownerId)).toBe(true);
+    } finally {
+      await browser.close();
+    }
+  });
+
   it("replays an unplaced Personal profile before and after its first binding", async ({
     storeFixture: fixture,
   }) => {

@@ -96,6 +96,7 @@ export type { TabsClient, TabsReadModel, TabsHostSnapshot } from "./tabs-contrac
 export * from "./tab-list.js";
 
 export * from "./browser-preferences.js";
+export * from "./browser-choice.js";
 
 export * from "./autofill.js";
 export * from "./password-save.js";

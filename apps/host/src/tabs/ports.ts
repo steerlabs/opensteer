@@ -51,7 +51,7 @@ export type BrowserBindingTabActor = {
 };
 export type TabActor =
   | BrowserBindingTabActor
-  | { kind: "person"; ownerId: UserId }
+  | { kind: "person"; ownerId: UserId; engineSignIn?: true }
   | { kind: "run"; claims: RunToolScope }
   | { kind: "connection"; caller: ConnectionCaller };
 export interface TabServicePort {

@@ -2,7 +2,9 @@ import type { BrowserTabHistory, BrowserSecurityState } from "@opensteer/core";
 import { Popover } from "../popover.js";
 import { browserAddressParts } from "@opensteer/client/host";
 import {
+  sameIdentity,
   startPageIndex,
+  startPageProfile,
   webSearchUrl,
   type BrowserIdentityChoice,
   type HostClient,
@@ -296,12 +298,26 @@ const BrowserAddress = memo(function BrowserAddress({
   const places = usePlaceList(omnibox.hostClient, omniboxActive);
   const index = useMemo(() => {
     if (!effectiveSnapshot) return emptyOmniboxIndex;
-    const index = startPageIndex({ snapshot: effectiveSnapshot, places, choice: omnibox.choice });
+    const base = startPageIndex({ snapshot: effectiveSnapshot, places });
+    const withChoice = base.profiles.some((profile) =>
+      sameIdentity(profile.identity, omnibox.choice),
+    )
+      ? base
+      : {
+          ...base,
+          profiles: [
+            ...base.profiles,
+            { ...startPageProfile(base, omnibox.choice), available: true },
+          ],
+        };
     // Typing into a native page navigates that page even without a Host connection.
     return localAddress
-      ? { ...index, profiles: index.profiles.map((profile) => ({ ...profile, available: true })) }
-      : index;
-  }, [effectiveSnapshot, places, omnibox.choice, localAddress]);
+      ? {
+          ...withChoice,
+          profiles: withChoice.profiles.map((profile) => ({ ...profile, available: true })),
+        }
+      : withChoice;
+  }, [effectiveSnapshot, places, localAddress, omnibox.choice]);
   const pageValue = url === "about:blank" ? "" : url;
   const controller = useOmnibox({
     hostClient: omnibox.hostClient,

@@ -23,7 +23,8 @@ import type { TaskView } from "./task-views.js";
  */
 export interface WorkspaceState {
   readonly nav: WorkspaceNavigation;
-  readonly openWebLink: (address: string) => void;
+  /** Opens a web page a person followed; `threadId` names the conversation whose words held it. */
+  readonly openWebLink: (address: string, threadId?: string | null) => void;
   readonly selection: PlaceSelection;
   /** A place or the launcher is in the middle. */
   readonly work: boolean;
@@ -197,7 +198,7 @@ export function WorkspaceProvider({
   readonly children: ReactNode;
   readonly localMachine?: LocalMachine | null;
   readonly nav: WorkspaceNavigation;
-  readonly openWebLink?: (address: string) => void;
+  readonly openWebLink?: (address: string, threadId?: string | null) => void;
   readonly openDrawer: () => void;
   readonly toggleSidebar?: () => void;
 }) {
@@ -228,9 +229,9 @@ export function WorkspaceProvider({
   const sidebar = useMemo(() => new SidebarHandle(toggleSidebar), [toggleSidebar]);
   const openWebLinkRef = useRef({ nav, suppliedOpenWebLink });
   openWebLinkRef.current = { nav, suppliedOpenWebLink };
-  const openWebLink = useCallback((address: string) => {
+  const openWebLink = useCallback((address: string, threadId?: string | null) => {
     const { nav: currentNav, suppliedOpenWebLink: supplied } = openWebLinkRef.current;
-    if (supplied) supplied(address);
+    if (supplied) supplied(address, threadId);
     else currentNav.showLauncher({ address });
   }, []);
   const value = useMemo<WorkspaceState>(

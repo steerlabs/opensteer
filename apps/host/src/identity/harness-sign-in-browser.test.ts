@@ -13,12 +13,11 @@ import {
   HarnessAuthenticationCoordinator,
   type HarnessAuthenticationTarget,
 } from "./harness-authentication-coordinator.js";
-import { HarnessSignInBrowser, harnessSignInProfileName } from "./harness-sign-in-browser.js";
+import { HarnessSignInBrowser } from "./harness-sign-in-browser.js";
 
 const ownerId = createId("user") as UserId;
 const bootId = RunnerBootIdSchema.parse("rbt_107f2c6d-d091-4b44-b2d9-dcb567725696");
 const homeRunner = createId("runner") as RunnerId;
-const otherRunner = createId("runner") as RunnerId;
 const environmentId = createId("environment");
 const target: HarnessAuthenticationTarget = {
   environment: { id: environmentId, kind: "main" },
@@ -50,17 +49,7 @@ function browserCode(redirect: string, state = "first"): HarnessAuthenticationSt
 }
 const loopback = browserCode("http://127.0.0.1:51121/oauth-callback");
 
-function fixture(
-  options: {
-    readonly browser?: boolean;
-    readonly profiles?: {
-      id: BrowserProfileId;
-      name: string;
-      runnerId: RunnerId | null;
-      purpose: "person" | "engine-sign-in";
-    }[];
-  } = {},
-) {
+function fixture(options: { readonly browser?: boolean } = {}) {
   let state: HarnessAuthenticationState = loopback;
   let now = 1_000;
   const coordinator = new HarnessAuthenticationCoordinator({
@@ -73,36 +62,18 @@ function fixture(
         request.action === "cancel" ? { status: "not-started" } : state,
     },
   });
-  const profiles = [...(options.profiles ?? [])];
+  const profileId = createId("browserProfile");
   const tabs = new Map<TabId, { profileId: BrowserProfileId; url: string }>();
   const closed: TabId[] = [];
-  const createProfile = vi.fn(
-    async (input: { homeRunnerId: RunnerId; name: string; ownerId: UserId }) => {
-      const id = createId("browserProfile") as BrowserProfileId;
-      profiles.push({
-        id,
-        name: input.name,
-        runnerId: input.homeRunnerId,
-        purpose: "engine-sign-in",
-      });
-      return { id };
-    },
-  );
+  const ensureProfile = vi.fn(async () => profileId);
   const browser = new HarnessSignInBrowser({
     browserAvailable: (runnerId) => (options.browser ?? true) && runnerId === homeRunner,
     closeTab: async (_ownerId, tabId) => {
       tabs.delete(tabId);
       closed.push(tabId);
     },
-    createProfile,
+    ensureProfile,
     hasTab: async (_ownerId, tabId) => tabs.has(tabId),
-    listProfiles: async () =>
-      profiles.map(({ id, name, runnerId, purpose }) => ({
-        home: runnerId ? { runnerId } : null,
-        id,
-        name,
-        purpose,
-      })),
     onError: (error) => {
       throw error;
     },
@@ -119,8 +90,8 @@ function fixture(
     browse,
     closed,
     coordinator,
-    createProfile,
-    profiles,
+    ensureProfile,
+    profileId,
     setNow: (value: number) => {
       now = value;
     },
@@ -137,19 +108,7 @@ afterEach(() => {
 
 describe("HarnessSignInBrowser", () => {
   it("opens a sign-in that returns to the engine's computer in that computer's sign-in profile", async () => {
-    const theirs = createId("browserProfile") as BrowserProfileId;
-    const elsewhere = createId("browserProfile") as BrowserProfileId;
-    const signIn = fixture({
-      profiles: [
-        { id: theirs, name: harnessSignInProfileName, runnerId: homeRunner, purpose: "person" },
-        {
-          id: elsewhere,
-          name: harnessSignInProfileName,
-          runnerId: otherRunner,
-          purpose: "engine-sign-in",
-        },
-      ],
-    });
+    const signIn = fixture();
     await signIn.coordinator.ensure(target, signal, selection);
 
     const tabId = await signIn.browse();
@@ -159,19 +118,11 @@ describe("HarnessSignInBrowser", () => {
         ? loopback.challenge.authorizationUrl
         : null,
     );
-    // Never a profile the person browses in, nor another computer's sign-in profile.
-    expect(page.profileId).not.toBe(theirs);
-    expect(page.profileId).not.toBe(elsewhere);
-    expect(signIn.createProfile).toHaveBeenCalledWith(
-      expect.objectContaining({
-        homeRunnerId: homeRunner,
-        name: harnessSignInProfileName,
-        ownerId,
-      }),
-    );
+    expect(page.profileId).toBe(signIn.profileId);
+    expect(signIn.ensureProfile).toHaveBeenCalledWith(ownerId, homeRunner);
     // Asking again shows the same page, and the profile is made once.
     await expect(signIn.browse()).resolves.toBe(tabId);
-    expect(signIn.createProfile).toHaveBeenCalledTimes(1);
+    expect(signIn.ensureProfile).toHaveBeenCalledTimes(1);
 
     // A later sign-in reuses that computer's sign-in profile.
     signIn.setState({ status: "ready" });
@@ -180,7 +131,7 @@ describe("HarnessSignInBrowser", () => {
     await signIn.coordinator.ensure(target, signal, selection);
     const again = await signIn.browse();
     expect(signIn.tabs.get(again)?.profileId).toBe(page.profileId);
-    expect(signIn.createProfile).toHaveBeenCalledTimes(1);
+    expect(signIn.ensureProfile).toHaveBeenCalledTimes(2);
   });
 
   it("closes the page when the sign-in finishes, fails, or is cancelled", async () => {
@@ -243,7 +194,7 @@ describe("HarnessSignInBrowser", () => {
       code: "conflict",
       reason: "harness-sign-in-browser-unavailable",
     });
-    expect(signIn.createProfile).not.toHaveBeenCalled();
+    expect(signIn.ensureProfile).not.toHaveBeenCalled();
     expect(signIn.tabs.size).toBe(0);
   });
 
@@ -297,16 +248,8 @@ describe("HarnessSignInBrowser", () => {
         tabs.delete(tabId);
         events.push(`close:end:${tabId}`);
       },
-      createProfile: async () => ({ id: profileId }),
+      ensureProfile: async () => profileId,
       hasTab: async (_ownerId, tabId) => tabs.has(tabId),
-      listProfiles: async () => [
-        {
-          home: { runnerId: homeRunner },
-          id: profileId,
-          name: harnessSignInProfileName,
-          purpose: "engine-sign-in",
-        },
-      ],
       onError: (error) => {
         throw error;
       },
