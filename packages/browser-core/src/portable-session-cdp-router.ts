@@ -16,6 +16,7 @@ export {
 } from "./standard-cdp-limits.js";
 import { ThisHomeAddressSet, type ThisHomeAddresses } from "@opensteer/shared/homeAddress";
 import { contextScopedCdpMethods } from "./cdp-context.js";
+export { contextScopedCdpMethods };
 import { CdpProductIsolation } from "./cdp-product-isolation.js";
 import { ConnectionExtensionIsolation, isExtensionUrl } from "./connection-extension-isolation.js";
 import { answerTooLargeMessage, boundedJsonSize, type JsonSizeBudget } from "./bounded-json.js";

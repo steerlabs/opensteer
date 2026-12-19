@@ -157,7 +157,7 @@ export class BrowserHistoryStore {
     const url = BrowserHistoryUrlSchema.parse(input.url);
     const now = input.now ?? new Date();
     const title = outsideName(input.title, 200);
-    return withDatabaseTransaction(this.#database, async (tx) => {
+    const record = async (tx: Transaction<DatabaseSchema>) => {
       if (!(await this.#profile(tx, input.profileId, input.ownerId))) return false;
       await lockBrowserHistory(tx, input.profileId);
       await tx
@@ -183,7 +183,10 @@ export class BrowserHistoryStore {
       await this.#prune(tx, input.profileId, now);
       if (input.favicon) await this.#icon(tx, input.profileId, new URL(url).origin, input.favicon);
       return true;
-    });
+    };
+    return this.#database.isTransaction
+      ? record(this.#database as Transaction<DatabaseSchema>)
+      : withDatabaseTransaction(this.#database, record);
   }
 
   async retitle(input: {

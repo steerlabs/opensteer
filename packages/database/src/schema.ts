@@ -1587,6 +1587,7 @@ interface CredentialVaultCanaryTable {
 }
 
 export interface BrowserProfileTable {
+  hostedBrowserId: Generated<string | null>;
   homeRunnerId: Generated<RunnerId | null>;
   id: BrowserProfileId;
   ownerId: UserId;
@@ -2782,6 +2783,21 @@ export interface DatabaseSchema {
   browserHistoryEntries: BrowserHistoryEntryTable;
   browserHistoryIcons: BrowserHistoryIconTable;
   browserSessions: BrowserSessionTable;
+  hostedBrowserTabs: {
+    browserId: string;
+    guestId: string;
+    ownerId: UserId;
+    tabId: import("@opensteer/core").TabId;
+    documentId: Generated<string | null>;
+    closed: Generated<boolean>;
+    revision: Generated<number>;
+  };
+  hostedBrowserVisits: { browserId: string; visitId: string };
+  hostedBrowserSessions: {
+    sessionId: AuthSessionId | "agent";
+    expiresAt: Timestamp;
+    ended: Generated<boolean>;
+  };
   guestTabTombstones: { tabIdHash: string; expiresAt: Timestamp };
   personalTabs: PersonalTabTable;
   tabLayouts: TabLayoutTable;

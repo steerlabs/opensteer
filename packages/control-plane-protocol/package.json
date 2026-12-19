@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./app-host-domain": "./src/app-host-domain.ts",
+    "./browser-exit": "./src/browser-exit.ts",
     "./cloud-computer-copy": "./src/cloud-computer-copy.ts",
     "./broker-sealing": "./src/broker-sealing.ts",
     "./hosted-apps": "./src/hosted-apps.ts",

@@ -216,6 +216,8 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     expect(waiting).toEqual([]);
     expect(mark("plugins.hosted.exec")).toBe("now or ask");
     expect(mark("plugins.hosted.inspect")).toBe("now or ask");
+    expect(mark("device.exit.enable")).toBe("ask in person");
+    expect(mark("browser.exit.set")).toBe("ask in person");
     expect({ waiting: waiting.length, byRule: byRule.length }).toMatchSnapshot();
   });
 

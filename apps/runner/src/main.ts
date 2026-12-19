@@ -176,6 +176,12 @@ export async function runRunnerDaemon(
     /** Opensteer was restored from a backup and waits for this computer's owner to sign in on it. */
     readonly onSignInRequired?: () => void;
     /** Pushed by the Home when a task needs an action physically on this device. */
+    readonly browserExit?: {
+      control: (control: import("@opensteer/protocol").ExitControl) => void;
+      listen: (
+        send: ((report: import("@opensteer/protocol").ExitReport) => void) | undefined,
+      ) => void;
+    };
     readonly onDeviceAsk?: (
       ask: Extract<import("@opensteer/protocol").HostToRunnerMessage, { type: "host.device.ask" }>,
     ) => void;
@@ -392,6 +398,7 @@ export async function runRunnerDaemon(
       },
       ...(options.onRevoked ? { onRevoked: options.onRevoked } : {}),
       ...(options.onSignInRequired ? { onSignInRequired: options.onSignInRequired } : {}),
+      ...(options.browserExit ? { browserExit: options.browserExit } : {}),
       ...(options.onDeviceAsk ? { onDeviceAsk: options.onDeviceAsk } : {}),
       ...(options.onDeviceAskClear ? { onDeviceAskClear: options.onDeviceAskClear } : {}),
       pluginSync,

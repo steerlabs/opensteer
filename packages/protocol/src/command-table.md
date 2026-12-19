@@ -73,7 +73,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `harness.authentication.browse` | sign-in opened as a tab | secret | nf | nf | nf | nf | Only the sign-in client can open a live challenge. Agents use harness.authentication.begin. |
 | `harness.authentication.logout` | engine sign-in | narrow | now | ask | now | nf | ambient CLI rule stays (`server.ts:2313`) |
 
-## Devices (16)
+## Devices (18)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -93,6 +93,8 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `runner.enrollment.createLocal` | a new device; returns a one-use token | widen-other + secret | nf | nf | nf | nf | The new device must consume its own one-use enrollment material. |
 | `runner.enrollment.createPhone` | a new phone; returns token and pairing | widen-other + secret | nf | nf | nf | nf | The phone must consume its own one-use enrollment material. |
 | `runner.enrollment.retire` | a pending enrollment ← `enrollmentId` | narrow | now | ask | now | nf | `server.ts:2495` |
+| `device.exit.enable` | a paired desktop | identity | ask | ask | ask | nf | The person approves the exit change |
+| `device.exit.disable` | a paired desktop | identity | nf | nf | nf | nf | Owner only |
 
 ## Device apps, approvals, local servers (11)
 
@@ -194,7 +196,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `channel.chat.create` | a new chat connection (an AgentConnection) on a chat account ← `accountId`, `conversation` (null = its direct messages), `senders` (fixed for life), `accessMode`, `grant` | widen-other | ask | ask | nf | nf | branch `host-api.ts:1026-1044`, `channel-handlers.ts:66-77`; "anyone" senders only for a named channel, holding tasks and plugins only; X13: a chat account and its chats are other connections, so not found for every connected agent |
 | `channel.me.link` | the person's own identity on a chat account ← `accountId`; returns a code the person sends from that account | identity | ask | ask | nf | nf | branch `host-api.ts:1046-1054`, `channel-handlers.ts:80-83`; the code is never returned to an agent; X13: a chat account and its chats are other connections, so not found for every connected agent |
 
-## Browser (17)
+## Browser (18)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -215,6 +217,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `browser.password-sign-in.respond` | decline a saved-password sign-in ← `requestId` | approve / narrow | ask | ask | ask | ask | needs `context.session` (`bsr:150-154`); review G2: approve and approve-card release a saved login or a card (`apps/host/src/browser/password-sign-in-service.ts:815-927`); the allow face points at the same Request |
 | `browser.pool.restart` | a Cloud Computer's pooled browser ← `runnerId` | destroy | now | ask | now | nf |  |
 | `browser.pool.notice.seen` | a notice shown to the person | person-view | nf | nf | nf | nf |  |
+| `browser.exit.set` | Cloud Browser exit | identity | ask | ask | ask | nf | The person approves the exit change |
 
 ## Tabs and apps (10)
 

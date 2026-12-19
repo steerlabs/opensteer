@@ -12,6 +12,8 @@ import {
   ConnectProjectionRequestSchema,
   ManagedHomeClaimAuthoritySchema,
   ManagedHomeClaimReceiptSchema,
+  managedBrowserPoolRegistrationPath,
+  managedBrowserPoolTargetPath,
   managedHomeClaimPath,
   managedWorkspaceCheckPath,
   managedWorkspaceEnrollmentPath,
@@ -710,6 +712,157 @@ it.each([true, false])(
       if (primary) {
         // A deployment-owned main is retired by a move, never by device removal.
         expect(computerFetch).toHaveBeenCalledTimes(2);
+        await host.close();
+        // An older Account knows the pool routes but has no hosted placement route.
+        const probes: string[] = [];
+        const prior = await createHostRuntime(config, {
+          personalAccountGrantFetch: accountFetch,
+          accountDirectoryFetch: account,
+          accountControlFetch: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === "/v1/cloud-computers/browser/placement") {
+              probes.push(path);
+              return new Response(null, { status: 404 });
+            }
+            if (
+              path === managedBrowserPoolRegistrationPath ||
+              path === managedBrowserPoolTargetPath
+            ) {
+              probes.push("pool");
+            }
+            return account(url, init);
+          },
+        });
+        try {
+          if (prior.kind !== "personal") throw new Error("Expected a personal Home");
+          await expect
+            .poll(() => probes.slice(0, 2))
+            .toEqual(["/v1/cloud-computers/browser/placement", "pool"]);
+          expect(prior.browser.hosted).toBeUndefined();
+          const saved = await prior.store.database
+            .selectFrom("browserProfiles")
+            .select("id")
+            .where("hostedBrowserId", "is not", null)
+            .execute();
+          expect(saved).toEqual([]);
+        } finally {
+          await prior.close();
+        }
+
+        // The operator enrolls this already-claimed computer. Restart the Home
+        // while Linux is asleep: the browser needs neither a Runner nor a pool slot.
+        const issued = Promise.withResolvers<void>(),
+          late = Promise.withResolvers<Response>();
+        const ended = Promise.withResolvers<string>();
+        const deviceSessionId = createId("authSession");
+        const hostedFetch: typeof globalThis.fetch = async (url, init) => {
+          const path = String(url).split("/browser/")[1];
+          if (!path) return account(url, init);
+          expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + hostCredential);
+          const body = JSON.parse(String(init?.body));
+          if (path === "placement") return Response.json({ hosted: { browserId: "one" } });
+          if (path === "open") {
+            expect(body).toEqual({ deviceSessionId, grantId: null, expiresAt: expect.any(String) });
+            issued.resolve();
+            return late.promise;
+          }
+          if (path === "end") {
+            ended.resolve(body.deviceSessionId);
+            return Response.json({ queued: true });
+          }
+          throw new Error("Unexpected browser request");
+        };
+        const reboot = await createHostRuntime(config, {
+          personalAccountGrantFetch: accountFetch,
+          accountControlFetch: hostedFetch,
+          accountDirectoryFetch: account,
+        });
+        try {
+          if (reboot.kind !== "personal") throw new Error("Expected a personal Home");
+          const hosted = reboot.browser.hosted!;
+          const boot = await reboot.browser.workspaceBootstrap(ownerId);
+          expect(boot.placements).toContainEqual(
+            expect.objectContaining({
+              runnerId: linux.fence.runnerId,
+              hosted: {
+                browserId: "one",
+                computerId: hosted.catalog.computerId,
+                profileId: hosted.catalog.profileId,
+              },
+              runtimeId: null,
+            }),
+          );
+          const sessions = reboot.store.database;
+          const now = new Date(),
+            expiresAt = new Date(+now + 60000);
+          await sessions
+            .insertInto("authSessions")
+            .values({
+              id: deviceSessionId,
+              createdAt: now,
+              updatedAt: now,
+              absoluteExpiresAt: expiresAt,
+              expiresAt,
+              token: crypto.randomUUID(),
+              deviceLabel: "Device",
+              lastSeenAt: now,
+              userId: ownerId,
+              userAgent: null,
+              ipAddress: null,
+            })
+            .execute();
+          const pending = hosted.open(ownerId, deviceSessionId, { browserId: "one", watch: false });
+          await issued.promise;
+          await sessions.deleteFrom("authSessions").where("id", "=", deviceSessionId).execute();
+          late.resolve(
+            Response.json({ url: "https://run.browsers.example/source/slot-1/?door=late" }),
+          );
+          expect(await pending).toEqual({ signedOut: true });
+          expect(await ended.promise).toBe(deviceSessionId);
+        } finally {
+          await reboot.close();
+        }
+
+        // The placement probe runs ahead of listen. A silent Account must
+        // not hold startup to the longer interactive browser-open deadline.
+        const deadlines = vi.spyOn(AbortSignal, "timeout");
+        let placementLimit: number | undefined;
+        let timedOut = false;
+        try {
+          const recovered = await createHostRuntime(config, {
+            personalAccountGrantFetch: accountFetch,
+            accountDirectoryFetch: account,
+            accountControlFetch: async (url, init) => {
+              if (!String(url).endsWith("/browser/placement")) return hostedFetch(url, init);
+              const signal = init?.signal;
+              if (!signal) throw Error("Missing placement deadline");
+              placementLimit = deadlines.mock.calls.find(
+                (_, i) => deadlines.mock.results[i]?.value === signal,
+              )?.[0];
+              return new Promise<Response>((_, reject) => {
+                signal.addEventListener(
+                  "abort",
+                  () => {
+                    timedOut = true;
+                    reject(signal.reason);
+                  },
+                  { once: true },
+                );
+              });
+            },
+          });
+          try {
+            expect(timedOut).toBe(true);
+            expect(placementLimit).toBe(2000);
+            if (recovered.kind !== "personal") throw Error("Expected a personal Home");
+            expect(recovered.browser.hosted?.catalog.browserId).toBe("one");
+          } finally {
+            await recovered.close();
+          }
+        } finally {
+          deadlines.mockRestore();
+        }
+
         return;
       }
       const runnerId = linux.fence.runnerId;
@@ -854,6 +1007,7 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
 
     // The Account signs an app in at that address exactly as it does for a Mac.
     const issuedAt = Math.floor(Date.now() / 1_000);
+    const accountGrantId = `ahs_${crypto.randomUUID()}`;
     const grant = await new SignJWT({
       account: { issuer: accountOrigin, subject },
       authority: route.document.authority,
@@ -870,7 +1024,7 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
       .setExpirationTime(issuedAt + 120)
       .setIssuedAt(issuedAt)
       .setIssuer(accountOrigin)
-      .setJti(`ahs_${crypto.randomUUID()}`)
+      .setJti(accountGrantId)
       .setSubject(subject)
       .sign(accountKeys.privateKey);
     const atRoute = { host: new URL(stable).host, "x-forwarded-proto": "https" };
@@ -885,6 +1039,14 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
       },
     });
     expect(exchanged.statusCode, exchanged.body).toBe(200);
+    expect(
+      await host.store.database
+        .selectFrom("authSessions as a")
+        .innerJoin("personalRemoteSessions as r", "r.authSessionId", "a.id")
+        .select(["a.grantId", "r.accountGrantId", "r.accountGrantConfirmedAt"])
+        .where("a.grantId", "=", accountGrantId)
+        .executeTakeFirst(),
+    ).toEqual({ grantId: accountGrantId, accountGrantId: null, accountGrantConfirmedAt: null });
     const cookie = exchanged.cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
     const signedIn = () =>
       host.app.inject({

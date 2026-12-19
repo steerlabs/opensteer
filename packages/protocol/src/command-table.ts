@@ -1696,6 +1696,33 @@ export const commandTable: CommandTable = {
     governs: (c) => resource("request", c.requestId),
     answersAsk: { faces: [0, 1], of: (c) => ({ kind: "request", id: c.requestId }) },
   },
+  "device.exit.enable": {
+    family: "devices",
+    scope: "home",
+    presence: true,
+    faces: one("identity"),
+    governsKinds: ["device"],
+    governs: (c) => resource("device", c.deviceId),
+  },
+  "device.exit.disable": {
+    family: "devices",
+    scope: "home",
+    presence: true,
+    faces: one("identity", { personOnly: true }),
+    governsKinds: ["device"],
+    governs: (c) => resource("device", c.deviceId),
+  },
+  "browser.exit.set": {
+    family: "browser",
+    scope: "home",
+    presence: true,
+    faces: one("identity"),
+    governsKinds: ["home", "device"],
+    governs: (c) =>
+      c.setting.kind === "device"
+        ? resource("device", c.setting.deviceId)
+        : resource("home", "browser"),
+  },
   "browser.pool.restart": {
     family: "browser",
     scope: "home",

@@ -1,3 +1,5 @@
+import { type HostedHint, BrowserHistoryUrlSchema } from "@opensteer/protocol";
+import { BrowserHistoryStore } from "./browser-history-store.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
   ClosedPositionSchema,
@@ -324,6 +326,15 @@ export function tabIconRef(lineageId: BrowserSessionId, favicon: string): string
   return createHash("sha256").update(lineageId).update("\0").update(favicon).digest("base64url");
 }
 
+function isDoorAddress(url: string) {
+  try {
+    const u = new URL(url);
+    return u.searchParams.has("door") || /^\/s\/[^/]+\/source\//.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
 function checkTabWrite(input: TabWrite): void {
   TabIdSchema.parse(input.id);
   TabOpenedBySchema.parse(input.openedBy);
@@ -520,7 +531,7 @@ export class TabStore {
   async #lock(
     tx: TabTransaction,
     ownerId: UserId,
-    includeClosed: TabId[] | "latest" = [],
+    includeClosed: TabId[] | "latest" | { consume: TabId } = [],
     onlyTabIds?: TabId[],
   ) {
     await tx
@@ -534,7 +545,9 @@ export class TabStore {
       .where("ownerId", "=", ownerId)
       .forNoKeyUpdate()
       .executeTakeFirstOrThrow(databaseOperationOptions());
-    const rows = await tx
+    const consume = includeClosed !== "latest" && !Array.isArray(includeClosed);
+    const closed = consume ? [includeClosed.consume] : includeClosed;
+    const inventory = tx
       .selectFrom("personalTabs")
       .select(inventoryColumns)
       .select(sql<null>`null`.as("favicon"))
@@ -544,7 +557,7 @@ export class TabStore {
           ? eb("id", "in", onlyTabIds)
           : eb.or([
               eb("closedAt", "is", null),
-              ...(includeClosed === "latest"
+              ...(closed === "latest"
                 ? [
                     eb(
                       "id",
@@ -562,14 +575,17 @@ export class TabStore {
                         .limit(1),
                     ),
                   ]
-                : includeClosed.length
-                  ? [eb("id", "in", includeClosed)]
+                : closed.length
+                  ? [eb("id", "in", closed)]
                   : []),
             ]),
       )
-      .orderBy("id")
-      .forNoKeyUpdate()
-      .execute(databaseOperationOptions());
+      .orderBy("id");
+    // Lock the inventory in one ordered pass before locking the bindings.
+    // FOR UPDATE: a hosted restore deletes its closed row.
+    const rows = await (consume ? inventory.forUpdate() : inventory.forNoKeyUpdate()).execute(
+      databaseOperationOptions(),
+    );
     return {
       rows: rows.map((row) => this.#parse(row)),
       layout: TabLayoutSchema.parse({ revision: Number(stored.revision), items: stored.items }),
@@ -898,16 +914,19 @@ export class TabStore {
           await this.#closeRows(tx, [row], state.layout);
           return { tabIds: [tabId] };
         }
-        await tx
-          .updateTable("personalTabs")
-          .set({ pageBinding: null, generation: row.generation + 1, updatedAt: new Date() })
-          .where("id", "=", tabId)
-          .execute(databaseOperationOptions());
+        await this.#releasePage(tx, row);
         state.changedTabIds = [tabId];
         return { tabIds: [] };
       });
       return closes;
     });
+  }
+  async #releasePage(tx: TabTransaction, row: TabRecord) {
+    await tx
+      .updateTable("personalTabs")
+      .set({ pageBinding: null, generation: row.generation + 1, updatedAt: new Date() })
+      .where("id", "=", row.id)
+      .execute(databaseOperationOptions());
   }
   /** Whether the person has this tab pinned now. */
   async isPinned(ownerId: UserId, tabId: TabId): Promise<boolean> {
@@ -938,6 +957,18 @@ export class TabStore {
                 (a, b) => b.closedAt!.getTime() - a.closedAt!.getTime() || a.id.localeCompare(b.id),
               )[0];
         if (!row) failure("not_found", "There is no tab to reopen.");
+        if (
+          row.closedAt &&
+          row.id.startsWith("hbt:") &&
+          (await tx
+            .selectFrom("hostedBrowserTabs")
+            .select("tabId")
+            .where("tabId", "=", row.id)
+            .where("ownerId", "=", ownerId)
+            .where("closed", "=", true)
+            .executeTakeFirst())
+        )
+          return { tabIds: [row.id] };
         if (row.closedAt) {
           await tx
             .updateTable("personalTabs")
@@ -1008,7 +1039,7 @@ export class TabStore {
    * once it has none left. A member that may not close keeps the group, with the members that
    * remain. A group already empty is removed. A single tab's close keeps its group (Undo needs it).
    */
-  closeGroup(
+  async closeGroup(
     ownerId: UserId,
     groupId: TabGroupId,
     key: string,
@@ -1020,35 +1051,78 @@ export class TabStore {
      * said "close this group and its tabs"; that is what happens, or nothing.
      */
     only?: readonly TabId[],
+    confirmHosted?: (members: readonly TabId[]) => Promise<ReadonlySet<TabId>>,
   ): Promise<TabGroupCloseMutation> {
+    const request = {
+      key,
+      type: "tab.group.close",
+      asked: { groupId, ...(only ? { tabIds: [...only] } : {}) },
+    };
+    const group = (layout: TabLayout) =>
+      layout.items.find((item) => item.kind === "group" && item.group.groupId === groupId);
+    const admit = (layout: TabLayout) => {
+      const item = group(layout);
+      if (item?.kind !== "group") failure("not_found", "Tab group not found.");
+      const members = new Set(item.group.tabIds);
+      if (
+        only &&
+        (only.length !== members.size ||
+          new Set(only).size !== members.size ||
+          only.some((tabId) => !members.has(tabId)))
+      )
+        failure("conflict", "This group changed since you read it. Look at it again.");
+      return members;
+    };
+    // Admit the entire command, including its replay key, before a guest
+    // can lose a page. The guest refreshes this same catalog during close,
+    // so it must never run inside the layout transaction.
+    let admitted: ReadonlySet<TabId> | undefined;
+    let confirmed: ReadonlySet<TabId> | undefined;
+    if (confirmHosted) {
+      z.string().min(1).max(255).parse(key);
+      const plan = await commitPersonalMutation(this.database, async (tx) => {
+        const { rows, layout } = await this.#lock(tx, ownerId);
+        const earlier = await this.#replay(tx, ownerId, request, groupCloseResultSchema);
+        await authorize?.(tx, rows, layout, earlier?.result?.tabIds);
+        if (earlier) {
+          if (!earlier.result) keyAlreadyUsed();
+          const answer = { ...earlier.result, layout };
+          mutationMeta.set(answer, { replayed: true });
+          return { answer };
+        }
+        const members = admit(layout);
+        return {
+          members,
+          hosted: rows
+            .filter(
+              (row) =>
+                members.has(row.id) && row.id.startsWith("hbt:") && (!canClose || canClose(row)),
+            )
+            .map((row) => row.id),
+        };
+      });
+      if (plan.answer) return plan.answer;
+      admitted = plan.members;
+      confirmed = await confirmHosted(plan.hosted);
+    }
     return this.#request(
       ownerId,
-      {
-        key,
-        type: "tab.group.close",
-        asked: { groupId, ...(only ? { tabIds: [...only] } : {}) },
-      },
-      authorize,
+      request,
+      admitted ? undefined : authorize,
       groupCloseResultSchema,
       async (tx, { rows, layout }) => {
-        const item = layout.items.find(
-          (item) => item.kind === "group" && item.group.groupId === groupId,
-        );
-        if (item?.kind !== "group") failure("not_found", "Tab group not found.");
-        const members = new Set(item.group.tabIds);
-        if (
-          only &&
-          (only.length !== members.size ||
-            new Set(only).size !== members.size ||
-            only.some((tabId) => !members.has(tabId)))
-        )
-          failure("conflict", "This group changed since you read it. Look at it again.");
-        const shown = only ? new Set(only) : members;
+        // The accepted set is immutable. Concurrent joiners never close,
+        // and a guest observation of our own close cannot reject it retroactively.
+        const item = group(layout);
+        const members = admitted ?? admit(layout);
+        const current = new Set(item?.kind === "group" ? item.group.tabIds : []);
         const open = rows.filter(
           (row) =>
             !row.closedAt &&
             members.has(row.id) &&
-            shown.has(row.id) &&
+            (confirmed && row.id.startsWith("hbt:")
+              ? confirmed.has(row.id)
+              : current.has(row.id)) &&
             (!canClose || canClose(row)),
         );
         await this.#closeRows(tx, open, layout);
@@ -1057,7 +1131,9 @@ export class TabStore {
         );
         const keptTabIds = remaining?.kind === "group" ? remaining.group.tabIds : [];
         if (!keptTabIds.length) layout.items = layout.items.filter((item) => item !== remaining);
-        return { tabIds: open.map((row) => row.id), keptTabIds };
+        const tabIds = new Set(open.map((row) => row.id));
+        for (const id of confirmed ?? []) tabIds.add(id);
+        return { tabIds: [...tabIds], keptTabIds };
       },
     );
   }
@@ -1133,7 +1209,29 @@ export class TabStore {
         .deleteFrom("personalTabs")
         .where("id", "in", guestIds)
         .execute(databaseOperationOptions());
+    }
 
+    // A mixed close must finish deleting Guest rows before touching hosted
+    // bindings. Take multiple bindings in the same key order as syncHosted.
+    const hosted = open.filter((r) => r.id.startsWith("hbt:")).map((r) => r.id);
+    if (hosted.length) {
+      if (hosted.length > 1)
+        await tx
+          .selectFrom("hostedBrowserTabs")
+          .select("tabId")
+          .where("tabId", "in", hosted)
+          .orderBy("browserId")
+          .orderBy("guestId")
+          .forNoKeyUpdate()
+          .execute(databaseOperationOptions());
+      await tx
+        .updateTable("hostedBrowserTabs")
+        .set({ closed: true })
+        .where("tabId", "in", hosted)
+        .execute(databaseOperationOptions());
+    }
+
+    if (guestIds.length) {
       // The layout lock serializes registration for this owner. Expiry spans all owners,
       // so lock the existing digests for both the prune and the upsert in one order.
       const hashes = guestIds.map((id) => guestTabHash(open[0]!.ownerId, id));
@@ -1184,6 +1282,274 @@ export class TabStore {
       .where("expiresAt", ">", sql<Date>`now()`)
       .execute(databaseOperationOptions());
     return new Set(matches.map(({ tabIdHash }) => byHash.get(tabIdHash)!));
+  }
+
+  /** Both live feeds take the same layout lock. A missing observation is not a close. */
+  async syncHosted(input: {
+    ownerId: UserId;
+    computerId: DeviceId;
+    profileId: BrowserProfileId;
+    profileName: string;
+    sessionId: BrowserSessionId;
+    lineageId: BrowserSessionId;
+    hint: HostedHint;
+    openedBy?: ReadonlyMap<string, TabOpenedBy>;
+    staleFrame: (id: TabId, documentId: string) => boolean;
+  }) {
+    const { ownerId, computerId, profileId, sessionId, lineageId, hint } = input;
+    const { browserId } = hint;
+    const home = (id: string) => TabIdSchema.parse(`hbt:${browserId}:${id}`);
+    return commitPersonalMutation(this.database, async (tx, mutation) => {
+      const session = await this.#session(
+        tx,
+        { sessionId, lineageId, surfaceId: home("check") },
+        ownerId,
+      );
+      if (!session || session.profileId !== profileId)
+        failure("conflict", "This browser session has ended.");
+      const restore = hint.reopened ? TabIdSchema.parse(hint.reopened.from) : undefined;
+      const { rows, layout } = await this.#lock(tx, ownerId, restore ? { consume: restore } : []);
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      const keys = [
+        ...new Set([
+          ...hint.tabs.map((t) => home(t.id)),
+          ...hint.closed.map(home),
+          ...hint.visits.map((t) => home(t.tabId)),
+          ...(restore ? [restore] : []),
+        ]),
+      ];
+      const bindings = keys.length
+        ? await tx
+            .selectFrom("hostedBrowserTabs")
+            .selectAll()
+            .where("browserId", "=", browserId)
+            .where("tabId", "in", keys)
+            .orderBy("browserId")
+            .orderBy("guestId")
+            .forNoKeyUpdate()
+            .execute()
+        : [];
+      const known = new Map(bindings.map((r) => [r.tabId, r]));
+      const tombstones = new Set(hint.closed.map(home));
+      const changed = new Set<TabId>();
+      const before = JSON.stringify(layout.items);
+      const prior = restore ? byId.get(restore) : undefined;
+      if (
+        restore &&
+        (!known.get(restore)?.closed || !hint.tabs.some((t) => t.id === hint.reopened?.id))
+      )
+        failure("conflict", "The closed page changed.");
+      // A disappearing page is not a request to discard the person's pin.
+      // Only a person frame can confirm its own close. Agent observations cannot.
+      const dismissed = new Set(input.openedBy ? [] : hint.personClosed?.map(home));
+      const pins = new Set(pinnedTabIds(layout));
+      const kept = new Set<TabId>();
+      const closing: TabRecord[] = [];
+      for (const row of rows) {
+        if (!known.has(row.id) || row.closedAt) continue;
+        if (!row.pageBinding && known.get(row.id)?.closed) kept.add(row.id);
+        if (!tombstones.has(row.id)) continue;
+        if (dismissed.has(row.id) || (!kept.has(row.id) && !pins.has(row.id))) {
+          closing.push(row);
+          kept.delete(row.id);
+        } else {
+          if (row.pageBinding) await this.#releasePage(tx, row);
+          kept.add(row.id);
+        }
+      }
+      await this.#closeRows(tx, closing, layout);
+      // An asleep tab can be unpinned or moved by another device. Its current
+      // position wins over the position in effect when the guest page ended.
+      const sleeping = prior && !prior.closedAt && kept.has(prior.id);
+      const destination = sleeping ? tabPosition(layout.items, prior.id) : prior?.closedPosition;
+      if (sleeping) layout.items = withoutTabs(layout.items, new Set([prior.id]));
+      for (const guestId of hint.closed) {
+        const tabId = home(guestId);
+        await tx
+          .insertInto("hostedBrowserTabs")
+          .values({ browserId, guestId, tabId, ownerId, closed: true })
+          .onConflict((o) =>
+            o
+              .columns(["browserId", "guestId"])
+              .doUpdateSet({ closed: true, revision: sql`hosted_browser_tabs.revision+1` }),
+          )
+          .execute();
+        changed.add(tabId);
+      }
+      const tabIds: TabId[] = [];
+      const replaced = new Map<TabId, string>();
+      for (const tab of hint.tabs) {
+        const id = home(tab.id),
+          binding = known.get(id),
+          row = byId.get(id);
+        if (tombstones.has(id) || binding?.closed || row?.closedAt) {
+          tombstones.add(id);
+          continue;
+        }
+        if (
+          row &&
+          (!binding ||
+            row.ownerId !== ownerId ||
+            row.computerId !== computerId ||
+            row.profileId !== profileId)
+        )
+          failure("conflict", "This page belongs to another browser.");
+        // Opaque document ids carry no ordering. Never accept metadata from
+        // an older frame for a page that has already changed underneath it.
+        if (binding?.documentId && binding.documentId !== tab.documentId) {
+          if (!input.openedBy && (!tab.documentId || input.staleFrame(id, tab.documentId)))
+            continue;
+          if (input.openedBy && tab.documentId) replaced.set(id, binding.documentId);
+        }
+        const restored = hint.reopened?.id === tab.id ? prior : undefined;
+        const title = outsideName(tab.title, 1024) || "New tab";
+        const url = storablePageUrl(tab.url) && !isDoorAddress(tab.url) ? tab.url : "about:blank";
+        const pageBinding = sql<PageBinding>`${JSON.stringify({ lineageId, sessionId, surfaceId: id })}::jsonb`;
+        const openerTabId =
+          tab.openerId &&
+          tab.openerId !== tab.id &&
+          (byId.has(home(tab.openerId)) || hint.tabs.some((t) => t.id === tab.openerId))
+            ? home(tab.openerId)
+            : null;
+        if (!row) {
+          const openedBy =
+            restored?.openedBy ??
+            input.openedBy?.get(tab.id) ??
+            (openerTabId ? byId.get(openerTabId)?.openedBy : null) ??
+            "person";
+          await tx
+            .insertInto("personalTabs")
+            .values({
+              id,
+              ownerId,
+              kind: "page",
+              computerId,
+              title,
+              url,
+              profileId,
+              profileName: input.profileName,
+              openedBy: sql`${JSON.stringify(openedBy)}::jsonb`,
+              pageBinding,
+              openerTabId,
+              pluginId: null,
+              windowId: null,
+              windowApp: null,
+              favicon: null,
+              iconRef: null,
+              previewRef: null,
+              previewWidth: null,
+              previewHeight: null,
+              closedPosition: null,
+              generation: (restored?.generation ?? 0) + 1,
+            })
+            .execute();
+          layout.items = restored
+            ? withTab(layout.items, id, destination)
+            : openerTabId && tabLayoutIds(layout).includes(openerTabId)
+              ? withOpenedTab(layout.items, id, openerTabId)
+              : withTab(layout.items, id);
+          changed.add(id);
+        } else if (
+          row.url !== url ||
+          row.title !== title ||
+          row.pageBinding?.sessionId !== sessionId ||
+          restored ||
+          (row.openedBy === "person" && input.openedBy?.has(tab.id))
+        ) {
+          const openedBy = restored?.openedBy ?? input.openedBy?.get(tab.id);
+          if (restored) {
+            layout.items = withTab(withoutTabs(layout.items, new Set([id])), id, destination);
+          }
+          await tx
+            .updateTable("personalTabs")
+            .set({
+              title,
+              url,
+              pageBinding,
+              updatedAt: new Date(),
+              ...(restored ? { generation: restored.generation + 1 } : {}),
+              ...(openedBy && row.openedBy === "person"
+                ? { openedBy: sql<TabOpenedBy>`${JSON.stringify(openedBy)}::jsonb` }
+                : {}),
+            })
+            .where("id", "=", id)
+            .execute();
+          changed.add(id);
+        }
+        if (!binding)
+          await tx
+            .insertInto("hostedBrowserTabs")
+            .values({
+              browserId,
+              guestId: tab.id,
+              tabId: id,
+              ownerId,
+              documentId: tab.documentId ?? null,
+            })
+            .execute();
+        else if (changed.has(id) || (tab.documentId && binding.documentId !== tab.documentId)) {
+          await tx
+            .updateTable("hostedBrowserTabs")
+            .set({
+              documentId: tab.documentId ?? binding.documentId,
+              revision: sql`hosted_browser_tabs.revision+1`,
+            })
+            .where("tabId", "=", id)
+            .execute();
+        }
+        tabIds.push(id);
+      }
+      if (prior && (prior.closedAt || sleeping) && hint.reopened) {
+        if (!tabIds.includes(home(hint.reopened.id)))
+          failure("conflict", "The new page has closed.");
+        changed.add(prior.id);
+        // Consume the restore entry. The old fleet id remains tombstoned.
+        await tx.deleteFrom("personalTabs").where("id", "=", prior.id).execute();
+      }
+      if (JSON.stringify(layout.items) !== before) {
+        layout.revision++;
+        await this.#save(tx, ownerId, layout);
+        mutation.bumpResource("tab-layout");
+      }
+      if (changed.size) {
+        mutation.bumpResource("tab");
+        mutation.changeTabs([...changed]);
+      }
+      const history = new BrowserHistoryStore(tx);
+      const visits = [];
+      for (const visit of hint.visits) {
+        if (
+          !BrowserHistoryUrlSchema.safeParse(visit.url).success ||
+          isDoorAddress(visit.url) ||
+          (!known.has(home(visit.tabId)) && !tabIds.includes(home(visit.tabId)))
+        )
+          continue;
+        const receipt = await tx
+          .insertInto("hostedBrowserVisits")
+          .values({ browserId, visitId: visit.visitId })
+          .onConflict((c) => c.doNothing())
+          .returning("visitId")
+          .executeTakeFirst();
+        if (receipt) visits.push(visit);
+      }
+      for (const visit of visits)
+        await history.recordVisit({
+          ownerId,
+          profileId,
+          url: visit.url,
+          title: visit.title,
+          typed: visit.typed,
+        });
+      return {
+        tabIds,
+        layout,
+        replaced,
+        closeTabIds: [...tombstones].filter((id) => !kept.has(id)),
+        changed: [...changed],
+        newlyClosed: closing.map((r) => r.id),
+        released: [...kept].filter((id) => changed.has(id)),
+      };
+    });
   }
 
   /**

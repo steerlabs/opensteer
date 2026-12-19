@@ -1,3 +1,4 @@
+import { BrowserExitViewSchema } from "@opensteer/control-plane-protocol/browser-exit";
 import {
   BrowserSessionIdSchema,
   ExecutionPreferencesViewSchema,
@@ -118,6 +119,7 @@ export const PersonalResourceDataSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("browser-placement"),
     placements: BrowserPlacementsViewSchema,
+    exit: BrowserExitViewSchema.optional(),
     /** Only from a Home with a pooled browser. */
     pools: BrowserPoolReportsViewSchema.optional(),
   }),

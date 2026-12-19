@@ -129,6 +129,8 @@ export const databaseLockOrder = [
   "browser_pool_sessions",
   "tab_layouts",
   "personal_tabs",
+  "hosted_browser_tabs",
+  "hosted_browser_visits",
   "guest_tab_tombstones",
   // Personal reservations serialize browser and installation creation.
   "advisory:browser-sign-in",
@@ -279,6 +281,7 @@ export const databaseLockOrder = [
   // Host User fences precede auth sessions, adoption proofs and account reconciliation.
   "users",
   "auth_sessions",
+  "hosted_browser_sessions",
   "personal_remote_administration",
   "personal_desktop_update",
   "notification_preview_keys",

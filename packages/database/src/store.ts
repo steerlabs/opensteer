@@ -852,6 +852,7 @@ export class OpensteerStore {
     readonly profileId: BrowserProfileId | null;
     readonly runtimeId: string;
     readonly pooled?: true;
+    readonly hostedBrowserId?: string;
     readonly onPooledComputer?: true;
     readonly pooledRunner?: RunnerId;
   }): Promise<BrowserSessionRecord> {
@@ -962,8 +963,13 @@ export class OpensteerStore {
   }
   async detachBrowserSessionAttachments(
     agentBindingId: string,
+    sessionId?: BrowserSessionId,
   ): Promise<readonly BrowserSessionId[]> {
-    return browserSessionStore.detachBrowserSessionAttachments(this.#database, agentBindingId);
+    return browserSessionStore.detachBrowserSessionAttachments(
+      this.#database,
+      agentBindingId,
+      sessionId,
+    );
   }
 
   async findBrowserSessionHoldingProfilePlacement(
@@ -994,11 +1000,16 @@ export class OpensteerStore {
   }): Promise<readonly BrowserSessionWithAttachmentCountRecord[]> {
     return browserSessionStore.listActiveBrowserSessionsForAgent(this.#database, input);
   }
-  async failActiveBrowserSessions(placementKey?: string, pooledRunner?: RunnerId) {
+  async failActiveBrowserSessions(
+    placementKey?: string,
+    pooledRunner?: RunnerId,
+    hostedBrowserId?: string,
+  ) {
     return browserSessionStore.failActiveBrowserSessions(
       this.#database,
       placementKey,
       pooledRunner,
+      hostedBrowserId,
     );
   }
   async transitionBrowserSession(input: {

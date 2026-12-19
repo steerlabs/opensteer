@@ -60,7 +60,10 @@ it("counts every call of the writers that may close a session, file by file", ()
     // 16: #sessionEndedByAnswer closes a pooled session whose last page the Home's own close
     // ended, through the pool's writer, with runtime-ended evidence about the target that close
     // was admitted under (V1); the direct close and the close at a wake both use it.
-    "apps/host/src/browser/browser-service.ts": 16,
+    // 17: an isolated trigger or watch session moves only from starting to ready.
+    "apps/host/src/browser/browser-service.ts": 17,
+    // The hosted profile's session becomes ready when the Home binds its catalog.
+    "apps/host/src/browser/hosted-catalog.ts": 1,
     // A Stop's `closing` in stopBrowserPoolSession.
     "packages/database/src/browser-pool-store.ts": 1,
     "packages/database/src/browser-session-store.ts": 1,

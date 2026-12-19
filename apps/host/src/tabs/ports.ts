@@ -119,6 +119,8 @@ export interface PluginTabPort {
   } | null>;
 }
 export interface PageTabsPort {
+  /** A hosted browser can be reached even while its computer is offline. */
+  hosted?(row: TabRecord): boolean;
   open(
     actor: TabActor,
     target: Extract<TabTarget, { kind: "page" }>,
@@ -142,6 +144,9 @@ export interface PageTabsPort {
   ): Promise<Extract<TabViewer, { kind: "page" }>>;
   bind(claims: RunToolScope, row: TabRecord): Promise<PageAgentBinding>;
   bindBrowserScript?(actor: BrowserBindingTabActor, row: TabRecord): Promise<PageAgentBinding>;
+  hasHostedPages?(): boolean;
+  /** Confirm the physical close outside the tab transaction. */
+  confirmHostedClose?(actor: TabActor, row: TabRecord): Promise<void>;
   closeViewers(ownerId: UserId, row: TabRecord, closePage?: boolean): Promise<void>;
   /**
    * The person closed this page tab: work using its page learns that cause when the page ends

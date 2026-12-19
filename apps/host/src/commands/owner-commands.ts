@@ -1,6 +1,31 @@
 import type { UserId } from "@opensteer/core";
-import type { HostApiCommand, HostApiCommandOutput } from "@opensteer/protocol";
+import {
+  hostFeatureCapabilities,
+  type HostApiCommand,
+  type HostApiCommandOutput,
+} from "@opensteer/protocol";
 import type { CommandType } from "@opensteer/protocol/command-table";
+import type { HostedHome } from "../browser/hosted-home.js";
+import type { BrowserExits } from "../browser/browser-exit.js";
+
+export const browserExitCapability = "hosted-browser-exit-v1" as const;
+
+/** The same installed service backs the Home descriptor, command discovery and execution. */
+export function offersBrowserExits(
+  hosted: HostedHome | undefined,
+): hosted is HostedHome & { exits: BrowserExits } {
+  return !!hosted?.exits;
+}
+
+export function homeOffersCommand(
+  type: CommandType,
+  home?: { readonly offersBrowserExits: () => boolean },
+): boolean {
+  return (
+    hostFeatureCapabilities[`command ${type}`] !== browserExitCapability ||
+    home?.offersBrowserExits() === true
+  );
+}
 
 /**
  * The Home's own commands an agent the command door admitted runs as the owner: the person's code
@@ -27,6 +52,9 @@ export const ownerCoreTypes = [
   "browser.session.start",
   "browser.session.close",
   "browser.pool.restart",
+  "device.exit.enable",
+  "device.exit.disable",
+  "browser.exit.set",
 ] as const satisfies readonly CommandType[];
 
 export type OwnerCoreCommand = Extract<

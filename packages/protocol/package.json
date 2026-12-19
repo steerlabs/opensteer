@@ -30,6 +30,7 @@
     "./runner-auxiliary": "./src/runner-auxiliary.ts",
     "./keyed-stream": "./src/keyed-stream.ts",
     "./browser-tabs": "./src/browser-tabs.ts",
+    "./hosted-browser": "./src/hosted-browser.ts",
     "./tabs": "./src/tabs.ts",
     "./apps": "./src/apps.ts",
     "./agent-tool-relay": "./src/agent-tool-relay.ts",

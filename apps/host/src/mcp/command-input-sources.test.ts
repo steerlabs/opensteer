@@ -81,6 +81,15 @@ describe("the input sources offered with a command", () => {
     const holder = { scope: null, grant: null, mode: "full-access" } as const;
     const sources = (type: CommandType) =>
       commandInputSources(type, commandInputSchemas(type), holder, "run");
+    expect(sources("device.exit.enable").expectedRevision).toContain("or 0 if absent");
+    expect(sources("browser.exit.set")).toMatchObject({
+      browserId: "opensteer_state devices → browserExit.browserId",
+      expectedVersion: "opensteer_state devices → browserExit.version",
+      "setting.deviceId": expect.stringContaining("browserExit.devices[].deviceId"),
+      "setting.revision": expect.stringContaining("browserExit.devices[].revision"),
+      applyNow: expect.stringContaining("restartRequired"),
+    });
+    expect(commandListed("device.exit.disable", holder, "run")).toBe(false);
     expect(sources("integration.computer.setup.cancel").requestId).toBe(
       "opensteer_state device-apps → setupRequests[].id",
     );

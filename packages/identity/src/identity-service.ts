@@ -1167,6 +1167,8 @@ export class IdentityService {
   async issuePersonalRemoteSession(
     transaction: Transaction<DatabaseSchema>,
     input: {
+      /** On a managed Home, every exchange names the sign-in used for its cloud browser. */
+      readonly cloudBrowserGrantId?: string;
       readonly delivery: PersonalRemoteSessionDelivery;
       readonly now: Date;
       readonly routeGeneration: number | string;
@@ -1223,6 +1225,9 @@ export class IdentityService {
         updatedAt: now,
         userAgent: input.userAgent,
         userId: owner.id,
+        ...(this.#options.managedOwner && input.cloudBrowserGrantId
+          ? { grantId: input.cloudBrowserGrantId }
+          : {}),
         ...(input.signedInAt ? { signedInAt: input.signedInAt } : {}),
       })
       .executeTakeFirstOrThrow();

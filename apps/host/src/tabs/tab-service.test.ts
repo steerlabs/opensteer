@@ -131,6 +131,35 @@ function fixture(rows: TabRecord[]) {
   };
 }
 describe("tab projection and viewer admission", () => {
+  it("only returns a visible restore anchor for a closed hosted page", async () => {
+    const next = row();
+    const closed: TabRecord = {
+      ...row(),
+      kind: "page",
+      id: TabIdSchema.parse("hbt:cloud:gone"),
+      openedBy: "person",
+      closedAt: new Date(),
+      closedPosition: { groupId: null, beforeTabId: next.id },
+      url: "https://example.org/",
+    };
+    const f = fixture([next]);
+    const original = f.options.store.get;
+    f.options.store.get = async (...args) => (args[1] === closed.id ? closed : original(...args));
+    f.options.store.reopen = async () => ({
+      tabIds: [closed.id],
+      layout: { revision: 3, items: [{ kind: "tab", tabId: next.id }] },
+    });
+    try {
+      const result = await f.service.reopen(actor, closed.id, "position");
+      expect(result.reopenAt).toEqual(closed.closedPosition);
+      expect(result.layout.items).toEqual([{ kind: "tab", tabId: next.id }]);
+      closed.closedPosition = { groupId: null, beforeTabId: tabId() };
+      expect((await f.service.reopen(actor, closed.id, "missing")).reopenAt).toBeUndefined();
+    } finally {
+      f.service.dispose();
+    }
+  });
+
   it("requests the physical close of every closed tab's page, a Run's in the same lineage too", async () => {
     const sessionId = BrowserSessionIdSchema.parse(`bsn_${randomUUID()}`);
     const page = (id: typeof taskId): TabRecord => ({
@@ -1452,6 +1481,20 @@ describe("closing a group", () => {
     });
     expect("sessionId" in (byId.get(asleepPage.id) ?? {})).toBe(false);
     expect("sessionId" in (byId.get(windowTab.id) ?? {})).toBe(false);
+
+    f.options.pages.hosted = (record) => record.id === openPage.id;
+    f.options.computer = async () => ({ name: "Computer", connected: false, removed: false });
+    const offline = await f.service.resourceTabs(ownerId, {} as never, { limit: 10 });
+    expect(offline.find((entry) => entry.id === openPage.id)).toMatchObject({
+      sessionId,
+      tab: { state: "open" },
+    });
+    expect(offline.find((entry) => entry.id === asleepPage.id)?.tab).toMatchObject({
+      unavailableCode: "computer-offline",
+    });
+    f.options.computer = async () => ({ name: "Computer", connected: false, removed: true });
+    const removed = await f.service.resourceTabs(ownerId, {} as never, { limit: 10 });
+    expect(removed.every((entry) => !entry.sessionId)).toBe(true);
     f.service.dispose();
   });
 

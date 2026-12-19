@@ -91,3 +91,19 @@ describe("an ask names only what the asking agent supplied (rule 5)", () => {
     expect(gives ?? "").not.toMatch(/fixture|“/u);
   });
 });
+
+it("includes restart consequences when an agent asks to change a live browser exit", () => {
+  expect(
+    commandGives(
+      {
+        type: "browser.exit.set",
+        idempotencyKey: "confirmation",
+        browserId: "browser",
+        expectedVersion: 1,
+        setting: { kind: "proxy", source: "managed" },
+        applyNow: true,
+      },
+      0,
+    ),
+  ).toContain("Unsaved page changes will be lost");
+});

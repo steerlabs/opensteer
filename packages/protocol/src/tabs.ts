@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   BrowserNavigationErrorSchema,
+  ClosedPositionSchema,
   BrowserProfileIdSchema,
   BrowserTabResidencySchema,
   PageOpenUrlSchema,
@@ -209,6 +210,7 @@ export const TabCommandResultSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("tab.reopen"),
+    reopenAt: ClosedPositionSchema.strip().optional(),
     tab: TabViewSchema,
     layout: TabLayoutViewSchema,
     viewer: TabViewerSchema.optional(),

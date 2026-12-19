@@ -1,6 +1,9 @@
 import { ToolBlockedError } from "@opensteer/core";
 import { AccessAsk } from "../access/access-ask.js";
-import type { OwnerCommandRun } from "../commands/owner-commands.js";
+import { BrowserExits } from "../browser/browser-exit.js";
+import { HostedAccount, HostedHome } from "../browser/hosted-home.js";
+import { HostedCatalog } from "../browser/hosted-catalog.js";
+import { offersBrowserExits, type OwnerCommandRun } from "../commands/owner-commands.js";
 import { hostname, tmpdir } from "node:os";
 import type { RunToolCapabilities } from "@opensteer/agent-tools";
 import {
@@ -730,6 +733,7 @@ export async function createHostRuntime(
   let pluginExecutions: PluginExecutions | undefined;
   let localProviders: HostProviders | undefined;
   let pluginChangeNotices: PluginChangeNotices | undefined;
+  let hostedHome: HostedHome | undefined;
   let managedBrowserPool: ManagedBrowserPoolHome | undefined;
   let deviceAskReconciler: DeviceAskReconciler | undefined;
   let closeTemporaryComputers: (() => Promise<void>) | undefined;
@@ -1106,6 +1110,7 @@ export async function createHostRuntime(
       onSessionEnded: (sessionId) => {
         realtime.closeSession(sessionId);
         closeBrowserSession(sessionId);
+        hostedHome?.wake();
       },
       ...(localSetupToken
         ? {
@@ -1721,6 +1726,23 @@ export async function createHostRuntime(
     const initialPooledRunnerId = config.managedHome?.browserPool
       ? await readManagedPoolMainRunner()
       : undefined;
+    const hostedAccount =
+      config.managedHome && initialPooledRunnerId
+        ? new HostedAccount(store, config.managedHome.accountOrigin, options.accountControlFetch)
+        : undefined;
+    const hostedPlacement =
+      hostedAccount && initialPooledRunnerId
+        ? await hostedAccount.placement().catch(async () => {
+            const saved = await database
+              .selectFrom("browserProfiles")
+              .select("hostedBrowserId")
+              .where("homeRunnerId", "=", initialPooledRunnerId)
+              .where("hostedBrowserId", "is not", null)
+              .where("archivedAt", "is", null)
+              .executeTakeFirst();
+            return saved?.hostedBrowserId ? { browserId: saved.hostedBrowserId } : null;
+          })
+        : null;
     const runnerAuthenticator = new RunnerAuthenticator({
       issuancePrivateKey: keys.privateKey,
       store,
@@ -1808,10 +1830,16 @@ export async function createHostRuntime(
     const browser = new BrowserService({
       admitViewerSend: () => sealedHome.admit(),
       requireAgentAccess: async (runnerId, db = database) =>
-        requireRunnerDeviceAccess(db, runnerId, "browser", runners.isRunnerConnected(runnerId), {
-          asleep: runners.isRunnerAsleep(runnerId),
-          stopped: runners.agentsStoppedSince(runnerId) !== null,
-        }),
+        requireRunnerDeviceAccess(
+          db,
+          runnerId,
+          "browser",
+          hostedHome?.catalog.runnerId === runnerId || runners.isRunnerConnected(runnerId),
+          {
+            asleep: hostedHome?.catalog.runnerId !== runnerId && runners.isRunnerAsleep(runnerId),
+            stopped: runners.agentsStoppedSince(runnerId) !== null,
+          },
+        ),
       requireAgentVisibility: async (runnerId, db = database) =>
         requireRunnerDeviceAccess(db, runnerId, "browser", true),
       detachRunnerAgents: (runnerId) =>
@@ -1901,7 +1929,7 @@ export async function createHostRuntime(
         privateKey: keys.privateKey,
         homeAddresses: () => homeAddresses.current().toJSON(),
       }),
-      ...(config.managedHome?.browserPool
+      ...(config.managedHome?.browserPool && !hostedPlacement
         ? {
             pooledOnly: true,
             ...(initialPooledRunnerId ? { pooledRunner: initialPooledRunnerId } : {}),
@@ -2967,7 +2995,7 @@ export async function createHostRuntime(
       devices,
       store: integrationPlatformStore,
     });
-    await browser.initialize();
+    await browser.initialize(hostedPlacement?.browserId);
     let runnersRegistry: RunnerRegistry | undefined;
     let reportManagedBrowserPoolError: (error: unknown) => void = (error) => {
       if (!(error instanceof ManagedBrowserPoolUnclaimed))
@@ -2977,7 +3005,22 @@ export async function createHostRuntime(
     let logManagedBrowserPoolWake: (
       _trace: import("../browser/browser-pool-coordinator.js").BrowserPoolWakeTrace,
     ) => void = () => undefined;
-    if (config.managedHome?.browserPool) {
+    if (hostedPlacement && initialPooledRunnerId && hostedAccount) {
+      const { ownerId } = await personalSettings(database);
+      const catalog = await HostedCatalog.create(
+        store,
+        hostedPlacement.browserId,
+        ownerId,
+        initialPooledRunnerId,
+        [personalConfig.environmentId],
+        (ids, closed, person) => {
+          browser.hostedPagesClosed(closed, person);
+          tabs?.changed(ownerId, ids);
+        },
+      );
+      hostedHome = new HostedHome(catalog, hostedAccount);
+      browser.hosted = hostedHome;
+    } else if (config.managedHome?.browserPool) {
       const managedHome = config.managedHome;
       const poolKeys = await loadOrCreateManagedBrowserPoolKeys(dataDirectory);
       browser.setPoolSigner(
@@ -3284,7 +3327,19 @@ export async function createHostRuntime(
           await deviceAskReconciler?.reconcileRunner(identity.runnerId);
           if (result.changed) void runnerChanged(true);
         },
+        ...(hostedAccount?.deviceExit
+          ? {
+              onBrowserExit: (
+                identity: RunnerIdentity,
+                report: import("@opensteer/protocol").ExitReport,
+              ) => {
+                // A slow Account must not stall Runner heartbeats.
+                void hostedHome?.exits?.report(identity, report).catch(() => undefined);
+              },
+            }
+          : {}),
         onSleepRecorded: async (identity, asleepSince) => {
+          void hostedHome?.exits?.refresh();
           // The Runner's message lane waits on this hook, so only the record itself is awaited,
           // and under a deadline: a lock held elsewhere cancels the write instead of holding
           // later heartbeats. The in-memory state stays the live answer either way.
@@ -3562,6 +3617,7 @@ export async function createHostRuntime(
             .catch((error) => app.log.warn({ err: error }, "App state report failed"));
         },
         onDisconnect: async (identity, scope) => {
+          void hostedHome?.exits?.refresh();
           temporaryComputers.disconnected(
             identity.runnerId,
             identity.connectionGeneration,
@@ -4097,6 +4153,10 @@ export async function createHostRuntime(
       },
     });
     runnersRegistry = runners;
+    if (hostedAccount?.deviceExit && hostedHome)
+      hostedHome.exits = new BrowserExits(hostedAccount, hostedHome.catalog, runners, () =>
+        resourceRevisions.bump("machine", "browser-placement"),
+      );
     if (!isFreshDeploymentBoot) {
       const sleeping = await database
         .selectFrom("devices")
@@ -5381,6 +5441,7 @@ export async function createHostRuntime(
       connectionEffects.driveCleanups().finally(() => connectionMaintenance?.wake());
     const commandRequestStore = new CommandRequestStore(store.database, store.requests);
     const commandRequests = (commandRequestsForTools = new CommandRequestService({
+      offersBrowserExits: () => offersBrowserExits(browser.hosted),
       store: commandRequestStore,
       database: store.database,
       requests: store.requests,
@@ -6178,6 +6239,7 @@ export async function createHostRuntime(
           await devices.close();
           await servers.close();
         });
+        hostedHome?.close();
         await step("managed browser pool", () => managedBrowserPool?.close());
         await step("browser", () => browser.close());
         await step("tab previews", () => tabStills.flush());
@@ -6235,6 +6297,7 @@ export async function createHostRuntime(
     await managedConnector?.close();
     mainComputerChange?.close();
     await closeTemporaryComputers?.();
+    hostedHome?.close();
     await managedBrowserPool?.close();
     await defaultPluginsSeeder?.close();
     await pluginService?.close();

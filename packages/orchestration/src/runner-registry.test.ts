@@ -185,6 +185,62 @@ describe("Runner connection registry", () => {
     }
   });
 
+  it("relays browser exit messages only for the negotiated live connection", async () => {
+    const onBrowserExit = vi.fn();
+    const registry = new RunnerRegistry({
+      hooks: { authorize: async () => undefined, onEvent: commitThrough, onBrowserExit },
+    });
+    const runnerId = createId("runner");
+    const capable = new MemoryRunnerPeer("exit");
+    const other = new MemoryRunnerPeer("plain");
+    const plain = hello(createId("runner"), createId("environment"), "boot-2");
+    try {
+      await registerAttached(
+        registry,
+        {
+          ...hello(runnerId, createId("environment"), "boot-1"),
+          capabilities: ["browser-exit-v1"],
+        },
+        capable,
+      );
+      await registerAttached(registry, plain, other);
+      expect(capable.messages).toContainEqual(
+        expect.objectContaining({ type: "host.welcome", acceptsBrowserExit: true }),
+      );
+      expect(other.messages).not.toContainEqual(
+        expect.objectContaining({ acceptsBrowserExit: true }),
+      );
+      const report = { op: "beat", sequence: 1, revision: 1, up: false } as const;
+      const fence = fenceOf(capable);
+      await registry.handle(other, { ...fenceOf(other), type: "runner.browser-exit", report });
+      await expect(
+        registry.handle(capable, {
+          ...fence,
+          type: "runner.browser-exit",
+          report,
+          connectionGeneration: fence.connectionGeneration + 1,
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      expect(onBrowserExit).not.toHaveBeenCalled();
+      await registry.handle(capable, { ...fence, type: "runner.browser-exit", report });
+      const identity = registry.identityForRunner(runnerId)!;
+      expect(onBrowserExit).toHaveBeenCalledExactlyOnceWith(identity, report);
+      const control = {
+        op: "target",
+        revision: 1,
+        sequence: 1,
+        target: { active: false },
+      } as const;
+      expect(
+        await registry.sendBrowserExit(registry.identityForRunner(plain.runnerId)!, control),
+      ).toBe(false);
+      expect(await registry.sendBrowserExit(identity, control)).toBe(true);
+      expect(capable.messages.at(-1)).toEqual({ ...fence, type: "host.browser-exit", control });
+    } finally {
+      await registry.close();
+    }
+  });
+
   it("announces sleep to connected work before the live socket leaves", async () => {
     const sleep = vi.fn();
     const registry = new RunnerRegistry({

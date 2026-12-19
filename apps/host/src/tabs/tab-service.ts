@@ -17,6 +17,7 @@ import {
   type TabGroupId,
   type TabId,
   type TabLayout,
+  type ClosedPosition,
   type TabTarget,
   type UserId,
   type WindowId,
@@ -862,7 +863,11 @@ export class TabService implements TabServicePort {
         unavailableReason: "This computer was removed.",
         usedBy: [],
       };
-    else if (!computer.connected && row.kind !== "plugin")
+    else if (
+      !computer.connected &&
+      row.kind !== "plugin" &&
+      !(row.kind === "page" && this.options.pages.hosted?.(row))
+    )
       live = {
         state: "unavailable",
         unavailableCode: "computer-offline",
@@ -1340,6 +1345,32 @@ export class TabService implements TabServicePort {
     const { closed, failed } = await this.#close(actor, tabIds, key, expectedGeneration);
     return { closed, failed };
   }
+  async #confirmedCloses(actor: TabActor, ids: readonly TabId[], expectedGeneration?: number) {
+    const confirmed = new Set<TabId>();
+    const { database } = this.options.store;
+    for (const id of ids) {
+      if (
+        !id.startsWith("hbt:") ||
+        actor.kind === "person" ||
+        !this.options.pages.confirmHostedClose
+      )
+        continue;
+      try {
+        const row = await this.#row(actor, id);
+        if (expectedGeneration !== undefined && row.generation !== expectedGeneration) conflict();
+        await this.options.authorizeMembership(actor, database);
+        if ((await this.options.deniedRows?.(actor, [row], database))?.has(id)) continue;
+        // Refuse before sending a command to the guest. The locked check in
+        // #close also protects the pin if the layout changes during that call.
+        if (await this.options.store.isPinned(owner(actor), id)) continue;
+        await this.options.pages.confirmHostedClose(actor, row);
+        confirmed.add(id);
+      } catch (error) {
+        if (expectedGeneration !== undefined) throw error;
+      }
+    }
+    return confirmed;
+  }
   async #close(
     actor: TabActor,
     tabIds: TabId[],
@@ -1351,6 +1382,7 @@ export class TabService implements TabServicePort {
     const failed: TabCloseResult["failed"] = [],
       permitted = new Set<TabId>(),
       cleanup: { row: TabRecord; closePage: boolean }[] = [];
+    const confirmed = await this.#confirmedCloses(actor, tabIds, expectedGeneration);
     const result = await this.options.store.close(
       ownerId,
       tabIds,
@@ -1368,6 +1400,15 @@ export class TabService implements TabServicePort {
               continue;
             }
             if (!row || row.ownerId !== ownerId || denied.has(row.id)) notFound();
+            if (
+              !row.closedAt &&
+              tabId.startsWith("hbt:") &&
+              !confirmed.has(tabId) &&
+              (actor.kind !== "person" || row.pageBinding)
+            ) {
+              if (kept.has(tabId)) throw pinnedTabRefusal("close");
+              conflict();
+            }
             if (expectedGeneration !== undefined && row.generation !== expectedGeneration)
               conflict();
             await this.options.authorizeMembership(actor, tx);
@@ -1429,8 +1470,12 @@ export class TabService implements TabServicePort {
     /** The members the person was shown: only these close (`tab.group.close` `tabIds`). */
     only?: readonly TabId[],
   ): Promise<TabCloseResult & { groupClosed: boolean; layout: TabLayout }> {
-    const permitted = new Set<TabId>(),
+    const permitted = new Map<TabId, number>(),
       cleanup: { row: TabRecord; closePage: boolean }[] = [];
+    const confirmHosted =
+      actor.kind !== "person" && this.options.pages.hasHostedPages?.()
+        ? (ids: readonly TabId[]) => this.#confirmedCloses(actor, ids)
+        : undefined;
     const result = await this.options.store.closeGroup(
       owner(actor),
       groupId,
@@ -1445,23 +1490,32 @@ export class TabService implements TabServicePort {
         for (const tabId of item.group.tabIds) {
           const row = rows.find((row) => row.id === tabId);
           if (!row || row.ownerId !== owner(actor) || denied.has(row.id)) continue;
-          permitted.add(tabId);
+          if (
+            tabId.startsWith("hbt:") &&
+            !confirmHosted &&
+            (actor.kind !== "person" || row.pageBinding)
+          )
+            continue;
+          permitted.set(tabId, row.generation);
           // As a close of each: the member's page ends with it.
           cleanup.push({ row, closePage: true });
         }
       }, readmit),
-      (row) => permitted.has(row.id),
+      (row) => permitted.get(row.id) === row.generation,
       only,
+      confirmHosted,
     );
-    // The members this close left in its group are the ones that could not close.
-    const failed: TabCloseResult["failed"] = result.keptTabIds.map((tabId) => ({
-      tabId,
-      error: normalizeToolError({
-        code: "not_found",
-        message: "This tab is no longer in the list.",
-        next: null,
-      }),
-    }));
+    // A later arrival keeps the group, but was never asked to close.
+    const failed: TabCloseResult["failed"] = result.keptTabIds
+      .filter((id) => !only || only.includes(id))
+      .map((tabId) => ({
+        tabId,
+        error: normalizeToolError({
+          code: "not_found",
+          message: "This tab is no longer in the list.",
+          next: null,
+        }),
+      }));
     // As a close of each member finishes: viewers end and the catalog moves, once.
     const meta = tabMutationMeta(result);
     if (!meta.replayed) {
@@ -1495,7 +1549,7 @@ export class TabService implements TabServicePort {
     actor: TabActor,
     tabId: TabId | undefined,
     key: string,
-  ): Promise<{ tab: Tab; layout: TabLayout }> {
+  ): Promise<{ tab: Tab; layout: TabLayout; reopenAt?: ClosedPosition }> {
     const ownerId = owner(actor);
     const database = this.options.store.database;
     const result = await this.options.store.reopen(
@@ -1523,9 +1577,9 @@ export class TabService implements TabServicePort {
       if (!reopenedId) notFound();
       const baseVersion = this.#catalogs.get(ownerId)?.version ?? 0;
       const visibleLayout = await this.#projectVisibleLayout(actor, result.layout, database);
-      const row = await this.options.store.get(ownerId, reopenedId);
+      const row = await this.options.store.get(ownerId, reopenedId, reopenedId.startsWith("hbt:"));
       if (!row) notFound();
-      if (!meta.replayed && actor.kind === "person") {
+      if (!row.closedAt && !meta.replayed && actor.kind === "person") {
         this.#registerWindowBeforeProjection(ownerId, row);
       }
       const groupId = tabGroupOf(visibleLayout, reopenedId);
@@ -1538,6 +1592,20 @@ export class TabService implements TabServicePort {
       );
       const tab = projected.tabs[0];
       if (!tab) notFound();
+      if (row.closedAt) {
+        // The hosted frame will supply a new ID. Only disclose anchors the person can see.
+        const at = actor.kind === "person" && row.closedPosition;
+        if (
+          at &&
+          (!at.beforeTabId || layoutGroupMap(visibleLayout).get(at.beforeTabId) === at.groupId) &&
+          (!at.groupId ||
+            visibleLayout.items.some(
+              (item) => item.kind === "group" && item.group.groupId === at.groupId,
+            ))
+        )
+          return { tab, layout: visibleLayout, reopenAt: at };
+        return { tab, layout: visibleLayout };
+      }
       if (!meta.replayed) {
         if (actor.kind === "person") {
           this.#applyCatalogMutation(

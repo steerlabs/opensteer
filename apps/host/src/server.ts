@@ -2,7 +2,13 @@ import { isDeepStrictEqual } from "node:util";
 import { accessDeviceId, setAccessRule, type DeviceAccessEffects } from "@opensteer/database";
 import { accessView } from "./access/access-view.js";
 import type { AccessCommand } from "./commands/registry.js";
-import { isOwnerCoreCommand, type OwnerCoreCommand } from "./commands/owner-commands.js";
+import { TabIdSchema } from "@opensteer/core";
+import {
+  browserExitCapability,
+  isOwnerCoreCommand,
+  offersBrowserExits,
+  type OwnerCoreCommand,
+} from "./commands/owner-commands.js";
 import { commandActivity, reconcileCommandActivity } from "./commands/activity.js";
 import type { CommandProposal } from "./commands/actor.js";
 import { runnerRestartingCloseCode } from "@opensteer/protocol";
@@ -1895,8 +1901,11 @@ export async function createHostServer(
 
   const listMachines = async (owner: UserId) => {
     const summaries = await machineSummaries(owner);
+    const exits = dependencies.browser.hosted?.exits;
     return hostApi["machines.list"].success.parse({
-      machines: summaries.map((machine) => {
+      ...(exits?.view ? { browserExit: exits.view } : {}),
+      machines: summaries.map((summary) => {
+        const machine = exits?.project(summary) ?? summary;
         const live = machine.selfRunnerId
           ? dependencies.runners.liveMachineFacts?.(machine.selfRunnerId)
           : undefined;
@@ -2078,6 +2087,24 @@ export async function createHostServer(
       rpcSuccess(
         await dependencies.browser.readContextCandidate(requireRpcSession(context).user.id, input),
       ),
+    "browser.hosted.open": async (input, context) => {
+      const session = requireRpcSession(context);
+      await requirePersonalOwner(dependencies.store.database, session.user.id);
+      const hosted = dependencies.browser.hosted;
+      if (!hosted) return rpcSuccess({ closed: true as const });
+      if (input.watch) await dependencies.tabs.get(session.user.id, TabIdSchema.parse(input.tabId));
+      return rpcSuccess(await hosted.open(session.user.id, session.id, input, context.signal));
+    },
+    "browser.hosted.hint": async (input, context) => {
+      const ownerId = requireRpcSession(context).user.id;
+      await requirePersonalOwner(dependencies.store.database, ownerId);
+      const hosted = dependencies.browser.hosted;
+      if (!hosted) throw new OpensteerError({ code: "not_found", message: "Browser unavailable." });
+      hosted.check(ownerId, input.browserId);
+      const { tabIds, layout, closeTabIds } = await hosted.catalog.hint(input);
+      const tabs = await Promise.all(tabIds.map((id) => dependencies.tabs.get(ownerId, id)));
+      return rpcSuccess({ tabs, layout, closeTabIds });
+    },
     "browser.history.get": async (input, context) =>
       rpcSuccess(await dependencies.browser.readHistory(requireRpcSession(context).user.id, input)),
     "browser.history.icons.get": async (input, context) =>
@@ -2209,6 +2236,8 @@ export async function createHostServer(
     | "browser.contextCandidate.get"
     | "browser.tabIcon.get"
     | "browser.tabStill.get"
+    | "browser.hosted.open"
+    | "browser.hosted.hint"
     | "browser.history.get"
     | "browser.history.icons.get"
     | "thread.browserUsage.get"
@@ -2743,6 +2772,19 @@ export async function createHostServer(
       case "browser.session.close":
         await dependencies.browser.stop(userId, BrowserSessionIdSchema.parse(command.sessionId));
         return { type: command.type };
+      case "browser.exit.set":
+      case "device.exit.enable":
+      case "device.exit.disable": {
+        const hosted = dependencies.browser.hosted;
+        if (!offersBrowserExits(hosted))
+          throw new OpensteerError({
+            code: "not_found",
+            message: "Cloud Browser exit unavailable.",
+          });
+        hosted.check(userId, command.browserId);
+        await hosted.exits.command(command);
+        return { type: command.type };
+      }
       case "browser.pool.restart":
         await dependencies.browser.restartPooledBrowser(
           userId,
@@ -4241,7 +4283,7 @@ export function advertisedCapabilities(
     | "passkeys"
     | "notificationPreviews"
     | "deviceDrivers"
-  >,
+  > & { browser?: Pick<BrowserService, "hosted"> },
 ): readonly HostCapability[] {
   return [
     "devices-v1",
@@ -4280,6 +4322,8 @@ export function advertisedCapabilities(
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),
     "browser-control-retarget-v1",
     "browser-search-suggestions-v1",
+    ...(offersBrowserExits(dependencies.browser?.hosted) ? [browserExitCapability] : []),
+    ...(dependencies.browser?.hosted ? ["hosted-browser-v1" as const] : []),
     "tab-reopen-v1",
     "tab-pins-v1",
     "browser-profile-manage-v1",

@@ -3,6 +3,7 @@ import {
   deviceAccessRulesMigrationName,
 } from "./device-access-rules-migration.js";
 import { migratePluginRules } from "./plugin-rules-migration.js";
+import { applyHostedBrowserTabs } from "./hosted-browser-migration.js";
 import { UI_BUILDS_SQL, uiBuildsMigrationName } from "./ui-builds-migration.js";
 import {
   applyDeviceUseSwitch,
@@ -176,6 +177,7 @@ export const usageLimitRecoveryMigrationName = "0221_usage_limit_recovery";
 export const messagePhaseMigrationName = "0222_message_phase";
 export const interruptedRunsNotNewsMigrationName = "0224_interrupted_runs_are_not_news";
 export { taskGroupsMigrationName } from "./task-groups-migration.js";
+export const hostedBrowserTabsMigrationName = "0229_hosted_browser_tabs";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 export { requestReceiptsMigrationName } from "./request-receipts-migration.js";
@@ -1875,6 +1877,7 @@ export function migrationProvider(options?: {
               [pluginInstallationsMigrationName]: { up: applyPluginInstallations },
               [builtinToolsContractMigrationName]: { up: applyBuiltinToolsContract },
               [requestReceiptsMigrationName]: { up: applyRequestReceipts },
+              [hostedBrowserTabsMigrationName]: { up: applyHostedBrowserTabs },
             }
           : {}),
       };

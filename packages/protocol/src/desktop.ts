@@ -2398,6 +2398,10 @@ export interface DesktopBrowserPresentationBridge {
   ): Promise<DesktopBrowserPresentationUpdateResult>;
   release(input: DesktopBrowserPresentationTarget): Promise<void>;
   onEvent(listener: (event: DesktopBrowserPresentationEvent) => void): () => void;
+  /** The hosted frame's lease in this window, revoked on removal. */
+  setFrameOrigin?(id: string, origin: string | null): Promise<void>;
+  setFrameScreenAwake?(id: string, on: boolean): Promise<void>;
+  personPresent?(): Promise<boolean>;
   /** Whether this window has focus now; later changes arrive as `window-focus` events. */
   windowFocused(): Promise<boolean>;
   /** Resolves once the app layer is in front of the page; hold it until the overlay has left. */

@@ -142,7 +142,7 @@ function identityOnly(type: CommandType): boolean {
   return commandTable[type].faces.every((face) => face.class === "identity");
 }
 /** Every field a row reads to tell its face or what it governs. */
-function sample(type: CommandType): Command & { readonly idempotencyKey: string } {
+function sample<K extends CommandType>(type: K): Command<K> & { readonly idempotencyKey: string } {
   return {
     type,
     idempotencyKey: randomUUID(),
@@ -154,10 +154,11 @@ function sample(type: CommandType): Command & { readonly idempotencyKey: string 
     grantId: `ig_${randomUUID()}`,
     pluginId: "plugin",
     sessionId: "session",
+    setting: { kind: "proxy", source: "managed" },
     target: { kind: "new", name: "iPhone" },
     status: "paused",
     enabled: false,
-  } as unknown as Command & { readonly idempotencyKey: string };
+  } as unknown as Command<K> & { readonly idempotencyKey: string };
 }
 
 /**

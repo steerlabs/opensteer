@@ -1,0 +1,803 @@
+import { WebSocketServer } from "ws";
+import { EventEmitter, once } from "node:events";
+import type WebSocket from "ws";
+import { it, expect, vi } from "vitest";
+import { hostedFixture, page } from "./hosted-browser.test-support.js";
+import { HostedCdp } from "./hosted-cdp.js";
+import { createId } from "@opensteer/core";
+import { TriggerStore } from "@opensteer/database";
+import { describeStore } from "@opensteer/database/test-support/store";
+import { HostedCatalog } from "./hosted-catalog.js";
+import { sql } from "kysely";
+import { BrowserService } from "./browser-service.js";
+import { HostedAccount, HostedHome } from "./hosted-home.js";
+
+it("reconciles a popup from two agents and a frame once, rejecting stale documents and old targets", async () => {
+  const f = await hostedFixture();
+  try {
+    const { catalog } = f;
+    const tabs = [page("main"), { ...page("popup"), openerId: "main" }];
+    const agent = tabs.map((t) => ({ ...t, targetId: t.id + "-old" }));
+    await Promise.all([
+      catalog.hint({ ...f.empty, tabs }),
+      catalog.targets(agent),
+      catalog.targets(agent),
+    ]);
+    expect((await f.rows()).map((r) => r.id).sort()).toEqual([f.id("main"), f.id("popup")]);
+    expect(await catalog.target(f.id("popup"), "doc")).toBe("popup-old");
+    await catalog.targets(agent.map((t) => ({ ...t, targetId: t.id + "-new" })));
+    expect(await catalog.target(f.id("popup"), "doc")).toBe("popup-new");
+    await catalog.hint({ ...f.empty, tabs: [{ ...tabs[1]!, documentId: "second" }] });
+    await expect(catalog.target(f.id("popup"), "doc")).rejects.toThrow();
+  } finally {
+    await f.close();
+  }
+});
+it("narrows before granting, checks revocation on send and never replays after a loss", async () => {
+  const allowed = vi.fn(async () => {}),
+    grant = vi.fn(
+      async () => "wss://r.h.browsers.example/source/slot-1/api/debug/cdpsocket?door=example",
+    );
+  const sent: string[] = [];
+  const socket = () => new FakeSocket(sent);
+  let live = socket();
+  const cdp = new HostedCdp({
+    grant,
+    authorize: allowed,
+    connect: () => (live = socket()) as unknown as WebSocket,
+    onEvent: () => {},
+    targets: async () => {},
+  });
+  try {
+    allowed.mockRejectedValueOnce(new Error("wrong profile"));
+    await expect(cdp.request({ method: "Target.getTargets" })).rejects.toThrow("wrong profile");
+    expect(grant).not.toHaveBeenCalled();
+    const pending = cdp.request({
+      method: "Target.createTarget",
+      parameters: { url: "about:blank" },
+    });
+    await vi.waitFor(() => expect(sent).toContain("Target.createTarget"));
+    live.close();
+    await expect(pending).rejects.toThrow();
+    await cdp.request({ method: "Opensteer.downloads" });
+    expect(grant).toHaveBeenCalledTimes(2);
+    expect(sent.filter((s) => s === "Target.createTarget")).toHaveLength(1);
+    allowed.mockRejectedValue(new Error("revoked"));
+    await expect(cdp.request({ method: "Opensteer.stageFile" })).rejects.toThrow("revoked");
+    expect(sent).not.toContain("Opensteer.stageFile");
+  } finally {
+    cdp.close();
+  }
+});
+class FakeSocket extends EventEmitter {
+  readyState = 1;
+  readonly sent: string[];
+  constructor(sent: string[]) {
+    super();
+    this.sent = sent;
+  }
+  bufferedAmount = 0;
+  terminate() {
+    this.readyState = 3;
+  }
+  close() {
+    this.terminate();
+    this.emit("close");
+  }
+  send(data: string) {
+    const { id, method } = JSON.parse(data);
+    this.sent.push(method);
+    if (method !== "Target.createTarget")
+      queueMicrotask(() =>
+        this.emit(
+          "message",
+          JSON.stringify({
+            id,
+            result: method === "Opensteer.downloads" ? { files: [] } : { tabs: [] },
+          }),
+        ),
+      );
+  }
+}
+
+class AgentSocket extends EventEmitter {
+  documentId = "doc";
+  children: { id: string; openerId: string }[] = [];
+  readyState = 1;
+  bufferedAmount = 0;
+  readonly calls: { method: string; params?: Record<string, unknown> }[] = [];
+  terminate() {
+    this.readyState = 3;
+  }
+  lose() {
+    this.terminate();
+    this.emit("close");
+  }
+  send(data: string) {
+    const { id, method, params } = JSON.parse(data);
+    this.calls.push({ method, params });
+    const tabs = ["root", "other", "private", "sheet", ...this.children.map((t) => t.id)].map(
+      (id) => ({
+        ...page(id),
+        documentId: this.documentId,
+        ...(id === "sheet" ? { popup: true, openerId: "root" } : {}),
+        ...this.children.find((child) => child.id === id),
+        targetId: id + "-target",
+        contextId: id === "private" ? "isolated" : "",
+      }),
+    );
+    const result: unknown =
+      method === "Opensteer.tabs"
+        ? { tabs }
+        : method === "Target.getTargets"
+          ? {
+              targetInfos: tabs.map((t) => ({
+                targetId: t.targetId,
+                title: t.title,
+                type: "page",
+                url: t.url,
+                attached: false,
+                browserContextId: t.contextId,
+              })),
+            }
+          : method === "Target.createBrowserContext"
+            ? { browserContextId: "isolated" }
+            : method === "Target.getBrowserContexts"
+              ? { browserContextIds: ["isolated", "different-agent"] }
+              : method === "Target.createTarget"
+                ? { targetId: "private-target" }
+                : method === "Target.attachToTarget"
+                  ? { sessionId: "physical" }
+                  : method === "Opensteer.stageFile"
+                    ? { path: "/stage/item" }
+                    : method === "Opensteer.downloads"
+                      ? {
+                          files: [
+                            { id: "item", tabId: "root", size: 1, done: true },
+                            { id: "hidden", tabId: "other" },
+                            { id: "watch", tabId: "private" },
+                            { id: "orphan", tabId: null },
+                          ],
+                        }
+                      : method === "Opensteer.readDownload"
+                        ? { data: "YQ==", eof: true }
+                        : {};
+    queueMicrotask(() => this.emit("message", JSON.stringify({ id, result })));
+  }
+}
+
+it("confirms an unfamiliar frame document on the attached guest and accepts a real navigation", async () => {
+  const f = await hostedFixture();
+  const live = new AgentSocket();
+  const cdp = new HostedCdp({
+    grant: async () => "test",
+    authorize: async () => {},
+    connect: () => live as unknown as WebSocket,
+    onEvent: () => {},
+    catalog: f.catalog,
+    targets: f.catalog.targets.bind(f.catalog),
+  });
+  try {
+    await cdp.request({ method: "Target.getTargets" });
+    const id = f.id("root");
+    const pageAt = (documentId: string) =>
+      f.catalog.hint({ ...f.empty, tabs: [{ ...page("root"), documentId, title: documentId }] });
+    expect((await pageAt("unseen")).tabIds).not.toContain(id);
+    expect(await f.catalog.target(id, "doc")).toBe("root-target");
+    live.documentId = "next";
+    expect((await pageAt("next")).tabIds).toContain(id);
+    expect(await f.catalog.target(id, "next")).toBe("root-target");
+    cdp.close();
+    expect((await pageAt("doc")).tabIds).not.toContain(id);
+    expect((await pageAt("after")).tabIds).toContain(id);
+  } finally {
+    cdp.close();
+    await f.close();
+  }
+});
+
+it("retains sheet targets for the agent without projecting them into the person's catalog", async () => {
+  const f = await hostedFixture();
+  const live = new AgentSocket();
+  const cdp = new HostedCdp({
+    grant: async () => "test",
+    authorize: async () => {},
+    connect: () => live as unknown as WebSocket,
+    onEvent: () => {},
+    catalog: f.catalog,
+    targets: f.catalog.targets.bind(f.catalog),
+  });
+  try {
+    const { targetInfos } = (await cdp.request({ method: "Target.getTargets" })) as {
+      targetInfos: { targetId: string }[];
+    };
+    expect(targetInfos.map((t) => t.targetId)).toContain("sheet-target");
+    expect(await f.order()).toEqual([f.id("root"), f.id("other")]);
+  } finally {
+    cdp.close();
+    await f.close();
+  }
+});
+
+it.each(["script", "standard"])(
+  "claims only new guest descendants of a %s seed, in either strip order",
+  async (kind) => {
+    const f = await hostedFixture();
+    const live = new AgentSocket();
+    const root = f.id("root");
+    const cdp = new HostedCdp({
+      grant: async () => "test",
+      authorize: async () => {},
+      connect: () => live as unknown as WebSocket,
+      onEvent: () => {},
+      connection: true,
+      ...(kind === "script" ? { script: root } : { standard: true, seed: root }),
+      catalog: f.catalog,
+      targets: f.catalog.targets.bind(f.catalog),
+    });
+    const targets = async () => {
+      const { targetInfos } = (await cdp.request({ method: "Target.getTargets" })) as {
+        targetInfos: { targetId: string }[];
+      };
+      return targetInfos.map((info) => info.targetId).sort();
+    };
+    try {
+      expect(await targets()).toEqual(["root-target"]);
+      live.children = [
+        { id: "grandchild", openerId: "child" },
+        { id: "child", openerId: "root" },
+        { id: "unrelated", openerId: "other" },
+      ];
+      // A target notice prompts a refresh. Only the guest's tab records name the opener.
+      live.emit(
+        "message",
+        JSON.stringify({
+          method: "Target.targetCreated",
+          params: {
+            targetInfo: { type: "page", targetId: "unrelated-target", openerId: "root-target" },
+          },
+        }),
+      );
+      await cdp.request({ method: "Opensteer.resumeTab", parameters: { surfaceId: root } });
+      expect(await targets()).toEqual(["child-target", "grandchild-target", "root-target"]);
+      await expect(
+        cdp.request({
+          method: "Target.attachToTarget",
+          parameters: { targetId: "unrelated-target", flatten: true },
+        }),
+      ).rejects.toThrow();
+    } finally {
+      cdp.close();
+      await f.close();
+    }
+  },
+);
+
+it("keeps a connected script on its seed, filters isolated contexts, and passes only browser file methods through", async () => {
+  const f = await hostedFixture();
+  const { catalog } = f;
+  const live = new AgentSocket();
+  const cdp = new HostedCdp({
+    grant: async () => "test",
+    authorize: async () => {},
+    connect: () => live as unknown as WebSocket,
+    onEvent: () => {},
+    connection: true,
+    script: f.id("root"),
+    catalog,
+    targets: catalog.targets.bind(catalog),
+  });
+  try {
+    const { targetInfos } = (await cdp.request({ method: "Target.getTargets" })) as {
+      targetInfos: unknown[];
+    };
+    expect(targetInfos).toHaveLength(1);
+    expect(await f.order()).toEqual([f.id("root"), f.id("other")]);
+    await expect(
+      cdp.request({
+        method: "Target.attachToTarget",
+        parameters: { targetId: "other-target", flatten: true },
+      }),
+    ).rejects.toThrow();
+    await expect(
+      cdp.request({ method: "Opensteer.resumeTab", parameters: { surfaceId: f.id("other") } }),
+    ).rejects.toThrow();
+    expect(
+      await cdp.request({
+        method: "Opensteer.resumeTab",
+        parameters: { surfaceId: f.id("root"), documentId: "doc" },
+      }),
+    ).toMatchObject({
+      surfaceId: f.id("root"),
+      documentId: "doc",
+      targetId: "root-target",
+      reloaded: false,
+    });
+    const { sessionId } = (await cdp.request({
+      method: "Target.attachToTarget",
+      parameters: { targetId: "root-target", flatten: true },
+    })) as { sessionId: string };
+    expect(sessionId).not.toBe("physical");
+    await expect(
+      cdp.request({
+        method: "DOM.setFileInputFiles",
+        parameters: { nodeId: 1, files: ["/stage/item"] },
+        sessionId,
+      }),
+    ).rejects.toThrow();
+    await cdp.request({
+      method: "Opensteer.stageFile",
+      parameters: { fileId: "item", name: "item", offset: 0, size: 1, data: "YQ==" },
+    });
+    await cdp.request({
+      method: "DOM.setFileInputFiles",
+      parameters: { nodeId: 1, files: ["/stage/item"] },
+      sessionId,
+    });
+    expect(await cdp.request({ method: "Opensteer.downloads" })).toEqual({
+      files: [{ id: "item", tabId: "root", size: 1, done: true }],
+    });
+    for (const id of ["hidden", "watch", "orphan"])
+      await expect(
+        cdp.request({ method: "Opensteer.readDownload", parameters: { id } }),
+      ).rejects.toThrow();
+    expect(live.calls.some((c) => c.method === "Opensteer.readDownload")).toBe(false);
+    expect(
+      await cdp.request({
+        method: "Opensteer.readDownload",
+        parameters: { id: "item", length: 1, offset: 0 },
+      }),
+    ).toEqual({ data: "YQ==", eof: true });
+    for (const method of ["Opensteer.fillCard", "Opensteer.fillLogin"]) {
+      expect(await cdp.request({ method })).toMatchObject({ status: "unavailable" });
+      expect(live.calls.some((c) => c.method === method)).toBe(false);
+    }
+  } finally {
+    cdp.close();
+    await f.close();
+  }
+});
+
+it("gives a fresh bridge its own context and disposes only that context on loss and close", async () => {
+  const sockets: AgentSocket[] = [];
+  const targets = vi.fn(async () => {});
+  const cdp = new HostedCdp({
+    grant: async () => "test",
+    authorize: async () => {},
+    connect: () => {
+      const socket = new AgentSocket();
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+    onEvent: () => {},
+    targets,
+    isolated: true,
+  });
+  try {
+    for (let i = 0; i < 2; i++) {
+      const { targetInfos } = (await cdp.request({ method: "Target.getTargets" })) as {
+        targetInfos: unknown[];
+      };
+      expect(targetInfos).toEqual([expect.objectContaining({ targetId: "private-target" })]);
+      const calls = sockets[i]!.calls;
+      expect(calls).toContainEqual({
+        method: "Target.createBrowserContext",
+        params: { disposeOnDetach: true },
+      });
+      expect(calls).toContainEqual({
+        method: "Target.createTarget",
+        params: { url: "about:blank", browserContextId: "isolated" },
+      });
+      await expect(
+        cdp.request({
+          method: "Target.attachToTarget",
+          parameters: { targetId: "root-target", flatten: true },
+        }),
+      ).rejects.toThrow();
+      expect(await cdp.request({ method: "Opensteer.downloads" })).toEqual({
+        files: [{ id: "watch", tabId: "private" }],
+      });
+      if (!i) sockets[0]!.lose();
+    }
+    expect(targets).not.toHaveBeenCalled();
+  } finally {
+    cdp.close();
+  }
+  const dispose = sockets[1]!.calls.filter((c) => c.method === "Target.disposeBrowserContext");
+  expect(dispose.map((c) => c.params)).toEqual([
+    { browserContextId: "isolated" },
+    { browserContextId: "isolated" },
+  ]);
+});
+
+async function signedInHome() {
+  const f = await hostedFixture();
+  const { catalog } = f;
+  const id = createId("authSession"),
+    now = new Date(),
+    expiresAt = new Date(+now + 60000);
+  const db = catalog.store.database;
+  await db
+    .insertInto("authSessions")
+    .values({
+      id,
+      userId: catalog.ownerId,
+      token: crypto.randomUUID(),
+      deviceLabel: "Test",
+      expiresAt,
+      absoluteExpiresAt: new Date(+now + 120000),
+      ipAddress: null,
+      userAgent: null,
+      createdAt: now,
+      lastSeenAt: now,
+      updatedAt: now,
+    })
+    .execute();
+  const account = new HostedAccount(catalog.store, new URL("https://account.test"), vi.fn());
+  const call = vi
+    .spyOn(account, "call")
+    .mockImplementation(async (action) =>
+      action === "end" ? { queued: true } : { url: "https://browser.example.test/" },
+    );
+  const home = new HostedHome(catalog, account);
+  return {
+    db,
+    id,
+    expiresAt,
+    home,
+    call,
+    open: () => home.open(catalog.ownerId, id, { watch: false, browserId: catalog.browserId }),
+    close: async () => {
+      home.close();
+      await f.close();
+    },
+  };
+}
+
+it("does not end a signed-in person's session when only the saved browser expiry is stale", async () => {
+  const f = await signedInHome();
+  try {
+    await f.db
+      .insertInto("hostedBrowserSessions")
+      .values({ sessionId: f.id, expiresAt: new Date(0) })
+      .execute();
+    await f.home.endAgents();
+    expect(
+      f.call.mock.calls.filter(([action]) => action === "end").map(([, body]) => body),
+    ).toEqual([{ deviceSessionId: null }]);
+    expect(
+      await f.db
+        .selectFrom("hostedBrowserSessions")
+        .select("expiresAt")
+        .where("sessionId", "=", f.id)
+        .executeTakeFirst(),
+    ).toEqual({ expiresAt: f.expiresAt });
+  } finally {
+    await f.close();
+  }
+});
+it("only acknowledges the exact end delivered before a later write", async () => {
+  const f = await signedInHome();
+  try {
+    const later = new Date(Date.now() + 90000);
+    f.call.mockImplementationOnce(async () => {
+      await f.db
+        .updateTable("hostedBrowserSessions")
+        .set({ expiresAt: later })
+        .where("sessionId", "=", "agent")
+        .execute();
+      return { queued: true };
+    });
+    await f.home.endAgents();
+    expect(
+      await f.db
+        .selectFrom("hostedBrowserSessions")
+        .select("expiresAt")
+        .where("sessionId", "=", "agent")
+        .executeTakeFirst(),
+    ).toEqual({ expiresAt: later });
+  } finally {
+    await f.close();
+  }
+});
+it("wakes an empty outbox on open and observes direct session deletion", async () => {
+  const f = await signedInHome();
+  const scheduled = vi.spyOn(globalThis, "setTimeout");
+  try {
+    await vi.waitFor(() => expect(scheduled).toHaveBeenCalledWith(expect.any(Function), 30_000), {
+      timeout: 4000,
+    });
+    scheduled.mockClear();
+    await f.open();
+    expect(scheduled).toHaveBeenCalledWith(expect.any(Function), 1000);
+    await f.db.deleteFrom("authSessions").where("id", "=", f.id).execute();
+    await vi.waitFor(
+      () =>
+        expect(f.call).toHaveBeenCalledWith(
+          "end",
+          { deviceSessionId: f.id },
+          expect.any(AbortSignal),
+        ),
+      { timeout: 4000 },
+    );
+  } finally {
+    scheduled.mockRestore();
+    await f.close();
+  }
+});
+it("keeps a real wait distinct from unavailable or incompatible Account replies", async () => {
+  const f = await signedInHome();
+  try {
+    f.call
+      .mockResolvedValueOnce({ waiting: "opening" })
+      .mockResolvedValueOnce({ unexpected: true })
+      .mockRejectedValueOnce(new Error("transport failed"));
+    expect(await f.open()).toEqual({ waiting: "opening" });
+    await expect(f.open()).rejects.toMatchObject({
+      code: "runner_offline",
+      reason: "incompatible-browser-reply",
+      message: expect.stringMatching(/reply|response|incompatible/i),
+    });
+    await expect(f.open()).rejects.toMatchObject({ code: "runner_offline", reason: undefined });
+    expect(f.call).toHaveBeenCalledTimes(3);
+  } finally {
+    await f.close();
+  }
+});
+
+describeStore("Hosted Home", (it) => {
+  it("opens a hosted profile and a separate watch session without attaching a runner runtime", async ({
+    storeFixture,
+  }) => {
+    const run = await storeFixture.startRunFixture("hosted-watch");
+    const { store, database } = storeFixture;
+    const { userId: ownerId, runnerId, environmentId, threadId } = run;
+    await database
+      .updateTable("runners")
+      .set({ allowedModules: sql`'["agents","browser"]'::jsonb` })
+      .where("id", "=", runnerId)
+      .execute();
+    const catalog = await HostedCatalog.create(
+      store,
+      "browser",
+      ownerId,
+      runnerId,
+      [environmentId],
+      () => {},
+    );
+    const { trigger } = await new TriggerStore(database).create({
+      actorThreadId: null,
+      anchorThreadId: threadId,
+      createdBy: ownerId,
+      idempotencyKey: "hosted-watch",
+      name: "Watch",
+      script: { interpreter: null, text: "true" },
+      source: { kind: "watch" },
+    });
+    const watch = await database
+      .selectFrom("triggerWatchActivations")
+      .select("id")
+      .where("triggerId", "=", trigger.id)
+      .executeTakeFirstOrThrow();
+
+    const browser = new BrowserService({
+      deploymentId: createId("deployment"),
+      hostOrigin: new URL("https://host.test"),
+      repository: catalog.store,
+      tabs: catalog.tabs,
+      tabPlaces: { write: (input) => catalog.store.recordRunTabPlace(input), notice: () => {} },
+      signer: {} as never,
+      personal: true,
+      onSessionsChanged: () => {},
+      targetResolver: { placements: () => [], resolve: () => undefined },
+    });
+    const home = new HostedHome(
+      catalog,
+      new HostedAccount(catalog.store, new URL("https://account.test"), vi.fn()),
+    );
+    browser.hosted = home;
+    const door = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await once(door, "listening");
+    const address = door.address();
+    if (!address || typeof address === "string") throw new Error("No socket");
+    const endpoint = "ws://127.0.0.1:" + address.port;
+    const inventory = [{ ...page("personal"), targetId: "T1" }];
+    const grant = vi.spyOn(home, "agent").mockResolvedValue(endpoint);
+    door.on("connection", (socket) => {
+      socket.on("message", (data) => {
+        const { id, method, params } = JSON.parse(data.toString());
+        const answer = (result: unknown) => socket.send(JSON.stringify({ id, result }));
+        if (method === "Target.createTarget") {
+          inventory.push({ ...page("made"), targetId: "T2" });
+          return answer({ targetId: "T2" });
+        }
+        if (method === "Opensteer.tabs") return answer({ tabs: inventory });
+        if (method === "Target.getTargets")
+          return answer({
+            targetInfos: inventory.map((t) => ({ ...t, type: "page", attached: false })),
+          });
+        if (method === "Target.attachToTarget")
+          return answer({ sessionId: "channel:" + params.targetId });
+        if (method === "Runtime.evaluate") return answer({ result: { type: "number", value: 4 } });
+        return answer({});
+      });
+    });
+
+    try {
+      const agentBindingId = "watch:" + watch.id;
+      const fresh = await browser.openAgentSession({ ownerId, agentBindingId, fresh: true });
+      expect(fresh.session.id).not.toBe(catalog.sessionId);
+      expect(fresh.session.profileId).toBeNull();
+      await browser.closeTriggerSessionsForBinding(agentBindingId);
+      await expect(
+        browser.openAgentSession({
+          ownerId,
+          agentBindingId: "run:" + run.run.id,
+          chosenRunnerId: runnerId,
+          fresh: true,
+        }),
+      ).rejects.toThrow("Guest is unavailable");
+      const profile = await browser.openAgentSession({
+        ownerId,
+        agentBindingId: "run:" + run.run.id,
+        profileId: catalog.profileId,
+      });
+      expect(profile.session.id).toBe(catalog.sessionId);
+      const inputPage = { sessionId: catalog.sessionId, tabId: catalog.id("personal") };
+      const observe = (documentId: string) =>
+        catalog.hint({
+          browserId: catalog.browserId,
+          tabs: [{ ...page("personal"), documentId }],
+          closed: [],
+          visits: [],
+        });
+      await observe("before");
+      await expect(browser.readContextCandidate(ownerId, inputPage)).resolves.toMatchObject({
+        ...inputPage,
+        documentId: "before",
+      });
+      await expect(browser.readContextCandidate(createId("user"), inputPage)).rejects.toThrow();
+      await expect(
+        browser.readContextCandidate(ownerId, { ...inputPage, tabId: catalog.id("missing") }),
+      ).rejects.toThrow();
+      // No local capture is available for this page. The grid uses its site
+      // placeholder without starting a guest or asking for agent access.
+      expect(await browser.readTabStill(ownerId, { tabId: inputPage.tabId })).toEqual({
+        still: null,
+      });
+      await observe("after");
+      await expect(browser.readContextCandidate(ownerId, inputPage)).resolves.toMatchObject({
+        ...inputPage,
+        documentId: "after",
+      });
+      expect(grant).not.toHaveBeenCalled();
+      const authority = { ownerId, agentBindingId: "run:" + run.run.id };
+      const agent = { ...authority, owner: { kind: "task" as const, threadId } };
+      const input = {
+        identity: { kind: "profile" as const, profile: catalog.profileId },
+        operationKey: "launch",
+        url: "https://example.test/made",
+      };
+      const opened = await browser.openAgentTab(agent, input);
+      expect(opened.tabId).toBe(catalog.id("made"));
+      // A new observation changes the page, never the identity of the request.
+      inventory[1] = { ...inventory[1]!, url: "https://example.test/next", title: "Next" };
+      await catalog.targets(inventory);
+      expect((await browser.openAgentTab(agent, input)).tabId).toBe(opened.tabId);
+      await expect(
+        browser.openAgentTab(agent, { ...input, url: "https://example.test/different" }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      expect(inventory).toHaveLength(2);
+      const row = await catalog.tabs.get(ownerId, opened.tabId);
+      expect(row?.openedBy).not.toBe("person");
+      const runRelay = await browser.attachCdpForAgent(
+        { ...authority, sessionId: catalog.sessionId },
+        () => {},
+      );
+      const script = await browser.attachCdpForAgent(
+        {
+          ...authority,
+          sessionId: catalog.sessionId,
+          scriptTabId: opened.tabId,
+          scriptOwner: agent.owner,
+        },
+        () => {},
+      );
+      for (const relay of [runRelay, script]) {
+        expect(
+          await relay.request({
+            method: "Opensteer.resumeTab",
+            parameters: { surfaceId: opened.tabId },
+          }),
+        ).toMatchObject({ targetId: "T2" });
+        const { sessionId } = (await relay.request({
+          method: "Target.attachToTarget",
+          parameters: { targetId: "T2", flatten: true },
+        })) as { sessionId: string };
+        expect(
+          await relay.request({
+            method: "Runtime.evaluate",
+            parameters: { expression: "2+2" },
+            sessionId,
+          }),
+        ).toMatchObject({ result: { value: 4 } });
+      }
+      const { ticket } = await browser.issueStandardCdpTicket({
+        authority,
+        browserSessionId: catalog.sessionId,
+        mode: "session",
+      });
+      const claims = browser.standardCdpTickets.consume(ticket)!;
+      expect(browser.standardCdpTickets.consume(ticket)).toBeUndefined();
+      const link = await browser.attachStandardCdpForAgent(claims, new AbortController().signal);
+      const reply = Promise.withResolvers<Buffer>();
+      link.onFrame(reply.resolve);
+      await link.send(Buffer.from(JSON.stringify({ id: 42, method: "Target.getTargets" })));
+      expect(JSON.parse((await reply.promise).toString())).toMatchObject({
+        id: 42,
+        result: { targetInfos: [{ targetId: "T1" }, { targetId: "T2" }] },
+      });
+      expect(grant).toHaveBeenCalledTimes(4);
+      browser.closeStandardCdpForBinding(authority.agentBindingId, "stopped");
+      expect(link.signal.aborted).toBe(true);
+      expect(await browser.closeAgentSession({ ...authority, sessionId: catalog.sessionId })).toBe(
+        catalog.sessionId,
+      );
+      await expect(script.request({ method: "Target.getTargets" })).rejects.toThrow();
+      expect(browser.browserBindingEnded(authority.agentBindingId)).toBe(false);
+      expect(
+        (await browser.openAgentSession({ ...authority, profileId: catalog.profileId })).session.id,
+      ).toBe(catalog.sessionId);
+      script.close();
+      runRelay.close();
+    } finally {
+      for (const socket of door.clients) socket.terminate();
+      door.close();
+      home.close();
+      await browser.close();
+    }
+  });
+});
+
+it("refuses an agent close of a pinned guest before forwarding it", async () => {
+  const f = await hostedFixture();
+  const live = new AgentSocket();
+  const { catalog } = f;
+  const cdp = new HostedCdp({
+    grant: async () => "test",
+    authorize: async () => {},
+    connect: () => live as unknown as WebSocket,
+    onEvent: () => {},
+    catalog,
+    targets: catalog.targets.bind(catalog),
+  });
+  try {
+    await cdp.request({ method: "Target.getTargets" });
+    const { sessionId } = (await cdp.request({
+      method: "Target.attachToTarget",
+      parameters: { targetId: "root-target", flatten: true },
+    })) as { sessionId: string };
+    await catalog.tabs.organize(
+      catalog.ownerId,
+      { tabIds: [f.id("root")], group: null, pinned: true },
+      "pin",
+    );
+    await expect(cdp.request({ method: "Page.close", sessionId })).rejects.toThrow(/person pinned/);
+    await expect(
+      cdp.request({ method: "Target.closeTarget", parameters: { targetId: "root-target" } }),
+    ).rejects.toThrow(/person pinned/);
+    expect(
+      live.calls.some(({ method }) => method === "Page.close" || method === "Target.closeTarget"),
+    ).toBe(false);
+    await catalog.tabs.organize(
+      catalog.ownerId,
+      { tabIds: [f.id("root")], group: null, pinned: false },
+      "unpin",
+    );
+    await cdp.request({ method: "Page.close", sessionId });
+    expect(live.calls.at(-1)?.method).toBe("Page.close");
+  } finally {
+    cdp.close();
+    await f.close();
+  }
+});

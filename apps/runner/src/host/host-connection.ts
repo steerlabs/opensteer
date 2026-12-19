@@ -363,6 +363,12 @@ export interface ReconnectingHostConnectionOptions {
    * restore). The Runner keeps trying; it is let in once a session is bound with its key.
    */
   readonly onSignInRequired?: () => Promise<void> | void;
+  readonly browserExit?: {
+    control: (control: import("@opensteer/protocol").ExitControl) => void;
+    listen: (
+      send: ((report: import("@opensteer/protocol").ExitReport) => void) | undefined,
+    ) => void;
+  };
   /** Called when the Home pushes an active device-bound ask to this computer. */
   readonly onDeviceAsk?: (ask: HostDeviceAsk) => void;
   /** Called when a previously pushed device-bound ask settles or is cancelled. */
@@ -414,6 +420,7 @@ export class ReconnectingHostConnection {
   readonly #onDisconnected: ReconnectingHostConnectionOptions["onDisconnected"];
   readonly #onRevoked: ReconnectingHostConnectionOptions["onRevoked"];
   readonly #onSignInRequired: ReconnectingHostConnectionOptions["onSignInRequired"];
+  readonly #browserExit: ReconnectingHostConnectionOptions["browserExit"];
   readonly #onDeviceAsk: ReconnectingHostConnectionOptions["onDeviceAsk"];
   readonly #onDeviceAskClear: ReconnectingHostConnectionOptions["onDeviceAskClear"];
   #lastReportedDeviceFacts: DeviceFacts | undefined;
@@ -559,6 +566,7 @@ export class ReconnectingHostConnection {
     this.#onDisconnected = options.onDisconnected;
     this.#onRevoked = options.onRevoked;
     this.#onSignInRequired = options.onSignInRequired;
+    this.#browserExit = options.browserExit;
     this.#onDeviceAsk = options.onDeviceAsk;
     this.#onDeviceAskClear = options.onDeviceAskClear;
     this.#runtimeVersion = options.runtimeVersion;
@@ -1272,6 +1280,7 @@ export class ReconnectingHostConnection {
       ...(!pendingStops && this.#machineBootId ? { machineBootId: this.#machineBootId } : {}),
       capabilities: [
         ...runnerCapabilities(harnessDrivers),
+        ...(this.#browserExit ? ["browser-exit-v1" as const] : []),
         ...(agents?.runFileOptions || agents?.runtime.homeFileOptions?.()
           ? [agentHomeFilesCapability, agentHomeTransferCapability]
           : []),
@@ -1986,6 +1995,14 @@ export class ReconnectingHostConnection {
       wakeActive();
     }
     const acceptsDeviceFacts = welcome.acceptsDeviceFacts === true;
+    const exit = welcome.acceptsBrowserExit ? this.#browserExit : undefined;
+    const exitFence = this.#fence.fence;
+    exit?.listen((report) => {
+      if (!this.#fence.accepts(exitFence)) return;
+      void sendWireMessage(socket, { ...exitFence, type: "runner.browser-exit", report }).catch(
+        () => undefined,
+      );
+    });
     const stopGrantsWatch =
       acceptsDeviceFacts && this.#computerUse
         ? this.#computerUse.onGrantsChanged(() => {
@@ -2028,6 +2045,9 @@ export class ReconnectingHostConnection {
         switch (message.type) {
           case "host.shell.probe-full-disk-access":
             this.#reportFullDiskAccess(socket, acceptsDeviceFacts);
+            break;
+          case "host.browser-exit":
+            exit?.control(message.control);
             break;
           case "host.device.ask":
             if (stoppedReplies) break;
@@ -2103,6 +2123,7 @@ export class ReconnectingHostConnection {
     } finally {
       clearWakeProbe();
       if (this.#wakeActiveConnection === wakeActive) this.#wakeActiveConnection = undefined;
+      exit?.listen(undefined);
       stopGrantsWatch?.();
       this.#clearDeviceAskPolling();
       this.#openDeviceAsks.clear();
@@ -2146,6 +2167,7 @@ type RunnerWorkMessage = Exclude<
       | "host.welcome"
       | "host.connection.lease-renewed"
       | "host.auxiliary.ticket"
+      | "host.browser-exit"
       | "host.device.ask"
       | "host.device.ask.clear"
       | "host.plugins.sync"

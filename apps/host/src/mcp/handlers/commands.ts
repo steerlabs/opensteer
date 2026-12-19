@@ -59,6 +59,7 @@ import { commandTitles } from "@opensteer/protocol/command-words";
 import { sql, type Kysely } from "kysely";
 import { z } from "zod";
 import { agentCommandDoor } from "../../commands/agent-door.js";
+import { homeOffersCommand } from "../../commands/owner-commands.js";
 import {
   agentCommandScope,
   dispatchCommand,
@@ -90,6 +91,7 @@ const notFound = () => new OpensteerError({ code: "not_found", message: commandN
 type OwnerRead<T> = (owner: UserId) => Promise<T>;
 export interface OwnerStateReads {
   machines: OwnerRead<{
+    browserExit?: z.output<(typeof hostApi)["machines.list"]["success"]>["browserExit"];
     machines: readonly { id: string; selfRunnerId?: string | null | undefined }[];
   }>;
   deviceApps: import("../../devices/device-service.js").DeviceService["deviceAppState"];
@@ -152,7 +154,9 @@ export class CommandTools {
     if (holder === "gone") return [];
     // The live mode, as admission reads it, never the one cached at sign-in.
     const { scope, mode } = holder;
+    const requests = this.#requests();
     return (Object.keys(commandTable) as CommandType[]).flatMap((type) => {
+      if (!homeOffersCommand(type, requests)) return [];
       const row = commandRow(type) as CommandRow;
       if (!commandListed(type, holder, caller.kind)) return [];
       const { answer } = commandMark(type, { scope, mode });
@@ -332,6 +336,7 @@ export class CommandTools {
       ...input.command,
       idempotencyKey: operationId(caller, operationKey, "opensteer_command"),
     } as unknown as HostApiCommand;
+    if (!homeOffersCommand(command.type, requests)) throw notFound();
     const door =
       caller.kind === "connection"
         ? this.#connectionDoor(caller, input.reason)
@@ -475,13 +480,14 @@ export class CommandTools {
         if (scope === "selected") throw notFound();
         return { area: input.area, view: await read(reads?.deviceApps) };
       case "devices": {
-        const { machines } = await read(reads?.machines);
+        const { machines, browserExit } = await read(reads?.machines);
         // Whether a task can start there, as `computerId` naming it is answered.
         const takesTasks = await this.#administration.takesTasks(caller);
         if (scope !== "selected" || grant?.scope !== "selected")
           return {
             area: input.area,
             view: {
+              ...(browserExit ? { browserExit } : {}),
               machines: machines.map((machine) => ({
                 ...machine,
                 canRunTasks: takesTasks(machine.selfRunnerId ?? machine.id),

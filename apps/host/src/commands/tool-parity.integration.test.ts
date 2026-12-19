@@ -229,6 +229,8 @@ const withoutTool: Readonly<Record<string, string>> = {
     "no legacy tool removes a plugin's cloud copy; the canonical command has no tool of the same shape",
   "agent.session.stop":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "device.exit.enable": "Native setup through the command door only.",
+  "browser.exit.set": "Browser-wide exit selection through the command door only.",
   "browser.pool.restart":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "browser.session.close":
