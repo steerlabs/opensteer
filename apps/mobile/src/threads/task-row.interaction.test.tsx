@@ -660,3 +660,28 @@ it("adds a phone interface's items after the row's own Done or Reopen, and holds
   await act(async () => button("Pin").click());
   expect(pin).toHaveBeenCalledOnce();
 });
+
+it("renders an unproven stop hold as a muted waiting caption instead of a failure alert", () => {
+  render(
+    <TaskRowView
+      hostClient={null}
+      live
+      onOpen={vi.fn()}
+      onSetDone={vi.fn()}
+      row={{
+        ...row(),
+        tone: "waiting",
+        failureCode: "execution_termination_unproven",
+        line: "Couldn’t confirm it stopped",
+        stopped: true,
+        quiet: true,
+      }}
+      rowWidth={320}
+      selected={false}
+      shelf="open"
+      time={null}
+    />,
+  );
+  expect(container.textContent).toContain("Couldn’t confirm it stopped");
+  expect(container.textContent).not.toContain("Couldn't finish");
+});

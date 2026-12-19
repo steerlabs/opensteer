@@ -48,6 +48,7 @@ import {
   taskGroupsMigrationName,
   usageLimitRecoveryMigrationName,
   messagePhaseMigrationName,
+  interruptedRunsNotNewsMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -373,6 +374,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: usageLimitRecoveryMigrationName, direction: "Up", status: "Success" },
     { migrationName: messagePhaseMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: interruptedRunsNotNewsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   const store = new PluginAgentStore(database);

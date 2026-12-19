@@ -114,32 +114,47 @@ test("a Run its owner stopped is never news; one the Host ended is", async () =>
         ).unreadTaskCount,
       };
     };
-    // The Host, an agent or a teammate cut it short: the owner hears of it.
-    expect(await stoppedBy("request-hold")).toEqual({ news: ended, unread: 1 });
-    expect(await stoppedBy("thread-agent")).toEqual({ news: ended, unread: 1 });
-    expect(await stoppedBy("team-cancel")).toEqual({ news: ended, unread: 1 });
-    // Ended before it started, it has nothing to show, whoever ended it.
-    await database
-      .updateTable("runs")
-      .set({ startedAt: null })
-      .where("id", "=", run.runId)
-      .execute();
+    // No interrupted Run is news, whoever ended it or whether it had started.
     expect(await stoppedBy("request-hold")).toEqual({ news: null, unread: 0 });
-    await database
-      .updateTable("runs")
-      .set({ startedAt: new Date("2000-01-01") })
-      .where("id", "=", run.runId)
-      .execute();
-    expect(await stoppedBy("request-hold")).toEqual({ news: ended, unread: 1 });
-    // The owner pressed Stop, from this computer or another: nothing to read.
+    expect(await stoppedBy("thread-agent")).toEqual({ news: null, unread: 0 });
+    expect(await stoppedBy("team-cancel")).toEqual({ news: null, unread: 0 });
     expect(await stoppedBy("user-session")).toEqual({ news: null, unread: 0 });
-    // A Run that ended by itself is news again.
+    // An unproven stop hold is not news either.
     await sql`delete from commands where run_id=${run.runId} and type='run.interrupt'`.execute(
       database,
     );
     await database
       .updateTable("runs")
-      .set({ status: "completed" })
+      .set({
+        status: "failed",
+        failure: {
+          code: "execution_termination_unproven",
+          message: "Could not confirm stop.",
+          retryable: false,
+          status: "failed",
+        },
+      })
+      .where("id", "=", run.runId)
+      .execute();
+    expect(await stoppedBy("request-hold")).toEqual({ news: null, unread: 0 });
+    // A genuine failure or completion is news.
+    await database
+      .updateTable("runs")
+      .set({
+        status: "failed",
+        failure: {
+          code: "provider_error",
+          message: "Provider failed.",
+          retryable: false,
+          status: "failed",
+        },
+      })
+      .where("id", "=", run.runId)
+      .execute();
+    expect(await stoppedBy("request-hold")).toEqual({ news: ended, unread: 1 });
+    await database
+      .updateTable("runs")
+      .set({ status: "completed", failure: null })
       .where("id", "=", run.runId)
       .execute();
     expect(await stoppedBy("request-hold")).toEqual({ news: ended, unread: 1 });

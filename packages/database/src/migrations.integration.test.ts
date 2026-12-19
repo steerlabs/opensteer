@@ -51,6 +51,7 @@ import {
   taskGroupOrderMigrationName,
   taskGroupPinsMigrationName,
   harnessAuthRefusalMigrationName,
+  interruptedRunsNotNewsMigrationName,
   waitingInputEditsMigrationName,
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -1867,7 +1868,7 @@ it("migrates baseline read positions, including the declared message-only and ne
     { name: "missing-marker", status: "completed", unread: true },
     { name: "read", status: "completed", marker: 1, unread: false },
     { name: "unread-failed", status: "failed", marker: 0, unread: true },
-    { name: "interrupted", status: "interrupted", unread: true },
+    { name: "interrupted", status: "interrupted", unread: false },
     { name: "newer-active", status: "completed", active: true, unread: false },
     { name: "blank-only", blank: true, unread: false },
     { name: "message-after-completion", status: "completed", afterCompletion: true, unread: false },
@@ -1928,7 +1929,9 @@ it("migrates baseline read positions, including the declared message-only and ne
     expect(row.unread, item.name).toBe(item.unread);
     if (item.marker !== undefined) expect(row.updatedAt).toEqual(updatedAt);
     if (item.status && !item.active && !item.future)
-      expect(row.lastVisitedAt).toEqual(new Date(completedAt.getTime() - (item.unread ? 1 : 0)));
+      expect(row.lastVisitedAt).toEqual(
+        new Date(completedAt.getTime() - (item.unread || item.status === "interrupted" ? 1 : 0)),
+      );
   }
   expect(
     (
@@ -3721,4 +3724,130 @@ it("lists every task where it showed, newest asked first, and orders the open li
   const after = await epoch();
   expect(after).toHaveLength(before.length);
   for (const [index, row] of after.entries()) expect(row.epoch).not.toBe(before[index]?.epoch);
+});
+
+it("clears stored completion news on interrupted and unproven runs while keeping genuine failures and direct messages (0224)", async () => {
+  await startBefore(interruptedRunsNotNewsMigrationName);
+  const person = await seedPersonalFixture(database, "/tmp/opensteer-interrupted-not-news");
+  const principal = await database
+    .selectFrom("principals")
+    .select("id")
+    .where("userId", "=", person.userId)
+    .executeTakeFirstOrThrow();
+  await sql`insert into harness_instances(id,environment_id,driver_kind,name,config,runtime_revision,state_kind,enabled,is_default,source_id)
+    values('harness_0223',${person.environmentId},'codex','Codex','{}',1,'isolated',true,true,'codex')`.execute(
+    database,
+  );
+  await sql`insert into causal_chains(id,max_delegations,max_autonomous_runs,used_delegations,used_autonomous_runs)
+    values('chain_0223',100,100,0,0)`.execute(database);
+
+  const completedAt = new Date("2026-11-10T12:00:00.000Z");
+  const directMessageAt = new Date("2026-11-10T12:05:00.000Z");
+  const cases = [
+    {
+      id: "thr_0223_interrupted",
+      runStatus: "interrupted",
+      failure: null,
+      directMessageAt: null,
+    },
+    {
+      id: "thr_0223_unproven",
+      runStatus: "failed",
+      failure: {
+        code: "execution_termination_unproven",
+        message: "Stopping could not be confirmed.",
+        retryable: false,
+        status: "failed",
+      },
+      directMessageAt: null,
+    },
+    {
+      id: "thr_0223_genuine_failure",
+      runStatus: "failed",
+      failure: {
+        code: "provider_error",
+        message: "Provider failed.",
+        retryable: false,
+        status: "failed",
+      },
+      directMessageAt: null,
+    },
+    {
+      id: "thr_0223_interrupted_with_dm",
+      runStatus: "interrupted",
+      failure: null,
+      directMessageAt,
+    },
+  ] as const;
+
+  for (const item of cases) {
+    const msgId = `msg_${item.id}`;
+    await sql`insert into threads(
+        id,lineage_root_thread_id,purpose,title,icon_source,color,environment_id,
+        harness_instance_id,model_selection,created_by,created_by_principal_id,
+        latest_run_completed_at,latest_direct_message_at
+      )
+      values(
+        ${item.id},${item.id},'task',${item.id},'provisional','blue',${person.environmentId},
+        'harness_0223','{}',${person.userId},${principal.id},
+        ${completedAt},${item.directMessageAt}
+      )`.execute(database);
+    await sql`insert into messages(id,thread_id,sequence,kind,actor_principal_id,author,content,created_at)
+      values(${msgId},${item.id},1,'user',${principal.id},'{"kind":"human"}','[{"type":"text","text":"Hi"}]',${completedAt})`.execute(
+      database,
+    );
+    await sql`insert into runs(
+        id,thread_id,environment_id,harness_instance_id,model_selection,requested_by,
+        actor_principal_id,authority_source,run_ordinal,seed_input_id,activation_input_id,
+        causal_chain_id,access_mode,status,failure,completed_at
+      )
+      values(
+        ${`run_${item.id}`},${item.id},${person.environmentId},'harness_0223','{}',${person.userId},
+        ${principal.id},'{}',0,${msgId},${msgId},
+        'chain_0223','full-access',${item.runStatus},${item.failure ? JSON.stringify(item.failure) : null}::jsonb,${completedAt}
+      )`.execute(database);
+  }
+  await sql`update client_sync_state set unread_task_count = 4`.execute(database);
+  const beforeSync = await database
+    .selectFrom("clientSyncState")
+    .select(["epoch", "unreadTaskCount"])
+    .executeTakeFirstOrThrow();
+
+  await migrateToLatest(database);
+
+  const threads = await database
+    .selectFrom("threads")
+    .select(["id", "latestRunCompletedAt", "latestDirectMessageAt"])
+    .where("id", "in", cases.map((item) => item.id) as never)
+    .orderBy("id")
+    .execute();
+  expect(threads).toEqual([
+    {
+      id: "thr_0223_genuine_failure",
+      latestRunCompletedAt: completedAt,
+      latestDirectMessageAt: null,
+    },
+    {
+      id: "thr_0223_interrupted",
+      latestRunCompletedAt: null,
+      latestDirectMessageAt: null,
+    },
+    {
+      id: "thr_0223_interrupted_with_dm",
+      latestRunCompletedAt: null,
+      latestDirectMessageAt: directMessageAt,
+    },
+    {
+      id: "thr_0223_unproven",
+      latestRunCompletedAt: null,
+      latestDirectMessageAt: null,
+    },
+  ]);
+
+  const afterSync = await database
+    .selectFrom("clientSyncState")
+    .select(["epoch", "unreadTaskCount"])
+    .executeTakeFirstOrThrow();
+  expect(afterSync.unreadTaskCount).toBe(2);
+  expect(afterSync.epoch).not.toBe(beforeSync.epoch);
 });

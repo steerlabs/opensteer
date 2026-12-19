@@ -981,6 +981,8 @@ describe("a task's turn", () => {
     );
     expect(unproven.label).toBe("Couldn’t confirm this stopped");
     expect(unproven.detail).toContain("may still be running on that device");
+    expect(unproven.icon).toBe("stop");
+    expect(unproven.marker).toBe("stopped");
 
     const retired = activityFeedPresentation(
       run({
@@ -992,6 +994,7 @@ describe("a task's turn", () => {
     expect(retired.detail).toContain(
       "end its shared engine to make sure another task had stopped; it will start again when work next needs it",
     );
+    expect(retired.icon).toBe("stop");
     expect(retired.marker).toBe("stopped");
 
     const stopped = activityFeedPresentation(run({ status: "interrupted" }));

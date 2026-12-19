@@ -138,17 +138,12 @@ describe("a Thread's activity on the web", () => {
 
       await act(async () => node.querySelector<HTMLButtonElement>(".conv-header__menu")!.click());
       const menuStop = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-        (button) => button.textContent === "Stop task…",
+        (button) => button.textContent === "Stop task",
       );
       expect(menuStop).toBeDefined();
       expect(document.querySelector(".conversation-menu .picker__info")).not.toBeNull();
       await act(async () => menuStop!.click());
-      expect(document.querySelector(".conversation-menu .picker__info, .task-switcher")).toBeNull();
-      const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-        (button) => button.textContent === "Stop task",
-      );
-      expect(confirm).toBeDefined();
-      await act(async () => confirm!.click());
+      expect(document.querySelector(".conversation-menu__confirm")).toBeNull();
       expect(stopTask.mock.calls).toEqual([[thread.id], [thread.id]]);
       expect(stopRun).not.toHaveBeenCalled();
     },

@@ -130,7 +130,10 @@ it("uses live work first, then the task status, without adding stalled children 
     [entry(4, "Idle parent", "idle", 4, 4), stalled],
     [entry(5, "Live children", "waiting", 5, 5), live],
   ] as const;
-  const source = snapshot(rows.map(([row, work]) => ({ ...row, thread: { ...row.thread, work } })));
+  const source = snapshot(
+    rows.map(([row, work]) => ({ ...row, thread: { ...row.thread, work } })),
+    { unread: [1] },
+  );
   const list = taskList(source);
   expect(list.open.map(({ title, tone }) => [title, tone])).toEqual([
     ["Failed parent", "failed"],
@@ -808,7 +811,7 @@ describe("taskWaitingReason", () => {
     client.dispose();
   });
 
-  it("shows Couldn’t confirm it stopped instead of Couldn’t finish for unproven stops", () => {
+  it("shows Couldn’t confirm it stopped as a neutral waiting hold instead of a red failure", () => {
     const unprovenRow = taskList(
       snapshot([
         {
@@ -819,10 +822,120 @@ describe("taskWaitingReason", () => {
         },
       ]),
     ).open[0]!;
+    expect(unprovenRow.tone).toBe("waiting");
+    expect(unprovenRow.stopped).toBe(true);
+    expect(unprovenRow.failureCode).toBe("execution_termination_unproven");
     expect(unprovenRow.line).toBe("Couldn’t confirm it stopped");
     expect(unprovenRow.line).not.toContain("Couldn’t finish");
-    expect(taskRowLabel(unprovenRow)).toContain("couldn’t confirm it stopped");
-    expect(taskRowLabel(unprovenRow)).not.toContain("couldn’t finish");
+    expect(taskRowLabel(unprovenRow)).toBe("Unconfirmed stop task: Couldn’t confirm it stopped");
+    expect(taskRowLabel(unprovenRow).toLowerCase()).not.toContain("couldn’t finish");
+  });
+
+  it("dismisses a genuine failure badge once visited and does not resurrect it on direct messages", () => {
+    const failedEntry: TaskEntry = {
+      ...entry(101, "Broken task", "failed", 1, 1, {
+        failure: "Provider error",
+        lastReply: "Checked the logs.",
+      }),
+      failureCode: "provider_error",
+    };
+    const unseen = taskList(snapshot([failedEntry], { unread: [101] })).open[0]!;
+    expect(unseen).toMatchObject({
+      tone: "failed",
+      failureCode: "provider_error",
+      line: "Provider error",
+      unread: true,
+      quiet: false,
+    });
+
+    const seen = taskList(snapshot([failedEntry])).open[0]!;
+    expect(seen).toMatchObject({
+      tone: "finished",
+      line: "Checked the logs.",
+      unread: false,
+      stopped: true,
+      quiet: true,
+    });
+    expect(seen.failureCode).toBeUndefined();
+
+    const withDirectMessage = snapshot([failedEntry]);
+    const dmEntry = withDirectMessage.tasks!.entries[0]!;
+    const afterDirectMessage = taskList({
+      ...withDirectMessage,
+      tasks: {
+        ...withDirectMessage.tasks!,
+        entries: [
+          {
+            ...dmEntry,
+            thread: {
+              ...dmEntry.thread,
+              latestDirectMessageAt: "2026-01-03T00:00:00.000Z",
+            },
+          },
+        ],
+      },
+    }).open[0]!;
+    expect(afterDirectMessage).toMatchObject({
+      tone: "finished",
+      unread: true,
+      stopped: true,
+      quiet: false,
+    });
+    expect(afterDirectMessage.failureCode).toBeUndefined();
+  });
+
+  it("settles a stopped parent with only stalled children quietly", () => {
+    const stalled = { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, stalled: 1 } };
+    const stoppedParent = entry(102, "Stopped parent", "idle", 2, 2, { lastReply: "Paused." });
+    const unpausedParent = entry(103, "Waiting parent", "idle", 1, 1);
+    const list = taskList(
+      snapshot([
+        {
+          ...stoppedParent,
+          thread: { ...stoppedParent.thread, inputQueuePaused: true, work: stalled },
+        },
+        {
+          ...unpausedParent,
+          thread: { ...unpausedParent.thread, inputQueuePaused: false, work: stalled },
+        },
+      ]),
+    );
+    expect(list.open.find((row) => row.title === "Stopped parent")).toMatchObject({
+      tone: "finished",
+      stopped: true,
+      quiet: true,
+      workLine: null,
+      line: "Paused.",
+    });
+    expect(list.open.find((row) => row.title === "Waiting parent")).toMatchObject({
+      tone: "waiting",
+      stopped: false,
+      workLine: "1 task stopped",
+    });
+  });
+
+  it("shows a queued task held behind previous-stop-unconfirmed as waiting, not working", () => {
+    const heldEntry = entry(104, "Held follow-up", "running", 1, 1);
+    const list = taskList(
+      snapshot([
+        {
+          ...heldEntry,
+          thread: {
+            ...heldEntry.thread,
+            runQueued: true,
+            runStartHoldReason: "previous-stop-unconfirmed",
+          },
+        },
+      ]),
+    );
+    expect(list.running).toBe(0);
+    expect(list.open[0]).toMatchObject({
+      title: "Held follow-up",
+      tone: "waiting",
+      failureCode: "execution_termination_unproven",
+      stopped: false,
+    });
+    expect(list.open[0]!.line.toLowerCase()).toContain("couldn’t confirm");
   });
 
   it("says when a task stopped by a usage limit can go on", () => {

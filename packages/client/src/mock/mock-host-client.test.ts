@@ -18,7 +18,11 @@ import {
   BrowserSessionIdSchema,
   createId,
   DEFAULT_THREAD_ACCESS_MODE,
+  EnvironmentIdSchema,
+  HarnessInstanceIdSchema,
   ModelSelectionSchema,
+  ThreadIdSchema,
+  ThreadSchema,
   type ThreadAccessMode,
   type PlaceContentPart,
 } from "@opensteer/core";
@@ -28,6 +32,7 @@ import { threadStopTarget } from "../host/thread-activity.js";
 import { isThreadUnread } from "../host/thread-unread.js";
 import { defaultThreadPlacement, threadPlacementOptions } from "../host/thread-placement.js";
 import { mockAgentOperationRequestId, mockAgentWorkAgents } from "./mock-agent-work.js";
+import { mockScopedShell } from "./mock-scoped-personal.js";
 import { placeList } from "../host/places.js";
 import { MockHostClient, mockPasswordSignInRequest } from "./mock-host-client.js";
 
@@ -1422,5 +1427,50 @@ it("projects each screen preview as its own Device and preserves both existing p
     } finally {
       client.dispose();
     }
+  }
+});
+
+it("preserves failureCode on task entries through mockScopedShell", () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  try {
+    const snap = client.getSnapshot();
+    const target = snap.tasks!.entries[0]!;
+    const shell = mockScopedShell(
+      {
+        ...snap,
+        activeTasks: [],
+        tasks: {
+          ...snap.tasks!,
+          entries: [
+            {
+              ...target,
+              failure: "Stopping could not be confirmed.",
+              failureCode: "execution_termination_unproven",
+              thread: { ...target.thread, status: "failed" },
+            },
+          ],
+        },
+      },
+      (summary) =>
+        ThreadSchema.parse({
+          ...summary,
+          archivedAt: null,
+          channelBinding: null,
+          createdBy: snap.user!.id,
+          environmentId: EnvironmentIdSchema.parse(summary.environmentId),
+          harnessInstanceId: HarnessInstanceIdSchema.parse(summary.harnessInstanceId),
+          lineageRootThreadId: ThreadIdSchema.parse(summary.id),
+          modelSelection: ModelSelectionSchema.parse({
+            modelId: "gpt-5",
+            options: {},
+            providerId: "openai",
+          }),
+          workspaceId: "ws_mock",
+        }),
+    );
+    const task = shell.tasks.find((row) => row.id === target.thread.id);
+    expect(task?.failureCode).toBe("execution_termination_unproven");
+  } finally {
+    client.dispose();
   }
 });
