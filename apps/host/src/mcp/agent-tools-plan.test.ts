@@ -1,6 +1,22 @@
+import { createHash } from "node:crypto";
+import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import { expect, it, vi } from "vitest";
+import {
+  agentToolAnnotations,
+  agentTools,
+  toolsFor,
+  type AnyAgentToolSpec,
+  type RunToolCapabilities,
+} from "@opensteer/agent-tools";
+import {
+  type AgentGrant,
+  type BrowserProfileId,
+  createId,
+  TaskPurposeSchema,
+  ThreadAccessModeSchema,
+} from "@opensteer/core";
 import { RunAgentToolsPlanSchema } from "@opensteer/protocol";
-import { agentToolsPlanForRun } from "../agents/agent-tools-plan.js";
+import { advertisedToolInputSchema, agentToolsPlanForRun } from "../agents/agent-tools-plan.js";
 import { runToolCapabilitiesFor } from "../agents/browser-capability.js";
 it("keeps the plan stable across tasks and invalidates a warm plan when instructions or inventory change", () => {
   const input = {
@@ -75,24 +91,138 @@ it("keeps Voice's task tools while separating live speech from written follow-up
   expect(followUp.toolsRevision).not.toBe(live.toolsRevision);
 });
 
+const { advertisedJsonSchema: actualAdvertisedJsonSchema } = await vi.importActual<
+  typeof import("@opensteer/shared/advertisedJsonSchema")
+>("@opensteer/shared/advertisedJsonSchema");
 vi.mock("@opensteer/shared/advertisedJsonSchema", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@opensteer/shared/advertisedJsonSchema")>();
   return { ...actual, advertisedJsonSchema: vi.fn(actual.advertisedJsonSchema) };
 });
 
 it("revises a warm plan when the schema engines see changes", async () => {
-  const { advertisedJsonSchema } = await import("@opensteer/shared/advertisedJsonSchema");
   const input = {
     capabilities: { tabs: true, pages: true, computerUse: true, apps: true },
     purpose: "task" as const,
     accessMode: "auto" as const,
   };
   const before = agentToolsPlanForRun(input);
+  // Advertised schemas are derived once per process, so a schema change arrives as new code:
+  // a fresh module whose derivation yields a different schema must revise the plan.
+  vi.resetModules();
+  const { advertisedJsonSchema } = await import("@opensteer/shared/advertisedJsonSchema");
   vi.mocked(advertisedJsonSchema).mockReturnValueOnce({
     type: "object",
     properties: { added: { type: "string" } },
   });
-  expect(agentToolsPlanForRun(input).toolsRevision).not.toBe(before.toolsRevision);
+  const changed = await import("../agents/agent-tools-plan.js");
+  expect(changed.agentToolsPlanForRun(input).toolsRevision).not.toBe(before.toolsRevision);
+  vi.resetModules();
+  const unchanged = await import("../agents/agent-tools-plan.js");
+  expect(unchanged.agentToolsPlanForRun(input).toolsRevision).toBe(before.toolsRevision);
+});
+
+/** The derivation as it was before schemas were kept per source object; the revision must not move. */
+function uncachedInputSchema(tool: AnyAgentToolSpec): Record<string, unknown> {
+  if (tool.advertisedInputSchema) return actualAdvertisedJsonSchema(tool.advertisedInputSchema);
+  const schema = actualAdvertisedJsonSchema(
+    toJsonSchemaCompat(tool.input, { strictUnions: true, pipeStrategy: "input" }),
+  );
+  const properties = schema.properties;
+  if (properties && typeof properties === "object" && "operationId" in properties) {
+    const { operationId: _operationId, ...remaining } = properties;
+    return { ...schema, properties: remaining };
+  }
+  return schema;
+}
+
+it("hashes exactly the revision the uncached derivation hashed, for every tool set a Run can get", () => {
+  const capabilityKeys = ["tabs", "pages", "computerUse", "apps"] as const;
+  const grants: (AgentGrant | undefined)[] = [
+    undefined,
+    { scope: "everything" },
+    { scope: "selected", tasks: true, resources: [] },
+    {
+      scope: "selected",
+      tasks: false,
+      resources: [
+        { kind: "browser-profile", profileId: createId("browserProfile") as BrowserProfileId },
+      ],
+    },
+  ];
+  const seen = new Set<string>();
+  let compared = 0;
+  // The uncached derivation is deterministic per tool; derive each once so the matrix stays fast.
+  const derived = new Map<AnyAgentToolSpec, Record<string, unknown>>();
+  const expectedSchema = (tool: AnyAgentToolSpec) => {
+    let schema = derived.get(tool);
+    if (!schema) derived.set(tool, (schema = uncachedInputSchema(tool)));
+    return schema;
+  };
+  for (let bits = 0; bits < 16; bits++)
+    for (const purpose of TaskPurposeSchema.options)
+      for (const accessMode of ThreadAccessModeSchema.options)
+        for (const personalContext of [true, false])
+          for (const grant of grants)
+            for (const toolExposure of [undefined, "deferred-proxy" as const]) {
+              const capabilities = Object.fromEntries(
+                capabilityKeys.map((key, index) => [key, (bits & (1 << index)) !== 0]),
+              ) as unknown as RunToolCapabilities;
+              const input = {
+                capabilities,
+                purpose,
+                accessMode,
+                personalContext,
+                voiceCall: purpose === "voice",
+                ...(grant ? { grant } : {}),
+                ...(toolExposure ? { toolExposure } : {}),
+              };
+              const plan = agentToolsPlanForRun(input);
+              const runTools = toolsFor({
+                kind: "run",
+                ...(grant ? { grant } : {}),
+                capabilities,
+                accessMode,
+                personalContext,
+              });
+              const expected = createHash("sha256")
+                .update(
+                  JSON.stringify({
+                    catalog: runTools.map((tool) => ({
+                      name: tool.name,
+                      description: tool.description,
+                      annotations: agentToolAnnotations(tool),
+                      input: expectedSchema(tool),
+                    })),
+                    instructions: plan.instructions,
+                    skills: plan.skills,
+                    capabilities,
+                    ...(toolExposure ? { toolExposure } : {}),
+                  }),
+                )
+                .digest("hex");
+              expect(plan.toolsRevision).toBe(expected);
+              seen.add(runTools.map(({ name }) => name).join(","));
+              compared++;
+            }
+  // Filtered subsets, not one inventory: the matrix reaches many distinct tool sets.
+  expect(compared).toBe(16 * 3 * 4 * 2 * 4 * 2);
+  expect(seen.size).toBeGreaterThan(20);
+});
+
+it("gives every caller its own copy of the schema and keeps the shared one unwritable", () => {
+  for (const tool of agentTools) {
+    const first = advertisedToolInputSchema(tool);
+    const second = advertisedToolInputSchema(tool);
+    expect(JSON.stringify(first)).toBe(JSON.stringify(uncachedInputSchema(tool)));
+    expect(second).toEqual(first);
+    expect(second).not.toBe(first);
+    expect(Object.isFrozen(first)).toBe(false);
+    // A caller's write stays in its copy.
+    (first as { type?: unknown }).type = "changed";
+    expect(advertisedToolInputSchema(tool)).toEqual(second);
+  }
+  // Tool specs are frozen constants: no code can swap a tool's schema after first use.
+  for (const tool of agentTools) expect(Object.isFrozen(tool)).toBe(true);
 });
 
 it("filters capability tools and invalidates a plan when driver reach changes", () => {
