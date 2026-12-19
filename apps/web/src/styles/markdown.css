@@ -276,8 +276,8 @@
 .transcript-media__actions {
   display: flex;
   justify-content: end;
-  gap: var(--space-3);
-  padding-inline: var(--space-3);
+  gap: var(--space-8);
+  padding-inline: var(--space-8);
 }
 .transcript-media__actions button,
 .external-image {

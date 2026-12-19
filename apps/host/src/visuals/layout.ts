@@ -1,12 +1,15 @@
 // Adapted from T3 Code, MIT, Copyright (c) 2026 T3 Tools Inc. See THIRD_PARTY_NOTICES.md.
 export function htmlRenderFileName(title: string) {
-  const name = title
+  const clean = title
     .replace(/[\\/:*?"<>|\p{Cc}]+/gu, " ")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 120)
-    .replace(/\p{Surrogate}$/u, "")
     .trim();
+  let name = "";
+  for (const point of clean) {
+    if (Buffer.byteLength(name + point + ".html") > 255) break;
+    name += point;
+  }
+  name = name.trimEnd();
   return `${name || "Page"}.html`;
 }
 

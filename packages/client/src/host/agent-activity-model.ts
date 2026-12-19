@@ -3127,6 +3127,8 @@ const homeSteps = new Map<string, HomeStep>([
   ["app_start", said(["Starting an app", "Started an app"], "share")],
   ["app_stop", said(["Stopping an app", "Stopped an app"], "share")],
   ["app_delete", said(["Deleting an app", "Deleted an app"], "share")],
+  ["html_preview", said(["Previewing a visual", "Previewed a visual"], "share")],
+  ["html_render", said(["Showing a visual", "Showed a visual"], "share")],
   ["send_to_person", said(["Sending a message", "Sent a message"], "share")],
   ["show_to_person", said(["Sending to your screen", "Sent to your screen"], "share")],
   // Saved task history still holds calls made under these earlier names.

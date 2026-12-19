@@ -135,11 +135,15 @@ vi.mock("../ui/copy-mark.js", () => ({
     <button aria-label={props.accessibilityLabel} data-copies={props.text} />
   ),
 }));
-vi.mock("../ui/primitives.js", () => ({ monoFontFamily: "Menlo" }));
+vi.mock("../ui/primitives.js", () => ({
+  monoFontFamily: "Menlo",
+  AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+}));
 const webView = vi.hoisted(() =>
   vi.fn(
     (_view: {
       javaScriptEnabled: boolean;
+      onMessage: (event: { nativeEvent: { data: string } }) => void;
       source: { html?: string };
       onShouldStartLoadWithRequest: (input: { url: string }) => boolean;
     }) => null,
@@ -424,7 +428,7 @@ describe("Links an agent wrote, on a phone", () => {
     );
     act(() => linkIn(words)?.click());
     expect(linking.openURL).toHaveBeenCalledWith("https://a.co/x");
-    expect(words.textContent).toContain("Load a chart from a.co");
+    expect(words.textContent?.replace(/[\u2060\u200b]/gu, "")).toContain("Load a chart from a.co");
   });
 
   it.each([
@@ -446,7 +450,7 @@ describe("Links an agent wrote, on a phone", () => {
       </TranscriptImageContext>,
     );
     expect(words.querySelector("img")).toBeNull();
-    expect(words.textContent).toBe("Load a chart from a.co");
+    expect(words.textContent?.replace(/[\u2060\u200b]/gu, "")).toBe("Load a chart from a.co");
   });
 });
 
@@ -754,6 +758,21 @@ it.each(["ios", "android"] as const)(
       expect(
         visual?.onShouldStartLoadWithRequest({ url: "https://home.invalid/media/token/file" }),
       ).toBe(true);
+      linking.openURL.mockClear();
+      const sendLink = (url: string) =>
+        visual?.onMessage({ nativeEvent: { data: JSON.stringify({ type: "visual-link", url }) } });
+      act(() => {
+        sendLink("file:///ignored");
+      });
+      expect(container.querySelector('[data-role="link"]')).toBeNull();
+      act(() => {
+        sendLink("https://example.invalid/report");
+      });
+      expect(linking.openURL).not.toHaveBeenCalled();
+      const confirm = container.querySelector<HTMLElement>('[data-role="link"]');
+      expect(confirm?.textContent).toContain("Open ");
+      act(() => confirm!.click());
+      expect(linking.openURL).toHaveBeenCalledWith("https://example.invalid/report");
       const audio = views.find((view) => !view.javaScriptEnabled);
       expect(audio?.source.html).toContain("<audio playsinline controls");
     } finally {
