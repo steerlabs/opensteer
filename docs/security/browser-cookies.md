@@ -34,7 +34,18 @@ No other Account or portal page reads with `fetch`. A new page script that does 
 
 Use `writeCookies` from `@opensteer/shared/browserCookies` for Fetch headers, RPC and Fastify. Use `cookieHeaders` for an app proxy's raw response or upgrade. The writer rejects Domain attributes and ambiguous fields. Every HTTPS cookie needs a literal `__Host-` prefix, Secure and a single root path. The Fastify response hook also checks the configured transport. The provider's named logout confirmation is normalized to a root path before validation. Plain HTTP development names remain available. Keep private cookies HttpOnly.
 
-Run `pnpm check:browser-boundary`. Root build and lint include this check. It checks Fastify construction, common HTTP listener imports, literal cookie writes, browser cookie APIs, literal Domain attributes and cross-domain analytics configuration in the service, identity, shared, marketing and web source trees. Its negative fixtures run before the source check. It is a source convention check. It cannot inspect opaque generated code, dynamically constructed header names, arbitrary raw socket bytes, dependency internals, reverse proxies or scripts injected by a hosting platform. Keep any new transport or analytics library under review.
+Run `pnpm check:browser-boundary`. Root build and lint include this check. It reads the service, identity, shared, marketing and web source trees. It refuses:
+
+- a Fastify server not wrapped at construction;
+- Fastify loaded any other way (`import()`, `require`, a `createRequire` require, a re-export);
+- an HTTP listener from `node:http`, `node:https` or `node:http2` through any kind of import;
+- a raw listener for `request`, `checkContinue` or `checkExpectation` on a server;
+- a read of `rawHeaders` outside the one reviewed reader;
+- literal cookie writes, browser cookie APIs, literal Domain attributes and cross-domain analytics configuration.
+
+Its negative fixtures run before the source check.
+
+The script guards against known ways round the policy. It is not a proof. It reads source text, so it cannot see opaque generated code, dynamically built names, arbitrary raw socket bytes, dependency internals, reverse proxies or scripts injected by a hosting platform. WebSocket `upgrade` handlers on the Home's server receive the raw request outside Fastify. They keep their own authentication, and this check does not cover them. When someone finds a new way round, add it as a fixture and a rule. Keep any new transport or analytics library under review.
 
 ## Account rollout
 

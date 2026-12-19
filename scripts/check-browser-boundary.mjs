@@ -10,6 +10,13 @@ const roots = new Map([
   ["apps/host/src/server.ts", "homeCookiePolicy"],
   ["apps/control-plane/src/server/server.ts", "accountCookiePolicy"],
 ]);
+// The one reviewed reader of raw request fields. It counts Authorization and Origin, and the
+// gate has already removed what it withheld from that list.
+const rawHeaderReaders = new Set(["apps/host/src/identity/request-credential-headers.ts"]);
+const listenerMethods = ["on", "once", "addListener", "prependListener", "prependOnceListener"];
+// Each of these events hands a listener the raw request, before any Fastify hook.
+const requestEvents = ["request", "checkContinue", "checkExpectation"];
+const fastifyModule = (name) => name === "fastify" || name?.startsWith("fastify/");
 const scopes = [
   "apps/host/src",
   "apps/control-plane/src",
@@ -34,7 +41,12 @@ function sourceFiles(dir) {
 
 export function checkSource(path, source, expectedPolicy) {
   const errors = [];
-  if (!expectedPolicy && !/fastify|(?:node:)?https?2?["']|cookie|domain\s*=|posthog/iu.test(source))
+  if (
+    !expectedPolicy &&
+    !/fastify|(?:node:)?https?2?["']|cookie|domain\s*=|posthog|rawHeaders|["'](?:request|checkContinue|checkExpectation)["']/iu.test(
+      source,
+    )
+  )
     return errors;
   // Inline script in marketing pages and HTML response templates never goes through an
   // import. Keep it out of the cookie and analytics business as well.
@@ -51,6 +63,8 @@ export function checkSource(path, source, expectedPolicy) {
       `${path}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1} ${message}`,
     );
   let servers = 0;
+  // Default and namespace imports of the HTTP modules, by local name.
+  const httpModules = new Set();
   const text = (node) => node?.getText(file);
   const mutable = (node) =>
     ts.isBinaryExpression(node.parent) &&
@@ -88,7 +102,47 @@ export function checkSource(path, source, expectedPolicy) {
         )
       )
         fail(node, "Use the existing browser server");
+      if (/^(?:node:)?https?2?$/u.test(name)) {
+        if (node.importClause?.name) httpModules.add(node.importClause.name.text);
+        if (bindings && ts.isNamespaceImport(bindings)) httpModules.add(bindings.name.text);
+      }
     }
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      httpModules.has(node.expression.text) &&
+      ["createServer", "createSecureServer", "Server", "Http2ServerRequest"].includes(
+        node.name.text,
+      )
+    )
+      fail(node, "Use the existing browser server");
+    if (
+      ts.isExportDeclaration(node) &&
+      !node.isTypeOnly &&
+      node.moduleSpecifier &&
+      fastifyModule(node.moduleSpecifier.text) &&
+      (!node.exportClause ||
+        !ts.isNamedExports(node.exportClause) ||
+        node.exportClause.elements.some((item) => !item.isTypeOnly))
+    )
+      fail(node, "Use the existing browser server");
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      listenerMethods.includes(node.expression.name.text) &&
+      node.arguments[0] &&
+      ts.isStringLiteralLike(node.arguments[0]) &&
+      requestEvents.includes(node.arguments[0].text)
+    )
+      fail(node, "Answer browser requests through Fastify, after the cookie policy");
+    if (
+      ((ts.isPropertyAccessExpression(node) && node.name.text === "rawHeaders") ||
+        (ts.isElementAccessExpression(node) &&
+          ts.isStringLiteralLike(node.argumentExpression) &&
+          node.argumentExpression.text === "rawHeaders")) &&
+      !rawHeaderReaders.has(path)
+    )
+      fail(node, "Read request fields through request.headers, after the cookie policy");
     if (ts.isIdentifier(node) && node.text === "Fastify" && !ts.isImportClause(node.parent)) {
       const call = node.parent;
       const outer = call.parent;
@@ -104,11 +158,12 @@ export function checkSource(path, source, expectedPolicy) {
         fail(node, "Wrap Fastify at construction with the service cookie policy");
       servers++;
     }
+    // Any loader: import(), require(), a require made by createRequire, or a wrapper.
     if (
       ts.isCallExpression(node) &&
-      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        text(node.expression) === "require") &&
-      node.arguments[0]?.text === "fastify"
+      node.arguments[0] &&
+      ts.isStringLiteralLike(node.arguments[0]) &&
+      fastifyModule(node.arguments[0].text)
     )
       fail(node, "Use the existing browser server");
     if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
