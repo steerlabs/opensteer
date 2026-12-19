@@ -1110,6 +1110,7 @@ export async function createHostRuntime(
       onSessionEnded: (sessionId) => {
         realtime.closeSession(sessionId);
         closeBrowserSession(sessionId);
+        hostedHome?.wake();
       },
       ...(localSetupToken
         ? {

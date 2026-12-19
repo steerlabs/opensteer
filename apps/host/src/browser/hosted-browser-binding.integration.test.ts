@@ -410,6 +410,139 @@ it("gives a fresh bridge its own context and disposes only that context on loss 
   ]);
 });
 
+async function signedInHome() {
+  const f = await hostedFixture();
+  const { catalog } = f;
+  const id = createId("authSession"),
+    now = new Date(),
+    expiresAt = new Date(+now + 60000);
+  const db = catalog.store.database;
+  await db
+    .insertInto("authSessions")
+    .values({
+      id,
+      userId: catalog.ownerId,
+      token: crypto.randomUUID(),
+      deviceLabel: "Test",
+      expiresAt,
+      absoluteExpiresAt: new Date(+now + 120000),
+      ipAddress: null,
+      userAgent: null,
+      createdAt: now,
+      lastSeenAt: now,
+      updatedAt: now,
+    })
+    .execute();
+  const account = new HostedAccount(catalog.store, new URL("https://account.test"), vi.fn());
+  const call = vi
+    .spyOn(account, "call")
+    .mockImplementation(async (action) =>
+      action === "end" ? { queued: true } : { url: "https://browser.example.test/" },
+    );
+  const home = new HostedHome(catalog, account);
+  return {
+    db,
+    id,
+    expiresAt,
+    home,
+    call,
+    open: () => home.open(catalog.ownerId, id, { watch: false, browserId: catalog.browserId }),
+    close: async () => {
+      home.close();
+      await f.close();
+    },
+  };
+}
+
+it("does not end a signed-in person's session when only the saved browser expiry is stale", async () => {
+  const f = await signedInHome();
+  try {
+    await f.db
+      .insertInto("hostedBrowserSessions")
+      .values({ sessionId: f.id, expiresAt: new Date(0) })
+      .execute();
+    await f.home.endAgents();
+    expect(
+      f.call.mock.calls.filter(([action]) => action === "end").map(([, body]) => body),
+    ).toEqual([{ deviceSessionId: null }]);
+    expect(
+      await f.db
+        .selectFrom("hostedBrowserSessions")
+        .select("expiresAt")
+        .where("sessionId", "=", f.id)
+        .executeTakeFirst(),
+    ).toEqual({ expiresAt: f.expiresAt });
+  } finally {
+    await f.close();
+  }
+});
+it("only acknowledges the exact end delivered before a later write", async () => {
+  const f = await signedInHome();
+  try {
+    const later = new Date(Date.now() + 90000);
+    f.call.mockImplementationOnce(async () => {
+      await f.db
+        .updateTable("hostedBrowserSessions")
+        .set({ expiresAt: later })
+        .where("sessionId", "=", "agent")
+        .execute();
+      return { queued: true };
+    });
+    await f.home.endAgents();
+    expect(
+      await f.db
+        .selectFrom("hostedBrowserSessions")
+        .select("expiresAt")
+        .where("sessionId", "=", "agent")
+        .executeTakeFirst(),
+    ).toEqual({ expiresAt: later });
+  } finally {
+    await f.close();
+  }
+});
+it("wakes an empty outbox on open and observes direct session deletion", async () => {
+  const f = await signedInHome();
+  const scheduled = vi.spyOn(globalThis, "setTimeout");
+  try {
+    await vi.waitFor(() => expect(scheduled).toHaveBeenCalledWith(expect.any(Function), 30_000), {
+      timeout: 4000,
+    });
+    scheduled.mockClear();
+    await f.open();
+    expect(scheduled).toHaveBeenCalledWith(expect.any(Function), 1000);
+    await f.db.deleteFrom("authSessions").where("id", "=", f.id).execute();
+    await vi.waitFor(
+      () =>
+        expect(f.call).toHaveBeenCalledWith(
+          "end",
+          { deviceSessionId: f.id },
+          expect.any(AbortSignal),
+        ),
+      { timeout: 4000 },
+    );
+  } finally {
+    scheduled.mockRestore();
+    await f.close();
+  }
+});
+it("keeps a real wait distinct from unavailable or incompatible Account replies", async () => {
+  const f = await signedInHome();
+  try {
+    f.call
+      .mockResolvedValueOnce({ waiting: "opening" })
+      .mockResolvedValueOnce({ unexpected: true })
+      .mockRejectedValueOnce(new Error("transport failed"));
+    expect(await f.open()).toEqual({ waiting: "opening" });
+    await expect(f.open()).rejects.toMatchObject({
+      message: expect.stringMatching(/reply|response|incompatible/i),
+    });
+    await expect(f.open()).rejects.toMatchObject({ code: "runner_offline" });
+    expect(f.call).toHaveBeenCalledTimes(3);
+  } finally {
+    await f.close();
+  }
+});
+
 describeStore("Hosted Home", (it) => {
   it("opens a hosted profile and a separate watch session without attaching a runner runtime", async ({
     storeFixture,

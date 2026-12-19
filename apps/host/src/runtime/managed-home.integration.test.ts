@@ -823,6 +823,46 @@ it.each([true, false])(
           await reboot.close();
         }
 
+        // The placement probe runs ahead of listen. A silent Account must
+        // not hold startup to the longer interactive browser-open deadline.
+        const deadlines = vi.spyOn(AbortSignal, "timeout");
+        let placementLimit: number | undefined;
+        let timedOut = false;
+        try {
+          const recovered = await createHostRuntime(config, {
+            personalAccountGrantFetch: accountFetch,
+            accountDirectoryFetch: account,
+            accountControlFetch: async (url, init) => {
+              if (!String(url).endsWith("/browser/placement")) return hostedFetch(url, init);
+              const signal = init?.signal;
+              if (!signal) throw Error("Missing placement deadline");
+              placementLimit = deadlines.mock.calls.find(
+                (_, i) => deadlines.mock.results[i]?.value === signal,
+              )?.[0];
+              return new Promise<Response>((_, reject) => {
+                signal.addEventListener(
+                  "abort",
+                  () => {
+                    timedOut = true;
+                    reject(signal.reason);
+                  },
+                  { once: true },
+                );
+              });
+            },
+          });
+          try {
+            expect(timedOut).toBe(true);
+            expect(placementLimit).toBe(2000);
+            if (recovered.kind !== "personal") throw Error("Expected a personal Home");
+            expect(recovered.browser.hosted?.catalog.browserId).toBe("one");
+          } finally {
+            await recovered.close();
+          }
+        } finally {
+          deadlines.mockRestore();
+        }
+
         return;
       }
       const runnerId = linux.fence.runnerId;
