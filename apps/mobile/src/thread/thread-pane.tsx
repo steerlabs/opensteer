@@ -29,6 +29,7 @@ import {
   conversationTurnRevealing,
   executionComputerForEnvironment,
   groupTranscriptEntries,
+  sameTranscriptGroup,
   isPlacementPending,
   passwordsSetupOffer,
   incomingTranscriptMessages,
@@ -826,11 +827,12 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const grouped = useMemo(
     () =>
       groupTranscriptEntries(conversation, {
+        task: !conversational,
         inputQueuePaused,
         startHold,
         assignments: snapshot.assignments,
       }),
-    [conversation, inputQueuePaused, startHold, snapshot.assignments],
+    [conversation, conversational, inputQueuePaused, startHold, snapshot.assignments],
   );
   // `groupTranscriptEntries` builds every group afresh, so one streamed delta
   // hands back a hundred new objects for a hundred rows that did not change. An
@@ -1410,7 +1412,10 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     // inside that row, so rows stay one to one with the groups links count.
     const lastTurn = new Map<string, number>();
     drawn.forEach(({ group }, index) => {
-      if (group.kind === "turn" && group.turn.runId !== null) lastTurn.set(group.turn.runId, index);
+      if (group.kind !== "turn") return;
+      if (group.turn.runId !== null) lastTurn.set(group.turn.runId, index);
+      for (const run of group.turn.responseRuns ?? [])
+        if (run.runId) lastTurn.set(run.runId, index);
     });
     const endings = new Map<number, TaskOutcome>();
     for (const [runId, outcome] of outcomes) {
@@ -2426,40 +2431,8 @@ function reuseUnchangedGroups(
   const held = new Map(previous.map((group) => [group.key, group]));
   return next.map((group) => {
     const prior = held.get(group.key);
-    return prior !== undefined && sameGroup(prior, group) ? prior : group;
+    return prior !== undefined && sameTranscriptGroup(prior, group) ? prior : group;
   });
-}
-
-function sameGroup(left: TranscriptGroup, right: TranscriptGroup): boolean {
-  if (left.kind === "turn") {
-    return (
-      right.kind === "turn" &&
-      left.turn.run === right.turn.run &&
-      left.turn.personWaiting === right.turn.personWaiting &&
-      left.turn.startedBy === right.turn.startedBy &&
-      left.turn.source?.task === right.turn.source?.task &&
-      left.turn.source?.createdAt === right.turn.source?.createdAt &&
-      left.turn.continued === right.turn.continued &&
-      left.turn.inputQueuePaused === right.turn.inputQueuePaused &&
-      left.turn.startHold === right.turn.startHold &&
-      sameEntries(left.turn.work, right.turn.work) &&
-      sameEntries(left.turn.nodes ?? [], right.turn.nodes ?? []) &&
-      sameEntries(left.turn.deferredWork ?? [], right.turn.deferredWork ?? []) &&
-      left.turn.reply === right.turn.reply &&
-      sameEntries(left.turn.answers ?? [], right.turn.answers ?? []) &&
-      sameEntries(left.turn.assignments, right.turn.assignments)
-    );
-  }
-  return (
-    right.kind !== "turn" &&
-    right.kind === left.kind &&
-    left.entry === right.entry &&
-    (left.kind !== "message" || (right.kind === "message" && left.joinedRun === right.joinedRun))
-  );
-}
-
-function sameEntries(left: readonly object[], right: readonly object[]): boolean {
-  return left.length === right.length && left.every((entry, index) => entry === right[index]);
 }
 
 /**

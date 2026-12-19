@@ -375,17 +375,22 @@ export function placeReply(entry: PlaceEntry, source: TabSource): ReplyPlace {
  * used them: a place used later always comes after, so none ever moves.
  */
 export function replyPlaces(
-  turn: Pick<Turn, "runId" | "work">,
+  turn: Pick<Turn, "runId" | "work" | "responseRuns">,
   uses: readonly BrowserSessionUseSummary[],
   source: TabSource,
 ): ReplyPlace[] {
   const used: { readonly at: string; readonly place: ReplyPlace }[] = [
-    ...(turn.runId ? usedPages(uses, source, [turn.runId]) : []).map(
-      ({ firstUsedAt, ...page }) => ({
-        at: firstUsedAt,
-        place: { kind: "page" as const, page },
-      }),
-    ),
+    ...(turn.runId
+      ? usedPages(
+          uses,
+          source,
+          turn.responseRuns?.flatMap((run) => (run.runId ? [run.runId] : [])) ?? [turn.runId],
+        )
+      : []
+    ).map(({ firstUsedAt, ...page }) => ({
+      at: firstUsedAt,
+      place: { kind: "page" as const, page },
+    })),
     ...turnPhones(turn, source).map((phone) => ({
       at: phone.firstUsedAt,
       place: { kind: "phone" as const, phone },

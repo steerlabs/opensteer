@@ -2979,10 +2979,17 @@ class ClaudeHarnessSession implements HarnessSession {
     // Mods can hold a tool call until someone interacts with a terminal pane.
     // Close the query via the failure path; interrupt may never be acknowledged.
     const subtype: unknown = Reflect.get(message, "subtype");
-    // Plugin UI redraws and the echo of the `title` option may precede init and need no host action.
+    // A SessionStart hook can report its entire lifecycle before init. These
+    // diagnostics, command lists and UI updates need no transcript row and
+    // do not establish a session. The first init still has to pass validation.
     if (
       message.type === "system" &&
-      (subtype === "ui_invalidate" || subtype === "session_title_changed")
+      (subtype === "ui_invalidate" ||
+        subtype === "session_title_changed" ||
+        subtype === "commands_changed" ||
+        subtype === "hook_started" ||
+        subtype === "hook_progress" ||
+        subtype === "hook_response")
     )
       return;
     if (message.type === "system" && subtype === "ui_panes") {

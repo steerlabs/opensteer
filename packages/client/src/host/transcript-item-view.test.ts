@@ -3,6 +3,7 @@ import {
   createId,
   DeviceIdSchema,
   ExecutionNodeIdSchema,
+  harnessCatalog,
   MessageViewSchema,
   RequestSchema,
 } from "@opensteer/core";
@@ -16,6 +17,7 @@ import {
   conversationTurn,
   groupTranscriptEntries,
   hasRunOutcome,
+  turnWords,
   workSummary,
 } from "./agent-activity-model.js";
 import type { TranscriptEntry } from "./client.js";
@@ -83,6 +85,43 @@ function turn(entries: readonly TranscriptEntry[]) {
   if (group?.kind !== "turn") throw new Error("Expected a Run turn");
   return group.turn;
 }
+
+it.each(harnessCatalog)(
+  "keeps one reply through $label tool, draft and terminal cards",
+  ({ kind }) => {
+    const note = itemCard(message("Checking…"));
+    const answer = message("The result.");
+    const step = itemCard({ ...tool("done"), tool: { namespace: kind, name: "check" } });
+    const finished = itemCard(answer);
+    const returnForAssignmentId = createId("delegation");
+    const done = itemCard({
+      ...base,
+      id: "run:" + runId,
+      kind: "run",
+      view: { status: "completed" },
+      returnForAssignmentId,
+      replyMessageId: answer.id,
+    });
+    const draft = itemCard(answer, true);
+    for (const tail of [
+      [step, draft],
+      [draft, step],
+      [step, finished],
+    ]) {
+      expect(turn([run("running"), note, ...tail]).answerId).toBeUndefined();
+    }
+    expect(turn([done, note, step, draft]).answerId).toBeUndefined();
+    for (const tail of [
+      [step, finished],
+      [finished, step],
+    ]) {
+      const response = turn([done, note, ...tail]);
+      expect(response.returnForAssignmentId).toBe(returnForAssignmentId);
+      expect(response.answerId).toBe(answer.id);
+      expect(turnWords(response)).toEqual([finished]);
+    }
+  },
+);
 
 it("offers Claude's tool while the same draft streams before or after it", () => {
   const active = run("running");

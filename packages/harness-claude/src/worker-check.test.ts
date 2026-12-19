@@ -24,9 +24,14 @@ const exchange = `
     require("node:http").request({ host: proxy.hostname, port: proxy.port, method: "CONNECT", path: "platform.claude.com:443" })
       .on("connect", (_response, socket) => {
         const ca = readFileSync(process.env.NODE_EXTRA_CA_CERTS);
-        require("node:https").request({ createConnection: () => require("node:tls").connect({ socket, ca, servername: "platform.claude.com" }), method: "POST", path: "/v1/oauth/token" }, (response) => {
-          let text = ""; response.on("data", (data) => (text += data)); response.on("end", () => resolve(JSON.parse(text)));
-        }).on("error", reject).end(JSON.stringify({ refresh_token: stored.claudeAiOauth.refreshToken }));
+        // Wait for the tunnel's TLS handshake before handing the socket to HTTP.
+        // Node can reject a socket with handshake data still pending as a hang-up.
+        const secure = require("node:tls").connect({ socket, ca, servername: "platform.claude.com" });
+        secure.once("error", reject).once("secureConnect", () => {
+          require("node:https").request({ createConnection: () => secure, method: "POST", path: "/v1/oauth/token" }, (response) => {
+            let text = ""; response.on("data", (data) => (text += data)); response.on("end", () => resolve(JSON.parse(text)));
+          }).on("error", reject).end(JSON.stringify({ refresh_token: stored.claudeAiOauth.refreshToken }));
+        });
       }).end();
   });`;
 const renews = `${exchange}

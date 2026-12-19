@@ -1,14 +1,13 @@
+import { joinTaskReturns, retainedTurnAnswers, visibleTurnWords } from "./task-responses.js";
 import { foldedSubagentSummary, turnSubagentCount } from "./subagent-model.js";
 import { pageSiteLabel } from "./surfaces.js";
 import {
-  retainedAnswerIds,
   runTerminationUnprovenCode,
   type AnsweredQuestion,
   type AssignmentSummary,
   type WaitingRequest,
   type MessageAuthor,
   type IntegrationCallSubject,
-  type TurnReplyEntry,
 } from "@opensteer/core";
 import {
   commandFrom,
@@ -118,6 +117,13 @@ export interface TurnDeferredWork extends TranscriptDeferredWork {
  * stretch is its own turn, and the Run's outcome sits with the last one.
  */
 export interface Turn {
+  /** The sole message with response actions, independent of folding and windowing. */
+  readonly answerId?: string;
+  /** Earlier work stays open while the run continues or is the most recent stopped run. */
+  readonly keepOpen?: true;
+  /** Completed runs joined by a verified task return, in chronological order. */
+  readonly responseRuns?: readonly RunEntry[];
+  readonly returnForAssignmentId?: string;
   readonly deferredWork?: readonly TurnDeferredWork[];
   readonly nodes?: readonly NodeEntry[];
   readonly personWaiting?: boolean;
@@ -179,6 +185,8 @@ export type TranscriptGroup =
       readonly entry: MessageEntry;
       /** It joined a Run already under way, as a steer does, rather than starting one. */
       readonly joinedRun?: true;
+      /** The last unkeyed assistant reply since the previous prompt. */
+      readonly answer?: true;
     }
   | {
       readonly key: string;
@@ -196,6 +204,7 @@ function isAnsweredQuestion(entry: TranscriptEntry): entry is AnsweredQuestionEn
 const emptyGroupingAssignments: Readonly<Record<string, AssignmentSummary>> = {};
 
 interface CachedGrouping {
+  readonly task: boolean;
   readonly inputQueuePaused: boolean;
   readonly startHold: string | null;
   readonly assignments: Readonly<Record<string, AssignmentSummary>>;
@@ -205,17 +214,18 @@ interface CachedGrouping {
 const groupedTranscriptCache = new WeakMap<readonly TranscriptEntry[], CachedGrouping[]>();
 
 /**
- * The transcript in reading order. Entries keep their first-arrival order; a
- * turn gathers only what is adjacent and belongs to the same Run, so nothing
- * is pulled out of the position it arrived in.
+ * The transcript in reading order. Runs keep their stretches in arrival order.
+ * Task views can also group adjacent completed runs linked by an assignment.
  */
 export function groupTranscriptEntries(
   entries: readonly TranscriptEntry[],
   {
+    task = false,
     inputQueuePaused = false,
     startHold = null,
     assignments = emptyGroupingAssignments,
   }: {
+    readonly task?: boolean;
     readonly inputQueuePaused?: boolean;
     readonly startHold?: string | null;
     readonly assignments?: Readonly<Record<string, AssignmentSummary>>;
@@ -225,6 +235,7 @@ export function groupTranscriptEntries(
   if (cachedList) {
     for (const cached of cachedList) {
       if (
+        cached.task === task &&
         cached.inputQueuePaused === inputQueuePaused &&
         cached.startHold === startHold &&
         cached.assignments === assignments
@@ -234,11 +245,13 @@ export function groupTranscriptEntries(
     }
   }
   const result = computeGroupTranscriptEntries(entries, {
+    task,
     inputQueuePaused,
     startHold,
     assignments,
   });
   const record: CachedGrouping = {
+    task,
     inputQueuePaused,
     startHold,
     assignments,
@@ -256,10 +269,12 @@ export function groupTranscriptEntries(
 function computeGroupTranscriptEntries(
   entries: readonly TranscriptEntry[],
   {
+    task: taskView,
     inputQueuePaused,
     startHold,
     assignments,
   }: {
+    readonly task: boolean;
     readonly inputQueuePaused: boolean;
     readonly startHold: string | null;
     readonly assignments: Readonly<Record<string, AssignmentSummary>>;
@@ -312,7 +327,8 @@ function computeGroupTranscriptEntries(
     // A task's outcome starts what follows. Its card already shows how the task
     // ended, and the reply after it says what came back, so it draws nothing.
     if (entry.kind === "assignment-return") {
-      open = null;
+      // In Tasks a hidden return cannot break the same run into separate answers.
+      if (!taskView) open = null;
       continue;
     }
     if (entry.kind === "message" && entry.direct === true) {
@@ -386,17 +402,22 @@ function computeGroupTranscriptEntries(
     for (const entry of slot.entries) if (entry.kind === "run") runs.set(slot.runId, entry);
   }
 
-  const inputsByRun = new Map<string | null, MessageEntry[]>();
+  const seeds = new Map<string, MessageEntry>();
+  const humanInputs = new Set<string>();
   const returnsByRun = new Map<
     string | null,
     Extract<TranscriptEntry, { kind: "assignment-return" }>
   >();
   const assignmentsById = new Map(Object.entries(assignments));
   for (const entry of entries) {
-    if (entry.kind === "message" && entry.messageKind === "input" && !entry.direct) {
-      const inputs = inputsByRun.get(entry.runId) ?? [];
-      inputs.push(entry);
-      inputsByRun.set(entry.runId, inputs);
+    if (
+      entry.kind === "message" &&
+      entry.messageKind === "input" &&
+      !entry.direct &&
+      entry.runId !== null
+    ) {
+      if (entry.author.kind === "human") humanInputs.add(entry.runId);
+      else if (!seeds.has(entry.runId)) seeds.set(entry.runId, entry);
     } else if (entry.kind === "assignment-return" && !returnsByRun.has(entry.runId)) {
       returnsByRun.set(entry.runId, entry);
     } else if (entry.kind === "assignment") {
@@ -405,28 +426,41 @@ function computeGroupTranscriptEntries(
   }
 
   const groups: TranscriptGroup[] = [];
+  const latestRun = entries.findLast((entry) => entry.kind === "run");
+  let unkeyed = -1;
+  const finishUnkeyed = () => {
+    const group = groups[unkeyed];
+    if (group?.kind === "message" && !group.entry.streaming)
+      groups[unkeyed] = { ...group, answer: true };
+    unkeyed = -1;
+  };
   for (const slot of slots) {
     if (slot.kind === "group") {
-      groups.push(slot.group);
+      const group = slot.group;
+      if (group.kind === "message") {
+        if (group.entry.messageKind === "input") finishUnkeyed();
+        else if (group.entry.messageKind === "assistant" && !group.entry.direct)
+          unkeyed = groups.length;
+      }
+      groups.push(group);
       continue;
     }
     const { runId } = slot;
-    const run =
-      runId !== null && lastStretch.get(runId) === slot ? (runs.get(runId) ?? null) : null;
+    const continued = runId !== null && lastStretch.get(runId) !== slot;
     // A steer or a turn's reply can split a Run, and each reply is in whichever
     // stretch it was written.
     const runEntry = runId === null ? undefined : runs.get(runId);
-    const replies = new Set(runEntry?.replyMessageId ? [runEntry.replyMessageId] : []);
-    const continued = runId !== null && lastStretch.get(runId) !== slot;
-    const inputs = inputsByRun.get(runId) ?? [];
+    const run = continued ? null : (runEntry ?? null);
+    const replyId = runEntry?.replyMessageId;
     const returning = returnsByRun.get(runId);
     const returnId =
+      runEntry?.returnForAssignmentId ??
       returning?.assignmentId ??
       (runEntry?.startedBy?.kind === "platform" && runEntry.startedBy.cause === "assignment-result"
         ? runEntry.startedBy.referenceId
         : undefined);
     const task = returnId ? assignmentsById.get(returnId) : undefined;
-    const seed = inputs.find((entry) => entry.author.kind !== "human");
+    const seed = runId === null ? undefined : seeds.get(runId);
     const startedBy = runEntry?.startedBy;
     const opensRun =
       (slot.after !== undefined && slot.joinedAt === undefined) ||
@@ -434,12 +468,33 @@ function computeGroupTranscriptEntries(
     const since =
       slot.joinedAt ??
       (opensRun ? (runEntry?.startedAt ?? runEntry?.createdAt) : slot.entries[0]?.createdAt);
-    const turn = {
+    const segment = turnFrom(slot.entries, runId, run, replyId);
+    // The host's reply ID wins even when that message is on another page.
+    // Without one, only the final stretch can supply a fallback, never a
+    // progress note explicitly identified by its provider.
+    const active = runEntry && !isTerminalRunEntryStatus(runEntry.status);
+    const answer =
+      active || replyId || continued
+        ? segment.reply
+        : segment.work.findLast(
+            (item) => item.kind === "message" && item.messageKind === "assistant",
+          );
+    const turn: Turn = {
+      ...(returnId ? { returnForAssignmentId: returnId } : {}),
+      ...(!active &&
+      answer?.kind === "message" &&
+      !answer.streaming &&
+      (answer === segment.reply || !answer.phase || answer.phase === "final_answer")
+        ? { answerId: answer.id }
+        : {}),
+      ...((continued && active) || (runEntry === latestRun && runEntry?.status === "interrupted")
+        ? { keepOpen: true as const }
+        : {}),
       ...(startedBy ? { startedBy } : {}),
       personWaiting:
         startedBy === undefined ||
         runEntry?.personWaiting === true ||
-        inputs.some((entry) => entry.author.kind === "human"),
+        (runId !== null && humanInputs.has(runId)),
       ...(startedBy && startedBy.kind !== "human"
         ? {
             source: {
@@ -449,7 +504,7 @@ function computeGroupTranscriptEntries(
             },
           }
         : {}),
-      ...turnFrom(slot.entries, runId, run, replies),
+      ...segment,
       ...(continued ? { continued } : {}),
       ...(since ? { since } : {}),
       inputQueuePaused,
@@ -464,14 +519,19 @@ function computeGroupTranscriptEntries(
     const key = head ? head.id : slot.after ? `after:${slot.after}` : (runId ?? "none");
     groups.push({ key: `turn:${key}`, kind: "turn", turn });
   }
-  return groups;
+  finishUnkeyed();
+  return taskView ? joinTaskReturns(groups) : groups;
 }
+
+// Transcript updates reuse unchanged entries. Keep their deferred summaries stable too,
+// including hidden spawn calls whose anchors are absent from the visible work array.
+const deferredByEntry = new WeakMap<ToolEntry | ReasoningEntry, TurnDeferredWork>();
 
 function turnFrom(
   entries: readonly TranscriptEntry[],
   runId: string | null,
   run: RunEntry | null,
-  replies: ReadonlySet<string>,
+  replyId: string | null | undefined,
 ): Turn {
   const assignments = entries.filter(
     (entry): entry is AssignmentEntry => entry.kind === "assignment",
@@ -489,19 +549,23 @@ function turnFrom(
     ),
   );
   const work: WorkEntry[] = [];
+  const deferredWork: TurnDeferredWork[] = [];
   for (const entry of all) {
+    if ((entry.kind === "tool" || entry.kind === "reasoning") && entry.deferredWork) {
+      let summary = deferredByEntry.get(entry);
+      if (!summary) {
+        summary = { itemId: entry.itemId ?? entry.id, ...entry.deferredWork };
+        deferredByEntry.set(entry, summary);
+      }
+      deferredWork.push(summary);
+    }
     if (entry.kind === "tool" && (entry.nodeId || spawnCalls.has(entry.callId))) continue;
     if (entry.kind === "node" && entry.parentNodeId !== null) continue;
     work.push(entry);
   }
-  const deferredWork = all.flatMap((entry): TurnDeferredWork[] =>
-    (entry.kind === "tool" || entry.kind === "reasoning") && entry.deferredWork
-      ? [{ itemId: entry.itemId ?? entry.id, ...entry.deferredWork }]
-      : [],
-  );
   const reply =
     work.findLast(
-      (entry): entry is MessageEntry => entry.kind === "message" && replies.has(entry.id),
+      (entry): entry is MessageEntry => entry.kind === "message" && entry.id === replyId,
     ) ?? null;
   const settled = run !== null ? isTerminalRunEntryStatus(run.status) : !work.some(isProducing);
   const anchor =
@@ -522,48 +586,6 @@ function turnFrom(
     work,
     nodes: all.filter((entry): entry is NodeEntry => entry.kind === "node"),
   };
-}
-
-function workEntryToTurnReplyEntry(entry: WorkEntry): TurnReplyEntry {
-  switch (entry.kind) {
-    case "message":
-      return {
-        kind: "assistant",
-        id: entry.id,
-        text: entry.body,
-        phase: entry.phase,
-        hasRichParts:
-          (entry.attachments?.length ?? 0) > 0 ||
-          (entry.pages?.length ?? 0) > 0 ||
-          (entry.places?.length ?? 0) > 0,
-      };
-    case "reasoning":
-      return entry.deferredWork ? { kind: "work" } : { kind: "reasoning" };
-    case "tool":
-      return {
-        kind: "tool",
-        namespace: entry.tool?.namespace,
-        name: entry.tool?.name,
-        stepKind: entry.step.kind,
-        deferredWork: entry.deferredWork !== undefined,
-      };
-    case "node":
-    case "place":
-    case "request":
-      return { kind: "work" };
-  }
-}
-
-function retainedTurnAnswers(
-  work: readonly WorkEntry[],
-  terminalId: string,
-  options: { readonly allowThinHeuristic?: boolean } = {},
-): readonly MessageEntry[] {
-  const ids = new Set(retainedAnswerIds(work.map(workEntryToTurnReplyEntry), terminalId, options));
-  if (ids.size === 0) return [];
-  return work.filter(
-    (entry): entry is MessageEntry => entry.kind === "message" && ids.has(entry.id),
-  );
 }
 
 function turnHasContent(turn: Turn): boolean {
@@ -697,14 +719,15 @@ export function turnByline(turn: Turn, threadId: string | null) {
   return assistantByline(spoken?.author, threadId);
 }
 
-/** A turn that only spoke has no activity to open. */
+/** Completed narration is work too. A single reply needs no disclosure. */
 export function turnFolds(turn: Turn): boolean {
-  return (
-    turn.work.some(
-      (entry) =>
-        entry.kind !== "message" && (entry.kind !== "reasoning" || hasVisibleReasoning(entry)),
-    ) || (turn.deferredWork?.length ?? 0) > 0
-  );
+  if (turn.deferredWork?.length) return true;
+  let messages = 0;
+  for (const entry of turn.work) {
+    if (entry.kind === "message") messages++;
+    else if (entry.kind !== "reasoning" || hasVisibleReasoning(entry)) return true;
+  }
+  return turn.answerId !== undefined && messages > 1 && messages > visibleTurnWords(turn).length;
 }
 
 /**
@@ -713,21 +736,15 @@ export function turnFolds(turn: Turn): boolean {
  * it folds to its last word. The reader's own choice, once made, holds.
  */
 export function turnOpen(turn: Turn, chosen: boolean | null): boolean {
-  return chosen ?? turnState(turn) !== "settled";
+  return chosen ?? (turn.keepOpen === true || turnState(turn) !== "settled");
 }
 
 /**
- * What a folded turn still shows: its last word — the reply the Run named, or
- * else the last thing the agent wrote. What it said on the way is part of the
- * story behind the status line, so it never runs into the answer.
+ * A folded turn shows its answer, durable results and any live helpers.
+ * Progress notes stay available behind the work disclosure.
  */
 export function turnWords(turn: Turn): readonly WorkEntry[] {
-  const last = turn.reply ?? turn.work.findLast((entry) => entry.kind === "message");
-  const answers = turn.answers ?? [];
-  const live = turn.work.filter(
-    (entry) => entry.kind === "node" && entry.nodeKind !== "task" && entry.status === "running",
-  );
-  return last === undefined ? live : [...answers, last, ...live];
+  return visibleTurnWords(turn);
 }
 
 /** Why a live turn's Run is still queued, when the client knows; otherwise null. */
@@ -839,7 +856,7 @@ export function transcriptRowItemId(group: TranscriptGroup): string | undefined 
 export function transcriptRowHolds(group: TranscriptGroup, itemId: string): boolean {
   if (group.kind !== "turn") return entryItemId(group.entry) === itemId;
   const { turn } = group;
-  return [turn.run, turn.reply, ...turn.work, ...turn.assignments].some(
+  return [...(turn.responseRuns ?? [turn.run]), turn.reply, ...turn.work, ...turn.assignments].some(
     (entry) => entry !== null && entryItemId(entry) === itemId,
   );
 }
@@ -1217,8 +1234,7 @@ export interface WorkSummary {
 /**
  * A task's turn's status line, or null when it has none. The line stands while
  * the turn is under way, when it has steps to open, and when its Run ended
- * without a reply, which only the line can say; a turn that settled on its
- * words alone did no work to sum up.
+ * without a reply. A turn with just one answer needs no disclosure.
  */
 export function workSummary(turn: Turn): WorkSummary | null {
   const { run } = turn;
@@ -1231,9 +1247,9 @@ export function workSummary(turn: Turn): WorkSummary | null {
     const since = turn.since ?? run?.startedAt ?? run?.createdAt;
     return { label: "Working", ...(since ? { since } : {}), state, working: true };
   }
-  // The work is what came before the reply: writing the answer is not more of it.
+  // Use the whole run when its clock is known, falling back to the visible step span.
   const steps = stepsOf(turn);
-  const duration = workDuration(steps, turn.deferredWork);
+  const duration = workDuration(steps, turn.deferredWork, turn.responseRuns ?? (run ? [run] : []));
   const deferredOnlyThinking = (turn.deferredWork ?? []).every(
     (entry) => entry.onlyThinking === true,
   );
@@ -1351,49 +1367,58 @@ function turnWorking(turn: Turn): boolean {
  */
 function workDuration(
   work: readonly WorkEntry[],
-  deferredWork?: readonly TurnDeferredWork[],
+  deferredWork: readonly TurnDeferredWork[] | undefined,
+  runs: readonly RunEntry[],
 ): string | null {
-  const done = work.filter((entry) => entry.kind !== "request");
-  const started = [
-    ...done.map((entry) => Date.parse(entry.createdAt)),
-    ...(deferredWork ?? []).map((entry) =>
-      entry.startedAt ? Date.parse(entry.startedAt) : Number.NaN,
-    ),
-  ]
-    .filter(Number.isFinite)
-    .sort((left, right) => left - right)[0];
-  const completed = [
-    ...done.map((entry) =>
-      Date.parse(
-        entry.kind === "tool" || entry.kind === "reasoning" || entry.kind === "node"
-          ? (entry.completedAt ?? entry.createdAt)
-          : entry.createdAt,
-      ),
-    ),
-    ...(deferredWork ?? []).map((entry) =>
-      entry.endedAt ? Date.parse(entry.endedAt) : Number.NaN,
-    ),
-  ]
-    .filter(Number.isFinite)
-    .sort((left, right) => right - left)[0];
-  if (started === undefined || completed === undefined || completed < started) return null;
+  // Completed returns can be hours apart. Sum only the individual working intervals.
+  const spans: [number, number][] = [];
+  for (const run of runs) {
+    if (!run.endedAt) continue;
+    const start = Date.parse(run.startedAt ?? run.createdAt);
+    const end = Date.parse(run.endedAt);
+    if (end >= start) spans.push([start, end]);
+  }
+  if (spans.length !== runs.length || !spans.length) {
+    let first = Infinity;
+    let last = -Infinity;
+    const include = (from?: string, to?: string | null) => {
+      if (from && Date.parse(from) < first) first = Date.parse(from);
+      if (to && Date.parse(to) > last) last = Date.parse(to);
+    };
+    for (const entry of work) {
+      if (entry.kind !== "request")
+        include(
+          entry.createdAt,
+          ("completedAt" in entry ? entry.completedAt : null) ?? entry.createdAt,
+        );
+    }
+    for (const entry of deferredWork ?? []) include(entry.startedAt, entry.endedAt);
+    if (last < first) return null;
+    spans.splice(0, spans.length, [first, last]);
+  }
   const waits = work
     .flatMap((entry) =>
       entry.kind === "request" && entry.waitedSince !== undefined
         ? [[Date.parse(entry.waitedSince), Date.parse(entry.createdAt)] as const]
         : [],
     )
-    .sort(([left], [right]) => left - right);
-  let waited = 0;
-  let counted = started;
-  for (const [from, to] of waits) {
-    const begin = Math.max(from, counted);
-    const end = Math.min(to, completed);
-    if (end <= begin) continue;
-    waited += end - begin;
-    counted = end;
+    .filter(([from, to]) => to > from)
+    .sort(([a], [b]) => a - b);
+  let elapsed = 0;
+  let index = 0;
+  for (const [start, end] of spans) {
+    let counted = start;
+    while (index < waits.length) {
+      const [from, to] = waits[index]!;
+      if (from >= end) break;
+      elapsed += Math.max(0, from - counted);
+      counted = Math.max(counted, to);
+      if (to > end) break;
+      index++;
+    }
+    elapsed += Math.max(0, end - counted);
   }
-  return formatDuration(completed - started - waited);
+  return formatDuration(elapsed);
 }
 
 function countNoun(count: number, noun: string): string {

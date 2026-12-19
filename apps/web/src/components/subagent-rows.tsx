@@ -13,6 +13,7 @@ import {
   agentDot,
   agentPhaseLabel,
   agentsCompact,
+  visibleAgentMembers,
   compactAgentPhrases,
   assignmentPresentation,
   assignmentSubagentCard,
@@ -469,10 +470,12 @@ function FoldRow({
 /**
  * Subagents or tasks that started together: one alone is its own row; several
  * share one row that counts them and opens in place onto the trace's guide.
- * It starts open while any is live; the person's choice holds after that.
+ * It starts open while any is live or failed; the person's choice holds after that.
  */
 export const AgentGroupRow = memo(function AgentGroupRow({ group }: { group: AgentGroup }) {
-  const [open, setOpen] = useAgentFold(group.key, group.live);
+  const [open, setOpen] = useAgentFold(group.key, group.defaultOpen);
+  const [all, setAll] = useAgentFold(`all:${group.key}`, false);
+  const { cards, remaining } = visibleAgentMembers(group.cards, all);
   const only = group.cards.length === 1 ? group.cards[0] : undefined;
   if (only) return only.workflow ? <WorkflowRow card={only} /> : <AgentRow card={only} noun />;
   const nouns = group.noun === "task" ? "tasks" : "subagents";
@@ -493,13 +496,18 @@ export const AgentGroupRow = memo(function AgentGroupRow({ group }: { group: Age
         />
       }
     >
-      {group.cards.map((card) =>
+      {cards.map((card) =>
         card.workflow ? (
           <WorkflowRow card={card} key={card.key} />
         ) : (
           <AgentRow card={card} compact={group.compact} key={card.key} />
         ),
       )}
+      {remaining > 0 ? (
+        <button type="button" className="trace__earlier" onClick={() => setAll(true)}>
+          Show {remaining} more
+        </button>
+      ) : null}
     </FoldRow>
   );
 });

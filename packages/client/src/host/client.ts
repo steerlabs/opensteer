@@ -582,6 +582,7 @@ export type RunEntryStatus =
   "completed" | "failed" | "interrupted" | "queued" | "running" | "starting" | "waiting";
 
 export interface RunEntry {
+  readonly returnForAssignmentId?: string;
   compaction?: import("@opensteer/core").NativeCompactionActivity;
   retry?: import("@opensteer/core").RunRetry;
   /** Absent on an older Host: its waking input is unknown. */

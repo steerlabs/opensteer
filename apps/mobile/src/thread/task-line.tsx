@@ -26,7 +26,8 @@ import {
   useThreadTranscript,
   useWorkerTranscripts,
 } from "@opensteer/client/react";
-import { MenuView, type MenuComponentRef } from "../ui/platform-menu.js";
+import type { MenuComponentRef } from "../ui/platform-menu.js";
+import { MenuView } from "./menu-view.js";
 import {
   createContext,
   useCallback,
@@ -316,28 +317,34 @@ function TaskCardRow(props: {
     <>
       {stop.sheet}
       <MenuView
-        actions={[
-          { id: "open", image: "arrow.up.right", title: "Open Task" },
+        fill
+        longPress
+        menuRef={menu}
+        options={[
+          {
+            id: "open",
+            icon: "arrow.up.right",
+            label: "Open Task",
+            onPress: () => onViewWork(workerThreadId),
+          },
           ...(presentation.open
             ? [
                 {
-                  attributes: { destructive: true, disabled: !canStop },
+                  destructive: true,
+                  disabled: !canStop,
                   id: "stop",
-                  image: "stop" as const,
-                  title: "Stop Task…",
-                  ...(presentation.stopBlocked ? { subtitle: presentation.stopBlocked } : {}),
+                  icon: "stop" as const,
+                  label: "Stop Task…",
+                  ...(presentation.stopBlocked ? { detail: presentation.stopBlocked } : {}),
+                  onPress: () => {
+                    if (canStop) stop.ask();
+                  },
                 },
               ]
             : []),
         ]}
-        colorScheme="dark"
-        onPressAction={({ nativeEvent }) => {
-          if (nativeEvent.event === "open") onViewWork(workerThreadId);
-          if (nativeEvent.event === "stop" && canStop) stop.ask();
-        }}
-        shouldOpenOnLongPress
+        onSelect={(option) => option.onPress()}
         style={styles.menu}
-        {...(Platform.OS === "android" ? { ref: menu } : {})}
       >
         <AgentStep
           accessibilityActions={canStop ? stopAction : noActions}

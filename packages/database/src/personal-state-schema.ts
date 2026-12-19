@@ -39,6 +39,11 @@ import type { ToolStep } from "@opensteer/protocol";
 import { sql, type Generated, type Kysely } from "kysely";
 import type { DatabaseSchema, Timestamp } from "./schema.js";
 
+/** Only expose the delegation ID, never the authority record or internal return text. */
+export const transcriptReturnId = sql<DelegationId | null>`case
+  when runs.authority_source->>'kind' = 'platform' and runs.authority_source->>'cause' = 'assignment-result'
+  then runs.authority_source->>'referenceId' end`;
+
 export type PersonalScopeKey = "shell" | `thread:${string}` | `node:${string}`;
 /** `reset` rows are Host-only: a scope whose commit outgrew the feed is repaired by snapshot. */
 export type ClientChangeOperation = "upsert" | "remove" | "reset";
@@ -147,6 +152,7 @@ export interface TranscriptPreview {
   readonly waitedSince?: string;
   readonly endedAt?: string;
   readonly replyMessageId?: MessageId;
+  readonly returnForAssignmentId?: DelegationId | null;
   readonly failure?: RunFailure;
   readonly harnessInstanceId?: HarnessInstanceId;
   readonly interruptedCause?: RunInterruptedCause;

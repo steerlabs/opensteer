@@ -48,6 +48,7 @@ import {
   turnWords,
   workRows,
   traceWindow,
+  turnReplyIds,
   workSummary,
   type ActivityStepHead,
   type AnsweredQuestionEntry,
@@ -253,6 +254,7 @@ export const TranscriptGroupRow = memo(function TranscriptGroupRow(props: {
         <CallDivider createdAt={group.entry.createdAt} />
       ) : (
         <Message
+          answer={group.answer === true}
           continued={props.continued === true}
           conversation={props.conversation === true}
           joinedRun={props.conversation !== true && group.joinedRun === true}
@@ -428,7 +430,7 @@ function StatusWords(props: {
     ? label
     : `${label} · ${elapsed < 1_000 ? "0s" : formatDuration(elapsed)}`;
   return (
-    <Shimmer active={props.live} ground={ground}>
+    <Shimmer active={props.live && since === undefined} ground={ground}>
       <AppText
         {...(props.live ? { accessibilityLabel: label } : {})}
         numberOfLines={1}
@@ -918,23 +920,11 @@ function TurnRows(
     held.current = next;
     return drawn;
   }, [active, closed, props.entries, turn]);
-  const answerIds = useMemo(
-    () => new Set((turn.answers ?? []).map((answer) => answer.id)),
-    [turn.answers],
+  const replyId = status && !active ? turn.answerId : undefined;
+  const replyIds = useMemo(
+    () => (status && !active ? turnReplyIds(turn) : undefined),
+    [active, status, turn],
   );
-  const replyIds = useMemo(() => {
-    if (!status || active) return undefined;
-    const anchorId =
-      turn.reply?.id ??
-      (turn.answers && turn.answers.length > 0
-        ? turn.work.findLast((entry) => entry.kind === "message")?.id
-        : undefined);
-    const ids = [
-      ...(turn.answers ?? []).map((answer) => answer.id),
-      ...(anchorId ? [anchorId] : []),
-    ];
-    return ids.length > 0 ? ids : undefined;
-  }, [active, status, turn.answers, turn.reply, turn.work]);
   const shown = useMemo(
     () =>
       traceWindow(items, {
@@ -969,18 +959,10 @@ function TurnRows(
     ),
     [active, highlightRequestId, live, onOpenStep],
   );
-  const lastWord = active
-    ? null
-    : shown.items.findLast(
-        (item): item is Extract<TraceItem, { kind: "row" }> =>
-          item.kind === "row" && item.row.kind === "note",
-      )?.row;
-  // What the reply still opens trails its last word's actions, wherever the word is
-  // drawn as a row of its own; otherwise it ends the turn.
   const surfacesInReply =
     props.surfaces !== undefined &&
-    lastWord != null &&
-    drawnItems.some((item) => item.kind === "row" && item.row === lastWord);
+    replyId !== undefined &&
+    drawnItems.some((item) => item.kind === "row" && item.row.entry.id === replyId);
   const line =
     summary === null ? null : (
       <WorkStatus
@@ -1060,11 +1042,10 @@ function TurnRows(
               const content = (
                 <WorkRowView
                   active={active}
-                  answer={
-                    row === lastWord ||
-                    (!active && row.kind === "note" && answerIds.has(row.entry.id))
-                  }
-                  {...(surfacesInReply && row === lastWord ? { surfaces: props.surfaces } : {})}
+                  answer={row.entry.id === replyId}
+                  {...(surfacesInReply && row.entry.id === replyId
+                    ? { surfaces: props.surfaces }
+                    : {})}
                   highlightRequestId={highlightRequestId}
                   live={props.live}
                   onOpenStep={onOpenStep}
@@ -1635,7 +1616,7 @@ function AssistantMessage(props: {
         )
       ) : (
         <View style={styles.marks}>
-          {body ? (
+          {body.trim() ? (
             <CopyMark accessibilityLabel="Copy reply" style={styles.mark} text={body} />
           ) : null}
           <View style={body ? styles.markAfter : null}>
@@ -1670,6 +1651,7 @@ function CallDivider(props: { readonly createdAt: string }): ReactNode {
 }
 
 export function Message(props: {
+  readonly answer?: boolean;
   readonly continued?: boolean;
   readonly queued?: boolean;
   /**
@@ -1718,7 +1700,7 @@ export function Message(props: {
     ) : (
       <>
         {agent ? <AgentByline agent={agent} /> : null}
-        <AssistantMessage answer={message.streaming !== true} message={message} />
+        <AssistantMessage answer={props.answer ?? !message.direct} message={message} />
       </>
     );
   }

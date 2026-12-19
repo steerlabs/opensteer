@@ -76,6 +76,18 @@ describe("shared agent contract", () => {
       })?.word,
     ).toBe("Finished");
   });
+  it("keeps a failed worker visible when the completed work is folded", () => {
+    const { snapshot, thread, turn, node } = fixture();
+    const failed = { ...node, status: "failed" as const };
+    const folded = subagentTurnModel(
+      { ...turn, work: [failed], assignments: [] },
+      thread.id,
+      snapshot,
+      { folded: true, keptKeys: [] },
+    );
+    expect(folded.keptOutside?.cards).toMatchObject([{ tone: "failed" }]);
+  });
+
   it("draws a row's live progress the same as progress the card was built with", () => {
     const { snapshot, nodes, thread, node } = fixture();
     const progress = "Reading `files`";
@@ -148,8 +160,22 @@ describe("shared agent contract", () => {
     ).toMatchObject({ summary: "2 tasks · 2 finished", live: false });
     const many = cards(Array.from({ length: 12 }, (_, i) => (i === 10 ? "needs-you" : "working")));
     expect(visibleAgentMembers(many)).toMatchObject({
-      cards: [...many.slice(0, 8), many[10]],
-      remaining: 3,
+      cards: [...many.slice(0, 3), many[10]],
+      remaining: 8,
+    });
+    const mixed = cards([
+      "finished",
+      "working",
+      "failed",
+      "waiting",
+      "working",
+      "working",
+      "needs-you",
+    ]);
+    expect(visibleAgentMembers(mixed)).toEqual({ cards: mixed.slice(1), remaining: 1 });
+    expect(visibleAgentMembers(mixed, true)).toEqual({
+      cards: mixed,
+      remaining: 0,
     });
   });
   it("keeps workflows separate, chooses the open phase, and places nested nodes only in their own view", () => {
