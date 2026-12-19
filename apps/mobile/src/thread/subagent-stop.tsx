@@ -1,4 +1,5 @@
-import { MenuView, type MenuComponentRef } from "../ui/platform-menu.js";
+import type { MenuComponentRef } from "../ui/platform-menu.js";
+import { MenuView } from "./menu-view.js";
 import { noteSubagentStop, type AgentCard, type HostClient } from "@opensteer/client/host";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from "react-native";
 import { useRef, type ReactNode } from "react";
@@ -65,20 +66,19 @@ export function SubagentStop(props: {
     <>
       {children !== undefined ? (
         <MenuView
-          colorScheme="dark"
-          actions={[
+          fill
+          longPress
+          menuRef={menu}
+          options={[
             {
               id: "stop",
-              image: "stop",
-              title: `Stop ${noun}`,
-              attributes: { destructive: true },
+              icon: "stop",
+              label: `Stop ${noun}`,
+              destructive: true,
+              onPress: request,
             },
           ]}
-          onPressAction={({ nativeEvent }) => {
-            if (nativeEvent.event === "stop") request();
-          }}
-          shouldOpenOnLongPress
-          {...(Platform.OS === "android" ? { ref: menu } : {})}
+          onSelect={(option) => option.onPress()}
         >
           {Platform.OS === "android"
             ? children(request, () => menu.current?.show())

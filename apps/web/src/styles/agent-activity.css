@@ -121,7 +121,7 @@
 .reply__line[data-kept] .mark:not(.reply__more),
 .reply:hover .reply__more,
 .reply--menu .reply__more,
-.turn:hover .msg--assistant__marks .mark,
+.msg--assistant__body:hover .msg--assistant__marks .mark,
 .msg--assistant__marks:focus-within .mark,
 .input-card:hover .input-card__copy,
 .input-card__copy:focus-visible,

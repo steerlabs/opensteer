@@ -1,6 +1,8 @@
 import { Button, Host, Menu, RNHostView, Section, Text, Toggle } from "@expo/ui/swift-ui";
 import { disabled } from "@expo/ui/swift-ui/modifiers";
 import type { ReactNode } from "react";
+import { ContextMenu } from "../../modules/context-menu/index.js";
+import { radius } from "../theme.js";
 import type { NativeMenuOption, NativeMenuSection } from "./composer-menu.js";
 import type { MenuViewProps } from "./menu-view.js";
 
@@ -16,6 +18,30 @@ import type { MenuViewProps } from "./menu-view.js";
  * shorten inside that width instead of pushing past it.
  */
 export function MenuView(props: MenuViewProps): ReactNode {
+  // Long-press rows must stay in the same layout tree as the transcript.
+  // SwiftUI sizes a context menu trigger to the full text of a compact row,
+  // pushing its duration and navigation affordance offscreen on a phone.
+  if (props.longPress) {
+    const actions = props.options.flat().filter((option) => !option.disabled);
+    return (
+      <ContextMenu
+        style={props.style}
+        previewRadius={radius.xs}
+        actions={actions.map(({ id, icon, label }) => ({
+          id,
+          group: 0,
+          systemImage: icon ?? "",
+          title: label,
+        }))}
+        onAction={({ nativeEvent }) => {
+          const option = actions.find(({ id }) => id === nativeEvent.id);
+          if (option) props.onSelect(option);
+        }}
+      >
+        {props.children}
+      </ContextMenu>
+    );
+  }
   const size = props.fill ? { vertical: true } : true;
   return (
     <Host

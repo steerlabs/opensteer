@@ -8,6 +8,8 @@ export interface MenuViewProps {
   readonly children: ReactNode;
   /** See `NativeMenu`'s `fill`. */
   readonly fill: boolean;
+  /** Keep the row tappable and lift it into the menu only on a hold. */
+  readonly longPress?: boolean;
   /** Android's handle for opening the menu without a touch; iOS has none. */
   readonly menuRef: Ref<MenuComponentRef>;
   readonly onClose?: () => void;
@@ -35,6 +37,7 @@ export function MenuView(props: MenuViewProps): ReactNode {
         if (option) props.onSelect(option);
       }}
       ref={props.menuRef}
+      shouldOpenOnLongPress={props.longPress === true}
       style={props.style}
       {...(props.title === undefined ? {} : { title: props.title })}
     >

@@ -59,7 +59,8 @@ describe("AgentTranscript", () => {
         <AgentTranscript entries={entries} />
       </MemoryRouter>,
     );
-    expect(live).toContain("work--live");
+    expect(live).toContain("trace-line__label--live");
+    expect(live).not.toContain("work--live");
     const stale = renderToStaticMarkup(
       <MemoryRouter>
         <AgentTranscript activity="working" entries={entries} live={false} />
@@ -67,6 +68,7 @@ describe("AgentTranscript", () => {
     );
     expect(stale).toContain("work__label");
     expect(stale).not.toContain("work--live");
+    expect(stale).not.toContain("trace-line__label--live");
     expect(stale).not.toContain("stream-caret");
     expect(
       renderToStaticMarkup(<AgentTranscript activity="working" entries={[]} live={false} />),

@@ -414,13 +414,13 @@ function FoldRow(props: {
 /**
  * Subagents or tasks that started together: one alone is its own row; several
  * share one row that counts them and opens in place onto the trace's guide.
- * It starts open while any is live; the reader's choice holds after that.
+ * It starts open while any is live or failed; the reader's choice holds after that.
  */
 export const AgentGroupRow = memo(function AgentGroupRow(props: {
   readonly group: AgentGroup;
 }): ReactNode {
   const { group } = props;
-  const [open, setOpen] = useRemembered(`group:${group.key}`, group.live);
+  const [open, setOpen] = useRemembered(`group:${group.key}`, group.defaultOpen);
   const only = group.cards.length === 1 ? group.cards[0] : undefined;
   if (only !== undefined)
     return only.workflow ? <WorkflowRow card={only} /> : <AgentRow card={only} noun />;
@@ -441,9 +441,7 @@ export const AgentGroupRow = memo(function AgentGroupRow(props: {
 });
 
 /**
- * An open group's, phase's or subagent's members: the first eight in the
- * order they started, any that need the reader past that, then the way to
- * the rest. In a long transcript the list windows with the transcript's own.
+ * Show the shared inline selection first. Expanded lists window with the transcript.
  */
 function Members(props: {
   readonly cards: readonly AgentCard[];

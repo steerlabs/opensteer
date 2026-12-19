@@ -185,6 +185,8 @@ export const TranscriptItemSchema = z.discriminatedUnion("kind", [
     runId: RunIdSchema,
     attempt: z.int().positive().optional(),
     replyMessageId: MessageIdSchema.nullable().optional(),
+    /** A delegated task result started this run. Absent on older Homes. */
+    returnForAssignmentId: DelegationIdSchema.optional(),
     endedAt: z.iso.datetime().optional(),
     interruptedCause: LegacyRunInterruptedCauseSchema.optional(),
     stopCause: RunStopCauseSchema.optional(),

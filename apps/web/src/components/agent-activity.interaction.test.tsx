@@ -484,6 +484,29 @@ describe("AgentTranscript work", () => {
     expect(content()).toEqual([head, answerNode]);
   });
 
+  it("puts a single copy action on the response after five text-only updates", () => {
+    const updates = Array.from({ length: 5 }, (_, index) => ({
+      ...note,
+      id: "update-" + index,
+      body: "Agent " + index + " finished.",
+    }));
+    const answer = { ...note, id: "report", body: "The complete research report." };
+    const container = mount([{ ...run, status: "running" }, ...updates]);
+    const root = roots.at(-1)!;
+    const copies = () => container.querySelectorAll('[aria-label="Copy reply"]');
+    expect(copies()).toHaveLength(0);
+    expect(container.textContent).toContain(updates[0]!.body);
+    render(root, [{ ...run, replyMessageId: answer.id }, ...updates, answer]);
+    expect(copies()).toHaveLength(1);
+    expect(container.textContent).not.toContain(updates[0]!.body);
+    click(status(container));
+    expect(container.textContent).toContain(updates[0]!.body);
+    expect(copies()).toHaveLength(1);
+    expect(copies()[0]?.closest(".msg--assistant__body")?.textContent).toContain(answer.body);
+    click(status(container));
+    expect(copies()).toHaveLength(1);
+  });
+
   it("keeps a reader's closed live turn closed when it settles", () => {
     const first = tool();
     const answer = { ...note, id: "final-answer", body: "Final answer." };
@@ -2394,13 +2417,15 @@ describe("deferred turn work hydration", () => {
 });
 
 describe("the trace's live marks", () => {
-  // Only an agent at work shimmers: a turn waiting on the person, stopping, running on in the
-  // background or queued says so, still.
-  it("shimmers the status line only while the agent is at work", () => {
-    const container = mount([{ ...run, status: "running" }, tool()]);
+  it("keeps the clock still while the current action shimmers", () => {
+    const container = mount([
+      { ...run, status: "running" },
+      tool({ state: "running", completedAt: null }),
+    ]);
     const root = roots.at(-1)!;
     const shimmers = () => container.querySelector(".work")?.classList.contains("work--live");
-    expect(shimmers()).toBe(true);
+    expect(shimmers()).toBe(false);
+    expect(container.querySelectorAll(".trace-line__label--live")).toHaveLength(1);
     for (const phase of [
       { ...run, status: "waiting" as const },
       { ...run, status: "running" as const, stopping: true },
@@ -2434,7 +2459,7 @@ describe("the trace's live marks", () => {
       reasoning({ state: "streaming" }),
       note,
     ]);
-    click(status(container));
+    expect(status(container).getAttribute("aria-expanded")).toBe("true");
     const row = button(container, "I am tracing the live rendering path.");
     expect(row).toBeDefined();
     expect(row?.querySelector(".trace-line__label--live")).toBeNull();
@@ -2651,6 +2676,10 @@ describe("multi-answer folding in web transcript", () => {
     expect(taskView.textContent).toContain("Across recent threads");
     expect(taskView.textContent).toContain("Double checked the links above.");
     expect(taskView.textContent).not.toContain("Ran a command");
+    expect(taskView.querySelectorAll('[aria-label="Copy reply"]')).toHaveLength(1);
+    expect(
+      taskView.querySelector('[data-message-id="msg-answer-2"] [aria-label="Copy reply"]'),
+    ).not.toBeNull();
 
     const conversation = document.createElement("div");
     document.body.append(conversation);

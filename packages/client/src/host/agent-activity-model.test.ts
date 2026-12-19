@@ -38,6 +38,7 @@ import {
   toolPresentation,
   toolStatusLabel,
   turnFolds,
+  transcriptRowHolds,
   turnState,
   turnComputer,
   turnOpen,
@@ -55,6 +56,7 @@ import {
   type Turn,
   type WorkGroup,
 } from "./agent-activity-model.js";
+import { sameTranscriptGroup, turnReplyIds } from "./task-responses.js";
 import { threadActivityIndicator, threadWatch } from "./thread-activity.js";
 import { drawnTranscriptRowKeys } from "./transcript-projection.js";
 import { visibleTranscript } from "./transcript.js";
@@ -932,11 +934,23 @@ describe("workSummary", () => {
       status: "completed",
       title: "Research",
     };
-    const spawnTurn = turns([run({ replyMessageId: reply.id }), spawnTool, childNode, reply])[0]!;
+    const parent = run({ replyMessageId: reply.id });
+    const entries = [parent, spawnTool, childNode, reply];
+    const spawnTurn = turns(entries)[0]!;
     expect(spawnTurn.work.some((entry) => entry.id === spawnTool.id)).toBe(false);
     expect(spawnTurn.deferredWork).toEqual([
       { endedAt: end, itemCount: 20, itemId: "tool:spawn", startedAt: start },
     ]);
+    const [original] = groupTranscriptEntries(entries);
+    const [appended] = groupTranscriptEntries([...entries, input({ runId: null })]);
+    expect(sameTranscriptGroup(original!, appended!)).toBe(true);
+    const [changed] = groupTranscriptEntries([
+      parent,
+      { ...spawnTool, deferredWork: { itemCount: 21 } },
+      childNode,
+      reply,
+    ]);
+    expect(sameTranscriptGroup(original!, changed!)).toBe(false);
   });
 });
 
@@ -1011,10 +1025,11 @@ describe("a task's turn", () => {
     expect(joined.turn.continued).toBe(true);
     expect(turnFolds(joined.turn)).toBe(true);
 
-    // Words alone, however many, leave nothing to open.
+    // The intermediate text folds even if the provider emitted no tools.
     const spoken = turns([run({ replyMessageId: "reply" }), note, reply])[0]!;
-    expect(turnFolds(spoken)).toBe(false);
-    expect(workSummary(spoken)).toBeNull();
+    expect(turnFolds(spoken)).toBe(true);
+    expect(turnWords(spoken)).toEqual([reply]);
+    expect(workSummary(spoken)?.label).toMatch(/^Worked/u);
   });
 });
 
@@ -2757,15 +2772,15 @@ describe("quiet Chat", () => {
   });
 });
 
-it("shows only the tasks needing the reader from work nobody waited on", () => {
-  const automatic = run({ startedBy: { kind: "platform", cause: "assignment-result" } });
-  const task: import("./client.js").AssignmentEntry = {
+function delegatedTask(runId: string | null): import("./client.js").AssignmentEntry {
+  const id = createId("delegation");
+  return {
     kind: "assignment",
-    id: "assignment:task",
+    id: "assignment:" + id,
     createdAt: at(0),
-    runId: automatic.runId,
+    runId,
     assignment: {
-      id: createId("delegation"),
+      id,
       createdAt: at(0),
       updatedAt: at(1),
       finishedAt: null,
@@ -2791,6 +2806,212 @@ it("shows only the tasks needing the reader from work nobody waited on", () => {
       },
     },
   };
+}
+
+describe("task replies", () => {
+  const taskGroups = (entries: TranscriptEntry[]) =>
+    groupTranscriptEntries(entries, { task: true });
+  const readTurns = (entries: TranscriptEntry[]) =>
+    taskGroups(entries).flatMap((group) => (group.kind === "turn" ? [group.turn] : []));
+  const updates = (count: number) =>
+    Array.from({ length: count }, (_, index) =>
+      message({ body: "Worker " + index + " finished." }),
+    );
+  const tasks = Array.from({ length: 5 }, () => delegatedTask("run-a"));
+  const initial = message({ body: "Waiting for the results." });
+  const start = [run({ replyMessageId: initial.id, endedAt: at(3) }), ...tasks, initial];
+  function wake(index: number, overrides: Partial<RunEntry> = {}) {
+    const runId = "return-" + index;
+    const reply = message({ runId, createdAt: at(60 * index + 64), body: "Result " + index });
+    return [
+      run({
+        runId,
+        id: "run:" + runId,
+        returnForAssignmentId: tasks[index]!.assignment.id,
+        replyMessageId: reply.id,
+        createdAt: at(60 * index + 60),
+        endedAt: at(60 * index + 64),
+        ...overrides,
+      }),
+      reply,
+    ] as const;
+  }
+
+  it("joins five completed task returns and excludes the gaps between runs", () => {
+    const returns = tasks.flatMap((_, i) => wake(i));
+    const entries = [...start, ...returns];
+    const groups = taskGroups(entries);
+    expect(groups).toHaveLength(1);
+    const group = groups[0]!;
+    if (group.kind !== "turn") throw new Error("Expected response");
+    expect(group.key).toBe(taskGroups(start)[0]!.key);
+    expect(group.turn.responseRuns).toHaveLength(6);
+    expect(group.turn.assignments).toEqual(tasks);
+    expect(group.turn.answerId).toBe(returns.at(-1)!.id);
+    expect(group.turn.work).toHaveLength(6);
+    expect(turnWords(group.turn)).toEqual([returns.at(-1)]);
+    expect(workSummary(group.turn)?.label).toBe("Worked for 23s · 5 tasks");
+    expect(transcriptRowHolds(group, "run:run-a")).toBe(true);
+    expect(transcriptRowHolds(group, "run:return-1")).toBe(true);
+    expect(taskGroups(entries)).toBe(groups);
+    expect(sameTranscriptGroup(group, taskGroups([...entries])[0]!)).toBe(true);
+    expect(sameTranscriptGroup(group, taskGroups(start)[0]!)).toBe(false);
+    // Chat and voice keep their original run boundaries.
+    expect(groupTranscriptEntries(entries)).toHaveLength(6);
+    // Loading the originating run is what proves the otherwise independent returns belong together.
+    expect(taskGroups(returns)).toHaveLength(5);
+  });
+
+  it("keeps earlier explicit answers through a return and a long expanded trace", () => {
+    const report = message({ body: "The first report.", phase: "final_answer" });
+    const [returnRun, answer] = wake(0);
+    const [turn] = readTurns([
+      start[0]!,
+      ...tasks,
+      report,
+      initial,
+      returnRun,
+      ...updates(35).map((entry) => ({ ...entry, runId: returnRun.runId })),
+      answer,
+    ]);
+    expect(turnWords(turn!)).toEqual([report, answer]);
+    expect(turn!.answerId).toBe(answer.id);
+    const expanded = traceWindow(turnTrace(workRows(turn!.work, { active: false }), turn!), {
+      keep: null,
+      showAll: false,
+      replyIds: turnReplyIds(turn!),
+    });
+    expect(expanded.hidden).toBeGreaterThan(0);
+    expect(expanded.items[0]).toMatchObject({ row: { entry: report } });
+    expect(expanded.items.at(-1)).toMatchObject({ row: { entry: answer } });
+  });
+
+  it("does not cross another prompt, unrelated run, unknown task, failure or unfinished return", () => {
+    expect(readTurns([...start, input({ runId: null }), ...wake(0)])).toHaveLength(2);
+    expect(
+      readTurns([...start, ...wake(0, { returnForAssignmentId: createId("delegation") })]),
+    ).toHaveLength(2);
+    const [other, reply] = wake(0);
+    expect(
+      readTurns([...start, run({ runId: "other", id: "run:other" }), other, reply]),
+    ).toHaveLength(3);
+    for (const status of [
+      "running",
+      "starting",
+      "waiting",
+      "queued",
+      "failed",
+      "interrupted",
+    ] as const) {
+      const turns = readTurns([...start, { ...other, status, replyMessageId: null }, reply]);
+      expect(turns).toHaveLength(2);
+      if (status !== "failed" && status !== "interrupted")
+        expect(turns[1]!.answerId).toBeUndefined();
+    }
+    expect(readTurns([...start, other, { ...reply, streaming: true }])).toHaveLength(2);
+    expect(
+      readTurns([start[0]!, ...tasks, { ...initial, streaming: true }, other, reply]),
+    ).toHaveLength(2);
+  });
+
+  it("uses the recorded reply across steers, late tools, direct notices and hidden same-run returns", () => {
+    const [before, after, reply] = updates(3) as [MessageEntry, MessageEntry, MessageEntry];
+    const marker: TranscriptEntry = {
+      kind: "assignment-return",
+      id: "returned",
+      assignmentId: tasks[0]!.assignment.id,
+      createdAt: at(1),
+      runId: "run-a",
+      sequence: "1",
+    };
+    const contents = [
+      before,
+      input(),
+      after,
+      marker,
+      reply,
+      command("cleanup"),
+      message({ direct: true }),
+    ];
+    const active = readTurns([run({ status: "running" }), ...contents]);
+    expect(active.every((turn) => !turn.answerId)).toBe(true);
+    const settled = readTurns([run({ replyMessageId: reply.id }), ...contents]);
+    expect(settled.flatMap((turn) => turn.answerId ?? [])).toEqual([reply.id]);
+    expect(settled[1]!.work).toContain(after);
+    expect(readTurns([run({ replyMessageId: "not-loaded" }), before])[0]!.answerId).toBeUndefined();
+    for (const phase of ["commentary", "partial_answer"] as const) {
+      const note = { ...before, phase };
+      expect(readTurns([run({ replyMessageId: null }), note])[0]!.answerId).toBeUndefined();
+      expect(readTurns([run({ replyMessageId: note.id }), note])[0]!.answerId).toBe(note.id);
+    }
+  });
+
+  it("only offers the last standalone reply per input, ignoring asynchronous notifications", () => {
+    const [a, b, c] = updates(3).map((entry) => ({ ...entry, runId: null })) as [
+      MessageEntry,
+      MessageEntry,
+      MessageEntry,
+    ];
+    const groups = taskGroups([
+      a,
+      b,
+      message({ direct: true, runId: null }),
+      input({ runId: null }),
+      c,
+    ]);
+    expect(groups.flatMap((g) => (g.kind === "message" && g.answer ? [g.entry.id] : []))).toEqual([
+      b.id,
+      c.id,
+    ]);
+    expect(
+      taskGroups([a, { ...b, streaming: true }]).some((g) => g.kind === "message" && g.answer),
+    ).toBe(false);
+  });
+
+  it("preserves a substantial report before a short sign-off and gives the sign-off the sole action", () => {
+    const report = message({ body: "## Findings\n" + "Supporting evidence. ".repeat(20) });
+    const done = message();
+    const [turn] = readTurns([
+      run({ replyMessageId: done.id }),
+      ...updates(3),
+      report,
+      tool({ tool: { name: "tab_close", namespace: "opensteer" } }),
+      done,
+    ]);
+    expect(turnWords(turn!)).toEqual([report, done]);
+    expect(turn!.answerId).toBe(done.id);
+    const [newWork] = readTurns([run({ replyMessageId: done.id }), report, command("build"), done]);
+    expect(turnWords(newWork!)).toEqual([done]);
+  });
+
+  it("opens the latest interrupted run, respects manual choices and folds it when another run starts", () => {
+    const entries = [run({ status: "interrupted" }), command("build"), ...updates(2)];
+    const interrupted = readTurns(entries)[0]!;
+    expect(turnOpen(interrupted, null)).toBe(true);
+    expect(turnOpen(interrupted, false)).toBe(false);
+    const earlier = readTurns([
+      ...entries,
+      run({ id: "run:b", runId: "b", status: "running" }),
+    ])[0]!;
+    expect(turnOpen(earlier, null)).toBe(false);
+    expect(turnOpen(earlier, true)).toBe(true);
+  });
+
+  it("uses the full run duration minus the union of time spent waiting for input", () => {
+    const reply = message({ createdAt: at(20) });
+    const [turn] = readTurns([
+      run({ replyMessageId: reply.id, endedAt: at(20) }),
+      request({ waitedSince: at(2), createdAt: at(12) }),
+      request({ waitedSince: at(6), createdAt: at(15) }),
+      reply,
+    ]);
+    expect(workSummary(turn!)?.label).toBe("Worked for 7s");
+  });
+});
+
+it("shows only the tasks needing the reader from work nobody waited on", () => {
+  const automatic = run({ startedBy: { kind: "platform", cause: "assignment-result" } });
+  const task = delegatedTask(automatic.runId);
   for (const origin of ["run", "trigger", "watch"] as const) {
     for (const state of ["running", "completed", "waiting", "failed"] as const) {
       const entry = {

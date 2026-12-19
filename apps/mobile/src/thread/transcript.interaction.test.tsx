@@ -228,7 +228,11 @@ vi.mock("./message-hold.js", () => ({
   ),
   MessageMore: (props: { reportId: string }) => <i data-message-more={props.reportId} />,
 }));
-vi.mock("../ui/copy-mark.js", () => ({ CopyMark: () => null }));
+vi.mock("../ui/copy-mark.js", () => ({
+  CopyMark: ({ accessibilityLabel, text }: { accessibilityLabel: string; text: string }) => (
+    <span aria-label={accessibilityLabel} data-copy={text} />
+  ),
+}));
 vi.mock("./attachment-views.js", async () => ({
   MessageAttachments: () => null,
   TranscriptHostClientContext: (await import("react")).createContext<
@@ -339,7 +343,7 @@ function setup(conversation = false, surfaces: TranscriptSurfaces | null = null)
       live = true,
       around: (row: ReactNode) => ReactNode = (row) => row,
     ) {
-      const groups = groupTranscriptEntries(entries, grouping);
+      const groups = groupTranscriptEntries(entries, { task: !conversation, ...grouping });
       const group = groups[0];
       if (!group) throw new Error("Missing turn");
       void act(() =>
@@ -518,6 +522,32 @@ describe("native transcript prose", () => {
     render([run, command, note]);
     expect(prose().closest("[data-animated-view]")).toBeNull();
     expect(container.querySelector("[data-animated-view]")?.textContent).toContain("Ran a command");
+  });
+
+  it("only copies the completed response, including after expanding all earlier work", () => {
+    const { container, render } = setup();
+    const updates = Array.from({ length: 35 }, (_, index) => ({
+      ...note,
+      id: "update-" + index,
+      body: "Agent " + index + " finished.",
+    }));
+    const answer = { ...note, id: "report", body: "The complete report." };
+    const copied = () =>
+      Array.from(container.querySelectorAll('[aria-label="Copy reply"]'), (element) =>
+        element.getAttribute("data-copy"),
+      );
+    render([run, ...updates, answer]);
+    expect(copied()).toEqual([]);
+    const done = { ...run, status: "completed" as const, replyMessageId: answer.id };
+    render([done, ...updates, { ...answer, streaming: true }]);
+    expect(copied()).toEqual([]);
+    render([done, ...updates, answer]);
+    expect(copied()).toEqual([answer.body]);
+    expect(container.textContent).not.toContain(updates[0]!.body);
+    act(() => statusLine(container).click());
+    press(container, "Show earlier work");
+    expect(container.textContent).toContain(updates[0]!.body);
+    expect(copied()).toEqual([answer.body]);
   });
 
   it("windows a long open trace and reveals its earlier rows", () => {
@@ -1939,10 +1969,7 @@ describe("a turn's trace", () => {
     render([run, note, read, arriving]);
     expect(container.textContent).not.toContain("Then the calendar.");
     expect(container.textContent).not.toContain("Thinking");
-    expect(shimmering(container)).toEqual([
-      expect.stringMatching(/^Working · /u),
-      "Cross-referencing invite attendees.",
-    ]);
+    expect(shimmering(container)).toEqual(["Cross-referencing invite attendees."]);
     // Once a step runs after it, the thought's line stands above the step, and only the step shimmers.
     render([
       run,
@@ -1956,10 +1983,7 @@ describe("a turn's trace", () => {
     expect(text.indexOf("Cross-referencing")).toBeLessThan(
       text.lastIndexOf("Calling plugin tools"),
     );
-    expect(shimmering(container)).toEqual([
-      expect.stringMatching(/^Working · /u),
-      "Calling plugin tools",
-    ]);
+    expect(shimmering(container)).toEqual(["Calling plugin tools"]);
     // The thought's line and the live head are one button: tapping either opens the group.
     const [live] = expanders(container, "false");
     expect(expanders(container, "false")).toHaveLength(1);
@@ -1975,10 +1999,7 @@ describe("a turn's trace", () => {
     expect(container.textContent).toContain("Read calendar.md notes/calendar.md");
     expect(container.textContent).toContain("Calling plugin tools");
     // The call still running shimmers in its own row; what finished is still.
-    expect(shimmering(container)).toEqual([
-      expect.stringMatching(/^Working · /u),
-      "Calling plugin tools",
-    ]);
+    expect(shimmering(container)).toEqual(["Calling plugin tools"]);
   });
 
   // A long stretch opens to its latest rows, and earlier ones a page at a time.
@@ -2020,7 +2041,6 @@ describe("a turn's trace", () => {
     render(entries);
     act(() => expanders(container, "false")[0]!.click());
     expect(shimmering(container)).toEqual([
-      expect.stringMatching(/^Working · /u),
       expect.stringMatching(/^Reading/u),
       "Calling plugin tools",
     ]);
@@ -2112,7 +2132,7 @@ describe("a turn's trace", () => {
       expect(group!.textContent).toBe("Read 1 file and called 1 plugin tool");
       render(entries);
       expect(statusLine(container).textContent).toBe("Working · 12s");
-      expect(shimmering(container)).toContain("Working · 12s");
+      expect(shimmering(container)).not.toContain("Working · 12s");
     } finally {
       vi.useRealTimers();
     }
@@ -2450,6 +2470,9 @@ describe("a turn's trace", () => {
     );
     expect(container.textContent).toContain("Across recent threads");
     expect(container.textContent).toContain("Double checked the links above.");
+    const actions = container.querySelectorAll('[aria-label="Copy reply"]');
+    expect(actions).toHaveLength(1);
+    expect(actions[0]?.getAttribute("data-copy")).toBe(trailing.body);
   });
 });
 

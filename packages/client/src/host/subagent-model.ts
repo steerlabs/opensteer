@@ -94,6 +94,7 @@ export interface AgentGroup {
   readonly compact: boolean;
   /** "3 subagents: 2 working, 1 finished". */
   readonly name: string;
+  readonly defaultOpen: boolean;
   readonly live: boolean;
   readonly startedAt: string;
   readonly endedAt: string | null;
@@ -216,6 +217,7 @@ export function subagentGroup(cards: readonly AgentCard[]): AgentGroup {
       first,
     compact: agentsCompact(cards.length),
     name: `${label}: ${detail.map((phrase) => phrase.text).join(", ")}`,
+    defaultOpen: live || counts.failed > 0,
     live,
     startedAt: cards.map((card) => card.startedAt).sort()[0]!,
     endedAt: live
@@ -689,7 +691,9 @@ export function subagentTurnModel(
     row.kind === "agents" ? row.group.cards : row.kind === "workflow" ? [row.card] : [],
   );
   const keys = new Set(fold.keptKeys);
-  if (fold.folded) for (const card of cards) if (isActiveSubagent(card)) keys.add(card.key);
+  if (fold.folded)
+    for (const card of cards)
+      if (isActiveSubagent(card) || card.tone === "failed") keys.add(card.key);
   const kept = cards.filter((card) => keys.has(card.key));
   const nodeCards = kept.filter((card) => card.origin === "subagent");
   const tasks = kept.filter((card) => card.origin === "task");
@@ -720,9 +724,19 @@ export function visibleAgentMembers(
   cards: readonly AgentCard[],
   showAll = false,
 ): { cards: readonly AgentCard[]; remaining: number } {
-  const visible = showAll
-    ? cards
-    : cards.filter((card, index) => index < 8 || card.tone === "needs-you");
+  // Preserve launch order. Running agents take the three regular slots first.
+  // Requests and failures are never counted against that budget.
+  const limit = 3;
+  if (showAll || cards.length <= limit) return { cards, remaining: 0 };
+  let running = 0;
+  for (const card of cards) if (card.tone === "working") running++;
+  let settled = Math.max(0, limit - running);
+  let active = limit;
+  const visible = cards.filter((card) => {
+    if (card.tone === "working") return active-- > 0;
+    if (card.tone === "finished" || card.tone === "stopped") return settled-- > 0;
+    return true;
+  });
   return { cards: visible, remaining: cards.length - visible.length };
 }
 

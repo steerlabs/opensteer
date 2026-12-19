@@ -5,6 +5,7 @@ export * from "./window-tab-again.js";
 export * from "./assignment-presentation.js";
 export * from "./attachment-stage.js";
 export * from "./agent-activity-model.js";
+export { sameTranscriptGroup, turnReplyIds } from "./task-responses.js";
 export * from "./conversation-presentation.js";
 export * from "./client.js";
 export * from "./failure-text.js";
