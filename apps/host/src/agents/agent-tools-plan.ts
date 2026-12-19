@@ -42,7 +42,8 @@ export function agentToolsPlanForRun(input: {
     name: tool.name,
     description: tool.description,
     annotations: agentToolAnnotations(tool),
-    input: advertisedToolInputSchema(tool),
+    // Only hashed below, so the shared frozen schema is read and never handed out.
+    input: frozenAdvertisedInputSchema(tool),
   }));
   const tools = runTools.map(({ name }) => name);
   const instructions =
@@ -76,8 +77,46 @@ export function agentToolsPlanForRun(input: {
   return { tools, toolsRevision, instructions, skills };
 }
 
+/**
+ * Each schema's advertised form, keyed by the object it is derived from: a tool's
+ * `advertisedInputSchema` when it has one, otherwise its zod `input`. Tool specs are frozen
+ * constants and zod schemas cannot be changed in place, so a source object's advertised form
+ * never changes; a source built afresh per call simply misses and is collected with it.
+ */
+const advertisedSchemas = new WeakMap<object, Readonly<Record<string, unknown>>>();
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+}
+
+/** The advertised schema, shared and deeply frozen: a caller that writes to it throws. */
+function frozenAdvertisedInputSchema(tool: {
+  readonly input: Parameters<typeof toJsonSchemaCompat>[0];
+  readonly advertisedInputSchema?: Readonly<Record<string, unknown>>;
+}): Readonly<Record<string, unknown>> {
+  const source: object = tool.advertisedInputSchema ?? tool.input;
+  let schema = advertisedSchemas.get(source);
+  if (!schema) {
+    schema = deepFreeze(deriveAdvertisedInputSchema(tool));
+    advertisedSchemas.set(source, schema);
+  }
+  return schema;
+}
+
 /** The input schema engines see for a tool; the Run plan's revision hashes exactly this. */
 export function advertisedToolInputSchema(tool: {
+  readonly input: Parameters<typeof toJsonSchemaCompat>[0];
+  readonly advertisedInputSchema?: Readonly<Record<string, unknown>>;
+}): Record<string, unknown> {
+  // Callers own what they are given (MCP listings pass it on), so each gets its own copy.
+  return structuredClone(frozenAdvertisedInputSchema(tool)) as Record<string, unknown>;
+}
+
+function deriveAdvertisedInputSchema(tool: {
   readonly input: Parameters<typeof toJsonSchemaCompat>[0];
   readonly advertisedInputSchema?: Readonly<Record<string, unknown>>;
 }): Record<string, unknown> {
