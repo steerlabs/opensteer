@@ -67,21 +67,18 @@ it("archives a profile's saved tabs and history while retaining its exact native
       database,
     );
     const tabId = TabIdSchema.parse(`${sessionId}-tab`);
-    await new TabStore(database).open(
-      {
-        id: tabId,
-        ownerId: p.userId,
-        computerId: DeviceIdSchema.parse(p.runnerId),
-        kind: "page",
-        title: "Saved",
-        url: "https://example.com/",
-        profileId,
-        profileName: "Personal",
-        openedBy: "person",
-        pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
-      },
-      "saved",
-    );
+    await new TabStore(database).recordPage({
+      id: tabId,
+      ownerId: p.userId,
+      computerId: DeviceIdSchema.parse(p.runnerId),
+      kind: "page",
+      title: "Saved",
+      url: "https://example.com/",
+      profileId,
+      profileName: "Personal",
+      openedBy: "person",
+      pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
+    });
     await sql`insert into browser_history_entries(profile_id,url,origin,title,typed_count,visit_count)
       values(${profileId},'https://example.com/','https://example.com','History',1,1)`.execute(
       database,
@@ -168,21 +165,18 @@ it("reconciles a runner deletion tombstone for a profile with open tabs without 
       database,
     );
     const tabId = TabIdSchema.parse(`${sessionId}-tab`);
-    await new TabStore(database).open(
-      {
-        id: tabId,
-        ownerId: p.userId,
-        computerId: DeviceIdSchema.parse(p.runnerId),
-        kind: "page",
-        title: "Open on runner",
-        url: "https://example.com/",
-        profileId,
-        profileName: "Native",
-        openedBy: "person",
-        pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
-      },
-      "open-before-tombstone",
-    );
+    await new TabStore(database).recordPage({
+      id: tabId,
+      ownerId: p.userId,
+      computerId: DeviceIdSchema.parse(p.runnerId),
+      kind: "page",
+      title: "Open on runner",
+      url: "https://example.com/",
+      profileId,
+      profileName: "Native",
+      openedBy: "person",
+      pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
+    });
     const deletionId = randomUUID();
     const reconciled = await reconcileBrowserProfileInventory(database, {
       binding,

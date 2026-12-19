@@ -31,11 +31,16 @@ import {
   type TabId,
   type TabLayout,
   type TabOpenedBy,
+  type TabTarget,
   type ComputerAppIdentity,
   type UserId,
 } from "@opensteer/core";
 import { BrowserFaviconSchema } from "@opensteer/protocol";
-import type { TabGroupUpdateInput } from "@opensteer/protocol";
+import type {
+  TabGroupUpdateInput,
+  TabRegisterLocalInput,
+  TabSyncLocalInput,
+} from "@opensteer/protocol";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { createHash } from "node:crypto";
 import {
@@ -49,8 +54,9 @@ import {
 import { z } from "zod";
 import type { DatabaseSchema } from "./schema.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
-import { commitPersonalMutation } from "./personal-mutation.js";
+import { commitPersonalMutation, type PersonalMutation } from "./personal-mutation.js";
 import { databaseOperationOptions } from "./operation-budget.js";
+import { jsonValue, principalIdForUser } from "./store-primitives.js";
 
 type StoredTab = Selectable<DatabaseSchema["personalTabs"]>;
 export type TabRecord = StoredTab;
@@ -118,6 +124,11 @@ export type TabWrite = Pick<
       | "openerTabId"
     >
   >;
+/** A page the browser has, as it reports it, bound to the session it runs in. */
+export type PageWrite = Omit<TabWrite, "freshPage"> & {
+  readonly kind: "page";
+  readonly pageBinding: PageBinding;
+};
 export type TabAuthorization = (
   tx: TabTransaction,
   rows: readonly TabRecord[],
@@ -126,9 +137,13 @@ export type TabAuthorization = (
 ) => Promise<void>;
 export interface TabMutation {
   tabIds: TabId[];
+  /** The tab list as it stands: after this change, or now when a retry is answered. */
   layout: TabLayout;
   replayed?: boolean;
-  currentLayout?: TabLayout;
+}
+export interface TabGroupCloseMutation extends TabMutation {
+  /** The members that stayed, and so kept their group; empty once the group has gone. */
+  keptTabIds: TabId[];
 }
 export interface LocalTabSyncEntry {
   readonly tabId: TabId;
@@ -155,7 +170,6 @@ export interface LocalTabSyncMutation {
   readonly closeTabIds: TabId[];
   readonly layout: TabLayout;
   readonly replayed?: boolean;
-  readonly currentLayout?: TabLayout;
 }
 function guestTabHash(ownerId: UserId, tabId: TabId): string {
   return createHash("sha256")
@@ -176,7 +190,6 @@ interface TabMutationState {
 }
 interface TabMutationMeta {
   readonly replayed: boolean;
-  readonly currentLayout?: TabLayout;
   readonly changedTabIds?: readonly TabId[];
   readonly layoutChanged?: boolean;
   /** The row this transaction inserted, never a replay's historical generation. */
@@ -185,23 +198,31 @@ interface TabMutationMeta {
 const mutationMeta = new WeakMap<TabMutation | LocalTabSyncMutation, TabMutationMeta>();
 /** Local commit witnesses stay out of the serialized command receipt. */
 export function tabMutationMeta(mutation: TabMutation | LocalTabSyncMutation): TabMutationMeta {
-  return (
-    mutationMeta.get(mutation) ?? {
-      replayed: mutation.replayed === true,
-      ...(mutation.currentLayout ? { currentLayout: mutation.currentLayout } : {}),
-    }
-  );
+  return mutationMeta.get(mutation) ?? { replayed: mutation.replayed === true };
 }
-const resultSchema = z.object({ tabIds: z.array(TabIdSchema), layout: TabLayoutSchema });
-const replaySchema = z.object({ request: z.string(), result: resultSchema });
-const localSyncResultSchema = z.object({
-  tabIds: z.array(TabIdSchema),
+
+/**
+ * What a caller asked of the tabs, under the key its retries carry. `asked` is the request as it
+ * was made, and nothing the Home looked up or the browser showed: those change between a request
+ * and its retry, which would then read as another request.
+ */
+interface TabRequest {
+  readonly key: string;
+  readonly type: string;
+  readonly asked: unknown;
+}
+/** What a request's retry is answered from: ids alone, never what a tab showed. */
+const requestResultSchema = z.object({ tabIds: z.array(TabIdSchema) });
+const groupCloseResultSchema = requestResultSchema.extend({ keptTabIds: z.array(TabIdSchema) });
+const localSyncResultSchema = requestResultSchema.extend({
   closedTabIds: z.array(TabIdSchema),
   closedGuestTabIds: z.array(TabIdSchema),
   closeTabIds: z.array(TabIdSchema),
-  layout: TabLayoutSchema,
 });
-const localSyncReplaySchema = z.object({ request: z.string(), result: localSyncResultSchema });
+/** The request's digest: an address or title in it never lingers in the `commands` ledger. */
+function requestDigest({ asked }: TabRequest): string {
+  return `sha256:${createHash("sha256").update(canonicalJson(asked)).digest("hex")}`;
+}
 const restoreUrl = z
   .string()
   .min(1)
@@ -295,8 +316,25 @@ async function allowsPreview(
 function failure(code: "not_found" | "conflict" | "bad_request", message: string): never {
   throw new OpensteerError({ code, message });
 }
+/** Says nothing of what this attempt did: a page may have opened before the store was asked. */
+function keyAlreadyUsed(): never {
+  failure("conflict", "This operation key was already used for another command.");
+}
 export function tabIconRef(lineageId: BrowserSessionId, favicon: string): string {
   return createHash("sha256").update(lineageId).update("\0").update(favicon).digest("base64url");
+}
+
+function checkTabWrite(input: TabWrite): void {
+  TabIdSchema.parse(input.id);
+  TabOpenedBySchema.parse(input.openedBy);
+  if (input.kind === "page") {
+    if (input.id !== input.pageBinding?.surfaceId)
+      failure("bad_request", "Page tabs retain their surface identity.");
+    restoreUrl.parse(input.url);
+    PageBindingSchema.parse(input.pageBinding);
+  }
+  if (input.kind === "window") ComputerAppIdentitySchema.parse(input.windowApp);
+  if (input.favicon) BrowserFaviconSchema.parse(input.favicon);
 }
 
 /** Membership and layout share the personal event fence, then the owner layout, then sorted tabs. */
@@ -566,144 +604,132 @@ export class TabStore {
       .where("ownerId", "=", ownerId)
       .execute(databaseOperationOptions());
   }
-  async #mutate(
+  /**
+   * A request's first answer, for its retry: undefined when the key is new, and refused when the
+   * key named another request.
+   */
+  async #replay<Result>(
+    tx: TabTransaction,
     ownerId: UserId,
-    key: string,
-    type: string,
-    input: unknown,
+    request: TabRequest,
+    schema: z.ZodType<Result>,
+  ): Promise<{ readonly result?: Result } | undefined> {
+    const command = await tx
+      .selectFrom("commands")
+      .select(["type", "payload"])
+      .where("requestedBy", "=", ownerId)
+      .where("idempotencyKey", "=", request.key)
+      .executeTakeFirst(databaseOperationOptions());
+    if (!command) return undefined;
+    const receipt = z.object({ request: z.string(), result: schema }).safeParse(command.payload);
+    return command.type === request.type &&
+      receipt.success &&
+      receipt.data.request === requestDigest(request)
+      ? { result: receipt.data.result }
+      : {};
+  }
+  async #remember(
+    tx: TabTransaction,
+    ownerId: UserId,
+    request: TabRequest,
+    result: unknown,
+  ): Promise<void> {
+    await tx
+      .insertInto("commands")
+      .values({
+        id: createId("command"),
+        requestedBy: ownerId,
+        actorPrincipalId: await principalIdForUser(tx, ownerId),
+        authoritySource: jsonValue({ kind: "personal" }),
+        idempotencyKey: request.key,
+        type: request.type,
+        payload: jsonValue({ request: requestDigest(request), result }),
+        status: "succeeded",
+        environmentId: null,
+        threadId: null,
+        runId: null,
+        dispatcherId: null,
+        lastError: null,
+      })
+      .execute(databaseOperationOptions());
+  }
+  /** Makes one change under the held layout, saves the list if it moved, and tells who follows it. */
+  async #commit<Result extends { tabIds: TabId[] }>(
+    tx: TabTransaction,
+    mutation: PersonalMutation,
+    ownerId: UserId,
+    state: TabMutationState,
+    change: () => Promise<Result>,
+  ): Promise<Result> {
+    const before = JSON.stringify(state.layout.items);
+    const result = await change();
+    if (JSON.stringify(state.layout.items) !== before) {
+      state.layout.revision++;
+      await this.#save(tx, ownerId, state.layout);
+      mutation.bumpResource("tab-layout");
+      mutation.bumpResource("tab");
+      mutation.changeTabs(result.tabIds);
+    }
+    if (state.changedTabIds?.length) {
+      mutation.bumpResource("tab");
+      mutation.changeTabs(state.changedTabIds);
+    }
+    return result;
+  }
+  /** One request to change the tabs: done once, and its retries answered as the first was. */
+  async #request<Result extends { tabIds: TabId[] }>(
+    ownerId: UserId,
+    request: TabRequest,
     authorize: TabAuthorization | undefined,
-    action: (tx: TabTransaction, state: TabMutationState) => Promise<TabId[]>,
-    includeClosed: TabId[] | "latest" | TabWrite = [],
-  ): Promise<TabMutation> {
-    z.string().min(1).max(255).parse(key);
+    schema: z.ZodType<Result>,
+    action: (tx: TabTransaction, state: TabMutationState) => Promise<Result>,
+    includeClosed: TabId[] | "latest" | ((tx: TabTransaction) => Promise<TabId[]>) = [],
+  ): Promise<Result & { layout: TabLayout }> {
+    z.string().min(1).max(255).parse(request.key);
     return commitPersonalMutation(this.database, async (tx, mutation) => {
-      let closed: TabId[] | "latest";
-      if (Array.isArray(includeClosed) || includeClosed === "latest") closed = includeClosed;
-      else {
-        const singleton = await this.singleton(ownerId, includeClosed, tx);
-        closed = [includeClosed.id, ...(singleton ? [singleton.id] : [])];
+      const state: TabMutationState = await this.#lock(
+        tx,
+        ownerId,
+        typeof includeClosed === "function" ? await includeClosed(tx) : includeClosed,
+      );
+      const earlier = await this.#replay(tx, ownerId, request, schema);
+      await authorize?.(tx, state.rows, state.layout, earlier?.result?.tabIds);
+      if (earlier) {
+        if (!earlier.result) keyAlreadyUsed();
+        const answer = { ...earlier.result, layout: state.layout };
+        mutationMeta.set(answer, { replayed: true });
+        return answer;
       }
-      const state: TabMutationState = await this.#lock(tx, ownerId, closed);
-      const rawRequest = canonicalJson(input);
-      const isGuestOpen =
-        type === "tab.open" &&
-        !Array.isArray(includeClosed) &&
-        includeClosed !== "latest" &&
-        includeClosed.kind === "page" &&
-        (includeClosed.profileId ?? null) === null;
-      const request = isGuestOpen
-        ? `sha256:${createHash("sha256").update(rawRequest).digest("hex")}`
-        : rawRequest;
-      const replay = await tx
-        .selectFrom("commands")
-        .select(["type", "payload"])
-        .where("requestedBy", "=", ownerId)
-        .where("idempotencyKey", "=", key)
-        .executeTakeFirst(databaseOperationOptions());
-      const parsedReplay = replay ? replaySchema.safeParse(replay.payload) : null;
-      const matchingReplay =
-        replay &&
-        replay.type === type &&
-        parsedReplay?.success &&
-        (parsedReplay.data.request === request || parsedReplay.data.request === rawRequest)
-          ? parsedReplay.data.result
-          : null;
-      await authorize?.(tx, state.rows, state.layout, matchingReplay?.tabIds);
-      if (replay) {
-        if (!matchingReplay)
-          failure("conflict", "This operation key was already used for another command.");
-        const receipt: TabMutation = {
-          tabIds: matchingReplay.tabIds,
-          layout: matchingReplay.layout,
-        };
-        mutationMeta.set(receipt, { replayed: true, currentLayout: state.layout });
-        return receipt;
-      }
-      const before = JSON.stringify(state.layout.items);
-      const tabIds = await action(tx, state);
-      if (JSON.stringify(state.layout.items) !== before) {
-        state.layout.revision++;
-        await this.#save(tx, ownerId, state.layout);
-        mutation.bumpResource("tab-layout");
-        mutation.bumpResource("tab");
-        mutation.changeTabs(tabIds);
-      }
-      if (state.changedTabIds?.length) {
-        mutation.bumpResource("tab");
-        mutation.changeTabs(state.changedTabIds);
-      }
-      const result = { tabIds, layout: state.layout };
+      const result = await this.#commit(tx, mutation, ownerId, state, () => action(tx, state));
+      await this.#remember(tx, ownerId, request, result);
+      const answer = { ...result, layout: state.layout };
       if (state.insertedPage)
-        mutationMeta.set(result, { replayed: false, insertedPage: state.insertedPage });
-      const principal = await tx
-        .selectFrom("principals")
-        .select("id")
-        .where("kind", "=", "user")
-        .where("userId", "=", ownerId)
-        .executeTakeFirstOrThrow(databaseOperationOptions());
-      await tx
-        .insertInto("commands")
-        .values({
-          id: createId("command"),
-          requestedBy: ownerId,
-          actorPrincipalId: principal.id,
-          authoritySource: sql`'{"kind":"personal"}'::jsonb`,
-          idempotencyKey: key,
-          type,
-          payload: sql`${JSON.stringify({ request, result })}::jsonb`,
-          status: "succeeded",
-          environmentId: null,
-          threadId: null,
-          runId: null,
-          dispatcherId: null,
-          lastError: null,
-        })
-        .execute(databaseOperationOptions());
-      return result;
+        mutationMeta.set(answer, { replayed: false, insertedPage: state.insertedPage });
+      return answer;
     });
   }
+  /** A tab a request opened, or found already there. `target` is what it asked to open. */
   open(
     input: TabWrite,
     key: string,
+    target: TabTarget,
     authorize?: TabAuthorization,
-    intent: unknown = input,
     membershipRevision?: number,
   ): Promise<TabMutation> {
-    TabIdSchema.parse(input.id);
-    TabOpenedBySchema.parse(input.openedBy);
-    if (input.kind === "page" && input.id !== input.pageBinding?.surfaceId)
-      failure("bad_request", "Page tabs retain their surface identity.");
-    if (input.kind === "page") {
-      restoreUrl.parse(input.url);
-      if (input.pageBinding) PageBindingSchema.parse(input.pageBinding);
-    }
-    if (input.kind === "window") ComputerAppIdentitySchema.parse(input.windowApp);
-    if (input.favicon) BrowserFaviconSchema.parse(input.favicon);
-    return this.#mutate(
+    checkTabWrite(input);
+    return this.#request(
       input.ownerId,
-      key,
-      "tab.open",
-      intent,
+      { key, type: "tab.open", asked: target },
       authorize,
+      requestResultSchema,
       async (tx, state) => {
         const { rows, layout } = state;
-        if (input.kind === "page") {
-          const session = input.pageBinding
-            ? await this.#session(tx, input.pageBinding, input.ownerId)
-            : null;
-          if (input.openerTabId) {
-            const opener = await this.get(input.ownerId, input.openerTabId, true, tx);
-            if (opener?.pageBinding?.sessionId !== input.pageBinding?.sessionId)
-              failure("conflict", "The popup opener changed browser.");
-          }
-          if (!session || ["closed", "failed"].includes(session.state))
-            failure("conflict", "The browser session no longer admits new tabs.");
-        }
+        if (input.kind === "page") await this.#requirePageSession(tx, input);
         const held =
           rows.find((row) => row.id === input.id) ??
           (await this.singleton(input.ownerId, input, tx));
         // Only a newly claimed surface with unchanged membership cannot have closed.
-        // Replayed opens, runtime descriptors and a close racing acquisition need the digest.
+        // Replayed opens and a close racing acquisition need the digest.
         const closedGuest =
           !held &&
           input.kind === "page" &&
@@ -731,52 +757,96 @@ export class TabStore {
               .execute(databaseOperationOptions());
             layout.items = withTab(layout.items, held.id, held.closedPosition);
           }
-          return [held.id];
+          return { tabIds: [held.id] };
         }
-        const values = {
-          id: input.id,
-          ownerId: input.ownerId,
-          kind: input.kind,
-          computerId: input.computerId,
-          title:
-            input.kind === "page" ? outsideName(input.title, 1024) : input.title.slice(0, 1024),
-          openedBy: sql<TabOpenedBy>`${JSON.stringify(input.openedBy)}::jsonb`,
-          url: input.url ?? null,
-          profileId: input.profileId ?? null,
-          profileName: input.profileName ?? null,
-          pluginId: input.pluginId ?? null,
-          windowId: input.windowId ?? null,
-          windowApp: input.windowApp
-            ? sql<ComputerAppIdentity>`${JSON.stringify(input.windowApp)}::jsonb`
-            : null,
-          pageBinding: input.pageBinding
-            ? sql<PageBinding>`${JSON.stringify(input.pageBinding)}::jsonb`
-            : null,
-          favicon: input.favicon ?? null,
-          iconRef:
-            input.favicon && input.pageBinding
-              ? tabIconRef(input.pageBinding.lineageId, input.favicon)
-              : null,
-          previewRef: null,
-          previewWidth: null,
-          previewHeight: null,
-          openerTabId: input.openerTabId ?? null,
-          closedPosition: null,
-        };
-        const insertTab = tx.insertInto("personalTabs").values(values);
-        if (input.kind === "page")
-          state.insertedPage = this.#parse(
-            await insertTab.returningAll().executeTakeFirstOrThrow(databaseOperationOptions()),
-          );
-        else await insertTab.execute(databaseOperationOptions());
-        layout.items =
-          input.openerTabId && tabLayoutIds(layout).includes(input.openerTabId)
-            ? withOpenedTab(layout.items, input.id, input.openerTabId)
-            : withTab(layout.items, input.id);
-        return [input.id];
+        await this.#insert(tx, state, input);
+        return { tabIds: [input.id] };
       },
-      input,
+      async (tx) => {
+        const singleton = await this.singleton(input.ownerId, input, tx);
+        return [input.id, ...(singleton ? [singleton.id] : [])];
+      },
     );
+  }
+  /**
+   * A page the browser has. The browser reports it, nobody asks for it, so it takes no key and
+   * leaves no receipt: its tab is its one record, and a page reported again is the tab it already
+   * has, whatever the page shows by now. That tab is returned as it stands. A closed one is never
+   * opened again by a report, and a Guest page whose tab closed has none (null).
+   */
+  recordPage(input: PageWrite, authorize?: TabAuthorization): Promise<TabRecord | null> {
+    checkTabWrite(input);
+    return commitPersonalMutation(this.database, async (tx, mutation) => {
+      const state: TabMutationState = await this.#lock(tx, input.ownerId, [input.id]);
+      await authorize?.(tx, state.rows, state.layout);
+      if (state.rows.some((row) => row.id === input.id))
+        return this.get(input.ownerId, input.id, true, tx);
+      if (
+        isGuestPageTab({ kind: input.kind, profileId: input.profileId ?? null }) &&
+        (await this.closedGuestTabs(input.ownerId, [input.id], tx)).has(input.id)
+      )
+        return null;
+      await this.#requirePageSession(tx, input);
+      await this.#commit(tx, mutation, input.ownerId, state, async () => {
+        await this.#insert(tx, state, input);
+        return { tabIds: [input.id] };
+      });
+      return state.insertedPage!;
+    });
+  }
+  async #requirePageSession(tx: TabTransaction, input: TabWrite): Promise<void> {
+    const session = input.pageBinding
+      ? await this.#session(tx, input.pageBinding, input.ownerId)
+      : null;
+    if (input.openerTabId) {
+      const opener = await this.get(input.ownerId, input.openerTabId, true, tx);
+      if (opener?.pageBinding?.sessionId !== input.pageBinding?.sessionId)
+        failure("conflict", "The popup opener changed browser.");
+    }
+    if (!session || ["closed", "failed"].includes(session.state))
+      failure("conflict", "The browser session no longer admits new tabs.");
+  }
+  async #insert(tx: TabTransaction, state: TabMutationState, input: TabWrite): Promise<void> {
+    const { layout } = state;
+    const values = {
+      id: input.id,
+      ownerId: input.ownerId,
+      kind: input.kind,
+      computerId: input.computerId,
+      title: input.kind === "page" ? outsideName(input.title, 1024) : input.title.slice(0, 1024),
+      openedBy: sql<TabOpenedBy>`${JSON.stringify(input.openedBy)}::jsonb`,
+      url: input.url ?? null,
+      profileId: input.profileId ?? null,
+      profileName: input.profileName ?? null,
+      pluginId: input.pluginId ?? null,
+      windowId: input.windowId ?? null,
+      windowApp: input.windowApp
+        ? sql<ComputerAppIdentity>`${JSON.stringify(input.windowApp)}::jsonb`
+        : null,
+      pageBinding: input.pageBinding
+        ? sql<PageBinding>`${JSON.stringify(input.pageBinding)}::jsonb`
+        : null,
+      favicon: input.favicon ?? null,
+      iconRef:
+        input.favicon && input.pageBinding
+          ? tabIconRef(input.pageBinding.lineageId, input.favicon)
+          : null,
+      previewRef: null,
+      previewWidth: null,
+      previewHeight: null,
+      openerTabId: input.openerTabId ?? null,
+      closedPosition: null,
+    };
+    const insertTab = tx.insertInto("personalTabs").values(values);
+    if (input.kind === "page")
+      state.insertedPage = this.#parse(
+        await insertTab.returningAll().executeTakeFirstOrThrow(databaseOperationOptions()),
+      );
+    else await insertTab.execute(databaseOperationOptions());
+    layout.items =
+      input.openerTabId && tabLayoutIds(layout).includes(input.openerTabId)
+        ? withOpenedTab(layout.items, input.id, input.openerTabId)
+        : withTab(layout.items, input.id);
   }
   close(
     ownerId: UserId,
@@ -790,18 +860,17 @@ export class TabStore {
       .max(tabsMaxPerMutation)
       .refine((ids) => new Set(ids).size === ids.length)
       .parse(tabIds);
-    return this.#mutate(
+    return this.#request(
       ownerId,
-      key,
-      "tab.close",
-      { tabIds },
+      { key, type: "tab.close", asked: { tabIds } },
       authorize,
+      requestResultSchema,
       async (tx, { rows, layout }) => {
         const open = rows.filter(
           (row) => !row.closedAt && tabIds.includes(row.id) && (!canClose || canClose(row)),
         );
         await this.#closeRows(tx, open, layout);
-        return open.map((row) => row.id);
+        return { tabIds: open.map((row) => row.id) };
       },
       tabIds,
     );
@@ -809,28 +878,25 @@ export class TabStore {
   /**
    * A page that ended without the person closing its tab: the site closed it, or an agent's
    * browser did. Its tab closes with it, unless it is pinned. A pinned tab outlives its page: it
-   * lets go of it and stays, asleep, to load its address again when it is next opened. `tabIds` in
-   * the result names the tab when it closed.
+   * lets go of it and stays, asleep, to load its address again when it is next opened. Reported,
+   * as `recordPage`'s is: a page that ended twice ended once. Answers whether the tab closed.
    */
   pageEnded(
     ownerId: UserId,
     tabId: TabId,
-    key: string,
     authorize: TabAuthorization,
     canClose?: (row: TabRecord) => boolean,
-  ): Promise<TabMutation> {
-    return this.#mutate(
-      ownerId,
-      key,
-      "tab.close",
-      { tabIds: [tabId] },
-      authorize,
-      async (tx, state) => {
-        const row = state.rows.find((row) => row.id === tabId && !row.closedAt);
-        if (!row || (canClose && !canClose(row))) return [];
-        if (!pinnedTabIds(state.layout).includes(tabId)) {
+  ): Promise<boolean> {
+    return commitPersonalMutation(this.database, async (tx, mutation) => {
+      const state: TabMutationState = await this.#lock(tx, ownerId, [tabId]);
+      await authorize(tx, state.rows, state.layout);
+      const row = state.rows.find((row) => row.id === tabId && !row.closedAt);
+      if (!row || (canClose && !canClose(row))) return false;
+      const closes = !pinnedTabIds(state.layout).includes(tabId);
+      await this.#commit(tx, mutation, ownerId, state, async () => {
+        if (closes) {
           await this.#closeRows(tx, [row], state.layout);
-          return [tabId];
+          return { tabIds: [tabId] };
         }
         await tx
           .updateTable("personalTabs")
@@ -838,10 +904,10 @@ export class TabStore {
           .where("id", "=", tabId)
           .execute(databaseOperationOptions());
         state.changedTabIds = [tabId];
-        return [];
-      },
-      [tabId],
-    );
+        return { tabIds: [] };
+      });
+      return closes;
+    });
   }
   /** Whether the person has this tab pinned now. */
   async isPinned(ownerId: UserId, tabId: TabId): Promise<boolean> {
@@ -858,12 +924,11 @@ export class TabStore {
     key: string,
     authorize?: TabAuthorization,
   ): Promise<TabMutation> {
-    return this.#mutate(
+    return this.#request(
       ownerId,
-      key,
-      "tab.reopen",
-      { tabId: tabId ?? null },
+      { key, type: "tab.reopen", asked: { tabId: tabId ?? null } },
       authorize,
+      requestResultSchema,
       async (tx, { rows, layout }) => {
         const row = tabId
           ? rows.find((row) => row.id === tabId && !isGuestPageTab(row))
@@ -886,7 +951,7 @@ export class TabStore {
             .execute(databaseOperationOptions());
           layout.items = withTab(layout.items, row.id, row.closedPosition);
         }
-        return [row.id];
+        return { tabIds: [row.id] };
       },
       tabId ? [tabId] : "latest",
     );
@@ -897,14 +962,12 @@ export class TabStore {
     input: TabArrangement,
     key: string,
     authorize?: TabAuthorization,
-    wire: TabArrangement = input,
   ): Promise<TabMutation> {
-    return this.#mutate(
+    return this.#request(
       ownerId,
-      key,
-      "tab.organize",
-      wire,
+      { key, type: "tab.organize", asked: input },
       authorize,
+      requestResultSchema,
       async (_tx, { rows, layout }) => {
         if (input.tabIds.length > tabsMaxPerMutation)
           failure("bad_request", "Supply unique tab IDs within the mutation limit.");
@@ -915,7 +978,7 @@ export class TabStore {
         )
           failure("bad_request", guestTabPinWords);
         layout.items = organizedTabs(layout.items, input);
-        return [...input.tabIds];
+        return { tabIds: [...input.tabIds] };
       },
     );
   }
@@ -924,20 +987,19 @@ export class TabStore {
     input: TabGroupUpdateInput,
     key: string,
     authorize?: TabAuthorization,
-  ) {
-    return this.#mutate(
+  ): Promise<TabMutation> {
+    return this.#request(
       ownerId,
-      key,
-      "tab.group.update",
-      input,
+      { key, type: "tab.group.update", asked: input },
       authorize,
+      requestResultSchema,
       async (_tx, { layout }) => {
         const item = layout.items.find(
           (item) => item.kind === "group" && item.group.groupId === input.groupId,
         );
         if (item?.kind !== "group") failure("not_found", "Tab group not found.");
         item.group = TabGroupSchema.parse({ ...item.group, ...input });
-        return item.group.tabIds;
+        return { tabIds: item.group.tabIds };
       },
     );
   }
@@ -958,13 +1020,16 @@ export class TabStore {
      * said "close this group and its tabs"; that is what happens, or nothing.
      */
     only?: readonly TabId[],
-  ): Promise<TabMutation> {
-    return this.#mutate(
+  ): Promise<TabGroupCloseMutation> {
+    return this.#request(
       ownerId,
-      key,
-      "tab.group.close",
-      { groupId, ...(only ? { tabIds: [...only] } : {}) },
+      {
+        key,
+        type: "tab.group.close",
+        asked: { groupId, ...(only ? { tabIds: [...only] } : {}) },
+      },
       authorize,
+      groupCloseResultSchema,
       async (tx, { rows, layout }) => {
         const item = layout.items.find(
           (item) => item.kind === "group" && item.group.groupId === groupId,
@@ -990,19 +1055,23 @@ export class TabStore {
         const remaining = layout.items.find(
           (item) => item.kind === "group" && item.group.groupId === groupId,
         );
-        if (remaining?.kind === "group" && remaining.group.tabIds.length === 0)
-          layout.items = layout.items.filter((item) => item !== remaining);
-        return open.map((row) => row.id);
+        const keptTabIds = remaining?.kind === "group" ? remaining.group.tabIds : [];
+        if (!keptTabIds.length) layout.items = layout.items.filter((item) => item !== remaining);
+        return { tabIds: open.map((row) => row.id), keptTabIds };
       },
     );
   }
-  deleteGroup(ownerId: UserId, groupId: TabGroupId, key: string, authorize?: TabAuthorization) {
-    return this.#mutate(
+  deleteGroup(
+    ownerId: UserId,
+    groupId: TabGroupId,
+    key: string,
+    authorize?: TabAuthorization,
+  ): Promise<TabMutation> {
+    return this.#request(
       ownerId,
-      key,
-      "tab.group.delete",
-      { groupId },
+      { key, type: "tab.group.delete", asked: { groupId } },
       authorize,
+      requestResultSchema,
       async (_tx, { layout }) => {
         const index = layout.items.findIndex(
           (item) => item.kind === "group" && item.group.groupId === groupId,
@@ -1014,7 +1083,7 @@ export class TabStore {
           1,
           ...item.group.tabIds.map((tabId) => ({ kind: "tab" as const, tabId })),
         );
-        return item.group.tabIds;
+        return { tabIds: item.group.tabIds };
       },
     );
   }
@@ -1124,12 +1193,15 @@ export class TabStore {
    */
   async syncLocal(
     input: LocalTabSyncInput,
-    key: string,
-    commandType: "tab.registerLocal" | "tab.syncLocal" = "tab.syncLocal",
+    /** The device's own report, as it sent it. */
+    request: {
+      readonly key: string;
+      readonly type: "tab.registerLocal" | "tab.syncLocal";
+      readonly asked: TabRegisterLocalInput | TabSyncLocalInput;
+    },
     authorize?: TabAuthorization,
-    intent: unknown = input,
   ): Promise<LocalTabSyncMutation> {
-    z.string().min(1).max(255).parse(key);
+    z.string().min(1).max(255).parse(request.key);
     for (const tab of input.tabs) TabIdSchema.parse(tab.tabId);
     for (const id of input.closedTabIds ?? []) TabIdSchema.parse(id);
     return commitPersonalMutation(this.database, async (tx, mutation) => {
@@ -1137,35 +1209,13 @@ export class TabStore {
         ...new Set([...input.tabs.map((tab) => tab.tabId), ...(input.closedTabIds ?? [])]),
       ];
       const state = await this.#lock(tx, input.ownerId, lockIds);
-      // Hash request intent so Guest tab URLs/titles never linger in the `commands` ledger.
-      const request = `sha256:${createHash("sha256").update(canonicalJson(intent)).digest("hex")}`;
-      const replay = await tx
-        .selectFrom("commands")
-        .select(["type", "payload"])
-        .where("requestedBy", "=", input.ownerId)
-        .where("idempotencyKey", "=", key)
-        .executeTakeFirst(databaseOperationOptions());
-      const parsedReplay = replay ? localSyncReplaySchema.safeParse(replay.payload) : null;
-      const matchingReplay =
-        replay &&
-        replay.type === commandType &&
-        parsedReplay?.success &&
-        parsedReplay.data.request === request
-          ? parsedReplay.data.result
-          : null;
-      await authorize?.(tx, state.rows, state.layout, matchingReplay?.tabIds);
-      if (replay) {
-        if (!matchingReplay)
-          failure("conflict", "This operation key was already used for another command.");
-        const receipt: LocalTabSyncMutation = {
-          tabIds: matchingReplay.tabIds,
-          closedTabIds: matchingReplay.closedTabIds,
-          closedGuestTabIds: matchingReplay.closedGuestTabIds,
-          closeTabIds: matchingReplay.closeTabIds,
-          layout: matchingReplay.layout,
-        };
-        mutationMeta.set(receipt, { replayed: true, currentLayout: state.layout });
-        return receipt;
+      const earlier = await this.#replay(tx, input.ownerId, request, localSyncResultSchema);
+      await authorize?.(tx, state.rows, state.layout, earlier?.result?.tabIds);
+      if (earlier) {
+        if (!earlier.result) keyAlreadyUsed();
+        const answer: LocalTabSyncMutation = { ...earlier.result, layout: state.layout };
+        mutationMeta.set(answer, { replayed: true });
+        return answer;
       }
 
       const beforeLayout = JSON.stringify(state.layout.items);
@@ -1385,53 +1435,23 @@ export class TabStore {
         mutation.changeTabs([...changedTabIds]);
       }
 
-      const result: LocalTabSyncMutation = {
-        tabIds: syncedTabIds,
-        closedTabIds,
-        closedGuestTabIds,
-        closeTabIds,
-        layout: state.layout,
-      };
-      mutationMeta.set(result, {
+      const result = { tabIds: syncedTabIds, closedTabIds, closedGuestTabIds, closeTabIds };
+      const answer: LocalTabSyncMutation = { ...result, layout: state.layout };
+      mutationMeta.set(answer, {
         replayed: false,
         changedTabIds: [...changedTabIds],
         layoutChanged,
       });
       // Pure no-op syncs write nothing to Postgres and skip commands-table bloat.
       if (
-        commandType === "tab.syncLocal" &&
-        !layoutChanged &&
-        changedTabIds.size === 0 &&
-        closedTabIds.length === 0 &&
-        closeTabIds.length === 0
-      ) {
-        return result;
-      }
-      const principal = await tx
-        .selectFrom("principals")
-        .select("id")
-        .where("kind", "=", "user")
-        .where("userId", "=", input.ownerId)
-        .executeTakeFirstOrThrow(databaseOperationOptions());
-      await tx
-        .insertInto("commands")
-        .values({
-          id: createId("command"),
-          requestedBy: input.ownerId,
-          actorPrincipalId: principal.id,
-          authoritySource: sql`'{"kind":"personal"}'::jsonb`,
-          idempotencyKey: key,
-          type: commandType,
-          payload: sql`${JSON.stringify({ request, result })}::jsonb`,
-          status: "succeeded",
-          environmentId: null,
-          threadId: null,
-          runId: null,
-          dispatcherId: null,
-          lastError: null,
-        })
-        .execute(databaseOperationOptions());
-      return result;
+        request.type === "tab.registerLocal" ||
+        layoutChanged ||
+        changedTabIds.size ||
+        closedTabIds.length ||
+        closeTabIds.length
+      )
+        await this.#remember(tx, input.ownerId, request, result);
+      return answer;
     });
   }
   async #latest(tx: TabTransaction, binding: PageBinding, ownerId: UserId) {

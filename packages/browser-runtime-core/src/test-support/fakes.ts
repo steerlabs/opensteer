@@ -339,6 +339,7 @@ export class FakeContext implements BrowserContext {
   }
   private readonly pageListeners = new Set<(page: BrowserPage) => void>();
   private readonly handOffs = new Set<(page: BrowserPage, opener: BrowserPage | null) => void>();
+  private readonly popupListeners = new Set<(targetId: string, openerId: string) => void>();
   private readonly pageList: BrowserPage[];
 
   constructor(pages: BrowserPage[] = []) {
@@ -383,6 +384,16 @@ export class FakeContext implements BrowserContext {
   /** The engine has a handle for `page`; it is announced later, if at all. */
   handOffPage(page: BrowserPage): void {
     for (const listener of this.handOffs) listener(page, openerOf(page));
+  }
+
+  onPopup(listener: (targetId: string, openerId: string) => void): () => void {
+    this.popupListeners.add(listener);
+    return () => this.popupListeners.delete(listener);
+  }
+
+  /** The engine created `targetId` from `openerId`; its page is announced later, if at all. */
+  openPopup(targetId: string, openerId: string): void {
+    for (const listener of this.popupListeners) listener(targetId, openerId);
   }
 
   onPage(listener: (page: BrowserPage) => void): void {

@@ -1235,35 +1235,9 @@ class ElectronBrowserContext implements BrowserContext {
     this.#localProfile?.assertAdmitted();
     const restore =
       options?.restore === undefined ? null : ElectronPageRestoreSchema.parse(options.restore);
-    if (!restore && options?.own && this.#options.adopt) {
-      const entry = await this.#options.adopt(options.surfaceId);
-      if (entry) {
-        const { local, page } = entry;
-        const release = () => local.release();
-        local.onRelease = () => {
-          this.#borrowed.delete(page);
-          page.offClose(release);
-          this.#pages.delete(page);
-          for (const [target, held] of this.#pagesByTargetId)
-            if (held === page) this.#pagesByTargetId.delete(target);
-          page.setConnectionControlled(false);
-        };
-        this.#borrowed.add(page);
-        page.onClose(release);
-        try {
-          this.#assertOpen();
-          options.signal?.throwIfAborted();
-          if (page.isClosed()) throw new Error("This local page closed.");
-          this.#pages.add(page);
-          options.own(page);
-          for (const listener of this.#handOffs) listener(page, null);
-          await this.#announcePage(page);
-          return page;
-        } catch (error) {
-          release();
-          throw error;
-        }
-      }
+    if (!restore && options?.own) {
+      const entry = await this.#options.adopt?.(options.surfaceId);
+      if (entry) return this.#takeIn(entry, options.own, options.signal);
     }
     const timing = this.#onPageTiming;
     this.#onPageTiming = undefined;
@@ -1298,13 +1272,59 @@ class ElectronBrowserContext implements BrowserContext {
     }
   }
 
+  /**
+   * Takes a desktop tab, already open, into this context until its session gives it back. Its
+   * owner is settled before anyone hears of it, and no page here opened it, whichever tab it came
+   * from. Either all of this happens or the tab goes back as it was.
+   */
+  async #takeIn(
+    { local, page }: { local: LocalDesktopPage; page: ElectronBrowserPage },
+    own: (page: BrowserPage) => void,
+    signal: AbortSignal | undefined,
+  ): Promise<BrowserPage> {
+    const release = () => local.release();
+    local.onRelease = () => {
+      this.#borrowed.delete(page);
+      page.offClose(release);
+      this.#pages.delete(page);
+      for (const [targetId, held] of this.#pagesByTargetId) {
+        if (held !== page) continue;
+        this.#pagesByTargetId.delete(targetId);
+        // It leaves as it came: told here, though the tab itself lives on in its window.
+        this.#events.emit("target", "Target.targetDestroyed", { targetId });
+      }
+      page.setConnectionControlled(false);
+    };
+    this.#borrowed.add(page);
+    page.onClose(release);
+    try {
+      this.#assertOpen();
+      signal?.throwIfAborted();
+      if (page.isClosed()) throw new Error("This local page closed.");
+      this.#pages.add(page);
+      own(page);
+      for (const listener of this.#handOffs) listener(page, null);
+      await this.#announcePage(page);
+      return page;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
   onPage(listener: (page: BrowserPage) => void): void {
     this.#events.on("page", listener);
   }
 
+  onPopup(listener: (targetId: string, openerId: string) => void): () => void {
+    this.#events.on("popup", listener);
+    return () => this.#events.off("popup", listener);
+  }
+
   handOff(listener: (page: BrowserPage, opener: BrowserPage | null) => void): () => void {
     this.#handOffs.add(listener);
-    for (const page of this.#pages) if (!page.isClosed()) listener(page, page.openerPage);
+    for (const page of this.#pages)
+      if (!page.isClosed()) listener(page, this.#borrowed.has(page) ? null : page.openerPage);
     return () => this.#handOffs.delete(listener);
   }
 
@@ -1560,18 +1580,21 @@ class ElectronBrowserContext implements BrowserContext {
     // Register synchronously, before an opener can close or target lookup can stall.
     this.#localChild?.(child, opener);
     setImmediate(() => {
-      void this.#announcePage(child).catch(() => child.close());
+      void this.#announcePage(child, true).catch(() => child.close());
     });
     return child;
   }
 
-  async #announcePage(page: ElectronBrowserPage): Promise<void> {
+  /** `born`: a page here opened it just now, when it has an opener. */
+  async #announcePage(page: ElectronBrowserPage, born = false): Promise<void> {
     const targetInfo = await page.targetInfo();
     const targetId = typeof targetInfo.targetId === "string" ? targetInfo.targetId : undefined;
     if (targetId) {
       this.#pagesByTargetId.set(targetId, page);
       if (this.#connectionControlledTargets.has(targetId)) page.setConnectionControlled(true);
     }
+    if (born && targetId && typeof targetInfo.openerId === "string")
+      this.#events.emit("popup", targetId, targetInfo.openerId);
     this.#events.emit("target", "Target.targetCreated", { targetInfo });
     this.#events.emit("page", page);
     // S5: if a popup inherited connection control from its opener at creation, but no connected

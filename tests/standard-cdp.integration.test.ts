@@ -630,12 +630,9 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       return start.apply(this, args);
     });
     const actor = { kind: "browser-binding", authority, owner } as const;
-    const write = await browser.pageTabs.open(
-      actor,
-      { kind: "page", profileId: profile.id, url: origin },
-      "standard-cdp-sleeping-tab",
-    );
-    await tabs.open(write, "standard-cdp-sleeping-tab");
+    const target = { kind: "page", profileId: profile.id, url: origin } as const;
+    const write = await browser.pageTabs.open(actor, target, "standard-cdp-sleeping-tab");
+    await tabs.open(write, "standard-cdp-sleeping-tab", target);
     await browser.pageTabs.admitted!(write);
     spy.mockRestore();
     const row = await tabs.get(first.userId, write.id);
@@ -695,12 +692,9 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       idempotencyKey: "standard-cdp-mode-profile",
     });
     const actor = { kind: "browser-binding", authority, owner } as const;
-    const write = await browser.pageTabs.open(
-      actor,
-      { kind: "page", profileId: modeProfile.id, url: "about:blank" },
-      "standard-cdp-mode-tab",
-    );
-    await tabs.open(write, "standard-cdp-mode-tab");
+    const target = { kind: "page", profileId: modeProfile.id, url: "about:blank" } as const;
+    const write = await browser.pageTabs.open(actor, target, "standard-cdp-mode-tab");
+    await tabs.open(write, "standard-cdp-mode-tab", target);
     await browser.pageTabs.admitted!(write);
     const row = await tabs.get(first.userId, write.id);
     if (!row) throw new Error("The CDP mode fixture has no task tab.");
@@ -763,10 +757,8 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
     const retrying = Promise.withResolvers<void>();
     const permitClose = Promise.withResolvers<void>();
     const closed = Promise.withResolvers<void>();
-    const open = tabs.open.bind(tabs);
     let unrecordedId: typeof seed.tabId | undefined;
-    const catalog = vi.spyOn(tabs, "open").mockImplementation(async (write, key, ...rest) => {
-      if (!key.startsWith("connected-page:")) return open(write, key, ...rest);
+    const catalog = vi.spyOn(tabs, "recordPage").mockImplementation(async (write) => {
       unrecordedId = write.id;
       await refuseWrite.promise;
       throw new Error("Fixture refuses the connected page catalog write.");
@@ -838,12 +830,9 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
     const open = async (binding: string, by: WorkOwner, key: string) => {
       const authority = { ownerId: first.userId, agentBindingId: binding };
       const actor = { kind: "browser-binding", authority, owner: by } as const;
-      const write = await browser.pageTabs.open(
-        actor,
-        { kind: "page", profileId: profile.id, url: "about:blank" },
-        key,
-      );
-      await tabs.open(write, key);
+      const target = { kind: "page", profileId: profile.id, url: "about:blank" } as const;
+      const write = await browser.pageTabs.open(actor, target, key);
+      await tabs.open(write, key, target);
       await browser.pageTabs.admitted!(write);
       const row = await tabs.get(first.userId, write.id);
       if (!row) throw new Error("Expected an open task tab.");
@@ -901,15 +890,11 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
     const owner = { kind: "person", ownerId: first.userId } as const;
     try {
       const tabPublished = Promise.withResolvers<TabId>();
-      const openRow = tabs.open.bind(tabs);
-      const captureTab = vi.spyOn(tabs, "open").mockImplementation(async (write, key, ...rest) => {
-        const result = await openRow(write, key, ...rest);
-        if (
-          key.startsWith("connected-page:") &&
-          write.pageBinding?.sessionId === direct.seed.sessionId
-        )
-          tabPublished.resolve(write.id);
-        return result;
+      const recordPage = tabs.recordPage.bind(tabs);
+      const captureTab = vi.spyOn(tabs, "recordPage").mockImplementation(async (write, ...rest) => {
+        const row = await recordPage(write, ...rest);
+        if (write.pageBinding.sessionId === direct.seed.sessionId) tabPublished.resolve(write.id);
+        return row;
       });
       const retryUrl = origin + "/close-retry";
       const { retryPage, retryId } = await (async () => {

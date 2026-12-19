@@ -1475,6 +1475,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
     const { database, first, tabStore, origin, profile, run, text, faults } =
       await browserUseHome();
     let lowered = false;
+    const ends = vi.spyOn(tabStore, "pageEnded");
     faults.beforeClientCommand = async (command) => {
       if (command.method !== "Target.closeTarget" || lowered) return;
       lowered = true;
@@ -1492,19 +1493,18 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       const tabId = JSON.parse(text(closed)) as string;
       expect(lowered).toBe(true);
       // The row close needs the access the close itself needed: lacking it, the Home's own close
-      // of the row never happens. The page's absence is the shadow inventory's to report, as for
-      // a page that goes by itself: its `physical-close`, whenever that report comes.
-      const closes = (
-        await database
-          .selectFrom("commands")
-          .select("idempotencyKey")
-          .where("idempotencyKey", "like", `%${tabId}%`)
-          .execute()
-      ).map(({ idempotencyKey }) => idempotencyKey);
-      expect(closes.filter((key) => key.startsWith("cdp-close:"))).toEqual([]);
+      // of the row (the one that names which rows it may close) is refused. The page's absence is
+      // the browser's to report, as for a page that goes by itself, whenever that report comes.
+      const closes = ends.mock.calls.flatMap(([, id, , canClose], index) =>
+        id === tabId ? [{ own: canClose !== undefined, ...ends.mock.settledResults[index] }] : [],
+      );
+      expect(closes.filter(({ own }) => own)).toEqual([
+        { own: true, type: "rejected", value: expect.objectContaining({ code: "not_found" }) },
+      ]);
       if ((await tabStore.get(first.userId, tabId as never, true))?.closedAt)
-        expect(closes.some((key) => key.startsWith("physical-close:"))).toBe(true);
+        expect(closes).toContainEqual({ own: false, type: "fulfilled", value: true });
     } finally {
+      ends.mockRestore();
       faults.beforeClientCommand = undefined;
     }
   },

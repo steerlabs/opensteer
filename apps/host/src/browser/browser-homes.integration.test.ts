@@ -769,21 +769,18 @@ describeStore("Host browser homes", (it) => {
         suffix: string,
       ) => {
         const id = TabIdSchema.parse(`${sessionId}-${suffix}`);
-        await tabStore.open(
-          {
-            id,
-            ownerId: run.userId,
-            computerId,
-            kind: "page",
-            title: suffix,
-            url: `https://example.test/${suffix}`,
-            profileId,
-            profileName,
-            openedBy: "person",
-            pageBinding: { lineageId: sessionId, sessionId, surfaceId: id },
-          },
-          `open-${suffix}`,
-        );
+        await tabStore.recordPage({
+          id,
+          ownerId: run.userId,
+          computerId,
+          kind: "page",
+          title: suffix,
+          url: `https://example.test/${suffix}`,
+          profileId,
+          profileName,
+          openedBy: "person",
+          pageBinding: { lineageId: sessionId, sessionId, surfaceId: id },
+        });
         return id;
       };
       const standaloneTab = await openPage(deletedSessionId, deletedProfile.id, "Shopping", "solo");
@@ -1000,21 +997,18 @@ describeStore("Host browser homes", (it) => {
         fixture.database,
       );
       const tabId = TabIdSchema.parse(`${sessionId}-tab`);
-      await tabStore.open(
-        {
-          id: tabId,
-          ownerId: run.userId,
-          computerId: DeviceIdSchema.parse(run.runnerId),
-          kind: "page",
-          title: "One Notice Tab",
-          url: "https://example.test/one",
-          profileId: profile.id,
-          profileName: "Ephemeral",
-          openedBy: "person",
-          pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
-        },
-        "one-notice-open",
-      );
+      await tabStore.recordPage({
+        id: tabId,
+        ownerId: run.userId,
+        computerId: DeviceIdSchema.parse(run.runnerId),
+        kind: "page",
+        title: "One Notice Tab",
+        url: "https://example.test/one",
+        profileId: profile.id,
+        profileName: "Ephemeral",
+        openedBy: "person",
+        pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
+      });
       // Warm the person's tab catalog before deletion.
       expect((await tabs.list(person, {})).tabs.map((t) => t.tabId)).toEqual([tabId]);
 

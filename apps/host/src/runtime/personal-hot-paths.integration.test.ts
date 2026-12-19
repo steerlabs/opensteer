@@ -344,6 +344,7 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * Post-handler session revalidation on cookie and remote sessions uses single-query
  * `isSessionCurrent` instead of re-running 4-query `requireSession` ("home startup": 290 -> 287).
  * Startup and grant reads now identify each server installation separately, with the same statement counts.
+ * A tab request's receipt binds its authority as every other receipt does; its insert is one statement still.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",

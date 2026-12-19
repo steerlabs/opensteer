@@ -211,6 +211,18 @@ interface TargetClaim {
   creatorAttachmentId?: string;
   exclusiveOwner?: ConnectionState;
   channelReferences?: number;
+  onEnd?: () => void;
+}
+
+interface ClaimOptions {
+  /** The target it is part of, as a frame is of its page: it is reached through it and ends with it. */
+  readonly parentId?: string | undefined;
+  /** The page that opened it: an agent confined to that page reaches this one too. */
+  readonly openerId?: string | undefined;
+  /** The target whose scripts reach it; its parent's, unless said. */
+  readonly scriptParentId?: string | undefined;
+  readonly woke?: { readonly from: string; readonly itself: boolean } | undefined;
+  readonly attachPage?: boolean;
 }
 
 interface DiscoveryReplay {
@@ -641,10 +653,6 @@ export class SessionCdpRouter {
     return [...this.#requireSession(sessionId).session.ownedTargetIds];
   }
 
-  /**
-   * Makes a page the session opened outside agent CDP, such as a tab the
-   * person opened, reachable by that session's agents, and its popups with it.
-   */
   releaseTarget(sessionId: string, targetId: string, asleep = false): void {
     // A page the runtime puts to sleep keeps its place in each lineage that holds it, for its own
     // wake to take over; any other release (a close, a failed wake) ends that place.
@@ -656,6 +664,10 @@ export class SessionCdpRouter {
   }
 
   /**
+   * Makes a page the session's, reachable by its agents, and by an agent confined to `openerId`.
+   * This, `claimPopup` and the session's own root and `Target.createTarget` are the only ways a
+   * page becomes a session's.
+   *
    * `woke` is given only by the runtime's own wake of a tab it put to sleep, from its own record of
    * that tab: `from` is the slept target, `itself` whether the tab itself woke (not a fresh page
    * opened at its address). Then the woken target takes the slept one's place in each lineage that
@@ -670,7 +682,22 @@ export class SessionCdpRouter {
     this.#assertOpen();
     assertIdentifier(targetId, "CDP target ID");
     const state = this.#requireSession(sessionId);
-    return this.#claimTarget(state, targetId, undefined, true, openerId, woke).creatorAttachmentId;
+    return this.#claimTarget(state, targetId, { openerId, woke }).creatorAttachmentId;
+  }
+
+  /**
+   * Makes a popup its opener's session's as it is created, before its page arrives: whatever is
+   * confined to the opener, an agent or a script, reaches it too. It does not end with its opener.
+   * `onEnd` is told when the claim ends, as it does if the popup closes before its page arrives.
+   */
+  claimPopup(sessionId: string, targetId: string, openerId: string, onEnd?: () => void): void {
+    this.#assertOpen();
+    assertIdentifier(targetId, "CDP target ID");
+    const claim = this.#claimTarget(this.#requireSession(sessionId), targetId, {
+      openerId,
+      scriptParentId: openerId,
+    });
+    if (onEnd) claim.onEnd = onEnd;
   }
 
   /**
@@ -1226,7 +1253,10 @@ export class SessionCdpRouter {
             await this.#backend.send("Target.closeTarget", { targetId }).catch(() => undefined);
           throw new SessionCdpRouterError("not_found", "Browser Session is not registered.");
         }
-        const claim = this.#claimTarget(state, targetId, state.script?.root, !state.standard);
+        const claim = this.#claimTarget(state, targetId, {
+          parentId: state.script?.root,
+          attachPage: !state.standard,
+        });
         if (state.standard) {
           state.session.adopting.add(targetId);
           let adopted = false;
@@ -1781,7 +1811,10 @@ export class SessionCdpRouter {
           .catch(() => undefined);
         return;
       }
-      const childClaim = this.#claimTarget(state, targetId, attached.physicalTargetId, false);
+      const childClaim = this.#claimTarget(state, targetId, {
+        parentId: attached.physicalTargetId,
+        attachPage: false,
+      });
       childClaim.channelReferences = (childClaim.channelReferences ?? 0) + 1;
       if (isWorkerShared(info.type)) {
         childClaim.exclusiveOwner = state;
@@ -2291,28 +2324,14 @@ export class SessionCdpRouter {
     const targetId = readString(info, "targetId") ?? readString(parameters, "targetId");
     if (!targetId) return;
 
-    if (method === "Target.targetCreated") {
-      const parentId = readString(info, "openerId") ?? readString(info, "parentId");
-      const owner = parentId
-        ? this.#sessions.get(this.#ownerByTargetId.get(parentId)?.sessionId ?? "")
-        : undefined;
-      if (
-        owner &&
-        parentId &&
-        targetId !== parentId &&
-        ["page", "iframe", "worker"].includes(String(info.type))
-      ) {
-        const existing = this.#ownerByTargetId.get(targetId);
-        if (existing?.sessionId === owner.session.sessionId) existing.scriptParentId ??= parentId;
-        if (!existing && !this.#workByTarget.has(targetId))
-          this.#claimTarget(
-            owner,
-            targetId,
-            parentId,
-            info.type === "page",
-            info.type === "page" ? parentId : undefined,
-          );
-      }
+    // A frame or worker is part of the page it runs in. A page is only ever its session's own to
+    // claim: the opener its target names says who opened it, never whose it is.
+    if (method === "Target.targetCreated" && (info.type === "iframe" || info.type === "worker")) {
+      const parentId = readString(info, "parentId");
+      const owner =
+        parentId && this.#sessions.get(this.#ownerByTargetId.get(parentId)?.sessionId ?? "");
+      if (owner && !this.#ownerByTargetId.has(targetId) && !this.#workByTarget.has(targetId))
+        this.#claimTarget(owner, targetId, { parentId, attachPage: false });
     }
 
     const owner = this.#sessions.get(this.#ownerByTargetId.get(targetId)?.sessionId ?? "");
@@ -2449,19 +2468,17 @@ export class SessionCdpRouter {
   #claimTarget(
     state: ConnectionState,
     targetId: string,
-    parentId?: string,
-    attachPage = true,
-    openerId?: string,
-    woke?: { readonly from: string; readonly itself: boolean },
+    { parentId, openerId, scriptParentId = parentId, woke, attachPage = true }: ClaimOptions = {},
   ): TargetClaim {
     const existing = this.#ownerByTargetId.get(targetId);
     if (!existing) this.#assertTargetAvailable(targetId);
     if (existing && existing.sessionId !== state.session.sessionId)
       throw new SessionCdpRouterError("conflict", "CDP target belongs to another session.");
-    const claim = existing ?? {
+    const claim: TargetClaim = existing ?? {
       sessionId: state.session.sessionId,
-      ...(parentId ? { parentId, scriptParentId: parentId } : {}),
+      ...(parentId ? { parentId } : {}),
     };
+    if (scriptParentId) claim.scriptParentId ??= scriptParentId;
     if (!parentId && state.lineagePages && state.standard?.lineage) {
       if (!state.lineagePages.has(targetId)) {
         state.lineagePages.add(targetId);
@@ -2494,8 +2511,7 @@ export class SessionCdpRouter {
         }
       }
     }
-    if (parentId) claim.scriptParentId ??= parentId;
-    if (!parentId || (openerId && claim.creatorAttachmentId)) delete claim.parentId;
+    if (!parentId) delete claim.parentId;
     this.#ownerByTargetId.set(targetId, claim);
     state.session.ownedTargetIds.add(targetId);
     const announced = this.#unclaimedPages.get(targetId);
@@ -2517,6 +2533,7 @@ export class SessionCdpRouter {
     const claim = this.#ownerByTargetId.get(targetId);
     if (!claim) return;
     this.#ownerByTargetId.delete(targetId);
+    claim.onEnd?.();
     const state = this.#sessions.get(claim.sessionId);
     state?.session.ownedTargetIds.delete(targetId);
     if (!state) return;

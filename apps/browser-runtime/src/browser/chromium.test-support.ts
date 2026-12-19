@@ -157,7 +157,9 @@ async function startFollowSession(
   const cdpRouter = new SessionCdpRouter(browser.cdp);
   cleanup.push(() => cdpRouter.close());
   const ledger = new SurfaceLedger(context, {
-    claimTarget: (targetId) => cdpRouter.claimTarget(claims.sessionId, targetId),
+    claimTarget: (targetId, openerId, woke) =>
+      cdpRouter.claimTarget(claims.sessionId, targetId, openerId, woke),
+    claimPopup: (targetId, openerId) => cdpRouter.claimPopup(claims.sessionId, targetId, openerId),
     rootPages: [root],
   });
   cdpRouter.registerSession(
@@ -482,6 +484,7 @@ function observeContext(
       context.handOff((page, opener, inferred) =>
         listener(wrap(page), opener ? wrap(opener) : null, inferred),
       ),
+    onPopup: (listener) => context.onPopup(listener),
     offPage: (listener) => {
       const observed = listeners.get(listener);
       if (!observed) return;

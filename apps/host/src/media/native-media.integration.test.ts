@@ -42,6 +42,7 @@ it("admits only the exact open window tab and serves its current still through t
             openedBy: "person",
           },
           `open-${tabId}`,
+          { kind: "window", computerId, windowId: window },
         );
         return { kind: "tab", tabId, window } as const;
       };

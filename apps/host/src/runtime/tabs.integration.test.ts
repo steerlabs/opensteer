@@ -52,19 +52,16 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("tab computer connecti
               profileId: null,
               runtimeId: "browser-tabs",
             });
-            await tabs.open(
-              {
-                id: tabId,
-                computerId: deviceId,
-                ownerId: host.ownerId,
-                kind: "page",
-                title: "Saved page",
-                url: "https://example.test",
-                openedBy: "person",
-                pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
-              },
-              "browser-page",
-            );
+            await tabs.recordPage({
+              id: tabId,
+              computerId: deviceId,
+              ownerId: host.ownerId,
+              kind: "page",
+              title: "Saved page",
+              url: "https://example.test",
+              openedBy: "person",
+              pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
+            });
             host.runtime.tabs.changed(host.ownerId);
             expect(
               await host.runtime.tabs.options.computer(host.ownerId, deviceId, tabs.database),
@@ -214,19 +211,16 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("tab computer connecti
               profileId: null,
               runtimeId: "browser-tabs",
             });
-            await tabs.open(
-              {
-                id: pageTabId,
-                computerId: localDeviceId,
-                ownerId: host.ownerId,
-                kind: "page",
-                title: "Search result",
-                url: "https://example.test/search",
-                openedBy: "person",
-                pageBinding: { lineageId: sessionId, sessionId, surfaceId: pageTabId },
-              },
-              "local-page",
-            );
+            await tabs.recordPage({
+              id: pageTabId,
+              computerId: localDeviceId,
+              ownerId: host.ownerId,
+              kind: "page",
+              title: "Search result",
+              url: "https://example.test/search",
+              openedBy: "person",
+              pageBinding: { lineageId: sessionId, sessionId, surfaceId: pageTabId },
+            });
             await tabs.open(
               {
                 id: windowTabId,
@@ -239,6 +233,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("tab computer connecti
                 openedBy: "person",
               },
               "remote-window",
+              { kind: "window", computerId: remoteDeviceId, windowId },
             );
             host.runtime.tabs.changed(host.ownerId);
 

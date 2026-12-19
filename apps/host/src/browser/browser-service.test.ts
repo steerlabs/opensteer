@@ -49,7 +49,13 @@ import {
   sameOwner,
   workOwnerKey,
 } from "@opensteer/core";
-import type { BrowserHistoryStore, TabStore, TabRecord, TabWrite } from "@opensteer/database";
+import type {
+  BrowserHistoryStore,
+  PageWrite,
+  TabStore,
+  TabRecord,
+  TabWrite,
+} from "@opensteer/database";
 import { agentWorkBinding, databaseOperation, parseAgentWorkBinding } from "@opensteer/database";
 import {
   BrowserAttachTicketClaimsSchema,
@@ -7994,7 +8000,7 @@ it("lets the explicit open own only its surface before the CDP result and reconc
   const sessionId = first.pageBinding!.sessionId;
   expect(first.url).toBe(target.url);
   expect(open).not.toHaveBeenCalled();
-  await memory.store.open(first, "first");
+  await memory.store.open(first, "first", target);
   await service.pageTabs.admitted!(first);
   expect(memory.rows.get(first.id)?.url).toBe(target.url);
   const pending = service.pageTabs.open(actor, target, "second");
@@ -8039,7 +8045,7 @@ it("lets the explicit open own only its surface before the CDP result and reconc
   );
   await service.flushPendingTabDescriptors();
   expect(memory.rows.has(id)).toBe(false);
-  await memory.store.open(second, "second");
+  await memory.store.open(second, "second", target);
   await service.pageTabs.admitted!(memory.rows.get(id)!, sessionId);
   expect(memory.rows.get(id)).toMatchObject({
     url: "https://example.com/redirect",
@@ -8120,14 +8126,14 @@ it("keeps a physical close across catalog rollback, descriptor flush and replay 
   await vi.waitFor(() => expect(service.pageInventory(sessionId)?.records.size).toBe(0));
 
   vi.spyOn(memory.store, "open").mockRejectedValueOnce(new Error("transient catalog failure"));
-  await expect(memory.store.open(page, key)).rejects.toThrow("transient catalog failure");
+  await expect(memory.store.open(page, key, target)).rejects.toThrow("transient catalog failure");
   rollback();
   await service.flushPendingTabDescriptors();
   expect(memory.close).not.toHaveBeenCalled();
 
   const retry = await service.pageTabs.open(actor, target, key);
   expect(retry.id).toBe(page.id);
-  await memory.store.open(retry, key);
+  await memory.store.open(retry, key, target);
   await service.pageTabs.admitted!(retry);
   expect(memory.close).toHaveBeenCalledOnce();
   expect(await memory.store.get(ownerId, page.id)).toBeNull();
@@ -9208,6 +9214,60 @@ it("holds a viewer attaching during a Runner restart until the replacement reatt
   ).rejects.toMatchObject({ code: "runner_offline", retryable: true });
 });
 
+it.each(["Guest", "saved-profile"])(
+  "refuses an agent's new page whose %s tab closed before it was told",
+  async (kind) => {
+    const verifier = new FakeTicketVerifier();
+    const engine = new BrowserRuntime({
+      launcher: new FakeLauncher(new FakeLaunchedBrowser(new FakeContext([new FakePage()]))),
+      runtimeId: "runtime-1",
+      ticketVerifier: verifier,
+      sessionFilesRoot: testSessionFilesRoot(),
+    });
+    cleanups.push(() => engine.shutdown());
+    const keys = generateKeyPairSync("ed25519");
+    const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
+      core: { runtime: engine, verifier, sink: new FakeSink() },
+    });
+    const ownerId = createId("user");
+    const memory = memoryTabs();
+    const repository = new MemoryBrowserRepository(ownerId);
+    const service = freshService({
+      keys,
+      runtime,
+      repository,
+      surfaceState: true,
+      tabRestoreVersion: true,
+      tabs: memory.store,
+    });
+    const runId = createId("run");
+    const threadId = createId("thread");
+    const agent = { ownerId, agentBindingId: `run:${runId}` };
+    vi.spyOn(repository, "resolvePlaceActors").mockResolvedValue([
+      {
+        ...agent,
+        runId,
+        owner: { kind: "task", threadId },
+        generation: 1,
+        lineageThreadIds: [threadId],
+      },
+    ] as never);
+    const { session } = await service.openAgentSession({ ...agent, fresh: true });
+    const cdp = await service.attachCdpForAgent(
+      { ...agent, sessionId: session.id },
+      () => undefined,
+    );
+    const record = memory.store.recordPage;
+    vi.spyOn(memory.store, "recordPage").mockImplementation(async (write) => {
+      const row = await record(write);
+      return kind === "Guest" ? null : { ...row!, closedAt: new Date() };
+    });
+    await expect(
+      cdp.request({ method: "Target.createTarget", parameters: { url: "https://new.test/" } }),
+    ).rejects.toMatchObject({ code: "not_found", message: "This tab has closed." });
+  },
+);
+
 it("lets the runtime sleep an unviewed leftover only after its Run's durable hold ends", async () => {
   const context = new FakeContext([new FakePage()]);
   const verifier = new FakeTicketVerifier();
@@ -10109,6 +10169,8 @@ function memoryTabs() {
       layout: { revision: 1, items: [] },
     }),
     open: add,
+    recordPage: async (write: PageWrite) =>
+      rows.get(write.id) ?? (tombstones.has(write.id) ? null : await add(write)),
     updatePages: async (_owner: UserId, updates: Parameters<TabStore["updatePages"]>[1]) => {
       const unmatched = new Set<string>();
       for (const { binding, generation, descriptor } of updates) {
@@ -10154,7 +10216,10 @@ function memoryTabs() {
     close,
     // Nothing here is pinned, so a tab closes with its page.
     isPinned: async () => false,
-    pageEnded: (owner: UserId, id: string) => close(owner, [id]),
+    pageEnded: async (owner: UserId, id: string) => {
+      await close(owner, [id]);
+      return true;
+    },
   } as unknown as TabStore;
   return { rows, store, add, close };
 }

@@ -512,7 +512,6 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
         tabIds: string[];
         layout: TabLayout;
         replayed?: boolean;
-        currentLayout?: TabLayout;
       }> => {
         await authorize(f.options.store.database, rows, layout);
         for (const id of tabIds) {
@@ -701,10 +700,6 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
 
     // Idempotent replay returning an older layout revision must NOT regress cached layout
     // and must NOT terminate viewers for a reopened tab or return stale historical layout.
-    const staleLayout: TabLayout = {
-      revision: 2,
-      items: [{ kind: "tab", tabId: a.id }],
-    };
     const closeOwnerViews = vi.spyOn(f.native, "closeOwnerViews");
     closeOwnerViews.mockClear();
     closeMock.mockImplementationOnce(
@@ -718,9 +713,8 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
         await authorize(f.options.store.database, rows, layout);
         return {
           tabIds: [b.id],
-          layout: staleLayout,
+          layout: structuredClone(layout),
           replayed: true,
-          currentLayout: structuredClone(layout),
         };
       },
     );
@@ -917,25 +911,10 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
     f.service.dispose();
   });
 
-  it("uses currentLayout on replayed group.update so a deleted group throws not_found", async () => {
+  it("answers a replayed group.update from the list as it is, so a deleted group throws not_found", async () => {
     const a = row("window");
     const groupId = TabGroupIdSchema.parse(`tgp_${randomUUID()}`);
-    const historicalLayout: TabLayout = {
-      revision: 2,
-      items: [
-        {
-          kind: "group",
-          group: {
-            groupId,
-            name: "Renamed",
-            color: "blue",
-            collapsed: false,
-            tabIds: [a.id],
-          },
-        },
-      ],
-    };
-    const currentLayout: TabLayout = {
+    const layout: TabLayout = {
       revision: 3,
       items: [{ kind: "tab", tabId: a.id }],
     };
@@ -943,9 +922,8 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
     const storeMock = f.options.store as unknown as Record<string, unknown>;
     storeMock.updateGroup = vi.fn(async () => ({
       tabIds: [a.id],
-      layout: historicalLayout,
+      layout,
       replayed: true,
-      currentLayout,
     }));
 
     await expect(
@@ -1050,10 +1028,10 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
     f.options.authorize = async (_actor, check, database) => {
       if (database === tx && "pageBinding" in check) throw new Error("authority changed");
     };
-    f.options.store.open = async (write, key, authorize, intent, revision) => {
+    f.options.store.open = async (write, key, asked, authorize, revision) => {
       expect(operation).not.toBe("");
       expect(key).toBe(operation);
-      expect(intent).toEqual(target);
+      expect(asked).toEqual(target);
       expect(write.url).toBe("https://example.com/redirect");
       expect(revision).toBe(1);
       await authorize?.(tx, [], { revision: 2, items: [] });
@@ -1108,9 +1086,8 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
     storeMock.resourceLayout = vi.fn(async () => ({ revision: layout.revision, entries: [] }));
     storeMock.open = vi.fn(async () => ({
       tabIds: [pageRow.id],
-      layout: { revision: 1, items: [{ kind: "tab", tabId: pageRow.id }] },
+      layout: structuredClone(layout),
       replayed: true,
-      currentLayout: structuredClone(layout),
     }));
 
     await f.service.executeCommand(ownerId, {
@@ -1143,7 +1120,6 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
           tabIds: [reopenRow.id],
           layout: structuredClone(layout),
           replayed: true,
-          currentLayout: structuredClone(layout),
         };
       },
     );
@@ -1404,7 +1380,10 @@ describe("closing a group", () => {
       group: { groupId, name: "Research", color: "blue", collapsed: false, tabIds },
     });
     let layout: TabLayout = { revision: 1, items: [group([kept.id, closed.id])] };
-    const answered = new Map<string, { tabIds: TabRecord["id"][]; layout: TabLayout }>();
+    const answered = new Map<
+      string,
+      { tabIds: TabRecord["id"][]; keptTabIds: TabRecord["id"][] }
+    >();
     // As the store does: authority first, then a replay's stored answer or the close itself.
     (f.options.store as unknown as Record<string, unknown>).closeGroup = async (
       _owner: unknown,
@@ -1416,13 +1395,13 @@ describe("closing a group", () => {
       const open = [kept, closed].filter((row) => !row.closedAt);
       await authorize({} as never, open, structuredClone(layout));
       const stored = answered.get(key);
-      if (stored) return { ...structuredClone(stored), replayed: true, currentLayout: layout };
+      if (stored) return { ...structuredClone(stored), layout, replayed: true };
       const tabIds = open.filter(canClose).map((row) => row.id);
       for (const row of open) if (tabIds.includes(row.id)) row.closedAt = new Date();
-      const remaining = open.filter((row) => !tabIds.includes(row.id)).map((row) => row.id);
-      layout = { revision: 2, items: remaining.length ? [group(remaining)] : [] };
-      answered.set(key, { tabIds, layout: structuredClone(layout) });
-      return { tabIds, layout: structuredClone(layout) };
+      const keptTabIds = open.filter((row) => !tabIds.includes(row.id)).map((row) => row.id);
+      layout = { revision: 2, items: keptTabIds.length ? [group(keptTabIds)] : [] };
+      answered.set(key, { tabIds, keptTabIds });
+      return { tabIds, keptTabIds, layout: structuredClone(layout) };
     };
     // The first call may not close `kept`; by the replay that refusal has gone.
     let refused = new Set([kept.id]);
@@ -1577,7 +1556,7 @@ describe("closing a group", () => {
         .filter((entry) => ids.includes(entry.id) && !entry.closedAt)
         .map((entry) => structuredClone(entry));
     let closeWhileWaiting = false;
-    f.options.store.syncLocal = async (input, _key, _type, authorize) => {
+    f.options.store.syncLocal = async (input, _request, authorize) => {
       if (closeWhileWaiting) {
         f.service.recordClosedGuestTab(guestId);
         closeWhileWaiting = false;
@@ -1749,7 +1728,7 @@ describe("closing a group", () => {
       rows
         .filter((entry) => ids.includes(entry.id) && !entry.closedAt)
         .map((entry) => structuredClone(entry));
-    f.options.store.syncLocal = async (input, _key, _type, authorize) => {
+    f.options.store.syncLocal = async (input, _request, authorize) => {
       storeSyncCalls += 1;
       await authorize?.({} as never, rows, currentLayout);
       const tabIds: TabRecord["id"][] = [];

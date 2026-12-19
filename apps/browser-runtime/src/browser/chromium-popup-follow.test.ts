@@ -23,6 +23,10 @@ async function popupSite() {
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://fixture");
     response.setHeader("content-type", "text/html");
+    if (url.pathname === "/slow") {
+      setTimeout(() => response.end("<title>Slow</title>"), 1_000);
+      return;
+    }
     response.end(
       url.pathname === "/popup"
         ? "<title>Popup</title>"
@@ -363,5 +367,61 @@ describe("a popup follows the viewer whose input opened it", () => {
         ),
       step,
     );
+  });
+});
+
+describe("a popup belongs to the agent whose page opened it", () => {
+  it.each([
+    ["stays open", false],
+    ["closes before that site answers", true],
+  ])("also when the popup's site is slow and the page %s", async (_, closes) => {
+    const { origin } = await popupSite();
+    const session = await startFollowSession();
+    /** A connected agent's client, granted one tab and what descends from it. */
+    const agent = async (attachmentId: string) => {
+      const { id } = await session.ledger.openSurface();
+      const { cdp, targetId } = session.ledger.binding(id)!;
+      await cdp.send("Page.navigate", { url: origin });
+      await vi.waitFor(() => expect(session.ledger.committedUrl(id)).toBe(`${origin}/`), step);
+      const client = session.cdpRouter.openStandardClient(session.claims.sessionId, {
+        wholeContext: false,
+        connection: true,
+        lineage: { attachmentId, seedTargetId: targetId },
+      });
+      cleanup.push(async () => client.close());
+      const targets = async () =>
+        (
+          asRecord(await client.send({ method: "Target.getTargets" })).targetInfos as {
+            targetId: string;
+          }[]
+        )
+          .map((info) => info.targetId)
+          .sort();
+      return { cdp, client, id, targetId, targets };
+    };
+    const own = await agent("agent-a");
+    const other = await agent("agent-b");
+    await own.cdp.send("Runtime.evaluate", {
+      expression: `void window.open("/slow", "_blank")`,
+      userGesture: true,
+    });
+    if (closes) {
+      await own.cdp.send("Page.close").catch(() => undefined);
+      await vi.waitFor(() => expect(session.ledger.binding(own.id), "it closed").toBeNull(), step);
+    }
+    const popup = await vi.waitFor(() => {
+      const found = [...session.ledger.policyRecords()].find(
+        ({ id }) => session.ledger.committedUrl(id) === `${origin}/slow`,
+      );
+      expect(found, "the popup is this session's tab").toBeDefined();
+      return found!;
+    }, 5_000);
+    expect(popup).toMatchObject({ creatorAttachmentId: "agent-a", origin: "agent" });
+    const targetId = popup.lastTargetId;
+    expect(await own.targets()).toEqual((closes ? [targetId] : [own.targetId, targetId]).sort());
+    expect(await other.targets()).toEqual([other.targetId]);
+    await expect(
+      other.client.send({ method: "Target.attachToTarget", parameters: { targetId } }),
+    ).rejects.toMatchObject({ code: "forbidden" });
   });
 });

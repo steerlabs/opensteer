@@ -8,7 +8,8 @@
  * documents; navigations web -> extension -> web; attaches by a connected standard client, a
  * connected script (opened before or after targets exist) and one of your own agents; auto-attached
  * iframes; crashes, destroys and detaches in either order relative to replies and to each other;
- * browser-level events naming a target by frame. Only leaf targets are destroyed during a run
+ * browser-level events naming a target by frame; tabs handed over to one session although a page of
+ * the other opened them, and given up again and taken by the other. Only leaf targets are destroyed during a run
  * (a browser closes an iframe with its page); everything is destroyed, leaves first, at the end.
  *
  * Exceptions by design (each counted below, never silently):
@@ -84,7 +85,7 @@ interface Target {
   readonly openerFrame?: string;
   readonly parentFrame?: string;
   /** The Browser Session it belongs to, or none (an extension's own targets). */
-  readonly home: "A" | "B" | null;
+  home: "A" | "B" | null;
   /** The Browser Session the router claims it for now, or none. */
   session: "A" | "B" | null;
   /** The session root it descends from (the reach of that root's lineage and script), if any. */
@@ -313,13 +314,22 @@ async function run(seed: number, maxSteps: number): Promise<Failure | undefined>
     );
   if (random() < 0.5) openScript(); // The root starts on the web.
 
-  // What the non-connection state must hear: every event about a target its session claimed.
+  // What the non-connection state must hear: every event about a target its session claimed, with
+  // no word of an opener outside that session.
   const ownExpected: string[] = [];
   const claimedByA = (target: Target | undefined) => target?.session === "A";
+  const expectOwn = (method: string, parameters: CdpParameters, subject: Target) => {
+    const info = parameters.targetInfo as Record<string, unknown> | undefined;
+    if (info && subject.opener && !claimedByA(backend.targets.get(subject.opener))) {
+      const { openerId: _, openerFrameId: __, ...rest } = info;
+      parameters = { targetInfo: { ...rest, canAccessOpener: false } };
+    }
+    ownExpected.push(JSON.stringify({ method, parameters }));
+  };
   const isExtension = (target: Target) => target.url.startsWith("chrome-extension:");
   const emit = (method: string, parameters: CdpParameters, subject?: Target) => {
     trace.push(`browser ${method} ${JSON.stringify(parameters)}`);
-    if (claimedByA(subject)) ownExpected.push(JSON.stringify({ method, parameters }));
+    if (subject && claimedByA(subject)) expectOwn(method, parameters, subject);
     backend.emit(method, parameters);
   };
   const descendants = (id: string) =>
@@ -508,7 +518,50 @@ async function run(seed: number, maxSteps: number): Promise<Failure | undefined>
         session: from.session,
         root: from.root,
       });
+      if (type === "page") router.claimPopup(from.session!, target.id, from.id);
       emit("Target.targetCreated", { targetInfo: backend.info(target) }, target);
+    },
+    // A tab a page of one session opened, handed over to the other (a desktop tab a link opened):
+    // it is the session's that takes it, before or after the browser announced it.
+    () => {
+      const from = pick(pages());
+      if (!from) return;
+      const session = from.session === "A" ? "B" : "A";
+      const id = `tgt-over-${++serial}`;
+      const target = add({
+        id,
+        type: "page",
+        url: webUrl(serial),
+        opener: from.id,
+        session: null,
+        root: id,
+      });
+      target.home = session;
+      const created = { targetInfo: backend.info(target) };
+      const take = () => {
+        trace.push(`${session} takes ${id}`);
+        router.claimTarget(session, id);
+        target.session = session;
+      };
+      if (random() < 0.5) {
+        take();
+        emit("Target.targetCreated", created, target);
+      } else {
+        emit("Target.targetCreated", created, target);
+        take();
+        if (claimedByA(target)) expectOwn("Target.targetCreated", created, target);
+      }
+    },
+    // Its open failed there: that session gives it up whole, and the other can take it at once.
+    () => {
+      const target = pick(
+        leaves().filter((t) => t.type === "page" && t.session && t.root === t.id),
+      );
+      if (!target?.session) return;
+      router.releaseTarget(target.session, target.id);
+      target.session = target.home = target.session === "A" ? "B" : "A";
+      trace.push(`${target.session} takes ${target.id} instead`);
+      router.claimTarget(target.session, target.id);
     },
     // An extension's own service worker or offscreen document: no session claims it.
     () => {
@@ -713,8 +766,11 @@ async function run(seed: number, maxSteps: number): Promise<Failure | undefined>
           .catch((error: unknown) => ({ error: String((error as Error).message) })),
       );
       // E1, asserted: detaching its own tab while that tab is on an extension page is answered,
-      // and no event names it.
-      if (exempt === "E1" && c.events.length !== before)
+      // and no event names it. (A web frame it held through that tab still ends, told by its own.)
+      const named = c.events
+        .slice(before)
+        .some((e) => JSON.stringify(e.parameters).includes(`"${s.target}"`));
+      if (exempt === "E1" && named)
         immediate.push(
           `${c.name} was told of its own detach from ${s.target} on an extension page`,
         );

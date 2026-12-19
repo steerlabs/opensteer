@@ -169,6 +169,55 @@ run("Browser Sessions through a whole deployment", () => {
     await writeFile(path.join(directory, "identity-open.json"), JSON.stringify(evidence, null, 2));
   }, 90_000);
 
+  it("starts again on a browser that is open, whatever its pages show by then, and keeps none of it in a receipt", async () => {
+    const browser = await startBrowser();
+    addCleanup("local Browser Runtime", () => browser.close());
+    const stack = await deployment(browser);
+    await browserAvailable(stack);
+    const renamed = Promise.withResolvers<void>();
+    const server = createServer((request, response) => {
+      if (request.url === "/renamed") return void renamed.promise.then(() => response.end());
+      response.setHeader("content-type", "text/html");
+      response.end(
+        `<title>First</title><script>fetch("/renamed").then(() => { document.title = "Second"; })</script>`,
+      );
+    }).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    addCleanup("site", async () => {
+      renamed.resolve();
+      server.closeAllConnections();
+      server.close();
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("The site has no address.");
+    const initialUrl = `http://127.0.0.1:${address.port}/private?token=abc`;
+    const start = async () => {
+      const started = await runtimeBrowserCommand(stack, {
+        type: "browser.session.start",
+        idempotencyKey: randomUUID(),
+        input: { fresh: true, reuseExisting: true, initialUrl },
+      });
+      if (!started.ok || started.data.type !== "browser.session.start")
+        throw new Error(JSON.stringify(started));
+      return started.data.session.id;
+    };
+    const sessionId = await start();
+    const titles = async () =>
+      (await browserInventory(stack, sessionId)).tabs.map(({ title }) => title);
+    await vi.waitFor(async () => expect(await titles()).toEqual(["First"]), { timeout: 20_000 });
+    const [tab] = (await browserInventory(stack, sessionId)).tabs;
+    renamed.resolve();
+    await vi.waitFor(async () => expect(await titles()).toEqual(["Second"]), { timeout: 20_000 });
+    expect(await start()).toBe(sessionId);
+    expect((await browserInventory(stack, sessionId)).tabs.map(({ id }) => id)).toEqual([tab!.id]);
+    const receipts = await stack.host.store.database
+      .selectFrom("commands")
+      .select(["type", "payload"])
+      .where("type", "like", "tab.%")
+      .execute();
+    expect(receipts).toEqual([]);
+  }, 90_000);
+
   it("opens pages independently of unrelated start work and reports pre-submission unavailability honestly", async () => {
     const browser = await startBrowser();
     addCleanup("local Browser Runtime", () => browser.close());

@@ -630,6 +630,19 @@ integration.sequential("thread input queue promotion", () => {
         run.providerSessionId,
       );
       expect((await store.updateThreadExecutionSelection(fresh)).wasDuplicate).toBe(true);
+      // The same request after the AI engine's catalog changed under it, and another one.
+      const retried = {
+        ...fresh,
+        continuationIdentity: otherLogin,
+        modelSelection: { ...modelSelection, nativeModelId: "renamed-since" },
+      };
+      expect((await store.updateThreadExecutionSelection(retried)).wasDuplicate).toBe(true);
+      await expect(
+        store.updateThreadExecutionSelection({
+          ...fresh,
+          modelSelection: { ...modelSelection, options: { effort: "high" } },
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
       const waiting = await queued(f, "after-fresh");
       expect((await store.getThreadInputQueue(target)).items).toMatchObject([
         { message: { id: waiting.message.id }, canSteer: false },

@@ -200,21 +200,18 @@ describeStore("browser profile homes", (it) => {
         runtimeId: "browser",
       });
       const tabId = TabIdSchema.parse(`${sessionId}-tab`);
-      await new TabStore(fixture.database).open(
-        {
-          id: tabId,
-          ownerId: run.userId,
-          computerId: DeviceIdSchema.parse(home),
-          kind: "page",
-          title: "Saved",
-          url: "https://example.test/",
-          profileId: profile.id,
-          profileName: profile.name,
-          openedBy: "person",
-          pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
-        },
-        `saved-${index}`,
-      );
+      await new TabStore(fixture.database).recordPage({
+        id: tabId,
+        ownerId: run.userId,
+        computerId: DeviceIdSchema.parse(home),
+        kind: "page",
+        title: "Saved",
+        url: "https://example.test/",
+        profileId: profile.id,
+        profileName: profile.name,
+        openedBy: "person",
+        pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
+      });
     }
     const oldGuest = createBrowserSessionId();
     await fixture.store.createBrowserSession({
@@ -243,19 +240,16 @@ describeStore("browser profile homes", (it) => {
       runtimeId: "browser",
     });
     const replacementId = TabIdSchema.parse("replacement-guest-tab");
-    await new TabStore(fixture.database).open(
-      {
-        id: replacementId,
-        ownerId: run.userId,
-        computerId: DeviceIdSchema.parse(run.runnerId),
-        kind: "page",
-        title: "Reopened elsewhere",
-        url: "https://retained.test/",
-        openedBy: "person",
-        pageBinding: { lineageId: oldGuest, sessionId: replacementGuest, surfaceId: replacementId },
-      },
-      "replacement",
-    );
+    await new TabStore(fixture.database).recordPage({
+      id: replacementId,
+      ownerId: run.userId,
+      computerId: DeviceIdSchema.parse(run.runnerId),
+      kind: "page",
+      title: "Reopened elsewhere",
+      url: "https://retained.test/",
+      openedBy: "person",
+      pageBinding: { lineageId: oldGuest, sessionId: replacementGuest, surfaceId: replacementId },
+    });
     const removed = await fixture.store.revokeRunner(home, run.userId, {
       administration: {
         requestedBy: run.userId,

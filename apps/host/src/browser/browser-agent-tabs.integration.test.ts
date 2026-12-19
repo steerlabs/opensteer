@@ -116,6 +116,7 @@ integration("page tab adapter", () => {
     await runtime.prepare();
     const connections: RuntimeConnection[] = [],
       errors: unknown[] = [];
+    let computerAvailable = true;
     const browser = new BrowserService({
       deploymentId: f.deploymentId,
       hostOrigin: new URL("http://127.0.0.1"),
@@ -141,7 +142,7 @@ integration("page tab adapter", () => {
             runnerId: f.runnerId,
             runtimeId: "tabs-test",
             label: "Computer",
-            available: true,
+            available: computerAvailable,
             agents: true,
             environmentIds: [f.environmentId],
           },
@@ -193,11 +194,12 @@ integration("page tab adapter", () => {
       homeRunnerId: f.runnerId,
       idempotencyKey: "agent-tabs-profile",
     });
-    const descriptor = await browser.pageTabs.open(
-      actor,
-      { kind: "page", url: "https://example.com/saved", profileId: savedProfile.id },
-      "page",
-    );
+    const saved = {
+      kind: "page",
+      url: "https://example.com/saved",
+      profileId: savedProfile.id,
+    } as const;
+    const descriptor = await browser.pageTabs.open(actor, saved, "page");
     const initialContext = [...launcher.browsersByPartition.values()].at(-1)!
       .context as FakeContext;
     const initialOpener = initialContext.pages()[0]!;
@@ -219,7 +221,7 @@ integration("page tab adapter", () => {
     );
     await browser.flushPendingTabDescriptors();
     expect((await tabs.snapshot(f.userId)).rows).toEqual([]);
-    await tabs.open(descriptor, "page");
+    await tabs.open(descriptor, "page", saved);
     await browser.pageTabs.admitted!(descriptor);
     expect(
       (await tabs.snapshot(f.userId)).rows.some(
@@ -261,12 +263,9 @@ integration("page tab adapter", () => {
       Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: row.id })),
       false,
     );
-    const siblingWrite = await browser.pageTabs.open(
-      actor,
-      { kind: "page", url: "https://example.com/sibling", profileId: savedProfile.id },
-      "sibling",
-    );
-    await tabs.open(siblingWrite, "sibling");
+    const beside = { ...saved, url: "https://example.com/sibling" };
+    const siblingWrite = await browser.pageTabs.open(actor, beside, "sibling");
+    await tabs.open(siblingWrite, "sibling", beside);
     await browser.pageTabs.admitted!(siblingWrite);
     const sibling = (await tabs.get(f.userId, siblingWrite.id))!;
     expect(sibling.pageBinding?.sessionId).toBe(first.sessionId);
@@ -377,6 +376,20 @@ integration("page tab adapter", () => {
       { timeout: 3000 },
     );
     expect((await tabs.snapshot(f.userId)).rows).toHaveLength(4);
+
+    // A Guest page opens on the computer the Home picks for the task. Its retry is the same
+    // request once no computer is there to pick, and still has its first answer.
+    const guest = { kind: "page", guest: true, url: "https://example.com/guest" } as const;
+    const guestPage = await browser.pageTabs.open(actor, guest, "guest");
+    computerAvailable = false;
+    expect(await browser.pageTabs.open(actor, guest, "guest")).toMatchObject({
+      id: guestPage.id,
+      pageBinding: guestPage.pageBinding,
+    });
+    await expect(
+      browser.pageTabs.open(actor, { ...guest, url: "https://example.com/other" }, "guest"),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(browser.pageTabs.open(actor, guest, "another")).rejects.toThrow();
     expect(errors).toEqual([]);
   });
 

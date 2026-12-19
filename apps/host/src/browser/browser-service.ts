@@ -49,9 +49,9 @@ import type { PageTabsPort, TabActor } from "../tabs/ports.js";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import {
   TabStore,
-  tabMutationMeta,
   pageDescriptorBatchLimit,
   type PageUpdate,
+  type PageWrite,
   storablePageUrl,
   acquireBrowserStandardCdpLease,
   admitExecution,
@@ -68,6 +68,7 @@ import {
   type RequestOriginInput,
   type TabDatabase,
   type TabRecord,
+  type TabTransaction,
   type TabWrite,
 } from "@opensteer/database";
 import type { PageBinding, TabOpenedBy, TabTarget } from "@opensteer/core";
@@ -102,6 +103,8 @@ type BrowserTabOpenAgent = Pick<CdpAuthority, "script"> & {
   readonly ownerId: UserId;
   readonly agentBindingId: string;
   readonly owner: WorkOwner;
+  /** Where the task runs: a Guest page it names no computer for opens beside its work. */
+  readonly environmentId?: EnvironmentId;
   readonly browserSend?: PooledBrowserSend;
   readonly noteOpenHold?: (sessionId: BrowserSessionId, surfaceId: BrowserSurfaceId) => void;
 };
@@ -2668,34 +2671,10 @@ export class BrowserService {
       record.origin !== "trigger" &&
       record.opener?.kind !== "automation"
     ) {
-      const profile = record.profileId
-        ? (await this.#repository.listBrowserProfiles(input.ownerId)).find(
-            (profile) => profile.id === record.profileId,
-          )
-        : null;
-      for (const descriptor of broker.clientRows(this.#presence(record.id)).records.values()) {
-        await this.#workspaceTabs.open(
-          {
-            id: descriptor.id,
-            ownerId: input.ownerId,
-            computerId: await this.#selfDeviceId(record.runnerId),
-            kind: "page",
-            title: descriptor.title,
-            url: descriptor.url,
-            profileId: record.profileId,
-            profileName: profile?.name ?? null,
-            openedBy: tabOpenedBy(openerOwner(record.opener)),
-            pageBinding: {
-              lineageId: broker.groupId,
-              sessionId: record.id,
-              surfaceId: descriptor.id,
-            },
-          },
-          `session-start:${record.id}:${descriptor.id}`,
-        );
-        const admitted = await this.#workspaceTabs.get(input.ownerId, descriptor.id);
-        if (admitted) broker.pageGenerations.set(descriptor.id, admitted.generation);
-      }
+      const openedBy = tabOpenedBy(openerOwner(record.opener));
+      for (const page of broker.clientRows(this.#presence(record.id)).records.values())
+        if (storablePageUrl(page.url))
+          await this.#recordPage(record, broker, input.ownerId, page, openedBy);
       await this.#flushTabDescriptors(record.id);
       this.#onTabsChanged(input.ownerId);
     }
@@ -3516,34 +3495,41 @@ export class BrowserService {
       budget.signal.throwIfAborted();
       let admitted: BrowserTabOpenBinding | undefined;
       try {
+        // What was asked, and nothing chosen for it: a retry finds its first answer before a
+        // computer is picked, whichever computers are there by now.
+        const fingerprint = createHash("sha256").update(JSON.stringify(command)).digest("hex");
+        const earlier = await this.#repository.getBrowserTabOpen(ownerId, command.idempotencyKey);
+        if (earlier) {
+          if (agent) await this.admitAgentBrowser(agent);
+          if (earlier.requestFingerprint !== fingerprint)
+            throw new OpensteerError({
+              code: "conflict",
+              message: "Idempotency key already used.",
+            });
+          if (earlier.outcome.kind === "pending") {
+            if (this.#pools.size) {
+              const bound = await this.#repository.getBrowserSessionForOwner(
+                earlier.chosenSessionId,
+                ownerId,
+              );
+              if (!bound || this.#pools.has(bound.runnerId))
+                throw this.#tabOpenRefusal(
+                  "browser-tab-open-outcome-unknown",
+                  "The original page outcome is unknown. Inspect the browser before opening another page.",
+                );
+            }
+            budget.admitted = earlier;
+          }
+          return await this.#resumeTabOpen(ownerId, command, earlier, budget, agent);
+        }
+        const chosen =
+          agent?.environmentId !== undefined && command.identity?.kind === "guest"
+            ? await this.#taskGuestPlacement(ownerId, agent.environmentId, command.placement)
+            : command.placement;
         let pendingFinish: (() => Promise<BrowserTabOpenBinding | null>) | undefined;
         const select = async () => {
           budget.signal.throwIfAborted();
           if (agent) await this.admitAgentBrowser(agent);
-          const fingerprint = createHash("sha256").update(JSON.stringify(command)).digest("hex");
-          let binding = await this.#repository.getBrowserTabOpen(ownerId, command.idempotencyKey);
-          if (binding) {
-            if (binding.requestFingerprint !== fingerprint)
-              throw new OpensteerError({
-                code: "conflict",
-                message: "Idempotency key already used.",
-              });
-            if (binding.outcome.kind === "pending") {
-              if (this.#pools.size) {
-                const bound = await this.#repository.getBrowserSessionForOwner(
-                  binding.chosenSessionId,
-                  ownerId,
-                );
-                if (!bound || this.#pools.has(bound.runnerId))
-                  throw this.#tabOpenRefusal(
-                    "browser-tab-open-outcome-unknown",
-                    "The original page outcome is unknown. Inspect the browser before opening another page.",
-                  );
-              }
-              budget.admitted = binding;
-            }
-            return binding;
-          }
           let record: BrowserSessionRecord | null = null;
           let opening: StartBrowserSessionInput | null = null;
           let identityKey: string | null = null;
@@ -3591,7 +3577,7 @@ export class BrowserService {
               ownerId,
               {
                 identity: command.identity!,
-                ...(command.placement ? { placement: command.placement } : {}),
+                ...(chosen ? { placement: chosen } : {}),
               },
               budget.signal,
               agent,
@@ -3723,7 +3709,7 @@ export class BrowserService {
           } else if (budget.pool) {
             releasePoolReservation();
           }
-          binding = {
+          const binding: BrowserTabOpenBinding = {
             callerUserId: ownerId,
             idempotencyKey: command.idempotencyKey,
             requestFingerprint: fingerprint,
@@ -3761,7 +3747,6 @@ export class BrowserService {
               },
               command.url && !agent ? { ownerId, typed: command.typed === true } : undefined,
             );
-            const openingBinding = binding;
             const openingSessionId = opening.sessionId!;
             const openingProfileId =
               "profileId" in opening ? ((opening.profileId as BrowserProfileId) ?? null) : null;
@@ -3793,7 +3778,7 @@ export class BrowserService {
                   "The browser opened without a confirmed page. Inspect the browser before trying again.",
                 );
               return this.#repository.settleBrowserTabOpen({
-                ...openingBinding,
+                ...binding,
                 outcome: { kind: "opened", tabId },
               });
             };
@@ -3810,7 +3795,7 @@ export class BrowserService {
           command.identity === undefined
             ? await selectAndStart()
             : await this.#serializeKey(
-                `identity:${ownerId}:${command.identity.kind === "profile" ? command.identity.profileId : agent ? `guest:${workOwnerKey(agent.owner)}:${command.placement?.runnerId}` : "guest"}`,
+                `identity:${ownerId}:${command.identity.kind === "profile" ? command.identity.profileId : agent ? `guest:${workOwnerKey(agent.owner)}:${chosen?.runnerId}` : "guest"}`,
                 selectAndStart,
               );
         return await this.#resumeTabOpen(ownerId, command, binding, budget, agent);
@@ -5318,7 +5303,6 @@ export class BrowserService {
         message: "This tab belongs to a different task binding.",
       });
     let identity: NonNullable<BrowserTabOpenCommand["identity"]>;
-    let placement: BrowserPlacementSelector | undefined;
     if (input.identity.kind === "profile") {
       const grant = await this.#connectedSelectedGrant(agent);
       const profiles = (await this.#repository.listBrowserProfiles(agent.ownerId)).filter(
@@ -5341,25 +5325,15 @@ export class BrowserService {
                 : "Unknown browser profile. Use browser_profile_list to find its name or ID.",
             });
       identity = { kind: "profile", profileId: matches[0]!.id };
-    } else {
-      identity = { kind: "guest" };
-      const homes = await this.#repository.listEligibleBrowserRunners(agent.ownerId);
-      placement = this.#defaultPlacement(
-        {
-          origin: "agent",
-          ...(input.identity.computer ? { chosenRunnerId: input.identity.computer } : {}),
-          ...(agent.environmentId ? { environmentId: agent.environmentId } : {}),
-        },
-        this.#eligiblePlacements(homes),
-        homes,
-      );
-    }
+    } else identity = { kind: "guest" };
     const opened = await this.openTab(
       agent.ownerId,
       {
         type: "browser.tab.open",
         identity,
-        ...(placement ? { placement } : {}),
+        ...(input.identity.kind === "guest" && input.identity.computer
+          ? { placement: { kind: "runner" as const, runnerId: input.identity.computer } }
+          : {}),
         ...(input.url && input.url !== "about:blank" ? { url: input.url } : {}),
         idempotencyKey: createHash("sha256")
           .update(`agent:${agent.agentBindingId}:${input.operationKey}`)
@@ -5626,7 +5600,7 @@ export class BrowserService {
       rollbackHold?.();
       rollbackHold = undefined;
     };
-    const agent: (BrowserTabOpenAgent & { readonly environmentId?: EnvironmentId }) | undefined =
+    const agent: BrowserTabOpenAgent | undefined =
       actor.kind === "run"
         ? {
             ownerId,
@@ -5657,24 +5631,6 @@ export class BrowserService {
         : null;
     if ("profileId" in target && !profile)
       throw new OpensteerError({ code: "not_found", message: "Browser profile not found." });
-    const eligibleRunners =
-      !profile && actor.kind === "run"
-        ? await this.#repository.listEligibleBrowserRunners(ownerId)
-        : null;
-    const placement =
-      eligibleRunners && actor.kind === "run"
-        ? this.#defaultPlacement(
-            {
-              origin: "agent",
-              environmentId: actor.claims.environmentId,
-              ...("computerId" in target && target.computerId
-                ? { chosenRunnerId: await this.#selfRunnerId(target.computerId) }
-                : {}),
-            },
-            this.#eligiblePlacements(eligibleRunners),
-            eligibleRunners,
-          )
-        : undefined;
     if (actor.kind === "browser-binding") actor.signal?.throwIfAborted();
     try {
       const opened = await this.openTab(
@@ -5683,16 +5639,14 @@ export class BrowserService {
           type: "browser.tab.open",
           idempotencyKey: key,
           identity: profile ? { kind: "profile", profileId: profile.id } : { kind: "guest" },
-          ...(placement
-            ? { placement }
-            : "computerId" in target && target.computerId
-              ? {
-                  placement: {
-                    kind: "runner" as const,
-                    runnerId: await this.#selfRunnerId(target.computerId),
-                  },
-                }
-              : {}),
+          ...("computerId" in target && target.computerId
+            ? {
+                placement: {
+                  kind: "runner" as const,
+                  runnerId: await this.#selfRunnerId(target.computerId),
+                },
+              }
+            : {}),
           ...(target.url === "about:blank" ? {} : { url: normalizePageOpenUrl(target.url) }),
           ...(typed && actor.kind === "person" ? { typed: true } : {}),
           ...(target.viewport ? { viewport: target.viewport } : {}),
@@ -6121,10 +6075,11 @@ export class BrowserService {
       if (!storablePageUrl(descriptor.url)) continue;
       const binding: PageBinding = { lineageId, sessionId: record.id, surfaceId: descriptor.id };
       let row: TabRecord | null;
-      let inserted: TabRecord | undefined;
+      /** The tab this page was recorded as just now; null when that Guest tab has closed. */
+      let recorded: TabRecord | null | undefined;
       if (descriptor.creatorAttachmentId) {
         try {
-          row = await this.#recordStandardCdpPage(record, descriptor, binding, ownerId, tabs);
+          row = await this.#recordStandardCdpPage(record, broker, descriptor, ownerId, tabs);
           pageGenerations.set(row.id, row.generation);
         } catch (error) {
           await this.#closeUnrecordedStandardCdpPage(record.id, descriptor);
@@ -6149,30 +6104,16 @@ export class BrowserService {
           pending.add(descriptor.id);
           continue;
         }
-        const profile = record.profileId
-          ? (await this.#repository.listBrowserProfiles(ownerId)).find(
-              (profile) => profile.id === record.profileId,
-            )
-          : null;
-        const write: TabWrite = {
-          id: descriptor.id,
+        recorded = await this.#recordPage(
+          record,
+          broker,
           ownerId,
-          kind: "page",
-          computerId: await this.#selfDeviceId(record.runnerId),
-          title: descriptor.title,
-          url: descriptor.url,
-          profileId: record.profileId,
-          profileName: profile?.name ?? null,
-          openedBy: openedBy ?? "person",
-          pageBinding: binding,
-          ...(descriptor.favicon !== undefined ? { favicon: descriptor.favicon } : {}),
-        };
-        const opened = await tabs.open(
-          write,
-          `person-page:${record.id}:${descriptor.id}`,
-          async (tx) => authorizeTabTarget({ kind: "person", ownerId }, write, tx),
+          descriptor,
+          openedBy ?? "person",
+          {
+            authorize: (tx, page) => authorizeTabTarget({ kind: "person", ownerId }, page, tx),
+          },
         );
-        inserted = tabMutationMeta(opened).insertedPage;
         if (opens) {
           opens.openers.delete(descriptor.id);
           if (!opens.inFlight && !opens.openers.size) this.#taskPageOpens.delete(record.id);
@@ -6202,47 +6143,34 @@ export class BrowserService {
               })
             : undefined;
         try {
-          const opened = await tabs.open(
-            {
-              id: descriptor.id,
-              ownerId,
-              kind: "page",
-              computerId: await this.#selfDeviceId(record.runnerId),
-              title: descriptor.title,
-              url: descriptor.url,
-              profileId: opener.profileId,
-              profileName: opener.profileName,
-              openedBy: opener.openedBy,
-              openerTabId: descriptor.openerId,
-              pageBinding: binding,
-              ...(descriptor.favicon !== undefined ? { favicon: descriptor.favicon } : {}),
-            },
-            `popup:${record.id}:${descriptor.id}`,
-          );
-          inserted = tabMutationMeta(opened).insertedPage;
+          recorded = await this.#recordPage(record, broker, ownerId, descriptor, opener.openedBy, {
+            openerTabId: opener.id,
+          });
+          if (!recorded) rollback?.();
         } catch (error) {
           rollback?.();
           throw error;
         }
       }
-      if (!row) {
-        row = inserted ?? (await tabs.get(ownerId, descriptor.id, true));
-        if (row) {
-          pageGenerations.set(descriptor.id, row.generation);
-          // A new page was just written with this descriptor. A replay or
-          // concurrent change can still need reconciliation below.
-          if (
-            !row.closedAt &&
-            row.pageBinding?.sessionId === record.id &&
-            row.pageBinding.lineageId === lineageId &&
-            row.pageBinding.surfaceId === row.id &&
-            !(row.previewRef && descriptor.documentChanged) &&
-            row.title === descriptor.title &&
-            row.url === descriptor.url &&
-            row.favicon === (descriptor.favicon ?? null)
-          )
-            continue;
-        }
+      if (recorded === null) {
+        void this.#queuePhysicalPageClose(record.id, descriptor.id, undefined, { ownerId });
+        continue;
+      }
+      if (recorded) {
+        row = recorded;
+        // A new page was just written with this descriptor. One another writer recorded first
+        // can still need reconciliation below.
+        if (
+          !row.closedAt &&
+          row.pageBinding?.sessionId === record.id &&
+          row.pageBinding.lineageId === lineageId &&
+          row.pageBinding.surfaceId === row.id &&
+          !(row.previewRef && descriptor.documentChanged) &&
+          row.title === descriptor.title &&
+          row.url === descriptor.url &&
+          row.favicon === (descriptor.favicon ?? null)
+        )
+          continue;
       }
       if (!row) {
         pending.add(descriptor.id);
@@ -6277,22 +6205,16 @@ export class BrowserService {
         pageGenerations.get(tabId) !== row.generation
       )
         continue;
-      const result = await tabs.pageEnded(
-        ownerId,
-        tabId,
-        `physical-close:${record.id}:${tabId}:${row.generation}`,
-        async (_tx, rows) => {
-          const current = rows.find((row) => row.id === tabId);
-          if (
-            !current ||
-            current.generation !== row.generation ||
-            current.pageBinding?.sessionId !== record.id
-          )
-            throw new OpensteerError({ code: "conflict", message: "The page binding changed." });
-        },
-      );
-      if (row.profileId === null && result.tabIds.includes(tabId))
-        this.#recordClosedGuestTab?.(tabId);
+      const tabClosed = await tabs.pageEnded(ownerId, tabId, async (_tx, rows) => {
+        const current = rows.find((row) => row.id === tabId);
+        if (
+          !current ||
+          current.generation !== row.generation ||
+          current.pageBinding?.sessionId !== record.id
+        )
+          throw new OpensteerError({ code: "conflict", message: "The page binding changed." });
+      });
+      if (row.profileId === null && tabClosed) this.#recordClosedGuestTab?.(tabId);
       // Its page has ended, whether the tab closed with it or stays pinned: no work is in it.
       this.#dropSessionHolds(record.id, { ownerId, tabId });
       pagesAwaitingNavigation.delete(tabId);
@@ -6308,10 +6230,54 @@ export class BrowserService {
     return pending;
   }
 
+  /**
+   * Records a page `broker` shows as a tab, or finds the tab it already is; null once that Guest
+   * tab has closed. The tab is then the one the browser shows, unless it binds no page there.
+   */
+  async #recordPage(
+    record: BrowserSessionRecord,
+    broker: HostedBrowserBroker,
+    ownerId: UserId,
+    page: Pick<PageDescriptor, "id" | "title" | "url" | "favicon">,
+    openedBy: TabOpenedBy,
+    options: {
+      readonly openerTabId?: TabId;
+      readonly authorize?: (tx: TabTransaction, page: PageWrite) => Promise<void>;
+    } = {},
+  ): Promise<TabRecord | null> {
+    const profile = record.profileId
+      ? (await this.#repository.listBrowserProfiles(ownerId)).find(
+          (profile) => profile.id === record.profileId,
+        )
+      : null;
+    const write: PageWrite = {
+      id: page.id,
+      ownerId,
+      kind: "page",
+      computerId: await this.#selfDeviceId(record.runnerId),
+      title: page.title,
+      url: page.url,
+      profileId: record.profileId,
+      profileName: profile?.name ?? null,
+      openedBy,
+      ...(options.openerTabId ? { openerTabId: options.openerTabId } : {}),
+      pageBinding: { lineageId: broker.groupId, sessionId: record.id, surfaceId: page.id },
+      ...(page.favicon !== undefined ? { favicon: page.favicon } : {}),
+    };
+    const { authorize } = options;
+    const row = await this.#workspaceTabs!.recordPage(
+      write,
+      authorize && ((tx) => authorize(tx, write)),
+    );
+    if (row && !row.closedAt && row.pageBinding?.lineageId === broker.groupId)
+      broker.pageGenerations.set(row.id, row.generation);
+    return row;
+  }
+
   async #recordStandardCdpPage(
     record: BrowserSessionRecord,
+    broker: HostedBrowserBroker,
     descriptor: PageDescriptor,
-    pageBinding: PageBinding,
     ownerId: UserId,
     tabs: TabStore,
   ): Promise<TabRecord> {
@@ -6337,24 +6303,7 @@ export class BrowserService {
     )
       throw new BrowserCdpConnectionEnded("This page's browser authority has ended.");
     const actor = { kind: "browser-binding", authority: claims.authority, owner } as const;
-    const profile = (await this.#repository.listBrowserProfiles(ownerId)).find(
-      (item) => item.id === record.profileId,
-    );
     const opener = descriptor.openerId ? await tabs.get(ownerId, descriptor.openerId, true) : null;
-    const write: TabWrite = {
-      id: descriptor.id,
-      ownerId,
-      kind: "page",
-      computerId: await this.#selfDeviceId(record.runnerId),
-      title: descriptor.title,
-      url: descriptor.url,
-      profileId: record.profileId,
-      profileName: profile?.name ?? null,
-      openedBy: tabWorkRef(owner),
-      ...(opener?.pageBinding?.sessionId === record.id ? { openerTabId: opener.id } : {}),
-      pageBinding,
-      ...(descriptor.favicon !== undefined ? { favicon: descriptor.favicon } : {}),
-    };
     const rollback = this.#holdPageForOpen(
       record.id,
       descriptor.id,
@@ -6362,16 +6311,19 @@ export class BrowserService {
       { ownerId, owner },
     );
     try {
-      await tabs.open(write, `connected-page:${record.id}:${descriptor.id}`, async (tx) => {
-        if (
-          this.#endedBindings.has(claims.authority.agentBindingId) ||
-          (claims.authority.expiresAt ?? Infinity) <= Date.now()
-        )
-          throw new BrowserCdpConnectionEnded("This page's browser authority has ended.");
-        await authorizeTabTarget(actor, write, tx);
+      const row = await this.#recordPage(record, broker, ownerId, descriptor, tabWorkRef(owner), {
+        ...(opener?.pageBinding?.sessionId === record.id ? { openerTabId: opener.id } : {}),
+        authorize: async (tx, page) => {
+          if (
+            this.#endedBindings.has(claims.authority.agentBindingId) ||
+            (claims.authority.expiresAt ?? Infinity) <= Date.now()
+          )
+            throw new BrowserCdpConnectionEnded("This page's browser authority has ended.");
+          await authorizeTabTarget(actor, page, tx);
+        },
       });
-      const row = await tabs.get(ownerId, descriptor.id);
-      if (!row) throw new BrowserCdpConnectionEnded("This page is no longer an open task tab.");
+      if (!row || row.closedAt)
+        throw new BrowserCdpConnectionEnded("This page is no longer an open task tab.");
       return row;
     } catch (error) {
       rollback?.();
@@ -8540,40 +8492,33 @@ export class BrowserService {
                       const descriptor = broker
                         .clientRows(this.#presence(record.id))
                         .records.get(id);
-                      const profile = record.profileId
-                        ? (await this.#repository.listBrowserProfiles(input.ownerId)).find(
-                            (profile) => profile.id === record.profileId,
-                          )
-                        : null;
-                      const write: TabWrite = {
-                        id,
-                        ownerId: input.ownerId,
-                        computerId: await this.#selfDeviceId(record.runnerId),
-                        kind: "page",
-                        title: descriptor?.title ?? "New tab",
-                        url: descriptor?.url ?? "about:blank",
-                        profileId: record.profileId,
-                        profileName: profile?.name ?? null,
-                        openedBy: tabOpenedBy(actor.audience.get(input.ownerId)?.owner ?? null),
-                        pageBinding: {
-                          lineageId: broker.groupId,
-                          sessionId: record.id,
-                          surfaceId: id,
+                      const row = await this.#recordPage(
+                        record,
+                        broker,
+                        input.ownerId,
+                        {
+                          id,
+                          title: descriptor?.title ?? "New tab",
+                          url: descriptor?.url ?? "about:blank",
                         },
-                      };
-                      await this.#workspaceTabs.open(
-                        write,
-                        `cdp-open:${record.id}:${id}`,
-                        async (tx) => {
-                          await this.admitAgentBrowser(
-                            input,
-                            "read-write",
-                            [record],
-                            new OpensteerStore(tx),
-                          );
+                        tabOpenedBy(actor.audience.get(input.ownerId)?.owner ?? null),
+                        {
+                          authorize: async (tx) => {
+                            await this.admitAgentBrowser(
+                              input,
+                              "read-write",
+                              [record],
+                              new OpensteerStore(tx),
+                            );
+                          },
                         },
                       );
-                      await this.pageTabs.admitted!(write);
+                      if (!row || row.closedAt)
+                        throw new OpensteerError({
+                          code: "not_found",
+                          message: "This tab has closed.",
+                        });
+                      await this.pageTabs.admitted!(row, record.id);
                       this.#onTabsChanged(input.ownerId, [id]);
                     }
                   }
@@ -8650,7 +8595,6 @@ export class BrowserService {
                       const closed = await tabs.pageEnded(
                         input.ownerId,
                         tabId,
-                        `cdp-close:${record.id}:${tabId}:${globalThis.crypto.randomUUID()}`,
                         async (tx, rows) => {
                           const row = rows.find((candidate) => candidate.id === tabId);
                           if (
@@ -8669,8 +8613,7 @@ export class BrowserService {
                           row.pageBinding?.sessionId === record.id &&
                           row.pageBinding.surfaceId === tabId,
                       );
-                      if (closedGuest && closed.tabIds.includes(tabId))
-                        this.#recordClosedGuestTab?.(tabId);
+                      if (closedGuest && closed) this.#recordClosedGuestTab?.(tabId);
                       this.#dropSessionHolds(record.id, { ownerId: input.ownerId, tabId });
                     } catch (error) {
                       this.#onError(error);
@@ -11746,6 +11689,20 @@ export class BrowserService {
       return false;
     }
     return true;
+  }
+
+  /** The computer a task's Guest page opens on: the one it named, or the one beside its work. */
+  async #taskGuestPlacement(
+    ownerId: UserId,
+    environmentId: EnvironmentId,
+    chosen?: BrowserPlacementSelector,
+  ): Promise<BrowserPlacementSelector> {
+    const homes = await this.#repository.listEligibleBrowserRunners(ownerId);
+    return this.#defaultPlacement(
+      { origin: "agent", environmentId, ...(chosen ? { chosenRunnerId: chosen.runnerId } : {}) },
+      this.#eligiblePlacements(homes),
+      homes,
+    );
   }
 
   #defaultPlacement(

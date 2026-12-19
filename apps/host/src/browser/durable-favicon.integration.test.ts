@@ -265,7 +265,7 @@ integration("Durable tab icons", () => {
         surfaceId: opened.tabId,
       },
     };
-    await new TabStore(host.store.database).open(initialWrite, "history-member");
+    await new TabStore(host.store.database).recordPage(initialWrite);
     await host.runtime.browser.pageTabs.admitted!(initialWrite);
     let sessionId = opened.sessionId;
     const initialNavigation = runtime.lastClaims()?.initialNavigation;
@@ -768,19 +768,16 @@ integration("Durable tab icons", () => {
     const ids = ["page-a", "page-b", "page-c", "page-d"];
     for (const id of ids) {
       const tabId = TabIdSchema.parse(id);
-      await new TabStore(db).open(
-        {
-          id: tabId,
-          ownerId: host.ownerId,
-          computerId: DeviceIdSchema.parse(runtime.runnerId),
-          kind: "page",
-          title: id,
-          url: "about:blank",
-          openedBy: "person",
-          pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
-        },
-        `fixture:${id}`,
-      );
+      await new TabStore(db).recordPage({
+        id: tabId,
+        ownerId: host.ownerId,
+        computerId: DeviceIdSchema.parse(runtime.runnerId),
+        kind: "page",
+        title: id,
+        url: "about:blank",
+        openedBy: "person",
+        pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
+      });
       await host.runtime.browser.pageTabs.admitted!(
         (await new TabStore(db).get(host.ownerId, tabId))!,
       );
@@ -912,19 +909,16 @@ integration("Durable tab icons", () => {
     });
     for (const id of ["page-a", "page-b"]) {
       const tabId = TabIdSchema.parse(id);
-      await new TabStore(db).open(
-        {
-          id: tabId,
-          ownerId: host.ownerId,
-          computerId: DeviceIdSchema.parse(runtime.runnerId),
-          kind: "page",
-          title: id,
-          url: "about:blank",
-          openedBy: "person",
-          pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
-        },
-        `fixture:${id}`,
-      );
+      await new TabStore(db).recordPage({
+        id: tabId,
+        ownerId: host.ownerId,
+        computerId: DeviceIdSchema.parse(runtime.runnerId),
+        kind: "page",
+        title: id,
+        url: "about:blank",
+        openedBy: "person",
+        pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
+      });
       await host.runtime.browser.pageTabs.admitted!(
         (await new TabStore(db).get(host.ownerId, tabId))!,
       );

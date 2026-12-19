@@ -1199,6 +1199,7 @@ export class TabService implements TabServicePort {
       result = await this.options.store.open(
         write,
         hash,
+        target,
         async (tx) => {
           const authority = await this.#writeAuthority(actor, tx);
           await authority.authorize(target);
@@ -1214,7 +1215,6 @@ export class TabService implements TabServicePort {
               conflict();
           }
         },
-        target,
         initialRevision,
       );
     } catch (error) {
@@ -1222,7 +1222,6 @@ export class TabService implements TabServicePort {
       throw error;
     }
     const meta = tabMutationMeta(result);
-    const responseLayout = meta.replayed && meta.currentLayout ? meta.currentLayout : result.layout;
     try {
       if (write.kind === "page") {
         const inserted = meta.insertedPage;
@@ -1239,11 +1238,11 @@ export class TabService implements TabServicePort {
       if (!meta.replayed && actor.kind === "person") {
         this.#registerWindowBeforeProjection(ownerId, row);
       }
-      const groupId = await this.#groupIdForTab(actor, openedId, responseLayout, database);
+      const groupId = await this.#groupIdForTab(actor, openedId, result.layout, database);
       const projected = await this.#projectRows(
         actor,
         [row],
-        responseLayout,
+        result.layout,
         database,
         new Map([[row.id, { groupId }]]),
       );
@@ -1275,7 +1274,7 @@ export class TabService implements TabServicePort {
               surfaceId: row.pageBinding.surfaceId,
             }
           : undefined;
-      return { tab, layout: responseLayout, ...(viewer ? { viewer } : {}) };
+      return { tab, layout: result.layout, ...(viewer ? { viewer } : {}) };
     } catch (error) {
       if (!meta.replayed) this.changed(ownerId);
       throw error;
@@ -1410,11 +1409,10 @@ export class TabService implements TabServicePort {
       for (const outcome of await Promise.allSettled(ending))
         if (outcome.status === "rejected") this.options.onError(outcome.reason);
     }
-    const responseLayout = meta.replayed && meta.currentLayout ? meta.currentLayout : result.layout;
     return {
       closed: result.tabIds.filter((id) => permitted.has(id)),
       failed,
-      layout: responseLayout,
+      layout: result.layout,
     };
   }
 
@@ -1455,21 +1453,15 @@ export class TabService implements TabServicePort {
       (row) => permitted.has(row.id),
       only,
     );
-    // The members this close left in its group are the ones that could not close: read from the
-    // mutation's own layout, a replay answers exactly what the first call answered.
-    const left = result.layout.items.find(
-      (item) => item.kind === "group" && item.group.groupId === groupId,
-    );
-    const failed: TabCloseResult["failed"] = (left?.kind === "group" ? left.group.tabIds : []).map(
-      (tabId) => ({
-        tabId,
-        error: normalizeToolError({
-          code: "not_found",
-          message: "This tab is no longer in the list.",
-          next: null,
-        }),
+    // The members this close left in its group are the ones that could not close.
+    const failed: TabCloseResult["failed"] = result.keptTabIds.map((tabId) => ({
+      tabId,
+      error: normalizeToolError({
+        code: "not_found",
+        message: "This tab is no longer in the list.",
+        next: null,
       }),
-    );
+    }));
     // As a close of each member finishes: viewers end and the catalog moves, once.
     const meta = tabMutationMeta(result);
     if (!meta.replayed) {
@@ -1494,8 +1486,8 @@ export class TabService implements TabServicePort {
       // The store's answer, a replay's included: exactly the members this close took.
       closed: result.tabIds,
       failed,
-      groupClosed: left === undefined,
-      layout: meta.replayed && meta.currentLayout ? meta.currentLayout : result.layout,
+      groupClosed: result.keptTabIds.length === 0,
+      layout: result.layout,
     };
   }
 
@@ -1526,12 +1518,11 @@ export class TabService implements TabServicePort {
       },
     );
     const meta = tabMutationMeta(result);
-    const responseLayout = meta.replayed && meta.currentLayout ? meta.currentLayout : result.layout;
     try {
       const reopenedId = result.tabIds[0];
       if (!reopenedId) notFound();
       const baseVersion = this.#catalogs.get(ownerId)?.version ?? 0;
-      const visibleLayout = await this.#projectVisibleLayout(actor, responseLayout, database);
+      const visibleLayout = await this.#projectVisibleLayout(actor, result.layout, database);
       const row = await this.options.store.get(ownerId, reopenedId);
       if (!row) notFound();
       if (!meta.replayed && actor.kind === "person") {
@@ -1657,16 +1648,14 @@ export class TabService implements TabServicePort {
     actor: TabActor,
     input: TabOrganizeInput,
     key: string,
-    fingerprintInput: TabOrganizeInput = input,
   ): Promise<TabOrganizeResult> {
-    const { tabs, groups } = await this.#organize(actor, input, key, fingerprintInput);
+    const { tabs, groups } = await this.#organize(actor, input, key);
     return { tabs, groups };
   }
   async #organize(
     actor: TabActor,
     input: TabOrganizeInput,
     key: string,
-    fingerprintInput: TabOrganizeInput = input,
   ): Promise<TabOrganizeResult & { layout: TabLayout }> {
     PersonTabOrganizeInputSchema.parse(input);
     const ownerId = owner(actor);
@@ -1687,13 +1676,11 @@ export class TabService implements TabServicePort {
         const kept = keptPins(actor, layout);
         if (!replayed && input.tabIds.some((id) => kept.has(id))) throw pinnedTabRefusal("move");
       },
-      fingerprintInput,
     );
     const meta = tabMutationMeta(result);
-    const responseLayout = meta.replayed && meta.currentLayout ? meta.currentLayout : result.layout;
     try {
       const baseVersion = this.#catalogs.get(ownerId)?.version ?? 0;
-      const visibleLayout = await this.#projectVisibleLayout(actor, responseLayout, database);
+      const visibleLayout = await this.#projectVisibleLayout(actor, result.layout, database);
       const groupByTab = layoutGroupMap(visibleLayout);
       const fetched = await this.options.store.rows(ownerId, input.tabIds);
       const byId = new Map(fetched.map((row) => [row.id, row]));
@@ -1757,8 +1744,7 @@ export class TabService implements TabServicePort {
     if (!meta.replayed) {
       this.#applyCatalogMutation(ownerId, result.layout);
     }
-    const responseLayout = meta.replayed && meta.currentLayout ? meta.currentLayout : result.layout;
-    const visibleLayout = await this.#projectVisibleLayout(actor, responseLayout, database);
+    const visibleLayout = await this.#projectVisibleLayout(actor, result.layout, database);
     const item = visibleLayout.items.find(
       (item) => item.kind === "group" && item.group.groupId === input.groupId,
     );
@@ -1778,7 +1764,7 @@ export class TabService implements TabServicePort {
       this.#applyCatalogMutation(ownerId, result.layout);
     }
     return {
-      layout: meta.replayed && meta.currentLayout ? meta.currentLayout : result.layout,
+      layout: result.layout,
     };
   }
   async registerLocal(
@@ -1788,13 +1774,10 @@ export class TabService implements TabServicePort {
   ): Promise<TabLocalSyncResult> {
     const parsed = TabRegisterLocalInputSchema.parse(input);
     const { runnerId, ...tab } = parsed;
-    return this.#syncLocal(
-      { kind: "person", ownerId },
-      { runnerId, tabs: [tab] },
-      key,
-      "tab.registerLocal",
-      parsed,
-    );
+    return this.#syncLocal({ kind: "person", ownerId }, { runnerId, tabs: [tab] }, key, {
+      type: "tab.registerLocal",
+      asked: parsed,
+    });
   }
 
   async syncLocal(
@@ -1803,7 +1786,10 @@ export class TabService implements TabServicePort {
     key: string,
   ): Promise<TabLocalSyncResult> {
     const parsed = TabSyncLocalInputSchema.parse(input);
-    return this.#syncLocal({ kind: "person", ownerId }, parsed, key, "tab.syncLocal", parsed);
+    return this.#syncLocal({ kind: "person", ownerId }, parsed, key, {
+      type: "tab.syncLocal",
+      asked: parsed,
+    });
   }
 
   async #validateLocalSyncTarget(
@@ -1899,8 +1885,10 @@ export class TabService implements TabServicePort {
     actor: Extract<TabActor, { kind: "person" }>,
     input: TabSyncLocalInput,
     key: string,
-    commandType: "tab.registerLocal" | "tab.syncLocal",
-    intent: unknown,
+    /** The device's own command, as it sent it. */
+    command:
+      | { readonly type: "tab.registerLocal"; readonly asked: TabRegisterLocalInput }
+      | { readonly type: "tab.syncLocal"; readonly asked: TabSyncLocalInput },
   ): Promise<TabLocalSyncResult> {
     const ownerId = actor.ownerId;
     const database = this.options.store.database;
@@ -1920,7 +1908,7 @@ export class TabService implements TabServicePort {
 
     // Pure transient `tab.syncLocal` updates (e.g. progress, pendingUrl, navigationError,
     // residency when persisted tab state didn't change) skip Postgres writes altogether.
-    if (commandType === "tab.syncLocal" && !input.closedTabIds?.length && !tombstonedTabIds.size) {
+    if (command.type === "tab.syncLocal" && !input.closedTabIds?.length && !tombstonedTabIds.size) {
       const catalog = this.#catalogs.get(ownerId);
       if (
         catalog &&
@@ -2059,8 +2047,7 @@ export class TabService implements TabServicePort {
         ...(input.closedTabIds?.length ? { closedTabIds: input.closedTabIds } : {}),
         tombstonedTabIds,
       },
-      operationKey(actor, key),
-      commandType,
+      { key: operationKey(actor, key), ...command },
       async (tx, rows) => {
         closedRowsToCleanup.length = 0;
         await this.#validateLocalSyncTarget(actor, input.runnerId, profileIds, tx);
@@ -2080,7 +2067,6 @@ export class TabService implements TabServicePort {
           }
         }
       },
-      intent,
     );
     const meta = tabMutationMeta(result);
     if (!meta.replayed) {

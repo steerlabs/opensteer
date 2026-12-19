@@ -341,12 +341,13 @@ integration("Linux tab sleep through Home BrowserService", () => {
     // Keep a person session open on the same profile so the Chromium host stays alive
     // when the agent session ends via BrowserService.stop().
     const person = { kind: "person", ownerId: f.userId } as const;
-    const personWrite = await stack1.browser.pageTabs.open(
-      person,
-      { kind: "page", profileId: profile.id, url: `${site.originForSite(1)}/article?tab=person` },
-      "open-person",
-    );
-    await tabs.open(personWrite, "open-person");
+    const personTarget = {
+      kind: "page",
+      profileId: profile.id,
+      url: `${site.originForSite(1)}/article?tab=person`,
+    } as const;
+    const personWrite = await stack1.browser.pageTabs.open(person, personTarget, "open-person");
+    await tabs.open(personWrite, "open-person", personTarget);
     await stack1.browser.pageTabs.admitted!(personWrite);
     await waitPageLoaded(stack1.getBrowser(), "tab=person");
 

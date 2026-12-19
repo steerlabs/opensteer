@@ -1165,10 +1165,14 @@ class PlaywrightLaunchedBrowser implements LaunchedBrowser {
     // Q1: Chromium names each new target's opener, also after that opener closed, where
     // Playwright no longer does; the context keeps it for the page's handoff.
     untypedCdp(browserCdp).on("Target.targetCreated", (event) => {
-      const info = (event as { targetInfo?: { targetId?: unknown; openerId?: unknown } })
-        .targetInfo;
-      if (typeof info?.targetId === "string" && typeof info.openerId === "string")
-        this.contextHandle.noteOpener(info.targetId, info.openerId);
+      const info = (
+        event as { targetInfo?: { targetId?: unknown; openerId?: unknown; type?: unknown } }
+      ).targetInfo;
+      if (typeof info?.targetId !== "string" || typeof info.openerId !== "string") return;
+      this.contextHandle.noteOpener(info.targetId, info.openerId);
+      // Before the CDP backend's own listener below passes the event on: a popup is already its
+      // session's when that session's agents are told of it.
+      if (info.type === "page") this.contextHandle.announcePopup(info.targetId, info.openerId);
     });
     untypedCdp(browserCdp).on("Target.targetDestroyed", (event) => {
       const targetId = (event as { targetId?: unknown }).targetId;
@@ -1563,6 +1567,7 @@ class PlaywrightContextHandle implements BrowserContext {
   /** Pages being looked up by name: a child of one is handed off after its opener (Q1). */
   private readonly classifying = new WeakMap<Page, Promise<void>>();
   private readonly pageListeners = new Set<(page: BrowserPage) => void>();
+  private readonly popupListeners = new Set<(targetId: string, openerId: string) => void>();
   private readonly handOffs = new Set<
     (page: BrowserPage, opener: BrowserPage | null, inferred?: boolean) => void
   >();
@@ -1981,6 +1986,15 @@ class PlaywrightContextHandle implements BrowserContext {
       if (this.openerByTarget.size <= openerRecordCap) break;
       this.openerByTarget.delete(oldest);
     }
+  }
+
+  announcePopup(targetId: string, openerId: string): void {
+    for (const listener of this.popupListeners) listener(targetId, openerId);
+  }
+
+  onPopup(listener: (targetId: string, openerId: string) => void): () => void {
+    this.popupListeners.add(listener);
+    return () => this.popupListeners.delete(listener);
   }
 
   /** Chromium destroyed `targetId`: its opener record goes with it. */
