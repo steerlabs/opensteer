@@ -5,50 +5,21 @@ description: Set up the person's Opensteer Home, connect chosen tools and sugges
 
 # Set up Home
 
-1. **Mark setup started.** Search `plugin_search` for `"suggestions"` and use `plugin_call` at
-   the returned `setSetup` path with `{ state: "started" }`. If the plugin is missing or disabled,
-   skip its calls quietly and continue setup.
-2. **Check what's ready without prompting.** Run `uname` on the Home computer. If the task runs
-   elsewhere, use its Home SSH route if available. Skip local checks if you can't reach the Home.
-   - **Mac Home:** The read-only allowlist is `sw_vers`, `scutil --get ComputerName`, `id -F`,
-     `readlink /etc/localtime`, `defaults read -g AppleLocale`, `ls /Applications` (names only),
-     `opensteer_ai_account_list`, `opensteer_plugin_list` and `plugin_search`. Keep recon within
-     this list to avoid macOS permission prompts. Never inspect `~/Desktop`, `~/Documents`,
-     `~/Downloads`, `~/Library`, Mail, Messages, Contacts, Photos, browser data, Keychain,
-     Spotlight, shell history or SSH keys during recon.
-   - **Linux Home or Cloud Computer:** Check only `uname` and the system timezone (for example,
-     `readlink /etc/localtime`). Ask for context and which cloud tools to connect.
-3. **Ask once.** In one `ask_person` call, show what's already ready in two or three short lines,
-   then ask:
-   - What should Opensteer help with most? Offer a few choices such as work and coding,
-     email and calendar, personal errands, or phone and browser.
-   - Which one to three tools or accounts should we connect now? Offer relevant choices, such as
-     catalog plugins or Calendar, Reminders and Messages on a Mac. Let them skip connections.
-   - What timezone are they in, if the Home is a Cloud Computer or uses UTC? Ask also for any
-     standing preference they'd like remembered.
+The outcome: the tools the person chose are connected or waiting on their approval, what they confirmed is remembered, and Home offers two or three first tasks that fit them. Ask them once, in a single `ask_person`: what they most want help with, which one to three tools or accounts to connect now (none is fine), and, on a Cloud Computer or a Home whose clock is UTC, their time zone. If they dismiss the question, stop setup.
 
-   If the answer is pending, continue when it arrives. If they dismiss the question, stop setup.
+## Looking around
 
-4. **Connect their choices and save confirmed facts.** For chosen cloud tools, find the catalog ID
-   with `opensteer_plugin_catalog`, install with `opensteer_plugin_install` if needed, and use
-   `access_request` (`ask` kind `plugin-account`) for accounts that need linking. Plugins that come
-   with a Mac or iPhone (Calendar, Contacts, Reminders, Messages) follow that device's setting: to ask ahead, use
-   `access_request` (kind `data-app`). The person answers in Needs you, or changes it in Devices or Plugins. Describe verified
-   access and mark pending requests as pending.
+Look only at what can't raise a permission prompt or expose private data:
 
-   Follow `opensteer:memory` to save only facts the person confirmed in `AGENTS.md` under
-   `## Memory` or in linked notes. Keep the message time, task and any scope or audience with
-   each fact, using `(said YYYY-MM-DD HH:MM, …)`.
+- Mac Home: `sw_vers`, `scutil --get ComputerName`, `id -F`, `readlink /etc/localtime`, `defaults read -g AppleLocale` and `ls /Applications` (names only), plus `opensteer_ai_account_list`, `opensteer_plugin_list` and `plugin_search`. Other commands can trigger macOS privacy prompts.
+- Linux Home or Cloud Computer: `uname` and the system time zone only.
+- Never inspect `~/Desktop`, `~/Documents`, `~/Downloads`, `~/Library`, Mail, Messages, Contacts, Photos, browser data, Keychain, Spotlight, shell history or SSH keys.
 
-5. **Set the memory pass timezone if needed.** On a Cloud Computer or UTC Home, use
-   `opensteer_automation_list` for `systemRole` `memory-light` and `memory-nightly` once the
-   person confirms their timezone. For each existing pass in a different timezone, call
-   `opensteer_automation_update` with its ID as `automationId`, its current revision ID as
-   `expectedRevisionId`, and `source: { kind: "schedule", cron, timezone }`. Copy the existing
-   `expression` into `cron` and use the person's IANA `timezone`. Skip unprovisioned passes.
-6. **Seed Home and finish.** If `suggestions` is available, call `upsert` with `{ items }` for two
-   or three concrete next tasks grounded in what the person told you and what is ready. Give each
-   a stable `id`, a short `title`, `detail`, task `text`, and an ISO `expiresAt` for when it goes
-   stale. Respect `skipped` IDs as dismissals and keep those ideas out under any ID. Then call
-   `setSetup` with `{ state: "done" }`. End with a short, warm summary of what's ready and one
-   concrete thing they can ask next.
+A task on another computer reaches the Home over its SSH route; without one, skip the local checks.
+
+## Facts
+
+- Home's setup state and suggestions live in the `suggestions` plugin (`plugin_search` for `"suggestions"`; if it is missing or off, skip its calls). Call `setSetup` with `{ state: "started" }` when you begin and `{ state: "done" }` when finished. `upsert` takes `{ items }`, each with a stable `id`, a short `title`, a `detail` line, the task `text` that choosing it starts, and an ISO `expiresAt`. IDs returned in `skipped` were dismissed by the person: never offer those ideas again under another ID.
+- Connect choices as opensteer:plugins describes (catalog plugins, plugin accounts, device data apps). Data apps that come with a Mac or iPhone (Calendar, Contacts, Reminders, Messages) follow that device's setting. The person answers in Needs you, or changes it in Devices or Plugins; a pending Request is not a connection.
+- Save only what the person confirmed, as opensteer:memory describes, with its `(said YYYY-MM-DD HH:MM, …)` source.
+- The memory passes are automations with `systemRole` `memory-light` and `memory-nightly`. Once the person confirms a time zone that differs from a pass's, move it with `opensteer_automation_update`: `source: { kind: "schedule", cron, timezone }`, where `cron` is the pass's current `expression` and `timezone` is their IANA zone. Skip a pass that doesn't exist yet.

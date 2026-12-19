@@ -90,8 +90,6 @@ import {
   type TriggerWatchActivationId,
 } from "@opensteer/core";
 import {
-  EngineUnavailableForTaskError,
-  assertEngineMayRun,
   assertFreshProviderSessionContext,
   discoverModelServers,
   HarnessSteerDeliveryUnknownError,
@@ -4841,13 +4839,6 @@ export class RunnerRuntime {
         this.#harnessEnvironment(context.harness.driverKind),
       );
       active.environment = baseEnvironment;
-      // Before anything of the Run starts: an engine not shown to start
-      // without the person's own configuration runs only their own tasks.
-      assertEngineMayRun(context.harness.driverKind, {
-        ...context,
-        environment: baseEnvironment,
-        providerState: { kind: context.harness.stateKind },
-      });
       workspace = await step("Preparing workspace", () =>
         this.#agentHome.prepare({
           workspace: command.workspace,
@@ -5027,7 +5018,13 @@ export class RunnerRuntime {
         machineAccessPlan && isMachineAccessRoutes(machineAccessPlan)
           ? machineAccessPlan
           : undefined;
-      const { instructions = null } = workspace;
+      // A warm engine keeps the instructions files it read when it started, so
+      // reuse is keyed on all of them, the ones it reads itself included.
+      const everyInstruction = workspace.instructions ?? null;
+      const instructions =
+        (adapter.capabilities.readsWorkingFolderInstructions
+          ? workspace.instructionsBeyondWorkingFolder
+          : workspace.instructions) ?? null;
       const workspacePath = workingDirectory;
       const warmKeyFor = (providerSessionReference: string | null, machineAccessLaunch: string) =>
         warmEngineKey({
@@ -5035,7 +5032,7 @@ export class RunnerRuntime {
           attachmentDirectory: attachmentDirectory ?? null,
           baseEnvironment,
           context,
-          instructions,
+          instructions: everyInstruction,
           machineAccessLaunch,
           providerSessionReference,
           skills,
@@ -5311,7 +5308,7 @@ export class RunnerRuntime {
         historyWindow: context.historyWindow,
         initialContext: context.initialContext,
         harnessInstanceId: context.harnessInstanceId,
-        instructions: workspace.instructions,
+        instructions: instructions ?? undefined,
         // Setup that was skipped or failed leaves nothing reachable, and the
         // model is told so, with the reason, rather than left with an earlier
         // Run's inventory.
@@ -5544,28 +5541,22 @@ export class RunnerRuntime {
           ? failureEvent(this.#safeRunError(active, consumptionError), "harness_protocol_error")
           : active.abort.signal.aborted
             ? { data: { status: "interrupted" }, type: "run.interrupted" }
-            : cause instanceof EngineUnavailableForTaskError
-              ? failureEvent(
-                  this.#safeRunError(active, error),
-                  "forbidden",
-                  this.#scrubRunText(active, cause.ownerMessage),
-                )
-              : failureEvent(
-                  this.#safeRunError(active, error),
-                  cause instanceof OpensteerError && cause.reason === "previous-stop-unconfirmed"
-                    ? runTerminationUnprovenCode
-                    : // Refusals, broken native sessions, and usage limits reach the Home
-                      // with their exact code so session recovery and UI classification fire.
-                      cause instanceof OpensteerError &&
-                        (cause.code === "forbidden" ||
-                          cause.code === "unauthorized" ||
-                          cause.code === harnessSessionBrokenFailureCode ||
-                          cause.code === harnessUsageLimitFailureCode)
-                      ? cause.code
-                      : "runner_execution_error",
-                  undefined,
-                  cause instanceof OpensteerError ? cause.retryable : false,
-                );
+            : failureEvent(
+                this.#safeRunError(active, error),
+                cause instanceof OpensteerError && cause.reason === "previous-stop-unconfirmed"
+                  ? runTerminationUnprovenCode
+                  : // Refusals, broken native sessions, and usage limits reach the Home
+                    // with their exact code so session recovery and UI classification fire.
+                    cause instanceof OpensteerError &&
+                      (cause.code === "forbidden" ||
+                        cause.code === "unauthorized" ||
+                        cause.code === harnessSessionBrokenFailureCode ||
+                        cause.code === harnessUsageLimitFailureCode)
+                    ? cause.code
+                    : "runner_execution_error",
+                undefined,
+                cause instanceof OpensteerError ? cause.retryable : false,
+              );
     } finally {
       let termination: TerminationProof = "proven";
       let engineStopping: Promise<void> | undefined;

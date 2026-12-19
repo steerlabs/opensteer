@@ -6,9 +6,9 @@ Publish every plugin you write with `opensteer_plugin_publish`: a `name`, its `p
 - **pages:** a static page: one UTF-8 HTML file, or a folder with `index.html` plus JS, CSS and assets (a path ending `.html` or `.htm` is one page, any other path a folder; at most 500 files and 20 MiB, without `node_modules` or a root `package.json`).
 - **server:** a program on a computer, an HTTP server (`start`), an MCP server over stdio (`launch`), or an MCP server already listening on that computer's loopback (`attach`).
 
-An app is a plugin with a page. Publishing a page adds a card to the chat, so don't repeat its contents in your reply; it opens no tab until you call `tab_open` with `{kind:"plugin",pluginId}`. The person owns what you publish: it stays in Settings › Plugins (and Apps, with a page) after this task ends.
+An app is a plugin with a page; [plugin pages](page-sdk.md) covers its card, tab and SDK. The person owns what you publish: it stays in Settings › Plugins (and Apps, with a page) after this task ends.
 
-`opensteer_plugin_publish` answers like `opensteer_command`: `done` with `{type:"plugins.publish",pluginId,version}`, or `pending` when this task's mode asks the person first. Never publish again while it is pending. Source paths are relative to Agent home; a task on another computer copies its files there over `ssh` first, unless the server runs in place (below).
+`opensteer_plugin_publish` answers like `opensteer_command`: `done` with `{type:"plugins.publish",pluginId,version}`, or `pending` when this task's mode asks the person first; don't publish again while it is pending. Source paths are relative to Agent home; a task on another computer copies its files there over `ssh` first, unless the server runs in place (below).
 
 ## Where it runs
 
@@ -16,7 +16,7 @@ Sandbox code and pages run on the Home and reach only the public internet. Anyth
 
 ## Sandbox part
 
-Write TypeScript source in a folder inside Agent home and publish `{parts:{sandbox:{path:"my-plugin"}}}`. Start with index.ts and package.json; pin the framework exactly:
+TypeScript source in a folder inside Agent home, published as `{parts:{sandbox:{path:"my-plugin"}}}`, with `index.ts` and a `package.json` that pins the framework exactly:
 
 ```json
 { "name": "my-plugin", "type": "module", "dependencies": { "apps": "0.0.1-beta.138" } }
@@ -42,7 +42,7 @@ export default defineApp(
 );
 ```
 
-Replace the sample change handler with the requested operation. Mark reads as query and writes as mutation. Give writes `approval: always()` so ask-mode Runs ask the person (the person's own calls, from a page or the interface, don't ask). The access mode alone does not impose a read ceiling or make an unruled write ask. Return JSON-compatible values; not Date, Response, streams, undefined or BigInt. Use input/output schemas and descriptions that say what changes. Nested routers form tool paths. Never embed credentials in source or browser code.
+Reads are `query` and writes `mutation`. A write with `approval: always()` makes ask-mode Runs ask the person (the person's own calls, from a page or the interface, don't ask); the access mode alone imposes no read ceiling and makes no unruled write ask. Return JSON-compatible values: not Date, Response, streams, undefined or BigInt. Nested routers form tool paths. Never embed credentials in source or browser code.
 
 Declare credential destinations with each provider's hosts. This is the consent the person reviews:
 
@@ -57,7 +57,7 @@ const service = defineProvider({
 
 Put service under `user: {accounts: {service}}` or `app: {accounts: {service}}` in defineApp's requirements. Use the linked account from ctx.user.accounts.service or ctx.app.accounts.service and ctx.fetch. With supported protocols and hosts, fields are sealed handles used only at those destinations. Without hosts, plugin code receives the real value. Widening hosts requires the person to review the link again. Linking trusts the code, whose setup can run with the account before any tool approval.
 
-Use async framework APIs for storage, workflows, schedules and webhook definitions; consult the pinned apps package's framework-reference.json for exact contracts and examples. Packaged skills live under skills/<name>/SKILL.md with frontmatter; reference files sit beside them. Keep only source files in the folder, without node_modules, caches or build output. Binary page assets belong under ui/public/; code and skill files must be UTF-8 text. Do not use the old plugin.json/mcp.json Agent Plugins format.
+Storage, workflows, schedules and webhook definitions use async framework APIs; the pinned `apps` package's `framework-reference.json` has the exact contracts and examples. Packaged skills live under `skills/<name>/SKILL.md` with frontmatter, references beside them. The folder holds only source: no `node_modules`, caches or build output. Binary page assets belong under `ui/public/`; code and skill files must be UTF-8 text. The old `plugin.json`/`mcp.json` Agent Plugins format is not supported.
 
 ## Data and looks
 
@@ -68,7 +68,7 @@ tool returning `{ tree }` and call `changed()` when its answer changes.
 
 ## Pages part
 
-`{parts:{pages:{path:"chart.html"}}}` publishes one HTML file; `{pages:{path:"dashboard-ui"}}` a static folder. Use relative URLs (`./assets/app.js`). Design for a 380px-wide phone screen without `vh`-based full-height layouts, and support light and dark: the viewer sets `data-theme`, sends an `opensteer:theme` event, and provides `--os-*` CSS tokens. The page SDK (`window.opensteer`) is described in opensteer:tasks.
+`{parts:{pages:{path:"chart.html"}}}` publishes one HTML file; `{pages:{path:"dashboard-ui"}}` a static folder. Use relative URLs (`./assets/app.js`). Pages are also shown on a 380px-wide phone screen, where `vh`-based full-height layouts break. The viewer sets `data-theme` (light or dark), sends an `opensteer:theme` event and provides `--os-*` CSS tokens; the page SDK is in [plugin pages](page-sdk.md).
 
 ## Server part
 
@@ -108,7 +108,7 @@ tool returning `{ tree }` and call `changed()` when its answer changes.
 }
 ```
 
-`command` is a bare executable or a `./` path inside the source. The process starts with a minimal environment, so set `PATH` in `env` to the directory `command -v` shows. Declare passwords and tokens in `launch.secrets` by environment variable name; the person enters them in Settings › Plugins, never in chat. Test it the way the computer will start it: launch the exact `command` and `args` from a small MCP stdio client, list its tools and call a read.
+`command` is a bare executable or a `./` path inside the source. The process starts with a minimal environment, so set `PATH` in `env` to the directory `command -v` shows; a shell test does not reproduce that environment. Declare passwords and tokens in `launch.secrets` by environment variable name; the person enters them in Settings › Plugins, never in chat.
 
 **attach**, an MCP server the computer already runs: `{kind:"attach",targetDeviceId,url:"http://127.0.0.1:8765/mcp"}`. Opensteer connects to it but never starts or stops that program.
 
@@ -134,7 +134,7 @@ A version shows at most one page: the sandbox's `ui/`, the pages part, or a `sta
 
 ## Connection
 
-A plugin without a connection can use only its own storage. To let its page or code use Opensteer (read tasks, open tabs, start work), declare `connection: {grant, accessMode}`: the same grant a connected agent holds (`{scope:"selected",tasks:true,resources:[…]}` or `{scope:"everything"}`) and a mode ceiling such as `"approval-required"`. It can never be wider than your own. The person sees it under Connected agents and can disconnect it; `connection: null` removes it. Ask for the narrowest grant the plugin needs.
+A plugin without a connection can use only its own storage. To let its page or code use Opensteer (read tasks, open tabs, start work), declare `connection: {grant, accessMode}`: the same grant a connected agent holds (`{scope:"selected",tasks:true,resources:[…]}` or `{scope:"everything"}`) and a mode ceiling such as `"approval-required"`. It can never be wider than your own. The person sees it under Connected agents and can disconnect it; `connection: null` removes it.
 
 Sandbox code reaches Opensteer through `ctx.opensteer` in tools, schedules, webhooks and workflow steps (`step.do` included; a step's calls are named by the step, so a retried attempt repeats the same calls): `home.tools.list()` and `home.tools.call(name, input, {idempotencyKey?})` call the Home as the plugin's connection, `tools.call(name, input)` runs the plugin's own tool under the current caller and answers with the owner's `plugins.call` result (`status` `completed` with its `value`, or `refused`, `failed`, `unknown` or `pending` with a `reason`), and `changed()` tells the plugin's open pages, the interface's screens and the phone's sidebar that its data changed, so they read again. Without a connection, every Home tool reads as unavailable (`not_found`). A call that needs the person's answer returns `pending` with a `requestId` at once instead of waiting; call again later with the same `idempotencyKey` to read the outcome. Nothing retries for you. A failure throws `OpensteerCallFailed` with its `code`; `outcome_unknown` means the call may have happened, so read before acting again. Pass `idempotencyKey` when the same work can arrive twice (a redelivered webhook).
 
@@ -142,15 +142,13 @@ Plugin tool calls can nest at most eight levels through `tools.call` and Home to
 
 ## Verify, update and roll back
 
-Test the published behavior before claiming success: a safe read through `plugin_search` and `plugin_call`, a request to the server's `localUrl` from `opensteer_plugin_list`, or the page itself. Build errors are data: fix the indicated source and publish again.
-
-To update, publish with the same `pluginId`; every publication creates a new numeric version and every card updates. Publishing a version without a server part retires the server. For a sandbox plugin whose source is not in Agent home, `opensteer_plugin_export` writes a version into a new folder; preserve unrelated files, edit, and publish with that `pluginId`. A page or server part is not exported: publish it again from its folder. `opensteer_plugin_list` with `pluginId` lists its versions; `opensteer_plugin_activate` with `{pluginId,version}` rolls back code and page, not plugin data.
+Build errors come back with the publish result. To update, publish with the same `pluginId`; every publication creates a new numeric version and every card updates. Publishing a version without a server part retires the server. For a sandbox plugin whose source is not in Agent home, `opensteer_plugin_export` writes a version into a new folder; preserve unrelated files, edit, and publish with that `pluginId`. A page or server part is not exported: publish it again from its folder. `opensteer_plugin_list` with `pluginId` lists its versions; `opensteer_plugin_activate` with `{pluginId,version}` rolls back code and page, not plugin data.
 
 ## Hosting and sharing
 
-Local drafts stay in Home. Test the page or server's `localUrl` from `opensteer_plugin_list` with test data. A hosted copy runs independently without the Home SDK or local credentials. Provide a root `index.html` or a portable `start` server listening on `PORT` and answering `GET /`. Keep secrets out of source and logs.
+Local drafts stay in Home. A hosted copy runs independently, without the Home SDK or local credentials, and needs a root `index.html` or a portable `start` server listening on `PORT` and answering `GET /`. Keep secrets out of source and logs.
 
-Use `opensteer_command` with `pluginId` and a fresh `idempotencyKey` per action. Reuse the key on retries. Stop for pending approval. Get permission for uploads, spending, sharing and destructive changes.
+Hosting uses `opensteer_command` with `pluginId` and a fresh `idempotencyKey` per action, reused on retries. Stop while an approval is pending. Uploads, spending, sharing and destructive changes need the person's permission.
 
 1. **Share** with `plugins.share.grant` and `kind: "link"`; it always needs the person's approval. Sharing publishes the active version when the app has no cloud copy, so it is one step. A server's link works at once and shows "Starting…" until its first build answers. The person copies the link from the app's Share button. `plugins.share.revoke` without an `accessId` makes the app private again.
 2. **Update** by publishing a new version as usual. A shared app's link follows its active version on its own; visitors keep the live version until the new one answers, and a version that fails stays out until the next one. Verify with `plugins.hosted.inspect`, `waitMs: 15000` and `logs: true`, polling until `operation.live`.

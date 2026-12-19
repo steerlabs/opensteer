@@ -24,6 +24,7 @@ import {
   type HarnessSessionContext,
   type HarnessSteerInput,
 } from "@opensteer/harness";
+import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { rm } from "node:fs/promises";
@@ -34,6 +35,8 @@ import type { OpencodeHarnessConfig } from "./config.js";
 import {
   materializeOpencodeSkills,
   opencodeAccessModeConfiguration,
+  opencodeAgentToolsAuthorizationFile,
+  opencodeAgentToolsConfiguration,
   opencodeAgentToolsServer,
   opencodeChildPermissionRules,
   opencodeInstructionsFile,
@@ -219,7 +222,6 @@ export class OpencodeHarnessSession implements HarnessSession {
     await writeOpencodeInstructionsFile(instructions, context, toolIds);
     const configuration = opencodeSessionConfiguration({
       accessMode: context.accessMode,
-      agentTools: context.agentTools,
       baseUrl: this.config.baseUrl,
       modelId: selected.id,
       instructionsFile: instructions,
@@ -247,6 +249,8 @@ export class OpencodeHarnessSession implements HarnessSession {
     this.#connection = controller;
     const signal = AbortSignal.any([this.#life.signal, controller.signal]);
     await migrateOpencodeAuthFile(context.providerState);
+    const authorization = opencodeAgentToolsAuthorizationFile(context);
+    await replacePrivateFileAtomically(authorization, `Bearer ${context.agentTools.token}`);
     const server = await OpencodeServer.start({
       ...(this.dependencies.arguments ? { args: this.dependencies.arguments } : {}),
       cacheHome: opencodeCacheHome(context.providerState),
@@ -263,6 +267,7 @@ export class OpencodeHarnessSession implements HarnessSession {
       ),
       diagnosticSecrets: [context.agentTools.token],
       executable: this.dependencies.executable,
+      runConfiguration: opencodeAgentToolsConfiguration(context.agentTools.url, authorization),
       signal,
       stateHome: opencodeStateHome(context.providerState),
       transport: this.dependencies.transport,
@@ -1329,7 +1334,12 @@ export class OpencodeHarnessSession implements HarnessSession {
       await this.#follower?.done;
     } finally {
       this.#publisher.closeStream(this.#publisher.unusable);
-      await rm(opencodeInstructionsFile(this.context), { force: true }).catch(() => undefined);
+      await Promise.all(
+        [
+          opencodeInstructionsFile(this.context),
+          opencodeAgentToolsAuthorizationFile(this.context),
+        ].map((path) => rm(path, { force: true }).catch(() => undefined)),
+      );
       if (notify) this.onClose(this);
     }
   }
@@ -1363,16 +1373,8 @@ export class OpencodeHarnessSession implements HarnessSession {
 }
 
 function opencodeReloadableConfiguration(config: Record<string, unknown>) {
-  const { instructions, skills, model, providers, permissions, mcp } = config;
-  return {
-    instructions,
-    skills,
-    model,
-    providers,
-    permissions,
-    opensteer:
-      isRecord(mcp) && isRecord(mcp.servers) ? mcp.servers[opencodeAgentToolsServer] : undefined,
-  };
+  const { instructions, skills, model, providers, permissions } = config;
+  return { instructions, skills, model, providers, permissions };
 }
 
 function formAnswer(type: string, values: readonly string[]): OpencodeFormAnswer {

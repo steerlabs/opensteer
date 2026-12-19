@@ -1,15 +1,30 @@
 # Web and desktop interface
 
-Tell the person what you are preparing before a long build. Keep the design, navigation and interactions specific to their request. Preserve access to Settings → General → Interface, the task review notice and the Home’s recovery controls.
+A build must keep Settings → General → Interface, the task review notice and the Home's recovery controls reachable. An applied build is served before sign-in, so personal data and credentials stay out of its files and screenshot.
 
-1. Read `opensteer_state` with `area: "ui"` for the Home's `sourceRevision` and `platforms.web`. Verify the selection again before publishing. If the revision is unknown, establish the correct source before attempting an update.
-2. For a first build, clone `https://github.com/steerlabs/opensteer` into `<Agent home>/ui/opensteer` on the Home computer, then create a custom branch from the Home's revision. Keep the repository and proposed commits for future updates. Never overwrite an existing checkout.
-3. For updates, locate the saved source in this repository using `active.review.customRevision` when present. For older builds check the `custom` branch and verify the source. Fetch the new revision. Work in a separate checkout on a new branch from the saved custom commit. Preserve the old branch, unpublished work and other previews. Integrate the new Opensteer revision however fits the customization. Resolve clear conflicts yourself. For missing source, a blocker or a meaningful choice about the design, explain it and use `ask_person` in this task. Continue after the person answers.
-4. Edit `apps/web`. From the checkout root set `git update-ref refs/opensteer/upstream <sourceRevision>` to the actual upstream base. Install with `pnpm install --frozen-lockfile`, typecheck with `pnpm --filter @opensteer/web typecheck` and test the changed flows. Commit the proposed source locally on the new branch. Verify a clean working tree.
-5. Capture a representative PNG screenshot using sample data on the proposed commit. The web dev app supports `VITE_OPENSTEER_USE_MOCK=true`. Keep mock mode out of the production build. Run `pnpm --filter @opensteer/web build --outDir "$PWD/../web-dist-<unique>" --emptyOutDir` using a fresh output folder in Agent home. Check the generated `opensteer-interface.json` for the right upstream and custom revisions. Never edit the stamp. Add the screenshot as `opensteer-preview.png` at the output root after the build (at most 2 MiB and 16 megapixels).
-6. Call `opensteer_command` with `type: "ui.publish"`, `platform: "web"`, that output folder’s Agent home relative `path` and `activate: false`. In an update, publish from that task or its delegate to retain the previous build's connections. Check the draft in `opensteer_state` and tell the person how to review it. A successful or conflict-free build still needs approval.
+## Source
 
-Keep content-hashed filenames under `assets/` so an open tab can still load chunks after a switch. An applied build is served before sign-in. Keep personal data and credentials out of files and screenshots.
+- `opensteer_state` with `area: "ui"` gives the Home's `sourceRevision` and `platforms.web`; check it again right before publishing. A build needs the correct source revision.
+- The repository lives at `<Agent home>/ui/opensteer` on the Home computer, cloned from `https://github.com/steerlabs/opensteer` on first use, with a custom branch from the Home's revision. It keeps the commits of every proposal and is needed for future updates; never overwrite an existing checkout.
+- An update starts from the saved custom commit (`active.review.customRevision`, or the `custom` branch for older builds), in a separate checkout on a new branch, with the new Opensteer revision integrated. Keep the old branch, unpublished work and other previews. Missing source, a blocker or a meaningful design choice goes to the person with `ask_person` in this task.
+
+## Build
+
+From the checkout root, `git update-ref refs/opensteer/upstream <sourceRevision>` records the actual upstream base. Then `pnpm install --frozen-lockfile`, `pnpm --filter @opensteer/web typecheck`, commit the proposal on its branch with a clean working tree, and build into a fresh folder in Agent home:
+
+```sh
+pnpm --filter @opensteer/web build --outDir "$PWD/../web-dist-<unique>" --emptyOutDir
+```
+
+- The build writes `opensteer-interface.json` with the upstream and custom revisions; never edit it.
+- The output root needs `opensteer-preview.png`, a representative screenshot of the proposed commit with sample data (at most 2 MiB and 16 megapixels). The dev app's `VITE_OPENSTEER_USE_MOCK=true` provides sample data; mock mode stays out of the production build.
+- Content-hashed filenames under `assets/` let an open tab still load chunks after a switch.
+
+## Publish
+
+`opensteer_command` with `type: "ui.publish"`, `platform: "web"`, the output folder's Agent home relative `path` and `activate: false`. Publish an update from the task that made the previous build, or its delegate, to keep that build's connections. The draft then appears in `opensteer_state`; even a conflict-free build waits for the person's approval.
+
+## Runtime
 
 Call a plugin's declared tools with the `plugins.call` RPC (`callPluginTool` in
 `packages/client`) and embed a plugin's page with `plugins.page.view`, which returns the path for
@@ -25,7 +40,7 @@ to enter and `/?safe-mode=0` to leave.
 
 ## Let Voice understand a custom page
 
-Keep the shared shell and its call controls. A mounted page can describe itself with
+The shared shell and its call controls stay. A mounted page can describe itself with
 `useWorkspaceView` from `apps/web/src/components/workspace/workspace-view.tsx`.
 Pass `null` while the page is hidden. For example, a list can offer a details panel.
 
@@ -43,7 +58,7 @@ useWorkspaceView({
 });
 ```
 
-Use Opensteer object IDs in visible order. Change `viewKey` whenever an action changes
-destination. It stays local. Use short labels safe to share with the agent. Offer only local
-navigation. Keep edits in product commands and leave form submission, plugin calls as the
-person and approvals to the person's own actions.
+`visibleIds` are Opensteer object IDs in visible order. `viewKey` must change whenever an action
+changes destination; it stays local. Labels are shared with the agent, so keep them short and safe
+to share. Actions offer only local navigation: form submission, plugin calls as the person and
+approvals stay the person's own actions.

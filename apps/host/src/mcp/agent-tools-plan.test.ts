@@ -65,7 +65,6 @@ it("offers reviewed browser scripts in Supervised Voice without raw control or c
   });
   expect(plan.tools).toContain("opensteer_state");
   expect(plan.tools).toContain("show_to_person");
-  expect(plan.instructions).toContain("on the calling device");
   expect(plan.tools).toContain("browser_use");
   expect(plan.tools).not.toContain("browser_connect");
   expect(capabilities.pages).toBe(false);
@@ -85,7 +84,7 @@ it("keeps Voice's task tools while separating live speech from written follow-up
   expect(live.skills).toEqual(task.skills);
   expect(live.instructions).toContain("There is no current task");
   expect(followUp.instructions).toContain("There is no current task");
-  expect(live.instructions).toContain('opensteer_state({area:"view"})');
+  expect(live.instructions).toContain("on a live voice call");
   expect(live.instructions).not.toContain("Replies render Markdown");
   expect(followUp.instructions).toContain("Replies render Markdown");
   expect(followUp.instructions).not.toContain("on a live voice call");

@@ -24,7 +24,15 @@ it("never lists retired project tools and keeps task selectors strict", () => {
 const allCapabilities = { tabs: true, pages: true, computerUse: true, apps: true };
 it("snapshots the personal guide and model-facing inventory", () => {
   const guides = {
-    ordinary: platformGuideForRun({ purpose: "task", capabilities: allCapabilities }),
+    ordinary: platformGuideForRun({
+      purpose: "task",
+      capabilities: allCapabilities,
+      tools: toolsFor({
+        kind: "run",
+        capabilities: allCapabilities,
+        accessMode: "full-access",
+      }).map(({ name }) => name),
+    }),
     connection: connectionInstructions,
   };
   expect(guides).toMatchSnapshot();

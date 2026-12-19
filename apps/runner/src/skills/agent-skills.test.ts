@@ -23,6 +23,10 @@ afterEach(async () => {
 describe("Runner Agent Skills", () => {
   it("loads exactly the bundled skills named by the Host", async () => {
     const bundle = await loadAgentSkillBundle(bundleDirectory);
+    const directories = await readdir(join(bundle.rootPath, "skills"));
+    expect(directories.map((name) => `opensteer:${name}`).sort()).toEqual(
+      [...opensteerAgentSkillNames].sort(),
+    );
     const names = ["opensteer:automations", "opensteer:browser", "opensteer:home-setup"];
     expect(skillNames(bundle, names)).toEqual(names);
     expect(skillNames(bundle, [])).toEqual([]);
@@ -53,7 +57,7 @@ describe("Runner Agent Skills", () => {
     const references = files.flatMap((text) =>
       [
         ...text.matchAll(
-          /`((?:access|browser|opensteer|tab|app|person|computer|integration|plugin|saved|chrome|card)_[a-z_]+|(?:send|show)_to_person|ask_person)`/gu,
+          /`((?:access|browser|opensteer|tab|app|person|computer|integration|plugin|saved|chrome|card)_[a-z_]+|(?:send|show)_to_person|ask_person)[`(]/gu,
         ),
       ].map((match) => match[1]!),
     );
@@ -121,19 +125,13 @@ describe("Runner Agent Skills", () => {
     );
   });
 
-  it("teaches that a reply, never a report, is what reaches the person", async () => {
+  it("teaches automations to queue reminders for a task to deliver", async () => {
     const bundle = await loadAgentSkillBundle(bundleDirectory);
-    const tasks = await readFile(
-      join(bundle.paths["opensteer:tasks"], "references", "coordination.md"),
-      "utf8",
-    );
     const automations = await readFile(
       join(bundle.paths["opensteer:automations"], "references", "reminders.md"),
       "utf8",
     );
 
-    expect(tasks).toContain("Starts nothing and never alerts the person");
-    expect(tasks).not.toMatch(/publish an\s+update there/u);
     expect(automations).toContain("# Reminders and updates for the person");
     // A reminder wakes its automation's actual task, whose reply is the notification.
     expect(automations).toContain(

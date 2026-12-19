@@ -908,7 +908,7 @@ describe("wire protocol", () => {
           tools: ["opensteer_task_read", "opensteer_task_send"],
           toolsRevision: "test-tools-v1",
           instructions: "Host Opensteer instructions",
-          skills: ["opensteer:tasks"],
+          skills: ["opensteer:plugins"],
         },
         runToken: "run-token",
         plugins: { versions: [] },

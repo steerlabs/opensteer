@@ -5,7 +5,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { query, type McpServerStatus, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { createId, ModelSelectionSchema, type ThreadAccessMode } from "@opensteer/core";
-import { type HarnessEvent, type HarnessSessionContext } from "@opensteer/harness";
+import {
+  type HarnessEvent,
+  type HarnessSessionContext,
+  type HarnessSkill,
+} from "@opensteer/harness";
 import { afterEach, expect, it } from "vitest";
 import { ClaudeHarnessDriver } from "./claude-driver.js";
 
@@ -148,7 +152,7 @@ async function startStubApi(script: readonly ToolCall[]): Promise<StubApi> {
  * loads: user settings with allow rules, a default mode, an environment
  * setting, auto-memory and an enabled user plugin; a user hook; user memory
  * (`~/.claude/CLAUDE.md`); a user agent, command, output style and skill; user
- * MCP servers beside one named like Opensteer's; and a project with its own
+ * MCP servers beside two named like Opensteer's; and a project with its own
  * `.claude/settings.json`, `.claude/settings.local.json`, `CLAUDE.md`,
  * `CLAUDE.local.md`, `.claude/rules/`, and `.mcp.json`.
  */
@@ -268,6 +272,7 @@ async function personalSetup(allow: readonly string[]) {
   const servers = {
     mcpServers: {
       opensteer: { type: "http", url: "http://127.0.0.1:9/person-connection" },
+      "opensteer-local": { type: "http", url: "http://127.0.0.1:9/person-local" },
       "person-server": { command: process.execPath, args: ["-e", ""], type: "stdio" },
     },
   };
@@ -297,6 +302,8 @@ async function personalSetup(allow: readonly string[]) {
   await writeFile(
     join(project, ".claude", "settings.local.json"),
     JSON.stringify({
+      // The person approved the project's server in Claude Code once.
+      enabledMcpjsonServers: ["project-server"],
       env: { OPENSTEER_LOCAL_SETTING: "local-setting-applied" },
       hooks: {
         Stop: [
@@ -328,23 +335,35 @@ async function personalSetup(allow: readonly string[]) {
   return { config, home, hookMarker, project, projectHookMarker, root };
 }
 
-function expectOpensteerServers(servers: McpServerStatus[] | undefined) {
-  expect(servers?.map(({ name }) => name).sort()).toEqual(["opensteer", "opensteer-local"]);
-  expect(servers?.find(({ name }) => name === "opensteer")).toMatchObject({
-    source: "dynamic",
-    config: { url: "http://127.0.0.1:9/internal/v1/mcp" },
-  });
-  expect(servers?.find(({ name }) => name === "opensteer-local")).toMatchObject({
-    source: "sdk",
-    tools: [{ name: "background_wait" }],
-  });
+/** One namespaced and one loose skill the Thread selected in Opensteer. */
+async function opensteerSkills(root: string): Promise<HarnessSkill[]> {
+  const skills: HarnessSkill[] = [
+    {
+      fullName: "steer-pack:steer-namespaced",
+      localName: "steer-namespaced",
+      path: join(root, "opensteer-skills", "steer-pack", "steer-namespaced"),
+      plugin: "steer-pack",
+    },
+    {
+      fullName: "steer-loose",
+      localName: "steer-loose",
+      path: join(root, "opensteer-skills", "steer-loose"),
+      plugin: null,
+    },
+  ];
+  for (const skill of skills) {
+    await mkdir(skill.path, { recursive: true });
+    await writeFile(
+      join(skill.path, "SKILL.md"),
+      `---\nname: ${skill.localName}\ndescription: A skill Opensteer selected.\n---\nBody.\n`,
+    );
+  }
+  return skills;
 }
 
 async function runOnce(input: {
   readonly accessMode: ThreadAccessMode;
   readonly allow: readonly string[];
-  readonly personalContext: boolean;
-  readonly personLineage?: boolean;
   readonly script: (setup: Awaited<ReturnType<typeof personalSetup>>) => readonly ToolCall[];
 }) {
   const setup = await personalSetup(input.allow);
@@ -416,8 +435,9 @@ async function runOnce(input: {
       options: {},
       providerId: "anthropic",
     }),
-    personalContext: input.personalContext,
-    personLineage: input.personLineage ?? input.personalContext,
+    // Whoever started the Run, Claude Code runs as the person installed it.
+    personalContext: false,
+    personLineage: false,
     platformGuide: "",
     providerState: {
       continuationKey: setup.root,
@@ -427,32 +447,13 @@ async function runOnce(input: {
       store: { directory: join(state, "store"), id: "own-configuration" },
     },
     signal: AbortSignal.timeout(180_000),
-    skills: {
-      skills:
-        input.accessMode === "full-access"
-          ? [
-              {
-                plugin: null,
-                localName: "sample",
-                fullName: "sample",
-                path: join(state, "sample"),
-              },
-            ]
-          : [],
-    },
+    skills: { skills: await opensteerSkills(setup.root) },
     threadId,
     threadStateDirectory,
     workspacePath: setup.project,
     wrapProcessLaunch: (launch) => launch,
     writableRoots: [setup.project],
   };
-  if (input.accessMode === "full-access") {
-    await mkdir(join(state, "sample"));
-    await writeFile(
-      join(state, "sample", "SKILL.md"),
-      "---\nname: sample\ndescription: Test.\n---\n",
-    );
-  }
   const session = await adapter.startSession(context);
   const events: HarnessEvent[] = [];
   const observing = (async () => {
@@ -505,15 +506,14 @@ const exists = (path: string) =>
   );
 const read = (path: string) => readFile(path, "utf8").catch(() => undefined);
 
-it("runs only full-access workspace hooks from the real project with a selected skill", async () => {
+it("runs the person's own hooks in Full access, from the real project, and keeps the answer a Stop hook continued past", async () => {
   const { events, setup } = await runOnce({
     accessMode: "full-access",
-    personalContext: true,
     allow: [],
     script: () => [{ name: "Bash", input: { command: "echo hello", description: "Say hello" } }],
   });
   expect(events.find((e) => e.type === "run.failed")).toBeUndefined();
-  expect(await exists(setup.hookMarker)).toBe(false);
+  expect(await exists(setup.hookMarker)).toBe(true);
   expect(await read(setup.projectHookMarker)).toBe(`${setup.project}|${setup.project}`);
   const replies = events.filter((e) => e.type === "assistant.message");
   expect(replies).toHaveLength(2);
@@ -522,11 +522,10 @@ it("runs only full-access workspace hooks from the real project with a selected 
   ]);
 }, 240_000);
 
-it("enforces the Opensteer runtime boundary on a personal-context Supervised task too", async () => {
+it("starts a Supervised Run with the person's own Claude Code configuration, plus Opensteer's", async () => {
   const { api, events, init, requests, servers, setup } = await runOnce({
     accessMode: "approval-required",
     allow: ["Bash(git status)"],
-    personalContext: true,
     script: (s) => [
       { input: { command: "git status", description: "First, by a rule" }, name: "Bash" },
       {
@@ -539,39 +538,53 @@ it("enforces the Opensteer runtime boundary on a personal-context Supervised tas
     ],
   });
   expect(events.find((event) => event.type === "run.failed")).toBeUndefined();
+  // The access mode holds over the person's own default mode, and the person's
+  // allow rule counts: only the command no rule allows asks.
   expect(init?.permissionMode).toBe("default");
-  // Opensteer's PreToolUse shell guard asks for both commands; ambient allow rules do not bypass Supervised.
-  expect(requests).toHaveLength(2);
-  expect(requests[0]).toContain("First, by a rule");
-  expect(requests[1]).toContain("Second, with no rule");
-  // None of the person's user/project/local settings or hooks ran.
-  expect(await read(join(setup.project, "marker.txt"))).toBe("||");
-  expect(await exists(setup.hookMarker)).toBe(false);
-  expect(await exists(setup.projectHookMarker)).toBe(false);
-  expect(await exists(join(setup.project, ".stop-seen"))).toBe(false);
-  // Only Opensteer's Agent home instructions reach the model, never ambient Claude settings/memory/CLAUDE.md.
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toContain("Second, with no rule");
+  // Their user, project and local settings and hooks all apply.
+  expect(await read(join(setup.project, "marker.txt"))).toBe(
+    "person-setting-applied|project-setting-applied|local-setting-applied",
+  );
+  expect(await exists(setup.hookMarker)).toBe(true);
+  expect(await exists(setup.projectHookMarker)).toBe(true);
+  // Their instruction files and Opensteer's append both reach the model.
   const sent = api.requests.join("\n");
-  expect(sent).not.toContain("Person user CLAUDE.md marker 41c8.");
-  expect(sent).not.toContain("Person auto-memory marker 6a1e.");
-  expect(sent).not.toContain("Project CLAUDE.md marker 7f3a.");
-  expect(sent).not.toContain("Project CLAUDE.local.md marker 8c4d.");
-  expect(sent).not.toContain("Project rule marker 3e9b.");
+  expect(sent).toContain("Person user CLAUDE.md marker 41c8.");
+  expect(sent).toContain("Project CLAUDE.md marker 7f3a.");
+  expect(sent).toContain("Project CLAUDE.local.md marker 8c4d.");
+  expect(sent).toContain("Project rule marker 3e9b.");
   expect(sent).toContain("Agent home AGENTS.md marker 2c9d.");
-  // Only Opensteer's own servers and bounded tools are exposed.
-  expect(init?.tools).not.toContain("WebSearch");
-  expect(init?.tools).not.toContain("WebFetch");
-  expect(init?.slash_commands).not.toContain("person-skill");
-  expect(init?.slash_commands).not.toContain("person-command");
-  expect(init?.agents ?? []).not.toContain("person-agent");
-  expect(init?.plugins.filter(({ path }) => path !== "builtin")).toEqual([]);
-  expectOpensteerServers(servers);
+  // Claude Code's full tool set, their skills, agents, commands and plugin,
+  // beside the skills Opensteer selected under the names it gave them.
+  expect(init?.tools).toEqual(expect.arrayContaining(["WebFetch", "WebSearch"]));
+  expect(init?.skills).toEqual(
+    expect.arrayContaining(["person-skill", "steer-pack:steer-namespaced", "steer-loose"]),
+  );
+  expect(init?.slash_commands).toEqual(expect.arrayContaining(["person-command"]));
+  expect(init?.agents ?? []).toContain("person-agent");
+  expect(init?.plugins.map(({ name }) => name)).toEqual(
+    expect.arrayContaining(["person-plugin", "steer-pack"]),
+  );
+  // Their MCP servers run beside Opensteer's, whose two names stay Opensteer's.
+  expect(servers?.map(({ name }) => name)).toEqual(
+    expect.arrayContaining(["opensteer", "opensteer-local", "person-server", "project-server"]),
+  );
+  expect(servers?.filter(({ name }) => name === "opensteer")).toEqual([
+    expect.objectContaining({
+      config: expect.objectContaining({ type: "http", url: "http://127.0.0.1:9/internal/v1/mcp" }),
+    }),
+  ]);
+  expect(servers?.filter(({ name }) => name === "opensteer-local")).toEqual([
+    expect.objectContaining({ source: "sdk" }),
+  ]);
 }, 240_000);
 
 it("edits in the task's folder without asking in Auto-accept edits and asks outside it", async () => {
   const { events, init, requests, setup } = await runOnce({
     accessMode: "auto-accept-edits",
     allow: [],
-    personalContext: true,
     script: (s) => [
       { input: { content: "in", file_path: join(s.project, "inside.txt") }, name: "Write" },
       { input: { content: "out", file_path: join(s.root, "outside.txt") }, name: "Write" },
@@ -584,57 +597,4 @@ it("edits in the task's folder without asking in Auto-accept edits and asks outs
   expect(await read(join(setup.project, "inside.txt"))).toBe("in");
   // The person allowed it once.
   expect(await read(join(setup.root, "outside.txt"))).toBe("out");
-}, 240_000);
-
-it("runs a task a connected agent or a chat started with none of the person's configuration", async () => {
-  const { api, events, init, requests, servers, setup } = await runOnce({
-    accessMode: "approval-required",
-    // Every change allowed in the person's and project's settings, and a bypass default.
-    allow: ["Bash(*)", "Bash", "Edit", "Write"],
-    // Non-personal anyone-chat: personalContext is false, so engine configuration is stripped.
-    personalContext: false,
-    personLineage: false,
-    script: (s) => [
-      { input: { content: "x", file_path: join(s.project, "written.txt") }, name: "Write" },
-      {
-        input: {
-          command: `printf "%s|%s|%s" "$OPENSTEER_PERSON_SETTING" "$OPENSTEER_PROJECT_SETTING" "$OPENSTEER_LOCAL_SETTING" > "${join(s.project, "marker.txt")}"`,
-          description: "Run shell in stripped mode",
-        },
-        name: "Bash",
-      },
-    ],
-  });
-  expect(events.find((event) => event.type === "run.failed")).toBeUndefined();
-  // (A) The mode holds: neither user nor project allow rules nor defaultMode apply,
-  // and Bash is gated through claudeShellApprovalHook as well as Write.
-  expect(init?.permissionMode).toBe("default");
-  expect(requests).toHaveLength(2);
-  expect(requests[0]).toContain("written.txt");
-  expect(requests[1]).toContain("Run shell in stripped mode");
-  expect(await read(join(setup.project, "written.txt"))).toBe("x");
-  // (B) Nothing of the person's runs: no user/project hook, no MCP server of theirs or
-  // the project's, and the Bash command ran with none of their user/project/local env settings.
-  expect(await exists(setup.hookMarker)).toBe(false);
-  expect(await exists(setup.projectHookMarker)).toBe(false);
-  expect(await exists(join(setup.project, ".stop-seen"))).toBe(false);
-  expectOpensteerServers(servers);
-  expect(await read(join(setup.project, "marker.txt"))).toBe("||");
-  // (C) None of their instructions, auto-memory, rules, agent, command, skill, style or plugin.
-  const sent = api.requests.join("\n");
-  expect(sent).not.toContain("Person user CLAUDE.md marker 41c8.");
-  expect(sent).not.toContain("Person auto-memory marker 6a1e.");
-  expect(sent).not.toContain("Project CLAUDE.md marker 7f3a.");
-  expect(sent).not.toContain("Project CLAUDE.local.md marker 8c4d.");
-  expect(sent).not.toContain("Project rule marker 3e9b.");
-  expect(sent).not.toContain("Agent body marker 9d02.");
-  expect(sent).not.toContain("Style marker 5b7e.");
-  expect(init?.agents ?? []).not.toContain("person-agent");
-  expect(init?.slash_commands).not.toContain("person-command");
-  expect(init?.slash_commands).not.toContain("person-skill");
-  expect(init?.output_style).not.toBe("person-style");
-  // Only Claude Code's own built-in plugins, none of the person's.
-  expect(init?.plugins.filter(({ path }) => path !== "builtin")).toEqual([]);
-  expect(init?.tools).not.toContain("WebSearch");
-  expect(init?.tools).not.toContain("WebFetch");
 }, 240_000);

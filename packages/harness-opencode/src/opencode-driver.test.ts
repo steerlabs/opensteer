@@ -12,7 +12,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { opencodeInstructionsFile, opencodeSessionConfigHome } from "./configuration.js";
+import {
+  opencodeAgentToolsAuthorizationFile,
+  opencodeInstructionsFile,
+  opencodeSessionConfigHome,
+} from "./configuration.js";
 import {
   opencodeAuthFile,
   opencodeDataHome,
@@ -41,7 +45,7 @@ interface Recorded {
   readonly pid?: number;
   readonly body?: unknown;
   readonly config?: unknown;
-  readonly env?: unknown;
+  readonly env?: Readonly<Record<string, unknown>>;
   readonly query?: Record<string, string>;
 }
 
@@ -678,13 +682,59 @@ describe("OpenCode v2 adapter", () => {
         method: "DELETE",
       }),
     );
-    const config = JSON.parse(
-      await readFile(
-        join(opencodeSessionConfigHome(fx.context), "opencode", "opencode.json"),
-        "utf8",
-      ),
+    const launch = rows.filter((row) => row.kind === "launch").at(-1);
+    expect(JSON.parse(String(launch?.env?.runConfiguration)).mcp.servers.opensteer.url).toBe(url);
+  });
+
+  it("reads the Workspace's own configuration with Opensteer's MCP server layered over it", async () => {
+    const fx = await setup("happy");
+    const session = await fx.open();
+    const authorization = opencodeAgentToolsAuthorizationFile(fx.context);
+    const launch = (await fx.capture()).find((row) => row.kind === "launch");
+    expect(launch?.env?.projectConfigDisabled).toBeUndefined();
+    expect(JSON.parse(String(launch?.env?.runConfiguration))).toEqual({
+      mcp: {
+        servers: {
+          opensteer: {
+            type: "remote",
+            url: fx.context.agentTools.url,
+            headers: { Authorization: `{file:${authorization}}` },
+            oauth: false,
+            codemode: false,
+            timeout: expect.any(Number),
+          },
+        },
+      },
+    });
+    expect(await readFile(authorization, "utf8")).toBe("Bearer fixture-tool-token");
+    expect((await stat(authorization)).mode & 0o777).toBe(0o600);
+    const configFile = await readFile(
+      join(opencodeSessionConfigHome(fx.context), "opencode", "opencode.json"),
+      "utf8",
     );
-    expect(config.mcp.servers.opensteer.url).toBe(url);
+    expect(configFile).not.toContain("fixture-tool-token");
+    expect(JSON.stringify(launch)).not.toContain("fixture-tool-token");
+    await session.stop();
+    await expect(stat(authorization)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("keeps the Workspace's configuration out of an inspection server", async () => {
+    const fx = await setup("happy");
+    const driver = new OpencodeHarnessDriver({
+      executable: process.execPath,
+      arguments: [fixture, "happy"],
+    });
+    await driver.inspect({
+      sourceId: "opencode",
+      config: {},
+      providerState: fx.context.providerState,
+      environment: fx.context.environment,
+      signal: fx.context.signal,
+      workingDirectory: fx.context.workspacePath,
+    });
+    const launch = (await fx.capture()).find((row) => row.kind === "launch");
+    expect(launch?.env?.projectConfigDisabled).toBe("1");
+    expect(launch?.env?.runConfiguration).toBeUndefined();
   });
 
   it("waits for non-MCP config changes and refreshes descendants before the next prompt", async () => {
@@ -713,6 +763,7 @@ describe("OpenCode v2 adapter", () => {
       legacyPassword: false,
       isolatedHome: expect.any(String),
       path: "/bin",
+      runConfiguration: expect.any(String),
     });
     expect(rows).toContainEqual(
       expect.objectContaining({

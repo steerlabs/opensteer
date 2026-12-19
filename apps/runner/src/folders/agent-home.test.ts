@@ -174,9 +174,11 @@ describe("Agent home", () => {
       personalContext: true,
       signal: signal(),
     });
+    const sent = formatAgentInstructions(awayInstructionsSource, "HOME_SENT_INSTRUCTIONS");
     expect(away).toEqual({
       path: f.away,
-      instructions: formatAgentInstructions(awayInstructionsSource, "HOME_SENT_INSTRUCTIONS"),
+      instructions: sent,
+      instructionsBeyondWorkingFolder: sent,
     });
     // Created owner-only.
     if (process.platform !== "win32") expect((await stat(f.away)).mode & 0o777).toBe(0o700);
@@ -327,6 +329,13 @@ describe("Agent home", () => {
     });
     expect(second.instructions).toContain("GLOBAL_HOME_RULES");
     expect(second.instructions).toContain("TAX_FOLDER_RULES");
+    // An engine that reads its working folder's AGENTS.md is handed only the rest.
+    expect(second.instructionsBeyondWorkingFolder).toBe(
+      formatAgentInstructions(join(f.agentHome.path, "AGENTS.md"), "GLOBAL_HOME_RULES"),
+    );
+    const inHome = await f.manager.prepare({ workspace: home(f.agentHome), signal: signal() });
+    expect(inHome.instructions).toContain("GLOBAL_HOME_RULES");
+    expect(inHome.instructionsBeyondWorkingFolder).toBeUndefined();
 
     // Shared messaging ignores taskFolder completely.
     const shared = await f.manager.prepare({
@@ -433,6 +442,8 @@ describe("Agent home", () => {
     expect(prepared.workingDirectory).toBe(remoteRepo);
     expect(prepared.instructions).toContain("HOME_SENT_RULES");
     expect(prepared.instructions).toContain("REMOTE_REPO_RULES");
+    expect(prepared.instructionsBeyondWorkingFolder).toContain("HOME_SENT_RULES");
+    expect(prepared.instructionsBeyondWorkingFolder).not.toContain("REMOTE_REPO_RULES");
 
     await expect(
       f.manager.prepare({

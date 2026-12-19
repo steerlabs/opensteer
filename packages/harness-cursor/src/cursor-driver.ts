@@ -64,7 +64,6 @@ import {
   type ResolvedAttachment,
   type HarnessSourceDescriptor,
   type SupervisedProcess,
-  assertEngineMayRun,
 } from "@opensteer/harness";
 import { CursorHarnessConfigSchema } from "./config.js";
 import {
@@ -456,7 +455,6 @@ class CursorHarnessAdapter implements HarnessAdapter {
 
   async startSession(context: HarnessSessionContext): Promise<HarnessSession> {
     this.#sessions.assertOpen();
-    assertCursorMayRun(context);
     assertFreshProviderSessionContext(context);
     // `agent create-chat` mints the id without contacting a model and without
     // writing a transcript, and `--resume` accepts it for the very first turn
@@ -482,7 +480,6 @@ class CursorHarnessAdapter implements HarnessAdapter {
     context: HarnessSessionContext,
   ): Promise<HarnessSession> {
     this.#sessions.assertOpen();
-    assertCursorMayRun(context);
     const reference = validateProviderReference(providerSessionReference);
     return this.#sessions.open(reference, () =>
       CursorHarnessSession.open(this.#dependencies, context, reference, true, (closed) =>
@@ -574,7 +571,6 @@ class CursorHarnessSession implements HarnessSession {
     resume: boolean,
     onClose: (session: CursorHarnessSession) => void,
   ): Promise<CursorHarnessSession> {
-    assertCursorMayRun(context);
     if (context.signal.aborted) {
       throw new OpensteerError({
         code: "harness_error",
@@ -1495,15 +1491,6 @@ export function cursorExitFailure(
   };
 }
 
-/**
- * Cursor reads the person's MCP servers from `$HOME/.cursor` whatever
- * `CURSOR_CONFIG_DIR` says (cursor-agent 2026.09, `agent mcp list`), and a
- * home of its own would also become the model's shell home. Asserted on both
- * ways in and again inside `open`, which is the one path neither can skip.
- */
-function assertCursorMayRun(context: HarnessSessionContext): void {
-  assertEngineMayRun("cursor", context);
-}
 function validateProviderReference(reference: string): string {
   const value = reference.trim();
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value)) {

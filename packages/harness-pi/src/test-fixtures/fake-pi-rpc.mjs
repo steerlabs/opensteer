@@ -74,7 +74,12 @@ if (argv.includes("--print")) {
 
 const extensionPath = optionValue("--extension");
 const sessionArgument = optionValue("--session");
-const instructionsPath = optionValue("--append-system-prompt");
+// The Opensteer extension names the instructions it adds to the system prompt.
+const instructionsPath = extensionPath
+  ? JSON.parse(
+      /const CONFIG = (\{[\s\S]*?\n\});/u.exec(readFileSync(extensionPath, "utf8"))?.[1] ?? "{}",
+    ).instructionsPath
+  : undefined;
 const sessionDirectory = process.env.FAKE_PI_SESSION_DIR ?? join(process.cwd(), ".fake-pi");
 const sessionPath = sessionArgument ?? join(sessionDirectory, "session.jsonl");
 let sessionId = process.env.FAKE_PI_SESSION_ID ?? "01a0ae39-e96f-70ab-b1c9-0faf62275432";
@@ -145,6 +150,32 @@ if (scenario === "extension-error") {
     extensionPath,
     type: "extension_error",
   });
+}
+
+// The person's own extensions load beside Opensteer's: one fails, one shows a
+// status line, and two ask questions nobody is at Pi's UI to answer.
+if (scenario === "person-extensions") {
+  send({
+    error: "the person's extension broke",
+    event: "session_start",
+    extensionPath: "/person/.pi/agent/extensions/theirs.ts",
+    type: "extension_error",
+  });
+  send({
+    id: "person-status",
+    method: "setStatus",
+    statusKey: "k",
+    statusText: "hi",
+    type: "extension_ui_request",
+  });
+  send({
+    id: "person-confirm",
+    method: "confirm",
+    title: "Proceed?",
+    message: "",
+    type: "extension_ui_request",
+  });
+  send({ id: "person-input", method: "input", title: "Your name?", type: "extension_ui_request" });
 }
 
 let buffered = Buffer.alloc(0);

@@ -129,7 +129,7 @@ export const opensteer_task_delegate = defineAgentTool({
   targetFields: ["taskId"],
   title: "Delegate work",
   description:
-    "Start a delegated task, or continue a finished one with taskId. Its starting context is only message and places, so never include secrets. Keep delegationId for status, wait or cancel. Mode async returns once admitted; mode wait waits up to timeoutMs. Change a task's active work with opensteer_task_send instead. In writing, cite returned items by their `link`, verbatim.",
+    "Start a delegated task, or continue a finished one with taskId. It knows only message and places, so give it the goal, the context and what done means, and never secrets. Its result returns to this task by itself, waking you if your turn has ended, so polling gains nothing; keep delegationId for status, wait or cancel. That result is its final reply once nothing of it is pending (a Request, a task it delegated, queued input); a failed Run returns an error. It works on one delegation at a time and receives Agent home's AGENTS.md wherever it runs, but finds Agent home's skills and files only on the Home computer, and over ssh elsewhere. Mode async returns once admitted; mode wait waits up to timeoutMs. Change a task's active work with opensteer_task_send instead. In writing, cite returned items by their `link`, verbatim.",
   input: z
     .strictObject({
       mode: z.enum(["async", "wait"]).default("async"),
@@ -159,10 +159,10 @@ export const opensteer_task_delegate = defineAgentTool({
         .optional()
         .describe("New task: 2–5 words naming the outcome; defaults to the first task line."),
       folder: ThreadFolderSchema.optional().describe(
-        "New task working directory: relative to Agent home, or absolute for full-access.",
+        "New task working directory: relative to Agent home (created if missing), or an existing absolute path for full-access. Its AGENTS.md is read beside Agent home's.",
       ),
       taskId: ThreadIdSchema.optional().describe(
-        "Finished task to continue; omit new-task selectors.",
+        "Finished task to continue; it keeps its computer, AI account, model and folder.",
       ),
       accessMode: ThreadAccessModeSchema.optional().describe(
         "New tasks inherit your access mode. You can narrow it.",
@@ -223,7 +223,7 @@ export const opensteer_task_send = defineAgentTool({
   targetFields: ["taskId"],
   title: "Send to a task",
   description:
-    "Send to a task. report leaves context for its next turn and starts nothing; queue starts its next turn or waits for one, preserving any Stop hold; steer reaches its active Run now and never falls back to queueing. The returned delegationId names the delegation it joined; null means nothing returns on its own (opensteer_task_delegate with taskId gives a finished task more work). Accepted is not read, and cancelled will never run.",
+    "Send to a task. report only leaves context for its next turn, whenever that comes; queue starts its next turn, or follows the current one, so it acts on it or tells the person (a Stop hold keeps it waiting); steer reaches its active Run now, and fails when it has none. The returned delegationId names the delegation it joined; null means nothing returns on its own (opensteer_task_delegate with taskId gives a finished task more work). A disposition of steering, run-queued or pending means accepted, not read; cancelled means it will never run, because the task is archived or can no longer run.",
   input: z
     .strictObject({
       delivery: z.enum(["report", "queue", "steer"]),
@@ -303,7 +303,7 @@ export const opensteer_task_configure = defineAgentTool({
   targetFields: ["taskId"],
   title: "Configure a task",
   description:
-    "Set a task's AI account or model with values copied from opensteer_ai_account_list; a refused choice has no substitute. Its access mode stays. It applies from the task's next turn. continuation confirms a known native-session switch.",
+    "Set a task's AI account or model with values copied from opensteer_ai_account_list; a refused choice has no substitute. Its access mode stays. It applies from the task's next turn. continuation confirms a known native-session switch. What new tasks start with is the settings area of opensteer_state, changed with opensteer_command execution.preferences.remember.",
   input: z
     .strictObject({
       taskId: TargetTaskIdSchema,
@@ -363,7 +363,7 @@ export const opensteer_task_create = defineAgentTool({
     .omit({ taskId: true, places: true, topLevel: true })
     .safeExtend({
       groupId: TaskGroupIdSchema.optional().describe(
-        "The person's group it is listed in: opensteer_state settings → taskGroups[].id.",
+        "The group it is listed in, a section of the person's task list and not a folder on disk: opensteer_state settings → taskGroups[].id.",
       ),
       operationKey: OperationKeySchema.optional(),
     }),

@@ -143,7 +143,7 @@ integration("End-to-end customization vertical stack (task naming and thread fol
       });
     }, waitOptions);
 
-    // Create a task in folder "taxes-2026" and send a message; verify cwd, combined AGENTS.md, and naming instructions.
+    // Create a task in folder "taxes-2026" and send a message; verify cwd, the AGENTS.md Opensteer hands it, and naming instructions.
     const folderThread = await client.createThread({
       accessMode: "full-access",
       environmentId: active.environmentId,
@@ -203,14 +203,15 @@ integration("End-to-end customization vertical stack (task naming and thread fol
       expect(taxesTurn).toBeDefined();
       expect(defaultTurnEntry).toBeDefined();
 
-      // Folder task received BOTH Agent home AGENTS.md and taxes-2026/AGENTS.md.
+      // Codex reads its working folder's AGENTS.md itself, so Opensteer hands
+      // the folder task only Agent home's, which Codex cannot find from there.
       const taxesInstructions = JSON.stringify(taxesTurn?.params?.additionalContext ?? {});
       expect(taxesInstructions).toContain("Standing home rule: be concise.");
-      expect(taxesInstructions).toContain("Taxes 2026 rule: track receipts in CSV.");
+      expect(taxesInstructions).not.toContain("Taxes 2026 rule");
 
-      // Default task received Agent home AGENTS.md without taxes-2026's rules.
+      // In Agent home itself, its AGENTS.md is the working folder's own.
       const defaultInstructions = JSON.stringify(defaultTurnEntry?.params?.additionalContext ?? {});
-      expect(defaultInstructions).toContain("Standing home rule: be concise.");
+      expect(defaultInstructions).not.toContain("Standing home rule");
       expect(defaultInstructions).not.toContain("Taxes 2026 rule");
 
       // Background task naming received the person's taskTitleInstructions from settings.json.

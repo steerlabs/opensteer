@@ -3960,7 +3960,7 @@ function executeCommand(
         tools: ["opensteer_task_read", "plugin_call", "computer_use"],
         toolsRevision: "test-tools-v1",
         instructions: "Host Opensteer instructions",
-        skills: ["opensteer:tasks"],
+        skills: ["opensteer:plugins"],
       },
       runToken: "agent-tools-token",
       plugins: { versions: [] },

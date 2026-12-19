@@ -1,8 +1,4 @@
 import { PluginAgentStore, TriggerStore } from "@opensteer/database";
-import { assertEngineMayRun } from "@opensteer/harness";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { PluginExecutions } from "../plugins/plugin-executions.js";
 import { pluginCaller } from "../plugins/plugin-authority.js";
 import type { RunCaller } from "./agent-caller.js";
@@ -2979,7 +2975,7 @@ describeStore("connection grants and lineage", (it) => {
     ).toEqual([{ runId: run.id }]);
   });
 
-  it("gives a connected agent identical neutral bytes for every engine refusal while showing the person the exact reason", async ({
+  it("gives a connected agent identical neutral bytes for a failure while showing the person its owner-only reason", async ({
     storeFixture,
   }) => {
     const f = await storeFixture.startRunFixture("engine-refusal-audiences");
@@ -2990,175 +2986,124 @@ describeStore("connection grants and lineage", (it) => {
       accessMode: "full-access",
       grant: tasksOnly,
     });
-    const root = await mkdtemp(join(tmpdir(), "opensteer-refusal-contract-"));
-    try {
-      const piHome = join(root, "pi-home");
-      await mkdir(join(piHome, ".pi", "agent"), { recursive: true });
-      await writeFile(
-        join(piHome, ".pi", "agent", "models.json"),
-        JSON.stringify({ providers: { corp: { apiKey: "!op read op://vault/key" } } }),
-      );
-      const codexHome = join(root, "codex-home");
-      await mkdir(codexHome, { recursive: true });
-      await writeFile(join(codexHome, "config.toml"), 'cli_auth_credentials_store = "keyring"\n');
+    // What a driver tells the person about their own setup, beside the neutral text for anyone else.
+    const neutral = "This engine is not available for this task.";
+    const cases = [
+      {
+        name: "keyring",
+        ownerDetail: 'Set cli_auth_credentials_store = "file" and run codex login.',
+      },
+      { name: "command", ownerDetail: "models.json runs a shell command for its key." },
+    ] as const;
 
-      const cases = [
-        {
-          engine: "pi",
-          context: {
-            environment: { HOME: piHome },
-            personalContext: false,
-            personLineage: false,
-            providerState: { kind: "ambient" as const },
-          },
-          expectedOwnerFragment: 'a "!" value in models.json or auth.json',
+    const normalize = (value: unknown) =>
+      JSON.stringify(value)
+        .replace(/\b(?:thr|run|msg|itm|asg|psn|req|cmd)_[0-9a-f-]{36}\b/gu, "<ID>")
+        .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/gu, "<TS>");
+
+    const observedConnectionPayloads: string[] = [];
+    for (const testCase of cases) {
+      const created = await agent.client.callTool({
+        name: "opensteer_task_create",
+        arguments: {
+          title: "Same refusal task",
+          message: "Work on it",
+          operationKey: `refusal-case:${testCase.name}`,
         },
-        {
-          engine: "codex",
-          context: {
-            environment: { CODEX_HOME: codexHome },
-            personalContext: false,
-            personLineage: false,
-            providerState: { kind: "ambient" as const },
-          },
-          expectedOwnerFragment: 'cli_auth_credentials_store = "file"',
-        },
-        {
-          engine: "cursor",
-          context: { personalContext: false, personLineage: false },
-          expectedOwnerFragment:
-            "Cursor starts with your own Cursor settings, so it cannot run in chats where anyone can write.",
-        },
-        {
-          engine: "grok",
-          context: { personalContext: false, personLineage: false },
-          expectedOwnerFragment:
-            "Grok starts with your own Grok settings, so it cannot run in chats where anyone can write.",
-        },
-      ] as const;
-
-      const normalize = (value: unknown) =>
-        JSON.stringify(value)
-          .replace(/\b(?:thr|run|msg|itm|asg|psn|req|cmd)_[0-9a-f-]{36}\b/gu, "<ID>")
-          .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/gu, "<TS>");
-
-      const observedConnectionPayloads: string[] = [];
-      for (const testCase of cases) {
-        let caught: (Error & { code?: string; ownerMessage?: string }) | undefined;
-        try {
-          assertEngineMayRun(testCase.engine, testCase.context);
-        } catch (error) {
-          caught = error as Error & { code?: string; ownerMessage?: string };
-        }
-        expect(caught, testCase.engine).toBeDefined();
-        expect(caught!.code, testCase.engine).toBe("forbidden");
-
-        const created = await agent.client.callTool({
-          name: "opensteer_task_create",
-          arguments: {
-            title: "Same refusal task",
-            message: "Work on it",
-            operationKey: `refusal-case:${testCase.engine}`,
-          },
-        });
-        expect(created.isError, JSON.stringify(created.content)).not.toBe(true);
-        const taskId = ThreadIdSchema.parse(
-          (created.structuredContent as { taskId: string }).taskId,
-        );
-        const run = await queuedRun(storeFixture, taskId);
-        const execution = await startPersonalQueuedRunFixture(store, run.id);
-        await store.commitRunnerEvent({
-          runnerId: f.runnerId,
-          runnerBootId: execution.runnerBootId,
-          environmentId: f.environmentId,
-          event: pendingEvent({
-            type: "run.failed",
-            runId: run.id,
-            threadId: taskId,
-            ordinal: 1,
-            bindingGeneration: execution.bindingGeneration,
-            environmentId: f.environmentId,
-            data: {
-              status: "failed",
-              code: "forbidden",
-              message: caught!.message,
-              ...(caught!.ownerMessage ? { ownerMessage: caught!.ownerMessage } : {}),
-              retryable: false,
-            },
-          }),
-        });
-
-        const messagesRead = await agent.client.callTool({
-          name: "opensteer_task_read",
-          arguments: { taskId },
-        });
-        const activityRead = await agent.client.callTool({
-          name: "opensteer_task_read",
-          arguments: { taskId, view: "activity" },
-        });
-        const waited = await agent.client.callTool({
-          name: "opensteer_task_wait",
-          arguments: { taskId, timeoutMs: 2_000 },
-        });
-
-        // Person reads the exact reason in their task transcript card and task list preview.
-        const card = await database
-          .selectFrom("transcriptItems")
-          .select("view")
-          .where("id", "=", `run:${run.id}`)
-          .executeTakeFirstOrThrow();
-        expect(
-          (card.view as { failure?: { message?: string; ownerMessage?: string } }).failure,
-        ).toMatchObject({
-          message: "This engine is not available for this task.",
-          ownerMessage: expect.stringContaining(testCase.expectedOwnerFragment),
-        });
-        const threadRow = await database
-          .selectFrom("threads")
-          .select("failurePreview")
-          .where("id", "=", taskId)
-          .executeTakeFirstOrThrow();
-        expect(threadRow.failurePreview).toContain(testCase.expectedOwnerFragment);
-
-        // Enqueue a follow-up Run so we also observe what its engine context sees in `previousRun.failure`.
-        const followUp = await store.enqueueThreadInput({
-          requestedBy: f.userId,
+      });
+      expect(created.isError, JSON.stringify(created.content)).not.toBe(true);
+      const taskId = ThreadIdSchema.parse((created.structuredContent as { taskId: string }).taskId);
+      const run = await queuedRun(storeFixture, taskId);
+      const execution = await startPersonalQueuedRunFixture(store, run.id);
+      await store.commitRunnerEvent({
+        runnerId: f.runnerId,
+        runnerBootId: execution.runnerBootId,
+        environmentId: f.environmentId,
+        event: pendingEvent({
+          type: "run.failed",
+          runId: run.id,
           threadId: taskId,
-          content: [{ type: "text", text: "Follow up" }],
-          source: { kind: "human" },
-          policy: "queue",
-          idempotencyKey: `refusal-followup:${testCase.engine}`,
-        });
-        const nextRunState = await store.loadRunThreadState({
-          runId: followUp.run!.id,
-          viewerId: f.userId,
-        });
-        const connectionBytes = normalize({ messagesRead, activityRead, waited, nextRunState });
-        observedConnectionPayloads.push(connectionBytes);
+          ordinal: 1,
+          bindingGeneration: execution.bindingGeneration,
+          environmentId: f.environmentId,
+          data: {
+            status: "failed",
+            code: "forbidden",
+            message: neutral,
+            ownerMessage: testCase.ownerDetail,
+            retryable: false,
+          },
+        }),
+      });
 
-        // Connected agent and follow-up Run see only the neutral refusal, never setup details.
-        expect(nextRunState.previousRun?.failure).toEqual({
-          code: "forbidden",
-          message: "This engine is not available for this task.",
-        });
-        expect(connectionBytes).toContain("This engine is not available for this task.");
-        for (const forbidden of [
-          "keyring",
-          "auth.json",
-          "models.json",
-          "codex login",
-          "OpenCode",
-          "Antigravity",
-          "shell command",
-        ]) {
-          expect(connectionBytes).not.toContain(forbidden);
-        }
+      const messagesRead = await agent.client.callTool({
+        name: "opensteer_task_read",
+        arguments: { taskId },
+      });
+      const activityRead = await agent.client.callTool({
+        name: "opensteer_task_read",
+        arguments: { taskId, view: "activity" },
+      });
+      const waited = await agent.client.callTool({
+        name: "opensteer_task_wait",
+        arguments: { taskId, timeoutMs: 2_000 },
+      });
+
+      // Person reads the exact reason in their task transcript card and task list preview.
+      const card = await database
+        .selectFrom("transcriptItems")
+        .select("view")
+        .where("id", "=", `run:${run.id}`)
+        .executeTakeFirstOrThrow();
+      expect(
+        (card.view as { failure?: { message?: string; ownerMessage?: string } }).failure,
+      ).toMatchObject({
+        message: neutral,
+        ownerMessage: testCase.ownerDetail,
+      });
+      const threadRow = await database
+        .selectFrom("threads")
+        .select("failurePreview")
+        .where("id", "=", taskId)
+        .executeTakeFirstOrThrow();
+      expect(threadRow.failurePreview).toContain(testCase.ownerDetail);
+
+      // Enqueue a follow-up Run so we also observe what its engine context sees in `previousRun.failure`.
+      const followUp = await store.enqueueThreadInput({
+        requestedBy: f.userId,
+        threadId: taskId,
+        content: [{ type: "text", text: "Follow up" }],
+        source: { kind: "human" },
+        policy: "queue",
+        idempotencyKey: `refusal-followup:${testCase.name}`,
+      });
+      const nextRunState = await store.loadRunThreadState({
+        runId: followUp.run!.id,
+        viewerId: f.userId,
+      });
+      const connectionBytes = normalize({ messagesRead, activityRead, waited, nextRunState });
+      observedConnectionPayloads.push(connectionBytes);
+
+      // Connected agent and follow-up Run see only the neutral refusal, never setup details.
+      expect(nextRunState.previousRun?.failure).toEqual({
+        code: "forbidden",
+        message: neutral,
+      });
+      expect(connectionBytes).toContain(neutral);
+      for (const forbidden of [
+        "keyring",
+        "auth.json",
+        "models.json",
+        "codex login",
+        "OpenCode",
+        "Antigravity",
+        "shell command",
+      ]) {
+        expect(connectionBytes).not.toContain(forbidden);
       }
-
-      // Byte-for-byte identical across Pi, Codex, OpenCode, and Antigravity.
-      expect(new Set(observedConnectionPayloads).size).toBe(1);
-    } finally {
-      await rm(root, { force: true, recursive: true });
     }
+
+    // Byte-for-byte identical whatever the owner-only detail said.
+    expect(new Set(observedConnectionPayloads).size).toBe(1);
   });
 });

@@ -73,6 +73,8 @@ export async function isolate(root: string, engine: "claude" | "codex", signal: 
     TMPDIR: temporary,
     LANG: "en_US.UTF-8",
     CLAUDE_CONFIG_DIR: providerHome,
+    // Connectors come with the copied login, not with any file here.
+    ENABLE_CLAUDEAI_MCP_SERVERS: "false",
     CODEX_HOME: providerHome,
     CODEX_SQLITE_HOME: sqliteHome,
   };

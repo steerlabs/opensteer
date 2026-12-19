@@ -58,28 +58,6 @@ afterEach(async () => {
   );
 });
 
-describe("Cursor and whose task it is", () => {
-  it.each(["start", "resume"] as const)(
-    "refuses a non-personal anyone-chat task on %s",
-    async (mode) => {
-      const fixture = await setup({ personalContext: false, personLineage: false });
-      if (mode === "resume") await seedTranscript(fixture);
-      const open =
-        mode === "start"
-          ? fixture.adapter.startSession(fixture.context)
-          : fixture.adapter.resumeSession(fixture.reference, fixture.context);
-      await expect(open).rejects.toMatchObject({
-        code: "forbidden",
-        message: "This engine is not available for this task.",
-        ownerMessage:
-          "Cursor starts with your own Cursor settings, so it cannot run in chats where anyone can write.",
-      });
-      // Nothing was launched: Cursor never read the person's configuration.
-      expect(await fixture.invocations()).toEqual([]);
-      await fixture.adapter.close();
-    },
-  );
-});
 describe("Cursor access-mode hooks", () => {
   it.each([
     ["approval-required", "Write", "file-change"],
@@ -1341,7 +1319,7 @@ async function setup(options: SetupOptions): Promise<Fixture> {
       ],
       toolsRevision: "test-tools-v1",
       instructions: "Host Opensteer instructions",
-      skills: ["opensteer:tasks"],
+      skills: ["opensteer:plugins"],
       token: "test-agent-tools-token",
       url: "https://host.example/internal/v1/mcp",
     },

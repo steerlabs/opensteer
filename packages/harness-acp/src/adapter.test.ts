@@ -752,7 +752,7 @@ async function setup(scenario: Scenario, real: { readonly agent?: string } = {})
       tools: ["opensteer_task_read", "plugin_call", "computer_use"],
       toolsRevision: "test-tools-v1",
       instructions: "Host Opensteer instructions",
-      skills: ["opensteer:tasks"],
+      skills: ["opensteer:plugins"],
       token: "agent-token",
       url: "https://host/mcp",
     },
@@ -5083,7 +5083,7 @@ describe("ACP reply-ended and background phase", () => {
       accessMode: "full-access",
       agentTools: {
         instructions: "Host instructions",
-        skills: ["opensteer:tasks"],
+        skills: ["opensteer:plugins"],
         token: "agent-token",
         tools: ["opensteer_task_read"],
         toolsRevision: "v1",

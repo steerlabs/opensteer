@@ -38,7 +38,6 @@ const agentSkills = {
     "opensteer:computer-use": "/skills/computer-use",
     "opensteer:computers": "/skills/computers",
     "opensteer:devices": "/skills/devices",
-    "opensteer:tasks": "/skills/tasks",
     "opensteer:interface": "/skills/interface",
     "opensteer:automations": "/skills/automations",
   },

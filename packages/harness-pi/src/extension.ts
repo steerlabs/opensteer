@@ -78,7 +78,13 @@ export interface PiExtensionToolDefinition {
 export interface PiExtensionPlan {
   readonly gate: PiAccessModeGate;
   readonly handshakeNonce: string;
-  /** Every built-in Pi tool this driver was written against; anything else is blocked. */
+  /** The session's Opensteer instructions, appended to Pi's own system prompt. */
+  readonly instructionsPath: string;
+  /**
+   * Every built-in Pi tool this driver was written against. Any other tool —
+   * from the person's extensions, MCP servers or Pi's own built-in
+   * extensions — is gated as a command.
+   */
   readonly knownTools: readonly string[];
   readonly tools: readonly PiExtensionToolDefinition[];
 }
@@ -86,25 +92,30 @@ export interface PiExtensionPlan {
 /**
  * The Opensteer extension, as source.
  *
- * Pi ships no permission system, and the driver turns its built-in MCP client
- * off with `--no-extensions` (pi-facts §6), so this one
- * file is the whole of Opensteer's enforcement and the whole of Opensteer's
- * tool surface:
+ * Pi ships no permission system (pi-facts §6). The driver names this file with
+ * `--extension`, so Pi loads it before anything it discovers, and it carries
+ * everything Opensteer adds to the person's own Pi:
  *
  *  - `tool_call` is the only interception point Pi has. It is fail-closed by
  *    construction: a handler that throws blocks the call
- *    (`src/core/agent-session.ts:489-508`), and so does a tool name this driver
- *    does not know.
+ *    (`src/core/agent-session.ts:489-508`). A tool this driver does not know
+ *    asks the person whenever the access mode gates commands.
  *  - Opensteer's tools are registered under their own names and executed by
- *    asking the driver, which holds the MCP connections. The file therefore
- *    carries no bearer token and imports no modules, so it also works in the
- *    bundled Personal runtime without a resolvable node_modules tree.
+ *    asking the driver, which holds the MCP connections. Pi keeps the first
+ *    registration of a name, so they win over a same-named tool of the
+ *    person's. The file carries no bearer token and imports only Node's own
+ *    modules, so it also works in the bundled Personal runtime without a
+ *    resolvable node_modules tree.
+ *  - `before_agent_start` adds Opensteer's instructions as a section of Pi's
+ *    system prompt, beside the person's `SYSTEM.md`, `APPEND_SYSTEM.md` and
+ *    context files rather than in place of any of them.
  */
 export function piExtensionSource(plan: PiExtensionPlan): string {
   const config = {
     gate: { command: [...plan.gate.commandTools], fileChange: [...plan.gate.fileChangeTools] },
     handshakeNonce: plan.handshakeNonce,
     handshakePrefix: piHandshakePrefix,
+    instructionsPath: plan.instructionsPath,
     knownTools: [...plan.knownTools],
     tools: plan.tools.map((tool) => ({
       description: tool.description,
@@ -180,24 +191,42 @@ export default function (pi) {
     );
   });
 
+  pi.on("before_agent_start", async (event) => {
+    const { readFile } = await import("node:fs/promises");
+    const instructions = await readFile(CONFIG.instructionsPath, "utf8");
+    const options = event.systemPromptOptions;
+    if (options?.sections && options.forceSystemPrompt === undefined) {
+      options.sections.opensteer = instructions;
+      return undefined;
+    }
+    return { systemPrompt: event.systemPrompt + "\\n\\n" + instructions };
+  });
+
   pi.on("tool_call", async (event, ctx) => {
     const toolName = event.toolName;
     // Opensteer's own tools are approved in every mode, as they are for Codex.
     if (OPENSTEER_TOOLS.has(toolName)) return undefined;
-    const kind = COMMAND_TOOLS.has(toolName)
-      ? "command"
-      : FILE_CHANGE_TOOLS.has(toolName)
-        ? "file-change"
-        : undefined;
-    if (kind === undefined) {
-      if (KNOWN_TOOLS.has(toolName)) return undefined;
-      // A tool this driver was not written against cannot be described to the
-      // person, so it is refused rather than run unreviewed.
-      return {
-        block: true,
-        reason: \`Opensteer does not recognise the tool \${toolName} and blocked it.\`,
-      };
+    // Pi's own tool search only reads tool names. An extension that replaces it
+    // keeps the name but not the source, so it is asked about like any other.
+    if (
+      toolName === "tool_search" &&
+      typeof pi.getAllTools === "function" &&
+      pi.getAllTools().some(
+        (tool) =>
+          tool.name === "tool_search" &&
+          (tool.sourceInfo?.path === "builtin:tool-search" ||
+            tool.sourceInfo?.path === "<builtin:tool-search>"),
+      )
+    ) {
+      return undefined;
     }
+    const kind =
+      COMMAND_TOOLS.has(toolName) || (!KNOWN_TOOLS.has(toolName) && COMMAND_TOOLS.size > 0)
+        ? "command"
+        : FILE_CHANGE_TOOLS.has(toolName)
+          ? "file-change"
+          : undefined;
+    if (kind === undefined) return undefined;
     if (ctx.hasUI !== true) {
       return { block: true, reason: "Opensteer could not reach the person to approve this action." };
     }

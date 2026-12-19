@@ -5,7 +5,7 @@ import { isRecord } from "@opensteer/shared/isRecord";
 import { readBoundedRegularFile } from "@opensteer/shared/privateFiles";
 import { engineDiagnosticSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { mkdir, open as openFile, realpath, rm, stat } from "node:fs/promises";
+import { mkdir, open as openFile, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   attachmentMaxBytes,
@@ -94,12 +94,6 @@ import {
   type HarnessSessionContext,
   type HarnessSteerInput,
   type ResolvedAttachment,
-  EngineUnavailableForTaskError,
-  assertEngineMayRun,
-  checkPiOthersAuthFile,
-  checkPiOthersHome,
-  ManagedAuthFile,
-  isolateEngineHome,
 } from "@opensteer/harness";
 import { z } from "zod";
 import { PiHarnessConfigSchema, TESTED_PI_VERSION, type PiHarnessConfig } from "./config.js";
@@ -229,6 +223,8 @@ const piHarnessCapabilities: HarnessCapabilities = Object.freeze({
   // The driver is Pi's MCP client, and it maps an image content block onto the
   // image block a Pi tool result carries, so the model sees the picture.
   mcpImageContent: true,
+  // Pi loads `AGENTS.md` (or `CLAUDE.md`) from the Workspace and its ancestors.
+  readsWorkingFolderInstructions: true,
   resume: true,
   steering: true,
   toolCalls: true,
@@ -540,77 +536,52 @@ class PiHarnessAdapter implements HarnessAdapter {
     prompt,
     signal,
   }: HarnessGenerateTextInput): Promise<HarnessGenerateTextResult> {
-    if (context.providerState.kind !== "isolated") {
-      const piCheck = checkPiOthersHome({
-        environment: context.environment,
-        providerState: context.providerState,
-      });
-      if (!piCheck.ok) return { ok: false, failure: "unavailable" };
-    }
     return backgroundTextResult(signal, async () => {
-      const processEnvironment = await piProcessEnvironment(
-        context.environment,
-        context.providerState,
+      const environment = await piProcessEnvironment(context.environment, context.providerState);
+      // Background text signs in through the profile's own Pi agent folder and
+      // loads nothing else from it: no tools, extensions, skills, prompt
+      // templates, context files or project-local files.
+      return withBackgroundTextDirectory(context, signal, (directory) =>
+        runTitleProcess(
+          context,
+          {
+            executable: this.#dependencies.nodeExecutable,
+            args: [
+              this.#dependencies.executable,
+              "--print",
+              "--no-session",
+              "--no-tools",
+              "--no-extensions",
+              "--no-skills",
+              "--no-context-files",
+              "--no-prompt-templates",
+              // no-context-files excludes AGENTS.md and CLAUDE.md, but Pi
+              // 1.10.0 discovers SYSTEM.md and APPEND_SYSTEM.md separately
+              // unless overridden.
+              "--system-prompt",
+              "Follow the prompt. Never use tools.",
+              "--append-system-prompt",
+              " ",
+              "--provider",
+              this.#row.provider,
+              "--model",
+              piModelSelectionId(modelSelection),
+              "--thinking",
+              piThinkingOption(modelSelection) ?? "off",
+              "--no-approve",
+            ],
+            cwd: directory,
+            environment,
+          },
+          signal,
+          prompt,
+        ),
       );
-      return withBackgroundTextDirectory(context, signal, async (directory) => {
-        const auth = new ManagedAuthFile();
-        // Background text never reads the person's ambient Pi agent folder.
-        const environment =
-          context.providerState.kind !== "isolated"
-            ? {
-                ...processEnvironment,
-                PI_CODING_AGENT_DIR: await piAgentDirectoryForOthersTasks(
-                  processEnvironment,
-                  join(directory, "pi-agent"),
-                  auth,
-                ),
-              }
-            : processEnvironment;
-        try {
-          return await runTitleProcess(
-            context,
-            {
-              executable: this.#dependencies.nodeExecutable,
-              args: [
-                this.#dependencies.executable,
-                "--print",
-                "--no-session",
-                "--no-tools",
-                "--no-extensions",
-                "--no-skills",
-                "--no-context-files",
-                "--no-prompt-templates",
-                // no-context-files excludes AGENTS.md and CLAUDE.md, but Pi
-                // 1.10.0 discovers SYSTEM.md and APPEND_SYSTEM.md separately
-                // unless overridden.
-                "--system-prompt",
-                "Follow the prompt. Never use tools.",
-                "--append-system-prompt",
-                " ",
-                "--provider",
-                this.#row.provider,
-                "--model",
-                piModelSelectionId(modelSelection),
-                "--thinking",
-                piThinkingOption(modelSelection) ?? "off",
-                "--no-approve",
-              ],
-              cwd: directory,
-              environment,
-            },
-            signal,
-            prompt,
-          );
-        } finally {
-          await auth.sync?.();
-        }
-      });
     });
   }
 
   async startSession(context: HarnessSessionContext): Promise<HarnessSession> {
     this.#sessions.assertOpen();
-    assertEngineMayRun("pi", context);
     assertFreshProviderSessionContext(context);
     // Pi names the session file, so the reference only exists once the process
     // has answered `get_state`.
@@ -622,7 +593,6 @@ class PiHarnessAdapter implements HarnessAdapter {
     context: HarnessSessionContext,
   ): Promise<HarnessSession> {
     this.#sessions.assertOpen();
-    assertEngineMayRun("pi", context);
     const reference = validateProviderReference(providerSessionReference);
     return this.#sessions.open(reference, () => this.#open(context, { reference, type: "resume" }));
   }
@@ -716,8 +686,8 @@ class PiHarnessSession implements HarnessSession {
   readonly #toolServers = new Map<string, string>();
   #activeTurn: ActiveTurn | undefined;
   #client: PiRpcClient | undefined;
-  readonly #auth = new ManagedAuthFile();
   #closed = false;
+  #extensionPath = "";
   #handshakeFailure: OpensteerError | undefined;
   #handshakeSeen = false;
   #handshakeNonce = "";
@@ -854,18 +824,6 @@ class PiHarnessSession implements HarnessSession {
         this.#publishTerminal(active, "interrupted");
         return;
       }
-      if (isolateEngineHome(this.#context) && this.#context.providerState.kind !== "isolated") {
-        const authCheck = checkPiOthersAuthFile({
-          environment: this.#context.environment,
-          providerState: this.#context.providerState,
-        });
-        if (!authCheck.ok) {
-          const refusal = new EngineUnavailableForTaskError(authCheck.message);
-          this.#publisher.latchUnusable(refusal);
-          this.#publishFailure(active, refusal);
-          return;
-        }
-      }
       const response = await this.#requireClient().command("prompt", { message, images });
       if (response.success !== true) {
         // Pi refuses a prompt before the model is ever reached when no
@@ -888,7 +846,6 @@ class PiHarnessSession implements HarnessSession {
       run.signal.removeEventListener("abort", abort);
       if (active.stalledCleanup) await active.stalledCleanup;
       if (this.#activeTurn === active) this.#activeTurn = undefined;
-      await this.#auth.sync?.();
     }
   }
 
@@ -904,20 +861,6 @@ class PiHarnessSession implements HarnessSession {
     this.#assertUsable();
     const active = this.#activeTurn;
     if (!active || active.terminal || active.interruptRequested) throw steerConflict();
-    if (isolateEngineHome(this.#context) && this.#context.providerState.kind !== "isolated") {
-      const authCheck = checkPiOthersAuthFile({
-        environment: this.#context.environment,
-        providerState: this.#context.providerState,
-      });
-      if (!authCheck.ok) {
-        const refusal = new EngineUnavailableForTaskError(authCheck.message);
-        active.interruptRequested = true;
-        this.#publisher.latchUnusable(refusal);
-        this.#publishFailure(active, refusal);
-        void this.#interruptActive(active);
-        throw refusal;
-      }
-    }
     const client = this.#requireClient();
     const message = inputsToPiPrompt([input.input], null, input.attachments);
     // Preparing images sends nothing, so a failure here is a definite refusal.
@@ -996,32 +939,7 @@ class PiHarnessSession implements HarnessSession {
 
   async #initialize(mode: SessionMode): Promise<void> {
     const context = this.#context;
-    const processEnvironment = await piProcessEnvironment(
-      context.environment,
-      context.providerState,
-    );
-    // An isolated profile's home is Opensteer's already. On an ambient profile,
-    // use a clean Opensteer-owned Pi agent directory whenever `checkPiOthersHome`
-    // succeeds (keeping ambient `settings.json` / `shellCommandPrefix` out of
-    // Opensteer Runs too), falling back to the ambient directory only for
-    // personal Runs whose `models.json`/`auth.json` uses a `!` credential command.
-    const useManagedAgentDir =
-      context.providerState.kind !== "isolated" &&
-      (isolateEngineHome(context) ||
-        checkPiOthersHome({
-          environment: processEnvironment,
-          providerState: context.providerState,
-        }).ok);
-    const environment = useManagedAgentDir
-      ? {
-          ...processEnvironment,
-          PI_CODING_AGENT_DIR: await piAgentDirectoryForOthersTasks(
-            processEnvironment,
-            join(resolve(context.threadStateDirectory), "pi-agent"),
-            this.#auth,
-          ),
-        }
-      : processEnvironment;
+    const environment = await piProcessEnvironment(context.environment, context.providerState);
     if (context.providerState.kind === "isolated" && this.#row.sourceId === piCompatibleSourceId) {
       const apiKey = optionalString(
         (await readPiCredential(context.providerState, this.#row.authKey))?.key,
@@ -1072,12 +990,13 @@ class PiHarnessSession implements HarnessSession {
       piInstructions(context, this.#toolDefinitions, skillCatalog),
     );
     this.#handshakeNonce = createId("request");
-    const extensionPath = join(resolve(context.threadStateDirectory), piExtensionFileName);
+    this.#extensionPath = join(resolve(context.threadStateDirectory), piExtensionFileName);
     await replacePrivateFileAtomically(
-      extensionPath,
+      this.#extensionPath,
       piExtensionSource({
         gate: piAccessModeGate(context.accessMode),
         handshakeNonce: this.#handshakeNonce,
+        instructionsPath,
         knownTools: piKnownTools,
         tools: this.#toolDefinitions,
       }),
@@ -1086,8 +1005,7 @@ class PiHarnessSession implements HarnessSession {
     this.#client = PiRpcClient.start({
       args: piProcessArguments({
         context,
-        extensionPath,
-        instructionsPath,
+        extensionPath: this.#extensionPath,
         ...(mode.type === "resume" ? { sessionPath: mode.reference } : {}),
       }),
       shutdownGraceMs: this.#dependencies.shutdownGraceMs,
@@ -1384,22 +1302,22 @@ class PiHarnessSession implements HarnessSession {
       this.#handleHandshake(optionalString(event.message) ?? "");
       return;
     }
-    if (method !== "input") {
-      // Nothing else is part of this contract; answering it would let a future
-      // prompt hang the Run instead of failing it.
-      this.#failHandshake(
-        protocolError(`Pi extension asked for an unsupported ${String(method)} dialog`),
-      );
+    // The person's own extensions share this channel. Their status, widget,
+    // title and editor updates need no answer, and a dialog that is not the
+    // Opensteer extension's is cancelled: nobody is at Pi's own UI to answer it.
+    if (method !== "input" && method !== "select" && method !== "confirm" && method !== "editor") {
       return;
     }
-    let request: PiExtensionRequest;
+    let request: PiExtensionRequest | undefined;
     try {
-      request = parseExtensionRequest(requireString(event.title, "Pi extension request"));
-    } catch (error) {
+      if (method === "input") {
+        request = parseExtensionRequest(requireString(event.title, "Pi extension request"));
+      }
+    } catch {
+      request = undefined;
+    }
+    if (!request) {
       void this.#cancelExtensionRequest(id);
-      this.#handleConnectionFailure(
-        toHarnessError(error, "Pi sent an unreadable extension request"),
-      );
       return;
     }
     const active = this.#activeTurn;
@@ -1490,6 +1408,9 @@ class PiHarnessSession implements HarnessSession {
   }
 
   #handleExtensionError(event: PiMessage): void {
+    // Another extension's failure is Pi's to report and the person's to fix.
+    const path = optionalString(event.extensionPath);
+    if (path !== undefined && resolve(path) !== this.#extensionPath) return;
     // Pi reports an extension that threw and then carries on with no gate and
     // none of Opensteer's tools, so this is never survivable.
     const failure = protocolError(
@@ -1716,7 +1637,6 @@ class PiHarnessSession implements HarnessSession {
     this.#processLifetime.abort(new Error("Pi session stopped"));
     try {
       await this.#client?.close();
-      await this.#auth.sync?.();
     } finally {
       // `close()` is bounded inside the connection: a transport that has
       // stopped answering must not hold the session's shutdown open.
@@ -1806,9 +1726,6 @@ class PiHarnessSession implements HarnessSession {
         runFailedEvent({
           code: piFailureCode(error),
           message,
-          ...(error instanceof EngineUnavailableForTaskError
-            ? { ownerMessage: redactNetworkCredentials(error.ownerMessage, secrets) }
-            : {}),
           ...(providerCode ? { providerCode } : {}),
           retryable: error.retryable,
         }),
@@ -1938,7 +1855,10 @@ function piApprovalDetail(
       ? (request.input as JsonObject)
       : {};
   if (request.kind === "command") {
-    return optionalString(input.command) ?? `${request.toolName} (no command)`;
+    if (piCommandTools.includes(request.toolName)) {
+      return optionalString(input.command) ?? `${request.toolName} (no command)`;
+    }
+    return `${request.toolName}\n\n${boundedText(JSON.stringify(request.input) ?? "")}`;
   }
   const path = optionalString(input.path) ?? "an unnamed file";
   if (request.toolName === "write") {
@@ -2113,39 +2033,23 @@ function accumulateUsage(usage: MutableUsage, value: unknown): void {
 /**
  * The flags every Pi process for a Run carries.
  *
- * `--no-extensions` disables discovery and Pi's built-in extensions, including
- * the MCP client that reads `mcp.json` from the person's and the Workspace's Pi
- * folders (measured on Pi 1.10.0), so the one Opensteer extension is still
- * named explicitly; the other four switches turn off every other place Pi
- * would otherwise read instructions, skills or trust from the Workspace
- * (pi-facts §7, risk 2). `--model` and `--thinking` are the spawn-time
- * selection, which `set_model` then verifies exactly.
+ * Pi discovers everything it natively loads from the profile's agent folder
+ * and the Workspace: settings, extensions (with its built-in MCP client),
+ * skills, prompt templates, `SYSTEM.md`, `APPEND_SYSTEM.md`, context files
+ * and, as the person's own trust decision says, project-local files. Opensteer
+ * only adds its extension, named explicitly so Pi loads it first, which also
+ * carries Opensteer's instructions. `--model` and `--thinking` are the
+ * spawn-time selection, which `set_model` then verifies exactly.
  */
 export function piProcessArguments(options: {
-  readonly context: Pick<
-    HarnessSessionContext,
-    "modelSelection" | "personalContext" | "personLineage"
-  >;
+  readonly context: Pick<HarnessSessionContext, "modelSelection">;
   readonly extensionPath: string;
-  readonly instructionsPath: string;
   readonly sessionPath?: string;
 }): readonly string[] {
   const thinking = piThinkingOption(options.context.modelSelection);
   return [
-    "--no-extensions",
-    "--no-skills",
-    "--no-prompt-templates",
-    "--no-context-files",
-    "--no-approve",
     "--extension",
     options.extensionPath,
-    "--append-system-prompt",
-    options.instructionsPath,
-    // Pi replaces its own system prompt with the person's `SYSTEM.md` unless
-    // one is given (Pi 1.10.0); an empty one keeps Pi's own so Opensteer
-    // always supplies instructions uniformly through `--append-system-prompt`.
-    "--system-prompt",
-    "",
     "--model",
     piModelSelectionId(options.context.modelSelection),
     ...(thinking ? ["--thinking", thinking] : []),
@@ -2292,46 +2196,6 @@ async function piImages(
 
 function piLaunch(dependencies: PiHarnessDependencies): PiLaunch {
   return { executable: dependencies.executable, nodeExecutable: dependencies.nodeExecutable };
-}
-
-/**
- * Pi's agent folder for a task that is not the person's own, on their own Pi
- * home: a folder of Opensteer's sharing only their existing
- * `auth.json` and `models.json`, which are how Pi signs in. Their
- * `settings.json` (a shell, a command prefix, packages), `SYSTEM.md`,
- * `APPEND_SYSTEM.md`, `AGENTS.md`, `mcp.json`, prompts, sessions and the
- * projects they trusted stay out. Pi 1.10.0 writes `auth.json` in place and
- * locks the file the link resolves to (`proper-lockfile` with `realpath`, since
- * Pi 1.x), so a refresh from the person's own Pi and one from an others'-tasks
- * Pi through this link wait on one lock. Absent files are skipped so a missing `~/.pi/agent` does not leave dangling
- * links that fail Pi's `ensureFileExists()`.
- */
-export async function piAgentDirectoryForOthersTasks(
-  environment: Readonly<Record<string, string>>,
-  directory: string,
-  auth = new ManagedAuthFile(),
-): Promise<string> {
-  const check = checkPiOthersHome({ environment, providerState: { kind: "ambient" } });
-  if (!check.ok) {
-    throw new EngineUnavailableForTaskError(check.message);
-  }
-  if (check.mode !== "ambient") return directory;
-  const theirs = check.sourceDirectory;
-  await rm(directory, { force: true, recursive: true });
-  await mkdir(directory, { mode: 0o700, recursive: true });
-  // Share refreshes with the person's login and re-check it before every turn.
-  const authSource = join(theirs, "auth.json");
-  const authExists = await stat(authSource).then(
-    (info) => info.isFile(),
-    () => false,
-  );
-  if (authExists) await auth.share(authSource, join(directory, "auth.json"));
-  // Write a checked private copy of `models.json` rather than symlinking it, so
-  // a `!` command added later cannot execute on a running others' task.
-  if (check.modelsJsonText !== undefined) {
-    await replacePrivateFileAtomically(join(directory, "models.json"), check.modelsJsonText);
-  }
-  return directory;
 }
 
 /** Pi reads its bundled and locally saved models without starting a background

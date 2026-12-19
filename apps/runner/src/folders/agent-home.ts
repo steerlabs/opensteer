@@ -93,6 +93,11 @@ export interface AgentHomeWorkspace {
    * personal context or without any instructions file.
    */
   readonly instructions: string | undefined;
+  /**
+   * The same without the working directory's own AGENTS.md, for an engine that reads that file
+   * itself.
+   */
+  readonly instructionsBeyondWorkingFolder?: string | undefined;
 }
 export interface AgentHomeAccess {
   /** Creates and canonicalizes Agent home on the Home computer. */
@@ -201,6 +206,8 @@ export class AgentHomeManager implements AgentHomeAccess {
         path,
         ...(workingDirectory !== path ? { workingDirectory } : {}),
         instructions,
+        // The Home's instructions came from the Host: no file here holds them.
+        instructionsBeyondWorkingFolder: homeInstructions,
       };
     }
     const path = await this.#home(workspace.folder);
@@ -219,17 +226,19 @@ export class AgentHomeManager implements AgentHomeAccess {
     const folderRead =
       workingDirectory !== path ? await readInstructions(workingDirectory, "Task folder") : null;
     input.signal.throwIfAborted();
-    const instructions =
-      [
-        homeRead ? formatAgentInstructions(homeRead.source, homeRead.text) : undefined,
-        folderRead ? formatAgentInstructions(folderRead.source, folderRead.text) : undefined,
-      ]
-        .filter(Boolean)
-        .join("\n\n") || undefined;
+    const homeInstructions = homeRead
+      ? formatAgentInstructions(homeRead.source, homeRead.text)
+      : undefined;
+    const folderInstructions = folderRead
+      ? formatAgentInstructions(folderRead.source, folderRead.text)
+      : undefined;
     return {
       path,
       ...(workingDirectory !== path || input.taskFolder ? { workingDirectory } : {}),
-      instructions,
+      instructions:
+        [homeInstructions, folderInstructions].filter(Boolean).join("\n\n") || undefined,
+      // Working in Agent home itself, its AGENTS.md is the working directory's own.
+      instructionsBeyondWorkingFolder: workingDirectory !== path ? homeInstructions : undefined,
     };
   }
 

@@ -135,21 +135,79 @@ describe("the generated Opensteer extension", () => {
     expect(asked).toEqual([]);
   });
 
-  it("blocks a tool this driver was never written against, in every mode", async () => {
-    for (const accessMode of ["approval-required", "auto-accept-edits", "full-access"] as const) {
+  it("asks before a tool this driver does not know whenever commands are gated", async () => {
+    for (const accessMode of ["approval-required", "auto-accept-edits"] as const) {
       const extension = await loadExtension({ accessMode });
       const asked: string[] = [];
       expect(
         await extension.toolCall(
-          { input: {}, toolCallId: "c", toolName: "browser_use" },
-          stubContext({ answer: "never used", asked }),
+          { input: { q: "x" }, toolCallId: "c", toolName: "mcp__docs__search" },
+          stubContext({ answer: JSON.stringify({ decision: "allow" }), asked }),
         ),
-      ).toEqual({
-        block: true,
-        reason: "Opensteer does not recognise the tool browser_use and blocked it.",
+      ).toBeUndefined();
+      expect(JSON.parse(asked[0] ?? "{}")).toEqual({
+        input: { q: "x" },
+        kind: "command",
+        toolCallId: "c",
+        toolName: "mcp__docs__search",
+        v: 1,
       });
-      expect(asked).toEqual([]);
     }
+    const fullAccess = await loadExtension({ accessMode: "full-access" });
+    const asked: string[] = [];
+    expect(
+      await fullAccess.toolCall(
+        { input: {}, toolCallId: "c", toolName: "mcp__docs__search" },
+        stubContext({ answer: "never used", asked }),
+      ),
+    ).toBeUndefined();
+    expect(asked).toEqual([]);
+  });
+
+  it("never asks about Pi's own tool search, and asks about an extension's replacement", async () => {
+    const search = { input: { query: "x" }, toolCallId: "c", toolName: "tool_search" };
+    for (const [path, asks] of [
+      ["builtin:tool-search", 0],
+      ["/person/extensions/search.ts", 1],
+    ] as const) {
+      const extension = await loadExtension({
+        accessMode: "approval-required",
+        allTools: [{ name: "tool_search", sourceInfo: { path } }],
+      });
+      const asked: string[] = [];
+      expect(
+        await extension.toolCall(
+          search,
+          stubContext({ answer: JSON.stringify({ decision: "allow" }), asked }),
+        ),
+      ).toBeUndefined();
+      expect(asked).toHaveLength(asks);
+    }
+  });
+
+  it("adds its instructions as a section of Pi's own system prompt", async () => {
+    const extension = await loadExtension({
+      accessMode: "approval-required",
+      instructions: "Opensteer says hello",
+    });
+    const sections: Record<string, string> = { preamble: "the person's SYSTEM.md" };
+    expect(
+      await extension.beforeAgentStart({
+        systemPrompt: "rendered",
+        systemPromptOptions: { sections },
+      }),
+    ).toBeUndefined();
+    expect(sections).toEqual({
+      opensteer: "Opensteer says hello",
+      preamble: "the person's SYSTEM.md",
+    });
+    // A prompt another extension forced is appended to rather than replaced.
+    expect(
+      await extension.beforeAgentStart({
+        systemPrompt: "forced",
+        systemPromptOptions: { forceSystemPrompt: "forced", sections: {} },
+      }),
+    ).toEqual({ systemPrompt: "forced\n\nOpensteer says hello" });
   });
 
   it("blocks when it cannot reach a person, or when the answer never comes back", async () => {
@@ -269,6 +327,7 @@ describe("the generated Opensteer extension", () => {
       piExtensionSource({
         gate: piAccessModeGate("full-access"),
         handshakeNonce: "validation",
+        instructionsPath: join(directory, "instructions.md"),
         knownTools,
         tools: [threadRead],
       }),
@@ -322,6 +381,7 @@ interface LoadedExtension {
       ctx: unknown,
     ): Promise<{ readonly content: unknown; readonly details: unknown }>;
   }[];
+  beforeAgentStart(event: unknown): Promise<unknown>;
   sessionStart(event: unknown, ctx: unknown): Promise<void>;
   toolCall(
     event: { readonly input: unknown; readonly toolCallId: string; readonly toolName: string },
@@ -331,17 +391,23 @@ interface LoadedExtension {
 
 async function loadExtension(options: {
   readonly accessMode: Parameters<typeof piAccessModeGate>[0];
+  readonly instructions?: string;
   readonly nonce?: string;
   readonly tools?: readonly PiExtensionToolDefinition[];
+  /** What Pi reports as registered, each with where it came from. */
+  readonly allTools?: readonly { name: string; sourceInfo: { path: string } }[];
 }): Promise<LoadedExtension> {
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-pi-extension-"));
+  temporaryDirectories.push(directory);
+  const instructionsPath = join(directory, "instructions.md");
+  await writeFile(instructionsPath, options.instructions ?? "");
   const plan: PiExtensionPlan = {
     gate: piAccessModeGate(options.accessMode),
     handshakeNonce: options.nonce ?? "nonce-test",
+    instructionsPath,
     knownTools,
     tools: options.tools ?? [threadRead],
   };
-  const directory = await mkdtemp(join(tmpdir(), "opensteer-pi-extension-"));
-  temporaryDirectories.push(directory);
   const path = join(directory, "opensteer-extension.mjs");
   await writeFile(path, piExtensionSource(plan));
   const module = (await import(pathToFileURL(path).href)) as {
@@ -351,6 +417,7 @@ async function loadExtension(options: {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const tools: LoadedExtension["tools"][number][] = [];
   module.default({
+    ...(options.allTools ? { getAllTools: () => options.allTools } : {}),
     on: (event: string, handler: (...args: unknown[]) => unknown) => handlers.set(event, handler),
     registerTool: (definition: LoadedExtension["tools"][number]) => tools.push(definition),
   });
@@ -360,6 +427,7 @@ async function loadExtension(options: {
     return found;
   };
   return {
+    beforeAgentStart: async (event) => await handler("before_agent_start")(event),
     sessionStart: async (event, ctx) => {
       await handler("session_start")(event, ctx);
     },

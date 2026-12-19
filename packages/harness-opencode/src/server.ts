@@ -45,14 +45,20 @@ export interface OpencodeServerOptions {
   readonly dataHome: string;
   readonly environment: Readonly<Record<string, string>>;
   readonly executable: string;
+  /**
+   * A Run's server reads the Workspace's own configuration and instructions as
+   * OpenCode does, with this configuration document layered over them. A
+   * server without one (inspection, background text) reads neither.
+   */
+  readonly runConfiguration?: string;
   readonly signal?: AbortSignal;
   readonly stateHome: string;
   readonly wrapProcessLaunch?: HarnessProcessLaunchWrapper;
   readonly workingDirectory: string;
 }
 
-export const opencodeDisableEnvironment = Object.freeze({
-  OPENCODE_DISABLE_AUTOUPDATE: "1",
+/** What a utility server leaves out: the Workspace's configuration, instructions and Claude Code files. */
+export const opencodeUtilityEnvironment = Object.freeze({
   OPENCODE_DISABLE_CLAUDE_CODE: "1",
   OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: "1",
   OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: "1",
@@ -145,7 +151,10 @@ export class OpencodeServer {
       executable: options.executable,
       environment: {
         ...opencodeShellEnvironment(options.environment),
-        ...opencodeDisableEnvironment,
+        ...(options.runConfiguration === undefined
+          ? opencodeUtilityEnvironment
+          : { OPENCODE_CONFIG_CONTENT: options.runConfiguration }),
+        OPENCODE_DISABLE_AUTOUPDATE: "1",
         ...(options.disableModelsFetch ? { OPENCODE_DISABLE_MODELS_FETCH: "1" } : {}),
         OPENCODE_PASSWORD: password,
         OPENCODE_TEST_HOME: isolatedHome,

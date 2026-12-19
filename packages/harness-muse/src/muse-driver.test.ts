@@ -337,27 +337,6 @@ describe("Muse Code sessions", () => {
     },
   );
 
-  it("refuses a non-personal anyone-chat task before Muse Code starts", async () => {
-    const fixture = await setup("guidance-cancelled");
-    const adapter = await fixture.driver.create({
-      config: {},
-      instanceId: fixture.context.harnessInstanceId,
-      sourceId: "meta",
-    });
-    try {
-      await expect(
-        adapter.startSession({ ...fixture.context, personalContext: false, personLineage: false }),
-      ).rejects.toMatchObject({
-        code: "forbidden",
-        message: "This engine is not available for this task.",
-        ownerMessage:
-          "Muse Code starts with your own Muse Code settings, so it cannot run in chats where anyone can write.",
-      });
-    } finally {
-      await adapter.close();
-    }
-  });
-
   it("resends guidance when the previous turn did not complete successfully", async () => {
     const fixture = await setup("guidance-cancelled");
     const adapter = await fixture.driver.create({
@@ -1365,7 +1344,7 @@ async function setup(scenario: string, supplied: Readonly<Record<string, string>
       tools: ["opensteer_task_read", "plugin_call", "computer_use"],
       toolsRevision: "test-tools-v1",
       instructions: "Host Opensteer instructions",
-      skills: ["opensteer:tasks"],
+      skills: ["opensteer:plugins"],
       token: "agent-tools-token",
       url: "https://host.test/mcp",
     },

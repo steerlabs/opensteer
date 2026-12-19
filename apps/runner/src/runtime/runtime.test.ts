@@ -142,7 +142,6 @@ const testAgentSkills = {
     "opensteer:computer-use": "/runner/agent-skills/skills/computer-use",
     "opensteer:computers": "/runner/agent-skills/skills/computers",
     "opensteer:devices": "/runner/agent-skills/skills/devices",
-    "opensteer:tasks": "/runner/agent-skills/skills/tasks",
     "opensteer:interface": "/runner/agent-skills/skills/interface",
     "opensteer:automations": "/runner/agent-skills/skills/automations",
   },
@@ -919,7 +918,9 @@ describe("RunnerRuntime", () => {
           await expect(stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
         }
         // Opensteer's own skills load on every computer; the person's Agent home is not here.
-        expect(context.skills?.skills.map((skill) => skill.fullName)).toContain("opensteer:tasks");
+        expect(context.skills?.skills.map((skill) => skill.fullName)).toContain(
+          "opensteer:plugins",
+        );
         expect(scans).toEqual([]);
         // Away from the Home computer there is no guide to this computer's shell for plugin servers.
         expect(execute.context.agentTools.tools).toContain("opensteer_plugin_publish");
@@ -6529,6 +6530,112 @@ describe("RunnerRuntime", () => {
     expect(context.environment.OPENSTEER_AGENT_WORKSPACE).toBe(context.workspacePath);
   });
 
+  it("hands an engine that reads its working folder's AGENTS.md only the other instructions", async () => {
+    const driver = new FakeHarnessDriver();
+    driver.capabilities = { ...fakeHarnessCapabilities, readsWorkingFolderInstructions: true };
+    const registry = new HarnessRegistry();
+    registry.registerDriver(driver);
+    const environmentId = createId("environment");
+    const runtime = runtimeWithLeaseGrants({
+      nativeFsHelperBinary: testNativeFsHelperBinary,
+      nodeExecutable: process.execPath,
+      agentSkills: testAgentSkills,
+      bootId: "boot-test",
+      browserHarnessExecutable: testBrowserHarnessExecutable,
+      deploymentShape: testDeploymentShape,
+      environmentId,
+      harnesses: registry,
+      dataDirectory: dirname(testPrivateStateRoot),
+      privateStateDirectory: testPrivateStateRoot,
+      projectContinuationIdentity,
+      agentHome: {
+        folder: async ({ path }: { readonly path: string }) => path,
+        prepare: async () => ({
+          instructions: "Home rules.\n\nFolder rules.",
+          instructionsBeyondWorkingFolder: "Home rules.",
+          path: "/runner/runs/test/workspace",
+        }),
+      },
+    });
+    const sink: RunnerMessageSink = { send: async () => undefined };
+    const command = executeCommand(environmentId);
+    await reconcile(registry, command);
+
+    await expect(runtime.handleCommand(command, sink)).resolves.toEqual({ status: "accepted" });
+    await waitUntil(() => runtime.activeRunIds().length === 0);
+
+    expect(driver.context?.instructions).toBe("Home rules.");
+  });
+
+  it.each([
+    ["keeps", "Folder rules.", 1],
+    ["retires", "Changed folder rules.", 2],
+  ] as const)(
+    "%s a warm engine that reads its working folder's AGENTS.md as that file stays or changes",
+    async (_, nextFolderRules, engines) => {
+      const sessions: FakeHarnessSession[] = [];
+      const driver = new FakeHarnessDriver("test-driver", () => {
+        const session = Object.assign(new FakeHarnessSession(), {
+          releaseForReuse: async () => true,
+        });
+        vi.spyOn(session, "stop");
+        sessions.push(session);
+        return session;
+      });
+      driver.capabilities = {
+        ...fakeHarnessCapabilities,
+        readsWorkingFolderInstructions: true,
+        warmReuse: true,
+      };
+      const registry = new HarnessRegistry();
+      registry.registerDriver(driver);
+      const environmentId = createId("environment");
+      const containment = new ExecutionContainment({
+        bootId: "warm-instructions-test",
+        dataDirectory: testPrivateStateRoot,
+        listProcesses: async () => [],
+      });
+      vi.spyOn(containment, "liveRoots").mockResolvedValue(1);
+      let folderRules = "Folder rules.";
+      const runtime = configuredRuntime({
+        environmentId,
+        registry,
+        containment,
+        // The engine is handed only Agent home's rules; it reads the folder's itself.
+        workspacePrepare: async () => ({
+          instructions: `Home rules.\n\n${folderRules}`,
+          instructionsBeyondWorkingFolder: "Home rules.",
+          path: "/runner/runs/test/workspace",
+        }),
+      });
+      const put = vi.spyOn(WarmEnginePool.prototype, "put");
+      const sink: RunnerMessageSink = { send: async () => undefined };
+      const first = executeCommand(environmentId);
+      await reconcile(registry, first);
+      try {
+        await runtime.handleCommand(first, sink);
+        await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+        folderRules = nextFolderRules;
+        const second = RunnerCommandSchema.parse({
+          ...first,
+          commandId: createId("command"),
+          context: {
+            ...first.context,
+            providerSessionReference: "fake-provider-session",
+            runId: createId("run"),
+          },
+        }) as typeof first;
+        await runtime.handleCommand(second, sink);
+        await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+        expect(sessions).toHaveLength(engines);
+        expect(sessions[0]!.stop).toHaveBeenCalledTimes(engines - 1);
+      } finally {
+        await runtime.close();
+        put.mockRestore();
+      }
+    },
+  );
+
   it("normalizes a run, fences its session, and emits terminal status", async () => {
     const driver = new FakeHarnessDriver();
     const registry = new HarnessRegistry();
@@ -6885,7 +6992,7 @@ describe("RunnerRuntime", () => {
     const stateRoot = join(temporaryRoot, "private", "harness-state");
     await writeWorkspaceSkill(workspacePath, "release-notes");
     await writeWorkspaceSkill(workspacePath, "research");
-    await writeWorkspaceSkill(workspacePath, "opensteer:tasks");
+    await writeWorkspaceSkill(workspacePath, "opensteer:plugins");
     class SkillMutatingSession extends FakeHarnessSession {
       override async execute(turn: HarnessRunInput): Promise<void> {
         // A known file mutation during execution must appear in the settled scan.
@@ -7010,12 +7117,6 @@ describe("RunnerRuntime", () => {
           },
           {
             plugin: "opensteer",
-            localName: "tasks",
-            fullName: "opensteer:tasks",
-            path: "/runner/agent-skills/skills/tasks",
-          },
-          {
-            plugin: "opensteer",
             localName: "automations",
             fullName: "opensteer:automations",
             path: "/runner/agent-skills/skills/automations",
@@ -7053,7 +7154,7 @@ describe("RunnerRuntime", () => {
         ].filter((skill) => !disabled || skill.fullName !== "research"),
       );
       expect(logged).toEqual([
-        "Agent home skill opensteer:tasks was skipped: the directory name is not a valid skill name",
+        "Agent home skill opensteer:plugins was skipped: the directory name is not a valid skill name",
       ]);
     } finally {
       await runtime.close();
@@ -9193,20 +9294,6 @@ describe("harness process environment", () => {
     ).toEqual(network);
   });
 
-  it("refuses an engine that cannot run without personal context before it starts, as forbidden", async () => {
-    const session = new ScriptedHarnessSession([]);
-    const execute = vi.spyOn(session, "execute");
-    const failure = (
-      await eventsOfScriptedRun(session, { personalContext: false, personLineage: false })
-    ).find((event) => event.type === "run.failed")!;
-    expect(failure.data).toMatchObject({
-      code: "forbidden",
-      message: "This engine is not available for this task.",
-      ownerMessage: expect.stringContaining("so it cannot run in chats where anyone can write."),
-    });
-    expect(execute).not.toHaveBeenCalled();
-  });
-
   it("starts a fresh session and never resumes the old reference when personalContext narrows", async () => {
     let calls = 0;
     const driver = new FakeHarnessDriver("claude", () => {
@@ -9821,7 +9908,7 @@ const fakeHarnessSources = [
 
 class FakeHarnessDriver implements HarnessDriver {
   readonly kind;
-  readonly capabilities = fakeHarnessCapabilities;
+  capabilities: HarnessCapabilities = fakeHarnessCapabilities;
   readonly accessModes = fakeHarnessAccessModes;
   readonly sources = fakeHarnessSources;
   readonly configSchema = z.strictObject({});
@@ -9852,7 +9939,7 @@ class FakeHarnessDriver implements HarnessDriver {
 
   async create(input: { readonly instanceId: HarnessInstanceId }): Promise<HarnessAdapter> {
     return {
-      capabilities: fakeHarnessCapabilities,
+      capabilities: this.capabilities,
       close: async () => undefined,
       instanceId: input.instanceId,
       resumeSession: async (reference, context) => {
@@ -10513,7 +10600,6 @@ function executeCommand(
           "opensteer:computer-use",
           "opensteer:browser",
           "opensteer:computers",
-          "opensteer:tasks",
           "opensteer:automations",
           "opensteer:home-setup",
         ],

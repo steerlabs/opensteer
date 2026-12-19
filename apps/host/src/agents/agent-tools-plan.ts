@@ -52,6 +52,7 @@ export function agentToolsPlanForRun(input: {
       voiceCall: input.voiceCall === true,
       capabilities: input.capabilities,
       personalContext: input.personalContext !== false,
+      tools,
     }) +
     (input.toolExposure === "deferred-proxy" ? `\n\n${DEFERRED_PROXY_GUIDE}` : "") +
     (input.settingsError

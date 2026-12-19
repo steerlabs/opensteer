@@ -10,11 +10,6 @@ import { isRecord } from "@opensteer/shared/isRecord";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { CodexLaunch } from "./codex-driver.js";
 import { MINIMUM_CODEX_CLI_VERSION } from "./config.js";
-import {
-  assertCodexFeatureBoundary,
-  type CodexFeatureBoundary,
-  type CodexFeatureBoundaryMode,
-} from "./features.js";
 import { CodexStdioClient, type CodexTransport } from "./process.js";
 import { CodexHostSignInError, codexHostSignInFailures } from "./worker-sign-in.js";
 import {
@@ -73,8 +68,6 @@ export interface CodexAppServerOptions {
   readonly transport: CodexTransport;
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
-  readonly features: CodexFeatureBoundary;
-  readonly featureMode?: CodexFeatureBoundaryMode;
   readonly launch: CodexLaunch;
   readonly log?: HarnessLog;
   /** Called once, when the process can serve nothing more. */
@@ -111,8 +104,6 @@ interface HeldFrames {
 export class CodexAppServer {
   readonly client: CodexStdioClient;
   readonly dedicated: boolean;
-  /** The feature boundary the process was started with; every conversation repeats it. */
-  readonly features: CodexFeatureBoundary;
   readonly #after: { readonly message: CodexMethodMessage; readonly owner: CodexThreadOwner }[] =
     [];
   readonly #attached = new Set<CodexThreadOwner>();
@@ -150,7 +141,6 @@ export class CodexAppServer {
   ) {
     this.client = client;
     this.dedicated = options.dedicated === true;
-    this.features = options.features;
     this.#lifetime = lifetime;
     this.#log = options.log;
     this.#onEnded = options.onEnded;
@@ -215,12 +205,6 @@ export class CodexAppServer {
         requireString(initialize.userAgent, "initialize result.userAgent"),
       );
       await client.notify("initialized", {});
-      await assertCodexFeatureBoundary(
-        client,
-        options.features,
-        options.transport.startupTimeoutMs,
-        options.featureMode,
-      );
       // A start whose session gave up still ends unless another session comes.
       if (!server.dedicated) server.#idleUnlessAttached();
       return server;

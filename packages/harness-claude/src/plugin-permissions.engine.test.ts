@@ -69,20 +69,15 @@ console.log(JSON.stringify({ hookSpecificOutput: {
     const driver = new ClaudeHarnessDriver({
       executable,
       // Exercise the real driver callback and native plugin loader. This seam
-      // explicitly enables only the fixture’s hooks in per-Run settings; ordinary
-      // permission modes remain native. The fixture replaces the SDK Bash ask
-      // so its own reason can be observed; no computer policy is changed.
+      // adds only the fixture plugin, whose hook asks with its own reason so
+      // that reason can be observed; permission modes remain native and no
+      // computer policy is changed.
       sdk: {
         query: (parameters) => {
           const handle = query({
             ...parameters,
             options: {
               ...parameters.options,
-              ...(fixture ? { hooks: {} } : {}),
-              managedSettings: {
-                ...parameters.options.managedSettings,
-                ...(fixture ? { disableAllHooks: false } : {}),
-              },
               plugins: [
                 ...(parameters.options.plugins ?? []),
                 ...(fixture
@@ -249,12 +244,13 @@ console.log(JSON.stringify({ hookSpecificOutput: {
           code: "ENOENT",
         });
       } else {
-        const supervised = accessMode === "approval-required" || accessMode === "auto-accept-edits";
-        const shellRequests = requests.filter(
-          (event) => event.data.request.presentation.title === "Bash",
+        // Claude Code's own rules, the person's allow rules among them, decide
+        // which calls ask; only the access mode's native bounds are pinned here.
+        const writeRequests = requests.filter((event) =>
+          JSON.stringify(event.data.request.presentation).includes("marker.txt"),
         );
-        expect(shellRequests.length).toBe(supervised ? 1 : 0);
-        expect(requests.length).toBe(accessMode === "approval-required" ? 2 : supervised ? 1 : 0);
+        if (accessMode === "full-access") expect(requests).toEqual([]);
+        expect(writeRequests.length).toBe(accessMode === "approval-required" ? 1 : 0);
         if (accessMode === "approval-required") {
           await expect(readFile(join(directory, "marker.txt"), "utf8")).rejects.toMatchObject({
             code: "ENOENT",

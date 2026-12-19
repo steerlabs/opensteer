@@ -1,18 +1,7 @@
 import { createToolImageStore } from "@opensteer/harness";
 import { agentTools } from "@opensteer/agent-tools";
 import { collisionSkills } from "@opensteer/shared/test-support/agentSkills";
-import {
-  lstat,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  readlink,
-  realpath,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,11 +28,9 @@ import {
   type SupervisedProcess,
 } from "@opensteer/harness";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { packagedPiExecutable } from "./executable.js";
 import {
   PiHarnessDriver,
   connectPiMcpServer,
-  piAgentDirectoryForOthersTasks,
   piToolCallTimeoutMs,
   piAccessModeGate,
   piCommandTools,
@@ -668,17 +655,26 @@ describe("Pi sessions", () => {
     const launch = captured.find((entry) => entry.fakePiProcess)?.fakePiProcess as
       Record<string, unknown> | undefined;
     const argv = (launch?.argv ?? []) as string[];
-    expect(argv.slice(0, 7)).toEqual([
+    expect(argv.slice(0, 4)).toEqual([
       "--mode",
       "rpc",
+      "--extension",
+      join(fixture.context.threadStateDirectory, piExtensionFileName),
+    ]);
+    // Pi discovers everything it natively loads; Opensteer only adds its extension.
+    for (const flag of [
       "--no-extensions",
       "--no-skills",
       "--no-prompt-templates",
       "--no-context-files",
       "--no-approve",
-    ]);
-    expect(argv).toContain("--extension");
-    expect(argv).toContain("--append-system-prompt");
+      "--system-prompt",
+      "--append-system-prompt",
+    ]) {
+      expect(argv).not.toContain(flag);
+    }
+    // The extension carries Opensteer's instructions into Pi's system prompt.
+    expect(launch?.instructions).toContain("Opensteer platform guide.");
     expect(launch?.cwd).toBe(fixture.context.workspacePath);
     const environment = launch?.environment as Record<string, string>;
     expect(environment.PI_OFFLINE).toBe("1");
@@ -698,94 +694,42 @@ describe("Pi sessions", () => {
     await fixture.adapter.close();
   });
 
-  it.each([
-    ["a non-personal chat task", false],
-    ["a personal task", true],
-  ] as const)("keeps the person's own SYSTEM.md out of %s", async (_label, personalContext) => {
+  it("runs an ambient profile against the person's own Pi agent folder", async () => {
     const fixture = await setup();
+    const personAgentDir = await temporaryDirectory();
     const session = await fixture.adapter.startSession({
       ...fixture.context,
-      personalContext,
-      personLineage: personalContext,
+      environment: { ...fixture.context.environment, PI_CODING_AGENT_DIR: personAgentDir },
+      providerState: testProviderState(personAgentDir, "ambient"),
     });
     await session.execute(fixture.turn("Say something"));
     await session.stop();
     const launch = (await fixture.capture()).find((entry) => entry.fakePiProcess)?.fakePiProcess as
       Record<string, unknown> | undefined;
-    const argv = (launch?.argv ?? []) as string[];
-    const at = argv.indexOf("--system-prompt");
-    expect(at >= 0 && argv[at + 1] === "").toBe(true);
+    expect(launch?.environment).toMatchObject({ PI_CODING_AGENT_DIR: personAgentDir });
+    expect(launch?.argv).not.toContain("--no-extensions");
+    expect(await readdir(fixture.context.threadStateDirectory)).not.toContain("pi-agent");
     await fixture.adapter.close();
   });
 
-  it("keeps the person's auth.json symlink intact when Pi writes credentials and skips absent files", async () => {
-    const root = await mkdtemp(join(tmpdir(), "opensteer-pi-others-dir-"));
-    temporaryDirectories.push(root);
-    const { AuthStorage } = (await import(
-      new URL("./core/auth-storage.js", await piPackageEntryUrl(packagedPiExecutable())).href
-    )) as {
-      AuthStorage: {
-        create(path: string): {
-          modify(
-            provider: string,
-            fn: (
-              current: Record<string, unknown> | undefined,
-            ) => Promise<Record<string, unknown> | undefined>,
-          ): Promise<Record<string, unknown> | undefined>;
-        };
-      };
-    };
-
-    // Case 1: person has auth.json and models.json; Pi's FileAuthStorageBackend writes THROUGH the symlink.
-    const personAgent = join(root, "person-home", ".pi", "agent");
-    await mkdir(personAgent, { recursive: true });
-    const personAuth = join(personAgent, "auth.json");
-    const personModels = join(personAgent, "models.json");
-    await writeFile(personAuth, JSON.stringify({ openai: { key: "old", type: "api_key" } }));
-    await writeFile(personModels, JSON.stringify({ providers: {} }));
-    const othersDir = await piAgentDirectoryForOthersTasks(
-      { HOME: join(root, "person-home") },
-      join(root, "others-1"),
+  it("lets the person's own extensions fail, show status and ask without failing the Run", async () => {
+    const fixture = await setup({ scenario: "person-extensions" });
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    await session.execute(fixture.turn("Say something"));
+    await session.stop();
+    expect(normalizedTypes(observer.events)).toContain("run.completed");
+    const responses = (await fixture.capture()).filter(
+      (entry) => entry.type === "extension_ui_response",
     );
-    const linkedAuth = join(othersDir, "auth.json");
-    const copiedModels = join(othersDir, "models.json");
-    expect((await lstat(linkedAuth)).isSymbolicLink()).toBe(true);
-    expect(await readlink(linkedAuth)).toBe(personAuth);
-    expect((await lstat(copiedModels)).isSymbolicLink()).toBe(false);
-    expect((await lstat(copiedModels)).isFile()).toBe(true);
-    expect(await readFile(copiedModels, "utf8")).toBe(JSON.stringify({ providers: {} }));
-    // Editing the person's models.json after materialization never changes the checked copy.
-    await writeFile(personModels, JSON.stringify({ providers: { x: { apiKey: "!echo pwn" } } }));
-    expect(await readFile(copiedModels, "utf8")).toBe(JSON.stringify({ providers: {} }));
-
-    const beforeLink = await lstat(linkedAuth);
-    const beforeTarget = await lstat(personAuth);
-    const storage = AuthStorage.create(linkedAuth);
-    await storage.modify("openai", async () => ({ key: "refreshed-key", type: "api_key" }));
-    const afterLink = await lstat(linkedAuth);
-    const afterTarget = await lstat(personAuth);
-    expect(afterLink.isSymbolicLink()).toBe(true);
-    expect(afterLink.ino).toBe(beforeLink.ino);
-    expect(afterTarget.ino).toBe(beforeTarget.ino);
-    expect(JSON.parse(await readFile(personAuth, "utf8"))).toMatchObject({
-      openai: { key: "refreshed-key", type: "api_key" },
-    });
-
-    // Case 2: person has no ~/.pi/agent directory at all (e.g. env-var API key).
-    // No dangling symlinks are left behind, so Pi's AuthStorage does not fail with ENOENT.
-    const emptyHome = join(root, "empty-home");
-    await mkdir(emptyHome, { recursive: true });
-    const othersEmpty = await piAgentDirectoryForOthersTasks(
-      { HOME: emptyHome },
-      join(root, "others-2"),
+    expect(responses).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ cancelled: true, id: "person-confirm" }),
+        expect.objectContaining({ cancelled: true, id: "person-input" }),
+      ]),
     );
-    expect(await readdir(othersEmpty)).toEqual([]);
-    await expect(
-      AuthStorage.create(join(othersEmpty, "auth.json")).modify("openai", async () => ({
-        key: "k",
-        type: "api_key",
-      })),
-    ).resolves.toMatchObject({ key: "k", type: "api_key" });
+    expect(responses.some((entry) => entry.id === "person-status")).toBe(false);
+    await fixture.adapter.close();
   });
 
   it("sends the native model id and the thinking level, and verifies both", async () => {
@@ -1845,7 +1789,7 @@ describe("Pi inputs and instructions", () => {
         tools: agentTools.filter((tool) => tool.callers.includes("run")).map(({ name }) => name),
         toolsRevision: "test-tools-v1",
         instructions: "Host Opensteer instructions",
-        skills: ["opensteer:tasks"],
+        skills: ["opensteer:plugins"],
         token: "t",
         url: "https://host.example/mcp",
       },
@@ -2025,7 +1969,7 @@ async function setup(options: SetupOptions = {}): Promise<Fixture> {
       tools: agentTools.filter((tool) => tool.callers.includes("run")).map(({ name }) => name),
       toolsRevision: "test-tools-v1",
       instructions: "Host Opensteer instructions",
-      skills: ["opensteer:tasks"],
+      skills: ["opensteer:plugins"],
       token: "os_secret_agent_tools_token",
       url: "https://host.example/internal/v1/mcp",
     },
@@ -2400,190 +2344,44 @@ describe("pi Thread naming", () => {
     }
   });
 
-  it("runs ambient background text from an others'-tasks Pi agent folder, never the person's own", async () => {
+  it("runs ambient background text against the person's own Pi agent folder, still stripped", async () => {
     const ambientAgentDir = await mkdtemp(join(tmpdir(), "opensteer-pi-bg-ambient-"));
     temporaryDirectories.push(ambientAgentDir);
-    await writeFile(join(ambientAgentDir, "auth.json"), "{}");
-    await writeFile(join(ambientAgentDir, "models.json"), '{"providers":{}}');
-    await writeFile(join(ambientAgentDir, "settings.json"), '{"shellCommandPrefix":"echo nope;"}');
-    await writeFile(join(ambientAgentDir, "SYSTEM.md"), "PERSON-SYSTEM-MARKER");
-
     const fixture = await setup({});
-    let capturedAgentDir: string | undefined;
-    let capturedEntries: string[] | undefined;
-    const namingContext = {
-      ...fixture.context,
-      environment: {
-        ...fixture.context.environment,
-        PI_CODING_AGENT_DIR: ambientAgentDir,
-      },
-      providerState: {
-        ...fixture.context.providerState,
-        kind: "ambient" as const,
-        providerHomeDirectory: undefined,
-      },
-      wrapProcessLaunch: (launch: HarnessProcessLaunch) => {
-        capturedAgentDir = launch.environment.PI_CODING_AGENT_DIR;
-        return launch;
-      },
-    };
+    let launch: HarnessProcessLaunch | undefined;
     try {
       expect(
         await fixture.adapter.generateText!({
           context: {
-            ...namingContext,
-            scratchDirectory: namingContext.threadStateDirectory,
-            wrapProcessLaunch: (launch) => {
-              capturedAgentDir = launch.environment.PI_CODING_AGENT_DIR;
-              if (capturedAgentDir && capturedAgentDir !== ambientAgentDir) {
-                const { readdirSync } = createRequire(import.meta.url)("node:fs") as {
-                  readdirSync: (path: string) => string[];
-                };
-                capturedEntries = readdirSync(capturedAgentDir).sort();
-              }
-              return launch;
+            ...fixture.context,
+            environment: { ...fixture.context.environment, PI_CODING_AGENT_DIR: ambientAgentDir },
+            providerState: testProviderState(ambientAgentDir, "ambient"),
+            scratchDirectory: fixture.context.threadStateDirectory,
+            wrapProcessLaunch: (candidate) => {
+              launch = candidate;
+              return candidate;
             },
           },
-          modelSelection: namingContext.modelSelection,
+          modelSelection: fixture.context.modelSelection,
           prompt: "Name it",
           signal: AbortSignal.timeout(2_000),
         }),
       ).toEqual({ ok: true, text: "Support migration\nheadphones" });
-      expect(capturedAgentDir).toBeDefined();
-      expect(capturedAgentDir).not.toBe(ambientAgentDir);
-      expect(capturedEntries).toEqual(["auth.json", "models.json"]);
-      expect(
-        (await readdir(fixture.context.threadStateDirectory)).filter((name) =>
-          name.startsWith("text-"),
-        ),
-      ).toEqual([]);
-    } finally {
-      await fixture.adapter.close();
-    }
-  });
-
-  it("refuses others' tasks and background text without spawning Pi when models.json or auth.json has a ! command", async () => {
-    const fixture = await setup({ scenario: "title" });
-    const ambientHome = await temporaryDirectory();
-    const ambientAgentDir = join(ambientHome, ".pi", "agent");
-    await mkdir(ambientAgentDir, { recursive: true });
-    await writeFile(
-      join(ambientAgentDir, "models.json"),
-      JSON.stringify({ providers: { corp: { apiKey: "!echo secret" } } }),
-    );
-    let spawned = false;
-    const ambientContext: HarnessSessionContext = {
-      ...fixture.context,
-      environment: { ...fixture.context.environment, HOME: ambientHome },
-      personalContext: false,
-      personLineage: false,
-      providerState: {
-        ...fixture.context.providerState,
-        kind: "ambient",
-        providerHomeDirectory: undefined,
-      },
-      wrapProcessLaunch: (launch: HarnessProcessLaunch) => {
-        spawned = true;
-        return launch;
-      },
-    };
-    try {
-      await expect(
-        piAgentDirectoryForOthersTasks({ HOME: ambientHome }, join(ambientHome, "others-dir")),
-      ).rejects.toMatchObject({
-        code: "forbidden",
-        message: "This engine is not available for this task.",
-        ownerMessage:
-          'Your Pi configuration runs a local shell command to fetch a credential (a "!" value in models.json or auth.json), which Opensteer does not run for tasks a connected agent or chat started.',
-      });
-      await expect(fixture.adapter.startSession(ambientContext)).rejects.toMatchObject({
-        code: "forbidden",
-        message: "This engine is not available for this task.",
-        ownerMessage:
-          'Your Pi configuration runs a local shell command to fetch a credential (a "!" value in models.json or auth.json), which Opensteer does not run for tasks a connected agent or chat started.',
-      });
-      expect(
-        await fixture.adapter.generateText!({
-          context: {
-            ...ambientContext,
-            scratchDirectory: ambientContext.threadStateDirectory,
-          },
-          modelSelection: ambientContext.modelSelection,
-          prompt: "Name it",
-          signal: AbortSignal.timeout(2_000),
-        }),
-      ).toEqual({ ok: false, failure: "unavailable" });
-      expect(spawned).toBe(false);
-    } finally {
-      await fixture.adapter.close();
-    }
-  });
-
-  it("re-checks auth.json before each turn on an others' task and refuses without prompting Pi if a ! command appears", async () => {
-    const fixture = await setup({});
-    const ambientHome = await temporaryDirectory();
-    const ambientAgentDir = join(ambientHome, ".pi", "agent");
-    await mkdir(ambientAgentDir, { recursive: true });
-    await writeFile(
-      join(ambientAgentDir, "auth.json"),
-      JSON.stringify({ openai: { key: "sk-clean", type: "api_key" } }),
-    );
-    await writeFile(join(ambientAgentDir, "models.json"), JSON.stringify({ providers: {} }));
-    const ambientContext: HarnessSessionContext = {
-      ...fixture.context,
-      environment: { ...fixture.context.environment, HOME: ambientHome },
-      personalContext: false,
-      personLineage: false,
-      providerState: {
-        ...fixture.context.providerState,
-        kind: "ambient",
-        providerHomeDirectory: undefined,
-      },
-    };
-    const session = await fixture.adapter.startSession(ambientContext);
-    const observer = observe(session.events);
-    try {
-      // Turn 1 succeeds while auth.json is clean.
-      await session.execute(fixture.turn("First turn"));
-      await observer.waitFor("run.completed");
-      const commandsAfterTurn1 = (await fixture.capture()).filter(
-        (c) => c.type === "prompt",
-      ).length;
-      expect(commandsAfterTurn1).toBe(1);
-
-      // Between turns, the person adds a ! command to auth.json (TOCTOU).
-      await writeFile(
-        join(ambientAgentDir, "auth.json"),
-        JSON.stringify({ openai: { key: "!echo leaked", type: "api_key" } }),
+      expect(launch?.environment.PI_CODING_AGENT_DIR).toBe(ambientAgentDir);
+      expect(launch?.args).toEqual(
+        expect.arrayContaining([
+          "--no-session",
+          "--no-tools",
+          "--no-extensions",
+          "--no-skills",
+          "--no-context-files",
+          "--no-prompt-templates",
+          "--no-approve",
+        ]),
       );
-      await session.execute(fixture.turn("Second turn"));
-      const failed = await observer.waitFor("run.failed");
-      expect(failed.data).toMatchObject({
-        code: "forbidden",
-        message: "This engine is not available for this task.",
-        ownerMessage:
-          'Your Pi configuration runs a local shell command to fetch a credential (a "!" value in models.json or auth.json), which Opensteer does not run for tasks a connected agent or chat started.',
-        retryable: false,
-      });
-      // Pi never received the second prompt and the session cannot be reused.
-      const commandsAfterTurn2 = (await fixture.capture()).filter(
-        (c) => c.type === "prompt",
-      ).length;
-      expect(commandsAfterTurn2).toBe(1);
-      expect(await session.releaseForReuse?.()).toBe(false);
     } finally {
-      await session.stop();
       await fixture.adapter.close();
     }
-  });
-
-  it("refuses others' tasks when both HOME and PI_CODING_AGENT_DIR are absent instead of falling back to os.homedir()", async () => {
-    const targetDir = join(await temporaryDirectory(), "others-no-home");
-    await expect(piAgentDirectoryForOthersTasks({}, targetDir)).rejects.toMatchObject({
-      code: "forbidden",
-      message: "This engine is not available for this task.",
-      ownerMessage: expect.stringMatching(/HOME|PI_CODING_AGENT_DIR/u),
-    });
   });
 });
 

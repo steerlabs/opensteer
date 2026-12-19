@@ -147,6 +147,7 @@ export async function runEngine(input: {
             purpose: c.purpose,
             voiceCall: c.voice === true,
             capabilities,
+            tools,
           }),
           appHostingGuide({ platform: c.hostingPlatform, tools }),
         ]
