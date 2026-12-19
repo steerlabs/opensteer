@@ -65,7 +65,7 @@ it("requires an explicit receipt rule for command outputs that carry a status or
       typeof type === "string" &&
       Object.hasOwn(commandTable, type) &&
       (hasOutcomeProperty(z.toJSONSchema(variant, { io: "input", unrepresentable: "any" })) ||
-        type === "plugins.server.place")
+        type === "plugins.server.install")
     )
       commands.add(type);
   }
@@ -307,13 +307,13 @@ describe("the one way a command acts (G4)", () => {
     expect(settle).not.toHaveBeenCalled();
   });
 
-  it("replays the recorded placement version without consulting the current placement", async () => {
+  it("replays the recorded installation version without consulting the current placement", async () => {
     const act = vi.fn();
-    const result = { type: "plugins.server.place", version: 2 };
+    const result = { type: "plugins.server.install", version: 2 };
     const receipt = { status: "done", result } as const;
     expect(
       await runCommandEffect({
-        row: commandTable["plugins.server.place"] as CommandRow,
+        row: commandTable["plugins.server.install"] as CommandRow,
         attempt: { ...attempt, type: result.type },
         attempts: {
           begin: async () => ({ kind: "prior", state: "done", outcome: receipt }),

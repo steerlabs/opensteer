@@ -14,7 +14,10 @@ import { expect } from "vitest";
 import { initializePluginHistory } from "./migration-replay.test-support.js";
 import {
   interruptedRunsNotNewsMigrationName,
+  builtinPluginToolsMigrationName,
+  builtinToolsContractMigrationName,
   migrateToLatest,
+  pluginInstallationsMigrationName,
   taskGroupPinsMigrationName,
   usageLimitRecoveryMigrationName,
 } from "./migrations.js";
@@ -851,6 +854,9 @@ describeStore(
           direction: "Up",
           status: "Success",
         },
+        { migrationName: builtinPluginToolsMigrationName, direction: "Up", status: "Success" },
+        { migrationName: pluginInstallationsMigrationName, direction: "Up", status: "Success" },
+        { migrationName: builtinToolsContractMigrationName, direction: "Up", status: "Success" },
       ]);
 
       expect(

@@ -2,20 +2,35 @@ import { useCallback, useSyncExternalStore } from "react";
 import type { TabId } from "@opensteer/core";
 import type { HostClient } from "../host/client.js";
 import { hostSnapshotStore } from "../host/host-snapshot-store.js";
+import { workspaceBrowsers } from "../host/browser-controller.js";
+
+/** Reading the chrome never opens a tab or retains a viewer. */
+export function useBrowserController(
+  client: HostClient,
+  sessionId: string | undefined,
+  tabId: string | undefined,
+) {
+  // A provisional row can acquire its placement while its surface is still
+  // absent. Observe that change independently of the viewer snapshot.
+  const select = useCallback(() => workspaceBrowsers(client).forTab(tabId), [client, tabId]);
+  const controller = useSyncExternalStore(hostSnapshotStore(client).subscribe, select, select);
+  const get = useCallback(
+    () =>
+      sessionId === undefined || tabId === undefined
+        ? undefined
+        : controller.getSnapshot(sessionId, tabId),
+    [controller, sessionId, tabId],
+  );
+  const surface = useSyncExternalStore(controller.subscribe, get, get);
+  return { controller, surface };
+}
 
 export function useBrowserViewerSurface(
   client: HostClient,
   sessionId: string | undefined,
   surfaceId: string | undefined,
 ) {
-  const get = useCallback(
-    () =>
-      sessionId === undefined || surfaceId === undefined
-        ? undefined
-        : client.browserViewerSurface(sessionId, surfaceId),
-    [client, sessionId, surfaceId],
-  );
-  return useSyncExternalStore(hostSnapshotStore(client).subscribe, get, get);
+  return useBrowserController(client, sessionId, surfaceId).surface;
 }
 
 /**

@@ -81,6 +81,10 @@ export const macosAccessibilityLabel = "macOS Accessibility";
 export const macosScreenRecordingLabel = "macOS Screen Recording";
 /** How the macOS Privacy & Security lists name the helper. */
 export const computerUseHelperName = "Opensteer Computer Use";
+/** How they name the helper that reads Messages, Calendar, Contacts and Reminders. */
+export const appleDataHelperName = "Opensteer Apple Data";
+/** Why the setup panel opens by itself once after an update moved this Mac's data grants. */
+export const appleDataMovedSentence = `Opensteer now keeps access to Apple data in ${appleDataHelperName}; allow it again to keep using Messages, Calendar, Contacts and Reminders.`;
 
 export type ComputerUseGrant = "accessibility" | "screen-recording";
 

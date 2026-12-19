@@ -20,6 +20,7 @@ import type {
 } from "@opensteer/integration-core";
 import type { ComputerAppRemedy, MachineSummary } from "@opensteer/protocol";
 import {
+  appleDataHelperName,
   computerAppAccessLabel,
   computerAppPermissionNotice,
   computerAppRows,
@@ -999,7 +1000,7 @@ function SetupPanel({
             }
             title={
               setup.remedy === "full-disk-access"
-                ? `Turns on Full Disk Access for Opensteer Computer Use, which opens protected files on ${machine.name} and reads only ${row.definition.name} for the agents you approve.`
+                ? `Turns on Full Disk Access for ${appleDataHelperName}, which opens protected files on ${machine.name} and reads only ${row.definition.name} for the agents you approve.`
                 : undefined
             }
             type="button"

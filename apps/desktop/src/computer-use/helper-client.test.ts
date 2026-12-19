@@ -99,8 +99,8 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
       const harness = await helperHarness({
         hello: {
           helperVersion: "test",
-          minProtocolVersion: 11,
-          protocolVersion: 11,
+          minProtocolVersion: computerUseHelperProtocolVersion,
+          protocolVersion: computerUseHelperProtocolVersion,
           routes: { windowLocation: true, windowGroups: true },
           permissions: { accessibility: "granted", screenRecording: "granted" },
           ...(version === undefined ? {} : { ownerInputVersion: version }),
@@ -230,8 +230,8 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
     const h = await helperHarness({
       hello: {
         helperVersion: "test",
-        minProtocolVersion: 11,
-        protocolVersion: 11,
+        minProtocolVersion: computerUseHelperProtocolVersion,
+        protocolVersion: computerUseHelperProtocolVersion,
         routes: { windowLocation: true, windowGroups: true },
         permissions: { accessibility: "granted", screenRecording: "granted" },
         ownerInputVersion: 2,
@@ -274,8 +274,8 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
     async (videoProfile) => {
       const hello: Record<string, unknown> = {
         helperVersion: "test",
-        minProtocolVersion: 11,
-        protocolVersion: 11,
+        minProtocolVersion: computerUseHelperProtocolVersion,
+        protocolVersion: computerUseHelperProtocolVersion,
         permissions: { accessibility: "granted", screenRecording: "granted" },
         ...(videoProfile === undefined ? {} : { videoProfile }),
       };
@@ -299,7 +299,11 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
       expect(
         h.received.filter((f) => (f as { method?: string }).method === "hello").at(-1),
       ).toMatchObject({
-        params: { protocolVersion: 11, ownerViewVersion: 3, clientVersion: "9.9.9" },
+        params: {
+          protocolVersion: computerUseHelperProtocolVersion,
+          ownerViewVersion: 3,
+          clientVersion: "9.9.9",
+        },
       });
       expect(
         (
@@ -357,7 +361,7 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
     const harness = await helperHarness({
       hello: {
         helperVersion: "9",
-        minProtocolVersion: 11,
+        minProtocolVersion: computerUseHelperProtocolVersion,
         routes: { windowLocation: true, windowGroups: true },
         permissions: { accessibility: "denied", screenRecording: "denied" },
         protocolVersion: computerUseHelperProtocolVersion - 1,
@@ -996,7 +1000,7 @@ async function helperHarness(
   let lifecycleLockHeldAtSocketReadiness = Promise.resolve(false);
   const hello = options.hello ?? {
     helperVersion: "1",
-    minProtocolVersion: 11,
+    minProtocolVersion: computerUseHelperProtocolVersion,
     routes: { windowLocation: true, windowGroups: true },
     permissions: { accessibility: "denied", screenRecording: "denied" },
     protocolVersion: computerUseHelperProtocolVersion,

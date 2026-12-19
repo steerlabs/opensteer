@@ -84,6 +84,7 @@
     "test:electron-menu-bar:run": "tsx scripts/test-electron-menu-bar.ts",
     "package:mac:contributor": "tsx scripts/package-contributor-macos.ts",
     "build:dictation-helper": "tsx scripts/build-dictation-helper.ts",
+    "build:apple-data-helper": "tsx scripts/build-apple-data-helper.ts",
     "build:passkeys-addon": "tsx scripts/build-passkeys-addon.ts",
     "build:iphone-bridge": "tsx scripts/build-iphone-bridge.ts",
     "test:chrome-native-host": "go -C chrome-native-host test ./...",

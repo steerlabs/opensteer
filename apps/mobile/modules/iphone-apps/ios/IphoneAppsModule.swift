@@ -245,7 +245,7 @@ public final class IphoneAppsModule: Module {
     ["revision": 0, "supported": false, "unsupportedReason": reason,
       "deviceName": UIDevice.current.name, "enrollment": nil, "connection": "none",
       "retryAt": nil, "issue": nil, "issueMessage": nil,
-      "permissions": Dictionary(uniqueKeysWithValues: InvokeRules.apps.map { ($0, "not-determined") }),
+      "permissions": Dictionary(uniqueKeysWithValues: PluginRules.apps.map { ($0, "not-determined") }),
       "locationAccuracy": nil,
       "working": 0]
   }

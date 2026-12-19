@@ -515,6 +515,49 @@ test.each(
   },
 );
 
+test("a step refused during reconciliation names the rule at admission", async () => {
+  const caller = await run("full-access");
+  const retryAdmitted = Promise.withResolvers<void>();
+  const ruleChanged = Promise.withResolvers<void>();
+  const authorize = authority.authorize.bind(authority);
+  const settings = authority.options.settings;
+  const read = settings.settings.bind(settings);
+  let checksStarted = 0;
+  vi.spyOn(authority, "authorize").mockImplementation(async (input, ...args) => {
+    if (!input.workflowRun) return authorize(input, ...args);
+    const check = ++checksStarted;
+    if (check === 3) {
+      // The first step reads Allow. Change only the plugin before it is admitted.
+      vi.spyOn(settings, "settings").mockImplementationOnce(async (ownerId) => {
+        const rows = await read(ownerId);
+        expect(rows.find((row) => row.pluginId === plugin)?.decision).toBe("allow");
+        await changeAccess("ask");
+        ruleChanged.resolve();
+        return rows;
+      });
+    }
+    const result = await authorize(input, ...args);
+    // Hold the first start in the queue until reconciliation admits another start.
+    // Let the first start reach the step while the second reply is still in flight.
+    if (check === 1) await deadline(retryAdmitted.promise, "The queued run was not reconciled");
+    if (check === 2) {
+      retryAdmitted.resolve();
+      await deadline(ruleChanged.promise, "The step did not read the plugin rule");
+    }
+    return result;
+  });
+
+  const answer = await send(caller, startCommand());
+  if (answer.status !== "done") throw new Error("The start asked");
+  const { runId } = z.object({ runId: z.string() }).parse(answer.result);
+  expect(await deadline(settled(runId), "Workflow still running")).toMatchObject({
+    status: "errored",
+    error: "approval",
+    failure: { message: expect.stringMatching(/asked first/) },
+  });
+  expect(await openRequests()).toEqual([]);
+});
+
 test.each(["ask", "refuse"] as const)(
   "%s skips a due schedule and refuses webhooks",
   async (decision) => {
@@ -914,4 +957,67 @@ test("a saved run with no starter is refused when the engine tries its next step
   if (answer.status !== "done") throw new Error("The start asked");
   const runId = z.object({ runId: z.string() }).parse(answer.result).runId;
   expect(await settled(runId)).toMatchObject(refused);
+});
+
+function setStarterMode(caller: RunCaller, accessMode: ThreadAccessMode) {
+  return store.updateThreadAccessMode({
+    threadId: caller.thread.id,
+    requestedBy: personal.userId,
+    accessMode,
+  });
+}
+
+test("a queued start refused during reconciliation stays refused when access returns", async () => {
+  const caller = await run("full-access");
+  // Hold the first dispatch until the reconciler checks the same queued run with narrower access.
+  const checked = Promise.withResolvers<void>();
+  const authorize = authority.authorize.bind(authority);
+  beforeFirstStep = () => setStarterMode(caller, "approval-required");
+  vi.spyOn(authority, "authorize").mockImplementation(async (input, ...args) => {
+    if (!input.workflowRun) return authorize(input, ...args);
+    const check = checks.length;
+    if (check === 1) await deadline(checked.promise, "The queued run was not reconciled");
+    const result = await authorize(input, ...args);
+    if (check === 2) checked.resolve();
+    return result;
+  });
+
+  const answer = await send(caller, startCommand());
+  if (answer.status !== "done") throw new Error("The start asked");
+  const { runId } = z.object({ runId: z.string() }).parse(answer.result);
+  await setStarterMode(caller, "full-access");
+  expect(await settled(runId)).toMatchObject(refused);
+  expect(await openRequests()).toEqual([]);
+});
+
+test("a late dispatch refusal leaves a running workflow alone", async () => {
+  const caller = await run("full-access");
+  // The first refusal is in flight when the retry admits the run and reaches its first step.
+  const restored = Promise.withResolvers<void>();
+  const running = Promise.withResolvers<void>();
+  const answered = Promise.withResolvers<void>();
+  const authorize = authority.authorize.bind(authority);
+  vi.spyOn(authority, "authorize").mockImplementation(async (input, ...args) => {
+    if (!input.workflowRun) return authorize(input, ...args);
+    const check = checks.length;
+    if (check === 1) {
+      await setStarterMode(caller, "approval-required");
+      const refusedStart = await authorize(input, ...args);
+      expect(refusedStart.allowed).toBe(false);
+      await setStarterMode(caller, "full-access");
+      restored.resolve();
+      await deadline(running.promise, "The retry did not reach the first step");
+      return refusedStart;
+    }
+    if (check === 2) await deadline(restored.promise, "Access was not restored");
+    if (check === 3) {
+      running.resolve();
+      await deadline(answered.promise, "The original start did not return");
+    }
+    return authorize(input, ...args);
+  });
+  const answer = await send(caller, startCommand()).finally(() => answered.resolve());
+  if (answer.status !== "done") throw new Error("The start asked");
+  const { runId } = z.object({ runId: z.string() }).parse(answer.result);
+  expect(await settled(runId)).toMatchObject({ status: "complete", output: "first second" });
 });

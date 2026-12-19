@@ -1,6 +1,6 @@
 import type { EngineAccountMetadata } from "./engine-protocol.js";
 import type { Blocked } from "@opensteer/core";
-import { accessRequestCall } from "@opensteer/agent-tools/tools";
+import { accessRequestCall } from "@opensteer/agent-tools/access";
 
 export function pluginTargetBlocked(input: {
   id: string;

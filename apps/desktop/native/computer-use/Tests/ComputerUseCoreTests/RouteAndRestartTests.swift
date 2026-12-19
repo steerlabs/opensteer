@@ -89,12 +89,12 @@ final class RestartDecisionTests: XCTestCase {
   func testNoPendingGrantMeansStay() {
     XCTAssertEqual(
       HelperRuntime.restartDecision(
-        grantPending: false, sessionActive: false, appCallsInFlight: false),
+        grantPending: false, sessionActive: false),
       .stay
     )
     XCTAssertEqual(
       HelperRuntime.restartDecision(
-        grantPending: false, sessionActive: true, appCallsInFlight: false),
+        grantPending: false, sessionActive: true),
       .stay
     )
   }
@@ -102,25 +102,15 @@ final class RestartDecisionTests: XCTestCase {
   func testAPendingGrantWithNoSessionRestartsEvenWithAConnectionOpen() {
     XCTAssertEqual(
       HelperRuntime.restartDecision(
-        grantPending: true, sessionActive: false, appCallsInFlight: false),
+        grantPending: true, sessionActive: false),
       .restart
-    )
-  }
-
-  /// A Calendar or Reminders change still running would be cut off, and the
-  /// Run told only that it may or may not have happened.
-  func testAnAppCallInFlightHoldsTheRestartBack() {
-    XCTAssertEqual(
-      HelperRuntime.restartDecision(
-        grantPending: true, sessionActive: false, appCallsInFlight: true),
-      .stay
     )
   }
 
   func testALiveSessionHoldsTheRestartBack() {
     XCTAssertEqual(
       HelperRuntime.restartDecision(
-        grantPending: true, sessionActive: true, appCallsInFlight: false),
+        grantPending: true, sessionActive: true),
       .stay
     )
   }
@@ -128,8 +118,7 @@ final class RestartDecisionTests: XCTestCase {
   func testPendingLockedUseOpenOrRelockHoldsTheRestartBack() {
     XCTAssertEqual(
       HelperRuntime.restartDecision(
-        grantPending: true, sessionActive: false, lockedLifecycleActive: true,
-        appCallsInFlight: false),
+        grantPending: true, sessionActive: false, lockedLifecycleActive: true),
       .stay
     )
   }

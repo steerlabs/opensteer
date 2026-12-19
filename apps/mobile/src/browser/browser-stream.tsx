@@ -62,6 +62,10 @@ export interface BrowserStreamProps {
    * last picture, so it shows again at once without asking the Host anew.
    */
   readonly held?: boolean;
+  readonly controller?: Pick<
+    HostClient,
+    "retainBrowserWatch" | "retainBrowserViewer" | "sendBrowserCommand"
+  >;
   readonly hostClient: Pick<
     HostClient,
     | "browserPresentationDeadline"
@@ -141,6 +145,7 @@ function BrowserStreamView({
   active: requestedActive,
   stalePulse = 0,
   hostClient,
+  controller = hostClient,
   label,
   onPageSize,
   onPicture,
@@ -280,9 +285,9 @@ function BrowserStreamView({
     if (!active) return;
     try {
       const release = interactive
-        ? hostClient.retainBrowserViewer(session.id, tabId, { selected: true })
+        ? controller.retainBrowserViewer(session.id, tabId, { selected: true })
         : awake
-          ? hostClient.retainBrowserWatch(session.id, tabId)
+          ? controller.retainBrowserWatch(session.id, tabId)
           : undefined;
       setLeaseError(null);
       return release;
@@ -290,7 +295,7 @@ function BrowserStreamView({
       setLeaseError("This page can’t be shown.");
       return;
     }
-  }, [active, attempt, awake, hostClient, interactive, session.id, tabId]);
+  }, [active, attempt, awake, controller, interactive, session.id, tabId]);
   // Held apart from the picture, so the picture coming and going reuses this socket. Off screen
   // it is still a viewer to the Home, which keeps the browser awake for it, so once nobody has
   // seen the page for the grace the hold keeps only the page, with no socket. The new hold is
@@ -302,7 +307,7 @@ function BrowserStreamView({
     keptHold.current = null;
     if (kept)
       try {
-        keptHold.current = hostClient.retainBrowserViewer(
+        keptHold.current = controller.retainBrowserViewer(
           session.id,
           tabId,
           seenRecently ? {} : { connect: false },
@@ -311,7 +316,7 @@ function BrowserStreamView({
         // Past the client's bound: the page reconnects when it is shown again.
       }
     previous?.();
-  }, [hostClient, kept, seenRecently, session.id, tabId]);
+  }, [controller, kept, seenRecently, session.id, tabId]);
   useEffect(
     () => () => {
       keptHold.current?.();
@@ -429,11 +434,11 @@ function BrowserStreamView({
     cursorSequence.current++;
     setPointerCursor("auto");
     if (frames.cursor && tabId)
-      submitBrowserCommand(hostClient, session.id, {
+      submitBrowserCommand(controller, session.id, {
         type: "cursor.reset",
         surfaceId: BrowserSurfaceIdSchema.parse(tabId),
       });
-  }, [frames.cursor, hostClient, session.id, tabId]);
+  }, [frames.cursor, controller, session.id, tabId]);
   const contactVisible = useSharedValue(0);
   const contactX = useSharedValue(0);
   const contactY = useSharedValue(0);
@@ -464,7 +469,7 @@ function BrowserStreamView({
     readonly zoom: number;
   } | null>(null);
   const touchGesture = useMemo(() => {
-    const send = (command: BrowserCommand) => submitBrowserCommand(hostClient, session.id, command);
+    const send = (command: BrowserCommand) => submitBrowserCommand(controller, session.id, command);
     return createBrowserTouchGesture<NonNullable<ReturnType<typeof mobileBrowserPoint>>>({
       platform: Platform.OS === "android" ? "android" : "ios",
       usable: pointerUsable,
@@ -480,7 +485,7 @@ function BrowserStreamView({
       onScroll: () => input.current.onScroll?.(),
       onTravel: (dy) => input.current.onTravel?.(dy),
     });
-  }, [hostClient, session.id, pointerUsable, resetCursor, setContact]);
+  }, [controller, session.id, pointerUsable, resetCursor, setContact]);
   const trackContacts = useCallback(
     (count: number) => {
       touchContacts.current = count;
@@ -823,7 +828,7 @@ function BrowserStreamView({
               cursorFrame.current = null;
               const point = hoverPoint.current;
               if (point)
-                submitBrowserCommand(hostClient, session.id, {
+                submitBrowserCommand(controller, session.id, {
                   ...point,
                   type: "input.pointer",
                   action: "move",
@@ -841,7 +846,7 @@ function BrowserStreamView({
               touchContacts.current === 0 &&
               pointerUsable()
             )
-              submitBrowserCommand(hostClient, session.id, {
+              submitBrowserCommand(controller, session.id, {
                 ...point,
                 type: "input.pointer",
                 action: "leave",

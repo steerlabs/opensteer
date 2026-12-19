@@ -474,7 +474,7 @@ export function computerUseV12WireFixture() {
       note: "Binary H.264/JPEG records of @opensteer/media/wire, unchanged from protocol 11.",
     },
     transports: {
-      macos: "Unix socket of the signed Swift helper, protocol 11, adapted to v12 by Desktop",
+      macos: "Unix socket of the signed Swift helper, its own protocol, adapted to v12 by Desktop",
       windows: "\\\\.\\pipe\\opensteer-computer-use-<hash>, per-user, protocol 12",
       linux: "$XDG_RUNTIME_DIR/opensteer/computer-use.sock, protocol 12",
     },

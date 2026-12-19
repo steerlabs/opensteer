@@ -12,10 +12,11 @@ import LockedUseCore
 /// `session.open` and `hello` answer at once while an app is not answering.
 @MainActor
 public final class HelperRuntime {
-  public nonisolated static let protocolVersion = 11
-  /// Protocol 11 adds `helper.exit`, which the desktop sends as it quits. The
-  /// app and its helper are one release, so no earlier protocol is served.
-  public nonisolated static let minProtocolVersion = 11
+  public nonisolated static let protocolVersion = 13
+  /// Protocol 13 leaves Contacts, Calendar, Reminders, Messages and iMessage
+  /// to `Opensteer Apple Data` (12 is the Windows and Linux drivers' number).
+  /// The app and its helper are one release, so no earlier protocol is served.
+  public nonisolated static let minProtocolVersion = 13
   /// No session and no connection for this long and the helper quits; the
   /// desktop relaunches it on demand.
   static let processIdleTimeout: TimeInterval = 15 * 60
@@ -30,17 +31,13 @@ public final class HelperRuntime {
   /// and `act` coherent. Opening and ending a session are bookkeeping that the
   /// person's `Stop`, and the Host's own close, must not wait behind, and
   /// passive permission reads keep the desktop's health checks alive while a
-  /// batch runs. The data plane never touches an app's interface: each app it
-  /// serves is its own lane (`DataProvider`), so a contact search never waits
-  /// behind an observation, nor one app behind another. `hello` is answered on
-  /// the connection itself, before any of these.
+  /// batch runs. `hello` is answered on the connection itself, before any of
+  /// these.
   nonisolated static let outOfBandMethods: Set<String> = [
     "display.resolve", "display.start", "display.demand", "display.refresh", "display.stop",
     "display.attach", "display.input-reset", "display.input",
     "view.open", "view.activate", "view.renew", "view.close",
     "permissions.get", "point.pick", "session.open", "session.close", "helper.exit",
-    "data.status", "data.request", "data.invoke",
-    "imessage.account", "imessage.poll", "imessage.send",
   ]
 
   /// Apps one session may hold on one Mac (`computerUseMaxSessionApps`).
@@ -213,10 +210,6 @@ public final class HelperRuntime {
   var hasRunningVideoTicker: Bool { videoTicker != nil }
   var isVideoInitialized: Bool { videoStorage != nil }
   private var sleepObservers: [any NSObjectProtocol] = []
-  private let dataPlane: DataPlane
-  private let imessage: IMessageChannel
-  /// `data.invoke` calls under way, which a pending restart waits for.
-  private var appCallsInFlight = 0
   /// Calls answered outside the serial lane and still running, which an exit
   /// waits for as it does the lane.
   private var outOfBandInFlight = 0
@@ -246,12 +239,11 @@ public final class HelperRuntime {
 
   public convenience init(
     helperVersion: String, peerRequirement: PeerRequirementMode,
-    catalog: AppCatalog = AppCatalog(), dataPlane: DataPlane = .standard(),
-    imessage: IMessageChannel = .standard()
+    catalog: AppCatalog = AppCatalog()
   ) {
     self.init(
       helperVersion: helperVersion, peerRequirement: peerRequirement,
-      catalog: catalog, dataPlane: dataPlane, imessage: imessage,
+      catalog: catalog,
       permissions: { Permissions.current() },
       appRunning: { AppProcess.anyInstanceRunning(bundleId: $0, path: $1) },
       lockedUse: LockedUseRuntime.current())
@@ -261,8 +253,6 @@ public final class HelperRuntime {
     helperVersion: String,
     peerRequirement: PeerRequirementMode,
     catalog: AppCatalog = AppCatalog(),
-    dataPlane: DataPlane = .standard(),
-    imessage: IMessageChannel = .standard(),
     permissions: @escaping @Sendable () -> PermissionsState,
     appRunning: @escaping @Sendable (String, String) -> Bool = {
       AppProcess.anyInstanceRunning(bundleId: $0, path: $1)
@@ -282,8 +272,6 @@ public final class HelperRuntime {
     self.helperVersion = helperVersion
     self.peerRequirement = peerRequirement
     self.catalog = catalog
-    self.dataPlane = dataPlane
-    self.imessage = imessage
     self.lockedUse = lockedUse
     self.lockedUseAvailableState = Locked(lockedUse?.initialAvailable ?? false)
   }
@@ -293,17 +281,6 @@ public final class HelperRuntime {
   public func start(socketURL: URL = HelperPaths.socket) throws {
     _ = PrivateAPI.windowGroupsAvailable
     lastPermissions = permissions()
-    // Full Disk Access switched on after launch reaches this process only
-    // from its next launch, so the helper restarts once nothing is under way.
-    let runtime = self
-    Task {
-      await FullDiskAccessGrant.shared.whenGrantedAfterLaunch {
-        Task { @MainActor in
-          runtime.restartForGrant(
-            "Full Disk Access was granted; restarting so reads can see it.")
-        }
-      }
-    }
     let overlay = OverlayController(onStop: { [weak self] key in self?.stopFromOverlay(app: key) })
     self.overlay = overlay
     // The chips follow the windows they sit on.
@@ -900,60 +877,6 @@ public final class HelperRuntime {
     case "session.act":
       let params = try envelope.decodeParams(Wire.ActParams.self, method: method)
       return try await act(params: params, connection: connection, budget: budget)
-    case "data.status":
-      return Wire.DataStatusResult(grants: await dataPlane.grantReader.current())
-    case "data.request":
-      let params = try envelope.decodeParams(Wire.DataRequestParams.self, method: method)
-      // A question on the person's screen is work under way: a restart for a
-      // grant waits for it rather than taking it down.
-      appCallsInFlight += 1
-      defer {
-        appCallsInFlight -= 1
-        if exitRequested { DispatchQueue.main.async { [weak self] in self?.exitIfUnused() } }
-        if quitOnceIdleReason != nil {
-          DispatchQueue.main.async { [weak self] in self?.restartIfGrantPending() }
-        }
-      }
-      let grants = await dataPlane.grantReader.request(params.grant)
-      // Nobody can ask for Full Disk Access; asking means the person may have
-      // switched it on. A process that still cannot read has a fresh one look,
-      // whatever the child probe said.
-      if params.grant == .fullDiskAccess, grants.fullDiskAccess != .granted {
-        restartForGrant("Checking Full Disk Access again in a fresh process.")
-      }
-      return Wire.DataStatusResult(grants: grants)
-    case "data.invoke":
-      let params = try envelope.decodeParams(Wire.DataInvokeParams.self, method: method)
-      appCallsInFlight += 1
-      defer {
-        appCallsInFlight -= 1
-        if exitRequested { DispatchQueue.main.async { [weak self] in self?.exitIfUnused() } }
-        if quitOnceIdleReason != nil {
-          // After this call's answer has been written.
-          DispatchQueue.main.async { [weak self] in self?.restartIfGrantPending() }
-        }
-      }
-      return Wire.DataInvokeResult(value: try await dataPlane.invoke(params, budget: budget))
-    case "imessage.account":
-      return try await imessage.account()
-    case "imessage.poll":
-      let params = try envelope.decodeParams(Wire.IMessagePollParams.self, method: method)
-      return try await imessage.poll(
-        owner: params.owner, accountId: params.accountId, after: params.after,
-        limit: params.limit)
-    case "imessage.send":
-      let params = try envelope.decodeParams(Wire.IMessageSendParams.self, method: method)
-      appCallsInFlight += 1
-      defer {
-        appCallsInFlight -= 1
-        if exitRequested { DispatchQueue.main.async { [weak self] in self?.exitIfUnused() } }
-        if quitOnceIdleReason != nil {
-          DispatchQueue.main.async { [weak self] in self?.restartIfGrantPending() }
-        }
-      }
-      return try await imessage.send(
-        owner: params.owner, accountId: params.accountId, key: params.key, to: params.to,
-        text: params.text, budget: budget)
     default:
       throw HelperError(.unsupported, "This helper has no \(method).")
     }
@@ -1013,38 +936,25 @@ public final class HelperRuntime {
   /// helper that was running when the person granted it can never capture; the
   /// desktop relaunches it and the person sees nothing. Work under way is the
   /// only reason to wait — a live session, which it would be rude to leave
-  /// mid-batch, and an app call, whose change would be left unknown — and an
-  /// open connection is not, because the desktop always has one.
+  /// mid-batch — and an open connection is not, because the desktop always has
+  /// one.
   public enum RestartDecision: Equatable, Sendable {
     case stay
     case restart
   }
 
   public nonisolated static func restartDecision(
-    grantPending: Bool, sessionActive: Bool, lockedLifecycleActive: Bool = false,
-    appCallsInFlight: Bool
+    grantPending: Bool, sessionActive: Bool, lockedLifecycleActive: Bool = false
   ) -> RestartDecision {
-    grantPending && !sessionActive && !lockedLifecycleActive && !appCallsInFlight
+    grantPending && !sessionActive && !lockedLifecycleActive
       ? .restart : .stay
-  }
-
-  /// A grant this process can only use after a restart: the restart waits for
-  /// whatever is under way, as Screen Recording's does.
-  private func restartForGrant(_ reason: String) {
-    if quitOnceIdleReason == nil { quitOnceIdleReason = reason }
-    Log.permissions.notice("\(reason, privacy: .public)")
-    // After the answer to the request that found it has been written.
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-      self?.restartIfGrantPending()
-    }
   }
 
   private func restartIfGrantPending() {
     guard let reason = quitOnceIdleReason,
       Self.restartDecision(
         grantPending: true, sessionActive: !registry.sessions.isEmpty,
-        lockedLifecycleActive: !pendingSessionOpens.isEmpty || !lockedSessionCleanups.isEmpty,
-        appCallsInFlight: appCallsInFlight > 0) == .restart
+        lockedLifecycleActive: !pendingSessionOpens.isEmpty || !lockedSessionCleanups.isEmpty) == .restart
     else { return }
     Log.lifecycle.notice("Quitting: \(reason, privacy: .public)")
     // Every connection is closed first so the desktop sees the socket go and
@@ -1099,14 +1009,14 @@ public final class HelperRuntime {
     return Wire.HelperExitResult(exiting: true)
   }
 
-  /// Exits once an app call under way has ended and the serial lane has run
+  /// Exits once the calls under way have ended and the serial lane has run
   /// out: closing the sessions cancelled that work between actions, and the
   /// action in hand finishes rather than being cut off by the process ending.
   func exitIfUnused() {
     guard exitRequested, !exiting, connections.isEmpty, registry.sessions.isEmpty,
       pendingSessionOpens.isEmpty,
       lockedSessionCleanups.isEmpty,
-      appCallsInFlight == 0, outOfBandInFlight == 0, ownerAttachments.isEmpty
+      outOfBandInFlight == 0, ownerAttachments.isEmpty
     else { return }
     let runtime = self
     executor.enqueue {
@@ -1114,7 +1024,6 @@ public final class HelperRuntime {
         guard runtime.exitRequested, !runtime.exiting, runtime.connections.isEmpty,
           runtime.registry.sessions.isEmpty, runtime.lockedSessionCleanups.isEmpty,
           runtime.pendingSessionOpens.isEmpty,
-          runtime.appCallsInFlight == 0,
           runtime.outOfBandInFlight == 0, runtime.ownerAttachments.isEmpty
         else { return }
         runtime.exiting = true

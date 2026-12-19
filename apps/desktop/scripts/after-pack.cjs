@@ -90,6 +90,9 @@ async function verifyPackagedDesktopContents(context) {
     verifyHelperBundleRelease(resources, "dictation", "Opensteer Dictation.app", {
       executableSha256: join("Contents", "MacOS", "Opensteer Dictation"),
     });
+    verifyHelperBundleRelease(resources, "apple-data", "Opensteer Apple Data.app", {
+      executableSha256: join("Contents", "MacOS", "Opensteer Apple Data"),
+    });
     verifyHelperBundleRelease(resources, "passwords", "Opensteer Passwords.app", {
       executableSha256: join("Contents", "MacOS", "Opensteer Passwords"),
       workerSha256: join("Contents", "Helpers", "Opensteer Passwords Import"),

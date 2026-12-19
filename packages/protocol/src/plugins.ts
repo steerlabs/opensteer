@@ -150,8 +150,26 @@ export const PluginAccountReadinessSchema = z.enum([
  * its computer is not connected.
  */
 export const PluginServerSummaryViewSchema = z.object({
+  // Kept for 0.1.998: mobile requires computerId and state, plus desiredState and lastError on detail.
   computerId: RunnerIdSchema.nullable(),
   state: AppStateSchema,
+  /**
+   * Whether the server can run on several computers at once, and each computer it is on. A Home
+   * from before `plugin-installations-v1` sends neither, and reads as on no computer the app can
+   * manage until it updates.
+   */
+  multiple: z.boolean().default(false),
+  installations: z
+    .array(
+      z.object({
+        deviceId: DeviceIdSchema,
+        state: AppStateSchema,
+        desiredState: z.enum(["running", "stopped"]),
+        lastError: z.string().nullable(),
+        version: z.number().int().positive(),
+      }),
+    )
+    .default([]),
 });
 export type PluginServerSummaryView = z.infer<typeof PluginServerSummaryViewSchema>;
 
@@ -654,7 +672,7 @@ export const pluginReads = {
   },
   /** What the plugin's server part declares as secrets, and which have values; never a value. */
   "plugins.server.secrets.list": {
-    input: z.strictObject({ pluginId: PluginIdSchema }),
+    input: z.strictObject({ pluginId: PluginIdSchema, deviceId: DeviceIdSchema.optional() }),
     output: z.object({
       secrets: z.array(PluginServerSecretViewSchema).max(localMcpMaxSecrets),
     }),
@@ -768,6 +786,10 @@ const pluginPublishParts = z
         z.strictObject({
           ...serverPlacement,
           kind: z.literal("launch"),
+          platforms: z
+            .array(z.enum(["macos", "windows", "linux"]))
+            .min(1)
+            .optional(),
           source: pluginSourcePath.optional(),
           launch: LocalMcpLaunchSchema.options[0]
             .omit({ pluginId: true, packageDigest: true, type: true })
@@ -776,6 +798,10 @@ const pluginPublishParts = z
         z.strictObject({
           ...serverPlacement,
           kind: z.literal("attach"),
+          platforms: z
+            .array(z.enum(["macos", "windows", "linux"]))
+            .min(1)
+            .optional(),
           url: LocalMcpLaunchSchema.options[1].shape.url,
         }),
       ])
@@ -867,25 +893,33 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("plugins.server.secrets.set"),
     idempotencyKey,
+    deviceId: DeviceIdSchema.optional(),
     pluginId: PluginIdSchema,
     secrets: LocalMcpSecretValuesSchema,
   }),
   z.strictObject({
     type: z.literal("plugins.server.start"),
     idempotencyKey,
+    deviceId: DeviceIdSchema.optional(),
     pluginId: PluginIdSchema,
   }),
   z.strictObject({
     type: z.literal("plugins.server.stop"),
     idempotencyKey,
+    deviceId: DeviceIdSchema.optional(),
     pluginId: PluginIdSchema,
   }),
   z.strictObject({
-    type: z.literal("plugins.server.place"),
+    type: z.literal("plugins.server.install"),
     idempotencyKey,
     pluginId: PluginIdSchema,
-    version: z.number().int().positive(),
-    targetDeviceId: DeviceIdSchema,
+    deviceId: DeviceIdSchema,
+  }),
+  z.strictObject({
+    type: z.literal("plugins.server.uninstall"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+    deviceId: DeviceIdSchema,
   }),
   AppHostedExecSchema.extend({
     type: z.literal("plugins.hosted.exec"),
@@ -1097,7 +1131,8 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("plugins.server.secrets.set") }),
   z.object({ type: z.literal("plugins.server.start") }),
   z.object({ type: z.literal("plugins.server.stop") }),
-  z.object({ type: z.literal("plugins.server.place"), version: z.number().int().positive() }),
+  z.object({ type: z.literal("plugins.server.install"), version: z.number().int().positive() }),
+  z.object({ type: z.literal("plugins.server.uninstall") }),
   AppHostedExecResultSchema.extend({ type: z.literal("plugins.hosted.exec") }),
   z.object({
     type: z.literal("plugins.hosted.inspect"),

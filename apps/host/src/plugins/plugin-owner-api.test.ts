@@ -321,9 +321,11 @@ function setup(
         sandbox: true,
         pages: false,
         server: false,
+        serverKind: null,
         transportId: null,
         pageSource: null,
         placement: null,
+        installations: [],
         pageComputerId: null,
         hosted: null,
         shared: false,
@@ -414,9 +416,11 @@ function setup(
     install: vi.fn(async () => ({ status: "installed" as const, pluginId: "new" })),
     activate: vi.fn(async () => undefined),
     remove: vi.fn(async () => undefined),
-    place: vi.fn(),
   };
   const server = {
+    install: vi.fn(async () => ({ version: 2 })),
+    uninstall: vi.fn(async () => undefined),
+    selectInstallation: vi.fn(async (_owner: string, id: string) => id),
     start: vi.fn(async () => undefined),
     stop: vi.fn(async () => undefined),
     secrets: { list: vi.fn(async () => []), set: vi.fn(async () => undefined) },
@@ -494,6 +498,16 @@ it("hands every change to a plugin's parts to the publisher and the server part,
       { type: "plugins.publish", idempotencyKey: "publish-local", name: "Local app", parts },
     ],
   ]);
+  await expect(
+    run(api, { type: "plugins.server.install", pluginId, deviceId }, "install"),
+  ).resolves.toEqual({ type: "plugins.server.install", version: 2 });
+  expect(server.install).toHaveBeenCalledWith(
+    expect.objectContaining({ ...person, pluginId, deviceId }),
+  );
+  await run(api, { type: "plugins.server.uninstall", pluginId, deviceId }, "uninstall");
+  expect(server.uninstall).toHaveBeenCalledWith(
+    expect.objectContaining({ ...person, pluginId, deviceId }),
+  );
   await run(api, { type: "plugins.server.start", pluginId }, "start");
   await run(api, { type: "plugins.server.stop", pluginId }, "stop");
   await run(api, { type: "plugins.version.activate", pluginId, version: 1 }, "activate");
@@ -501,11 +515,13 @@ it("hands every change to a plugin's parts to the publisher and the server part,
   expect(server.start).toHaveBeenCalledWith({
     ...person,
     command: { type: "plugins.server.start", idempotencyKey: "start", pluginId },
+    installationId: pluginId,
     pluginId,
   });
   expect(server.stop).toHaveBeenCalledWith({
     ...person,
     command: { type: "plugins.server.stop", idempotencyKey: "stop", pluginId },
+    installationId: pluginId,
     pluginId,
   });
   expect(publisher.activate).toHaveBeenCalledWith(person, {
@@ -1384,10 +1400,11 @@ describe("one catalogue for every plugin", () => {
       truncated: false,
     });
     expect(hosting.logs).toHaveBeenCalledWith(ownerId, pluginId);
+    const deviceId = createId("device");
     const secrets = await api
       .reads()
-      ["plugins.server.secrets.list"]({ pluginId }, context(ownerId));
+      ["plugins.server.secrets.list"]({ pluginId, deviceId }, context(ownerId));
     expect(secrets.ok && secrets.data).toEqual({ secrets: [] });
-    expect(server.secrets.list).toHaveBeenCalledWith(ownerId, pluginId);
+    expect(server.secrets.list).toHaveBeenCalledWith(ownerId, pluginId, deviceId);
   });
 });

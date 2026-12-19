@@ -8,6 +8,8 @@
     ".": "./src/index.ts",
     "./outputs": "./src/tools/outputs.ts",
     "./discover": "./src/tools/discover.ts",
+    "./access": "./src/tools/access.ts",
+    "./plugin-resources": "./src/tools/plugin-resources.ts",
     "./tools": "./src/tools/index.ts"
   },
   "scripts": {

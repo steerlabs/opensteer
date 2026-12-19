@@ -175,35 +175,28 @@ async function verifySignedDesktopContents(context) {
   ]) {
     run("/usr/bin/codesign", ["--verify", "--strict", "--verbose=2", signedPath]);
   }
+  verifyGrantHelper(appPath, {
+    entitlements: ["com.apple.security.device.audio-input"],
+    folder: "dictation",
+    identifier: "com.opensteer.dictation",
+    name: "Opensteer Dictation",
+  });
+  verifyGrantHelper(appPath, {
+    entitlements: [
+      "com.apple.security.automation.apple-events",
+      "com.apple.security.personal-information.addressbook",
+      "com.apple.security.personal-information.calendars",
+    ],
+    folder: "apple-data",
+    identifier: "com.opensteer.data",
+    name: "Opensteer Apple Data",
+  });
+  // Screen control takes no entitlement: the Mac's app data is another helper's.
+  if (Object.keys(signedEntitlements(computerUseAppPath)).length > 0) {
+    throw new Error("Opensteer Computer Use must carry no entitlement.");
+  }
   // The broker's worker must stay in its sandbox: that entitlement and
   // nothing else, in every build.
-  const dictationApp = join(
-    appPath,
-    "Contents",
-    "Resources",
-    "dictation",
-    "Opensteer Dictation.app",
-  );
-  run("/usr/bin/codesign", ["--verify", "--strict", "--verbose=2", dictationApp]);
-  const dictationEntitlements = signedEntitlements(dictationApp);
-  if (
-    JSON.stringify(dictationEntitlements) !==
-    JSON.stringify({ "com.apple.security.device.audio-input": true })
-  ) {
-    throw new Error("Opensteer Dictation must carry only the audio-input entitlement.");
-  }
-  if (isDesktopRelease()) {
-    const detail = run("/usr/bin/codesign", ["-dv", "--verbose=4", dictationApp], true);
-    const lines = detail.split(/\r?\n/u);
-    if (
-      !lines.includes("Identifier=com.opensteer.dictation") ||
-      !lines.includes(`TeamIdentifier=${required("OPENSTEER_APPLE_TEAM_ID")}`) ||
-      !/^Authority=Developer ID Application:/mu.test(detail) ||
-      !detail.includes("runtime")
-    ) {
-      throw new Error("Opensteer Dictation has an invalid release identity or runtime.");
-    }
-  }
   const workerEntitlements = signedEntitlements(passwordsWorkerPath);
   if (
     JSON.stringify(Object.keys(workerEntitlements)) !==
@@ -375,6 +368,31 @@ function verifyReleasePasswordsBroker(appPath, workerPath, teamId) {
     JSON.stringify(entitlements["keychain-access-groups"]) !== JSON.stringify([group])
   ) {
     throw new Error("Opensteer Passwords must claim exactly its own keychain group.");
+  }
+}
+
+/** A helper app that holds macOS grants: exactly its entitlements, and its release identity. */
+function verifyGrantHelper(appPath, helper) {
+  const bundle = join(appPath, "Contents", "Resources", helper.folder, `${helper.name}.app`);
+  run("/usr/bin/codesign", ["--verify", "--strict", "--verbose=2", bundle]);
+  const actual = signedEntitlements(bundle);
+  if (
+    JSON.stringify(Object.keys(actual).sort()) !==
+      JSON.stringify([...helper.entitlements].sort()) ||
+    !Object.values(actual).every((value) => value === true)
+  ) {
+    throw new Error(`${helper.name} must carry only ${helper.entitlements.join(", ")}.`);
+  }
+  if (!isDesktopRelease()) return;
+  const detail = run("/usr/bin/codesign", ["-dv", "--verbose=4", bundle], true);
+  const lines = detail.split(/\r?\n/u);
+  if (
+    !lines.includes(`Identifier=${helper.identifier}`) ||
+    !lines.includes(`TeamIdentifier=${required("OPENSTEER_APPLE_TEAM_ID")}`) ||
+    !/^Authority=Developer ID Application:/mu.test(detail) ||
+    !detail.includes("runtime")
+  ) {
+    throw new Error(`${helper.name} has an invalid release identity or runtime.`);
   }
 }
 

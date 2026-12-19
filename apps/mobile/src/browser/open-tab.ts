@@ -1,4 +1,4 @@
-import type { HostClient } from "@opensteer/client/host";
+import { workspaceBrowsers, type HostClient } from "@opensteer/client/host";
 import type { TabId, TabTarget } from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
@@ -78,7 +78,7 @@ export async function openMobileTab(input: {
       target,
       input.localMachineId === undefined ? undefined : { localMachineId: input.localMachineId },
     );
-    tab = await input.hostClient.openTab(target);
+    tab = await workspaceBrowsers(input.hostClient).forTarget(target).openTab(target);
   } catch (error) {
     const pending = opening();
     if (!pending) return;

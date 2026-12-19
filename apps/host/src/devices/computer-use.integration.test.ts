@@ -158,7 +158,6 @@ integration.sequential("Host computer-use approval transactions", () => {
         attached: () => true,
         machinesFor: () => [],
         withRunnerAdmission: async (_runner, action) => action(),
-        send: vi.fn(),
       },
       computerUse,
       definitions: [definition],

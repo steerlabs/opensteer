@@ -1,6 +1,6 @@
 import type { Result } from "@effect/sql-pg/PgConnection";
 import type { DatabaseSchema } from "@opensteer/database";
-import { collectPersonalCommits, type PersonalCommit } from "@opensteer/database/personal-mutation";
+import type { PersonalCommit } from "@opensteer/database/personal-mutation";
 import { Context, Effect, Option } from "effect";
 import type { SqlClient } from "effect/sql";
 import {
@@ -13,6 +13,45 @@ import {
   type DatabaseConnection,
   type Driver,
 } from "kysely";
+
+const importStores = () => import("@opensteer/database/plugin-engine-stores");
+type HomeStores = Awaited<ReturnType<typeof importStores>>;
+
+// Both background preparation and transactions observe the same promise. Report
+// rejection once, even if the only caller is a page repair that ignores failures.
+export function homeStoreLoader(report: (phase: string, detail: string) => void) {
+  let pending: Promise<HomeStores> | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const load = () => {
+    if (!pending) {
+      clearTimeout(timer);
+      pending = importStores();
+      void pending.catch(() =>
+        report("home-store-load", "The plugin engine could not load the Home stores."),
+      );
+    }
+    return pending;
+  };
+  return {
+    load,
+    // Leave room for the call that follows tool resolution. A transaction can
+    // still start loading immediately, even while a request is active.
+    setIdle(idle: boolean) {
+      if (pending) return;
+      clearTimeout(timer);
+      if (idle) timer = setTimeout(() => void load(), 100).unref();
+    },
+  };
+}
+
+export const HomeStoreLoader = Context.Reference<typeof importStores>(
+  "opensteer/plugin-engine/HomeStoreLoader",
+  { defaultValue: () => importStores },
+);
+
+export const loadHomeStores = Effect.flatMap(HomeStoreLoader, (load) =>
+  Effect.tryPromise({ try: load, catch: (error) => error }),
+);
 
 /**
  * Where the Home's commit notices from an engine transaction go once it commits: to the Host,
@@ -34,12 +73,13 @@ export const HomeCommits = Context.Reference<(commits: readonly PersonalCommit[]
  */
 export function engineHomeTransaction<A>(
   sql: SqlClient.SqlClient,
-  use: (database: Kysely<DatabaseSchema>) => Promise<A>,
+  use: (database: Kysely<DatabaseSchema>, stores: HomeStores) => Promise<A>,
 ) {
   return Effect.gen(function* () {
     const active = yield* Effect.serviceOption(sql.transactionService);
     if (Option.isNone(active))
       return yield* Effect.die(new Error("Plugin activation needs a transaction"));
+    const stores = yield* loadHomeStores;
     const [engine] = active.value;
     yield* engine.execute("set local search_path = plugin_engine, public", [], undefined);
     const connection: DatabaseConnection = {
@@ -83,8 +123,11 @@ export function engineHomeTransaction<A>(
       },
       plugins: [new CamelCasePlugin({ maintainNestedObjectKeys: true })],
     });
-    const commits = collectPersonalCommits(database);
-    const result = yield* Effect.tryPromise({ try: () => use(database), catch: (error) => error });
+    const commits = stores.collectPersonalCommits(database);
+    const result = yield* Effect.tryPromise({
+      try: () => use(database, stores),
+      catch: (error) => error,
+    });
     const committed = commits.take();
     if (committed.length) {
       const deliver = yield* HomeCommits;

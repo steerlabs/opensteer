@@ -4,9 +4,14 @@ import { z } from "zod";
 import { defineAgentTool } from "../registry.js";
 import { opensteer_command } from "./commands.js";
 import { directInput, directOutput } from "./tabs.js";
+import {
+  id,
+  json,
+  plugin_resources,
+  opensteer_plugin_resource_update,
+} from "./plugin-resources.js";
+export { plugin_resources, opensteer_plugin_resource_update } from "./plugin-resources.js";
 
-const id = z.string().min(1).max(256);
-const json = z.json();
 const object = z.record(z.string(), json);
 const searchInput = z.strictObject({
   query: z.string().max(2000).optional(),
@@ -144,6 +149,17 @@ const installedPlugin = z.object({
       computerId: z.string().nullable(),
       state: z.string(),
       localUrl: z.string().optional(),
+      multiple: z.boolean(),
+      installations: z.array(
+        z.object({
+          deviceId: id,
+          providerId: id.optional(),
+          state: z.string(),
+          desiredState: z.enum(["running", "stopped"]),
+          lastError: z.string().nullable(),
+          version: versionNumber,
+        }),
+      ),
     })
     .nullable(),
   versions: z.array(z.object({ version: versionNumber, active: z.boolean() })),
@@ -158,7 +174,7 @@ export const opensteer_plugin_list = defineAgentTool({
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions. For plugins.access.set, copy accountAccess (null allows all) to expectedAccountAccess and preserve unrelated entries. The person selects hidden accounts in Plugins. links[].access shows effective access. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. When details say load on use, use plugin_describe to check a tool's readiness. With a selected grant, links omit identities and servers show state only. With Home-wide access a server includes its computer and a page server its localUrl.",
+    "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions. For plugins.access.set, copy accountAccess (null allows all) to expectedAccountAccess and preserve unrelated entries. The person selects hidden accounts in Plugins. links[].access shows effective access. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. When details say load on use, use plugin_describe to check a tool's readiness. Each server installation names its deviceId and tool providerId. plugins.server.install adds a copy if server.multiple is true and moves the server otherwise. With a selected grant, links omit identities and only reachable installations appear. With Home-wide access a server includes its computer and a page server its localUrl.",
   input: z.strictObject({
     pluginId: id.optional(),
     hasPage: z.boolean().optional(),
@@ -316,44 +332,6 @@ export const plugin_skills = defineAgentTool({
     file: id.optional(),
     version: id.optional(),
     revision: id.optional(),
-  }),
-  output: json,
-});
-export const plugin_resources = defineAgentTool({
-  name: "plugin_resources",
-  title: "Read plugin background work",
-  access: "read",
-  callers: ["run", "program", "connection"],
-  description:
-    "Read a sandbox plugin's schedules, workflows, runs or webhook subscriptions. Use its plugin ID and pass the cursor for older runs. The first page includes current declarations when available.",
-  input: z.strictObject({
-    pluginId: id,
-    resource: z.enum(["schedules", "workflows", "webhooks"]),
-    cursor: z.string().max(512).optional(),
-  }),
-  output: json,
-});
-export const opensteer_plugin_resource_update = defineAgentTool({
-  name: "opensteer_plugin_resource_update",
-  title: "Manage plugin background work",
-  access: "write",
-  callers: ["run", "program"],
-  openWorld: true,
-  description:
-    "Configure or run a declared schedule, start or stop a workflow, or remove a webhook subscription; your task's mode decides whether the person is asked. Read plugin_resources first for current identities. Starting a workflow needs a unique key: reusing that key recovers the same start.",
-  input: z.strictObject({
-    pluginId: id,
-    change: z.discriminatedUnion("action", [
-      z.strictObject({
-        action: z.literal("schedule.configure"),
-        schedule: id,
-        enabled: z.boolean(),
-      }),
-      z.strictObject({ action: z.literal("schedule.run"), schedule: id, scheduleId: id }),
-      z.strictObject({ action: z.literal("workflow.start"), workflow: id, input: json, key: id }),
-      z.strictObject({ action: z.literal("workflow.stop"), runId: id }),
-      z.strictObject({ action: z.literal("webhook.remove"), webhookId: id }),
-    ]),
   }),
   output: json,
 });

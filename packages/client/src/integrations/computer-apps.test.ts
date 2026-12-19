@@ -286,7 +286,7 @@ describe("computer app labels", () => {
       }),
     ).toEqual({
       detail:
-        "The provider supplied another description. Switching on Opensteer Computer Use in Full Disk Access lets it read Apple Messages on Mac mini for the agents you approve. It does not change the agent access selected for this app.",
+        "The provider supplied another description. Switching on Opensteer Apple Data in Full Disk Access lets it read Apple Messages on Mac mini for the agents you approve. It does not change the agent access selected for this app.",
       title: "Reading Apple Messages needs macOS Full Disk Access",
     });
     expect(

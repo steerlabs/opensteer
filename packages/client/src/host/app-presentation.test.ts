@@ -1,4 +1,4 @@
-import { markColors, type AppAccessView, type RunnerId } from "@opensteer/core";
+import { DeviceIdSchema, RunnerIdSchema, markColors, type AppAccessView } from "@opensteer/core";
 import type { PluginServerView, PluginSummaryView } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import {
@@ -10,6 +10,8 @@ import {
   appStatus,
   appsSummary,
   filterApps,
+  type PluginServerInstallationDesiredState,
+  type PluginServerInstallationState,
 } from "./app-presentation.js";
 import { formatTimeAgo } from "./thread-list-model.js";
 
@@ -56,18 +58,31 @@ function plugin(change: Partial<PluginFixture> = {}): PluginFixture {
     ...change,
   };
 }
+const runnerId = RunnerIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111");
+const runnerDeviceId = DeviceIdSchema.parse(runnerId);
+
 function server(
-  state: PluginServerView["state"],
-  desiredState: PluginServerView["desiredState"],
+  state: PluginServerInstallationState,
+  desiredState: PluginServerInstallationDesiredState,
 ): PluginFixture {
   return plugin({
     server: {
-      computerId: "runner_1" as RunnerId,
+      computerId: runnerId,
       kind: "start",
+      multiple: false,
       desiredState,
       state,
       lastError: null,
       secretCount: 0,
+      installations: [
+        {
+          deviceId: runnerDeviceId,
+          state,
+          desiredState,
+          lastError: null,
+          version: 1,
+        },
+      ],
     },
   });
 }
@@ -81,7 +96,8 @@ describe("app presentation", () => {
   });
 
   it("offers Stop while a server is wanted running, and Start when it is not or it failed", () => {
-    const controls = (value: PluginFixture) => appServerControls(value);
+    const controls = (value: PluginFixture) =>
+      appServerControls({ server: value.server?.installations?.[0] ?? null });
     expect(controls(plugin())).toEqual({ start: false, stop: false });
     expect(controls(server("running", "running"))).toEqual({ start: false, stop: true });
     // Offline but wanted running: Stop still records the wish.

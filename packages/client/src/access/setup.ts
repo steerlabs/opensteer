@@ -169,20 +169,25 @@ export function previewAccessChange(view: AccessView, change: AccessChange): Acc
       const match =
         change.kind === "plugin" &&
         accessTargetKey(pluginSourceTarget(plugin, item)) === accessTargetKey(target);
-      const clear = reset && device?.deviceId === change.deviceId;
+      const clear = plugin.fromDevice && reset && device?.deviceId === change.deviceId;
       if (!match && !clear && (!device || !belongs(change, device.deviceId))) return item;
       const own = match && change.rule !== undefined ? change.rule : clear ? null : item.own;
       const tools = match && change.tools ? change.tools : clear ? allTools : item.tools;
-      const decision = device
-        ? deviceThingDecision(
-            {
-              off: device.access === "none",
-              rules: { preset: device.access === "ask" ? "ask" : "allow" },
-            },
-            "plugin",
-            own,
-          )
-        : (own ?? plugin.sources.find((s) => s.source.kind === "plugin")?.decision ?? "ask");
+      const decision =
+        device && plugin.fromDevice
+          ? deviceThingDecision(
+              {
+                off: device.access === "none",
+                rules: { preset: device.access === "ask" ? "ask" : "allow" },
+              },
+              "plugin",
+              own,
+            )
+          : device?.access === "none"
+            ? "refuse"
+            : (own ??
+              plugin.sources.find((s) => s.source.kind === "plugin")?.decision ??
+              (match ? "ask" : item.decision));
       return { ...item, decision, own, tools };
     }),
   }));
@@ -196,12 +201,14 @@ export function previewAccessChange(view: AccessView, change: AccessChange): Acc
       plugins.reduce(
         (n, p) =>
           n +
-          p.sources.filter(
-            (s) =>
-              s.source.kind === "device" &&
-              s.source.deviceId === device.deviceId &&
-              (s.own !== null || s.tools.kind !== "all"),
-          ).length,
+          (p.fromDevice
+            ? p.sources.filter(
+                (s) =>
+                  s.source.kind === "device" &&
+                  s.source.deviceId === device.deviceId &&
+                  (s.own !== null || s.tools.kind !== "all"),
+              ).length
+            : 0),
         0,
       );
     return { ...device, changed };

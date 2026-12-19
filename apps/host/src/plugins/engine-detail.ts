@@ -1,7 +1,11 @@
 import type { WebhookSubscription } from "@opensteer/plugin-engine-sdk/core";
 import { createHash } from "node:crypto";
 import { keysetPage } from "./keyset-page.js";
-import { pluginDetailPageMax, pluginDetailPreview, pluginStaleRunText } from "@opensteer/protocol";
+import {
+  pluginDetailPageMax,
+  pluginDetailPreview,
+  pluginStaleRunText,
+} from "@opensteer/protocol/plugins";
 import { jsonBytes, operations } from "./engine-protocol.js";
 import { z } from "zod";
 

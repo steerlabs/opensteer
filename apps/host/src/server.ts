@@ -1669,6 +1669,7 @@ export async function createHostServer(
           signInRequired: runner.signInRequiredAt !== null,
           phoneUpdate: phoneUpdates.projection(runner.id, runner.connectionGeneration, !!live),
           allowedModules: runner.allowedModules,
+          capabilities: runner.capabilities,
           asleepSince: runner.revokedAt
             ? null
             : (dependencies.runners.asleepSince(runner.id, runner.connectionGeneration) ??

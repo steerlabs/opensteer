@@ -28,7 +28,7 @@ compile() {
   if [[ "$output" == --typecheck ]]; then
     flags=(-typecheck -I "$modules")
   else
-    flags=(-I "$build" -L "$build" -lOpensteerAppleData -lMacOSSigning -o "$output")
+    flags=(-I "$build" -L "$build" -lOpensteerHelperWire -lMacOSSigning -o "$output")
   fi
   if [[ "$output" == --typecheck || "${suite_mode:-}" == owner-input ]]; then
     flags+=(-D SAFARI_OWNER_STALL_FIXTURE)
@@ -175,8 +175,8 @@ run_journey green "$work/Green" "${OPENSTEER_SAFARI_FRONT_CASES:-$default_cases}
 # Item i: Calendar and Reminders set up through the real helper app built from this checkout.
 if [[ "${OPENSTEER_SAFARI_FRONT_REMINDERS:-1}" == 1 ]]; then
   mkdir -p "$out/reminders"
-  pnpm build:computer-use-helper > "$out/reminders/helper-build.log" 2>&1
-  helper_app="$PWD/native/computer-use/dist/Opensteer Computer Use.app"
+  pnpm build:apple-data-helper > "$out/reminders/helper-build.log" 2>&1
+  helper_app="$PWD/native/apple-data-helper/dist/Opensteer Apple Data.app"
   codesign -dv "$helper_app" > "$out/reminders/helper-signature.txt" 2>&1 || true
   log stream --info --predicate 'process == "tccd" OR subsystem == "com.apple.TCC"' > "$out/reminders/tcc.log" 2>&1 &
   log_pid=$!

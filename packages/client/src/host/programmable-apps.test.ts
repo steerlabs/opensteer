@@ -109,7 +109,7 @@ describe("programmable page plugins client & mock", () => {
       const notes = all.plugins?.find((plugin) => plugin.id === "plg_notes_search");
       expect(notes).toBeDefined();
       expect(notes?.hasPage).toBe(false);
-      expect(notes?.server?.state).toBe("running");
+      expect(notes?.server?.installations?.[0]?.state).toBe("running");
 
       // Rename updates record without bumping page view version.
       const beforeRenameView =
@@ -179,7 +179,8 @@ describe("programmable page plugins client & mock", () => {
       });
       expect(client.getSnapshot().pluginViewVersions?.[ferryId]).toBe(beforeStopView + 1);
       expect(
-        unwrapRpcResult(await client.rpc["plugins.get"]({ pluginId: ferryId })).server?.state,
+        unwrapRpcResult(await client.rpc["plugins.get"]({ pluginId: ferryId })).server
+          ?.installations?.[0]?.state,
       ).toBe("stopped");
       await client.dispatch({
         type: "plugins.server.start",
@@ -187,7 +188,8 @@ describe("programmable page plugins client & mock", () => {
         idempotencyKey: "test-start",
       });
       expect(
-        unwrapRpcResult(await client.rpc["plugins.get"]({ pluginId: ferryId })).server?.state,
+        unwrapRpcResult(await client.rpc["plugins.get"]({ pluginId: ferryId })).server
+          ?.installations?.[0]?.state,
       ).toBe("running");
 
       // Hosted deploy, logs, and remove.

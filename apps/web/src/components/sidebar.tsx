@@ -1,5 +1,6 @@
 import { TaskOriginLine } from "./agent-work.js";
 import { runAction, toastOutcome } from "./use-action.js";
+import { workspaceBrowsers } from "@opensteer/client/host";
 import { placeByKey } from "@opensteer/client/host";
 import {
   runTerminationUnprovenCode,
@@ -309,7 +310,7 @@ export function Sidebar({
         label: "move this tab",
         done: "moved",
         happened: "this tab moved",
-        execute: () => hostClient.organizeTabs(input),
+        execute: () => workspaceBrowsers(hostClient).organizeTabs(input),
       }).then(toastOutcome(toast));
     },
     announce: (words) => {

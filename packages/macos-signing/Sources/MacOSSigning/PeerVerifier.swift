@@ -6,7 +6,8 @@ import Security
 /// compiled into the executable by `build-passwords-broker.ts`; nothing
 /// reads it from a file, a default or the environment at run time.
 public enum PeerRule: Sendable, Equatable {
-  /// A code-signing requirement, checked against the peer's audit token.
+  /// A code-signing requirement, checked against the peer's audit token, of a process running as
+  /// this same user: another person signed in on this Mac runs the same signed app.
   case codeRequirement(String)
   /// A development build: any process running as this same user.
   case sameUser
@@ -27,20 +28,25 @@ public struct PeerVerifier: Sendable {
 
   private let log: HelperIPCLog
   public let rule: PeerRule
+  private let user: uid_t?
 
-  public init(rule: PeerRule, subsystem: String = "com.opensteer.passwords") {
+  /// `user` is who the peer must run as. It is nil only for a part of macOS that runs as a user of
+  /// its own, where the code requirement alone says who it is.
+  public init(rule: PeerRule, subsystem: String = "com.opensteer.passwords", user: uid_t? = getuid()) {
     log = HelperIPCLog(subsystem: subsystem)
     self.rule = rule
+    self.user = user
   }
 
   public func verify(fileDescriptor: Int32) -> Bool {
+    if let user, !runs(fileDescriptor, as: user) { return false }
     switch rule {
-    case .sameUser: return isSameUser(fileDescriptor)
+    case .sameUser: return user != nil
     case .codeRequirement(let text): return satisfies(fileDescriptor, requirement: text)
     }
   }
 
-  private func isSameUser(_ descriptor: Int32) -> Bool {
+  private func runs(_ descriptor: Int32, as user: uid_t) -> Bool {
     var credentials = xucred()
     var size = socklen_t(MemoryLayout<xucred>.size)
     let status = withUnsafeMutablePointer(to: &credentials) { pointer in
@@ -50,7 +56,7 @@ public struct PeerVerifier: Sendable {
       log.peer.error("Could not read the peer's credentials.")
       return false
     }
-    guard credentials.cr_uid == getuid() else {
+    guard credentials.cr_uid == user else {
       log.peer.error("Refused a connection from another user.")
       return false
     }

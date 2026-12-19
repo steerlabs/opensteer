@@ -2,7 +2,6 @@ import {
   appFacts,
   appNoticeTitle,
   appStatus,
-  resolveDeviceDisplayName,
   type AppStatus,
   type HostClient,
   type HostSnapshot,
@@ -15,6 +14,7 @@ import {
   useMinuteClock,
   usePluginsList,
 } from "@opensteer/client/react";
+import { pluginServerComputersLabel } from "@opensteer/client/plugins";
 import type { PluginSummaryView } from "@opensteer/protocol";
 import {
   StackActions,
@@ -211,24 +211,17 @@ const AppCard = memo(function AppCard(props: {
   readonly opening: boolean;
 }): ReactNode {
   const { app, hostClient, list, opening } = props;
-  const computerId = app.server?.computerId ?? null;
+  const server = app.server;
   // Which computer runs it is worth saying only once there is more than one, or if removed.
   const selectComputer = useCallback(
     (snapshot: HostSnapshot) => {
-      if (computerId === null) return null;
-      const deviceId =
-        snapshot.machines.find(
-          (machine) => machine.id === computerId || machine.selfRunnerId === computerId,
-        )?.id ?? computerId;
-      const name = resolveDeviceDisplayName({
-        deviceId,
-        machines: snapshot.machines,
-        removedDevices: snapshot.removedDevices,
-      });
-      if (name && name.endsWith(" (removed)")) return name;
-      return snapshot.machines.length > 1 ? (name ?? "Removed computer") : null;
+      const label = pluginServerComputersLabel(server, snapshot.machines, snapshot.removedDevices);
+      if (label !== null) return label;
+      const installations = server?.installations;
+      const single = installations?.length === 1 ? installations[0]!.deviceId : null;
+      return single !== null && snapshot.machines.length > 1 ? "Removed computer" : null;
     },
-    [computerId],
+    [server],
   );
   const computer = useHostSelector(hostClient, selectComputer);
   const taskId = app.taskId;

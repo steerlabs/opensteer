@@ -33,7 +33,11 @@ const localMcpServerSetupShape = {
 /** An installed MCP server a Mac is asked to run, exactly as it will run it. */
 export const LocalMcpServerSetupSchema = z.strictObject({
   ...localMcpServerSetupShape,
-  launch: LocalMcpLaunchSchema,
+  // Only installed servers have a launch to review. Built-ins follow the device's rule.
+  launch: z.discriminatedUnion("type", [
+    LocalMcpLaunchSchema.options[0],
+    LocalMcpLaunchSchema.options[1],
+  ]),
 });
 export type LocalMcpServerSetup = z.infer<typeof LocalMcpServerSetupSchema>;
 

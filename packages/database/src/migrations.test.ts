@@ -60,6 +60,9 @@ import {
   usageLimitRecoveryMigrationName,
   messagePhaseMigrationName,
   interruptedRunsNotNewsMigrationName,
+  builtinPluginToolsMigrationName,
+  pluginInstallationsMigrationName,
+  builtinToolsContractMigrationName,
   requestReceiptsMigrationName,
   taskGroupsMigrationName,
   runsWithoutACountMigrationName,
@@ -262,6 +265,9 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     messagePhaseMigrationName,
     taskGroupPinsMigrationName,
     interruptedRunsNotNewsMigrationName,
+    builtinPluginToolsMigrationName,
+    pluginInstallationsMigrationName,
+    builtinToolsContractMigrationName,
     requestReceiptsMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).

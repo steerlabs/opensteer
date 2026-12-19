@@ -1,3 +1,4 @@
+import { answerPhonePlugins } from "./swift-plugin-responder.test-support.js";
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -12,7 +13,6 @@ import { isComputerAppDefinition } from "@opensteer/integration-core/computer-ap
 import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
 import {
   MachineAccessPolicyViewSchema,
-  HostIntegrationsInvokeSchema,
   RunnerBootIdSchema,
   RunnerDescriptorSchema,
   machineAccessPolicyDefault,
@@ -341,7 +341,7 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
       host.hostPort,
       RunnerDescriptorSchema.parse({
         bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
-        capabilities: [],
+        capabilities: ["builtin-plugins-v1"],
         device: { form: "phone", platform: "ios" },
         modules: { integrations: { platform: "ios", protocolVersion: 2 } },
         name: "Tim's iPhone",
@@ -362,23 +362,13 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
     const calendarDef = computerAppIntegrations.find(({ id }) => id === "apple-calendar");
     if (!calendarDef || !isComputerAppDefinition(calendarDef))
       throw new Error("Missing apple-calendar definition");
-    const phoneInvocations: Array<ReturnType<typeof HostIntegrationsInvokeSchema.parse>> = [];
+    const phoneInvocations: { definitionId: string; operation: string }[] = [];
     let phoneStream!: Awaited<ReturnType<typeof openAuxiliaryStream>>;
     const attachPhoneStream = async () => {
       phoneStream = await openAuxiliaryStream(host.hostPort, phonePrimary, "integrations");
-      phoneStream.socket.on("message", (raw) => {
-        const frame = JSON.parse(raw.toString()) as { type: string };
-        if (frame.type !== "host.integrations.invoke") return;
-        const invoke = HostIntegrationsInvokeSchema.parse(frame);
-        phoneInvocations.push(invoke);
-        phoneStream.socket.send(
-          JSON.stringify({
-            ...phoneStream.fence,
-            requestId: invoke.requestId,
-            result: { kind: "ok", value: { calendars: [{ id: "cal-1", title: "Personal" }] } },
-            type: "runner.integrations.result",
-          }),
-        );
+      answerPhonePlugins(phoneStream, ({ pluginId, tool }) => {
+        phoneInvocations.push({ definitionId: pluginId, operation: tool });
+        return { calendars: [{ id: "cal-1", title: "Personal" }] };
       });
       phoneStream.socket.send(
         JSON.stringify({

@@ -225,6 +225,12 @@ jobs:
         with:
           path: ${{ runner.temp }}/native-products/dictation/${{ steps.native-cache.outputs.dictation }}
           key: release-only-native-v2-dictation-${{ steps.native-cache.outputs.dictation }}
+      - name: Cache unsigned Apple Data compiler products
+        if: steps.native-cache.outputs.apple-data-helper != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/native-products/apple-data-helper/${{ steps.native-cache.outputs.apple-data-helper }}
+          key: release-only-native-v2-apple-data-helper-${{ steps.native-cache.outputs.apple-data-helper }}
       - name: Cache Gradle dependencies for releases
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:

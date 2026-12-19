@@ -1287,11 +1287,18 @@ export const commandTable: CommandTable = {
     governsKinds: ["device"],
     governs: (c) => resource("plugin", c.pluginId),
   },
-  "plugins.server.place": {
+  "plugins.server.install": {
     family: "plugins",
     scope: "nameable",
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["device"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.server.uninstall": {
+    family: "plugins",
+    scope: "nameable",
+    faces: one("narrow"),
+    governsKinds: ["plugin", "local-server"],
     governs: (c) => resource("plugin", c.pluginId),
   },
   "plugins.server.stop": {

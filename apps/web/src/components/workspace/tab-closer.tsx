@@ -22,7 +22,12 @@ import {
   type ClientAction,
 } from "@opensteer/client/actions";
 import { classifyClientFailure } from "@opensteer/client/connections";
-import { unwrapRpcResult, type HostClient, type PlaceItem } from "@opensteer/client/host";
+import {
+  workspaceBrowsers,
+  unwrapRpcResult,
+  type HostClient,
+  type PlaceItem,
+} from "@opensteer/client/host";
 import { useClientAction } from "@opensteer/client/react";
 import type { ActionLineValue } from "../action-line.js";
 import { toastHintMs, useToast, type ToastApi } from "../toast.js";
@@ -206,7 +211,7 @@ function createTabCloser(
       hostClient,
       { deploymentId: snapshot.deploymentId, userId: snapshot.user?.id ?? null },
       async () => {
-        const result = await hostClient.closeTabs([id]);
+        const result = await workspaceBrowsers(hostClient).closeTabs([id]);
         const refusal = result.failed.find((row) => row.tabId === id);
         if (refusal && refusal.error.code !== "not_found")
           throw tabCloseRefused(refusal.error.code);
@@ -265,7 +270,7 @@ function createTabCloser(
           done: "closed",
           happened: "this tab closed",
           execute: async (id) => {
-            const result = await (batch ??= hostClient.closeTabs(ids));
+            const result = await (batch ??= workspaceBrowsers(hostClient).closeTabs(ids));
             const refused = result.failed.find((row) => row.tabId === id);
             if (refused) throw tabCloseRefused(refused.error.code);
           },

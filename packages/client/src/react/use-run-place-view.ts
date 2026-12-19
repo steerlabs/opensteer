@@ -1,3 +1,4 @@
+import { workspaceBrowsers } from "../host/browser-controller.js";
 import { useMemo } from "react";
 import type { TabKind } from "@opensteer/core";
 import type { MediaSubscribeTarget } from "@opensteer/media";
@@ -54,7 +55,7 @@ export function useRunPlaceView(
     entry === null ? false : runPlaceActing(entry, snapshot, activity, threadId),
   );
   const viewer = useHostSelector(hostClient, () =>
-    tabId === null ? null : hostClient.tabViewer(tabId),
+    tabId === null ? null : workspaceBrowsers(hostClient).forTab(tabId).tabViewer(tabId),
   );
   const place = useMemo<RunPlaceView | null>(
     () =>

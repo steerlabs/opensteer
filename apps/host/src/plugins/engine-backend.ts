@@ -6,7 +6,7 @@ import {
 } from "./provider-names.js";
 import { createHash, randomUUID } from "node:crypto";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import { pluginDecision, pluginAskMessage } from "./plugin-permission.js";
+import { pluginDecision, pluginAskMessage, scopedAccountLinks } from "./plugin-decision.js";
 import { intersectToolNames, type Blocked, type RuledTool } from "@opensteer/core";
 import { Effect, Schema } from "effect";
 import {
@@ -36,7 +36,7 @@ import {
   type Grant,
 } from "@opensteer/plugin-engine-mcp-auth";
 import { pluginAccessBlocked, pluginToolReason } from "./target-blocked.js";
-import { scopedAccountLinks, type engineAccounts } from "./engine-accounts.js";
+import type { engineAccounts } from "./engine-accounts.js";
 import {
   JsonSchema,
   PluginServiceError,
@@ -187,10 +187,16 @@ export interface WriteReviews {
   approved?: PluginWriteReview;
 }
 
+export interface Sandbox {
+  engine: PluginEngine;
+  accounts: ReturnType<typeof engineAccounts>;
+  owner: OwnerId;
+}
+
+/** Home supplies the live device catalog. Only programs and operations reaching a
+ * sandbox add the engine's catalog to it. Both use the same authorization and review. */
 export function compositeBackend(
-  engine: PluginEngine,
-  accounts: ReturnType<typeof engineAccounts>,
-  owner: OwnerId,
+  sandbox: Sandbox | undefined,
   context: PluginCaller,
   host: EngineHostCallbacks,
   direct = false,
@@ -198,6 +204,10 @@ export function compositeBackend(
   recordTarget?: (target: PluginExecutionTarget) => void,
   reviews?: WriteReviews,
 ) {
+  const requireSandbox = () => {
+    if (!sandbox) throw new PluginServiceError("invalid", "This tool needs a sandbox");
+    return sandbox;
+  };
   const namespaces = reviews?.namespaces ?? new Map<string, string>();
   /** What keeps each app, as this backend last listed it. */
   const appBlockers = new Map<string, Blocked>();
@@ -416,7 +426,7 @@ export function compositeBackend(
     write = false,
     tool?: string,
   ) =>
-    accounts.accounts(
+    requireSandbox().accounts.accounts(
       input.app,
       input.version,
       permission.accountAccess?.[input.app],
@@ -424,11 +434,13 @@ export function compositeBackend(
       tool,
       permission.askAccounts?.[input.app],
     );
-  const userLinks = (app: AppId, version?: VersionId) =>
-    engine.apps.get({ app, owner }).pipe(
+  const userLinks = (app: AppId, version?: VersionId) => {
+    const { engine, owner, accounts } = requireSandbox();
+    return engine.apps.get({ app, owner }).pipe(
       Effect.flatMap((app) => accounts.resolved(app, version)),
       Effect.map((links) => links.userLinks),
     );
+  };
   const listCloud = (
     input: Parameters<McpBackend<Error>["listTools"]>[0],
     options: ToolListOptions | undefined,
@@ -437,7 +449,7 @@ export function compositeBackend(
   ) =>
     Effect.gen(function* () {
       const selection = yield* selectionFor(input, permission);
-      return yield* engine.tools.list(
+      return yield* requireSandbox().engine.tools.list(
         { ...input, accounts: selection },
         off ? { ...options, storedOnly: true } : options,
       );
@@ -477,10 +489,12 @@ export function compositeBackend(
       Effect.gen(function* () {
         const permission = yield* checked("listApps");
         const { grants, visible } = permission;
-        const installed = yield* engine.apps.list({
-          owner,
-          ...(input?.ids === undefined ? {} : { ids: input.ids }),
-        });
+        const installed = sandbox
+          ? yield* sandbox.engine.apps.list({
+              owner: sandbox.owner,
+              ...(input?.ids === undefined ? {} : { ids: input.ids }),
+            })
+          : [];
         const providers =
           input?.ids?.some(isLocalProviderId) === false
             ? []
@@ -595,7 +609,7 @@ export function compositeBackend(
             listing: ToolSearchListing.make(`host:${input.app}:${page.version}`),
           };
         }
-        return yield* engine.tools.searchable(
+        return yield* requireSandbox().engine.tools.searchable(
           { ...input, accounts: yield* selectionFor(input, permission) },
           options,
         );
@@ -612,7 +626,7 @@ export function compositeBackend(
             ({ target }) => !isLocalProviderId(target.app) && !target.listing.startsWith("host:"),
           );
         const remote = remoteTargets.length
-          ? yield* engine.tools.search({
+          ? yield* requireSandbox().engine.tools.search({
               ...input,
               targets: remoteTargets.map(({ target }) => target),
               offset: 0,
@@ -664,7 +678,8 @@ export function compositeBackend(
           version: input.version,
           ...(input.kind ? { write: input.kind !== "query" } : {}),
         });
-        if (!isLocalProviderId(input.app)) {
+        if (sandbox && !isLocalProviderId(input.app)) {
+          const { engine, owner } = sandbox;
           const component = yield* componentFor(
             input.app,
             permission.serverComponent,
@@ -753,6 +768,8 @@ export function compositeBackend(
               return { status: "completed", value: direct ? result : result.value };
           }
         }
+        if (!sandbox || isLocalProviderId(input.app)) return yield* Effect.fail(forbidden());
+        const { engine, accounts, owner } = sandbox;
         const pinned = permission.pinnedVersion;
         if (pinned && (yield* engine.apps.get({ app: input.app, owner })).activeVersion !== pinned)
           return yield* Effect.fail(
@@ -842,6 +859,7 @@ export function compositeBackend(
       }),
     resumeInvocation: (pending, response, options) =>
       Effect.gen(function* () {
+        const { engine, accounts, owner } = requireSandbox();
         const { app, tool, version } = pending.invocation;
         const permission = yield* permissionFor("resumeInvocation", app, tool, {
           version,
@@ -892,7 +910,7 @@ export function compositeBackend(
       Effect.gen(function* () {
         const permission = yield* checked("listSkills", input.app);
         const selection = yield* selectionFor(input, permission);
-        const catalog = yield* engine.skills.list(
+        const catalog = yield* requireSandbox().engine.skills.list(
           { ...input, accounts: selection },
           publishedOnly ? { publishedOnly: true } : options,
         );
@@ -904,7 +922,7 @@ export function compositeBackend(
     readSkill: (input) =>
       Effect.gen(function* () {
         const permission = yield* checked("readSkill", input.app);
-        const document = yield* engine.skills.read(
+        const document = yield* requireSandbox().engine.skills.read(
           { ...input, accounts: yield* selectionFor(input, permission) },
           publishedOnly ? { publishedOnly: true } : undefined,
         );
@@ -915,14 +933,19 @@ export function compositeBackend(
       }),
     findEventSubscription: (input) =>
       checked("findEventSubscription").pipe(
-        Effect.andThen(engine.events.find({ ...input, principal: context.caller })),
+        Effect.andThen(
+          requireSandbox().engine.events.find({ ...input, principal: context.caller }),
+        ),
       ),
     subscribeEvent: ({ key, target, ...input }) =>
       checked("subscribeEvent").pipe(
         Effect.andThen(
-          engine.events.subscribe({
+          requireSandbox().engine.events.subscribe({
             ...input,
-            target: target.app === null ? { owner, app: null, event: null } : target,
+            target:
+              target.app === null
+                ? { owner: requireSandbox().owner, app: null, event: null }
+                : target,
             key: { ...key, principal: context.caller },
             subject: context.caller,
           }),
@@ -930,7 +953,9 @@ export function compositeBackend(
       ),
     unsubscribeEvent: ({ key }) =>
       checked("unsubscribeEvent").pipe(
-        Effect.andThen(engine.events.unsubscribe({ ...key, principal: context.caller })),
+        Effect.andThen(
+          requireSandbox().engine.events.unsubscribe({ ...key, principal: context.caller }),
+        ),
       ),
   };
   const grant = (ids?: readonly AppId[], toolName?: string) =>
@@ -939,7 +964,9 @@ export function compositeBackend(
       const apps = !allowed.grants
         ? []
         : (ids ?? [
-            ...(yield* engine.apps.list({ owner })).map((app) => app.id),
+            ...(sandbox
+              ? (yield* sandbox.engine.apps.list({ owner: sandbox.owner })).map((app) => app.id)
+              : []),
             ...(yield* host.providers()).map((provider) => AppId.make(provider.id)),
           ]);
       return {

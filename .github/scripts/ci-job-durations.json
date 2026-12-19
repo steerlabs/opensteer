@@ -35,6 +35,10 @@
     "p95": 4.3,
     "runs": 30
   },
+  "native-mac (apple-data-helper)": {
+    "p95": 4.0,
+    "runs": 0
+  },
   "native-mac (computer-helper)": {
     "p95": 3.5,
     "runs": 30

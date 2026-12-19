@@ -2,13 +2,12 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import {
   browserReturnNotes,
   browserSleepFromHome,
-  browserTabReturnOf,
   browserWakeSteps,
-  noteKey,
   type BrowserSleep,
   type BrowserTabNote,
   type BrowserTabReturn,
 } from "../host/browser-sleep.js";
+import { browserTabReturnOf, noteKey } from "../host/tab-viewers.js";
 import type { TabId } from "@opensteer/core";
 import type { HostClient } from "../host/client.js";
 

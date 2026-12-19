@@ -397,10 +397,17 @@ export class MockAccess {
     )
       throw new Error("You can’t choose that on this device.");
     const updated = previewAccessChange(this.#view, change);
+    const installedPlugin =
+      change.kind === "plugin" &&
+      !this.#view.plugins.find((p) => p.pluginId === change.pluginId)?.fromDevice;
     for (const d of updated.devices)
-      if (d.deviceId === deviceId) d.revision = String(Number(d.revision) + 1);
+      if (!installedPlugin && d.deviceId === deviceId) d.revision = String(Number(d.revision) + 1);
     for (const p of updated.plugins)
-      if (!deviceId && change.kind === "plugin" && p.pluginId === change.pluginId)
+      if (
+        (installedPlugin || !deviceId) &&
+        change.kind === "plugin" &&
+        p.pluginId === change.pluginId
+      )
         p.revision = String(Number(p.revision) + 1);
     this.#view = AccessViewSchema.parse(updated);
     return {

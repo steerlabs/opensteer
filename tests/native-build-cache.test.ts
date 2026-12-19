@@ -184,8 +184,8 @@ it("reuses verified compiler products and rebuilds on source, toolchain, flag, i
 it("invalidates every helper recipe when only the shared Swift builder changes", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "native-shared-builder-"));
   try {
-    const recipes = (["computer-use", "passwords", "dictation"] as const).map((kind) =>
-      nativeBuildRecipeInputs(root, kind),
+    const recipes = (["computer-use", "passwords", "dictation", "apple-data-helper"] as const).map(
+      (kind) => nativeBuildRecipeInputs(root, kind),
     );
     for (const file of new Set(recipes.flatMap((roots) => roots.map((entry) => entry.path)))) {
       await mkdir(path.dirname(file), { recursive: true });
@@ -205,7 +205,7 @@ it("invalidates every helper recipe when only the shared Swift builder changes",
 
 it("keys each helper by its transitive compiler inputs, independently of unrelated files and signing", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "native-release-inputs-"));
-  const kinds = ["computer-use", "passwords", "dictation"] as const;
+  const kinds = ["computer-use", "passwords", "dictation", "apple-data-helper"] as const;
   const shared = ["macos-signing", "apple-data", "apple-dictation"];
   const directory = (kind: string) => path.join(root, "apps/desktop/native", kind);
   const write = async (file: string, value = "original") => {
@@ -227,6 +227,7 @@ it("keys each helper by its transitive compiler inputs, independently of unrelat
       "computer-use": ["macos-signing", "apple-data"],
       passwords: ["macos-signing"],
       dictation: ["macos-signing", "apple-dictation"],
+      "apple-data-helper": ["macos-signing", "apple-data"],
     };
     const run = async (executable: string, args: readonly string[]) => {
       if (args.includes("show-dependencies")) {
@@ -249,11 +250,12 @@ it("keys each helper by its transitive compiler inputs, independently of unrelat
     const changes = [
       ["apps/desktop/native/computer-use/Sources/main.swift", [0]],
       ["apps/desktop/native/passwords/Package.swift", [1]],
-      ["packages/macos-signing/Package.resolved", [0, 1, 2]],
+      ["packages/macos-signing/Package.resolved", [0, 1, 2, 3]],
       ["packages/apple-dictation/Sources/main.swift", [2]],
-      ["packages/apple-data/Sources/OpensteerAppleData/Resources/contracts.json", [0]],
+      ["packages/apple-data/Sources/OpensteerAppleData/Resources/tools.json", [0, 3]],
       ["apps/desktop/native/passwords/Sources/PasswordsCore/Resources/public_suffix_list.dat", [1]],
       ["apps/desktop/native/passwords/Sources/PasswordsImportWorker/Info.plist", [1]],
+      ["apps/desktop/native/apple-data-helper/Sources/main.swift", [3]],
       ["apps/desktop/native/dictation/.swiftpm/configuration/mirrors.json", [2]],
     ] as const;
     for (const [file, affected] of changes) {

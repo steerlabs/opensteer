@@ -499,7 +499,7 @@ export async function readBundleVersion(
   return (await readBundleInfo(run, appPath))?.version ?? null;
 }
 
-interface SignedHelperBundleInfo {
+export interface SignedHelperBundleInfo {
   /** Null for a helper built before helpers declared one, which speaks an older protocol. */
   readonly protocolVersion: number | null;
   readonly version: string;
@@ -513,7 +513,7 @@ interface SignedHelperBundleInfo {
  * format rather than by a parser this repository would then have to keep
  * correct for binary plists.
  */
-async function readBundleInfo(
+export async function readBundleInfo(
   run: SignedHelperProcess,
   appPath: string,
 ): Promise<SignedHelperBundleInfo | null> {

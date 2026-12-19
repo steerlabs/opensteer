@@ -1,3 +1,4 @@
+import { workspaceBrowsers } from "@opensteer/client/host";
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
 import { useHostSelector, useTabsSyncing, useUnreadableResources } from "@opensteer/client/react";
 import type { TabId, WorkOwner } from "@opensteer/core";
@@ -139,7 +140,7 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
   );
   const { run: runReopen } = reopen;
   const reopenClosed = useCallback(
-    () => void runReopen(() => hostClient.reopenTab()),
+    () => void runReopen(() => workspaceBrowsers(hostClient).reopenTab()),
     [hostClient, runReopen],
   );
   // A tab opens out of its card: the destination is pushed immediately underneath the expanding

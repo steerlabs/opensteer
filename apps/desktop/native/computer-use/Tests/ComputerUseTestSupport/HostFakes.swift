@@ -175,8 +175,6 @@ func hostInput(
 @MainActor func hostRuntime(
   helperVersion: String, peerRequirement: PeerRequirementMode,
   catalog: AppCatalog = AppCatalog(roots: [], bundles: []),
-  dataPlane: DataPlane = DataPlane(
-    contracts: [:], grants: [:], providers: [:], grantReader: FakeGrants([:])),
   overlay: OverlayController? = nil,
   ownerInputAccess: @escaping @Sendable () -> (trusted: Bool, unlocked: Bool) = { (true, true) },
   lockedUse: (any LockedUseRuntimeServing)? = nil,
@@ -186,16 +184,6 @@ func hostInput(
 ) -> HelperRuntime {
   HelperRuntime(
     helperVersion: helperVersion, peerRequirement: peerRequirement, catalog: catalog,
-    dataPlane: dataPlane,
-    imessage: IMessageChannel(
-      databasePath: "/nonexistent/cu-host-test.db",
-      clock: DataClock(timeZone: TimeZone(identifier: "UTC")!),
-      account: { nil },
-      outbox: MessagesOutbox(run: { _ in
-        XCTFail("Unexpected osascript")
-        return OsascriptOutcome(exitCode: 1)
-      }),
-      sendRecords: URL(fileURLWithPath: "/nonexistent/cu-host-test-records.json")),
     permissions: { PermissionsState(accessibility: .granted, screenRecording: .granted) },
     appRunning: { _, _ in false }, ownerInputAccess: ownerInputAccess,
     overlay: overlay, terminate: terminate, lockedUse: lockedUse)

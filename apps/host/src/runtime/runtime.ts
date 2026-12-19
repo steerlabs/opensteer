@@ -56,6 +56,7 @@ import {
 } from "../plugins/default-plugins.js";
 import { PagesPart } from "../plugins/parts/pages-part.js";
 import { SandboxPart } from "../plugins/parts/sandbox-part.js";
+import { BuiltinMcp } from "../plugins/parts/builtin-mcp.js";
 import { ServerPart } from "../plugins/parts/server-part.js";
 import { ServerSources, collectAppSources } from "../plugins/parts/server-source.js";
 import { PluginTunnel, appCertificateNames } from "../plugins/plugin-tunnel.js";
@@ -1394,7 +1395,15 @@ export async function createHostRuntime(
       },
       onComputerUseEvent: (deviceId, event, route) =>
         computerUse?.handleHelperEvent(deviceId, event, route),
+      onBuiltinPluginsChanged: (runnerId) => {
+        void builtins
+          .refresh(runnerId)
+          .catch((error: unknown) => app.log.warn({ err: error }, "Device plugin discovery failed"))
+          // One plugin's failure says nothing of the others, whose tools were listed.
+          .then(() => builtinPluginsListed(runnerId));
+      },
       onRunnerDetached: (runnerId, reason, fence) => {
+        builtins.detach(runnerId);
         void serverPart
           ?.onRunnerDisconnected(runnerId, fence.auxiliaryStreamId)
           .catch((error: unknown) => app.log.warn({ err: error }, "Plugin server detach failed"));
@@ -1440,6 +1449,11 @@ export async function createHostRuntime(
           );
       },
     });
+    const builtinPluginsListed = (runnerId: RunnerId) => {
+      announceResources("machine");
+      notices.notify({ runnerId });
+    };
+    const builtins = new BuiltinMcp(database, computerApps, builtinPluginsListed);
     computerUse = new ComputerUseService({
       deploymentId: deployment.id,
       agentWorkDatabase: store.database,
@@ -2832,6 +2846,7 @@ export async function createHostRuntime(
     });
     serverPart = servers;
     const devices = new DeviceService({
+      builtins,
       ...(options.replWorkerEntry
         ? { computerReplTime: { workerEntry: options.replWorkerEntry } }
         : {}),

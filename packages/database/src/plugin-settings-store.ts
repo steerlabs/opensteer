@@ -278,6 +278,11 @@ export class PluginSettingsStore {
           .onRef("plugin.id", "=", "placement.pluginId")
           .onRef("plugin.activeVersion", "=", "placement.version"),
       )
+      // This older device summary has room for one computer. Use the inventory's first.
+      .distinctOn("placement.pluginId")
+      .orderBy("placement.pluginId")
+      .orderBy(sql`placement.installation_id = placement.plugin_id desc`)
+      .orderBy("placement.installationId")
       .select(["placement.pluginId", "placement.computerId as runnerId", "placement.lastError"])
       .where("plugin.ownerId", "=", owner)
       .where("plugin.deleting", "=", false)

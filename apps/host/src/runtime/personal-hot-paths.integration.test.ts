@@ -343,6 +343,7 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * A person sorts their tasks into groups: the task windows also read each task's `group_id`.
  * Post-handler session revalidation on cookie and remote sessions uses single-query
  * `isSessionCurrent` instead of re-running 4-query `requireSession` ("home startup": 290 -> 287).
+ * Startup and grant reads now identify each server installation separately, with the same statement counts.
  * A tab request's receipt binds its authority as every other receipt does; its insert is one statement still.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
@@ -1393,7 +1394,7 @@ it.skipIf(!reportPath)(
             { detail: null, operation: "send_message", remedy: null, state: "ready" },
           ];
         },
-        async invoke(operation) {
+        async call(operation) {
           expect(operation).toBe("query_messages");
           return { columns: ["guid"], rows: [["fixture-result"]], truncated: false };
         },

@@ -1,4 +1,6 @@
 import {
+  workspaceBrowsers,
+  browserCapabilities,
   everyProfile,
   machineSelfRunnerId,
   newTabProfiles,
@@ -433,7 +435,9 @@ export function useTabOpener(config: {
         localMachineId: hereIdRef.current,
       });
       const tab = await raceCancellation(
-        typed ? hostClient.openTab(target, { typed }) : hostClient.openTab(target),
+        typed
+          ? workspaceBrowsers(hostClient).forTarget(target).openTab(target, { typed })
+          : workspaceBrowsers(hostClient).forTarget(target).openTab(target),
         token,
       );
       if (tab === cancelledOpen) return;
@@ -555,7 +559,9 @@ export function useTabOpener(config: {
   const guestPicker = useMemo((): GuestPicker | null => {
     if (!ambiguous || !opening) return null;
     const available = new Set(
-      sources.snapshot.browserPlacements.filter((place) => place.available).map((p) => p.runnerId),
+      sources.snapshot.browserPlacements
+        .filter((place) => place.available && browserCapabilities(place).guest)
+        .map((p) => p.runnerId),
     );
     const computers = orderDevices(
       sources.machines.filter((machine) => {

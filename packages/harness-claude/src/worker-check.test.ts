@@ -99,10 +99,19 @@ const engine = (executable: string, renewalHoldMs?: number) =>
     },
   );
 
+async function checkedEngine(executable: string, renewalHoldMs?: number) {
+  const result = await examineWorkerEngine(engine(executable, renewalHoldMs));
+  if (!result.finding)
+    throw new Error(
+      `Worker check stopped while ${result.notes.stage}. ${result.unfinished ?? "No error was reported."}`,
+    );
+  return result;
+}
+
 describe.skipIf(process.platform === "win32")("checking an installed Claude for workers", () => {
   it("passes an engine that runs a turn through the relay with only its placeholder", async () => {
     const claude = await fakeClaude("return ask(bearer);");
-    const { finding, notes } = await examineWorkerEngine(engine(claude.executable));
+    const { finding, notes } = await checkedEngine(claude.executable);
     expect(finding).toEqual({ outcome: "passed" });
     expect([...notes.otherHosts]).toEqual([]);
     const [start, renewal, ...more] = await claude.starts();
@@ -157,7 +166,7 @@ describe.skipIf(process.platform === "win32")("checking an installed Claude for 
     ["ends normally without an answer", "process.exit(0);", "it ended without answering"],
   ])("refuses an engine that %s", async (_case, request, reason) => {
     const claude = await fakeClaude(request);
-    const { finding, notes } = await examineWorkerEngine(engine(claude.executable));
+    const { finding, notes } = await checkedEngine(claude.executable);
     expect(finding).toEqual({ outcome: "refused", reason });
     expect([...notes.otherHosts]).toEqual(
       request.includes("statistics.example") ? ["statistics.example"] : [],
@@ -173,7 +182,7 @@ describe.skipIf(process.platform === "win32")("checking an installed Claude for 
     ],
   ])("refuses an engine that %s", async (_case, renewal, reason) => {
     const claude = await fakeClaude("return ask(bearer);", renewal);
-    const { finding, notes } = await examineWorkerEngine(engine(claude.executable, 2_000));
+    const { finding, notes } = await checkedEngine(claude.executable, 2_000);
     expect(finding).toEqual({ outcome: "refused", reason });
     expect(notes.stage).toBe("renewing a sign-in");
   });

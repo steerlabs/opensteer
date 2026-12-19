@@ -1,9 +1,10 @@
+import { BuiltinMcp } from "../apps/host/src/plugins/parts/builtin-mcp.js";
 import { localNamespace } from "../apps/host/src/plugins/provider-names.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComputerAppHub } from "../apps/host/src/computer-apps/computer-app-hub.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { ComputerUseBridgeError, createHelperAppProvider } from "../apps/runner/src/index.js";
+import { ComputerUseBridgeError } from "../apps/runner/src/index.js";
 import { CommandRequestStore, TriggerStore } from "../packages/database/src/index.js";
 import {
   EngineHome,
@@ -23,7 +24,6 @@ import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-eng
 import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
 import {
   connectComputerAppMachine,
-  contractOf,
   expectPluginSettingRefusal,
   integrationGateway,
   pluginCall,
@@ -89,9 +89,9 @@ integration("device data apps as plugin tools", () => {
     const computer = await connectComputerAppMachine(
       host,
       [
-        createHelperAppProvider("apple-calendar", helper.port),
-        createHelperAppProvider("apple-reminders", helper.port),
-        ...(options.messages ? [createHelperAppProvider("apple-messages", helper.port)] : []),
+        helper.provider("apple-calendar"),
+        helper.provider("apple-reminders"),
+        ...(options.messages ? [helper.provider("apple-messages")] : []),
       ],
       { statusIntervalMs: 200 },
     );
@@ -129,6 +129,57 @@ integration("device data apps as plugin tools", () => {
     expect(requests).toHaveLength(1);
     return requests[0]!;
   }
+  it.each(["cancelPlugin", "stopRun"] as const)(
+    "drains an in-flight Home call on %s",
+    async (stop) => {
+      const { host, gateway, calendar } = await start();
+      const plugin = `app_device_${calendar.connection.id}`;
+      const path = `tools["${localNamespace("calendar-studio-mac", plugin)}"].list_events`;
+      const entered = Promise.withResolvers<AbortSignal>();
+      const transport = vi.spyOn(host.runtime.devices, "callTool").mockImplementationOnce(
+        async (_tool, _args, _caller, signal) =>
+          new Promise((_, reject) => {
+            signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+            entered.resolve(signal!);
+          }),
+      );
+      try {
+        const work = pluginCall(gateway, path, { start: "2026-10-01", end: "2026-10-02" });
+        const signal = await Promise.race([
+          entered.promise,
+          work.then((result) => {
+            throw new Error(JSON.stringify(result.raw));
+          }),
+        ]);
+        const database = host.store.database;
+        const row = await database
+          .selectFrom("pluginExecutions")
+          .select(["id", "runId", "engineProcess", "engineUnsent"])
+          .where("state", "=", "running")
+          .executeTakeFirstOrThrow();
+        expect(row).toMatchObject({ engineProcess: null, engineUnsent: null });
+        if (stop === "cancelPlugin")
+          await host.runtime.pluginRequests.cancelPlugin(host.ownerId, plugin);
+        else await host.runtime.pluginRequests.stopRun(row.runId!);
+        await work;
+        expect(signal.aborted).toBe(true);
+        await waitForCondition(async () => {
+          const record = await database
+            .selectFrom("pluginExecutions")
+            .select(["state", "terminalEvidenceAt"])
+            .where("id", "=", row.id)
+            .executeTakeFirstOrThrow();
+          return (
+            record.state === (stop === "stopRun" ? "cancelled" : "interrupted") &&
+            record.terminalEvidenceAt !== null
+          );
+        });
+      } finally {
+        transport.mockRestore();
+      }
+    },
+  );
+
   it("refuses device plugin access revoked while waiting for Device admission", async () => {
     const { host, helper, gateway, calendar } = await start();
     const path = await pluginPath(gateway, "list_events", "list_events");
@@ -228,6 +279,20 @@ integration("device data apps as plugin tools", () => {
         expect(requests).toHaveLength(1);
         expect(helper.invocations).toHaveLength(before);
         const requestId = requests[0]!.id;
+        // Restarting only the sandbox must leave Home's parked call and approval intact.
+        await host.runtime.pluginRequests.recover();
+        expect(
+          await host.store.database
+            .selectFrom("pluginExecutions")
+            .select(["state", "engineProcess", "engineUnsent", "contactLostAt"])
+            .where("requestId", "=", requestId)
+            .executeTakeFirstOrThrow(),
+        ).toEqual({
+          state: "waiting",
+          engineProcess: null,
+          engineUnsent: null,
+          contactLostAt: null,
+        });
         await testRpcData(
           host.origin,
           "commands.dispatch",
@@ -249,14 +314,14 @@ integration("device data apps as plugin tools", () => {
     60000,
   );
 
-  it("refuses a write when task mode narrows during the final Runner send lookup", async () => {
+  it("refuses a write when task mode narrows before MCP handoff", async () => {
     const { host, helper, gateway, run } = await start();
     const path = await pluginPath(gateway, "create_reminder", "create_reminder");
     const entered = Promise.withResolvers<void>();
     const released = Promise.withResolvers<void>();
-    const original = ComputerAppHub.prototype.send;
-    const send = vi.spyOn(ComputerAppHub.prototype, "send").mockImplementationOnce(async function (
-      this: ComputerAppHub,
+    const original = BuiltinMcp.prototype.call;
+    const send = vi.spyOn(BuiltinMcp.prototype, "call").mockImplementationOnce(async function (
+      this: BuiltinMcp,
       input,
     ) {
       entered.resolve();
@@ -339,7 +404,7 @@ integration("device data apps as plugin tools", () => {
       expect(seen.messages).toMatchObject({ status: "declined", requestId: expect.any(String) });
       // Reminders is granted: what keeps its read is the Mac's missing permission.
       expect(JSON.stringify(seen.reminders), text).toContain(
-        "Reminders needs macOS full access to reminders for Opensteer Computer Use on Studio Mac.",
+        "Reminders needs macOS full access to reminders for Opensteer Apple Data on Studio Mac.",
       );
     };
     // At Full access, and the same for a Run of the task once it is supervised or accepts edits
@@ -407,12 +472,28 @@ integration("device data apps as plugin tools", () => {
     });
     expect(listed.value).toEqual(page);
     expect(helper.invocations.at(-1)).toEqual({
-      access: "read",
       arguments: { end: "2026-10-07", start: "2026-10-01" },
-      contract: contractOf("apple-calendar", "list_events"),
-      definitionId: "apple-calendar",
-      effect: "read",
-      operation: "list_events",
+      pluginId: "apple-calendar",
+      tool: "list_events",
+    });
+
+    const batch = await gateway.call("plugin_call", {
+      calls: [
+        { path: listEvents, input: { start: "2026-10-01", end: "2026-10-02" } },
+        { path: "tools.fixture.read", input: { amount: 2 } },
+      ],
+    });
+    expect(batch).toMatchObject({
+      status: "completed",
+      result: {
+        execution: {
+          ok: true,
+          value: [
+            { path: listEvents, ok: true, value: page },
+            { path: "tools.fixture.read", ok: true, value: 3 },
+          ],
+        },
+      },
     });
 
     // One program mixes the device tool with a cloud plugin's tool.
@@ -784,7 +865,7 @@ return { found, described, refused };`,
       status: "completed",
       result: { execution: { ok: true, value: page } },
     });
-    expect(helper.invocations.at(-1)).toMatchObject({ operation: "list_events", access: "read" });
+    expect(helper.invocations.at(-1)).toMatchObject({ tool: "list_events" });
 
     const devices = host.runtime.devices;
     const handlers = new DeviceToolHandlers({
@@ -928,7 +1009,7 @@ return { found, described, refused };`,
       status: "completed",
       result: { execution: { value: { ok: true, value: rows } } },
     });
-    expect(helper.invocations.slice(before)).toMatchObject([{ operation: "query_messages" }]);
+    expect(helper.invocations.slice(before)).toMatchObject([{ tool: "query_messages" }]);
   }, 240_000);
 });
 

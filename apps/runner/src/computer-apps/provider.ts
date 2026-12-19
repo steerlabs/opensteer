@@ -54,23 +54,6 @@ export interface ComputerAppOperationInspection {
   readonly remedyCode?: PermissionRemedyCode | undefined;
 }
 
-/**
- * What the Host resolved for one call, beyond its arguments: the access the
- * connection and the calling grant allow together, the contract it expects
- * this build to implement, and the operation's effect. The handler has already
- * refused a write under `read` and a contract it does not share; a provider
- * that hands the call to another process passes these on, so that process can
- * refuse the same things itself.
- */
-export interface ComputerAppInvocation {
-  readonly scratchDirectory?: string;
-  readonly access: "read" | "read-write";
-  readonly contract: string;
-  /** When the call must be answered by, in this process's clock. */
-  readonly deadline: number;
-  readonly effect: "read" | "write";
-}
-
 export interface ComputerAppProvider {
   readonly definitionId: string;
   readonly platforms: readonly NodeJS.Platform[];
@@ -79,14 +62,10 @@ export interface ComputerAppProvider {
    * polled on a cadence and must never prompt the person at the computer.
    */
   inspect(): Promise<readonly ComputerAppOperationInspection[]>;
-  /** Resolves with a JSON value, or rejects with a {@link ComputerAppError}. */
-  invoke(
-    operation: string,
-    args: Readonly<Record<string, unknown>>,
-    signal: AbortSignal,
-    invocation: ComputerAppInvocation,
-  ): Promise<ComputerAppValue>;
 }
 
-/** The longest sentence a provider may put in front of a person. */
-export const computerAppMessageMaxLength = 300;
+/**
+ * What a Home that still invokes a plugin reached only through MCP is told. Nothing on this
+ * computer is reached through `invoke` any more.
+ */
+export const updateHomeSentence = "Update Opensteer on your main computer.";

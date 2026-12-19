@@ -18,6 +18,7 @@ vi.mock("../signed-helpers/signed-helper.js", async (original) => ({
   runSignedHelperPeerVerifier: async () => undefined,
   verifySignedHelperSignature: async () => undefined,
   openSignedHelperSocket: () => seams.open(),
+  readBundleInfo: async () => ({ protocolVersion: 1, version: "0.0.0" }),
 }));
 import { NativeDictationHelperClient } from "./helper-client.js";
 describe("verified dictation transport", () => {

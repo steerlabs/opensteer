@@ -91,17 +91,29 @@ const localMcpLaunchShapes = {
       );
     }, "A computer's own MCP server listens on its loopback"),
   },
+  /**
+   * A plugin that comes with the device, such as Calendar on a Mac or an iPhone: its code ships in
+   * that device's own Opensteer, so the launch names it and nothing else. A device that has no
+   * such plugin closes the session as unapproved.
+   */
+  builtin: {
+    pluginId: z
+      .string()
+      .regex(/^[a-z0-9-]+$/u)
+      .max(100),
+    type: z.literal("builtin"),
+  },
 } as const;
 
 /**
- * An MCP server one computer runs: a program it starts, or a server already
- * listening on its own loopback. Only that computer can reach either, so the
- * Host never does; the computer runs exactly this, as its owner approved it
- * there.
+ * An MCP server one device runs: a program it starts, a server already listening on its own
+ * loopback, or a plugin that comes with it. Only that device can reach any of them, so the Host
+ * never does; the device runs exactly this, as its owner approved it there.
  */
 export const LocalMcpLaunchSchema = z.discriminatedUnion("type", [
   z.strictObject(localMcpLaunchShapes.stdio),
   z.strictObject(localMcpLaunchShapes.http),
+  z.strictObject(localMcpLaunchShapes.builtin),
 ]);
 export type LocalMcpLaunch = z.infer<typeof LocalMcpLaunchSchema>;
 export const LocalMcpLaunchViewSchema = z.discriminatedUnion("type", [

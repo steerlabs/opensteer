@@ -166,6 +166,7 @@ async function main(): Promise<void> {
         // Populated on macOS only, like computer-use.
         "passwords",
         "dictation",
+        "apple-data",
         "iphone-bridge",
         "personal-runtime",
         "process-supervisor",
@@ -260,7 +261,16 @@ async function main(): Promise<void> {
       await stageIphoneBridge(path.join(temporary, "iphone-bridge"), targetArch);
       await stageComputerUseHelper(path.join(temporary, "computer-use"), targetArch);
       await stagePasswordsBroker(path.join(temporary, "passwords"), targetArch);
-      await stageDictationHelper(path.join(temporary, "dictation"), targetArch);
+      await stageSignedHelper(path.join(temporary, "dictation"), targetArch, {
+        appName: "Opensteer Dictation",
+        command: "build:dictation-helper",
+        nativeDirectory: "dictation",
+      });
+      await stageSignedHelper(path.join(temporary, "apple-data"), targetArch, {
+        appName: "Opensteer Apple Data",
+        command: "build:apple-data-helper",
+        nativeDirectory: "apple-data-helper",
+      });
     }
 
     if (agentPhone) {
@@ -451,26 +461,32 @@ async function stageComputerUseHelper(
   });
 }
 
-/**
- * Stages the signed `Opensteer Passwords.app` and pins it, as the computer use
- * helper is pinned: its main executable, its sandboxed import worker and its
- * `CFBundleVersion`. `build-passwords-broker.ts` signed both executables and
- * embedded the provisioning profile; electron-builder is told not to re-sign
- * the bundle, so a release build verifies all three here.
- */
-async function stageDictationHelper(
+/** Stages a signed helper app whose build already verified its entitlements, and pins it. */
+async function stageSignedHelper(
   directory: string,
   targetArch: "amd64" | "arm64",
+  helper: {
+    readonly appName: string;
+    readonly command: string;
+    readonly nativeDirectory: string;
+  },
 ): Promise<void> {
-  const appName = "Opensteer Dictation.app";
-  const target = path.join(directory, appName);
-  await run(
-    "/usr/bin/ditto",
-    [path.join(repositoryRoot, "apps/desktop/native/dictation/dist", appName), target],
+  const bundle = `${helper.appName}.app`;
+  const source = path.join(
     repositoryRoot,
+    "apps/desktop/native",
+    helper.nativeDirectory,
+    "dist",
+    bundle,
   );
-  const executable = path.join(target, "Contents/MacOS/Opensteer Dictation");
-  await assertRegularFile(executable, "Dictation helper");
+  if (!existsSync(source))
+    throw new Error(
+      `${bundle} is missing. Run pnpm --filter desktop ${helper.command} before preparing release resources.`,
+    );
+  const target = path.join(directory, bundle);
+  await run("/usr/bin/ditto", [source, target], repositoryRoot);
+  const executable = path.join(target, "Contents/MacOS", helper.appName);
+  await assertRegularFile(executable, helper.appName);
   await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", target], repositoryRoot);
   const version = (
     await capture(
@@ -490,6 +506,13 @@ async function stageDictationHelper(
   });
 }
 
+/**
+ * Stages the signed `Opensteer Passwords.app` and pins it, as the computer use
+ * helper is pinned: its main executable, its sandboxed import worker and its
+ * `CFBundleVersion`. `build-passwords-broker.ts` signed both executables and
+ * embedded the provisioning profile; electron-builder is told not to re-sign
+ * the bundle, so a release build verifies all three here.
+ */
 async function stagePasswordsBroker(
   directory: string,
   targetArch: "amd64" | "arm64",

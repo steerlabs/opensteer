@@ -174,14 +174,14 @@ export const commandResultReceipts: Partial<
   },
   "tab.close": tabCloseReceipt,
   "tab.group.close": tabCloseReceipt,
-  "plugins.server.place": {
+  "plugins.server.install": {
     capture: (output) => {
       const result = PluginCommandResultSchema.safeParse(output).data;
-      return result?.type === "plugins.server.place" ? { status: "done", result } : undefined;
+      return result?.type === "plugins.server.install" ? { status: "done", result } : undefined;
     },
     replay: (output) => {
       const result = PluginCommandResultSchema.safeParse(output).data;
-      return result?.type === "plugins.server.place" ? result : undefined;
+      return result?.type === "plugins.server.install" ? result : undefined;
     },
   },
   "plugins.install": (output) => {

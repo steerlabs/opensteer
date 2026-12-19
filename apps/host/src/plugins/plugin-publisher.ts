@@ -49,7 +49,6 @@ type Publish = Extract<PluginCommand, { type: "plugins.publish" }>;
 type Install = Extract<PluginCommand, { type: "plugins.install" }>;
 type Activate = Extract<PluginCommand, { type: "plugins.version.activate" }>;
 type Remove = Extract<PluginCommand, { type: "plugins.remove" }>;
-type Place = Extract<PluginCommand, { type: "plugins.server.place" }>;
 
 /** Who asked for a change to a plugin, as the door or the person's session admitted it. */
 export interface PublisherContext {
@@ -82,9 +81,9 @@ export interface PluginPublisherOptions {
   readonly sandbox: Pick<SandboxPart, "source" | "install" | "activate" | "remove">;
   readonly server: Pick<
     ServerPart,
-    "stage" | "halt" | "start" | "stop" | "place" | "remove" | "deliverDataRemovals"
+    "stage" | "halt" | "start" | "stop" | "remove" | "deliverDataRemovals"
   > &
-    Partial<Pick<ServerPart, "assertServerSupported">>;
+    Partial<Pick<ServerPart, "assertServerSupported" | "converge" | "online">>;
   readonly hosting: Pick<PluginHosting, "endVisits" | "removed">;
   readonly connections?: Pick<AgentConnectionStore, "preparePluginBinding">;
   /** The plugins this Home ships, which install by their catalog ID once removed. */
@@ -246,8 +245,10 @@ export class PluginPublisher {
           ? {
               stagedServer: {
                 computerId: staged.runnerId,
+                installationId: staged.installationId,
                 generation: staged.generation,
                 tools: staged.tools,
+                ...(staged.desiredState ? { desiredState: staged.desiredState } : {}),
               },
             }
           : {}),
@@ -418,24 +419,46 @@ export class PluginPublisher {
     if (current.version!.sandbox && !target.sandbox) throw sandboxStays();
     // Kept for 0.1.808: refuse activating a version with a server part on an unsupported computer
     // before stopping a waiting server or committing the version switch.
-    if (target.server && current.placement) {
-      try {
-        await this.#options.server.assertServerSupported?.(
-          current.placement.computerId,
-          target.server.kind,
-        );
-      } catch (error) {
-        throw error instanceof Error ? raisedBeforeEffect(error) : error;
+    if (target.sandbox && target.server && current.installations.length > 1)
+      throw invalidPublication("Choose one installation before activating a sandbox.");
+    if (target.server?.kind === "start" && current.installations.length > 1)
+      throw invalidPublication("Choose one installation before activating a page or start server.");
+    if (target.server)
+      for (const placement of current.installations) {
+        try {
+          await this.#options.server.assertServerSupported?.(
+            placement.computerId,
+            target.server.kind,
+            target.server.platforms,
+          );
+        } catch (error) {
+          throw error instanceof Error ? raisedBeforeEffect(error) : error;
+        }
       }
-    }
-    const running = current.placement?.desiredState === "running";
+    const running = current.installations.filter(
+      (i) => i.desiredState === "running" && this.#options.server.online?.(i.computerId) !== false,
+    );
     const sameServer = isDeepStrictEqual(current.version!.server, target.server);
     // The running program is not the target version's: it stops, with evidence, before the switch.
-    const restarts = running && !sameServer;
-    const start = () =>
-      this.#options.server.start({ ...serverContext(context, command), pluginId });
-    if (restarts) await this.#options.server.stop({ ...serverContext(context, command), pluginId });
+    const stopped: string[] = [];
+    const start = async () => {
+      for (const installationId of stopped)
+        await this.#options.server.start({
+          ...serverContext(context, command),
+          pluginId,
+          installationId,
+        });
+    };
     try {
+      if (!sameServer)
+        for (const { installationId } of running) {
+          await this.#options.server.stop({
+            ...serverContext(context, command),
+            pluginId,
+            installationId,
+          });
+          stopped.push(installationId);
+        }
       if (target.sandbox)
         await this.#options.sandbox.activate({
           pluginId,
@@ -456,7 +479,7 @@ export class PluginPublisher {
         );
     } catch (error) {
       // The switch did not happen, or may not have: the active version's server runs as it did.
-      if (restarts) await start().catch(this.#options.onError);
+      await start().catch(this.#options.onError);
       throw error;
     }
     // A page the gateway or a server no longer serves: the Home's own visitors end too.
@@ -464,7 +487,7 @@ export class PluginPublisher {
       this.#options.hosting.endVisits(pluginId);
     this.#options.revoked(pluginId);
     this.#options.changed(owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
-    if (restarts && target.server) await start();
+    if (target.server) await start();
   }
 
   /**
@@ -512,25 +535,6 @@ export class PluginPublisher {
       // Data no placement names goes from the computer now; its next connect retries.
       void this.#options.server.deliverDataRemovals().catch(this.#options.onError);
     }
-  }
-
-  /** Moves the server part to another computer; the store answers the version it now runs. */
-  async place(context: PublisherContext, command: Place): Promise<{ version: number }> {
-    const { owner } = context;
-    const runnerId = await beforeEffect(this.#options.deviceRunner(command.targetDeviceId));
-    if (!runnerId) throw notFound();
-    const placed = await this.#options.server.place({
-      ...serverContext(context, command),
-      pluginId: command.pluginId,
-      version: command.version,
-      runnerId,
-    });
-    this.#options.revoked(command.pluginId);
-    this.#options.changed(owner, {
-      pluginIds: [command.pluginId],
-      viewPluginIds: [command.pluginId],
-    });
-    return placed;
   }
 
   /**
@@ -621,11 +625,18 @@ export class PluginPublisher {
   async #published(context: PublisherContext, receipt: PluginCommitReceipt) {
     const { pluginId } = receipt;
     const retired = receipt.retiredServer && serverGeneration(receipt.retiredServer);
+    for (const row of receipt.otherRetiredServers ?? []) {
+      const server = serverGeneration(row);
+      if (server) void this.#options.server.halt(server).catch(this.#options.onError);
+    }
     if (retired) await this.#options.server.halt(retired);
     if (receipt.revokedAccess.length)
       this.#options.hosting.endVisits(pluginId, receipt.revokedAccess);
     this.#options.revoked(pluginId);
     this.#options.changed(context.owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
+    void this.#options.server
+      .converge?.(context.owner, pluginId, receipt.version)
+      .catch(this.#options.onError);
     return { pluginId, version: receipt.version };
   }
 
@@ -705,6 +716,7 @@ function serverGeneration(placed: PluginPlacedServer): ServerGeneration | null {
   return {
     owner: placed.ownerId,
     pluginId: placed.pluginId,
+    installationId: placed.installationId ?? placed.pluginId,
     runnerId: placed.computerId,
     version: placed.version,
     generation: Number(placed.generation),

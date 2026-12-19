@@ -832,13 +832,18 @@ async function verifySignedBundle(
     `-R=anchor apple generic and certificate leaf[subject.OU] = "${signingInput(config).teamId}"`,
     app,
   ]);
-  await onTarget(context, target, "/usr/bin/codesign", [
-    "--verify",
-    "--deep",
-    "--strict",
-    `-R=anchor apple generic and identifier "com.opensteer.computer-use" and certificate leaf[subject.OU] = "${signingInput(config).teamId}"`,
-    path.join(app, "Contents/Resources/computer-use/Opensteer Computer Use.app"),
-  ]);
+  for (const [identifier, helper] of [
+    ["com.opensteer.computer-use", "computer-use/Opensteer Computer Use.app"],
+    ["com.opensteer.data", "apple-data/Opensteer Apple Data.app"],
+  ] as const) {
+    await onTarget(context, target, "/usr/bin/codesign", [
+      "--verify",
+      "--deep",
+      "--strict",
+      `-R=anchor apple generic and identifier "${identifier}" and certificate leaf[subject.OU] = "${signingInput(config).teamId}"`,
+      path.join(app, "Contents/Resources", helper),
+    ]);
+  }
   for (const [relative, expected] of [
     ["process-supervisor/opensteer-process-supervisor", config.supervisor.sha256],
     ["cloudflared/cloudflared", config.cloudflared.sha256],

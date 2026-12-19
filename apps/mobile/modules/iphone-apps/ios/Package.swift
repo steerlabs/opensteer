@@ -12,7 +12,8 @@ let package = Package(
     .target(name: "IphoneAppsCore", dependencies: [
       .product(name: "OpensteerAppleData", package: "apple-data"),
     ], path: "Sources/IphoneAppsCore"),
-    .executableTarget(name: "IphoneAppsVectors", dependencies: ["IphoneAppsCore"], path: "Sources/IphoneAppsVectors"),
+    .executableTarget(name: "IphoneAppsVectors", dependencies: ["IphoneAppsCore",
+      .product(name: "OpensteerAppleData", package: "apple-data")], path: "Sources/IphoneAppsVectors"),
     .executableTarget(name: "IphoneAppsNativeJourney", dependencies: ["IphoneAppsCore",
       .product(name: "OpensteerAppleData", package: "apple-data")], path: "Sources/IphoneAppsNativeJourney"),
     .testTarget(name: "IphoneAppsCoreTests", dependencies: [

@@ -1,4 +1,7 @@
-import { plugin_resources, opensteer_plugin_resource_update } from "@opensteer/agent-tools/tools";
+import {
+  plugin_resources,
+  opensteer_plugin_resource_update,
+} from "@opensteer/agent-tools/plugin-resources";
 import {
   BlockedSchema,
   AccessDecisionSchema,
@@ -18,14 +21,14 @@ import { isRecord } from "@opensteer/shared/isRecord";
 import {
   OAuthBrokerDrivePickerSchema,
   OAuthBrokerPickedFileIdsSchema,
-} from "@opensteer/control-plane-protocol";
+} from "@opensteer/control-plane-protocol/oauth-broker";
 import {
   PluginAccountReadinessSchema,
-  PluginOAuthClientChoiceSchema,
   PluginResourceCategorySchema,
   pluginIconsMaxRefs,
-} from "@opensteer/protocol";
-import { durablePersonalResourceKinds } from "@opensteer/protocol/resources";
+} from "@opensteer/protocol/plugins";
+import { PluginOAuthClientChoiceSchema } from "@opensteer/protocol/plugin-oauth";
+import { durablePersonalResourceKinds } from "@opensteer/protocol/resource-kinds";
 import { z } from "zod";
 import {
   EngineSkillCatalogSchema,

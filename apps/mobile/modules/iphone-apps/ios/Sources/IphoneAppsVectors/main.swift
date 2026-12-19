@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import IphoneAppsCore
+import OpensteerAppleData
 
 // This process links the production signing and wire sources. Its input is a
 // TypeScript-generated vector; its output is checked by the Host's real parsers
@@ -28,6 +29,18 @@ func challenge(_ frame: [String: Any]) throws -> ProofChallenge {
     nonce: try string(frame["nonce"], "nonce"),
     hostSessionId: try string(frame["hostSessionId"], "hostSessionId"),
     expiresAt: try string(frame["expiresAt"], "expiresAt"))
+}
+
+// `mcp`: the Home's `integrations` frames in, one a line, and this iPhone's out, until the input
+// ends. Only the apps behind the sessions are stand-ins.
+if CommandLine.arguments.dropFirst().first == "mcp" {
+  do {
+    try await McpConversation.run()
+    exit(0)
+  } catch {
+    FileHandle.standardError.write(Data("iPhone MCP failure: \(error)\n".utf8))
+    exit(1)
+  }
 }
 
 do {
@@ -87,6 +100,13 @@ do {
       "changedSignature": !publicKey.isValidSignature(changedSignature, for: transcript),
     ]
   }
+  let mcpSessionId = "11111111-1111-4111-8111-111111111111"
+  let producedDescriptor = IphoneProofs.descriptor(
+    bootId: bootId,
+    runnerId: runnerId,
+    name: try string(descriptor["name"], "name"),
+    runtimeVersion: try string(descriptor["runtimeVersion"], "runtimeVersion")
+  )
   let frames: [String: Any] = [
     "enroll": try IphoneWire.authenticateFrame(challenge: mainChallenge, descriptor: descriptor, key: runner, token: token),
     "authenticate": try IphoneWire.authenticateFrame(challenge: mainChallenge, descriptor: descriptor, key: runner, token: nil),
@@ -96,6 +116,20 @@ do {
     "modules": IphoneWire.modulesReport(fence.primary, checkedAt: try string(input["sentAt"], "sentAt")),
     "status": IphoneWire.status(fence, permissions: ["apple-calendar": .granted,
       "apple-contacts": .limited, "apple-reminders": .denied]),
+    "mcpOpened": IphoneWire.mcpOpened(fence, sessionId: mcpSessionId),
+    "mcpMessage": IphoneWire.mcpMessage(fence, sessionId: mcpSessionId, message: .object([
+      "jsonrpc": .string("2.0"),
+      "id": .number(1),
+      "result": .object([:]),
+    ])),
+    "mcpClosed": IphoneWire.mcpClosed(fence, sessionId: mcpSessionId, confirmed: true),
+    "mcpClosedError": IphoneWire.mcpClosed(
+      fence,
+      sessionId: mcpSessionId,
+      code: .unapproved,
+      message: IphoneMcpSessions.unapprovedMessage,
+      confirmed: true
+    ),
   ]
   let device = try object(input["device"], "device")
   let devices: [String: Any] = [
@@ -104,7 +138,14 @@ do {
     "leave": try IphoneProofs.deviceLeave(runner, deploymentId: try string(device["deploymentId"], "deploymentId"),
       runnerId: runnerId, issuedAt: try string(device["issuedAt"], "issuedAt")),
   ]
-  let result = ["actual": actual, "devices": devices, "matches": matches, "frames": frames, "rejectsTampering": rejectsTampering] as [String: Any]
+  let result = [
+    "actual": actual,
+    "descriptor": producedDescriptor,
+    "devices": devices,
+    "matches": matches,
+    "frames": frames,
+    "rejectsTampering": rejectsTampering,
+  ] as [String: Any]
   FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
 } catch {
   FileHandle.standardError.write(Data("iPhone vector failure: \(error)\n".utf8))

@@ -370,7 +370,9 @@ export type DesktopComputerAppSetupStep = z.infer<typeof DesktopComputerAppSetup
  * `steps` takes them; `done` lingers and closes. `appName` is this app as
  * macOS lists it, struck out in the panel when `thisAppHasFullDiskAccess`,
  * because that grant is not the one the helper reads with. `appIconPng` is the
- * target app's icon from the helper (base64 PNG), or null.
+ * target app's icon from the helper (base64 PNG), or null. `moved` is the
+ * one-time notice after an update moved this Mac's data grants to Opensteer
+ * Apple Data: its steps are the grants the earlier helper held, up to all five.
  */
 export const DesktopComputerAppSetupSchema = z.strictObject({
   appIconPng: z.string().max(computerUseIconMaxBase64Length).nullable(),
@@ -378,7 +380,8 @@ export const DesktopComputerAppSetupSchema = z.strictObject({
   definitionId: ComputerUseDataAppIdSchema,
   helperReachable: z.boolean(),
   phase: z.enum(["offer", "steps", "done"]),
-  steps: z.array(DesktopComputerAppSetupStepSchema).min(1).max(2),
+  moved: z.literal(true).optional(),
+  steps: z.array(DesktopComputerAppSetupStepSchema).min(1).max(5),
   targetName: z.string().min(1).max(60),
   thisAppHasFullDiskAccess: z.boolean(),
 });

@@ -7,7 +7,10 @@ import { z } from "zod";
 import pg from "pg";
 import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "@opensteer/database";
-import { PluginResourceCategorySchema, type PluginResourceCategory } from "@opensteer/protocol";
+import {
+  PluginResourceCategorySchema,
+  type PluginResourceCategory,
+} from "@opensteer/protocol/plugins";
 import type { EngineScheduledRunSchema } from "./engine-feature-schemas.js";
 import { pluginOwnerId } from "./engine-protocol.js";
 

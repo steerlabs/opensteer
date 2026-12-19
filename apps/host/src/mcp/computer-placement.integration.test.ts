@@ -373,14 +373,13 @@ describeStore("computerId placement and live facts", (it) => {
     const pages = { ...publish, parts: { pages: { path: "index.html", bundle: false } } };
     expect((await decision(everything, { ...pages, pluginId: missing })).answer).toBe("not_found");
     expect((await decision(everything, pages)).answer).toBe("ask");
-    const place = {
-      type: "plugins.server.place" as const,
+    const install = {
+      type: "plugins.server.install" as const,
       idempotencyKey: "place",
       pluginId: reserved.appId,
-      version: 1,
-      targetDeviceId: remote.deviceId,
+      deviceId: remote.deviceId,
     };
-    expect((await decision(installed, place)).answer).toBe("not_found");
+    expect((await decision(installed, install)).answer).toBe("not_found");
     const homeDevice = await store.requireSelfDeviceId(home.runnerId);
     await database
       .updateTable("devices")
@@ -389,7 +388,7 @@ describeStore("computerId placement and live facts", (it) => {
       })
       .where("id", "=", homeDevice)
       .execute();
-    expect((await decision(everything, place)).answer).toBe("not_found");
+    expect((await decision(everything, install)).answer).toBe("not_found");
     expect((await decision(everything, pages)).answer).toBe("not_found");
     expect(
       (await decision({ kind: "binding", bindingId: `run:${home.runId}` }, pages)).answer,

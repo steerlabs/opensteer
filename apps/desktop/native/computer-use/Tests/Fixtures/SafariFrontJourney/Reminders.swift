@@ -67,6 +67,10 @@ final class HelperSocket {
 }
 
 @MainActor enum RemindersProof {
+  /// Where the development build of Opensteer Apple Data listens.
+  static let helperSocket = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+    "Library/Application Support/Opensteer/Apple Data (Development)/ipc.sock").path
+
   static func run(out: URL, helperApp: URL) async -> [String: Any] {
     var report: [String: Any] = ["helperApp": helperApp.path]
     var notes: [String] = []
@@ -81,7 +85,6 @@ final class HelperSocket {
       helper = try await launch(helperApp)
       report["helperPID"] = Int(helper!.processIdentifier)
       var socket = try await connect()
-      _ = try await socket.request("hello", ["protocolVersion": 11, "ownerViewVersion": 3])
       report["statusBefore"] = try await socket.request("data.status", [:])["result"] ?? NSNull()
       var prompts: [[String: Any]] = []
       for grant in ["calendars", "reminders"] {
@@ -139,7 +142,6 @@ final class HelperSocket {
       helper = try await launch(helperApp)
       report["restartedPID"] = Int(helper!.processIdentifier)
       socket = try await connect()
-      _ = try await socket.request("hello", ["protocolVersion": 11, "ownerViewVersion": 3])
       report["statusAfterRestart"] = try await socket.request("data.status", [:])["result"] ?? NSNull()
       report["agentAfterRestart"] = try await agent(socket)
       report["tccAfterRestart"] = tcc()
@@ -173,35 +175,44 @@ final class HelperSocket {
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.activates = false
     let running = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
-    for _ in 0..<200 where !FileManager.default.fileExists(atPath: HelperPaths.socket.path) { await sleepSeconds(0.05) }
+    for _ in 0..<200 where !FileManager.default.fileExists(atPath: helperSocket) { await sleepSeconds(0.05) }
     await sleepSeconds(0.5)
     return running
   }
   static func connect() async throws -> HelperSocket {
     var last: Error?
     for _ in 0..<40 {
-      do { return try HelperSocket(path: HelperPaths.socket.path) } catch { last = error; await sleepSeconds(0.25) }
+      do { return try HelperSocket(path: helperSocket) } catch { last = error; await sleepSeconds(0.25) }
     }
     throw last ?? JourneyFailure.failed("no helper socket")
   }
 
+  /// One MCP request to Reminders, sent as the Home sends it through `plugins.mcp`; what it
+  /// answered, as the MCP result.
+  private static func mcp(_ socket: HelperSocket, _ method: String, _ params: [String: Any]) async throws -> Any {
+    let reply = try await socket.request("plugins.mcp", [
+      "pluginId": "apple-reminders",
+      "message": ["jsonrpc": "2.0", "id": method, "method": method, "params": params] as [String: Any],
+    ])
+    guard let result = reply["result"] as? [String: Any] else { return reply["error"] ?? NSNull() }
+    let message = result["message"] as? [String: Any]
+    return message?["result"] ?? message?["error"] ?? NSNull()
+  }
+
   /// An agent's read of reminder lists, and a reminder created and deleted.
   static func agent(_ socket: HelperSocket) async throws -> [String: Any] {
-    let operations = DataContracts.operations["apple-reminders"] ?? [:]
-    func invoke(_ operation: String, _ arguments: [String: Any]) async throws -> Any {
-      let contract = try operations[operation].unwrap(operation)
-      let reply = try await socket.request("data.invoke", [
-        "definitionId": "apple-reminders", "operation": operation, "access": "read-write",
-        "contract": contract.contract, "effect": contract.effect.rawValue, "arguments": arguments,
-      ])
-      return reply["result"] ?? reply["error"] ?? NSNull()
+    func call(_ tool: String, _ arguments: [String: Any]) async throws -> Any {
+      let result = try await mcp(socket, "tools/call", ["name": tool, "arguments": arguments])
+      return (result as? [String: Any])?["structuredContent"] ?? result
     }
-    var row: [String: Any] = ["operations": operations.keys.sorted()]
-    row["listReminderLists"] = try await invoke("list_reminder_lists", [:])
-    let created = try await invoke("create_reminder", ["title": "Opensteer proof \(wallMs())"])
+    let listed = try await mcp(socket, "tools/list", [:])
+    let tools = ((listed as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
+    var row: [String: Any] = ["operations": tools.compactMap { $0["name"] as? String }.sorted()]
+    row["listReminderLists"] = try await call("list_reminder_lists", [:])
+    let created = try await call("create_reminder", ["title": "Opensteer proof \(wallMs())"])
     row["createReminder"] = created
-    if let value = (created as? [String: Any])?["value"] as? [String: Any], let id = value["id"] as? String {
-      row["deleteReminder"] = try await invoke("delete_reminder", ["id": id])
+    if let reminder = (created as? [String: Any])?["reminder"] as? [String: Any], let id = reminder["id"] as? String {
+      row["deleteReminder"] = try await call("delete_reminder", ["id": id])
     }
     return row
   }

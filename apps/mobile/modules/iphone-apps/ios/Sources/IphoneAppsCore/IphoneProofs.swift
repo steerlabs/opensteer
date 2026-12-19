@@ -20,6 +20,7 @@ public struct ProofChallenge {
 /// Swift signs the same canonical transcript that the Host verifies; no JS
 /// proxy ever holds a signing key or supplies signature bytes.
 public enum IphoneProofs {
+  public static let builtinPluginsCapability = "builtin-plugins-v1"
   private static let spkiPrefix = Data([0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00])
 
   public static func base64url(_ bytes: Data) -> String {
@@ -91,7 +92,7 @@ public enum IphoneProofs {
     if let browser { modules["browser"] = browser }
     return
     [
-      "bootId": bootId, "capabilities": [String](),
+      "bootId": bootId, "capabilities": [Self.builtinPluginsCapability],
       "device": ["form": "phone", "platform": "ios"],
       "modules": modules,
       "name": name, "runnerId": runnerId, "runnerKind": "local", "runtimeVersion": runtimeVersion,

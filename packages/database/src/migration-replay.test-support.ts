@@ -66,7 +66,7 @@ interface HistoricalPluginVersion extends Omit<DatabaseSchema["pluginVersions"],
   >;
 }
 
-type HistoricalPluginPlacement = DatabaseSchema["pluginServers"] & {
+type HistoricalPluginPlacement = Omit<DatabaseSchema["pluginServers"], "installationId"> & {
   runtimeVersion: Generated<number | null>;
   runtimeRequested: Generated<boolean>;
   runtimeFailed: Generated<boolean>;
@@ -78,7 +78,8 @@ type HistoricalPluginPlacement = DatabaseSchema["pluginServers"] & {
 
 export function historicalPluginParts(database: Kysely<DatabaseSchema>) {
   return database as unknown as Kysely<
-    Omit<DatabaseSchema, "pluginServers" | "pluginVersions"> & {
+    Omit<DatabaseSchema, "pluginServers" | "pluginVersions" | "pluginServerSecrets"> & {
+      pluginServerSecrets: Omit<DatabaseSchema["pluginServerSecrets"], "installationId">;
       pluginServers: HistoricalPluginPlacement;
       pluginVersions: HistoricalPluginVersion;
     }

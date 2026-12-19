@@ -31,6 +31,7 @@ import { DeviceRules, ComputerRules, FileRules } from "./device.js";
 import { AgentRules } from "./agent.js";
 import { PluginRules, PluginRulesList } from "./plugins.js";
 import { AlreadyOn, applySetupRules } from "./setup.js";
+import * as here from "../computers/here.js";
 import { searchSettings } from "../settings/settings-search.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -39,6 +40,7 @@ let root: Root;
 let client: MockHostClient;
 const bridge = {
   pickFolder: vi.fn(async () => ({ path: "/Users/Alex/Taxes" })),
+  openComputerAppSetup: vi.fn(async () => ({ opened: true })),
 } as unknown as OpensteerDesktopBridge;
 afterEach(() => {
   act(() => root?.unmount());
@@ -615,4 +617,62 @@ it("follows a running approval to a failed save without showing Allow again", as
   expect(node.textContent).toContain(accessCopy.saveFailed);
   expect(node.textContent).not.toContain("Always allow");
   expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("shows Set up on a built-in permission need on this Mac, but plain text only for an update need", async () => {
+  start();
+  vi.spyOn(here, "useHereId").mockReturnValue(macMini);
+  const openSetup = vi.spyOn(bridge, "openComputerAppSetup");
+  const get = client.getAccess.bind(client);
+  let title = "Allow Calendar on Studio Mac";
+  let kind: "permission" | "update" = "permission";
+  vi.spyOn(client, "getAccess").mockImplementation(async (signal) => {
+    const view = await get(signal);
+    return {
+      ...view,
+      plugins: view.plugins.map((plugin) =>
+        plugin.pluginId !== "apple-calendar"
+          ? plugin
+          : {
+              ...plugin,
+              sources: plugin.sources.map((source) =>
+                source.source.kind === "device" && source.source.deviceId === macMini
+                  ? { ...source, needs: { kind, title, detail: null } }
+                  : source,
+              ),
+            },
+      ),
+    };
+  });
+
+  await edit((editor) => (
+    <PluginRules
+      plugin={editor.view.plugins.find((p) => p.pluginId === "apple-calendar")!}
+      editor={editor}
+      initial={macMini}
+    />
+  ));
+  await wait("Allow Calendar on Studio Mac");
+  await click("Set up");
+  expect(openSetup).toHaveBeenCalledWith({
+    definitionId: "apple-calendar",
+    access: "read-write",
+  });
+
+  title = "Update Opensteer on this Mac";
+  kind = "update";
+  openSetup.mockClear();
+  act(() => root.unmount());
+  document.body.replaceChildren();
+  await edit((editor) => (
+    <PluginRules
+      plugin={editor.view.plugins.find((p) => p.pluginId === "apple-calendar")!}
+      editor={editor}
+      initial={macMini}
+    />
+  ));
+  await wait("Update Opensteer on this Mac");
+  expect([...document.querySelectorAll("button")].map((b) => b.textContent)).not.toContain(
+    "Set up",
+  );
 });
