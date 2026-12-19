@@ -1,4 +1,12 @@
-import type { Tab, TabGroup, TabGroupId, TabId, TabLayout, TabTarget } from "@opensteer/core";
+import type {
+  ClosedPosition,
+  Tab,
+  TabGroup,
+  TabGroupId,
+  TabId,
+  TabLayout,
+  TabTarget,
+} from "@opensteer/core";
 import type {
   TabCloseResult,
   TabGroupUpdateInput,
@@ -14,7 +22,7 @@ export interface TabsClient {
   /** `typed`: the person typed a page's address, which their browsing history ranks. */
   openTab(target: TabTarget, options?: { readonly typed?: boolean }): Promise<Tab>;
   closeTabs(tabIds: TabId[]): Promise<TabCloseResult>;
-  reopenTab(tabId?: TabId): Promise<Tab>;
+  reopenTab(tabId?: TabId): Promise<Tab & { readonly reopenAt?: ClosedPosition }>;
   /**
    * Opens or wakes this device's viewer. `wake` is the person's explicit Open:
    * only it arms a phone's one-shot screen wake; selection restore, renewal

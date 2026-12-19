@@ -82,6 +82,26 @@ export function browserPresentationHandlers(
       ),
     ],
     [
+      desktopBridgeChannels.browserFrameOrigin,
+      handler(
+        z.object({ id: z.uuid(), origin: z.string().max(512).nullable() }),
+        (_manager, sender, { id, origin }) => {
+          if (!context.options.setBrowserOrigin) throw new Error("Browser frames are unavailable.");
+          context.options.setBrowserOrigin(sender.id, id, origin);
+        },
+      ),
+    ],
+    [
+      desktopBridgeChannels.browserFrameScreenAwake,
+      handler(z.strictObject({ id: z.uuid(), on: z.boolean() }), (_manager, sender, { id, on }) => {
+        context.options.setBrowserScreenAwake?.(sender.id, id, on);
+      }),
+    ],
+    [
+      desktopBridgeChannels.browserPersonPresent,
+      handler(z.undefined(), (manager, sender) => manager.personPresent(sender)),
+    ],
+    [
       desktopBridgeChannels.browserWindowFocused,
       handler(z.undefined(), (manager, sender) => manager.windowFocused(sender)),
     ],

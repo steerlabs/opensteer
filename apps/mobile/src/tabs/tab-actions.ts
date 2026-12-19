@@ -43,7 +43,7 @@ export async function closeTabs(client: HostClient, tabIds: readonly TabId[]): P
 
 /** Closes a group on the Home, its tabs as they are then and the group with them. */
 export async function closeTabGroup(client: HostClient, groupId: TabGroupId): Promise<void> {
-  const result = await client.closeTabGroup(groupId);
+  const result = await workspaceBrowsers(client).closeTabGroup(groupId);
   const failed = result.failed[0];
   if (failed !== undefined) throw refusal(failed.error.code, failed.error.message);
 }

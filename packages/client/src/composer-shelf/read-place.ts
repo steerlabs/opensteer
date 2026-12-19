@@ -1,3 +1,5 @@
+import { hostedIdentity } from "../host/hosted-browser-home.js";
+import { workspaceBrowsers } from "../host/browser-controller.js";
 import type { PlaceContentPart } from "@opensteer/core";
 import type { HostClient } from "../host/client.js";
 import { browserPagePart } from "../host/pending-send.js";
@@ -17,7 +19,7 @@ export async function readPlacePart(
 ): Promise<PlaceContentPart> {
   if (place.kind === "page") {
     const target = shownPage(hostClient, place) ?? (await bindPage(hostClient, place));
-    const candidate = await hostClient.readBrowserContextCandidate(target.sessionId, target.tabId);
+    const candidate = await readPageCandidate(hostClient, target);
     return browserPagePart({
       auto: false,
       documentId: candidate.documentId,
@@ -38,6 +40,12 @@ export function shownPage(
   place: PlaceItem,
 ): { readonly sessionId: string; readonly tabId: string } | null {
   if (place.kind !== "page") return null;
+  if (hostedIdentity(place.key)) {
+    const sessionId = workspaceBrowsers(hostClient)
+      .forTab(place.key)
+      .hosted?.contextSession(place.key);
+    return sessionId ? { sessionId, tabId: place.key } : null;
+  }
   const viewer = hostClient.tabViewer(place.key);
   return viewer?.kind === "page" ? { sessionId: viewer.sessionId, tabId: place.key } : null;
 }
@@ -46,7 +54,36 @@ async function bindPage(
   hostClient: HostClient,
   place: PlaceItem,
 ): Promise<{ readonly sessionId: string; readonly tabId: string }> {
+  if (hostedIdentity(place.key)) throw new Error("Open this page before including it.");
   const viewer = await hostClient.activateTab(place.tab.tabId);
   if (viewer.kind !== "page") throw new Error("This page is unavailable.");
   return { sessionId: viewer.sessionId, tabId: place.key };
+}
+
+/** A same-URL reload or a changed Home binding invalidates an outstanding read. */
+export async function readPageCandidate(
+  hostClient: HostClient,
+  target: { sessionId: string; tabId: string },
+) {
+  const hosted = hostedIdentity(target.tabId)
+    ? workspaceBrowsers(hostClient).forTab(target.tabId).hosted
+    : undefined;
+  const documentId = hosted?.document(target.tabId)?.documentId;
+  if (
+    hostedIdentity(target.tabId) &&
+    (!hosted || !documentId || hosted.contextSession(target.tabId) !== target.sessionId)
+  )
+    throw new Error("Open this page before including it.");
+  const candidate = await hostClient.readBrowserContextCandidate(target.sessionId, target.tabId);
+  if (
+    hosted &&
+    (!documentId ||
+      candidate.documentId !== documentId ||
+      candidate.tabId !== target.tabId ||
+      candidate.sessionId !== target.sessionId ||
+      hosted.contextSession(target.tabId) !== target.sessionId ||
+      hosted.document(target.tabId)?.documentId !== documentId)
+  )
+    throw new Error("The page changed. Choose it again.");
+  return candidate;
 }

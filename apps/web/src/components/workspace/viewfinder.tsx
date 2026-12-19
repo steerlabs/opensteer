@@ -1,3 +1,5 @@
+import { HostedWatch } from "../browser/hosted-browser.js";
+import { useHostedPage } from "@opensteer/client/react";
 import { viewerPictureStatus, useMediaPictureSource } from "../browser/browser-picture.js";
 import { MediaStreamCanvas } from "../../media/media-stream-canvas.js";
 import { sameBrowserFrameGeometry } from "../browser/browser-viewport.js";
@@ -7,6 +9,7 @@ import { BrowserCropCue } from "../browser/browser-crop-cue.js";
 import { browserPictureContentRect } from "@opensteer/shared/browserPresentation";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  hostedIdentity,
   displayPictureWords,
   mediaPictureRetry,
   mediaPictureView,
@@ -220,6 +223,20 @@ export function PlacePicture({
   readonly usable: boolean;
 }) {
   const { target } = place;
+  const hosted = useHostedPage(hostClient, place.placeKey);
+  if (!hosted && hostedIdentity(place.placeKey)) return null;
+  if (hosted)
+    return (
+      <HostedWatch
+        key={place.placeKey + attempt}
+        person={hosted}
+        hostClient={hostClient}
+        tabId={place.placeKey}
+        threadId={threadId}
+        shown={enabled}
+        onPainted={onPainted}
+      />
+    );
   if (place.kind === "plugin") return null;
   if (place.kind === "phone")
     return (

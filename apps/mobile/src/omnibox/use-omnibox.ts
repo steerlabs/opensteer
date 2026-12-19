@@ -9,6 +9,7 @@ import {
   profileAwayWords,
   sameIdentity,
   startPageChoice,
+  availableBrowserChoice,
   startPageEnterRow,
   startPageIndex,
   startPageProfile,
@@ -697,11 +698,15 @@ export function useOmnibox(config: {
     query,
   } = config;
   const sources = useStartPageSources(hostClient, deploymentId, active);
-  const { choice, pick } = useBrowseChoice(hostClient, {
+  const { choice: selectedChoice, pick } = useBrowseChoice(hostClient, {
     active,
     guest: guest === true,
     browser: config.browser,
   });
+  const choice = useMemo(
+    () => availableBrowserChoice(selectedChoice, sources.snapshot.browserPlacements),
+    [selectedChoice, sources.snapshot.browserPlacements],
+  );
   const profileId = choice.kind === "profile" ? choice.profileId : null;
   const history = useHistoryWhile(hostClient, active && sources.browsing);
   const catalog = useMemo(

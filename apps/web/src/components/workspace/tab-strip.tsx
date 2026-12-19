@@ -1,3 +1,4 @@
+import { useHostedMark } from "@opensteer/client/react";
 import {
   memo,
   useCallback,
@@ -398,6 +399,7 @@ const StripTab = memo(function StripTab({
 }) {
   // A tab folding away has left the Host's list: it is drawn as it last stood.
   const open = usePlace(hostClient, placeKey);
+  const hosted = useHostedMark(hostClient, placeKey);
   const last = useRef(open);
   if (open) last.current = open;
   const place = last.current;
@@ -470,7 +472,11 @@ const StripTab = memo(function StripTab({
         type="button"
       >
         <span aria-hidden className="place-mark-badged">
-          <PlaceMark hostClient={hostClient} icon={place.icon} />
+          {hosted?.icon ? (
+            <img width={16} height={16} src={hosted.icon} alt="" />
+          ) : (
+            <PlaceMark hostClient={hostClient} icon={place.icon} />
+          )}
           {showBadge && place.identity ? (
             <span className="pbadge">
               <ProfileAvatar identity={place.identity} size={14} />
@@ -486,6 +492,8 @@ const StripTab = memo(function StripTab({
         ) : (
           <span className="tab-strip__title">{place.title}</span>
         )}
+        {!active && hosted?.attention ? <span aria-label="Needs attention">●</span> : null}
+        {hosted?.audible ? <span aria-label="Playing audio">♪</span> : null}
       </button>
       {pinned ? null : (
         <>

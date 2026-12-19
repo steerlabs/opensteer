@@ -43,6 +43,7 @@ import {
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
+import { exitSwitch, selectBrowserExit } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { tabRoute } from "../browser/surface-route.js";
@@ -147,6 +148,7 @@ function DevicePage(props: {
   const homeKind = home.kind.kind;
   const machines = useHostSelector(props.hostClient, selectMachines);
   const profiles = useHostSelector(props.hostClient, selectProfiles);
+  const browserExit = useHostSelector(props.hostClient, selectBrowserExit);
   const machine = machines.find(({ id }) => id === props.machineId) ?? null;
   const iphoneController = useIphoneApps();
   const iphone = useIphoneAppsState(iphoneController);
@@ -403,6 +405,7 @@ function DevicePage(props: {
   const nameFooter = temporaryDetail ? `${status}\n${temporaryDetail}` : status;
   const notificationsOn = push.status === "registered" && wantsAlerts(push.preferences);
   const browser = deviceBrowser(machine, profiles);
+  const exit = exitSwitch(machine, browserExit);
   const tab = TabTargetSchema.safeParse({ kind: "phone", computerId: machine.id });
   /** Why the device can't do what it should right now, and what brings it back. */
   function attention(): NativeSettingsRow | null {
@@ -980,6 +983,28 @@ function DevicePage(props: {
             })),
           },
         ]),
+    ...(exit
+      ? [
+          {
+            key: "browser-exit",
+            title: "Browser exit",
+            rows: [
+              {
+                key: "exit",
+                kind: "toggle" as const,
+                label: "Allow Cloud Browser traffic",
+                detail: exit.detail,
+                value: exit.enabled,
+                disabled: exit.pending,
+                onChange: (on: boolean) =>
+                  void exit
+                    .change(props.hostClient, on)
+                    .catch(() => Alert.alert("Couldn’t change the browser exit")),
+              },
+            ],
+          },
+        ]
+      : []),
     ...(rules.available
       ? accessSections
       : [

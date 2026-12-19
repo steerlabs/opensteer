@@ -3,6 +3,7 @@ import { pagePictureStyle } from "./browser-frame.js";
 import { useTabSwipe } from "./tab-swipe.js";
 import { useTabZoom } from "../shell/tab-zoom.js";
 import { useVoiceAction } from "../voice/use-voice-action.js";
+import { readPageCandidate } from "@opensteer/client/composer-shelf";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { useTabSuggestions } from "./tab-suggestions.js";
 import { BrowserErrorPage } from "./browser-error-page.js";
@@ -32,6 +33,8 @@ import {
   webSearchUrl,
   type BrowserCommand,
   type BrowserSessionSummary,
+  type HostedBrowserState,
+  browserPagePart,
   type HostClient,
 } from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema, type BrowserPageContentPart } from "@opensteer/core";
@@ -206,6 +209,11 @@ export interface PageDevice {
  */
 export function BrowserPage(props: {
   readonly nativeContent?: ReactNode;
+  readonly hosted?: {
+    menu: NativeMenuOption[];
+    state: HostedBrowserState;
+    tab: HostedBrowserState["tabs"][number] | undefined;
+  };
   readonly presence: PagePresence;
   readonly connected: boolean;
   readonly hostClient: HostClient;
@@ -245,6 +253,7 @@ export function BrowserPage(props: {
 }): ReactNode {
   const { hostClient, onSwitchTab, onTyping, onViewing, session, sessionId, tabId } = props;
   const { interactive } = props.presence;
+  const hostedTab = props.hosted?.tab;
   const surfaceId = BrowserSurfaceIdSchema.parse(tabId);
   useNativeBarAway();
   const local =
@@ -367,18 +376,27 @@ export function BrowserPage(props: {
         : undefined,
     [listed?.title, listed?.url, localPresentation, surfaceId, viewer?.favicon, waking],
   );
-  const tab =
-    localTab ??
-    liveTab ??
-    (catalogTab
-      ? {
-          id: surfaceId,
-          title: catalogTab.title,
-          url: catalogTab.site,
-          active: false,
-          navigationFailed: catalogTab.navigationFailed,
-        }
-      : undefined);
+  const tab = hostedTab
+    ? {
+        id: surfaceId,
+        title: hostedTab.title,
+        url: hostedTab.committedUrl || hostedTab.url,
+        active: true,
+        loading: hostedTab.loading,
+        navigationFailed: !!hostedTab.loadError,
+        documentId: hostedTab.documentId,
+      }
+    : (localTab ??
+      liveTab ??
+      (catalogTab
+        ? {
+            id: surfaceId,
+            title: catalogTab.title,
+            url: catalogTab.site,
+            active: false,
+            navigationFailed: catalogTab.navigationFailed,
+          }
+        : undefined));
   // A newer local document must never inherit an older Host error or history.
   const navigation = localPresentation ?? viewer ?? listed;
   const navigationError = navigation?.navigationError ?? null;
@@ -387,9 +405,14 @@ export function BrowserPage(props: {
   const navigationFailed =
     failed ||
     (localTab ? localTab.navigationFailed : tab?.navigationFailed || catalogTab?.navigationFailed);
-  const addressUrl =
-    navigation?.pendingUrl ?? navigationError?.failedUrl ?? tab?.url ?? listed?.url ?? "";
-  const history = navigation?.history ?? null;
+  const addressUrl = hostedTab
+    ? hostedTab.pendingUrl || hostedTab.url
+    : (navigation?.pendingUrl ?? navigationError?.failedUrl ?? tab?.url ?? listed?.url ?? "");
+  const history = props.hosted
+    ? props.hosted.state.history?.tabId === hostedTab?.id
+      ? (props.hosted.state.history ?? null)
+      : null
+    : (navigation?.history ?? null);
   const hasHistory = history !== null && history.entries.length > 1;
   const [showHistory, setShowHistory] = useState<HistoryDirection | null>(null);
   const shield = !foreground && local && (localPresentation?.isGuest ?? listed?.profile === null);
@@ -610,7 +633,11 @@ export function BrowserPage(props: {
     localPresentation !== null &&
     localPresentation.live &&
     localPresentation.offlineStanding !== "offline-expired";
-  const ready = local ? localReady : channelReady;
+  const ready = props.hosted
+    ? interactive && !!hostedTab && props.hosted.state.phase === "live"
+    : local
+      ? localReady
+      : channelReady;
   // A locally created page doesn't need a separate browser channel. A borrowed page's
   // channel can be down even when the app is connected.
   const offlineStanding = localPresentation?.offlineStanding ?? null;
@@ -637,17 +664,37 @@ export function BrowserPage(props: {
     }
   }, [clearTapReopen, fieldContextId, fieldFocused, mayType, ready, typing]);
 
+  const contextSession = useHostSelector(hostClient, () =>
+    controller.hosted?.contextSession(tabId),
+  );
+  const document = controller.hosted?.document(tabId);
+  const hostedDocument = document && pageSite(document.url) ? document.documentId : undefined;
   const viewed =
-    tab === undefined || sessionId === undefined
+    props.hosted || tab === undefined || sessionId === undefined
       ? null
       : viewedPage({ id: sessionId }, { ...tab, navigationFailed: navigationFailed === true });
   const viewedKey =
-    viewed === null ? null : `${viewed.tabId}\u0000${viewed.url}\u0000${viewed.title}`;
+    viewed === null
+      ? null
+      : `${viewed.documentId ?? ""}\u0000${viewed.tabId}\u0000${viewed.url}\u0000${viewed.title}`;
   const latestViewed = useRef(viewed);
   latestViewed.current = viewed;
   useEffect(() => {
     onViewing(latestViewed.current);
-  }, [onViewing, viewedKey]);
+    if (!contextSession || !hostedDocument) return;
+    let current = true;
+    void readPageCandidate(hostClient, { sessionId: contextSession, tabId })
+      .then((candidate) => {
+        if (current && candidate.documentId === hostedDocument)
+          onViewing(browserPagePart(candidate));
+      })
+      .catch(() => {
+        // Leave context empty when the page changed or Home no longer authorizes it.
+      });
+    return () => {
+      current = false;
+    };
+  }, [onViewing, viewedKey, contextSession, hostedDocument, hostClient, tabId]);
   useEffect(() => () => onViewing(null), [onViewing]);
   // A page's prompt takes the keyboard too, so its answer and buttons stay above it.
   const prompting = dialog?.type === "prompt";
@@ -685,7 +732,8 @@ export function BrowserPage(props: {
   // Every unpaired page has its bar float over it. A page on this phone scrolls under the bar; a
   // streamed page keeps one size beneath it, the bar resting over its foot (or above its head)
   // until the person reads down. Its question then stands on the bar's glass, never in its room.
-  const floats = barFloats({ paired: pair !== null });
+  // Hosted frames size themselves and do not report scroll to the native toolbar.
+  const floats = !props.hosted && barFloats({ paired: pair !== null });
   const banner = usePlaceBanner(hostClient, floats ? null : tabId, lifted);
   // Where the page rests: its place, less the banner's room at its foot.
   const rested = useMemo(
@@ -767,14 +815,22 @@ export function BrowserPage(props: {
     );
     return true;
   };
-  const send = (command: BrowserCommand): boolean => {
+  const send = (command: BrowserCommand, historyUrl?: string): boolean => {
     if (!ready) return false;
     if (command.type.startsWith("navigation.")) {
       setInputEpoch((value) => value + 1);
       editing.dismissMenu();
     }
-    if (local) return controller.sendBrowserCommand(sessionId, command, sendLocal);
     const targeted = { ...command, surfaceId };
+    if (props.hosted && command.type === "navigation.goToHistory") {
+      return !!(
+        hostedTab &&
+        historyUrl !== undefined &&
+        controller.hosted?.history(hostedTab.id, { index: command.index, url: historyUrl })
+      );
+    }
+    if (props.hosted) return controller.sendBrowserCommand(undefined, targeted);
+    if (local) return controller.sendBrowserCommand(sessionId, command, sendLocal);
     const taken = sessionId !== undefined && submitBrowserCommand(controller, sessionId, targeted);
     if (!taken) setRefusals((count) => count + 1);
     return taken;
@@ -923,17 +979,24 @@ export function BrowserPage(props: {
       : null;
   const pageUrl = site === null ? null : addressUrl;
   const place = useMemo(() => ({ hostClient, tabId }), [hostClient, tabId]);
-  const loading =
-    !failed &&
-    (opening
-      ? props.pendingStatus == null
-      : (localPresentation?.loading ?? viewer?.loading ?? listed?.loading ?? false));
+  const loading = props.hosted
+    ? hostedTab?.loading === true
+    : !failed &&
+      (opening
+        ? props.pendingStatus == null
+        : (localPresentation?.loading ?? viewer?.loading ?? listed?.loading ?? false));
   // A browser that reports where its history goes says so; one that does not
   // leaves both ways open, as it did before it could say. This phone's own browser always says.
-  const canGoBack = localPresentation ? localPresentation.canGoBack : viewer?.canGoBack !== false;
-  const canGoForward = localPresentation
-    ? localPresentation.canGoForward
-    : viewer?.canGoForward !== false;
+  const canGoBack = hostedTab
+    ? hostedTab.canGoBack
+    : localPresentation
+      ? localPresentation.canGoBack
+      : viewer?.canGoBack !== false;
+  const canGoForward = hostedTab
+    ? hostedTab.canGoForward
+    : localPresentation
+      ? localPresentation.canGoForward
+      : viewer?.canGoForward !== false;
 
   // The pages of this same browser, profile and computer, in the one list's order: the address
   // swipes between them.
@@ -978,8 +1041,9 @@ export function BrowserPage(props: {
     [arrivalId, cardZoom, framing, swipeArrived],
   );
   useEffect(() => {
-    if (local && (localPresentation?.mount || failed || props.localExpired)) pictureReady("ready");
-  }, [failed, local, localPresentation?.mount, pictureReady, props.localExpired]);
+    if (local && (localPresentation?.mount || failed || props.localExpired || hostedTab))
+      pictureReady("ready");
+  }, [failed, hostedTab, local, localPresentation?.mount, pictureReady, props.localExpired]);
   const navigationKey = `${inputEpoch}:${catalogTab?.documentId ?? ""}:${tab?.url ?? ""}:${loading}`;
   useEffect(() => {
     editing.dismissMenu();
@@ -1280,6 +1344,7 @@ export function BrowserPage(props: {
               onPress: () => void send({ type: "navigation.forward" }),
             } satisfies NativeMenuOption,
           ]),
+      ...(props.hosted?.menu ?? []),
       ...(hasHistory
         ? [
             {
@@ -1374,7 +1439,9 @@ export function BrowserPage(props: {
       ...(props.pinChoice ? [props.pinChoice] : []),
       {
         destructive: true,
-        disabled: !local && (!props.connected || session?.state !== "ready" || !tab),
+        disabled: props.hosted
+          ? !props.connected
+          : !local && (!props.connected || session?.state !== "ready" || !tab),
         icon: "xmark.circle",
         id: "close",
         label: "Close tab",
@@ -1568,9 +1635,9 @@ export function BrowserPage(props: {
         history={history}
         direction={showHistory}
         onClose={() => setShowHistory(null)}
-        onJump={(index) => {
+        onJump={(index, url) => {
           setShowHistory(null);
-          send({ type: "navigation.goToHistory", index });
+          send({ type: "navigation.goToHistory", index }, url);
         }}
       />
     ) : null;

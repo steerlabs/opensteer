@@ -334,6 +334,14 @@ const browserPresentation: DesktopBrowserPresentationBridge =
         DesktopBrowserPresentationTargetSchema.parse(input),
       );
     },
+    setFrameOrigin: async (id, origin) => {
+      await invokePresentation(desktopBridgeChannels.browserFrameOrigin, { id, origin });
+    },
+    setFrameScreenAwake: async (id, on) => {
+      await invokePresentation(desktopBridgeChannels.browserFrameScreenAwake, { id, on });
+    },
+    personPresent: async () =>
+      z.boolean().parse(await invokePresentation(desktopBridgeChannels.browserPersonPresent)),
     windowFocused: async () =>
       z.boolean().parse(await invokePresentation(desktopBridgeChannels.browserWindowFocused)),
     acquireOverlay: async (input) => {

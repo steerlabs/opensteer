@@ -108,6 +108,8 @@ export interface DesktopBridgeOptions {
     event: string,
     fields: Readonly<Record<string, string | number | boolean>>,
   ) => void;
+  readonly setBrowserScreenAwake?: (windowId: number, id: string, on: boolean) => void;
+  readonly setBrowserOrigin?: (windowId: number, id: string, origin: string | null) => void;
   readonly browserPresentation?: DesktopBrowserPresentationManager;
   readonly access: Pick<
     DeploymentAccessService,

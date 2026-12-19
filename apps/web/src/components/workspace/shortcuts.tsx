@@ -357,6 +357,15 @@ export function useWorkspaceShortcuts({
           const tabId = destinationPlaceKey(selection.destination);
           if (hostClient.getSnapshot().tabs.get(tabId)?.kind !== "page") return false;
           const controller = workspaceBrowsers(hostClient).forTab(tabId);
+          if (controller.hosted) {
+            const page = controller.hosted
+              .getSnapshot()
+              .tabs.find((tab) => tab.id === controller.hosted?.guest(tabId));
+            const url = page?.committedUrl || page?.url;
+            if (!url || !/^https?:\/\//iu.test(url)) return false;
+            void copyLink(url, toast);
+            return true;
+          }
           const viewer = controller.tabViewer(tabId);
           if (viewer?.kind !== "page") return false;
           const url = controller.getSnapshot(viewer.sessionId, tabId)?.url;

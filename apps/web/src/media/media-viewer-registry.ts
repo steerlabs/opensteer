@@ -1,5 +1,6 @@
 import { clientScopeKey } from "@opensteer/client/connections";
 import type { TabTarget } from "@opensteer/core";
+import { workspaceBrowsers } from "@opensteer/client/host";
 import { browserViewerGraceMs, machineSelfRunnerId, type HostClient } from "@opensteer/client/host";
 import { WebMediaViewerClient, type DesktopMediaPortOpener } from "./media-viewer-client.js";
 
@@ -117,7 +118,7 @@ export function preconnectPage(
   target: TabTarget,
   hereId: string | null,
 ): (() => void) | undefined {
-  if (target.kind !== "page") return;
+  if (target.kind !== "page" || workspaceBrowsers(hostClient).forTarget(target).hosted) return;
   if (hereId !== null) {
     if ("computerId" in target && target.computerId === hereId) return;
     if ("profileId" in target) {

@@ -324,6 +324,7 @@ import {
   takeHiddenRelaunch,
 } from "./app/background-update.js";
 import { DesktopMenuBarService } from "./app/menu-bar-service.js";
+import { BrowserVideoPower } from "./app/browser-video-power.js";
 import { PowerKeepAwakeService, keepAwakePreferenceFileStore } from "./app/power-keep-awake.js";
 import { DesktopMenuBar } from "./app/menu-bar.js";
 import { homeHostApi, hostApiData } from "./connections/desktop-host-api.js";
@@ -632,6 +633,7 @@ async function runDesktop(
   const phoneAdb = new AgentPhoneAdbServer({ isGranted: (device) => usbDevices.isGranted(device) });
   const detachPhoneAdb = usbDevices.onRevoked((device) => phoneAdb.revoke(device));
   const appOriginPolicy = new DesktopAppOriginPolicy();
+  const videoPower = new BrowserVideoPower(powerSaveBlocker, appOriginPolicy);
   configureDesktopSession(
     session.defaultSession,
     appOriginPolicy,
@@ -2655,6 +2657,8 @@ async function runDesktop(
       requestPermissions: (pane) => computerUse.requestPermissions(pane),
     },
     browserPresentation,
+    setBrowserOrigin: (windowId, id, origin) => videoPower.setOrigin(windowId, id, origin),
+    setBrowserScreenAwake: (windowId, id, on) => videoPower.set(windowId, id, on),
     deploymentUpdates: deploymentUpdatesFor,
     hostTransport,
     log: reportEvent,
@@ -2724,6 +2728,7 @@ async function runDesktop(
     },
     onCreated: (window) => {
       const contents = window.webContents;
+      videoPower.attach(window);
       workspaceContents = contents;
       appWindow = window;
       sendHeldTabClose(contents);

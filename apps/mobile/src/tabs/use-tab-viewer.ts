@@ -1,5 +1,6 @@
 import {
   workspaceBrowsers,
+  hostedIdentity,
   tabAskStep,
   tabAsleepAfterAnswer,
   tabViewerStands,
@@ -96,7 +97,7 @@ export function useTabViewer(
   // only defers a new ask until the app is active again. The background ends both.
   const foreground = useAppForeground();
   const notBackground = useAppNotBackground();
-  const live = enabled && connected && notBackground;
+  const live = enabled && connected && notBackground && !hostedIdentity(tabId);
   const [attempt, setAttempt] = useState(0);
   const [forcedTab, setForcedTab] = useState<TabId | null>(null);
   const tried = useRef(0);

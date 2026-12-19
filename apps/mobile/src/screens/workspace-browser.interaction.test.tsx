@@ -9,6 +9,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   BrowserEditingStore,
+  hostedTabId,
+  workspaceBrowsers,
   TabStore,
   type BrowserSessionSummary,
   type HostClient,
@@ -615,6 +617,10 @@ vi.mock("../ui/motion.js", () => ({
   enter: undefined,
   exit: undefined,
   move: undefined,
+}));
+vi.mock("expo-keep-awake", () => ({
+  activateKeepAwakeAsync: vi.fn(async () => {}),
+  deactivateKeepAwake: vi.fn(async () => {}),
 }));
 vi.mock("expo-clipboard", () => ({
   setStringAsync: vi.fn(async () => true),
@@ -5016,6 +5022,58 @@ const pageHistory = {
     { index: 9, url: "https://later.test/", title: "Later" },
   ],
 };
+
+it("hands the hosted browser the exact address and index from the phone history sheet", async () => {
+  const browserId = "cloud";
+  const computerId = createId("runner");
+  const profileId = createId("browserProfile");
+  const tabId = hostedTabId(browserId, "one");
+  const surface = { ...firstPage, id: tabId };
+  const source = snapshot([session("chosen", "ready", [surface])]);
+  source.browserPlacements.push({
+    kind: "runner",
+    runnerId: computerId,
+    label: "Cloud",
+    runtimeId: null,
+    available: true,
+    environmentIds: [],
+    hosted: { browserId, computerId, profileId },
+  });
+  state.hostClient.rpc = {
+    "browser.hosted.open": async () => ({
+      ok: true,
+      data: { url: "https://frame.example/open?ticket=once" },
+    }),
+  };
+  const { container, render } = await setup({ sessionId: "chosen", tabId }, { snapshot: source });
+  const browser = workspaceBrowsers(state.hostClient as unknown as HostClient).forTab(
+    tabId,
+  ).hosted!;
+  const history = vi.spyOn(browser, "history").mockReturnValue(true);
+  vi.spyOn(browser, "getSnapshot").mockReturnValue({
+    phase: "live",
+    active: "one",
+    caps: { history: true },
+    history: { ...pageHistory, tabId: "one" },
+    tabs: [
+      {
+        ...surface,
+        id: "one",
+        icon: "",
+        popup: false,
+        openerId: null,
+        crashed: false,
+        unresponsive: false,
+        canGoBack: true,
+        canGoForward: true,
+      },
+    ],
+  });
+  await render();
+  press(menu(), "Tab history");
+  press(container, "Later");
+  expect(history).toHaveBeenLastCalledWith("one", { index: 9, url: "https://later.test/" });
+});
 
 it("uses absolute history indexes and the failed address for remote pages", async () => {
   const send = vi.fn();

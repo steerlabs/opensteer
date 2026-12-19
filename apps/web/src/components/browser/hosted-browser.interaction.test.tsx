@@ -1,0 +1,476 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { frontTabCases } from "@opensteer/client/test-support";
+import { expect, it, vi } from "vitest";
+import { createId, TabSchema } from "@opensteer/core";
+import { workspaceBrowsers, hostedTabId, type HostedFrameHost } from "@opensteer/client/host";
+import {
+  client,
+  click,
+  goTo,
+  root,
+  typeInto,
+  pressEnter,
+  element,
+  mount,
+  pageTab,
+  settle,
+  tabSearch,
+  until,
+} from "../workspace/workspace.interaction.test-support.js";
+
+let receive: (data: unknown) => void;
+const wire = vi.hoisted(() => ({
+  failNext: vi.fn(),
+  history: vi.fn(),
+  post: vi.fn(),
+  load: vi.fn(),
+  clear: vi.fn(),
+}));
+vi.mock("./hosted-frame-host.js", () => ({
+  webFrameHost: (): HostedFrameHost => ({
+    parent: "https://app.example",
+    keys: [],
+    clear: wire.clear,
+    load: (address, accept) => {
+      receive = accept;
+      const initial = wire.load(address);
+      if (wire.failNext()) {
+        receive({ os: "browser", t: "start_failed" });
+        return;
+      }
+      receive({ os: "browser", t: "ready", speaks: [1] });
+      receive({
+        t: "connected",
+        v: 1,
+        caps: {
+          loading: true,
+          documentId: true,
+          history: !!wire.history(),
+          ...(initial ? { frontTab: true } : {}),
+        },
+      });
+      receive(
+        initial ?? {
+          t: "tabs",
+          active: "one",
+          tabs: [
+            {
+              id: "one",
+              url: "https://example.org/read",
+              title: "<script>example</script>",
+              documentId: "doc",
+              loading: false,
+              canGoBack: true,
+              canGoForward: false,
+              icon: "https://example.org/icon",
+              crashed: false,
+              unresponsive: false,
+              openerId: null,
+              popup: false,
+            },
+          ],
+        },
+      );
+    },
+    post: wire.post,
+  }),
+}));
+
+async function hostedWorkspace(
+  initial?: (typeof frontTabCases)[number]["initial"],
+  firstError?: { code: string; reason: string; message: string },
+) {
+  vi.clearAllMocks();
+  const browserId = "cloud-test";
+  if (initial) wire.load.mockReturnValueOnce(initial);
+  const tabId = hostedTabId(browserId, initial?.active ?? "one");
+  const computerId = createId("runner");
+  const profileId = createId("browserProfile");
+  const open = vi.fn().mockResolvedValue({
+    ok: true,
+    data: { url: "https://frame.example/source/slot-3/?door=once" },
+  });
+  if (firstError) open.mockResolvedValueOnce({ ok: false, error: firstError });
+  const activate = vi.fn();
+  await mount((source) => {
+    const sample = pageTab(source);
+    const tab = TabSchema.parse({
+      ...sample.tab,
+      tabId,
+      usedBy: [],
+      groupId: null,
+      profile: { profileId, name: "Cloud" },
+      computer: { name: "Cloud", computerId },
+      title: "Cloud",
+      url: "https://example.org/",
+    });
+    source.upsertLocalTab(tab);
+    const snapshot = source.getSnapshot();
+    vi.spyOn(source, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      browserProfiles: [
+        ...snapshot.browserProfiles,
+        { id: profileId, name: "Cloud", homeRunnerId: computerId },
+      ],
+      browserPlacements: [
+        ...snapshot.browserPlacements,
+        {
+          kind: "runner",
+          runnerId: computerId,
+          label: "Cloud",
+          runtimeId: null,
+          available: true,
+          environmentIds: [],
+          hosted: { browserId, computerId, profileId },
+        },
+      ],
+    });
+    const original = source.activateTab.bind(source);
+    vi.spyOn(source, "activateTab").mockImplementation((id, options) => {
+      if (id === tabId) activate();
+      return original(id, options);
+    });
+    Object.assign(source.rpc, {
+      "browser.hosted.open": open,
+      "browser.hosted.hint": async () => ({
+        ok: true,
+        data: { layout: snapshot.tabs.layout, tabs: [tab], closeTabIds: [] },
+      }),
+    });
+    return "/" + tabSearch({ key: tabId });
+  });
+  const page = await until("the hosted page was never drawn", () =>
+    element('[data-browser-tab="' + tabId + '"]'),
+  );
+  await settle(50);
+  return { tabId, activate, open, page, browser: workspaceBrowsers(client).forTab(tabId).hosted! };
+}
+
+it("restores a hosted page in the workspace without activating runtime media or rendering page markup", async () => {
+  const { tabId, activate, open, page } = await hostedWorkspace();
+  expect(wire.load).toHaveBeenCalledOnce();
+  expect(open).toHaveBeenCalledOnce();
+  expect(wire.post).toHaveBeenCalledWith(
+    expect.objectContaining({ t: "connect", caps: { presence: false, frontTab: true } }),
+  );
+  expect(activate).not.toHaveBeenCalled();
+  expect(client.getSnapshot().tabs.get(tabId)?.title).toBe("<script>example</script>");
+  expect(page.closest("section")?.getAttribute("aria-label")).toBe("<script>example</script>");
+  expect(document.body.querySelector("script")).toBeNull();
+  expect(document.body.innerHTML).not.toContain("door=once");
+  expect(page.querySelector("img[src='https://example.org/icon']")).toBeNull();
+  expect(page.querySelector("[aria-label='Find in page']")).toBeNull();
+  expect(page.querySelector("[aria-label='Print']")).toBeNull();
+  await click(element('[data-browser-tab="' + tabId + '"] [aria-label="Reload page"]'));
+  expect(wire.post).toHaveBeenCalledWith({ t: "reload", tabId: "one" });
+});
+
+it("keeps the same person frame behind New tab, creates once on Enter and releases it with the workspace", async () => {
+  const { page, open, browser } = await hostedWorkspace();
+  const surface = page.querySelector("[data-live-page]")!;
+  await click(element(".side-new__main"));
+  const field = element<HTMLInputElement>(".start-page__input");
+  expect(surface.isConnected).toBe(true);
+  expect(surface.closest("[hidden][inert]")).not.toBeNull();
+  expect(browser.frame.visible).toBe(false);
+  expect(wire.post).toHaveBeenLastCalledWith({ t: "visibility", visible: false, focused: false });
+  await typeInto(field, "https://example.org/next");
+  expect(wire.clear).not.toHaveBeenCalled();
+  await pressEnter(field);
+  await until("no create", () =>
+    expect(wire.post).toHaveBeenCalledWith(expect.objectContaining({ t: "new-tab", typed: true })),
+  );
+  const creates = wire.post.mock.calls.filter(([m]) => m.t === "new-tab");
+  expect(creates).toHaveLength(1);
+  expect(browser.frame.visible).toBe(true);
+  expect(surface.isConnected).toBe(true);
+  const first = browser.getSnapshot().tabs[0]!;
+  await act(async () =>
+    receive({
+      t: "tabs",
+      requestId: creates[0]![0].requestId,
+      active: "next",
+      tabId: "next",
+      tabs: [first, { ...first, id: "next", title: "Next" }],
+    }),
+  );
+  await until("did not select new tab", () =>
+    element('[data-browser-tab="' + browser.id("next") + '"]'),
+  );
+  expect(surface.isConnected).toBe(true);
+  expect(wire.load).toHaveBeenCalledOnce();
+  expect(open).toHaveBeenCalledOnce();
+  await act(async () => root!.render(null));
+  expect(wire.clear).toHaveBeenCalledOnce();
+  expect(browser.frame.mounted).toBe(false);
+});
+
+it("retains through a paired page, drops the frame with its last hosted tab and never opens it for a row alone", async () => {
+  const { page, open, browser } = await hostedWorkspace();
+  const local = pageTab();
+  await act(async () => goTo!("/" + tabSearch(local)));
+  await settle();
+  expect(page.isConnected).toBe(true);
+  expect(browser.frame.visible).toBe(false);
+  await act(async () => receive({ t: "tabs", active: null, tabs: [] }));
+  await settle();
+  expect(page.isConnected).toBe(false);
+  expect(wire.clear).toHaveBeenCalledOnce();
+  expect(browser.frame.mounted).toBe(false);
+  expect(open).toHaveBeenCalledOnce();
+});
+
+it("presents each browser only after selection and never reparents the other one's document", async () => {
+  const { tabId, page, browser, open } = await hostedWorkspace();
+  const second = hostedTabId("second", "one");
+  const source = client.getSnapshot();
+  const computerId = createId("runner");
+  const profileId = createId("browserProfile");
+  source.browserPlacements.push({
+    kind: "runner",
+    runnerId: computerId,
+    label: "Other",
+    runtimeId: null,
+    available: true,
+    environmentIds: [],
+    hosted: { browserId: "second", computerId, profileId },
+  });
+  source.browserProfiles.push({ id: profileId, name: "Other", homeRunnerId: computerId });
+  await act(async () =>
+    client.upsertLocalTab(
+      TabSchema.parse({
+        ...source.tabs.get(tabId),
+        tabId: second,
+        profile: { profileId, name: "Other" },
+        computer: { computerId, name: "Other" },
+      }),
+    ),
+  );
+  const other = workspaceBrowsers(client).forTab(second).hosted!;
+  expect(other.frame.mounted).toBe(false);
+  expect(open).toHaveBeenCalledOnce();
+  await act(async () => goTo!("/" + tabSearch({ key: second })));
+  const secondView = await until("missing other frame", () =>
+    element('[data-browser-tab="' + second + '"]'),
+  );
+  expect(browser.frame.visible).toBe(false);
+  expect(other.frame.visible).toBe(true);
+  await act(async () => goTo!("/" + tabSearch({ key: tabId })));
+  await settle();
+  expect(browser.frame.visible).toBe(true);
+  expect(other.frame.visible).toBe(false);
+  expect(page.isConnected && secondView.isConnected).toBe(true);
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(wire.clear).not.toHaveBeenCalled();
+});
+
+it("returns to the launcher after cancellation and releases no other frame's commands", async () => {
+  const { open, browser } = await hostedWorkspace();
+  await click(element(".side-new__main"));
+  const field = element<HTMLInputElement>(".start-page__input");
+  await typeInto(field, "https://example.org/cancel");
+  await pressEnter(field);
+  await until("pending create not covered", () => element(".browser-stage .place-state button"));
+  await click(element(".browser-stage .place-state button"));
+  await until("no launcher after cancellation", () => element(".start-page__input"));
+  expect(browser.frame.visible).toBe(false);
+  expect(browser.creating).toBe(false);
+  expect(open).toHaveBeenCalledOnce();
+  expect(wire.post.mock.calls.filter(([command]) => command.t === "new-tab")).toHaveLength(1);
+});
+
+it.each(["web", "desktop"])(
+  "distinguishes an update from an unavailable browser on %s",
+  async (surface) => {
+    if (surface === "desktop")
+      vi.stubGlobal("opensteerDesktop", {
+        browserPresentation: { onEvent: () => () => {} },
+        setBadgeCount: async () => {},
+      });
+    const { open } = await hostedWorkspace(undefined, {
+      code: "runner_offline",
+      reason: "incompatible-browser-reply",
+      message: "private detail",
+    });
+    const panel = () => element(".browser-stage .place-state");
+    const retry = () => element<HTMLButtonElement>(".browser-stage .place-state button");
+    expect(panel().closest("[hidden]")).toBeNull();
+    expect(panel().textContent).toContain("Check for updates and try again.");
+    expect(panel().textContent).not.toContain("private detail");
+    expect(retry().textContent).toBe("Try again");
+    expect(open).toHaveBeenCalledOnce();
+    open.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "runner_offline", message: "Check for updates and try again." },
+    });
+    await click(retry());
+    await settle(50);
+    expect(panel().textContent).toContain("Can’t reach your browser.");
+    expect(panel().textContent).not.toContain("Check for updates");
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(wire.load).not.toHaveBeenCalled();
+    await click(retry());
+    await settle(50);
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(wire.load).toHaveBeenCalledOnce();
+  },
+);
+
+it("keeps Try again on the launch surface and opens once when pressed", async () => {
+  const { browser, open } = await hostedWorkspace();
+  await click(element(".side-new__main"));
+  await act(async () => receive({ t: "open", reason: "session" }));
+  wire.failNext.mockReturnValueOnce(true);
+  const field = element<HTMLInputElement>(".start-page__input");
+  await typeInto(field, "https://example.org/retry");
+  await pressEnter(field);
+  await settle(50);
+  const panel = element(".browser-stage .place-state");
+  expect(panel.closest("[hidden]")).toBeNull();
+  expect(panel.textContent).toContain("Your browser couldn't start.");
+  expect(browser.creating).toBe(true);
+  expect(open).toHaveBeenCalledTimes(2);
+  const retry = element<HTMLButtonElement>(".browser-stage .place-state button");
+  expect(retry.textContent).toBe("Try again");
+  await click(retry);
+  await settle(50);
+  expect(open).toHaveBeenCalledTimes(3);
+  expect(wire.post.mock.calls.filter(([command]) => command.t === "new-tab")).toHaveLength(1);
+  await click(element(".browser-stage .place-state button"));
+  expect(browser.creating).toBe(false);
+});
+
+it("keeps a pin when its page ends and does not show a different guest page under it", async () => {
+  const { tabId, browser, page, open } = await hostedWorkspace();
+  const tabs = client.getSnapshot().tabs;
+  const tab = tabs.get(tabId)!;
+  const other = { ...browser.getSnapshot().tabs[0]!, id: "other", title: "Another page" };
+  await act(async () =>
+    tabs.replaceCurrent({
+      layout: { revision: 10, items: [{ kind: "tab", tabId, pinned: true }] },
+      tabs: [tab],
+      complete: true,
+    }),
+  );
+  await act(async () => receive({ t: "tabs", active: "other", tabs: [other] }));
+  await settle(40);
+  expect(page.textContent).toContain("This page has closed.");
+  expect(browser.frame.visible).toBe(false);
+  expect(open).toHaveBeenCalledOnce();
+  expect(tabs.get(tabId)?.state).toBe("asleep");
+  expect(wire.post.mock.calls.filter(([m]) => m.t === "new-tab")).toHaveLength(0);
+  const restore = vi.spyOn(client, "reopenTab").mockResolvedValue(tabs.get(tabId)!);
+  await click(element(".browser-stage .place-state button"));
+  await settle(35);
+  expect(restore).toHaveBeenCalledExactlyOnceWith(tabId);
+  expect(page.textContent).toContain("Opening your browser");
+  expect(wire.post.mock.calls.filter(([m]) => m.t === "new-tab")).toHaveLength(1);
+  expect(open).toHaveBeenCalledOnce();
+  await act(async () =>
+    receive({
+      t: "tabs",
+      active: "fresh",
+      tabs: [other, { ...other, id: "fresh", title: "Saved" }],
+      tabId: "fresh",
+      requestId: "1",
+    }),
+  );
+  await settle(50);
+  expect(tabs.strip.pinned).toEqual([browser.id("fresh")]);
+});
+
+it.each(frontTabCases)(
+  "follows the browser on the web strip — $what",
+  async ({ initial, messages, expected, selects }) => {
+    const { browser, open } = await hostedWorkspace(initial);
+    await act(async () => {
+      for (const message of messages) receive(message);
+    });
+    await settle();
+    expect(element("[data-browser-tab]").getAttribute("data-browser-tab")).toBe(
+      browser.id(expected),
+    );
+    expect(wire.post.mock.calls.flatMap(([m]) => (m.t === "select-tab" ? [m.tabId] : []))).toEqual(
+      selects,
+    );
+    expect(open).toHaveBeenCalledOnce();
+    expect(wire.post).toHaveBeenCalledWith(
+      expect.objectContaining({ t: "connect", caps: expect.objectContaining({ frontTab: true }) }),
+    );
+  },
+);
+
+it("continues to switch tabs by hand when the frame does not accept frontTab", async () => {
+  const { browser } = await hostedWorkspace();
+  const first = browser.getSnapshot().tabs[0]!;
+  await act(async () =>
+    receive({ t: "tabs", active: first.id, tabs: [first, { ...first, id: "two" }] }),
+  );
+  expect(browser.getSnapshot().caps.frontTab).toBeUndefined();
+  await act(async () => goTo!("/" + tabSearch({ key: browser.id("two") })));
+  await settle();
+  expect(wire.post).toHaveBeenCalledWith({ t: "select-tab", tabId: "two" });
+});
+
+it.each(["history", "refused"])("shows the %s reply to a history jump as text", async (reply) => {
+  wire.history.mockReturnValueOnce(true);
+  await hostedWorkspace();
+  const sent = () =>
+    wire.post.mock.calls.filter(([message]) => message.t === "history").map(([message]) => message);
+  const entry = { url: "https://old.example/", title: "Earlier" };
+  const current = { url: "https://example.org/read", title: "Current" };
+  const answer = {
+    t: "history",
+    tabId: "one",
+    index: 1,
+    requestId: sent()[0].requestId,
+    entries: [entry, current],
+  };
+  await act(async () => receive(answer));
+  await act(async () => {
+    element('button[aria-label="Go back"]').dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+    );
+  });
+  const item = element<HTMLButtonElement>('.browser-history [role="menuitem"]');
+  expect(item.textContent).toBe("Earlier");
+  await click(item);
+  expect(sent()[1]).toMatchObject({ t: "history", tabId: "one", index: 0, url: entry.url });
+  const error = "The page has moved on. Open the list again.";
+  await act(async () =>
+    receive(
+      reply === "history"
+        ? { t: "history", tabId: "one", requestId: sent()[1].requestId, error }
+        : {
+            t: "refused",
+            what: "history",
+            tabId: "one",
+            requestId: sent()[1].requestId,
+            why: error,
+            address: entry.url,
+          },
+    ),
+  );
+  expect(element(".browser-notice").textContent).toBe(error);
+  expect(sent()).toHaveLength(3);
+  expect(sent()[2]).not.toHaveProperty("index");
+});
+
+it("blocks input until the frame catches up with a rapid return to the selected tab", async () => {
+  const { browser, tabId } = await hostedWorkspace();
+  const first = browser.getSnapshot().tabs[0]!;
+  const tabs = [first, { ...first, id: "two" }];
+  const list = (active: string) => act(async () => receive({ t: "tabs", active, tabs }));
+  await list("one");
+  await act(async () => goTo!("/" + tabSearch({ key: browser.id("two") })));
+  await settle();
+  expect(document.querySelector(".browser-input-cover")).not.toBeNull();
+  await act(async () => goTo!("/" + tabSearch({ key: tabId })));
+  await settle();
+  await list("two");
+  expect(element("[data-browser-tab]").getAttribute("data-browser-tab")).toBe(tabId);
+  expect(document.querySelector(".browser-input-cover")).not.toBeNull();
+  await list("one");
+  expect(document.querySelector(".browser-input-cover")).toBeNull();
+});

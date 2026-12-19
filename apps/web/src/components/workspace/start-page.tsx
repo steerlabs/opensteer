@@ -30,6 +30,7 @@ import {
   replyLinkTarget,
   sameIdentity,
   startPageChoice,
+  availableBrowserChoice,
   startPageIndex,
   startPageLibrary,
   startPagePinLimitReason,
@@ -141,10 +142,13 @@ export function openWorkspaceWebLink(
   if (selected.kind === "launcher")
     selected = placeSelection(new URLSearchParams(startPageOrigin(historyState) ?? ""));
   const key = selected.kind === "place" ? destinationPlaceKey(selected.destination) : null;
-  const choice = startPageChoice({
-    sourcePlace: key ? (placeList(snapshot).find((place) => place.key === key) ?? null) : null,
-    lastChoice: lastBrowsingChoice(scope),
-  });
+  const choice = availableBrowserChoice(
+    startPageChoice({
+      sourcePlace: key ? (placeList(snapshot).find((place) => place.key === key) ?? null) : null,
+      lastChoice: lastBrowsingChoice(scope),
+    }),
+    snapshot.browserPlacements,
+  );
   rememberBrowsingChoice(scope, choice);
   const target = pageOpenTarget(
     replyLinkTarget(snapshot, choice, hereId, url),
@@ -316,7 +320,7 @@ export const StartPage = memo(function StartPage({
 
   // The default is decided once, as the page opens: background work after
   // that never changes it, and only the person's pick does.
-  const [choice, setChoice] = useState<BrowserIdentityChoice>(() => {
+  const [selectedChoice, setChoice] = useState<BrowserIdentityChoice>(() => {
     const source = from ? placeSelection(new URLSearchParams(from)) : null;
     const key = source?.kind === "place" ? destinationPlaceKey(source.destination) : null;
     return startPageChoice({
@@ -324,6 +328,10 @@ export const StartPage = memo(function StartPage({
       lastChoice: lastBrowsingChoice(scope),
     });
   });
+  const choice = useMemo(
+    () => availableBrowserChoice(selectedChoice, snapshot.browserPlacements),
+    [selectedChoice, snapshot.browserPlacements],
+  );
   const [pending, setPending] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);

@@ -1,4 +1,5 @@
 import {
+  workspaceBrowsers,
   isTabPinned,
   pinRefusal,
   pinTabInput,
@@ -125,7 +126,7 @@ export async function setPinned(
   const refusal = pinned && tab !== undefined ? pinRefusal(layout, tab) : null;
   if (refusal !== null) return say(tabId, refusal);
   try {
-    await hostClient.organizeTabs(
+    await workspaceBrowsers(hostClient).organizeTabs(
       pinned ? pinTabInput(tabId) : unpinTabInput(layout, tabId, "foot"),
     );
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);

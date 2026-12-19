@@ -75,7 +75,7 @@ export const BrowserToolbar = memo(function BrowserToolbar({
 }: {
   activeTab: BrowserTabSummary | undefined;
   history?: BrowserTabHistory | undefined;
-  onHistory?: (index: number) => void;
+  onHistory?: (index: number, url: string) => void;
   progress?: number | null | undefined;
   progressStore?: NativeProgressStore | undefined;
   security?: BrowserSecurityState | undefined;
@@ -554,7 +554,7 @@ const HistoryButton = memo(function HistoryButton({
   direction: "back" | "forward";
   disabled: boolean;
   history: BrowserTabHistory | undefined;
-  onHistory: ((index: number) => void) | undefined;
+  onHistory: ((index: number, url: string) => void) | undefined;
   onStep: () => void;
 }) {
   const anchor = useRef<HTMLButtonElement>(null);
@@ -635,7 +635,7 @@ const HistoryButton = memo(function HistoryButton({
                 className="picker__row"
                 onClick={() => {
                   setOpen(false);
-                  onHistory(entry.index);
+                  onHistory(entry.index, entry.url);
                 }}
               >
                 <span className="picker__label">{entry.title || entry.url}</span>

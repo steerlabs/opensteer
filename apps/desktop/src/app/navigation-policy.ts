@@ -34,6 +34,50 @@ export async function attachedHostOrigin(transport: {
 
 export class DesktopAppOriginPolicy {
   #host: URL | null = null;
+  // One lease per person or Watch frame. Only the authorized main renderer can
+  // add an origin. Neither the ticket nor the session path crosses IPC.
+  readonly #browsers = new Map<number, Map<string, string>>();
+  setBrowserOrigin(windowId: number, id: string, origin: string | null) {
+    if (origin === null) {
+      const entries = this.#browsers.get(windowId);
+      entries?.delete(id);
+      if (!entries?.size) this.#browsers.delete(windowId);
+      return;
+    }
+    const url = parseUrl(origin);
+    if (!url || url.protocol !== "https:" || url.origin !== origin || isAppOriginUrl(origin))
+      throw new Error("Invalid browser origin.");
+    const entries = this.#browsers.get(windowId) ?? new Map<string, string>();
+    entries.set(id, origin);
+    this.#browsers.set(windowId, entries);
+  }
+  hasBrowserFrame(windowId: number, id: string) {
+    return !!this.#browsers.get(windowId)?.has(id);
+  }
+  clearBrowserOrigins(windowId: number) {
+    this.#browsers.delete(windowId);
+  }
+  private hasBrowser(windowId: number, origin: string) {
+    const frames = this.#browsers.get(windowId);
+    return !!frames && Array.from(frames.values()).includes(origin);
+  }
+  browserEntry(windowId: number, value: string) {
+    const url = parseUrl(value);
+    return url &&
+      this.hasBrowser(windowId, url.origin) &&
+      /^\/source\/slot-\d+\/browser\.html$/u.test(url.pathname)
+      ? url.origin + url.pathname
+      : null;
+  }
+  browserRedirect(windowId: number, entry: string, target: string) {
+    const url = parseUrl(target);
+    return (
+      !!url &&
+      this.browserEntry(windowId, entry) === entry &&
+      /^\/s\/[A-Za-z0-9_-]+\/source\/slot-\d+\/browser\.html$/u.test(url.pathname) &&
+      url.origin + url.pathname.replace(/^\/s\/[^/]+/u, "") === entry
+    );
+  }
   #appHostSuffix: string | undefined;
 
   /** The verified current attachment; null when it is invalidated. */
@@ -113,6 +157,7 @@ export class DesktopAppOriginPolicy {
     frame?: {
       readonly url: string;
       readonly resourceType: string;
+      readonly windowId?: number | undefined;
       readonly initiatorOrigin?: string;
     },
   ): boolean {
@@ -137,6 +182,22 @@ export class DesktopAppOriginPolicy {
     if (frame?.resourceType === "subFrame" && this.isAttachedApp(value)) return true;
     if (frame?.resourceType === "mainFrame") return false;
     const source = frame?.initiatorOrigin ?? frame?.url;
+    if (frame?.windowId !== undefined) {
+      const id = frame.windowId;
+      const initiator = source ? parseUrl(source) : null;
+      if (
+        frame.resourceType === "subFrame" &&
+        this.hasBrowser(id, url.origin) &&
+        initiator &&
+        isDesktopAppUrl(initiator) &&
+        /^\/(?:s\/[A-Za-z0-9_-]+\/)?source\/slot-\d+\/browser\.html$/u.test(url.pathname)
+      )
+        return true;
+      if (initiator && this.hasBrowser(id, initiator.origin)) {
+        if (url.protocol === "wss:") return url.host === initiator.host;
+        return url.origin === initiator.origin && ["https:", "blob:"].includes(url.protocol);
+      }
+    }
     if (
       source &&
       this.isAttachedApp(source) &&

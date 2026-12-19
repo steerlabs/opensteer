@@ -1,3 +1,4 @@
+import { BrowserExitChoice } from "../browser-exit.js";
 import { useHostSelector, useUnreadableResources } from "@opensteer/client/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
@@ -46,6 +47,7 @@ export function BrowserProfilesSection() {
   const [creating, setCreating] = useState(() => params.has("new"));
   return (
     <>
+      <BrowserExitChoice client={hostClient} machines={snapshot.machines} />
       <section aria-labelledby="browser-profiles-title" className="settings-group">
         <h2 className="settings-group__title" id="browser-profiles-title">
           Opensteer browsers

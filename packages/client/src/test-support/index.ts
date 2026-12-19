@@ -13,3 +13,4 @@ export * from "./previous-release-catalog.js";
 export * from "./host-connection.js";
 export * from "./client-connection.js";
 export { mockAccessResults } from "./access.js";
+export * from "./front-tab.js";

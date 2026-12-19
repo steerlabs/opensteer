@@ -1,3 +1,4 @@
+import { hostedIdentity } from "./hosted-browser-home.js";
 import type { Tab, TabId } from "@opensteer/core";
 import type { TabCommand, TabCommandResult, TabViewer } from "@opensteer/protocol";
 import type { TabStore } from "./tab-store.js";
@@ -44,6 +45,9 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
     try {
       const result = await send(command);
       const tab = result.tab as Tab;
+      // Home returns the previous descriptor. The frame owns the replacement.
+      if (result.type === "tab.reopen" && hostedIdentity(tab.tabId))
+        return result.reopenAt ? { ...tab, reopenAt: result.reopenAt } : tab;
       port.store.clearLocalClosed(tab.tabId);
       const current = port.store.applyCommand({ layout: result.layout, tabs: [tab] });
       if (

@@ -57,11 +57,14 @@ const openOut = { duration: 360, easing: "cubic-bezier(0.16, 1, 0.3, 1)" } as co
 export function WorkspaceLayout({
   children,
   middle,
+  launchingBrowser = false,
 }: {
+  readonly launchingBrowser?: boolean;
   readonly children: ReactNode;
   readonly middle: ReactNode;
 }) {
-  const { dock, layout, nav, phone, work } = useWorkspace();
+  const { dock, layout, nav, phone, work: showPlace } = useWorkspace();
+  const work = showPlace || launchingBrowser;
   const layoutRef = useRef<HTMLDivElement | null>(null);
   const middleRef = useRef<HTMLDivElement | null>(null);
   const conversationRef = useRef<HTMLElement | null>(null);

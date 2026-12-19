@@ -1,0 +1,337 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { HostClient, HostedBrowser } from "@opensteer/client/host";
+import { Link } from "react-router";
+import { exitOptions, hostedRetryMessage } from "@opensteer/client/host";
+import {
+  useBrowserExit,
+  useHostedState,
+  useHostedRestore,
+  useHostedWatch,
+  hostedIcon,
+} from "@opensteer/client/react";
+import { TabIdSchema, type TabId } from "@opensteer/core";
+import { useWorkspace } from "../workspace/workspace-context.js";
+import { BrowserToolbar } from "./browser-chrome.js";
+import { useBrowserCommandKeys } from "./browser-command-keys.js";
+import { Frame } from "./hosted-frame.js";
+import { Icon } from "../icon.js";
+
+export function HostedWatch({
+  person,
+  hostClient,
+  tabId,
+  threadId,
+  shown,
+  onPainted,
+}: {
+  person: HostedBrowser;
+  hostClient: HostClient;
+  tabId: string;
+  threadId: string;
+  shown: boolean;
+  onPainted: (value: boolean) => void;
+}) {
+  const { watch, live, painted, picture, phase } = useHostedWatch(
+    hostClient,
+    person,
+    tabId,
+    threadId,
+    shown,
+    onPainted,
+  );
+  const words = live
+    ? null
+    : painted
+      ? "Earlier picture"
+      : phase === "sleeping"
+        ? "This tab is asleep."
+        : null;
+  return (
+    <span className="viewfinder__picture" style={{ pointerEvents: "none" }} aria-hidden="true">
+      <Frame browser={watch} shown={shown} tabId={tabId} />
+      {!live && picture ? (
+        <img
+          src={picture.uri}
+          alt=""
+          style={{
+            position: "absolute",
+            inset: 0,
+            width: "100%",
+            height: "100%",
+            objectFit: "contain",
+          }}
+        />
+      ) : null}
+      {words ? (
+        <>
+          <span className="place-picture__words">{words}</span>
+          <span className="hosted-watch__badge" title={words}>
+            <Icon name="clock" />
+          </span>
+        </>
+      ) : null}
+    </span>
+  );
+}
+
+export function HostedBrowserView({
+  browser,
+  client,
+  tabId,
+  leading,
+  trailing,
+  selected,
+  visible,
+  compact,
+  onLeavePage,
+  onReportError,
+}: {
+  browser: HostedBrowser;
+  client: HostClient;
+  tabId: TabId | null;
+  leading: ReactNode;
+  trailing: ReactNode;
+  selected: boolean;
+  visible: boolean;
+  compact: boolean;
+  onLeavePage: () => void;
+  onReportError: (error: unknown) => void;
+}) {
+  const { nav } = useWorkspace();
+  const { asleep, restore, opening } = useHostedRestore(client, tabId, visible, (id) =>
+    nav.showPlace({ kind: "tab", tabId: id }),
+  );
+  const view = useBrowserExit(client);
+  const exit = view && exitOptions(view, client.getSnapshot().machines);
+  const state = useHostedState(browser);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [finding, setFinding] = useState(false);
+  const [query, setQuery] = useState("");
+  const id = browser.guest(tabId ?? undefined);
+  const tab = asleep ? undefined : state.tabs.find((row) => row.id === id);
+  const caps = state.caps;
+  const icon = hostedIcon(tab?.icon);
+  const live = !!tab && state.phase === "live";
+  const focus = () => browser.send({ t: "focus" });
+  const stopFind = () => browser.send({ t: "find-stop", action: "clear" });
+  const closeFind = () => {
+    stopFind();
+    setFinding(false);
+    focus();
+  };
+  const find = (text: string, forward: boolean) => browser.send({ t: "find", text, forward });
+  const stop = () => {
+    if (id) browser.send({ t: "stop", tabId: id });
+  };
+  const factor = tab?.zoom ?? 1;
+  const zoom =
+    id && caps.zoom
+      ? {
+          factor,
+          change: (by: -1 | 0 | 1) =>
+            browser.zoom(
+              id,
+              by === 0 ? 1 : Math.max(0.25, Math.min(5, Math.round(factor * 10 + by) / 10)),
+            ),
+        }
+      : undefined;
+  const url = tab?.pendingUrl || tab?.committedUrl || tab?.url || "";
+  const key = tabId ?? TabIdSchema.parse("opening");
+  useBrowserCommandKeys({
+    autofillShown: false,
+    visible,
+    live,
+    native: !!caps.find,
+    loading: !!tab?.loading,
+    hardReload: !!caps.hardReload,
+    zoom: zoom?.change,
+    canGoBack: tab?.canGoBack,
+    canGoForward: tab?.canGoForward,
+    stageRef,
+    surfaceId: key,
+    finding,
+    findQuery: query,
+    setFinding,
+    find,
+    closeFind,
+    stopFind,
+    fullscreen: !!state.fullscreen,
+    exitFullscreen: () => browser.send({ t: "exit-fullscreen" }),
+    onLeavePage,
+    stop,
+    send: (command) => {
+      browser.navigate(command);
+    },
+    onReportError,
+  });
+  useEffect(() => {
+    if (!id || !live || !visible || !browser.frame.visible) return;
+    if (caps.history) browser.history(id);
+    if (caps.zoom && tab?.zoom === undefined) browser.zoom(id);
+  }, [
+    browser,
+    id,
+    visible,
+    live,
+    caps.history,
+    caps.zoom,
+    tab?.zoom,
+    tab?.documentId,
+    tab?.committedUrl,
+    tab?.url,
+  ]);
+  useEffect(() => {
+    setFinding(false);
+    setQuery("");
+  }, [id]);
+  useEffect(
+    () =>
+      browser.onTabSwitch(visible ? id : undefined, (tabId) =>
+        nav.showPlace({ kind: "tab", tabId }),
+      ),
+    [browser, id, nav, visible],
+  );
+  const retryMessage = hostedRetryMessage(state.phase);
+  const failure =
+    state.phase === "signedOut"
+      ? "Sign in to use this browser."
+      : state.phase === "closed"
+        ? "This browser has closed."
+        : state.phase === "capacity"
+          ? "Waiting for a browser…"
+          : retryMessage;
+  const notice =
+    tab?.loadError?.name ??
+    state.error ??
+    (state.download ? state.download.name + " · " + state.download.state : null);
+  return (
+    <section
+      hidden={!selected}
+      inert={!selected}
+      className="place place--page"
+      aria-label={tab?.title || "Browser"}
+      data-place-key={tabId ?? ""}
+    >
+      <div className="browser-view" data-browser-tab={selected ? (tabId ?? "") : undefined}>
+        {selected ? (
+          <BrowserToolbar
+            activeTab={
+              tab && tabId ? { active: true, id: tabId, title: tab.title, url } : undefined
+            }
+            compact={compact}
+            leading={leading}
+            disabled={!live}
+            localAddress
+            omnibox={{
+              hostClient: client,
+              choice: { kind: "profile", profileId: browser.placement.profileId },
+            }}
+            loading={!!tab?.loading}
+            canGoBack={tab?.canGoBack}
+            canGoForward={tab?.canGoForward}
+            mark={icon ? <img width={16} height={16} src={icon} alt="" /> : null}
+            history={state.history?.tabId === id ? state.history : undefined}
+            onHistory={(index, url) => {
+              if (id) browser.history(id, { index, url });
+            }}
+            onBack={() => {
+              if (id) browser.send({ t: "back", tabId: id });
+            }}
+            onForward={() => {
+              if (id) browser.send({ t: "forward", tabId: id });
+            }}
+            onReload={() => {
+              if (id) browser.send({ t: "reload", tabId: id });
+            }}
+            onNavigate={(url, typed) => {
+              if (id) browser.send({ t: "navigate", url, tabId: id, typed });
+            }}
+            onNavigated={focus}
+            onStop={stop}
+            zoom={zoom}
+            notice={notice}
+            focusAddress={live && url === "about:blank"}
+            find={
+              finding && caps.find
+                ? {
+                    query,
+                    activeMatch: state.find?.active ?? 0,
+                    matches: state.find?.matches ?? 0,
+                    onQuery: (value) => {
+                      setQuery(value);
+                      find(value, true);
+                    },
+                    onStep: (forward) => find(query, forward),
+                    onClose: closeFind,
+                  }
+                : null
+            }
+            trailing={
+              <>
+                {tab?.audible ? <span aria-label="Playing audio">♪</span> : null}
+                {caps.find ? (
+                  <button type="button" className="btn btn--small" onClick={() => setFinding(true)}>
+                    Find
+                  </button>
+                ) : null}
+                {caps.print ? (
+                  <button
+                    type="button"
+                    className="btn btn--small"
+                    onClick={() => browser.send({ t: "print" })}
+                  >
+                    Print
+                  </button>
+                ) : null}
+                {trailing}
+              </>
+            }
+          />
+        ) : null}
+        {selected && exit?.notice ? (
+          <div className="card__row" role="status">
+            {exit.description} <Link to="/settings/sign-ins/browsers">Review connection</Link>
+          </div>
+        ) : null}
+        <div ref={stageRef} className="browser-stage">
+          <div hidden={asleep && !opening} style={asleep ? { visibility: "hidden" } : undefined}>
+            <Frame
+              browser={browser}
+              tabId={asleep ? undefined : (tabId ?? undefined)}
+              shown={visible && (!asleep || opening)}
+            />
+          </div>
+          {asleep && !opening ? (
+            <div role="status" className="place-state">
+              <span>This page has closed.</span>
+              <button className="btn btn--small" type="button" onClick={restore}>
+                Open page
+              </button>
+            </div>
+          ) : failure ||
+            opening ||
+            (!tabId && browser.creating) ||
+            (!state.tabs.length && state.phase !== "live") ? (
+            <div role="status" className="place-state">
+              <span>{failure ?? "Opening your browser…"}</span>
+              {retryMessage ? (
+                <button
+                  type="button"
+                  className="btn btn--small"
+                  onClick={() => browser.frame.retry()}
+                >
+                  Try again
+                </button>
+              ) : null}
+              {!tabId ? (
+                <button type="button" className="btn btn--small" onClick={() => browser.cancel()}>
+                  Cancel
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </section>
+  );
+}

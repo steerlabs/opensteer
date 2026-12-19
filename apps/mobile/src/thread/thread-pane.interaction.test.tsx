@@ -181,6 +181,17 @@ let dictation = new DictationController({ port: null, createId: () => crypto.ran
 vi.mock("./settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("../voice/pill-mic.js", () => ({ PillMic: () => null }));
 vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
+// A thread can show a passive view. It never mounts the full page or its native menus.
+vi.mock("../browser/browser-page.js", () => ({
+  BrowserPage: () => {
+    throw new Error("The thread tried to mount a full browser page");
+  },
+}));
+vi.mock("../browser/floating-page.js", () => ({ usePageChrome: () => null }));
+vi.mock("expo-keep-awake", () => ({
+  activateKeepAwakeAsync: vi.fn(async () => {}),
+  deactivateKeepAwake: vi.fn(async () => {}),
+}));
 vi.mock("react-native-webview", () => ({ WebView: () => null }));
 vi.mock("react-native-worklets", () => ({ scheduleOnUI: (sync: () => void) => sync() }));
 vi.mock("react-native-keyboard-controller", () => ({

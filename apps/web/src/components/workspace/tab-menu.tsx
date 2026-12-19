@@ -79,6 +79,7 @@ export function TabMenu({
   const ready = place.availability === "ready";
   const page = place.kind === "page" ? place.tab : null;
   const pageSession = viewer?.kind === "page" ? viewer.sessionId : null;
+  const hosted = workspaceBrowsers(hostClient).forTab(tabId).hosted;
   const url = page?.url && /^https?:\/\//iu.test(page.url) ? page.url : null;
   const clipboard = desktopBridge()?.clipboard ?? globalThis.navigator?.clipboard;
   const view = viewer?.kind === "window" ? viewer.view : null;
@@ -93,15 +94,22 @@ export function TabMenu({
   const pageItems: readonly SurfaceMenuItem[] = page
     ? [
         {
-          disabled: !ready || !pageSession,
+          disabled: !ready || !(pageSession || hosted),
           icon: "reload",
           label: "Reload",
-          onSelect: () =>
-            pageSession &&
-            void sendToTab(hostClient, pageSession, tabId, {
-              surfaceId: tabId,
-              type: "navigation.reload",
-            }).catch(() => toast.error("The tab didn’t reload. Try again.")),
+          onSelect: () => {
+            const failed = () => toast.error("The tab didn’t reload. Try again.");
+            if (hosted) {
+              // With no person frame, bring the page forward so its own
+              // resubmission prompt remains available after the command.
+              if (!hosted.frame.visible) nav.showPlace(place.destination);
+              void hosted.reload(tabId).catch(failed);
+            } else if (pageSession)
+              void sendToTab(hostClient, pageSession, tabId, {
+                surfaceId: tabId,
+                type: "navigation.reload",
+              }).catch(failed);
+          },
         },
         {
           disabled: !url,

@@ -1,3 +1,4 @@
+import { releaseWorkspaceBrowsers } from "./browser-controller.js";
 import { unwrapRpcResult, rpcErrorStatus, mutationIdempotencyKey } from "./rpc-result.js";
 import { getAccess, setAccess } from "../access/client.js";
 import { presenceSubject, sendWithPresence, type PresenceProver } from "./presence.js";
@@ -2111,6 +2112,7 @@ export class HttpHostClient {
    * view state, survive it. This is the only place held data is cleared for a viewer.
    */
   #forgetViewer(keep: Partial<HostSnapshot>, sameSession = false) {
+    releaseWorkspaceBrowsers(this);
     this.#viewerGeneration++;
     if (!sameSession) {
       this.#sessionGeneration++;
@@ -3070,6 +3072,7 @@ export class HttpHostClient {
       case "browser-placement":
         return {
           ...snapshot,
+          browserExit: data.exit ?? (append ? snapshot.browserExit : undefined),
           browserPlacements: mergeResourceRows(
             append ? snapshot.browserPlacements : [],
             data.placements,
@@ -4606,6 +4609,7 @@ export class HttpHostClient {
 
   dispose(): void {
     if (this.#disposed) return;
+    releaseWorkspaceBrowsers(this);
     this.#disposed = true;
     this.#activeThreadId = null;
     this.#observedThreads.clear();

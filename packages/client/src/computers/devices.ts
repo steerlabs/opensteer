@@ -289,7 +289,8 @@ const levelWords = { read: "Read only", "read-write": "Read and write" } as cons
  * client has never heard of shows by the name the Home gave it.
  */
 export function deviceCapabilitiesView(machine: MachineSummary): DeviceCapabilitiesView {
-  const entries = machine.capabilities ?? [];
+  // Browser exit is a machine service with separate local consent.
+  const entries = machine.capabilities?.filter((c) => c.id !== "browser-exit") ?? [];
   const home = isHomeDevice(machine);
   const noun = deviceNoun(machine);
   const useOn = home || !machine.access ? true : deviceAccess(machine.access.policy).use;

@@ -32,6 +32,43 @@ const begin = (generation = "g1", prefix?: number): TabStream =>
   prefix === undefined ? { op: "begin", generation } : { op: "begin", generation, prefix };
 
 describe("TabStore", () => {
+  it("carries the restore anchor to the first guest row without changing the Home group", async () => {
+    const store = new TabStore();
+    const groupId = createId("tabGroup");
+    const a = tab("a", "First", { groupId });
+    const original = {
+      revision: 1,
+      items: [
+        {
+          kind: "group" as const,
+          group: {
+            groupId,
+            name: "Test",
+            color: "blue" as const,
+            collapsed: false,
+            tabIds: [a.tabId],
+          },
+        },
+      ],
+    };
+    store.seed({ tabs: [a], layout: original, complete: true });
+    const old = tab("hbt:cloud:old", "Previous", { url: "https://example.org/" });
+    const reopenAt = { groupId, beforeTabId: a.tabId };
+    const client = createTabsClient({
+      store,
+      dispatch: async () => ({ type: "tab.reopen", tab: old, layout: original, reopenAt }),
+    });
+    const restored = await client.reopenTab();
+    expect(restored.reopenAt).toEqual(reopenAt);
+    expect(store.get(old.tabId)).toBeUndefined();
+    const replacement = tab("hbt:cloud:replacement", "Restored", { url: "https://example.org/" });
+    client.upsertLocalTab(replacement, { reopenAt: restored.reopenAt });
+    expect(store.strip.ordered).toEqual([replacement.tabId, a.tabId]);
+    expect(store.get(replacement.tabId)?.groupId).toBe(groupId);
+    expect(original.items[0]!.group.tabIds).toEqual([a.tabId]);
+    expect(store.layout.revision).toBe(1);
+  });
+
   it("completes the bootstrap prefix from the stream and then patches one row in place", () => {
     const store = new TabStore();
     const a = tab("a");

@@ -7,6 +7,7 @@ import {
   type TabId,
   type WorkOwner,
 } from "@opensteer/core";
+import { workspaceBrowsers } from "@opensteer/client/host";
 import type { HostClient, PlaceItem, PlaceOccupant } from "@opensteer/client/host";
 import { usePlaces } from "@opensteer/client/react";
 import { act, toastFailure } from "../use-action.js";
@@ -255,12 +256,11 @@ export function TabGroupEditor({
           item={{ icon: "close", label: "Close group" }}
           onChoose={() => {
             onClose();
-            // One decision on the Home: the members the group has then close, and the group with
-            // them; a tab that could not close keeps the group, and the person hears it.
+            // A tab that refuses to close keeps the group open.
             void act(
               hostClient,
               { label: "close this group", done: "closed", happened: "this group closed" },
-              () => hostClient.closeTabGroup(group.groupId),
+              () => workspaceBrowsers(hostClient).closeTabGroup(group.groupId),
             ).then((result) => {
               if (!result.groupClosed) toast.error("Some tabs in this group stayed open.");
             }, failed);
