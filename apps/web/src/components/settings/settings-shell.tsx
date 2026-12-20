@@ -163,11 +163,10 @@ export function SettingsSectionRoute({ section }: { readonly section: SettingsRo
     case "ai":
     case "ai-engines":
       content = (
-        <>
-          <AiEnginesSection />
+        <AiEnginesSection>
           <UsageLimitRecoverySection />
           <IdleCompactionSection />
-        </>
+        </AiEnginesSection>
       );
       break;
     case "account":

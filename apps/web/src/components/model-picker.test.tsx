@@ -1274,7 +1274,7 @@ describe("the model menu", () => {
     const style = document.createElement("style");
     document.head.append(style);
     unmounts.push(async () => style.remove());
-    // thread.css, below 660px: another AI's models put the settings away.
+    // thread.css: another AI's models put the bottom settings band away.
     style.textContent = ".execution-menu__options[data-away] { display: none; }";
     const send = async (key: string) => {
       const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });

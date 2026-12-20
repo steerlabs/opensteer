@@ -2064,14 +2064,9 @@ fieldset.action-panel {
   padding: 0;
   overflow: hidden;
 }
-/* Room for the settings beside the models, whichever AI is being browsed. */
-.popover.popover--execution:has(.execution-menu[data-settable]) {
-  width: min(756px, calc(100vw - 2 * var(--space-10)));
-}
 .execution-menu {
   display: flex;
   height: min(480px, 80dvh);
-  container: execution-menu / inline-size;
 }
 .execution-menu__engines {
   display: flex;
@@ -2500,9 +2495,6 @@ fieldset.action-panel {
   border-top: 1px solid var(--line);
   overflow: auto;
 }
-.execution-menu__options-title {
-  display: none;
-}
 .execution-menu__settings {
   padding: var(--space-6) var(--space-16);
 }
@@ -2789,89 +2781,18 @@ fieldset.action-panel {
 .execution-menu__exhausted {
   color: var(--red-text);
 }
-/* Where the menu is wide enough, the settings stand beside the models: a pick
-   on the left is tuned on the right without either moving. */
-@container execution-menu (min-width: 660px) {
-  .execution-menu__pane:has(> .execution-menu__options) {
-    display: grid;
-    grid-template:
-      "search options" auto
-      "accounts options" auto
-      "attention options" auto
-      "models options" minmax(0, 1fr)
-      "notice options" auto
-      "bottom bottom" auto
-      / minmax(0, 1fr) 240px;
-  }
-  .execution-menu__search {
-    grid-area: search;
-  }
-  .execution-menu__accounts {
-    grid-area: accounts;
-  }
-  .execution-menu__attention {
-    grid-area: attention;
-  }
-  .execution-menu__pane > .execution-menu__scroll {
-    grid-area: models;
-  }
-  .execution-menu__notice {
-    grid-area: notice;
-  }
-  .execution-menu__bottom {
-    grid-area: bottom;
-  }
-  .execution-menu__options {
-    grid-area: options;
-    max-height: none;
-    border-top: 0;
-    border-left: 1px solid var(--line);
-  }
-  .execution-menu__options-title {
-    display: block;
-    margin: 0;
-    padding: var(--space-12) var(--space-16) var(--space-4);
-    overflow: hidden;
-    color: var(--text);
-    font-size: var(--text-lg);
-    font-weight: var(--weight-strong);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  /* A narrow column gives the slider and any hint a line of their own. */
-  .execution-menu__options .execution-setting__row {
-    flex-wrap: wrap;
-    row-gap: var(--space-2);
-    padding: var(--space-6) 0;
-  }
-  .execution-menu__options .execution-setting__row > .slider {
-    flex: 1 0 100%;
-    order: 1;
-  }
-  .execution-menu__options .slider__value {
-    flex: 1 1 0;
-    min-width: 0;
-    max-width: none;
-  }
-  .execution-menu__options .execution-setting__hint {
-    flex: 1 0 100%;
-    order: 1;
-    white-space: normal;
-  }
+/* Settings sit in a band under the models they belong to, hidden while
+   browsing another AI or searching; an opened sub-choice takes the pane until
+   it is left. */
+.execution-menu__pane:not([data-view="choice"]) > .execution-menu__options[data-away],
+.execution-menu__pane[data-view="choice"]
+  > :not(.execution-menu__options, .execution-menu__bottom) {
+  display: none;
 }
-/* Narrower, the settings are a band under the models they belong to, and one
-   opened setting takes the menu until it is left. */
-@container execution-menu (max-width: 659.98px) {
-  .execution-menu__pane:not([data-view="choice"]) > .execution-menu__options[data-away],
-  .execution-menu__pane[data-view="choice"]
-    > :not(.execution-menu__options, .execution-menu__bottom) {
-    display: none;
-  }
-  .execution-menu__pane[data-view="choice"] > .execution-menu__options {
-    flex: 1;
-    max-height: none;
-    border-top: 0;
-  }
+.execution-menu__pane[data-view="choice"] > .execution-menu__options {
+  flex: 1;
+  max-height: none;
+  border-top: 0;
 }
 .exec-pill .exec-pill__label {
   color: var(--text-soft);
@@ -2898,8 +2819,7 @@ fieldset.action-panel {
 /* A phone, or a narrow window: the same menu as a sheet from the bottom, the
    AIs as a row of chips the next of which peeks past the edge. */
 @media (max-width: 640px) {
-  .popover.popover--execution,
-  .popover.popover--execution:has(.execution-menu[data-settable]) {
+  .popover.popover--execution {
     top: auto !important;
     bottom: 0;
     left: 0 !important;

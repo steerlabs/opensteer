@@ -663,7 +663,16 @@ function handleClientMethod(message) {
           verificationUrl: "https://auth.openai.com/device",
         },
       });
-      if (scenario !== "device-auth-pending") {
+      if (scenario === "device-auth-immediate") {
+        send({
+          method: "account/login/completed",
+          params: {
+            error: null,
+            loginId: "fake-device-login",
+            success: true,
+          },
+        });
+      } else if (scenario !== "device-auth-pending") {
         setTimeout(
           () =>
             send({

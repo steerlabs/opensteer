@@ -354,6 +354,14 @@ describe("what an account's row can do on a phone", () => {
     );
   });
 
+  it("signs a working account in again, first in its menu", async () => {
+    expect(row().primary).toBeNull();
+    expect(row().menu[0]).toEqual({ id: "sign-in", label: "Sign in again" });
+    await act(async () => form.onAction(codex().id, row().menu[0]!));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(document.querySelector('[aria-label="Sign in to Codex"]')).not.toBeNull();
+  });
+
   it("turns an account off and on again", async () => {
     const dispatch = vi.spyOn(client, "dispatch");
     const { id } = codex();

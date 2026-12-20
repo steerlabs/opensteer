@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { harnessDriverLabel } from "@opensteer/core";
 import type { ModelServer, ModelServerRuntime } from "@opensteer/protocol";
 import {
@@ -20,6 +20,7 @@ import {
 import { outcomeWords, runAction, runRead } from "../../use-action.js";
 import { Dialog } from "../../dialog.js";
 import { SegmentedControl } from "../../segmented-control.js";
+import { AiRow, EngineMark } from "./ai-row.js";
 
 /** What Connect creates: an account of `engine` for the server at `baseUrl`. */
 export interface ModelServerConnection {
@@ -103,31 +104,22 @@ export function useModelServers(
   };
 }
 
-/** The model servers a computer has, each a press away from being an account. */
-export function ModelServersPanel({
-  client,
-  computerName,
+/** The servers found with no account yet, each a press away from being one. */
+export function FoundServers({
   connecting,
   disabled,
   environment,
-  mark,
   onConnect,
   servers: { discovery, found, lookAgain, manageable },
-  titleId,
 }: {
-  readonly client: HostClient;
-  readonly computerName: string;
   /** The server whose Connect is in flight, by `modelServerKey`. */
   readonly connecting: string | null;
   /** Another change on this page is in flight. */
   readonly disabled: boolean;
   readonly environment: EnvironmentSummary;
-  readonly mark: ReactNode;
   readonly onConnect: (connection: ModelServerConnection, onConnected: () => void) => void;
   readonly servers: ModelServers;
-  readonly titleId: string;
 }) {
-  const [adding, setAdding] = useState(false);
   const connect = (server: ModelServer) => {
     const engine = modelServerConnectEngine(environment.harnessDrivers, server.runtime);
     if (engine) {
@@ -139,93 +131,44 @@ export function ModelServersPanel({
       Look again
     </button>
   );
-
-  return (
-    <>
-      {adding ? (
-        <AddModelServerDialog
-          busy={connecting !== null}
-          client={client}
-          computerName={computerName}
-          environment={environment}
-          onClose={() => setAdding(false)}
-          onConnect={(connection) =>
-            onConnect(connection, () => {
-              setAdding(false);
-              lookAgain();
-            })
-          }
-        />
-      ) : null}
-      <header className="ai-detail__head">
-        {mark}
-        <div className="ai-detail__heading">
-          <h2 className="ai-detail__title" id={titleId} tabIndex={-1}>
-            Model servers
-          </h2>
-          <p className="ai-detail__facts">On {computerName}</p>
-        </div>
-        {manageable ? (
-          <button className="btn" disabled={disabled} onClick={() => setAdding(true)} type="button">
-            Add a server
+  const mark = <EngineMark server size="tile" />;
+  if (manageable && discovery.kind === "failed")
+    return (
+      <AiRow mark={mark} sub={<span role="alert">{discovery.message}</span>} title="Model servers">
+        {look}
+      </AiRow>
+    );
+  return found.map((server) => {
+    const key = modelServerKey(server.runtime, server.baseUrl);
+    const engine = modelServerConnectEngine(environment.harnessDrivers, server.runtime);
+    const usable = server.status === "ready" || server.status === "needs-key";
+    return (
+      <AiRow
+        key={key}
+        mark={mark}
+        sub={
+          <span title={modelServerAddress(server.baseUrl)}>
+            Local server · {modelServerStateLine(server)}
+          </span>
+        }
+        title={modelServerName(server.runtime)}
+      >
+        {usable ? (
+          <button
+            className="btn btn--small"
+            disabled={disabled || engine === undefined}
+            onClick={() => connect(server)}
+            title={engine ? undefined : "Pi can't run here. Add the server with another agent."}
+            type="button"
+          >
+            {connecting === key ? "Connecting…" : "Connect"}
           </button>
-        ) : null}
-      </header>
-      {found.length > 0 ? (
-        <ul className="ai-servers">
-          {found.map((server) => {
-            const key = modelServerKey(server.runtime, server.baseUrl);
-            const engine = modelServerConnectEngine(environment.harnessDrivers, server.runtime);
-            const usable = server.status === "ready" || server.status === "needs-key";
-            return (
-              <li className="ai-connection" key={key}>
-                <p>
-                  <strong>{modelServerName(server.runtime)}</strong>
-                  <span>{modelServerStateLine(server)}</span>
-                  <span>{modelServerAddress(server.baseUrl)}</span>
-                </p>
-                {usable ? (
-                  <button
-                    className="btn btn--primary btn--small"
-                    disabled={disabled || engine === undefined}
-                    onClick={() => connect(server)}
-                    title={
-                      engine ? undefined : "Pi can't run here. Add the server with another agent."
-                    }
-                    type="button"
-                  >
-                    {connecting === key ? "Connecting…" : "Connect"}
-                  </button>
-                ) : (
-                  look
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
-      {!manageable ? null : discovery.kind === "looking" ? (
-        <p className="ai-servers__empty" role="status">
-          <span aria-hidden className="spinner" />
-          Looking for model servers on {computerName}…
-        </p>
-      ) : discovery.kind === "failed" ? (
-        <div className="ai-servers__empty" role="alert">
-          <p>{discovery.message}</p>
-          {look}
-        </div>
-      ) : found.length === 0 ? (
-        <div className="ai-servers__empty">
-          <p>
-            {discovery.servers.length > 0
-              ? "Every server found here is connected."
-              : `No model servers on ${computerName} yet. Ollama, LM Studio and oMLX appear here once they're installed.`}
-          </p>
-          {look}
-        </div>
-      ) : null}
-    </>
-  );
+        ) : (
+          look
+        )}
+      </AiRow>
+    );
+  });
 }
 
 type Check =
@@ -239,7 +182,7 @@ type Check =
  * does not say: the person types where it is, the chosen computer asks it
  * what it is, and only a server that answered can be connected.
  */
-function AddModelServerDialog({
+export function AddModelServerDialog({
   busy,
   client,
   computerName,

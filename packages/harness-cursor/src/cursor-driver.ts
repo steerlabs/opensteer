@@ -107,6 +107,7 @@ import {
   createHttpCursorSdkCatalogClient,
   cursorModelDescriptorsFromSdk,
   cursorSdkModelSelection,
+  defaultCursorApiEndpoint,
   defaultCursorBackendUrl,
   readCursorWorkspaceMcpServers,
   sniffImageMimeType,
@@ -200,6 +201,7 @@ export interface CursorBrowserLoginInput {
 export interface CursorBrowserLoginResult {
   readonly apiKey: string;
   readonly apiKeyExpiresAtMs?: number;
+  readonly backendUrl?: string;
   readonly email?: string;
 }
 
@@ -337,6 +339,7 @@ function envCursorApiKey(environment: Readonly<Record<string, string>>): string 
 interface ResolvedCursorAuth {
   readonly apiKey: string;
   readonly authKind: "api-key" | "subscription";
+  readonly backendUrl?: string;
   readonly email?: string;
   readonly fromEnv: boolean;
 }
@@ -351,15 +354,18 @@ async function resolveCursorAuth(
     return {
       apiKey: stored.apiKey,
       authKind: stored.email ? "subscription" : "api-key",
+      ...(stored.backendUrl ? { backendUrl: stored.backendUrl } : {}),
       ...(stored.email ? { email: stored.email } : {}),
       fromEnv: false,
     };
   }
   const envKey = envCursorApiKey(environment);
   if (envKey) {
+    const envBackendUrl = environment.CURSOR_BACKEND_URL?.trim() || undefined;
     return {
       apiKey: envKey,
       authKind: "api-key",
+      ...(envBackendUrl ? { backendUrl: envBackendUrl } : {}),
       fromEnv: true,
     };
   }
@@ -392,6 +398,7 @@ async function runSdkBrowserLogin(
       : result.apiKeyExpiresAtMs !== undefined
         ? { apiKeyExpiresAtMs: result.apiKeyExpiresAtMs }
         : {}),
+    ...(saved?.backendUrl ? { backendUrl: saved.backendUrl } : {}),
     ...(saved?.email ? { email: saved.email } : result.email ? { email: result.email } : {}),
   };
 }
@@ -564,9 +571,21 @@ export class CursorHarnessDriver implements HarnessDriver {
     this.#lastDescriptors = grouped.models;
     this.#lastSdkModels = snapshot.models;
 
+    const configuredBackendUrl =
+      (context.environment.CURSOR_BACKEND_URL?.trim() || auth.backendUrl)?.replace(/\/+$/u, "") ||
+      undefined;
+    const usageEndpoint =
+      context.environment.CURSOR_API_ENDPOINT?.trim() ||
+      (configuredBackendUrl &&
+      configuredBackendUrl !== defaultCursorBackendUrl &&
+      configuredBackendUrl !== defaultCursorApiEndpoint
+        ? configuredBackendUrl
+        : defaultCursorApiEndpoint);
+
     const usage = this.#catalogClient.readUsageLimits
       ? await this.#catalogClient
           .readUsageLimits({
+            apiEndpoint: usageEndpoint,
             apiKey: auth.apiKey,
             signal: context.signal,
           })
@@ -589,6 +608,7 @@ export class CursorHarnessDriver implements HarnessDriver {
       detail: "Cursor SDK is signed in and ready",
       lightModel: resolveLightModel(grouped.models, cursorLightModels()),
       models: grouped.models,
+      setupMethods: cursorSetupMethods(),
       status: "ready",
       ...(grouped.subProviders.length > 0 ? { subProviders: grouped.subProviders } : {}),
       workerEligibility: workerEligibility(auth.authKind),
@@ -601,7 +621,9 @@ export class CursorHarnessDriver implements HarnessDriver {
   ): Promise<HarnessAuthenticationStart> {
     CursorHarnessConfigSchema.parse(context.config);
     const credentialPath = cursorCredentialFilePath(context.providerState, context.environment);
-    const backendUrl = context.environment.CURSOR_BACKEND_URL?.trim() || defaultCursorBackendUrl;
+    const explicitBackendUrl = context.environment.CURSOR_BACKEND_URL?.trim() || undefined;
+    const catalogBackendUrl = explicitBackendUrl ?? defaultCursorBackendUrl;
+    const storedBackendUrl = explicitBackendUrl ?? defaultCursorApiEndpoint;
 
     if (selection.methodId === "api-key") {
       return secretInputAuthentication({
@@ -612,15 +634,16 @@ export class CursorHarnessDriver implements HarnessDriver {
         maximumLength: 4_096,
         requiredMessage: "Enter a Cursor API key.",
         signal: context.signal,
-        store: async (secret) => {
+        store: async (secret, signal) => {
           const snapshot = await this.#catalogClient.readCatalog({
             apiKey: secret,
-            backendUrl,
-            signal: context.signal,
+            backendUrl: catalogBackendUrl,
+            signal,
           });
+          if (signal.aborted) return;
           await writeStoredCursorCredentials(credentialPath, {
             apiKey: secret,
-            backendUrl,
+            backendUrl: storedBackendUrl,
             createdAtMs: Date.now(),
             ...(snapshot.user?.userEmail ? { email: snapshot.user.userEmail } : {}),
             version: 1,
@@ -651,7 +674,7 @@ export class CursorHarnessDriver implements HarnessDriver {
     });
     const resultPromise: Promise<HarnessAuthenticationResult> = loginFn({
       apiKeyName: "Opensteer",
-      backendUrl,
+      ...(explicitBackendUrl ? { backendUrl: explicitBackendUrl } : {}),
       onLoginUrl: (url) => resolveUrl(url),
       signal: controller.signal,
       ...(context.environment.CURSOR_WEBSITE_URL?.trim()
@@ -659,12 +682,15 @@ export class CursorHarnessDriver implements HarnessDriver {
         : {}),
     })
       .then(async (loginResult) => {
+        if (controller.signal.aborted) {
+          return { detail: "Cursor sign-in was cancelled.", status: "failed" as const };
+        }
         await writeStoredCursorCredentials(credentialPath, {
           apiKey: loginResult.apiKey,
           ...(loginResult.apiKeyExpiresAtMs === undefined
             ? {}
             : { apiKeyExpiresAtMs: loginResult.apiKeyExpiresAtMs }),
-          backendUrl,
+          backendUrl: loginResult.backendUrl ?? storedBackendUrl,
           createdAtMs: Date.now(),
           ...(loginResult.email ? { email: loginResult.email } : {}),
           version: 1,
@@ -673,11 +699,13 @@ export class CursorHarnessDriver implements HarnessDriver {
       })
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
-        const detail = message.includes("Login failed or timed out")
-          ? "Cursor sign-in failed or timed out. Check your connection and try again."
-          : controller.signal.aborted
-            ? "Cursor sign-in was cancelled."
-            : `Cursor sign-in failed: ${message}`;
+        const detail = message.includes("Login succeeded, but creating an SDK API key failed")
+          ? "Cursor signed you in, but creating an API key failed. Your team's settings may restrict API keys—ask a team admin or sign in with an API key."
+          : message.includes("Login failed or timed out")
+            ? "Cursor sign-in failed or timed out. Check your connection and try again."
+            : controller.signal.aborted
+              ? "Cursor sign-in was cancelled."
+              : `Cursor sign-in failed: ${message}`;
         rejectUrl(new OpensteerError({ code: "harness_error", message: detail }));
         return { detail, status: "failed" as const };
       })

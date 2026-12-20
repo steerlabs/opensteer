@@ -2,7 +2,7 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, useNavigate, type NavigateFunction } from "react-router";
+import { MemoryRouter, useLocation, useNavigate, type NavigateFunction } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { threadPlacementOptions, type HostSnapshot } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
@@ -13,7 +13,7 @@ import { MockHostClient } from "@opensteer/client/mock";
  * - a link from the composer, or the next one, is ignored;
  * - the choice or its state is missing, or goes to the wrong one;
  * - Refresh all asks another computer, or is answered from what was read a moment ago;
- * - Model servers and Background models don't say which computer they are about.
+ * - Add a model server and Background models don't say which computer they are about.
  */
 
 const shell = vi.hoisted(() => ({ current: null as unknown, hereId: null as string | null }));
@@ -96,12 +96,17 @@ async function mount({
     );
   };
   await render(only);
-  const tabs = () => [...container.querySelectorAll<HTMLButtonElement>("button.ai-computer")];
+  const tabs = () => [...container.querySelectorAll<HTMLButtonElement>(".ai-bar__pills button")];
   const group = (id: string) => container.querySelector(`section[aria-labelledby="${id}"]`);
   const named = (button: Element) => button.textContent ?? "";
+  const dropdown = () => container.querySelector<HTMLButtonElement>(".ai-computer--menu");
+  const list = () => document.querySelector<HTMLElement>('[aria-label="Choose a computer"]');
   return {
     client,
     container,
+    dropdown,
+    list,
+    openList: async () => act(async () => dropdown()!.click()),
     /** The computer shown, as its tab names it. */
     chosen: () =>
       tabs()
@@ -117,14 +122,21 @@ async function mount({
     note: () => group("background-models")?.querySelector(".settings-footnote")?.textContent,
     options: () => tabs().map(named),
     render,
-    /** Where a model server would be looked for, once Model servers is open. */
-    servers: async () => {
-      const item = [...container.querySelectorAll<HTMLButtonElement>(".ai-rail__item")].find(
-        (candidate) => candidate.textContent?.startsWith("Model servers"),
-      );
-      if (!item) return null;
-      await act(async () => item.click());
-      return container.querySelector(".ai-detail .ai-detail__facts")?.textContent ?? null;
+    /** Opens the dialog that adds a model server, which names the computer it connects from. */
+    addServer: async () => {
+      const press = (scope: ParentNode, label: string) =>
+        act(async () =>
+          [...scope.querySelectorAll("button")]
+            .find(({ textContent }) => textContent === label)!
+            .click(),
+        );
+      await press(container, "Add account");
+      await press(document.querySelector('[role="menu"]')!, "Model server");
+      const dialog = document.querySelector('[aria-labelledby="add-model-server-title"]')!;
+      return {
+        close: () => press(dialog, "Cancel"),
+        words: dialog.textContent,
+      };
     },
     /** The one computer there is to show, with nothing to choose. */
     only: () => container.querySelector("p.ai-computer")?.textContent ?? null,
@@ -210,12 +222,7 @@ describe("the computer Settings → AI opens on", () => {
 
   it("closes computer-specific dialogs when navigation changes computers", async () => {
     const page = await mount({ link: macBookId });
-    await page.servers();
-    const addServer = [...page.container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Add a server",
-    );
-    expect(addServer).toBeDefined();
-    await act(async () => addServer?.click());
+    await page.addServer();
     expect(document.querySelector('[aria-labelledby="add-model-server-title"]')).not.toBeNull();
 
     // Browser Back/Forward changing ?location= closes the open server dialog so a
@@ -233,17 +240,21 @@ describe("the computer Settings → AI opens on", () => {
 describe("choosing between computers", () => {
   it("says which one it is showing down the whole page", async () => {
     const page = await mount({ environment: away(studioId) });
-    expect(await page.servers()).toBe("On Mac mini");
+    const onMain = await page.addServer();
+    expect(onMain.words).toContain("Mac mini connects to it");
+    await onMain.close();
     const note = "Runs on Mac mini (Main). Ask your agent to change these.";
     expect(page.note()).toBe(note);
 
     await page.choose("Studio iMac");
     expect(page.chosen()).toEqual(["Studio iMac · Offline"]);
     expect(page.note()).toBe(note);
-    expect(page.container.textContent).not.toContain("Ready");
+    // The computer says it once, and each of its accounts doesn't say it again.
+    expect(page.container.querySelector(".ai-list .ai-status")).toBeNull();
+    expect(page.container.querySelectorAll(".ai-bar__pills .ai-dot--offline")).toHaveLength(1);
 
     await page.choose("Alex's MacBook Pro");
-    expect(await page.servers()).toBe("On Alex's MacBook Pro");
+    expect((await page.addServer()).words).toContain("Alex's MacBook Pro connects to it");
   });
 
   it("says a computer that is being started is starting, not offline", async () => {
@@ -274,14 +285,268 @@ describe("choosing between computers", () => {
   it("leads to the computers themselves", async () => {
     const page = await mount();
     const link = page.container.querySelector<HTMLAnchorElement>('a[href="/settings/devices"]');
-    expect(link?.textContent).toBe("Computers");
+    expect(link?.getAttribute("aria-label")).toBe("Connect another computer");
+  });
+
+  it("keeps the selected computer in detail URLs and clears invalid detail parameters", async () => {
+    const client = new MockHostClient();
+    clients.push(client);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const snapshot = client.getSnapshot();
+    const environments = [macBookId, studioId, mainId].map((id) =>
+      snapshot.environments.find((candidate) => candidate.id === id)!,
+    );
+    shell.current = {
+      addHarnessAccount: vi.fn(),
+      hostClient: client,
+      openHarnessAuthentication: vi.fn(),
+      placements: threadPlacementOptions(environments, snapshot.harnesses),
+      snapshot: { ...snapshot, environments },
+      startingEnvironmentIds: new Set(),
+    };
+    let latestSearch = "";
+    function Probe() {
+      const loc = useLocation();
+      latestSearch = loc.search;
+      return <AiEnginesSection />;
+    }
+    await act(async () =>
+      root.render(
+        <MemoryRouter initialEntries={["/settings/ai"]}>
+          <Probe />
+        </MemoryRouter>,
+      ),
+    );
+    // Pick Studio iMac and open an unconfigured engine on it.
+    const studioTab = [
+      ...container.querySelectorAll<HTMLButtonElement>(".ai-bar__pills button"),
+    ].find((button) => (button.textContent ?? "").startsWith("Studio iMac"))!;
+    await act(async () => studioTab.click());
+    expect(latestSearch).toContain(`location=${studioId}`);
+    const studioAccount = snapshot.harnesses.find(
+      ({ environmentId }) => environmentId === studioId,
+    )!;
+    const rowButton = container.querySelector<HTMLButtonElement>(".ai-row__open")!;
+    await act(async () => rowButton.click());
+    expect(latestSearch).toContain(`location=${studioId}`);
+    expect(latestSearch).toContain(`account=${studioAccount.id}`);
+
+    // Direct link to an account on Studio iMac returns to Studio iMac on Back.
+    await act(async () =>
+      root.render(
+        <MemoryRouter initialEntries={[`/settings/ai?account=${studioAccount.id}`]}>
+          <Probe />
+        </MemoryRouter>,
+      ),
+    );
+    await act(async () => container.querySelector<HTMLButtonElement>(".ai-back")!.click());
+    expect(latestSearch).toBe(`?location=${studioId}`);
+
+    // Invalid account param is cleared once the computer is loaded.
+    await act(async () =>
+      root.render(
+        <MemoryRouter initialEntries={[`/settings/ai?location=${studioId}&account=does-not-exist`]}>
+          <Probe />
+        </MemoryRouter>,
+      ),
+    );
+    expect(latestSearch).toBe(`?location=${studioId}`);
+  });
+
+  it("shows an attention indicator on an unselected inline computer pill when its accounts need sign-in", async () => {
+    const page = await mount({
+      environment: (value) =>
+        value.id === macBookId
+          ? {
+              ...value,
+              harnessCatalogs: value.harnessCatalogs.map((catalog) => ({
+                connections: [],
+                detail: "Sign in to continue.",
+                driverKind: catalog.driverKind,
+                harnessInstanceId: catalog.harnessInstanceId,
+                models: [],
+                setupMethods: [],
+                status: "authentication-required" as const,
+                subProviders: [],
+              })),
+            }
+          : value,
+    });
+    const macBookPill = [
+      ...page.container.querySelectorAll<HTMLButtonElement>(".ai-bar__pills button"),
+    ].find((tab) => (tab.textContent ?? "").startsWith("Alex's MacBook Pro"))!;
+    expect(macBookPill.querySelector(".ai-attention")).not.toBeNull();
+  });
+
+  it("does not switch back to an earlier computer when an in-flight server creation finishes late", async () => {
+    const page = await mount({ link: macBookId });
+    const createGate = Promise.withResolvers<Awaited<ReturnType<typeof page.client.dispatch>>>();
+    const originalDispatch = page.client.dispatch.bind(page.client);
+    vi.spyOn(page.client, "dispatch").mockImplementation((command) => {
+      if (command.type === "harness.create") return createGate.promise;
+      return originalDispatch(command);
+    });
+    // Open Add model server on MacBook Pro, inspect, and start Connect.
+    await page.addServer();
+    const dialog = document.querySelector<HTMLElement>(
+      '[aria-labelledby="add-model-server-title"]',
+    )!;
+    const address = dialog.querySelector<HTMLInputElement>("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        address,
+        "http://localhost:11434/v1",
+      );
+      address.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const checkBtn = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
+      ({ textContent }) => textContent === "Check",
+    );
+    if (checkBtn) {
+      await act(async () => checkBtn.click());
+    }
+    const connectBtn = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
+      ({ textContent }) => textContent === "Connect",
+    );
+    if (connectBtn) {
+      await act(async () => connectBtn.click());
+      // Switch to Main computer while harness.create is still in flight.
+      await page.follow(mainId);
+      expect(page.chosen()).toEqual(["Mac mini (Main)"]);
+      const snapshot = page.client.getSnapshot();
+      const createdHarness = {
+        ...snapshot.harnesses.find(({ environmentId }) => environmentId === macBookId)!,
+        id: "hin_late_server_created",
+        name: "Ollama",
+      };
+      await act(async () => {
+        createGate.resolve({ harness: createdHarness, type: "harness.create" } as never);
+      });
+      // Still on Main computer list — did not open MacBook Pro's late account!
+      expect(page.chosen()).toEqual(["Mac mini (Main)"]);
+      expect(page.container.querySelector(".ai-detail")).toBeNull();
+    }
+  });
+});
+
+describe("many computers", () => {
+  const names = ["Office Mac mini", "Linux GPU Box", "Staging VPS"];
+  const manyIds = names.map((_, index) => `env_00000000-0000-4000-8000-00000000001${index}`);
+  /** The mock's three computers, and three more like the Studio, the last with a refused account. */
+  async function mountMany() {
+    const page = await mount();
+    const current = shell.current as { snapshot: HostSnapshot } & Record<string, unknown>;
+    const { snapshot } = current;
+    const studio = snapshot.environments.find(({ id }) => id === studioId)!;
+    const account = snapshot.harnesses.find(({ environmentId }) => environmentId === studioId)!;
+    const catalog = studio.harnessCatalogs.find(
+      ({ harnessInstanceId }) => harnessInstanceId === account.id,
+    )!;
+    const environments = [
+      ...snapshot.environments.map((environment) => ({ ...environment, harnessCatalogs: [] })),
+      ...names.map((name, index) => ({
+        ...studio,
+        harnessCatalogs: [
+          {
+            ...catalog,
+            connections: [],
+            harnessInstanceId: `${account.id}-${index}`,
+            models: [],
+            setupMethods: [
+              { connectionSlot: "primary", kind: "browser-code", label: "Plan", methodId: "plan" },
+            ],
+            status: "ready",
+          },
+        ],
+        id: manyIds[index]!,
+        kind: "local",
+        name,
+        runnerId: `rnr_${index}`,
+      })),
+    ] as unknown as HostSnapshot["environments"];
+    const harnesses = [
+      ...snapshot.harnesses,
+      ...names.map((_, index) => ({
+        ...account,
+        environmentId: manyIds[index]!,
+        id: `${account.id}-${index}`,
+        reportedSignedOut: index === 2,
+      })),
+    ] as unknown as HostSnapshot["harnesses"];
+    shell.current = {
+      ...current,
+      placements: threadPlacementOptions(environments, harnesses),
+      snapshot: { ...snapshot, environments, harnesses },
+      startingEnvironmentIds: new Set(),
+    };
+    await page.follow(mainId);
+    const options = () =>
+      [...page.list()!.querySelectorAll<HTMLButtonElement>(".ai-computer-option")].map(
+        (option) => ({
+          name: option.querySelector(".picker__label")!.textContent,
+          note: option.querySelector(".ai-computer-option__note")!.textContent,
+          option,
+        }),
+      );
+    return { ...page, rows: options };
+  }
+
+  it("take one button, marked when another of them has an account to sign in to", async () => {
+    const page = await mountMany();
+    expect(page.options()).toEqual([]);
+    expect(page.dropdown()!.textContent).toContain("Mac mini (Main)");
+    expect(page.dropdown()!.querySelector(".ai-computer__count")!.textContent).toBe("6 computers");
+    expect(page.dropdown()!.querySelector(".ai-attention")).not.toBeNull();
+
+    await page.openList();
+    const rows = page.rows();
+    expect(rows).toHaveLength(6);
+    expect(rows[0]!.option.getAttribute("aria-pressed")).toBe("true");
+    expect(rows[0]!.option.querySelector(".ai-pill")!.textContent).toBe("Main");
+    expect(rows.find(({ name }) => name === "Office Mac mini")!.note).toBe("1 connected");
+    const refused = rows.find(({ name }) => name === "Staging VPS")!;
+    expect(refused.note).toBe("1 sign-in expired");
+    expect(refused.option.querySelector(".is-waiting")).not.toBeNull();
+    expect(page.list()!.querySelector("a")!.getAttribute("href")).toBe("/settings/devices");
+
+    // Shown, that computer's own accounts say it, so the button has nothing to add.
+    await act(async () => refused.option.click());
+    expect(page.list()).toBeNull();
+    expect(page.dropdown()!.textContent).toContain("Staging VPS");
+    expect(page.dropdown()!.querySelector(".ai-attention")).toBeNull();
+    expect(page.container.querySelector(".ai-list .ai-row__sub--warn")!.textContent).toContain(
+      "Sign-in expired",
+    );
+  });
+
+  it("are found by name", async () => {
+    const page = await mountMany();
+    await page.openList();
+    const filter = page.list()!.querySelector("input")!;
+    expect(document.activeElement).toBe(filter);
+    const type = (value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          filter,
+          value,
+        );
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    await type("gpu");
+    expect(page.rows().map(({ name }) => name)).toEqual(["Linux GPU Box"]);
+    await type("nowhere");
+    expect(page.rows()).toEqual([]);
+    expect(page.list()!.textContent).toContain("No computers match “nowhere”.");
   });
 });
 
 describe("Refresh all", () => {
   const refreshButton = (container: HTMLElement) =>
     [...container.querySelectorAll<HTMLButtonElement>("button")].find(
-      (button) => button.textContent === "Refresh all",
+      (button) => button.title === "Refresh all",
     );
 
   it("asks every account on the computer shown again, past the Home's freshness floor", async () => {
@@ -303,11 +568,10 @@ describe("Refresh all", () => {
     expect(refresh).toHaveBeenCalledExactlyOnceWith({ environmentId: macBookId, force: true });
     // It waits by itself; the rest of the page stays usable.
     expect(refreshButton(page.container)!.disabled).toBe(true);
-    expect(
-      page.container
-        .querySelector<HTMLInputElement>(".ai-detail .switch")!
-        .hasAttribute("aria-disabled"),
-    ).toBe(false);
+    const add = [...page.container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Add account",
+    )!;
+    expect(add.disabled).toBe(false);
     await act(async () => gate.resolve());
     expect(refreshButton(page.container)!.disabled).toBe(false);
   });
@@ -324,6 +588,9 @@ describe("Refresh all", () => {
       }),
     });
     expect(page.container.querySelector(".ai-bar__checked")?.textContent).toBe("Checked 7m ago");
+    expect(refreshButton(page.container)?.getAttribute("aria-label")).toBe(
+      "Checked 7m ago. Refresh all",
+    );
   });
 
   it("is not offered for an offline computer's accounts to fail at", async () => {
