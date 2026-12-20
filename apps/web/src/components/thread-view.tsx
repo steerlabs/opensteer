@@ -7,6 +7,7 @@ import {
   useTabSource,
   useThreadTranscript,
   useUsageLimitRecovery,
+  useThreadHandoff,
 } from "@opensteer/client/react";
 import { MainComputerHeldNotice } from "./devices/main-computer-card.js";
 import { useOutboxTranscript } from "@opensteer/client/react";
@@ -55,6 +56,7 @@ import {
   taskOriginEndedMessage,
   taskWaitingReason,
   usageLimitAlternative,
+  runsChosenExecution,
   usageLimitRecoverySelection,
   visibleTranscript,
   withoutOwnAssignment,
@@ -1337,6 +1339,11 @@ const ThreadView = memo(function ThreadView({
     ],
   );
   const heldByLimit = usageLimit?.model.holdsMessages === true;
+  const handoff = useThreadHandoff(hostClient, thread.id, {
+    waiting: inputQueue?.items.length,
+    stopped: usageLimit !== null,
+    running: threadRunQueue.length > 0,
+  });
   const machines = useHostSelector(hostClient, selectMachines);
   const computers = useMemo(() => ({ hostClient, machines }), [hostClient, machines]);
   // What the jump button says while the reader is away from a turn at work on
@@ -1862,6 +1869,7 @@ const ThreadView = memo(function ThreadView({
                 ) : (
                   <InputSurface
                     autoContext={false}
+                    handoff={handoff}
                     voice={false}
                     variant={conversational ? "conversation" : "work"}
                     key={composerKey}
@@ -1924,7 +1932,27 @@ const ThreadView = memo(function ThreadView({
                         {...pickerActions}
                         onAuthenticate={openHarnessAuthentication ?? undefined}
                         onRefresh={refreshHarnessCatalog}
-                        onApply={applyExecution}
+                        onClearContext={handoff.clearContext}
+                        onHandoff={(selection) =>
+                          handoff.stage(thread, selection, executionPlacements)
+                        }
+                        onApply={async (selection, reviewed) => {
+                          if (
+                            handoff.selection &&
+                            !reviewed &&
+                            runsChosenExecution(
+                              thread,
+                              { selection, accessMode: thread.accessMode },
+                              executionPlacements,
+                            )
+                          ) {
+                            handoff.cancel();
+                            return true;
+                          }
+                          const applied = await applyExecution(selection, reviewed);
+                          if (applied && (!handoff.freshContext || reviewed)) handoff.cancel();
+                          return applied;
+                        }}
                         placements={executionPlacements}
                         preferences={executionPreferences}
                         reconnecting={reconnecting}
@@ -1932,8 +1960,8 @@ const ThreadView = memo(function ThreadView({
                         resourcesUnreadable={executionResourcesUnreadable}
                         returnFocusRef={composerInputRef}
                         review={reviewSelection}
-                        reviewFresh={reviewFresh}
-                        selection={threadSelection}
+                        reviewFresh={handoff.selection ? undefined : reviewFresh}
+                        selection={handoff.selection ?? threadSelection}
                         startingEnvironmentIds={startingEnvironmentIds}
                       />
                     }

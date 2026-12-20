@@ -1,9 +1,9 @@
 import { canRespondToRequests } from "@opensteer/client/host";
-import { useThreadTranscript } from "@opensteer/client/react";
+import { useThreadHandoff, useThreadTranscript } from "@opensteer/client/react";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import {
   accountRefreshRequest,
-  canContinueThreadOnPlacement,
+  reviewExecutionSwitch,
   FAVORITES_BROWSER_ID,
   modelSettings,
   routeOnAccount,
@@ -270,6 +270,11 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
     [props.deploymentId, props.snapshot.user?.id, props.threadId],
   );
   const { gate, owner } = useThreadMutation(scope);
+  const handoff = useThreadHandoff(props.hostClient, props.threadId);
+  const displayed = useMemo(
+    () => (handoff.selection ? { ...props.thread, ...handoff.selection } : props.thread),
+    [props.thread, handoff.selection],
+  );
 
   // Set on mount rather than at creation, so StrictMode's replayed effect
   // leaves a mounted sheet able to report its own failures.
@@ -296,9 +301,9 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
         placements,
         preferences: props.snapshot.executionPreferences,
         ...browsing.build,
-        subject: { kind: "thread", thread: props.thread },
+        subject: { kind: "thread", thread: displayed },
       }),
-    [browsing.build, placements, props.snapshot.executionPreferences, props.thread],
+    [browsing.build, displayed, placements, props.snapshot.executionPreferences],
   );
 
   // Bound to focus, so a picker under another screen never takes its back press.
@@ -367,14 +372,15 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
         setFailure(live.error);
         return;
       }
+      const chosen = handoff.selection ?? live.thread;
       // An option menu can outlive a selection changed by another client.
       // Its old value must never switch this thread back to the old account/model.
       if (
         change.optionValues !== undefined &&
-        (live.thread.environmentId !== requested.placement.environmentId ||
-          live.thread.harnessInstanceId !== requested.placement.harnessInstanceId ||
-          live.thread.modelSelection.providerId !== requested.model.providerId ||
-          live.thread.modelSelection.modelId !== requested.model.modelId)
+        (chosen.environmentId !== requested.placement.environmentId ||
+          chosen.harnessInstanceId !== requested.placement.harnessInstanceId ||
+          chosen.modelSelection.providerId !== requested.model.providerId ||
+          chosen.modelSelection.modelId !== requested.model.modelId)
       ) {
         setFailure("The selected model or account changed. Review its options and try again.");
         return;
@@ -407,7 +413,7 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
       const route = { model: descriptor, placement };
       const selected = selectionForRoute(
         route,
-        current,
+        handoff.selection ?? current,
         props.hostClient.getSnapshot().executionPreferences.history,
       );
       const next = {
@@ -416,8 +422,38 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
           ...(change.optionValues ?? selected.modelSelection.options),
         }),
       };
-      const startsFresh = !canContinueThreadOnPlacement(live.thread, placement);
+      const outcome = reviewExecutionSwitch({
+        thread: live.thread,
+        placements: live.placements,
+        selection: next,
+        runQueue: [],
+      });
+      if (outcome.kind === "unavailable") {
+        setFailure(outcome.detail);
+        return;
+      }
+      const startsFresh = outcome.kind === "incompatible";
       const accessReason = accessModeUnavailableReason(live.thread.accessMode, placement);
+      const pending = startsFresh && accessReason === null;
+      const pickingBack =
+        handoff.selection &&
+        runsChosenExecution(
+          live.thread,
+          { selection: next, accessMode: live.thread.accessMode },
+          live.placements,
+        );
+      if (
+        !reviewed &&
+        props.snapshot.voiceThreadId !== props.threadId &&
+        (pending || pickingBack)
+      ) {
+        if (pickingBack) handoff.cancel();
+        else handoff.stage(live.thread, next, live.placements);
+        setFailure(null);
+        if (change.optionValues === undefined) void Haptics.selectionAsync();
+        if (change.closeOnSuccess) close();
+        return;
+      }
       if ((startsFresh || accessReason !== null) && reviewed === undefined) {
         setReview({
           change,
@@ -501,6 +537,7 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
             });
       })()
         .then(() => {
+          if (!handoff.freshContext || reviewed) handoff.cancel();
           if (change.optionValues === undefined) void Haptics.selectionAsync();
           if (change.closeOnSuccess) close();
         })
@@ -515,7 +552,15 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
           gate.release(claim);
         });
     },
-    [close, gate, liveMutationContext, props.hostClient, props.threadId],
+    [
+      close,
+      gate,
+      handoff,
+      liveMutationContext,
+      props.hostClient,
+      props.snapshot.voiceThreadId,
+      props.threadId,
+    ],
   );
 
   const chooseModel = useCallback(
@@ -547,7 +592,7 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
           ? {
               environmentId: picker.currentRoute.placement.environmentId,
               harnessInstanceId: picker.currentRoute.placement.harnessInstanceId,
-              modelSelection: props.thread.modelSelection,
+              modelSelection: displayed.modelSelection,
             }
           : null,
         props.snapshot.executionPreferences.history,
@@ -557,7 +602,7 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
     [
       dispatchRoute,
       picker.currentRoute,
-      props.thread.modelSelection,
+      displayed.modelSelection,
       props.snapshot.executionPreferences.history,
     ],
   );
@@ -571,12 +616,12 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
         closeOnSuccess: false,
         optionValues: withSetting(
           variant.model,
-          props.thread.modelSelection.options,
+          displayed.modelSelection.options,
           typeof value === "boolean" ? { id, on: value } : { id, value },
         ),
       });
     },
-    [dispatchRoute, picker.currentRoute, props.thread.modelSelection.options],
+    [dispatchRoute, picker.currentRoute, displayed.modelSelection.options],
   );
 
   const changeAccess = useCallback(
@@ -696,15 +741,25 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
       hostClient={props.hostClient}
       onFailure={setFailure}
       footer={
-        picker.step.kind === "conversation" && currentPlacement !== null ? (
+        !handoff.selection && picker.step.kind === "conversation" && currentPlacement !== null ? (
           <View style={styles.freshStart}>
+            {props.snapshot.voiceThreadId !== props.threadId ? (
+              <SecondaryButton
+                disabled={disabledReason !== null}
+                label="Clear context for next message"
+                onPress={() => {
+                  handoff.clearContext();
+                  close();
+                }}
+              />
+            ) : null}
             <SecondaryButton
               disabled={disabledReason !== null}
               label={`Start fresh with ${currentPlacement.engineName}`}
               onPress={startFresh}
             />
             <AppText role="caption" tone="muted">
-              Keeps this conversation. The AI starts a new session.
+              Start a new session with recent messages.
             </AppText>
           </View>
         ) : null

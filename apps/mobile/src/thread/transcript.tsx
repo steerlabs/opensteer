@@ -13,6 +13,7 @@ import {
 import {
   compactionDisclosure,
   compactionLabel,
+  executionChangeLabel,
   isTerminalRunEntryStatus,
   providerRetryDetail,
   providerRetryLabel,
@@ -53,6 +54,7 @@ import {
   workSummary,
   type ActivityStepHead,
   type AnsweredQuestionEntry,
+  isActiveSubagent,
   type AgentCard,
   type AgentGroup,
   type MessageDeliveryAction,
@@ -100,6 +102,7 @@ import { useScreenAction } from "../ui/client-feedback.js";
 import { useSelectedHostClient } from "../ui/mobile-client-context.js";
 import { CopyMark } from "../ui/copy-mark.js";
 import { appear, bubblePop, bubbleRise, exit } from "../ui/motion.js";
+import { useReduceMotion } from "../ui/reduce-motion.js";
 import { AppText, TypingDots } from "../ui/primitives.js";
 import { AgentGround } from "./agent-ground.js";
 import { AnsweredQuestionView } from "./answered-question.js";
@@ -303,6 +306,9 @@ function TurnView(props: {
     return <CompactionDivider run={turn.run} />;
   return (
     <View style={styles.taskTurn}>
+      {!turn.continued && turn.run?.executionChange ? (
+        <TurnNotice title={executionChangeLabel(turn.run.executionChange)} tone="quiet" />
+      ) : null}
       {turn.run?.compaction ? <CompactionDivider run={turn.run} /> : null}
       {turn.run?.retry?.status === "retrying" ? <ProviderRetryNotice run={turn.run} /> : null}
       <TurnContent
@@ -515,6 +521,9 @@ function ConversationTurn(props: {
     ) : null;
   return (
     <View style={styles.turn}>
+      {!turn.continued && turn.run?.executionChange ? (
+        <TurnNotice title={executionChangeLabel(turn.run.executionChange)} tone="quiet" />
+      ) : null}
       {turn.run?.compaction ? <CompactionDivider run={turn.run} /> : null}
       {turn.run?.retry?.status === "retrying" ? <ProviderRetryNotice run={turn.run} /> : null}
       {line?.kind === "now" ? (
@@ -1297,7 +1306,7 @@ export function SubagentSteps(props: {
     let work: (ReasoningEntry | ToolEntry)[] = [];
     // The subagents it started that still run stand beside its trace, as cards.
     const waitingOn = props.entries.filter(
-      (entry) => entry.kind === "agent" && entry.card.endedAt === null,
+      (entry) => entry.kind === "agent" && isActiveSubagent(entry.card),
     ).length;
     // Only the trace's end can be under way; one that ends on what the
     // subagent wrote or started ends on its Thinking line while it works.
@@ -1713,8 +1722,14 @@ export function Message(props: {
   const body = preview.truncated && !open ? preview.text : message.body;
   // What the reader sends rises once, as it is written down here; the Host's
   // copy that later takes its place is already where the eye left it.
+  // With animations disabled, a quick outbox acknowledgement on Android
+  // can leave a custom entering animation at its initial zero opacity.
+  const reduceMotion = useReduceMotion();
   const [arrived] = useState(
-    () => props.queued !== true && risesOnce(message.id, message.localDelivery !== undefined),
+    () =>
+      props.queued !== true &&
+      risesOnce(message.id, message.localDelivery !== undefined) &&
+      !reduceMotion,
   );
   if (message.messageKind === "assistant") {
     const agent = assistantByline(message.author, scope?.threadId ?? null);

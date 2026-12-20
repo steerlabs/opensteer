@@ -174,6 +174,7 @@ vi.mock("react-native-reanimated", () => ({
   },
   LayoutAnimationConfig: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
+vi.mock("../ui/reduce-motion.js", () => ({ useReduceMotion: () => true }));
 vi.mock("../ui/motion.js", () => ({
   appear: undefined,
   bubblePop: undefined,

@@ -1,12 +1,6 @@
 import { projectThreadState, publishRunQueue } from "./thread-status.js";
 import { refreshInputQueue } from "./waiting-inputs.js";
-import {
-  harnessUsageLimitFailureCode,
-  utf8ByteLength,
-  utf8Prefix,
-  type RunId,
-  type ThreadId,
-} from "@opensteer/core";
+import { utf8ByteLength, utf8Prefix, type RunId, type ThreadId } from "@opensteer/core";
 import { sql, type Insertable, type Selectable, type Kysely, type InferResult } from "kysely";
 import type {
   ExecutionRunChange,
@@ -39,6 +33,14 @@ export const transcriptRunColumns = [
   "id",
   "threadId",
   "harnessInstanceId",
+  sql<
+    import("@opensteer/protocol/transcript").RunExecutionChange | null
+  >`report_context -> 'executionChange'`.as("executionChange"),
+  sql<
+    number | null
+  >`case when initial_context ->> 'finalized' = 'true' then jsonb_array_length(initial_context -> 'messageIds') end`.as(
+    "carriedMessages",
+  ),
   "status",
   "createdAt",
   "completedAt",
@@ -87,6 +89,14 @@ export function describeTranscriptRun(
   const usage = runUsageFromRow(run);
   const view = {
     status,
+    ...(run.executionChange
+      ? {
+          executionChange:
+            run.executionChange.kind === "handoff" && run.carriedMessages != null
+              ? { ...run.executionChange, messageCount: run.carriedMessages }
+              : run.executionChange,
+        }
+      : {}),
     ...(run.attempt != null && run.attempt > 1 ? { attempt: run.attempt } : {}),
     ...(run.completedAt ? { endedAt: run.completedAt.toISOString() } : {}),
     ...(run.stopConfirmedAt ? { stopConfirmedAt: run.stopConfirmedAt.toISOString() } : {}),
@@ -106,9 +116,7 @@ export function describeTranscriptRun(
           },
         }
       : {}),
-    ...(run.failure?.code === harnessUsageLimitFailureCode
-      ? { harnessInstanceId: run.harnessInstanceId }
-      : {}),
+    harnessInstanceId: run.harnessInstanceId,
     ...(active && !run.finishIntent && run.providerRetry?.status === "retrying"
       ? {
           retry: {

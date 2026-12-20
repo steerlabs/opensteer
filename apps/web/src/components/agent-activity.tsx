@@ -45,6 +45,7 @@ import {
 import {
   compactionDisclosure,
   compactionLabel,
+  executionChangeLabel,
   providerRetryDetail,
   providerRetryLabel,
 } from "@opensteer/client/host";
@@ -131,6 +132,7 @@ import {
   turnWords,
   subagentTurnModel,
   SubagentCache,
+  isActiveSubagent,
   type AgentCard,
   type AgentGroup,
   type SubagentDetailEntry,
@@ -956,6 +958,13 @@ function TurnView({
   const placesUnderOutcome = placesShown && outcome && turn.reply === null;
   return (
     <div className="turn" data-run-id={turn.runId ?? undefined}>
+      {!turn.continued && turn.run?.executionChange ? (
+        <TraceLine
+          icon={<Icon name="history" />}
+          label={executionChangeLabel(turn.run.executionChange)}
+          wrap
+        />
+      ) : null}
       {turn.run?.compaction ? <CompactionDivider run={turn.run} /> : null}
       {turn.run?.retry?.status === "retrying" ? <ProviderRetryNotice run={turn.run} /> : null}
       <TurnContent
@@ -1300,6 +1309,7 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
   // card for.
   if (
     !turn.run?.compaction &&
+    !turn.run?.executionChange &&
     turn.run?.retry?.status !== "retrying" &&
     !now &&
     !kept &&
@@ -1313,6 +1323,13 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
     return null;
   return (
     <div className="turn turn--conversation">
+      {!turn.continued && turn.run?.executionChange ? (
+        <TraceLine
+          icon={<Icon name="history" />}
+          label={executionChangeLabel(turn.run.executionChange)}
+          wrap
+        />
+      ) : null}
       {turn.run?.compaction ? <CompactionDivider run={turn.run} /> : null}
       {turn.run?.retry?.status === "retrying" ? <ProviderRetryNotice run={turn.run} /> : null}
       {now ? (
@@ -2112,7 +2129,7 @@ export function SubagentSteps({
       const items = turnTrace(workRows(stretch, { active }), null, {
         active: trailing && active,
         waitingOn: trailing
-          ? entries.filter((entry) => entry.kind === "agent" && entry.card.endedAt === null).length
+          ? entries.filter((entry) => entry.kind === "agent" && isActiveSubagent(entry.card)).length
           : 0,
       });
       if (items.length > 0) drawn.push({ kind: "trace", items });

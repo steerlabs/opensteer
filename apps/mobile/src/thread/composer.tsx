@@ -28,7 +28,8 @@ import {
   compactionOfferText,
 } from "@opensteer/client/host";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
-import { useHostSelector, useMainComputerAway } from "@opensteer/client/react";
+import { EngineMark } from "./settings/engine-mark.js";
+import { useHostSelector, useMainComputerAway, useThreadHandoff } from "@opensteer/client/react";
 import { VoiceDock, VoiceMic } from "../voice/controls.js";
 import { useVoiceAvailable } from "../voice/use-voice-value.js";
 import { DictationRecovery, useComposerDictation } from "../dictation/composer-dictation.js";
@@ -154,6 +155,8 @@ export const Composer = memo(function Composer(props: {
   readonly running: boolean;
   /** A Stop holds messages: the empty bar's circle is Resume, which sends them on. */
   readonly resumable?: boolean;
+  readonly waitingCount?: number;
+  readonly stoppedByLimit?: boolean;
   readonly replyStopRunId: string | null;
   readonly runStopping: boolean;
   /** Names what Stop stops, where more than one thing on screen can be stopped. */
@@ -176,6 +179,11 @@ export const Composer = memo(function Composer(props: {
   const notifications = useMobileNotifications();
   const { deploymentId, drafts, hostClient, threadId } = props;
   const userId = props.user.id;
+  const handoff = useThreadHandoff(hostClient, threadId, {
+    waiting: props.waitingCount,
+    stopped: props.stoppedByLimit,
+    running: props.running,
+  });
   useDraftVersion(drafts, deploymentId, userId, threadId);
   const draft = drafts.readDraft(deploymentId, userId, threadId);
   const text = draft?.text ?? "";
@@ -371,7 +379,8 @@ export const Composer = memo(function Composer(props: {
   const hiddenCount = resting ? carried : 0;
   // A narrow reply lane gives up the microphone before Stop or Send.
   const showMic = !dictating && !voiceOn && (!resting || room.fits(2));
-  const canSend = view.canSend || (dictating && !disabled && !sending && attachmentsReady);
+  const canSend =
+    !handoff.blocked && (view.canSend || (dictating && !disabled && !sending && attachmentsReady));
   // A typed `@` offers references to put in the words, until the caret leaves it.
   const referenceQuery =
     focused && !dictating && !disabled && !textHidden && !answering
@@ -431,6 +440,7 @@ export const Composer = memo(function Composer(props: {
     `${deploymentId}/${userId}/${threadId}`,
     useMobileClient().usageNotices,
   );
+  const summarize = compactionOffer.visible && !handoff.notice;
   const sendMessage = async (scope: ClientScope, sourceText: string): Promise<void> => {
     if (
       !canSend ||
@@ -476,6 +486,10 @@ export const Composer = memo(function Composer(props: {
       // the Host has them.
       const assertCurrent = () =>
         assertMessageLogin(scope, hostClient.connection.getSnapshot().scope);
+      if (handoff.notice) {
+        assertCurrent();
+        await handoff.commit();
+      }
       const id = await enqueueDraftReply(
         outbox,
         scope,
@@ -489,7 +503,11 @@ export const Composer = memo(function Composer(props: {
           ],
           delivery: "queue",
           idempotencyKey: mutationIdempotencyKey("message"),
-          ...(compactionOffer.visible ? { compaction: "compactFirst" as const } : {}),
+          ...(handoff.freshContext
+            ? { freshContext: true }
+            : summarize
+              ? { compaction: "compactFirst" as const }
+              : {}),
           ...(quote ? { quotedMessageId: quote.messageId } : {}),
         },
         {
@@ -499,6 +517,7 @@ export const Composer = memo(function Composer(props: {
           localAttachmentUris: carried.map((item) => item.localUri),
         },
       );
+      if (handoff.freshContext) handoff.cancel();
       void notifications.registration.afterSuccessfulSend();
       const cleared = await drafts
         .consumeReply(deploymentId, userId, threadId, revision)
@@ -660,7 +679,7 @@ export const Composer = memo(function Composer(props: {
       pending={props.executionPending}
       driverKind={props.driverKind}
       engineName={props.engineName}
-      modelLabel={props.modelLabel}
+      modelLabel={handoff.model ?? props.modelLabel}
       model={props.model}
       modelOptions={props.modelOptions}
       onOpenModel={() => props.onChangeModel()}
@@ -764,24 +783,33 @@ export const Composer = memo(function Composer(props: {
           Done · Sending reopens it
         </AppText>
       ) : null}
-      {compactionOffer.visible && !answering ? (
+      {(handoff.notice || summarize) && !answering ? (
         <Animated.View entering={enter} exiting={exit} style={styles.compaction}>
+          {handoff.route ? (
+            <>
+              <EngineMark driverKind={handoff.route.fromDriver} />
+              <AppText role="caption" tone="muted">
+                →
+              </AppText>
+              <EngineMark driverKind={handoff.route.toDriver} />
+            </>
+          ) : null}
           <AppText
             maxFontSizeMultiplier={controlFontScaleLimit}
-            numberOfLines={2}
+            numberOfLines={handoff.notice ? 0 : 2}
             role="caption"
             style={styles.compactionText}
             tone="muted"
           >
-            {compactionOfferText}
+            {handoff.notice ?? compactionOfferText}
           </AppText>
           <Pressable
             accessibilityRole="button"
-            onPress={compactionOffer.dismiss}
+            onPress={handoff.notice ? handoff.cancel : compactionOffer.dismiss}
             style={styles.compactionKeep}
           >
             <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption">
-              {compactionKeepLabel}
+              {handoff.notice ? "Undo" : compactionKeepLabel}
             </AppText>
           </Pressable>
         </Animated.View>
@@ -957,7 +985,7 @@ export const Composer = memo(function Composer(props: {
                                 label={
                                   sending
                                     ? "Sending"
-                                    : compactionOffer.visible
+                                    : summarize
                                       ? "Summarize and send"
                                       : "Send message"
                                 }

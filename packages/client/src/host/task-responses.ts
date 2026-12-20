@@ -19,6 +19,7 @@ export function joinTaskReturns(groups: TranscriptGroup[]): TranscriptGroup[] {
       head.kind !== "turn" ||
       head.turn.run?.status !== "completed" ||
       head.turn.run.compaction ||
+      head.turn.run.executionChange ||
       head.turn.reply?.streaming ||
       !head.turn.assignments.length ||
       next?.kind !== "turn" ||
@@ -39,6 +40,7 @@ export function joinTaskReturns(groups: TranscriptGroup[]): TranscriptGroup[] {
         !launched.has(turn.returnForAssignmentId) ||
         turn.run?.status !== "completed" ||
         turn.run.compaction ||
+        turn.run.executionChange ||
         !turn.reply ||
         turn.reply.streaming ||
         !turn.answerId

@@ -52,6 +52,7 @@ export function seedMockSubagents<Snapshot extends TranscriptFixtureSnapshot>(
   ): RunEntry => ({
     id: `run:${id}`,
     kind: "run",
+    harnessInstanceId: base.harnessInstanceId,
     runId: id,
     status,
     startedAt: at(start),

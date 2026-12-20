@@ -9,6 +9,7 @@ import { isPluginRequest } from "@opensteer/client/plugins";
 import { ThreadPluginAction } from "./plugins/plugin-request-action.js";
 import {
   useCompactionOffer,
+  type ThreadHandoffController,
   useConnectedAgents,
   useHostSelector,
   useRequestAsker,
@@ -40,6 +41,7 @@ import {
   type ComposerRestore,
   type ComposerSubmission,
 } from "./composer.js";
+import { EngineMark } from "./model-picker.js";
 import { Icon, type IconName } from "./icon.js";
 import { AreaLink } from "./workspace/area-link.js";
 import { useComposerContext } from "./workspace/composer-context.js";
@@ -90,6 +92,7 @@ export function InputSurface({
   disabled,
   readOnly = false,
   footerExtras,
+  handoff,
   inputRef,
   onEscape,
   onResume,
@@ -116,6 +119,7 @@ export function InputSurface({
   disabled: boolean;
   readOnly?: boolean;
   footerExtras?: ReactNode;
+  handoff?: ThreadHandoffController;
   /** See `Composer`'s `inputRef`. */
   inputRef?: React.RefObject<HTMLElement | null> | undefined;
   /** Escape in the field: back to the open request's answers, when one is docked. */
@@ -192,6 +196,7 @@ export function InputSurface({
     `${deploymentId}/${userId}/${threadId}`,
     browserNoticeDismissals("opensteer.usage-notices.dismissed"),
   );
+  const summarize = compactionOffer.visible && !handoff?.notice;
   const sendMessage = async (
     body: string,
     {
@@ -212,12 +217,20 @@ export function InputSurface({
       assertMessageLogin(scope, hostClient.connection.getSnapshot().scope);
       composerDrafts.bindReply(draftKey, login, draftRevision);
     };
+    if (handoff?.notice) {
+      assertCurrent();
+      await handoff.commit();
+    }
     const id = await enqueueDraftReply(
       outbox,
       scope,
       sendMessageCommand(threadId, {
         attachments,
-        ...(compaction ? { compaction } : {}),
+        ...(handoff?.freshContext
+          ? { freshContext: true }
+          : compaction && !handoff?.selection
+            ? { compaction }
+            : {}),
         body,
         ...(places.length > 0 ? { places } : {}),
         idempotencyKey,
@@ -225,6 +238,7 @@ export function InputSurface({
       }),
       { revision: draftRevision, assertCurrent, draftKey },
     );
+    if (handoff?.freshContext) handoff.cancel();
     const cleared = await composerDrafts.consumeReply(draftKey, draftRevision, () => {
       assertMessageLogin(scope, hostClient.connection.getSnapshot().scope);
     });
@@ -262,7 +276,7 @@ export function InputSurface({
     <div
       className="input-surface"
       data-standalone={
-        (!docked && !messageHidden && !done && !compactionOffer.visible) || undefined
+        (!docked && !messageHidden && !done && !summarize && !handoff?.notice) || undefined
       }
       ref={rootRef}
     >
@@ -305,7 +319,22 @@ export function InputSurface({
         />
       ) : null}
       <div hidden={messageHidden}>
-        {compactionOffer.visible ? (
+        {handoff?.notice ? (
+          <div className="compaction-strip" role="status">
+            {handoff.route ? (
+              <span className="compaction-strip__route" aria-hidden>
+                <EngineMark driverKind={handoff.route.fromDriver} />→
+                <EngineMark driverKind={handoff.route.toDriver} />
+              </span>
+            ) : (
+              <Icon name="history" />
+            )}
+            <span className="compaction-strip__text">{handoff.notice}</span>
+            <button className="btn btn--ghost btn--small" type="button" onClick={handoff.cancel}>
+              Undo
+            </button>
+          </div>
+        ) : summarize ? (
           <div className="compaction-strip" role="status">
             <Icon name="history" />
             <span className="compaction-strip__text">{compactionOfferText}</span>
@@ -319,7 +348,7 @@ export function InputSurface({
           </div>
         ) : null}
         <Composer
-          summarizeFirst={compactionOffer.visible}
+          summarizeFirst={summarize}
           connection={hostClient.connection}
           dictationScope={`${deploymentId}/${userId}/${threadId}`}
           draftKey={draftKey}
@@ -347,7 +376,9 @@ export function InputSurface({
           stopping={stopping}
           {...(stopLabel === undefined ? {} : { stopLabel })}
           sendBlocked={
-            outbox ? sendBlocked : presentClientIssue({ code: "storage-unavailable" }).title
+            outbox
+              ? (handoff?.blocked ?? sendBlocked)
+              : presentClientIssue({ code: "storage-unavailable" }).title
           }
           voice={voice ? <VoiceButton /> : undefined}
         />

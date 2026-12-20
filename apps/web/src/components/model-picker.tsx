@@ -48,6 +48,7 @@ import { engineProviderId, ProviderLogo } from "./provider-brand.js";
 import { useWindowedRows } from "./workspace/windowed-rows.js";
 
 export interface FreshStartAction {
+  readonly onClearContext?: (() => void) | undefined;
   readonly label: string;
   readonly onSelect: () => void;
 }
@@ -238,6 +239,12 @@ export function ModelPicker({
               freshStart
                 ? {
                     label: freshStart.label,
+                    onClearContext: freshStart.onClearContext
+                      ? () => {
+                          close();
+                          freshStart.onClearContext?.();
+                        }
+                      : undefined,
                     onSelect: () => {
                       close();
                       freshStart.onSelect();
@@ -821,12 +828,22 @@ export function EnginePickerPanel({
                   </button>
                 ))}
               </div>
+              {freshStart?.onClearContext ? (
+                <button className="picker__row" type="button" onClick={freshStart.onClearContext}>
+                  <span className="picker__label-stack">
+                    <span>Clear context for next message</span>
+                    <small className="picker__detail">
+                      Keep the transcript and leave earlier messages out.
+                    </small>
+                  </span>
+                </button>
+              ) : null}
               {freshStart ? (
                 <button className="picker__row" type="button" onClick={freshStart.onSelect}>
                   <span className="picker__label-stack">
                     <span>{freshStart.label}</span>
                     <small className="picker__detail">
-                      Keeps this conversation. The AI starts a new session.
+                      Start a new session with recent messages.
                     </small>
                   </span>
                 </button>

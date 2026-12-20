@@ -33,10 +33,19 @@ can use other engines for delegated work.
 You can change a task's AI account, model, or thinking level at any time, even
 while it is replying. The reply in progress finishes with the settings it
 started with. Your next reply, including any message that is still waiting,
-uses what you chose. If you choose an account that can't continue the current
-session, or choose **Start fresh**, the next reply starts a new session that
-includes your recent messages. If you change your mind before then, choose the
-previous setting again and nothing is lost.
+uses the task's settings when it starts.
+
+If the account you choose needs a new session, the composer shows where
+context will go. **Undo** keeps the original account. **Send** applies the
+change to the task, including any messages still waiting, then queues your
+message. If the new account needs a different access mode, you choose and
+confirm that change separately. **Start fresh** is still available on the
+current account to recover a session with recent messages. **Clear context for
+the next message** leaves earlier messages out and keeps the transcript.
+
+A new session can carry over earlier messages. When space is limited,
+Opensteer keeps recent requests and replies and the opening request in the
+available history when they fit. The thread shows the handoff when it happens.
 
 ## Your AI accounts
 

@@ -262,6 +262,17 @@
   height: 13px;
 }
 
+.compaction-strip__route {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.compaction-strip__route svg {
+  width: 14px;
+  height: 14px;
+}
+
 .compaction-strip__text {
   flex: 1;
   min-width: 0;

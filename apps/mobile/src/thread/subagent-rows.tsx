@@ -5,6 +5,8 @@ import {
   compactAgentPhrases,
   formatDuration,
   visibleAgentMembers,
+  isActiveSubagent,
+  hasAgentDuration,
   type AgentCard,
   type AgentGroup,
   type AgentPhrase,
@@ -335,7 +337,9 @@ export function AgentStep(props: AgentRowProps): ReactNode {
           )}
         </View>
       )}
-      <Elapsed endedAt={card.endedAt} startedAt={card.startedAt} />
+      {hasAgentDuration(card) ? (
+        <Elapsed endedAt={card.endedAt} startedAt={card.startedAt} />
+      ) : null}
       <TraceTrail chevron={card.opens === null ? null : "right"} />
     </Pressable>
   );
@@ -433,7 +437,11 @@ export const AgentGroupRow = memo(function AgentGroupRow(props: {
       name={`${group.name}. ${open ? "Hide" : "Show"} ${nouns}`}
       onToggle={() => setOpen(!open)}
       open={open}
-      time={<Elapsed endedAt={group.endedAt} startedAt={group.startedAt} />}
+      time={
+        group.live || group.endedAt !== null ? (
+          <Elapsed endedAt={group.endedAt} startedAt={group.startedAt} />
+        ) : null
+      }
     >
       <Members cards={group.cards} compact={group.compact} memoryKey={group.key} />
     </FoldRow>
@@ -492,7 +500,7 @@ export const WorkflowRow = memo(function WorkflowRow(props: {
 }): ReactNode {
   const { card } = props;
   const scope = useContext(AgentScopeContext);
-  const [open, setOpen] = useRemembered(`workflow:${card.key}`, card.endedAt === null);
+  const [open, setOpen] = useRemembered(`workflow:${card.key}`, isActiveSubagent(card));
   if (card.workflow === null) return null;
   return (
     <FoldRow
@@ -503,7 +511,11 @@ export const WorkflowRow = memo(function WorkflowRow(props: {
       noun="Workflow"
       onToggle={() => setOpen(!open)}
       open={open}
-      time={<Elapsed endedAt={card.endedAt} startedAt={card.startedAt} />}
+      time={
+        hasAgentDuration(card) ? (
+          <Elapsed endedAt={card.endedAt} startedAt={card.startedAt} />
+        ) : null
+      }
     >
       <WorkflowPhases card={card} />
       {scope && card.opens ? (

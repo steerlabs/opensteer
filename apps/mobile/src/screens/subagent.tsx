@@ -8,6 +8,8 @@ import {
   subagentFooter,
   subagentSiblings,
   transcriptNodes,
+  isActiveSubagent,
+  hasAgentDuration,
   type AgentCard,
   type HostClient,
   type HostSnapshot,
@@ -393,7 +395,7 @@ function AttachedSubagent(props: {
                     {card === null ? null : (
                       <WatchFooter
                         card={card}
-                        engine={engine}
+                        engine={card.driverKind === undefined ? engine : card.driverKind}
                         hostClient={hostClient}
                         reportsTo={reportsTo}
                       />
@@ -558,7 +560,7 @@ function Body(props: {
   // The keyboard's inset under the list, as the dock reports it: the foot is past it.
   const inset = useRef(0);
   const card = detail?.card ?? null;
-  const settled = card !== null && card.endedAt !== null;
+  const settled = card !== null && !isActiveSubagent(card);
   return (
     <DockScrollView
       contentContainerStyle={[
@@ -683,7 +685,9 @@ function Meta(props: { readonly card: AgentCard }): ReactNode {
       <AppText role="caption" style={[styles.word, toneInk(card)]} tone="soft">
         {card.word}
       </AppText>
-      <Elapsed endedAt={card.endedAt} startedAt={card.startedAt} style={styles.metaTime} />
+      {hasAgentDuration(card) ? (
+        <Elapsed endedAt={card.endedAt} startedAt={card.startedAt} style={styles.metaTime} />
+      ) : null}
       <AppText role="caption" tone="muted">
         {["", card.noun, card.modelLabel].filter((part) => part !== null).join(" · ")}
       </AppText>

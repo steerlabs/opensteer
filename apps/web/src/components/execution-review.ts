@@ -1,14 +1,9 @@
 import { Refusal } from "./use-action.js";
 import type { ThreadAccessMode } from "@opensteer/core";
 import {
-  accessModeOptions,
-  canContinueThreadOnPlacement,
-  placementAccountTitle,
+  type ExecutionSwitchReview,
   type ExecutionSelection,
   type HostClient,
-  type RunQueueEntry,
-  type ThreadPlacementOption,
-  type ThreadSummary,
 } from "@opensteer/client/host";
 
 /** What the reader agreed to when a session-ending choice was applied. */
@@ -27,140 +22,12 @@ export interface ReviewedChoice {
   readonly accessMode?: ThreadAccessMode;
 }
 
-/**
- * The target engine cannot keep the conversation's access mode. The Host keeps
- * a Thread's mode across a change of engine and refuses an engine that cannot
- * enforce it, so the reader picks one of the modes the engine can before the
- * change is applied — never one chosen for them.
- */
-export interface AccessChange {
-  readonly current: ThreadAccessMode;
-  /** The modes the target engine enforces, in the order the product lists them. */
-  readonly offered: readonly ThreadAccessMode[];
-}
-
-/**
- * What choosing an AI for a conversation would actually do, decided before
- * anything is applied.
- *
- * `unavailable` and `incompatible` are deliberately separate: one is "this
- * cannot run", the other is "this runs, and starts fresh". `fresh` is the same
- * consequence asked for deliberately on the AI already in use.
- *
- * A choice never waits for the conversation: a reply in progress finishes on
- * the AI it started with, and the choice applies from the next one.
- */
-export type ExecutionSwitchReview =
-  | { readonly kind: "compatible" }
-  | {
-      /** The session continues; only the access mode has to change first. */
-      readonly kind: "access";
-      readonly access: AccessChange;
-      readonly engineName: string;
-    }
-  | {
-      readonly kind: "fresh" | "incompatible";
-      /** Present when the engine it lands on cannot keep the conversation's access mode. */
-      readonly access: AccessChange | null;
-      /** The engine the conversation would start fresh on, as the reader knows it. */
-      readonly engineName: string;
-      /** The account behind that engine, so two accounts are never confused. */
-      readonly accountName: string;
-      /** The session the reader reviewed, sent back so a raced switch is refused. */
-      readonly expectedProviderSessionId: string | null;
-      /** The engine the conversation is on now, named by the Keep action. */
-      readonly currentEngineName: string;
-      /** A reply is in progress, which finishes before the fresh start. */
-      readonly replying: boolean;
-    }
-  | { readonly kind: "unavailable"; readonly detail: string };
-
-/** Whether a reply is under way that a fresh start would wait for. */
-function replying(runQueue: readonly RunQueueEntry[], threadId: string): boolean {
-  return runQueue.some((run) => run.threadId === threadId);
-}
-
-function accessChange(
-  current: ThreadAccessMode,
-  target: Pick<ThreadPlacementOption, "accessModes">,
-): AccessChange | null {
-  const enforced = target.accessModes;
-  if (enforced === null || enforced.includes(current)) return null;
-  return {
-    current,
-    offered: accessModeOptions.map(({ mode }) => mode).filter((mode) => enforced.includes(mode)),
-  };
-}
-
-export function reviewExecutionSwitch(input: {
-  readonly placements: readonly ThreadPlacementOption[];
-  readonly runQueue: readonly RunQueueEntry[];
-  readonly selection: ExecutionSelection;
-  readonly thread: Pick<
-    ThreadSummary,
-    "accessMode" | "continuationIdentity" | "harnessInstanceId" | "id" | "providerSessionId"
-  >;
-}): ExecutionSwitchReview {
-  const { placements, runQueue, selection, thread } = input;
-  const target = placements.find(
-    (placement) =>
-      placement.environmentId === selection.environmentId &&
-      placement.harnessInstanceId === selection.harnessInstanceId,
-  );
-  if (!target) {
-    return { detail: "This AI is no longer offered on this work location.", kind: "unavailable" };
-  }
-  if (!target.available) return { detail: target.detail, kind: "unavailable" };
-  const continues = canContinueThreadOnPlacement(thread, target);
-  const access = accessChange(thread.accessMode, target);
-  if (continues) {
-    return access
-      ? { access, engineName: target.engineName, kind: "access" }
-      : { kind: "compatible" };
-  }
-  const current =
-    placements.find((placement) => placement.harnessInstanceId === thread.harnessInstanceId) ??
-    null;
-  return {
-    access,
-    accountName: placementAccountTitle(target),
-    currentEngineName: current?.engineName ?? "the current AI",
-    engineName: target.engineName,
-    expectedProviderSessionId: thread.providerSessionId,
-    kind: "incompatible",
-    replying: replying(runQueue, thread.id),
-  };
-}
-
-/**
- * Starting the AI already in use over again, on purpose: the recovery for a
- * native session whose start is uncertain or whose state has gone. It keeps the
- * account, model and options exactly as they are, so the only thing reviewed is
- * the loss of native context.
- */
-export function reviewFreshStart(input: {
-  readonly placements: readonly ThreadPlacementOption[];
-  readonly runQueue: readonly RunQueueEntry[];
-  readonly thread: Pick<ThreadSummary, "harnessInstanceId" | "id" | "providerSessionId">;
-}): ExecutionSwitchReview {
-  const { placements, runQueue, thread } = input;
-  const current =
-    placements.find((placement) => placement.harnessInstanceId === thread.harnessInstanceId) ??
-    null;
-  if (!current) {
-    return { detail: "This AI is no longer offered on this work location.", kind: "unavailable" };
-  }
-  if (!current.available) return { detail: current.detail, kind: "unavailable" };
-  return {
-    access: null,
-    accountName: placementAccountTitle(current),
-    currentEngineName: current.engineName,
-    engineName: current.engineName,
-    expectedProviderSessionId: thread.providerSessionId,
-    kind: "fresh",
-    replying: replying(runQueue, thread.id),
-  };
-}
+export {
+  reviewExecutionSwitch,
+  reviewFreshStart,
+  type AccessChange,
+  type ExecutionSwitchReview,
+} from "@opensteer/client/host";
 
 /** What is kept and what starts fresh, and when. */
 export function switchConsequence(

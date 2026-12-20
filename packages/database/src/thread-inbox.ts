@@ -94,6 +94,7 @@ import {
   causalChainMaxAutonomousRuns,
   createId,
   moveQueueItem,
+  modelEffortLabel,
   utf8Prefix,
   threadAccessModeAtMost,
   requestTitleText,
@@ -129,6 +130,8 @@ import type {
   DatabaseSchema,
   DelegationTable,
   RunRow,
+  RunInitialContext,
+  RunReportContext,
   ThreadInputTable,
   ThreadRow,
 } from "./schema.js";
@@ -1965,7 +1968,8 @@ export async function claimRunInputBatch(
     await refreshChangedInput(transaction, thread, claimed);
     return;
   }
-  run = await startRunOnTaskChoice(transaction, run, thread, seed.freshContext);
+  const choice = await startRunOnTaskChoice(transaction, run, thread, seed.freshContext);
+  run = choice.run;
   // The Thread lock defines one snapshot for both first dispatch and retries.
   // Reports share delivery receipts with work, but never enter the work view.
   const throughSequence = (BigInt(thread.nextMessageSequence) - 1n).toString();
@@ -2034,11 +2038,8 @@ export async function claimRunInputBatch(
     .where("id", "in", selected)
     .execute();
   if (!run.personWaited) await recordPersonWaited(transaction, runId);
-  let initialContext: {
-    readonly messageIds: readonly MessageId[];
-    readonly omittedCount: number;
-    readonly throughSequence: string | null;
-  } | null = null;
+  let initialContext: RunInitialContext | null = null;
+  let executionChange = choice.executionChange;
   if (
     !seed.freshContext &&
     run.providerSessionId &&
@@ -2046,10 +2047,11 @@ export async function claimRunInputBatch(
   ) {
     const priorAccepted = await transaction
       .selectFrom("runs")
-      .select("id")
+      .select(["modelSelection", "harnessInstanceId"])
       .where("providerSessionId", "=", run.providerSessionId)
       .where("id", "!=", run.id)
       .where("startedAt", "is not", null)
+      .orderBy("runOrdinal", "desc")
       .limit(1)
       .executeTakeFirst();
     if (!priorAccepted) {
@@ -2060,6 +2062,19 @@ export async function claimRunInputBatch(
         seedSequence: seed.seedSequence,
         boundary,
       });
+    } else if (priorAccepted.harnessInstanceId === run.harnessInstanceId && choice.model) {
+      const previous = priorAccepted.modelSelection;
+      const current = run.modelSelection;
+      const modelChanged =
+        previous.modelId !== current.modelId || previous.providerId !== current.providerId;
+      const effort = modelEffortLabel(choice.model, current.options);
+      const changedEffort = effort && effort !== modelEffortLabel(choice.model, previous.options);
+      if (modelChanged || changedEffort)
+        executionChange = {
+          kind: "model",
+          ...(modelChanged ? { model: utf8Prefix(choice.model.displayName, 160) } : {}),
+          ...(changedEffort ? { effort: utf8Prefix(effort, 80) } : {}),
+        };
     }
   }
   await transaction
@@ -2067,6 +2082,7 @@ export async function claimRunInputBatch(
     .set({
       initialContext: initialContext ? jsonValue(initialContext) : null,
       reportContext: jsonValue({
+        ...(executionChange ? { executionChange } : {}),
         messageIds: reportIds,
         omittedCount: totalEligible - cancelledCount - reportIds.length,
         throughSequence,
@@ -4092,7 +4108,11 @@ async function startRunOnTaskChoice(
   run: RunRow,
   thread: ThreadRow,
   freshContext: boolean,
-): Promise<RunRow> {
+): Promise<{
+  run: RunRow;
+  executionChange?: RunReportContext["executionChange"];
+  model?: import("@opensteer/protocol").HarnessModelDescriptor | undefined;
+}> {
   const lineage = await runContextLineageForRow(transaction, run);
   const session =
     (await transaction
@@ -4182,7 +4202,38 @@ async function startRunOnTaskChoice(
       .execute();
   if (thread.startsFresh || providerSessionId !== session?.id || transition === "rebind")
     await publishThreadSummary(transaction, thread.id);
-  return started;
+  // Freeze the actual transition with portable history, once at claim.
+  // A fresh start, a new lineage or a same-session rebind is distinct.
+  if (freshContext) return { run: started, executionChange: { kind: "clear" } };
+  if (transition === "continue" && catalog?.status === "ready") {
+    const selection = started.modelSelection;
+    return {
+      run: started,
+      model: catalog.models.find(
+        (m) => m.modelId === selection.modelId && m.providerId === selection.providerId,
+      ),
+    };
+  }
+  if (
+    transition !== "replace" ||
+    !session ||
+    thread.startsFresh ||
+    session.personalContext !== lineage.personalContext
+  )
+    return { run: started };
+  const accounts = await transaction
+    .selectFrom("harnessInstances")
+    .select(["id", "driverKind"])
+    .where("id", "in", [session.harnessInstanceId, thread.harnessInstanceId])
+    .execute();
+  return {
+    run: started,
+    executionChange: {
+      kind: "handoff",
+      from: accounts.find((a) => a.id === session.harnessInstanceId)?.driverKind ?? null,
+      to: accounts.find((a) => a.id === thread.harnessInstanceId)?.driverKind ?? null,
+    },
+  };
 }
 export async function ensureQueuedRun(
   transaction: Transaction<DatabaseSchema>,

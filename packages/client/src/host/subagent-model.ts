@@ -48,6 +48,8 @@ export interface AgentCard {
     readonly kind: "progress" | "question" | "result" | "error" | "prompt";
     readonly text: string;
   } | null;
+  /** Undefined on older runs. A retired account with no catalog uses a neutral mark. */
+  readonly driverKind?: string | null | undefined;
   readonly modelLabel: string | null;
   readonly startedAt: string;
   readonly endedAt: string | null;
@@ -135,10 +137,15 @@ export function subagentPreview(text: string | null | undefined): string | null 
 export function isActiveSubagent(card: Pick<AgentCard, "tone">): boolean {
   return card.tone === "working" || card.tone === "waiting" || card.tone === "needs-you";
 }
-/** The one status dot a row's mark wears; a finished one wears none. */
-export type AgentDot = "working" | "needs" | "waiting" | "failed" | "stopped" | "last-known";
+/** A preview can say a child finished without knowing the end time. */
+export function hasAgentDuration(card: Pick<AgentCard, "tone" | "endedAt">): boolean {
+  return card.endedAt !== null || isActiveSubagent(card);
+}
+
+export type AgentDot =
+  "finished" | "working" | "needs" | "waiting" | "failed" | "stopped" | "last-known";
 export function agentDot(
-  card: Pick<AgentCard, "lastKnown" | "stopping" | "tone">,
+  card: Pick<AgentCard, "origin" | "lastKnown" | "stopping" | "tone">,
 ): AgentDot | null {
   if (card.lastKnown) return "last-known";
   if (card.stopping) return "waiting";
@@ -154,7 +161,7 @@ export function agentDot(
     case "stopped":
       return "stopped";
     case "finished":
-      return null;
+      return card.origin === "task" ? null : "finished";
   }
 }
 /** Thirty or more side by side list as one line each. */
@@ -220,12 +227,13 @@ export function subagentGroup(cards: readonly AgentCard[]): AgentGroup {
     defaultOpen: live || counts.failed > 0,
     live,
     startedAt: cards.map((card) => card.startedAt).sort()[0]!,
-    endedAt: live
-      ? null
-      : cards
-          .map((card) => card.endedAt ?? card.startedAt)
-          .sort()
-          .at(-1)!,
+    endedAt:
+      live || cards.some((card) => !hasAgentDuration(card))
+        ? null
+        : cards
+            .map((card) => card.endedAt ?? card.startedAt)
+            .sort()
+            .at(-1)!,
     summary: [
       countLabel(cards.length, noun),
       ...(counts["needs-you"] ? [`${counts["needs-you"]} asking`] : []),
@@ -381,6 +389,7 @@ export function nodeSubagentCard(
         ? { threadId, nodeId: node.nodeId }
         : null,
     key: `node:${node.nodeId}`,
+    driverKind: runDriver(node.runId, threadId, reader),
     origin: "subagent",
     kind: node.nodeKind,
     noun: node.nodeKind === "workflow" ? "Workflow" : "Subagent",
@@ -740,8 +749,43 @@ export function visibleAgentMembers(
   return { cards: visible, remaining: cards.length - visible.length };
 }
 
+// A handoff changes the thread's current account, never the engine of its
+// earlier agents. Index nodes and their run accounts once per transcript.
+interface AgentIndex {
+  readonly nodes: readonly NodeEntry[];
+  readonly accounts: ReadonlyMap<string, string>;
+}
+const indexes = new WeakMap<readonly TranscriptEntry[], AgentIndex>();
+
+function agentIndex(entries: readonly TranscriptEntry[]): AgentIndex {
+  const prior = indexes.get(entries);
+  if (prior) return prior;
+  const nodes: NodeEntry[] = [];
+  const accounts = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.kind === "node") nodes.push(entry);
+    else if (entry.kind === "run" && entry.runId && entry.harnessInstanceId)
+      accounts.set(entry.runId, entry.harnessInstanceId);
+  }
+  const index = { nodes, accounts };
+  indexes.set(entries, index);
+  return index;
+}
+
 export function transcriptNodes(entries: readonly TranscriptEntry[]): readonly NodeEntry[] {
-  return entries.filter((entry): entry is NodeEntry => entry.kind === "node");
+  return agentIndex(entries).nodes;
+}
+
+function runDriver(runId: string | null, threadId: string, reader?: SubagentReader) {
+  const entries = reader?.transcripts?.[threadId];
+  if (!reader || !entries || !runId) return undefined;
+  const account = agentIndex(entries).accounts.get(runId);
+  if (!account) return undefined;
+  for (const environment of reader.environments) {
+    const catalog = environment.harnessCatalogs.find((item) => item.harnessInstanceId === account);
+    if (catalog) return catalog.driverKind;
+  }
+  return null;
 }
 
 export function executionNodeEntry(node: ExecutionNodeView): NodeEntry {
@@ -789,9 +833,11 @@ function spokenDuration(milliseconds: number): string {
  */
 export function agentCardLabel(card: AgentCard, now: number, owner: string | null = null): string {
   const end = card.endedAt ? Date.parse(card.endedAt) : now;
-  const spoken = spokenDuration(end - Date.parse(card.startedAt));
+  const duration = hasAgentDuration(card)
+    ? `, ${spokenDuration(end - Date.parse(card.startedAt))}`
+    : "";
   if (card.workflow) return `Workflow ${card.title}, ${card.word}: ${card.workflow.summary}`;
-  return `${card.noun} ${card.title}${owner ? `, ${owner}` : ""}, ${card.word}, ${spoken}. ${card.origin === "task" ? "Open the task" : "Open"}`;
+  return `${card.noun} ${card.title}${owner ? `, ${owner}` : ""}, ${card.word}${duration}. ${card.origin === "task" ? "Open the task" : "Open"}`;
 }
 export function agentPhaseLabel(phase: WorkflowView["phases"][number], position: number): string {
   return `Phase ${position}, ${phase.title}: ${phase.detail.map((part) => part.text).join(", ")}`;

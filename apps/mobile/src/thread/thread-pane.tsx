@@ -2056,6 +2056,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
               {/* Kept mounted while a waiting message is edited: it owns a send in flight. */}
               <View style={editingInPlace && !editingReply ? styles.hidden : undefined}>
                 <Composer
+                  waitingCount={inputQueue?.items.length ?? 0}
+                  stoppedByLimit={usageLimit !== null}
                   menu={composerMenu}
                   observed={showing}
                   variant={conversational ? "conversation" : "work"}

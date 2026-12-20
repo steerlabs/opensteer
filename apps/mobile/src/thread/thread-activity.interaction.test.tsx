@@ -46,6 +46,7 @@ vi.mock("react-native-reanimated", () => ({
   },
   LayoutAnimationConfig: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
+vi.mock("../ui/reduce-motion.js", () => ({ useReduceMotion: () => true }));
 vi.mock("../ui/motion.js", () => ({ appear: undefined, exit: undefined }));
 vi.mock("./app-card.js", () => ({ AppCard: () => null }));
 vi.mock("../ui/sheet.js", () => ({ Sheet: () => null }));

@@ -1,15 +1,11 @@
-import type { MessageId, ThreadId } from "@opensteer/core";
+import { continuationHistory, type ThreadId } from "@opensteer/core";
 import { runHistoryMaxMessages, runHistoryMaxSerializedBytes } from "@opensteer/protocol";
 import type { Kysely } from "kysely";
-import type { DatabaseSchema } from "./schema.js";
+import type { DatabaseSchema, RunInitialContext } from "./schema.js";
 import { safeCount } from "./store-primitives.js";
 import { messageFromRow } from "./thread-row-mappers.js";
 
-export interface ComputedFreshSessionInitialContext {
-  readonly messageIds: readonly MessageId[];
-  readonly omittedCount: number;
-  readonly throughSequence: string | null;
-}
+export type ComputedFreshSessionInitialContext = Omit<RunInitialContext, "finalized">;
 
 export async function freshContextBoundary(
   database: Kysely<DatabaseSchema>,
@@ -67,16 +63,11 @@ export async function computeFreshSessionInitialContext(
     .orderBy("messages.sequence", "desc")
     .limit(runHistoryMaxMessages)
     .execute();
-  const messageIds: MessageId[] = [];
-  let bytes = 2;
-  for (const candidate of candidates) {
-    const size = Buffer.byteLength(JSON.stringify(messageFromRow(candidate)), "utf8") + 1;
-    if (bytes + size > runHistoryMaxSerializedBytes) break;
-    messageIds.push(candidate.id);
-    bytes += size;
-  }
-  messageIds.reverse();
-  if (safeCount(total.count) <= 0) return null;
+  const messageIds = continuationHistory(
+    candidates.reverse().map((row) => messageFromRow(row)),
+    runHistoryMaxSerializedBytes - 2,
+    (message) => Buffer.byteLength(JSON.stringify(message), "utf8"),
+  ).map((message) => message.id);
   return {
     messageIds,
     omittedCount: safeCount(total.count) - messageIds.length,

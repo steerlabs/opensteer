@@ -16,6 +16,8 @@ import {
   subagentDetail,
   subagentFooter,
   subagentSiblings,
+  isActiveSubagent,
+  hasAgentDuration,
   type AgentCard,
   type HostClient,
   type NodeDetailSnapshot,
@@ -320,7 +322,7 @@ function PaneBody({
 }) {
   const { card } = view;
   const [askOpen, setAskOpen] = useState(false);
-  const settled = card.endedAt !== null;
+  const settled = !isActiveSubagent(card);
   return (
     <>
       {view.lineage.length > 0 ? (
@@ -346,11 +348,13 @@ function PaneBody({
         <span className="subagent-pane__word" data-tone={card.tone}>
           {card.word}
         </span>
-        <AgentElapsed
-          className="subagent-pane__time"
-          endedAt={card.endedAt}
-          startedAt={card.startedAt}
-        />
+        {hasAgentDuration(card) ? (
+          <AgentElapsed
+            className="subagent-pane__time"
+            endedAt={card.endedAt}
+            startedAt={card.startedAt}
+          />
+        ) : null}
         <span aria-hidden>·</span>
         <span>{card.noun}</span>
         {card.modelLabel ? (
@@ -522,8 +526,9 @@ function PaneFooter({
 }) {
   const { hostClient } = useShell();
   const { requests } = useThreadTranscript(hostClient, threadId);
-  const engine = useContext(AgentEngine);
+  const current = useContext(AgentEngine);
   const { card } = view;
+  const { driverKind: engine = current } = card;
   const items = useDockedRequests(hostClient, threadId, requests, false);
   const own = card.requestId
     ? items.filter((item) => item.surface.request.id === card.requestId)

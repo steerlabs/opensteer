@@ -155,6 +155,7 @@ export interface TranscriptPreview {
   readonly returnForAssignmentId?: DelegationId | null;
   readonly failure?: RunFailure;
   readonly harnessInstanceId?: HarnessInstanceId;
+  readonly executionChange?: import("@opensteer/protocol/transcript").RunExecutionChange;
   readonly interruptedCause?: RunInterruptedCause;
   readonly stopConfirmedAt?: string;
   readonly retry?: RunRetry;

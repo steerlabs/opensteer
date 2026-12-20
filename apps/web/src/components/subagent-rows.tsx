@@ -20,6 +20,8 @@ import {
   currentAssignment,
   taskOwner,
   subagentGroup,
+  isActiveSubagent,
+  hasAgentDuration,
   type AgentCard,
   type AgentDot,
   type AgentGroup,
@@ -44,7 +46,7 @@ import { useOptionalWorkspace } from "./workspace/workspace-context.js";
 
 /** Whether the screen still hears its Host: elapsed time stops ticking when it does not. */
 export const AgentsLive = createContext(true);
-/** The engine the conversation runs on, whose mark every subagent in it wears. */
+/** Fallback for a subagent whose run did not record an account. */
 export const AgentEngine = createContext<string | null>(null);
 
 /** Each group's and phase's open state, kept by key for the life of the view that provides it. */
@@ -161,7 +163,8 @@ function isOffscreen(element: HTMLElement): boolean {
 /* ---- The mark: the engine's glyph, quiet like every trace icon, with one status dot ---- */
 
 export function SubagentMark({ card }: { card: AgentCard }) {
-  const engine = useContext(AgentEngine);
+  const current = useContext(AgentEngine);
+  const { driverKind: engine = current } = card;
   const dot = agentDot(card);
   return (
     <span aria-hidden className="subagent-mark" data-dot={dot ?? undefined}>
@@ -174,7 +177,9 @@ export function SubagentMark({ card }: { card: AgentCard }) {
       ) : (
         <Icon name="sparkles" />
       )}
-      {dot ? <span className="subagent-mark__dot" /> : null}
+      <span className="subagent-mark__dot">
+        {dot === "finished" ? <Icon name="check" /> : null}
+      </span>
     </span>
   );
 }
@@ -301,11 +306,13 @@ export const AgentRow = memo(function AgentRow({
               </span>
             </span>
           )}
-          <AgentElapsed
-            className="trace-line__duration agent-step__time"
-            endedAt={card.endedAt}
-            startedAt={card.startedAt}
-          />
+          {hasAgentDuration(card) ? (
+            <AgentElapsed
+              className="trace-line__duration agent-step__time"
+              endedAt={card.endedAt}
+              startedAt={card.startedAt}
+            />
+          ) : null}
           <span aria-hidden className="trace-line__chevron">
             <Icon name="chevron-right" />
           </span>
@@ -489,11 +496,13 @@ export const AgentGroupRow = memo(function AgentGroupRow({ group }: { group: Age
       onToggle={() => setOpen(!open)}
       open={open}
       time={
-        <AgentElapsed
-          className="trace-line__duration agent-step__time"
-          endedAt={group.endedAt}
-          startedAt={group.startedAt}
-        />
+        group.live || group.endedAt !== null ? (
+          <AgentElapsed
+            className="trace-line__duration agent-step__time"
+            endedAt={group.endedAt}
+            startedAt={group.startedAt}
+          />
+        ) : null
       }
     >
       {cards.map((card) =>
@@ -516,7 +525,7 @@ export const AgentGroupRow = memo(function AgentGroupRow({ group }: { group: Age
 export const WorkflowRow = memo(function WorkflowRow({ card }: { card: AgentCard }) {
   const workflow = card.workflow;
   const openAgent = useOpenAgent();
-  const [open, setOpen] = useAgentFold(card.key, card.endedAt === null);
+  const [open, setOpen] = useAgentFold(card.key, isActiveSubagent(card));
   if (!workflow) return null;
   return (
     <FoldRow
@@ -529,11 +538,13 @@ export const WorkflowRow = memo(function WorkflowRow({ card }: { card: AgentCard
       onToggle={() => setOpen(!open)}
       open={open}
       time={
-        <AgentElapsed
-          className="trace-line__duration agent-step__time"
-          endedAt={card.endedAt}
-          startedAt={card.startedAt}
-        />
+        hasAgentDuration(card) ? (
+          <AgentElapsed
+            className="trace-line__duration agent-step__time"
+            endedAt={card.endedAt}
+            startedAt={card.startedAt}
+          />
+        ) : null
       }
     >
       <WorkflowPhases card={card} />

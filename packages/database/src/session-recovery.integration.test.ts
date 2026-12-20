@@ -1,5 +1,6 @@
 import { createId, harnessSessionBrokenFailureCode } from "@opensteer/core";
 import { expect } from "vitest";
+import { jsonValue } from "./store-primitives.js";
 import { migrationProvider } from "./migrations.js";
 import {
   describeStore,
@@ -508,6 +509,20 @@ describeStore("Broken provider session recovery", (it) => {
       threadId: thread.id,
     });
     expect(binding2Attempt1.providerSessionReference).toBe("codex-thread-missing-rollout");
+    // A handoff recorded at claim must survive a retry with a new budget.
+    const handoff = { kind: "handoff", from: "claude", to: "codex" } as const;
+    await database
+      .updateTable("runs")
+      .set({
+        reportContext: jsonValue({
+          executionChange: handoff,
+          messageIds: [],
+          omittedCount: 0,
+          throughSequence: null,
+        }),
+      })
+      .where("id", "=", turn2.run.id)
+      .execute();
 
     await store.commitRunnerEvent({
       environmentId,
@@ -554,7 +569,13 @@ describeStore("Broken provider session recovery", (it) => {
 
     const recoveredRun = await database
       .selectFrom("runs")
-      .select(["status", "providerSessionId", "initialContext", "bindingGeneration"])
+      .select([
+        "status",
+        "providerSessionId",
+        "initialContext",
+        "bindingGeneration",
+        "reportContext",
+      ])
       .where("id", "=", turn2.run.id)
       .executeTakeFirstOrThrow();
     expect(recoveredRun).toMatchObject({
@@ -562,6 +583,7 @@ describeStore("Broken provider session recovery", (it) => {
       providerSessionId: replacement!.id,
       status: "queued",
     });
+    expect(recoveredRun.reportContext?.executionChange).toEqual(handoff);
     expect(recoveredRun.initialContext).toMatchObject({
       messageIds: expect.arrayContaining([turn1.message.id]),
     });

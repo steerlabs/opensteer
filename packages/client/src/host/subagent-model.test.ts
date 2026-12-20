@@ -3,6 +3,7 @@ import { MockHostClient } from "../mock/mock-host-client.js";
 import { groupTranscriptEntries } from "./agent-activity-model.js";
 import {
   agentCardLabel,
+  hasAgentDuration,
   agentPhaseLabel,
   assignmentSubagentCard,
   cardWithProgress,
@@ -33,6 +34,23 @@ function fixture() {
   return { snapshot, thread, entries, nodes, node, turn: turn.turn };
 }
 describe("shared agent contract", () => {
+  it("keeps the spawning run's engine after a switch and never guesses a retired account", () => {
+    const { snapshot, thread, node, nodes } = fixture();
+    const account = snapshot.harnesses.find((item) => item.id === thread.harnessInstanceId)!;
+    const other = snapshot.harnesses.find((item) => item.driverKind !== account.driverKind)!;
+    const moved = {
+      ...snapshot,
+      threads: [{ ...thread, harnessInstanceId: other.id }],
+    };
+    expect(nodeSubagentCard(node, thread.id, nodes, moved)?.driverKind).toBe(account.driverKind);
+    expect(
+      nodeSubagentCard(node, thread.id, nodes, { ...moved, environments: [] })?.driverKind,
+    ).toBeNull();
+    expect(
+      nodeSubagentCard(node, thread.id, nodes, { ...moved, transcripts: {} })?.driverKind,
+    ).toBeUndefined();
+  });
+
   it("uses answerable requests only for asking and retains stale words without motion", () => {
     const { snapshot, nodes, thread, node } = fixture();
     const waiting = nodes.find((node) => node.title === "Review the experience")!;
@@ -75,6 +93,18 @@ describe("shared agent contract", () => {
         network: "offline",
       })?.word,
     ).toBe("Finished");
+  });
+  it("never ticks a terminal preview without a duration", () => {
+    const { snapshot, nodes, thread, node } = fixture();
+    const card = nodeSubagentCard(
+      { ...node, status: "completed", completedAt: null },
+      thread.id,
+      nodes,
+      snapshot,
+    )!;
+    expect(hasAgentDuration(card)).toBe(false);
+    expect(agentCardLabel(card, Date.now())).toBe("Subagent Trace the client, Finished. Open");
+    expect(subagentGroup([card])).toMatchObject({ live: false, endedAt: null });
   });
   it("keeps a failed worker visible when the completed work is folded", () => {
     const { snapshot, thread, turn, node } = fixture();

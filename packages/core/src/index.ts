@@ -71,3 +71,4 @@ export * from "./presence.js";
 export * from "./phone-screen-proof.js";
 export * from "./acp-agents.js";
 export * from "./turn-replies.js";
+export * from "./continuation-history.js";

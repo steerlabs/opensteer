@@ -201,7 +201,7 @@ describe("Thread model picker", () => {
         },
       },
     );
-    expect(picker.models[0]?.detail).toContain("Starts fresh here");
+    expect(picker.models[0]?.detail).toContain("Transfers context");
   });
   it("uses shared ladder and switch settings", () => {
     const configured = model("openai", "gpt", "GPT", [

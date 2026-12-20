@@ -8,7 +8,7 @@ import { TaskMark } from "../ui/task-mark.js";
 import { AgentGround } from "./agent-ground.js";
 import { EngineMark } from "./settings/engine-mark.js";
 
-/** The engine the conversation runs on, whose mark every subagent in it wears. */
+/** Fallback for a subagent whose run did not record an account. */
 export const AgentEngine = createContext<string | null>(null);
 
 /** The engine a conversation runs on, by the account its Thread is placed on. */
@@ -24,7 +24,8 @@ export function threadEngine(
 
 export function AgentMark(props: { readonly card: AgentCard }): ReactNode {
   const { card } = props;
-  const engine = useContext(AgentEngine);
+  const current = useContext(AgentEngine);
+  const { driverKind: engine = current } = card;
   return (
     <View style={styles.mark}>
       {card.task ? (
@@ -66,6 +67,12 @@ function MarkDot(props: { readonly card: AgentCard }): ReactNode {
   switch (dot) {
     case null:
       return null;
+    case "finished":
+      return (
+        <Dot>
+          <Symbol name="checkmark" size={9} tint={color.green} weight="bold" />
+        </Dot>
+      );
     case "working":
       return (
         <Dot>

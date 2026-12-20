@@ -142,6 +142,7 @@ export function restoreComposerDraft(
  * fixed together. Sending it again under that key is the same message.
  */
 export interface PendingSubmission {
+  readonly freshContext?: boolean;
   readonly compaction?: CompactionSendChoice;
   readonly places?: readonly PlaceContentPart[];
   /** Exact content, where the words were edited as parts rather than typed. */
@@ -170,7 +171,11 @@ export function sendMessageCommand(
         ...submission.attachments,
       ],
     ),
-    ...(submission.compaction ? { compaction: submission.compaction } : {}),
+    ...(submission.freshContext
+      ? { freshContext: true }
+      : submission.compaction
+        ? { compaction: submission.compaction }
+        : {}),
     delivery: "queue",
     idempotencyKey: submission.idempotencyKey,
     // Only the source id travels: the Host looks the quoted message up under

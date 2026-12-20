@@ -118,6 +118,7 @@ export async function updateExecutionNode(
       ...(update.model === undefined ? {} : { model: update.model }),
       ...(update.originCallId === undefined ? {} : { originCallId: update.originCallId }),
       ...(update.prompt === undefined ? {} : { prompt: update.prompt }),
+      ...(update.result === undefined ? {} : { result: update.result }),
       ...(title === undefined ? {} : { title }),
     })
     .where("id", "=", update.nodeId)
