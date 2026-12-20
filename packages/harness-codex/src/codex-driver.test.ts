@@ -1181,6 +1181,123 @@ describe("Codex app-server harness", () => {
     await expect(started.result).resolves.toEqual({ status: "ready" });
   });
 
+  it.each(["codex-subscription-browser", "codex-subscription"])(
+    "starts a new sign-in with %s while Codex still holds an account",
+    async (methodId) => {
+      const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-sign-in-again-"));
+      temporaryDirectories.push(directory);
+      const driver = new CodexHarnessDriver({ launch: fakeLaunch("happy") });
+      const started = await driver.authenticate(
+        {
+          config: {},
+          environment: stringEnvironment(process.env),
+          providerState: testProviderState(directory, "isolated"),
+          signal: new AbortController().signal,
+          sourceId: "openai",
+          workingDirectory: directory,
+        },
+        { connectionSlot: "primary", methodId },
+      );
+
+      expect(started.status).toBe("pending");
+      if (started.status !== "pending") return;
+      await started.cancel();
+      await expect(started.result).resolves.toMatchObject({ status: "failed" });
+    },
+  );
+
+  it.each(["isolated", "ambient"] as const)(
+    "preserves existing %s Codex credentials on cancel or failure without sending logout, and handles immediate completion",
+    async (stateKind) => {
+      const directory = await mkdtemp(join(tmpdir(), `opensteer-codex-preserve-${stateKind}-`));
+      temporaryDirectories.push(directory);
+      const providerState = testProviderState(directory, stateKind);
+      const codexHome =
+        stateKind === "isolated"
+          ? providerState.providerHomeDirectory!
+          : join(directory, "ambient-codex-home");
+      await mkdir(codexHome, { recursive: true });
+      const authFile = join(codexHome, "auth.json");
+      const seeded = JSON.stringify({ tokens: { access_token: "existing-token" } });
+      await writeFile(authFile, seeded, "utf8");
+      const baseEnv = {
+        ...process.env,
+        ...(stateKind === "ambient" ? { CODEX_HOME: codexHome } : {}),
+      };
+
+      // Cancel preserves existing auth.json and never issues account/logout.
+      const cancelCapture = join(directory, "cancel.jsonl");
+      const cancelDriver = new CodexHarnessDriver({ launch: fakeLaunch("device-auth-pending") });
+      const cancelled = await cancelDriver.authenticate(
+        {
+          config: {},
+          environment: stringEnvironment({ ...baseEnv, FAKE_CODEX_CAPTURE_PATH: cancelCapture }),
+          providerState,
+          signal: new AbortController().signal,
+          sourceId: "openai",
+          workingDirectory: directory,
+        },
+        { connectionSlot: "primary", methodId: "codex-subscription" },
+      );
+      expect(cancelled.status).toBe("pending");
+      if (cancelled.status === "pending") {
+        await cancelled.cancel();
+        await expect(cancelled.result).resolves.toEqual({
+          detail: "Codex sign-in was canceled",
+          status: "failed",
+        });
+      }
+      expect(await readFile(authFile, "utf8")).toBe(seeded);
+      const cancelMethods = parseCaptureJsonl<JsonRecord>(await readFile(cancelCapture, "utf8"))
+        .map((entry) => entry.method)
+        .filter((method): method is string => typeof method === "string");
+      expect(cancelMethods).not.toContain("account/logout");
+      expect(cancelMethods).toContain("account/login/cancel");
+
+      // Failed re-login preserves existing auth.json and reports the failure detail.
+      const failDriver = new CodexHarnessDriver({ launch: fakeLaunch("device-auth-failure") });
+      const failed = await failDriver.authenticate(
+        {
+          config: {},
+          environment: stringEnvironment(baseEnv),
+          providerState,
+          signal: new AbortController().signal,
+          sourceId: "openai",
+          workingDirectory: directory,
+        },
+        { connectionSlot: "primary", methodId: "codex-subscription" },
+      );
+      expect(failed.status).toBe("pending");
+      if (failed.status === "pending") {
+        await expect(failed.result).resolves.toEqual({
+          detail: "Fake sign-in declined",
+          status: "failed",
+        });
+      }
+      expect(await readFile(authFile, "utf8")).toBe(seeded);
+
+      // Immediate account/login/completed arriving alongside account/login/start settles cleanly.
+      const immediateDriver = new CodexHarnessDriver({
+        launch: fakeLaunch("device-auth-immediate"),
+      });
+      const immediate = await immediateDriver.authenticate(
+        {
+          config: {},
+          environment: stringEnvironment(baseEnv),
+          providerState,
+          signal: new AbortController().signal,
+          sourceId: "openai",
+          workingDirectory: directory,
+        },
+        { connectionSlot: "primary", methodId: "codex-subscription" },
+      );
+      expect(immediate.status).toBe("pending");
+      if (immediate.status === "pending") {
+        await expect(immediate.result).resolves.toEqual({ status: "ready" });
+      }
+    },
+  );
+
   it("keeps an isolated profile's credentials out of the machine-wide store", async () => {
     const fixture = await setup("happy", { providerStateKind: "isolated" });
     const session = await fixture.adapter.startSession(fixture.context);

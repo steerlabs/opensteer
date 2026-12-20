@@ -508,22 +508,39 @@ export function createHttpCursorSdkCatalogClient(
 
     async readUsageLimits({ apiEndpoint, apiKey, signal }) {
       const endpoint = (apiEndpoint?.trim() || defaultCursorApiEndpoint).replace(/\/$/u, "");
+      if (endpoint !== defaultCursorApiEndpoint) {
+        return undefined;
+      }
+      const usageSignal = AbortSignal.any([signal, AbortSignal.timeout(usageRequestTimeoutMs)]);
       try {
-        const response = await fetchJsonWithTimeout(
-          fetchImpl,
+        const exchangeResponse = await fetchImpl(`${endpoint}/auth/exchange_user_api_key`, {
+          body: "{}",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "content-type": "application/json",
+          },
+          method: "POST",
+          signal: usageSignal,
+        });
+        if (!exchangeResponse.ok) return undefined;
+        const exchangePayload = (await exchangeResponse.json()) as { accessToken?: unknown };
+        const accessToken =
+          typeof exchangePayload.accessToken === "string" ? exchangePayload.accessToken.trim() : "";
+        if (!accessToken) return undefined;
+
+        const response = await fetchImpl(
           `${endpoint}/aiserver.v1.DashboardService/GetCurrentPeriodUsage`,
           {
             body: "{}",
             headers: {
-              Authorization: `Bearer ${apiKey}`,
+              Authorization: `Bearer ${accessToken}`,
               "connect-protocol-version": "1",
               "content-type": "application/json",
               "x-cursor-client-type": "cli",
             },
             method: "POST",
+            signal: usageSignal,
           },
-          usageRequestTimeoutMs,
-          signal,
         );
         if (!response.ok) return undefined;
         const payload = (await response.json()) as Record<string, unknown>;

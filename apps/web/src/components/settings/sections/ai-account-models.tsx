@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import {
   rememberExecutionChoice,
   type ExecutionChoice,
@@ -25,8 +25,12 @@ type ReadyCatalog = Extract<
   { readonly status: "ready" }
 >;
 
-/** How many models a list shows before it asks; beyond it the list is also searched. */
+/** How many models a list shows before it asks. */
 const listedModels = 10;
+/** How many search matches render before offering to expand the rest. */
+const listedSearchModels = 50;
+/** Past this many, a list is easier to filter than to read. */
+const readModels = 5;
 
 /**
  * Favorites and hidden models, shown as the person just set them. The change
@@ -60,25 +64,54 @@ function useModelPreferences(
   return { preferences, remember };
 }
 
+/** The card an account's models are listed on, or only what can be set for them. */
+export function ModelsCard({
+  actions,
+  children,
+  count,
+}: {
+  readonly actions: ReactNode;
+  readonly children?: ReactNode;
+  readonly count?: number;
+}) {
+  return (
+    <section aria-labelledby="ai-models-title" className="card ai-models">
+      <header className="ai-models__head">
+        <h2 id="ai-models-title">
+          Models {count === undefined ? null : <span className="ai-models__count">{count}</span>}
+        </h2>
+        {actions}
+      </header>
+      {children}
+    </section>
+  );
+}
+
 /** The models one account can run: which are favorites, and which the model picker leaves out. */
 export function AccountModels({
   actions,
   catalog,
   client,
   onError,
+  onRefresh,
   placement,
   preferences: saved,
+  refreshing,
 }: {
   readonly actions: ReactNode;
   readonly catalog: ReadyCatalog;
   readonly client: HostClient;
   readonly onError: (message: string) => void;
+  /** Asks the account for its models again; null while it can't be asked. */
+  readonly onRefresh: (() => void) | null;
   readonly placement: ThreadPlacementOption;
   readonly preferences: ExecutionPreferences;
+  readonly refreshing: boolean;
 }) {
   const { preferences, remember } = useModelPreferences(client, saved, onError);
   const [query, setQuery] = useState("");
   const [all, setAll] = useState(false);
+  const [allFound, setAllFound] = useState(false);
   const { models } = catalog;
   const favorite = (model: HarnessModelDescriptor) =>
     matchesModelPreference({ model, placement }, preferences.favorites);
@@ -97,9 +130,12 @@ export function AccountModels({
     />
   );
 
-  const searchable = models.length > listedModels;
-  const searching = searchable && query.trim() !== "";
-  const subProviders = catalog.subProviders ?? [];
+  const searching = models.length > readModels && query.trim() !== "";
+  const subProviders = catalog.subProviders;
+  const subProviderLabels = useMemo(
+    () => new Map((subProviders ?? []).map(({ id, label }) => [id, label])),
+    [subProviders],
+  );
   const found = searching
     ? rankModelPickerSearch(models, query, (model) => ({
         aliases: model.aliases,
@@ -111,60 +147,94 @@ export function AccountModels({
         providerDisplayName: placement.engineName,
         shortName: model.shortName,
         slug: model.modelId,
-        subProvider: subProviders.find(({ id }) => id === model.subProviderId)?.label,
+        subProvider: model.subProviderId ? subProviderLabels.get(model.subProviderId) : undefined,
       }))
     : [];
-  // Superseded models close each group, so a long catalog opens on what is current.
-  const currentFirst = (group: readonly HarnessModelDescriptor[]) => {
-    const { active, legacy } = splitLegacyModels(group, (model) => model.isLegacy === true);
-    return [...active, ...legacy];
-  };
-  const { groups, ungrouped } = groupModelsBySubProvider(
-    models,
-    subProviders,
-    (model) => model.subProviderId,
-  );
-  const sections = [
-    { key: "", label: null, models: currentFirst(ungrouped) },
-    ...groups.map((group) => ({
-      key: group.subProvider.id,
-      label: group.subProvider.label,
-      models: currentFirst(group.models),
-    })),
-  ].filter((section) => section.models.length > 0);
+  const sections = useMemo(() => {
+    // Superseded models close each group, so a long catalog opens on what is current.
+    const currentFirst = (group: readonly HarnessModelDescriptor[]) => {
+      const { active, legacy } = splitLegacyModels(group, (model) => model.isLegacy === true);
+      return [...active, ...legacy];
+    };
+    const { groups, ungrouped } = groupModelsBySubProvider(
+      models,
+      subProviders ?? [],
+      (model) => model.subProviderId,
+    );
+    return [
+      { key: "", label: null, models: currentFirst(ungrouped) },
+      ...groups.map((group) => ({
+        key: group.subProvider.id,
+        label: group.subProvider.label,
+        models: currentFirst(group.models),
+      })),
+    ].filter((section) => section.models.length > 0);
+  }, [models, subProviders]);
+  const visibleFound =
+    allFound || found.length <= listedSearchModels ? found : found.slice(0, listedSearchModels);
   let room = all ? models.length : listedModels;
-  const shown = sections.flatMap((section) => {
-    const visible = section.models.slice(0, room);
-    room -= visible.length;
-    return visible.length > 0 ? [{ ...section, models: visible }] : [];
-  });
+  const shown = searching
+    ? []
+    : sections.flatMap((section) => {
+        const visible = section.models.slice(0, room);
+        room -= visible.length;
+        return visible.length > 0 ? [{ ...section, models: visible }] : [];
+      });
 
   return (
-    <section aria-labelledby="ai-detail-models" className="ai-detail__section">
-      <header className="ai-detail__section-head">
-        <h3 id="ai-detail-models">
-          Models <span className="ai-detail__count">{models.length}</span>
-        </h3>
-        {actions}
-      </header>
-      {searchable ? (
-        <label className="ai-search">
-          <Icon name="search" />
-          <input
-            aria-label="Search models"
-            className="text-input"
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search models"
-            spellCheck={false}
-            type="search"
-            value={query}
-          />
-        </label>
-      ) : null}
-      <div className="ai-models">
+    <ModelsCard
+      actions={
+        <span className="ai-models__actions">
+          {models.length > readModels ? (
+            <label className="ai-search">
+              <Icon name="search" />
+              <input
+                aria-label="Filter models"
+                className="text-input"
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setAllFound(false);
+                }}
+                placeholder="Filter models…"
+                spellCheck={false}
+                type="search"
+                value={query}
+              />
+            </label>
+          ) : null}
+          {actions}
+          {refreshing ? (
+            <span aria-label="Checking models" className="spinner" role="status" />
+          ) : onRefresh ? (
+            <button
+              aria-label="Refresh models"
+              className="icon-btn icon-btn--small"
+              onClick={onRefresh}
+              title="Refresh models"
+              type="button"
+            >
+              <Icon name="reload" />
+            </button>
+          ) : null}
+        </span>
+      }
+      count={models.length}
+    >
+      <div className="ai-models__body">
         {searching ? (
           found.length > 0 ? (
-            <ul className="ai-models__list">{found.map(row)}</ul>
+            <>
+              <ul className="ai-models__list">{visibleFound.map(row)}</ul>
+              {found.length > listedSearchModels ? (
+                <button
+                  className="ai-models__more"
+                  onClick={() => setAllFound((open) => !open)}
+                  type="button"
+                >
+                  {allFound ? "Show fewer" : `Show all ${found.length}`}
+                </button>
+              ) : null}
+            </>
           ) : (
             <p className="ai-models__empty" role="status">
               No models match “{query.trim()}”.
@@ -173,20 +243,20 @@ export function AccountModels({
         ) : (
           shown.map((section) => (
             <div className="ai-models__group" key={section.key}>
-              {section.label !== null ? <h4>{section.label}</h4> : null}
+              {section.label !== null ? <h3>{section.label}</h3> : null}
               <ul aria-label={section.label ?? "Models"} className="ai-models__list">
                 {section.models.map(row)}
               </ul>
             </div>
           ))
         )}
-        {!searching && searchable ? (
+        {!searching && models.length > listedModels ? (
           <button className="ai-models__more" onClick={() => setAll(!all)} type="button">
             {all ? "Show fewer" : `Show all ${models.length}`}
           </button>
         ) : null}
       </div>
-    </section>
+    </ModelsCard>
   );
 }
 
@@ -205,16 +275,6 @@ function ModelRow({
 }) {
   return (
     <li className={`ai-model${hidden ? " is-hidden" : ""}`}>
-      <button
-        aria-label={`Favorite ${model.displayName}`}
-        aria-pressed={favorite}
-        className="icon-btn icon-btn--small ai-model__star"
-        onClick={() => onFavorite(!favorite)}
-        title={favorite ? "Remove from favorites" : "Add to favorites"}
-        type="button"
-      >
-        <Icon name="star" />
-      </button>
       <span className="ai-model__body">
         <span className="ai-model__name" title={model.nativeModelId ?? model.modelId}>
           {model.displayName}
@@ -225,6 +285,16 @@ function ModelRow({
           <span className="ai-model__note">{model.unavailableReason}</span>
         ) : null}
       </span>
+      <button
+        aria-label={`Favorite ${model.displayName}`}
+        aria-pressed={favorite}
+        className="icon-btn icon-btn--small ai-model__star"
+        onClick={() => onFavorite(!favorite)}
+        title={favorite ? "Remove from favorites" : "Add to favorites"}
+        type="button"
+      >
+        <Icon name="star" />
+      </button>
       <button
         aria-label={`Hide ${model.displayName}`}
         aria-pressed={hidden}

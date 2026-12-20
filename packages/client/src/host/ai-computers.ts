@@ -21,6 +21,10 @@ export interface AiComputer {
   readonly main: boolean;
   /** Its own name on every device, never "This Mac". */
   readonly name: string;
+  /** "Main", "This Mac", or null for any other. */
+  readonly role: string | null;
+  /** Why it can't take a task now, in a word or two; null while it can. */
+  readonly trouble: string | null;
 }
 
 /** Which computer Settings → AI shows, and what each part of the page says about it. */
@@ -66,11 +70,12 @@ export function aiComputers(input: {
     const ready = canStartTaskOnComputer(computer);
     const role = main ? "Main" : here ? `This ${noun}` : null;
     const title = role ? `${computer.name} (${role})` : computer.name;
+    const trouble = ready ? null : menuStatus(computer, machine);
     return {
       environment,
       here,
       id: environment.id,
-      label: ready ? title : `${title} · ${menuStatus(computer, machine)}`,
+      label: trouble === null ? title : `${title} · ${trouble}`,
       main,
       name: computer.name,
       noun,
@@ -80,6 +85,7 @@ export function aiComputers(input: {
       // The composer's detail names the main computer's role, which the page says itself.
       status: main && ready ? "Online" : computer.detail,
       title,
+      trouble,
     };
   });
   const running = all.filter(({ runsTasks }) => runsTasks);

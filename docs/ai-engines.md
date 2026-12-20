@@ -38,6 +38,29 @@ session, or choose **Start fresh**, the next reply starts a new session that
 includes your recent messages. If you change your mind before then, choose the
 previous setting again and nothing is lost.
 
+## Your AI accounts
+
+**Settings → AI** shows one computer at a time. With several computers, choose
+one at the top of the page. With many, that becomes one button that opens a list
+you can search. An amber dot on it means another computer has an account to sign
+in to.
+
+On the web and desktop, accounts are listed in three groups:
+
+- **Connected** accounts are ready to use. If a provider ended a sign-in, its
+  account stays here, marked **Sign-in expired**, with **Sign in again**.
+- **Needs sign-in** lists accounts nobody has signed in to yet.
+- **Available** lists engines and local model servers the computer could use.
+  Choose **Install**, **How to install**, or **Connect**.
+
+Open an account to see its usage, version and models, to turn it off, or to
+change its name and color. The phone app shows the same accounts under each
+engine, with their usage and models in place.
+
+To switch a working account to another login, or to renew it before it expires,
+choose **Sign in again** from the account's menu. The choice appears for accounts
+whose engine lets Opensteer start a sign-in.
+
 ## Your engine, as you set it up
 
 An engine you signed in to yourself runs in Opensteer the way it runs in your
@@ -54,9 +77,8 @@ without the settings of your terminal's account.
 
 ## Keeping engines current
 
-In **Settings → AI**, choose the computer that runs your tasks. Each installed
-engine shows its accounts and one status line: its version, its state and at
-most one step.
+In **Settings → AI**, choose the computer that runs your tasks, then open an
+account to see its engine's version. An update also shows in the list.
 
 - **Update available** shows the new version with **Update**. Finish active
   tasks and sign-ins for that engine first. An update changes the CLI that other
@@ -72,9 +94,6 @@ most one step.
   and Pi. Update Opensteer to refresh them. If you also installed Codex yourself,
   the status line shows your copy, and **Update** changes the copy your terminal
   uses.
-
-Engines that the computer could run but doesn't have yet are listed together
-after the installed ones. Choose **Install** or **How to install**.
 
 **Update engines automatically** is one switch for the whole computer. It covers
 each engine that Opensteer can keep current there: copies from package managers
@@ -111,7 +130,7 @@ local copy so an offline check never prevents model discovery.
 Choose **Settings → AI** and select the computer that will run the task.
 
 - To use your Copilot subscription with Pi, add a **GitHub Copilot** account under **Pi**.
-- To run GitHub's own CLI, open **ACP agents → Add account → ACP Registry**, enter
+- To run GitHub's own CLI, choose **Add account → ACP agents → ACP Registry**, enter
   `github-copilot-cli`, and choose **Install agent**. Leave the optional fields blank.
   Once installation finishes, choose **Sign in** and complete the device challenge on
   GitHub. The CLI needs an accessible credential store to persist a device login.
@@ -124,7 +143,7 @@ The agent and its installer run as the computer's user. A separate home director
 account files apart, but provides no OS sandbox. An agent can also use the system keychain.
 Only install software you trust.
 
-1. Under **Settings → AI**, select the work computer, then **ACP agents → Add account**.
+1. Under **Settings → AI**, select the work computer, then choose **Add account → ACP agents**.
 2. Choose **ACP Registry** and enter an exact ID, or choose **Local ACP command** and
    enter a registered name. Web and mobile suggestions are a snapshot. A newly published ID works
    as soon as the registry lists a compatible distribution.

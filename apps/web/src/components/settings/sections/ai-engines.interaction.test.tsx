@@ -75,21 +75,37 @@ async function mount(personalLinux = false) {
   return { client, container, onAuthenticate, onError, render };
 }
 
-function addButton(container: HTMLElement): HTMLButtonElement {
-  const button = container.querySelector<HTMLButtonElement>(
-    'button[aria-label="Add account for Codex"]',
+/** Chooses an engine, or a model server, from the page's one Add account. */
+async function addAccount(container: HTMLElement, to: string) {
+  const add = [...container.querySelectorAll<HTMLButtonElement>(".ai-bar button")].find(
+    ({ textContent }) => textContent === "Add account",
   );
-  if (!button) throw new Error("Codex Add account button missing");
-  return button;
+  if (!add) throw new Error("Add account is missing");
+  await act(async () => add.click());
+  const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+    ({ textContent }) => textContent === to,
+  );
+  if (!item) throw new Error(`${to} is not offered`);
+  await act(async () => item.click());
 }
 
-/** Opens an account from the list by its name. */
+/** The line of the account with this name. */
+function accountRow(container: HTMLElement, name: string): HTMLElement {
+  const row = [...container.querySelectorAll<HTMLElement>(".ai-row")].find(
+    (candidate) => candidate.querySelector(".ai-row__name")?.textContent === name,
+  );
+  if (!row) throw new Error(`${name} is not listed`);
+  return row;
+}
+
 async function openAccount(container: HTMLElement, name: string) {
-  const item = [
-    ...container.querySelectorAll<HTMLButtonElement>(".ai-rail__item:not(.ai-rail__item--head)"),
-  ].find((candidate) => candidate.querySelector(".ai-rail__name")?.textContent === name);
-  if (!item) throw new Error(`${name} is not listed`);
-  await act(async () => item.click());
+  await act(async () =>
+    accountRow(container, name).querySelector<HTMLButtonElement>(".ai-row__open")!.click(),
+  );
+}
+
+async function backToList(container: HTMLElement) {
+  await act(async () => container.querySelector<HTMLButtonElement>(".ai-back")!.click());
 }
 
 it("dates models kept through a failed check by when they were read, not checked", async () => {
@@ -118,7 +134,7 @@ describe("adding an account", () => {
   it("opens account setup on personal Linux when a laptop appears first", async () => {
     const { client, container } = await mount(true);
     const main = client.getSnapshot().environments.find(({ kind }) => kind === "main")!;
-    await act(async () => addButton(container).click());
+    await addAccount(container, "Codex");
     expect(onAddAccount).toHaveBeenLastCalledWith(
       expect.objectContaining({
         request: expect.objectContaining({ environmentId: main.id }),
@@ -128,7 +144,7 @@ describe("adding an account", () => {
   });
   it("hands one press to the sign-in dialog, named with the next free name", async () => {
     const { container } = await mount();
-    await act(async () => addButton(container).click());
+    await addAccount(container, "Codex");
     expect(onAddAccount).toHaveBeenCalledTimes(1);
     expect(onAddAccount.mock.calls[0]![0]).toMatchObject({
       request: {
@@ -314,22 +330,23 @@ describe("a model server account", () => {
   });
 
   it("leads to setup whenever typing a context size would make a model usable", async () => {
-    const { row } = await mountServer(onlyModels(needsContext("qwen3:8b")));
-    expect(row.querySelector(".ai-status--ok")).toBeNull();
-    expect(row.textContent).toContain("Needs setup");
+    const { container, row, server } = await mountServer(onlyModels(needsContext("qwen3:8b")));
+    expect(row.textContent).toContain("Tell Opensteer each model’s context size");
     // An account that already needed setup is not interrupted on render.
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     await act(async () => buttonIn(row, "Set up models").click());
     expect(dialog().querySelector("input")).not.toBeNull();
+    // Its line offers the same step.
+    await backToList(container);
+    expect(labels(accountRow(container, server.name))).toContain("Set up models");
 
     const { row: mixed } = await mountServer(addModels(needsContext("llama3.2:3b")));
-    expect(mixed.querySelector(".ai-status--ok")).not.toBeNull();
+    expect(mixed.textContent).not.toContain("Tell Opensteer");
     expect(labels(mixed)).toContain("Set up models");
   });
 
   it("leaves a model only the server can fix to the models list, without a nudge", async () => {
     const { row } = await mountServer(addModels(notLoaded));
-    expect(row.querySelector(".ai-status--ok")).not.toBeNull();
     expect(row.querySelector(".ai-models")?.textContent).toContain("Model is not loaded");
     expect(row.textContent).not.toContain("context size");
     expect(labels(row)).not.toContain("Set up models");
@@ -337,10 +354,18 @@ describe("a model server account", () => {
     expect(dialog().textContent).toContain("Model is not loaded");
   });
 
-  it("names the server by its address, not by the source or sign-in every account lists", async () => {
-    const { row } = await mountServer((catalog) => catalog);
-    expect(row.textContent).not.toContain("Its own sign-in");
-    expect(row.textContent).not.toContain("Model server ·");
+  it("is a line of its own, not one of the engine's that talks to it", async () => {
+    const { container, row, server } = await mountServer((catalog) => catalog);
+    expect(row.querySelector("h1")?.textContent).toBe(server.name);
+    expect(row.querySelector(".ai-detail__meta")?.textContent).toMatch(
+      /^Model server · .*Runs with /u,
+    );
+    // Its version is the engine's to say.
+    expect(row.querySelector('[aria-label="Version"]')).toBeNull();
+    await backToList(container);
+    const line = accountRow(container, server.name);
+    expect(line.closest(".ai-group")).toBeNull();
+    expect(line.querySelector(".ai-row__sub")?.textContent).toMatch(/^Model server · /u);
   });
 
   it("shows saved sizes, without offering edits, while the server is re-read or offline", async () => {
@@ -363,14 +388,10 @@ describe("a model server account", () => {
   describe("just added", () => {
     async function connectNewServer() {
       const scope = await mountServer((catalog) => catalog);
+      await backToList(scope.container);
       const before = new Set(scope.client.getSnapshot().harnesses.map(({ id }) => id));
-      const servers = [
-        ...scope.container.querySelectorAll<HTMLButtonElement>(".ai-rail__item--head"),
-      ].find((item) => item.textContent?.startsWith("Model servers"));
-      if (!servers) throw new Error("Model servers missing");
-      await act(async () => servers.click());
       // The computer found its oMLX by itself; connecting it is one click.
-      await act(async () => buttonIn(scope.row, "Connect").click());
+      await act(async () => buttonIn(scope.container, "Connect").click());
       const created = scope.client.getSnapshot().harnesses.find(({ id }) => !before.has(id));
       if (!created) throw new Error("Expected created server account");
       const catalog = (status: "ready" | "authentication-required"): Catalog =>
@@ -514,9 +535,12 @@ describe("an account's own settings", () => {
   async function mountAccounts({
     catalog = (value) => value,
     harness = (value) => value,
+    opened = true,
   }: {
     readonly catalog?: (catalog: ReadyCatalog) => ReadyCatalog;
     readonly harness?: (harness: HarnessSummary) => HarnessSummary;
+    /** Whether the account is opened first. */
+    readonly opened?: boolean;
   } = {}) {
     const client = new MockHostClient();
     clients.push(client);
@@ -561,16 +585,193 @@ describe("an account's own settings", () => {
         ),
       );
     await render();
+    const open = () =>
+      act(async () => container.querySelector<HTMLButtonElement>(".ai-row__open")!.click());
+    if (opened) await open();
+    const row = container.querySelector<HTMLElement>(opened ? ".ai-detail" : ".ai-row")!;
     const labelled = (label: string) =>
-      container.querySelector<HTMLButtonElement>(`.ai-detail [aria-label="${label}"]`)!;
-    return { client, codex, container, labelled, onAuthenticate, onError, render };
+      row.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+    /** What the account's menu holds, once it is open. */
+    const menu = async () => {
+      await act(async () =>
+        row.querySelector<HTMLButtonElement>('[aria-label^="More actions for"]')!.click(),
+      );
+      const panel = document.querySelector<HTMLElement>('[role="menu"]')!;
+      return {
+        items: [...panel.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent),
+        press: (label: string) =>
+          act(async () =>
+            [...panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+              .find(({ textContent }) => textContent === label)!
+              .click(),
+          ),
+      };
+    };
+    return { client, codex, container, labelled, menu, onAuthenticate, onError, open, render, row };
   }
 
+  it("says who the account is once, and opens on its version before its models", async () => {
+    const { container, open, row } = await mountAccounts({ opened: false });
+    const line = row.querySelector<HTMLButtonElement>(".ai-row__open")!;
+    const name = row.querySelector(".ai-row__name")!.textContent!;
+    expect(container.querySelector(".ai-detail")).toBeNull();
+    await open();
+    // The account takes the page's place, and reading starts at the way back.
+    expect(container.querySelector(".ai-list, .ai-bar")).toBeNull();
+    const page = container.querySelector(".ai-detail")!;
+    expect(document.activeElement).toBe(page.querySelector(".ai-back"));
+    expect(page.querySelector("h1")?.textContent).toBe(name);
+    expect(page.textContent?.split(name)).toHaveLength(2);
+    expect(page.querySelector(".ai-detail__meta")?.textContent).toMatch(/^Codex · .+ · /u);
+    const version = page.querySelector('[aria-label="Version"]')!;
+    const models = page.querySelector(".ai-models")!;
+    expect(version.compareDocumentPosition(models) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await backToList(container);
+    expect(container.querySelector(".ai-detail")).toBeNull();
+    expect(document.activeElement?.id).toBe(line.id);
+  });
+
+  const inTwoDays = () => new Date(Date.now() + 2 * 24 * 60 * 60 * 1_000).toISOString();
+  const withUsage =
+    (windows: readonly { label: string; usedPercent: number }[], limitReached = false) =>
+    (value: ReadyCatalog): ReadyCatalog => ({
+      ...value,
+      connections: value.connections.map((connection) => ({
+        ...connection,
+        usage: {
+          ...connection.usage!,
+          limitReached,
+          windows: windows.map((window) => ({ ...window, resetsAt: inTwoDays() })),
+        },
+      })),
+    });
+
+  it("shows the limit closest to running out on the line, and every limit once open", async () => {
+    const usage = withUsage([
+      { label: "5h", usedPercent: 12 },
+      { label: "weekly", usedPercent: 81 },
+    ]);
+    const { container, open, row } = await mountAccounts({ catalog: usage, opened: false });
+    expect(row.querySelector(".ai-row__usage")?.textContent).toBe("81% used");
+    await open();
+    expect([...container.querySelectorAll("dt")].map(({ textContent }) => textContent)).toEqual([
+      "5h",
+      "weekly",
+    ]);
+    expect(container.querySelector("dl")?.textContent).toContain("12% used · resets ");
+  });
+
+  it("keeps the rare changes in one menu, and never the color or a sign-out on the page", async () => {
+    const { menu, row } = await mountAccounts();
+    expect(row.querySelector(".accent-swatches")).toBeNull();
+    expect(row.textContent).not.toContain("Sign out");
+    const { items } = await menu();
+    expect(items).toEqual([
+      "Sign in again",
+      "Refresh models",
+      "Rename",
+      "Change color",
+      "Sign out",
+      "Remove account",
+    ]);
+  });
+
+  const withSetup = (value: ReadyCatalog): ReadyCatalog => ({
+    ...value,
+    setupMethods: [
+      { connectionSlot: "primary", kind: "browser-code", label: "ChatGPT", methodId: "plan" },
+    ] as never,
+  });
+
+  it("signs a working account in again, first in its menu", async () => {
+    const { menu, onAuthenticate, row } = await mountAccounts({ catalog: withSetup });
+    expect(row.querySelector(".ai-strip--amber")).toBeNull();
+    const opened = await menu();
+    expect(opened.items[0]).toBe("Sign in again");
+    await opened.press("Sign in again");
+    expect(onAuthenticate).toHaveBeenCalledOnce();
+  });
+
+  it("asks before a sign-out that reaches the engine's own CLI", async () => {
+    const { client, codex, menu, row } = await mountAccounts();
+    const dispatch = vi.spyOn(client, "dispatch");
+    await (await menu()).press("Sign out");
+    const confirm = row.querySelector<HTMLElement>(".ai-strip--confirm")!;
+    expect(confirm.textContent).toContain("This signs the Codex CLI on");
+    expect(dispatch).not.toHaveBeenCalled();
+    await act(async () =>
+      [...confirm.querySelectorAll("button")]
+        .find(({ textContent }) => textContent === "Sign out")!
+        .click(),
+    );
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        harnessInstanceId: codex.id,
+        type: "harness.authentication.logout",
+      }),
+    );
+  });
+
+  it("renames an account in place", async () => {
+    const { client, codex, menu, row } = await mountAccounts();
+    const dispatch = vi.spyOn(client, "dispatch");
+    await (await menu()).press("Rename");
+    const input = row.querySelector<HTMLInputElement>('[aria-label="Account name"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "Work",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => input.form!.requestSubmit());
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        harnessInstanceId: codex.id,
+        name: "Work",
+        type: "harness.rename",
+      }),
+    );
+  });
+
+  it("turns an account off, and an off one on, with the switch at its head", async () => {
+    const enabled = (scope: HTMLElement) =>
+      scope.querySelector<HTMLInputElement>('.ai-detail__head input[role="switch"]')!;
+    const on = await mountAccounts();
+    const turnedOff = vi.spyOn(on.client, "dispatch");
+    expect(enabled(on.row).checked).toBe(true);
+    await act(async () => enabled(on.row).click());
+    expect(turnedOff).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: false, type: "harness.enabled.set" }),
+    );
+
+    const off = await mountAccounts({
+      harness: (entry) => ({ ...entry, enabled: false }),
+      opened: false,
+    });
+    expect(off.row.querySelector(".ai-status")?.textContent).toBe("Off");
+    await off.open();
+    const page = off.container.querySelector<HTMLElement>(".ai-detail")!;
+    expect(page.textContent).toContain("Turned off.");
+    const dispatch = vi.spyOn(off.client, "dispatch");
+    expect(enabled(page).checked).toBe(false);
+    await act(async () => enabled(page).click());
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: true, type: "harness.enabled.set" }),
+    );
+  });
+
   it("colors an account in a press, and clears it with another", async () => {
+    const violet = () =>
+      document.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-label="Violet"]')!;
     const plain = await mountAccounts();
     const dispatch = vi.spyOn(plain.client, "dispatch");
-    expect(plain.labelled("Violet").getAttribute("aria-pressed")).toBe("false");
-    await act(async () => plain.labelled("Violet").click());
+    // The menu opens the same colors as the dot at the account's mark.
+    await (await plain.menu()).press("Change color");
+    expect(violet().getAttribute("aria-checked")).toBe("false");
+    await act(async () => violet().click());
+    expect(violet()).toBeNull();
     expect(dispatch).toHaveBeenCalledWith({
       accentColor: "violet",
       environmentId: plain.codex.environmentId,
@@ -580,16 +781,19 @@ describe("an account's own settings", () => {
       type: "harness.rename",
     });
 
-    const violet = await mountAccounts({
+    const colored = await mountAccounts({
       harness: (entry) => ({ ...entry, accentColor: "violet" }),
+      opened: false,
     });
     // The list tells the account apart by the same color.
-    expect(
-      violet.container.querySelector('.ai-rail .accent-dot[data-accent="violet"]'),
-    ).not.toBeNull();
-    const cleared = vi.spyOn(violet.client, "dispatch");
-    expect(violet.labelled("Violet").getAttribute("aria-pressed")).toBe("true");
-    await act(async () => violet.labelled("Violet").click());
+    expect(colored.row.querySelector('.accent-dot[data-accent="violet"]')).not.toBeNull();
+    await colored.open();
+    const cleared = vi.spyOn(colored.client, "dispatch");
+    const dot = colored.container.querySelector<HTMLButtonElement>('[aria-label="Change color"]')!;
+    expect(dot.dataset.accent).toBe("violet");
+    await act(async () => dot.click());
+    expect(violet().getAttribute("aria-checked")).toBe("true");
+    await act(async () => violet().click());
     expect(cleared).toHaveBeenCalledWith(expect.objectContaining({ accentColor: null }));
   });
 
@@ -658,9 +862,11 @@ describe("an account's own settings", () => {
     expect(more.textContent).toBe("Show all 12");
     await act(async () => more.click());
     expect(names(container).at(-1)).toBe("Old One");
-    expect(container.querySelector(".ai-pill")?.textContent).toBe("Legacy");
+    expect([...container.querySelectorAll(".ai-models .ai-pill")].at(-1)?.textContent).toBe(
+      "Legacy",
+    );
 
-    const search = container.querySelector<HTMLInputElement>('[aria-label="Search models"]')!;
+    const search = container.querySelector<HTMLInputElement>('[aria-label="Filter models"]')!;
     const type = (value: string) =>
       act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
@@ -701,58 +907,49 @@ describe("an account's own settings", () => {
         ],
       }),
     });
-    const notice = container.querySelector(".ai-detail__notice")!;
-    expect(notice.textContent).toContain("GPT-6 needs Codex 0.166.0 or later.");
+    const version = container.querySelector('[aria-label="Version"]')!;
+    expect(version.textContent).toContain("GPT-6 needs Codex 0.166.0 or later.");
     const dispatch = vi.spyOn(client, "dispatch");
     vi.spyOn(client, "refresh").mockResolvedValue(undefined);
-    await act(async () => notice.querySelector("button")!.click());
+    await act(async () => version.querySelector("button")!.click());
     expect(dispatch.mock.calls[0]![0]).toMatchObject({
       driverKind: "codex",
       type: "harness.update",
     });
   });
 
-  it("signs a refused account in again, by the way the person picks", async () => {
-    const { container, onAuthenticate } = await mountAccounts({
-      catalog: (value) => ({
-        ...value,
-        setupMethods: [
-          { connectionSlot: "primary", kind: "browser-code", label: "ChatGPT", methodId: "plan" },
-          {
-            connectionSlot: "primary",
-            inputLabel: "API key",
-            kind: "secret-input",
-            label: "API key",
-            methodId: "key",
-          },
-        ] as never,
-      }),
+  it("signs a refused account in again, from its line and above its models", async () => {
+    const { container, onAuthenticate, open, row } = await mountAccounts({
+      catalog: withSetup,
       harness: (entry) => ({ ...entry, reportedSignedOut: true }),
+      opened: false,
     });
-    const press = (label: string) =>
-      act(async () =>
-        [...container.querySelectorAll<HTMLButtonElement>(".ai-sign-in button")]
-          .find(({ textContent }) => textContent === label)!
-          .click(),
-      );
-    expect(container.querySelector(".ai-sign-in")?.textContent).toContain(
-      "Codex refused the last sign-in.",
-    );
-    await press("Re-authenticate");
-    expect(onAuthenticate.mock.calls[0]).toHaveLength(1);
-    await press("API key");
-    expect(onAuthenticate.mock.calls[1]![1]).toEqual({ methodId: "key" });
+    expect(row.querySelector(".ai-row__sub--warn")?.textContent).toMatch(/^Sign-in expired/u);
+    const again = (scope: ParentNode) =>
+      [...scope.querySelectorAll("button")].find(
+        ({ textContent }) => textContent === "Sign in again",
+      )!;
+    await act(async () => again(row).click());
+    expect(onAuthenticate).toHaveBeenCalledOnce();
+    // Pressing the button is not opening the account.
+    expect(container.querySelector(".ai-detail")).toBeNull();
+
+    await open();
+    const strip = container.querySelector(".ai-strip--amber")!;
+    expect(strip.textContent).toContain("Sign-in expired");
+    expect(
+      strip.compareDocumentPosition(container.querySelector(".ai-models")!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await act(async () => again(strip).click());
+    expect(onAuthenticate).toHaveBeenCalledTimes(2);
   });
 
   it("asks before removing an account, and says what goes with it", async () => {
-    const { client, codex, container, labelled } = await mountAccounts();
+    const { client, codex, container, menu } = await mountAccounts();
     const dispatch = vi.spyOn(client, "dispatch");
-    await act(async () => labelled(`More actions for ${codexName(container)}`).click());
-    const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
-      ({ textContent }) => textContent === "Remove",
-    )!;
-    await act(async () => item.click());
-    const confirm = container.querySelector<HTMLElement>(".ai-detail__confirm")!;
+    await (await menu()).press("Remove account");
+    const confirm = container.querySelector<HTMLElement>(".ai-strip--confirm")!;
     expect(confirm.textContent).toContain("The Codex CLI there stays signed in.");
     expect(dispatch).not.toHaveBeenCalled();
     await act(async () =>
@@ -763,10 +960,149 @@ describe("an account's own settings", () => {
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ harnessInstanceId: codex.id, type: "harness.delete" }),
     );
+    // Nothing is left to show of it, so the list is back.
+    expect(container.querySelector(".ai-detail")).toBeNull();
   });
 
-  const codexName = (container: HTMLElement) =>
-    container.querySelector("#ai-detail-title")!.textContent;
+  it("targets the unoccupied connection slot on Add connection and keeps per-slot Sign out on multi-slot accounts", async () => {
+    const multiSlotCatalog = (entry: ReadyCatalog): ReadyCatalog => ({
+      ...entry,
+      connections: [
+        {
+          accountLabel: "first@example.test",
+          connectionSlot: "primary",
+          label: "Primary",
+          logoutSupported: true,
+          status: "connected",
+        },
+        {
+          accountLabel: "second@example.test",
+          connectionSlot: "secondary",
+          label: "Secondary",
+          logoutSupported: true,
+          status: "connected",
+        },
+      ],
+      setupMethods: [
+        {
+          connectionSlot: "primary",
+          kind: "browser-code",
+          label: "Primary",
+          methodId: "method-primary",
+        },
+        {
+          connectionSlot: "secondary",
+          kind: "browser-code",
+          label: "Secondary",
+          methodId: "method-secondary",
+        },
+        {
+          connectionSlot: "tertiary",
+          inputLabel: "API key",
+          kind: "secret-input",
+          label: "Tertiary",
+          methodId: "method-tertiary",
+        },
+      ],
+    });
+    const healthy = await mountAccounts({ catalog: multiSlotCatalog });
+    await (await healthy.menu()).press("Add connection");
+    expect(healthy.onAuthenticate).toHaveBeenCalledWith(expect.anything(), {
+      methodId: "method-tertiary",
+    });
+
+    // Multi-slot accounts keep per-slot Sign out controls visible even when a status strip is shown.
+    const expired = await mountAccounts({
+      catalog: multiSlotCatalog,
+      harness: (entry) => ({ ...entry, reportedSignedOut: true }),
+    });
+    const signOutButtons = [
+      ...expired.container.querySelectorAll<HTMLButtonElement>("button"),
+    ].filter(({ textContent }) => textContent === "Sign out");
+    expect(signOutButtons).toHaveLength(2);
+  });
+
+  it("bounds broad model search results on large catalogs and lets the person show all matches", async () => {
+    const manyModels = Array.from({ length: 120 }, (_, index) =>
+      HarnessModelDescriptorSchema.parse({
+        displayName: `Model Alpha ${index + 1}`,
+        isDefault: index === 0,
+        modelId: `alpha-${index + 1}`,
+        options: [],
+        providerId: "openai",
+      }),
+    );
+    const { container } = await mountAccounts({
+      catalog: (entry) => ({ ...entry, models: manyModels }),
+    });
+    const filter = container.querySelector<HTMLInputElement>('[aria-label="Filter models"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        filter,
+        "alpha",
+      );
+      filter.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(container.querySelectorAll(".ai-model")).toHaveLength(50);
+    const more = container.querySelector<HTMLButtonElement>(".ai-models__more")!;
+    expect(more.textContent).toBe("Show all 120");
+    await act(async () => more.click());
+    expect(container.querySelectorAll(".ai-model")).toHaveLength(120);
+  });
+
+  it("puts CLI-only unsigned accounts under Needs sign-in rather than Connected", async () => {
+    const client = new MockHostClient();
+    clients.push(client);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const snapshot = client.getSnapshot();
+    const main = snapshot.environments[0]!;
+    const codex = snapshot.harnesses.find(
+      ({ driverKind, environmentId }) => driverKind === "codex" && environmentId === main.id,
+    )!;
+    const environments = [
+      {
+        ...main,
+        harnessCatalogs: main.harnessCatalogs.map((entry) =>
+          entry.harnessInstanceId === codex.id
+            ? {
+                connections: [],
+                detail: "Sign in to continue.",
+                driverKind: entry.driverKind,
+                harnessInstanceId: entry.harnessInstanceId,
+                models: [],
+                setupMethods: [],
+                status: "authentication-required" as const,
+                subProviders: [],
+              }
+            : entry,
+        ),
+      },
+    ];
+    await act(async () =>
+      root.render(
+        <MemoryRouter>
+          <AiEngineSettings
+            client={client}
+            environments={environments}
+            harnesses={snapshot.harnesses}
+            onAddAccount={onAddAccount}
+            onAuthenticate={vi.fn()}
+            onError={vi.fn()}
+            placements={threadPlacementOptions(environments, snapshot.harnesses)}
+            preferences={snapshot.executionPreferences}
+            updatesAvailable
+          />
+        </MemoryRouter>,
+      ),
+    );
+    const connected = container.querySelector('section[aria-labelledby="ai-connected"]');
+    const needsSignIn = container.querySelector('section[aria-labelledby="ai-needs-sign-in"]')!;
+    expect(connected?.querySelector(`[id="ai-row-${codex.id}"]`)).toBeNull();
+    expect(needsSignIn.querySelector(`[id="ai-row-${codex.id}"]`)).not.toBeNull();
+  });
 });
 
 it("hides model restrictions when the connected Home cannot apply them", async () => {

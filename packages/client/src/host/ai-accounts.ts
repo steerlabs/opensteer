@@ -47,12 +47,51 @@ export interface AiEngineAction {
   readonly label: string;
 }
 
-// A local catalog can still see credentials after the provider refused them.
+/**
+ * Whether the provider refused an account this computer still holds credentials for: its catalog
+ * reads ready, and only signing in again helps.
+ */
+export function signInExpired(profile: HarnessSummary, catalog: HarnessCatalog | undefined) {
+  return catalog?.status === "ready" && profile.reportedSignedOut === true;
+}
+
 function needsSignIn(profile: HarnessSummary, catalog: HarnessCatalog | undefined) {
-  return (
-    catalog?.status === "authentication-required" ||
-    (catalog?.status === "ready" && profile.reportedSignedOut === true)
-  );
+  return catalog?.status === "authentication-required" || signInExpired(profile, catalog);
+}
+
+/** How a computer's accounts are, in one line: "5 connected · 2 need sign-in". */
+export interface AiAccountsSummary {
+  /** Whether an account here waits for the person to sign in. */
+  readonly attention: boolean;
+  readonly label: string;
+}
+
+export function aiAccountsSummary(
+  environment: EnvironmentSummary,
+  harnesses: readonly HarnessSummary[],
+): AiAccountsSummary {
+  let connected = 0;
+  let expired = 0;
+  let unsigned = 0;
+  for (const profile of harnesses) {
+    if (profile.environmentId !== environment.id || !profile.enabled) continue;
+    const catalog = environment.harnessCatalogs.find(
+      ({ harnessInstanceId }) => harnessInstanceId === profile.id,
+    );
+    if (signInExpired(profile, catalog)) expired += 1;
+    else if (catalog?.status === "authentication-required") unsigned += 1;
+    else if (catalog?.status === "ready") connected += 1;
+  }
+  const waiting = expired + unsigned;
+  const parts = [
+    connected > 0 ? `${connected} connected` : null,
+    waiting === 0
+      ? null
+      : unsigned === 0
+        ? `${expired} ${expired === 1 ? "sign-in" : "sign-ins"} expired`
+        : `${waiting} ${waiting === 1 ? "needs" : "need"} sign-in`,
+  ].filter((part) => part !== null);
+  return { attention: waiting > 0, label: parts.join(" · ") || "No accounts connected" };
 }
 
 /**
@@ -79,6 +118,7 @@ export function aiEngineActions({
   const setupReady =
     profile.enabled &&
     allowed &&
+    environment.connected &&
     setupOpenable &&
     catalog !== undefined &&
     catalog.setupMethods.length > 0;
@@ -101,6 +141,11 @@ export function aiEngineActions({
       ? ({ id: "refresh-models", label: "Check again" } as const)
       : null;
   const menu: AiEngineAction[] = [];
+  // A working account can be signed in again at any time, before its sign-in runs out or to move
+  // it to another one, rather than only once the provider has refused it.
+  if (setupReady && !signIn && catalog.status === "ready") {
+    menu.push({ id: "sign-in", label: "Sign in again" });
+  }
   if (live && retry === null && checkAgain === null) {
     menu.push({ id: "refresh-models", label: "Refresh models" });
   }
@@ -147,7 +192,7 @@ export function aiEngineActions({
     menu,
     primary:
       setupReady && signIn
-        ? { id: "sign-in", label: "Sign in" }
+        ? { id: "sign-in", label: signInExpired(profile, catalog) ? "Sign in again" : "Sign in" }
         : stuck
           ? { id: "models", label: "Set up models" }
           : (retry ?? checkAgain),
@@ -774,6 +819,14 @@ function aiEngineStatus(
   };
 }
 
+export interface AiEngineAccountRow {
+  readonly connection: HarnessObservedConnection | null;
+  readonly line: string | null;
+  readonly name: string;
+  readonly server: boolean;
+  readonly status: AiEngineStatus | null;
+}
+
 /**
  * What one account's row says: who it is and how much plan is left. A status
  * appears only when something needs attention.
@@ -794,13 +847,7 @@ export function aiEngineAccountRow({
   readonly profile: HarnessSummary;
   readonly source: HarnessSourceDescriptor | null;
   readonly unavailableReason: string | null;
-}): {
-  readonly connection: HarnessObservedConnection | null;
-  readonly line: string | null;
-  readonly name: string;
-  readonly server: boolean;
-  readonly status: AiEngineStatus | null;
-} {
+}): AiEngineAccountRow {
   const status: AiEngineStatus = profile.enabled
     ? aiEngineStatus(
         environment,

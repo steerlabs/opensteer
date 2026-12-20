@@ -8,7 +8,7 @@
 }
 
 @media (min-width: 901px) {
-  /* Room for the AI accounts' list beside the one that is open. */
+  /* Room for an AI account's line: its engine, who it is and what is left of it. */
   .dialog--large:has(> .dialog__body > .settings-layout) {
     width: min(1080px, calc(100vw - var(--space-64)));
     height: min(740px, calc(100dvh - var(--space-64)));
@@ -368,12 +368,12 @@
   }
 }
 
-/* The AI page holds a list and what it opened side by side, so it takes the
+/* The AI page's lines hold an engine, its account and its usage, so it takes the
    width the pane has; everything else keeps a reading measure. Never put
    `container-type` on `.settings-content`: it traps `position: fixed` nested
    dialogs and their window drag bands inside the settings pane. */
 @media (min-width: 901px) {
-  .settings-layout:has(.ai-bar) {
+  .settings-layout:has(.ai-bar, .ai-detail) {
     --settings-measure: 48rem;
     --settings-gutter-start: var(--space-32);
   }

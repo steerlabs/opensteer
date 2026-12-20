@@ -6,10 +6,13 @@ const colorName = (color: HarnessAccentColor) =>
 /** The color that tells two accounts of one engine apart. Pressing the chosen one clears it. */
 export function AccentColorPicker({
   disabled = false,
+  menu = false,
   onChange,
   value,
 }: {
   readonly disabled?: boolean;
+  /** Among a menu's items, where each color is one of them. */
+  readonly menu?: boolean;
   readonly onChange: (color: HarnessAccentColor | null) => void;
   readonly value: HarnessAccentColor | null;
 }) {
@@ -18,7 +21,9 @@ export function AccentColorPicker({
       {HarnessAccentColorSchema.options.map((color) => (
         <button
           aria-label={colorName(color)}
-          aria-pressed={color === value}
+          {...(menu
+            ? { "aria-checked": color === value, role: "menuitemradio" }
+            : { "aria-pressed": color === value })}
           className="accent-swatch"
           data-accent={color}
           disabled={disabled}
@@ -32,7 +37,7 @@ export function AccentColorPicker({
   );
 }
 
-/** An account's color where it is listed; an account with none keeps the column empty. */
-export function AccentDot({ color }: { readonly color: HarnessAccentColor | null | undefined }) {
+/** An account's color where it is listed beside others; hollow while it has none. */
+export function AccentDot({ color }: { readonly color: HarnessAccentColor | null }) {
   return <span aria-hidden className="accent-dot" data-accent={color ?? undefined} />;
 }
