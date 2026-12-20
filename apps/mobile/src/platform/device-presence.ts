@@ -3,17 +3,14 @@ import type { PresenceProver } from "@opensteer/client/host";
 import type { IphoneAppsBridge } from "./iphone-apps-types.js";
 
 /** What this phone's own prompt (Face ID, fingerprint, the device passcode) came to. */
-export type DevicePromptAnswer = "confirmed" | "cancelled" | "failed" | "unavailable";
-export type DevicePrompt = (promptMessage: string) => Promise<DevicePromptAnswer>;
+type DevicePromptAnswer = "confirmed" | "cancelled" | "failed" | "unavailable";
+type DevicePrompt = (promptMessage: string) => Promise<DevicePromptAnswer>;
 
 const cancelled = new Set(["user_cancel", "app_cancel", "system_cancel"]);
 const cannotAsk = new Set(["not_enrolled", "not_available", "passcode_not_set"]);
 
-/**
- * The phone's one owner prompt: saved-password decisions and actions that need the person
- * present both ask here.
- */
-export const confirmOnThisPhone: DevicePrompt = async (promptMessage) => {
+/** Older Hosts can still ask for proof of presence for a Home command. */
+const confirmOnThisPhone: DevicePrompt = async (promptMessage) => {
   const result = await LocalAuthentication.authenticateAsync({
     promptMessage,
     cancelLabel: "Cancel",

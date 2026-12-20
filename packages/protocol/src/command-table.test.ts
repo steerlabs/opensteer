@@ -106,12 +106,11 @@ describe("the command table", () => {
     }
   });
 
-  it("moves Opensteer only with the person present, and never on an agent's word", () => {
+  it("requires human approval to move Opensteer", () => {
     const start = commandTable["mainComputer.change.start"];
-    expect(start.presence).toBe(true);
+    expect(start.requiresHumanApproval).toBe(true);
     expect(start.faces.every((face) => face.personOnly === true)).toBe(true);
-    // Stopping a move only narrows what happens: it needs no proof.
-    expect(commandTable["mainComputer.change.cancel"].presence).toBeUndefined();
+    expect(commandTable["mainComputer.change.cancel"].requiresHumanApproval).toBeUndefined();
   });
 
   it("lets only the person stop and resume an agent, and Stop still runs on a sealed Home", () => {

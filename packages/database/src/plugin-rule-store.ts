@@ -234,7 +234,6 @@ export interface PluginRuleEffect {
 interface PluginRuleWriter {
   ownerUserId: UserId;
   identity?: Pick<CommandIdentity, "face">;
-  widens?: ((tx: Transaction<DatabaseSchema>) => Promise<void>) | undefined;
   /** Pass the effect to PluginOwnerApi.ruleChanged once the transaction commits. */
   pluginChanged?: ((effect: PluginRuleEffect) => void) | undefined;
 }
@@ -366,7 +365,6 @@ export async function setPluginRule(
         ? installation.savedWidens || accessRuleWidens(installation.previous, installation.current)
         : widens(before, next));
     await identity?.face?.(tx, { face: wider ? "approve" : "narrow" });
-    if (wider) await writer.widens?.(tx);
     if (changed) {
       const patch = {
         ...next,

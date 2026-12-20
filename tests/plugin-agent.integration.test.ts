@@ -3891,9 +3891,7 @@ test("account selections reach discovery, direct calls and programs before plugi
   });
   expect(JSON.stringify(program)).toContain(personalId);
   expect(JSON.stringify(program)).not.toContain(work);
-  await records.setAccess(personal.userId, id, "all", undefined, [
-    { accountId: work, access: "read-write" },
-  ]);
+  await records.setAccess(personal.userId, id, "all", [{ accountId: work, access: "read-write" }]);
   expect(await invoke(caller, "list")).toMatchObject({
     result: { execution: { value: { ok: true, value: [work] } } },
   });
@@ -3968,7 +3966,7 @@ test("account selections reach discovery, direct calls and programs before plugi
   });
   const resume = { executionId: read.executionId };
   expect(await call(native, "plugin_resume", resume)).toEqual(read);
-  expect(await records.setAccess(personal.userId, id, "all", undefined, [])).toEqual({
+  expect(await records.setAccess(personal.userId, id, "all", [])).toEqual({
     narrowed: true,
     accessChanged: false,
   });
@@ -3983,13 +3981,10 @@ test("account selections reach discovery, direct calls and programs before plugi
     result: { execution: { value: { ok: true, value: [] } } },
   });
   expect(
-    await records.setAccess(personal.userId, id, "all", undefined, [
+    await records.setAccess(personal.userId, id, "all", [
       { accountId: work, access: "read-write" },
     ]),
   ).toEqual({ narrowed: false, accessChanged: false });
-  const refuse = async () => {
-    throw new Error("owner required");
-  };
   // The actual Request is open. The grant remains intact until the person acts.
   await expect(
     call(native, "opensteer_command", {
@@ -4008,9 +4003,6 @@ test("account selections reach discovery, direct calls and programs before plugi
       access: "all",
       accountAccess: [{ accountId: work, access: "read-write" }],
     }),
-  );
-  await expect(records.setAccess(personal.userId, id, "off", refuse, null)).rejects.toThrow(
-    "owner required",
   );
   await records.setAccess(personal.userId, id, "off");
   await records.setAccess(personal.userId, id, "all");

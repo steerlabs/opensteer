@@ -275,7 +275,6 @@
       "select to_regclass('public.kysely_migration') is not null as exists",
       "start transaction isolation level repeatable read read only",
       "update \"auth_admissions\" set \"consumed_at\" = $1, \"consumed_by\" = $2 where \"id\" = $3 and \"consumed_at\" is null",
-      "update \"auth_sessions\" set \"signed_in_at\" = $1 where \"user_id\" = $2",
       "update \"client_sync_state\" set \"sequence\" = $1, \"pruned_through_sequence\" = $2, \"retained_change_count\" = $3, \"last_commit_at\" = $4, \"resource_revisions\" = $5, \"pending_request_count\" = $6, \"needs_you_count\" = $7, \"unread_task_count\" = $8 where \"deployment_id\" = $9",
       "update \"client_sync_state\" set \"sequence\" = $1, \"pruned_through_sequence\" = $2, \"retained_change_count\" = $3, \"last_commit_at\" = $4, \"resource_revisions\" = $5, \"pending_request_count\" = $6, \"needs_you_count\" = $7, \"unread_task_count\" = $8 where \"deployment_id\" = $9",
       "update \"command_attempts\" set \"state\" = $1, \"settled_at\" = $2 where \"state\" = $3",

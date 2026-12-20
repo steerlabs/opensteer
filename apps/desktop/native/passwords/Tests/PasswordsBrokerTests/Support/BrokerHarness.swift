@@ -1,128 +1,24 @@
 import Foundation
-import LocalAuthentication
 import PasswordsCore
 import PasswordsTestSupport
 import XCTest
 
 @testable import PasswordsBrokerKit
 
-/// Authentication the test decides: confirm, cancel, fail, or wait until the
-/// action is withdrawn. It never touches LocalAuthentication, so no test can
-/// show a prompt.
-final class ScriptedPresence: PresenceChecker, @unchecked Sendable {
-  enum Outcome {
-    case confirm
-    case cancel
-    case fail
-    case unavailable
-    /// Waits until the asking task is cancelled, then reports it cancelled, as
-    /// LocalAuthentication does when its context is invalidated mid-prompt.
-    case holdUntilWithdrawn
-    /// Waits for `releaseHeld()`, then succeeds even if the asking task was
-    /// cancelled meanwhile: a Touch ID that finished as the action ended.
-    case holdThenConfirm
-  }
-
-  private let lock = NSLock()
-  private var outcomes: [Outcome] = []
-  private var asked: [String] = []
-  private var confirmations = 0
-  private var holding = 0
-  private var released = false
-  private var held: [UUID: CheckedContinuation<Void, Never>] = [:]
-  private var withdrawn: Set<UUID> = []
-  var onHolding: (@Sendable () -> Void)?
-  var onFinished: (@Sendable () -> Void)?
-  var onWithdrawn: (@Sendable () -> Void)?
-
-  /// Outcomes for the next checks, in order; once used up, checks confirm.
-  func next(_ outcome: Outcome...) {
-    lock.withLock { outcomes.append(contentsOf: outcome); released = false }
-  }
-
-  /// Every reason asked for, in order.
-  var reasons: [String] { lock.withLock { asked } }
-  var lastReason: String? { lock.withLock { asked.last } }
-  var askCount: Int { lock.withLock { asked.count } }
-  var confirmCount: Int { lock.withLock { confirmations } }
-  /// Checks waiting now.
-  var holdingCount: Int { lock.withLock { holding } }
-
-  func releaseHeld() {
-    let continuations = lock.withLock {
-      released = true
-      let all = Array(held.values)
-      held = [:]
-      return all
-    }
-    for continuation in continuations { continuation.resume() }
-  }
-
-  func authenticate(reason: String) async throws -> Authentication {
-    defer { onFinished?() }
-    let outcome = lock.withLock { () -> Outcome in
-      asked.append(reason)
-      return outcomes.isEmpty ? .confirm : outcomes.removeFirst()
-    }
-    switch outcome {
-    case .confirm:
-      if Task.isCancelled { throw PresenceError.cancelled }
-    case .cancel:
-      throw PresenceError.cancelled
-    case .fail:
-      throw PresenceError.failed
-    case .unavailable:
-      throw PresenceError.unavailable
-    case .holdUntilWithdrawn:
-      await waitHeld(untilWithdrawn: true)
-      throw PresenceError.cancelled
-    case .holdThenConfirm:
-      await waitHeld(untilWithdrawn: false)
-    }
-    lock.withLock { confirmations += 1 }
-    return Authentication(reason: reason)
-  }
-  private func waitHeld(untilWithdrawn: Bool) async {
-    let id = UUID()
-    lock.withLock { holding += 1 }
-    defer { lock.withLock { holding -= 1; _ = withdrawn.remove(id) } }
-    await withTaskCancellationHandler {
-      await withCheckedContinuation { continuation in
-        let resume = lock.withLock {
-          if released || (untilWithdrawn && withdrawn.contains(id)) { return true }
-          held[id] = continuation
-          return false
-        }
-        onHolding?()
-        if resume { continuation.resume() }
-      }
-    } onCancel: {
-      let continuation = self.lock.withLock {
-        self.withdrawn.insert(id)
-        return untilWithdrawn ? self.held.removeValue(forKey: id) : nil
-      }
-      self.onWithdrawn?()
-      continuation?.resume()
-    }
-  }
-
-}
-
 @MainActor
 final class RecordingWindows: PasswordsWindowPresenter {
   private(set) var opened = 0
   func openPasswordsWindow() { opened += 1 }
+  func closePasswordsWindow() {}
 }
 
-/// One broker on a real socket in a fresh folder, with software owner keys
-/// and scripted authentication.
+/// One broker on a real socket in a fresh folder, with software owner keys.
 @MainActor
 final class BrokerHarness {
   let directory: URL
   let paths: BrokerPaths
   let protected: FileProtectedStore
   let keys: SoftwareOwnerKeys
-  let presence = ScriptedPresence()
   let windows = RecordingWindows()
   let activity: ActivityLog
   let personActivity: PersonActivityLog
@@ -137,7 +33,7 @@ final class BrokerHarness {
   let controlled: ControlledStore?
 
   init(
-    secureEnclave: Bool = true, windowIdleLimit: TimeInterval = 5 * 60,
+    secureEnclave: Bool = true,
     controlledStore: Bool = false
   ) throws {
     directory = URL(fileURLWithPath: "/tmp", isDirectory: true)
@@ -156,8 +52,8 @@ final class BrokerHarness {
     )
     broker = Broker(
       configuration: BrokerConfiguration(
-        development: true, brokerVersion: "9.9.9-test", windowIdleLimit: windowIdleLimit),
-      vault: vault, presence: presence, activity: activity, personActivity: personActivity,
+        development: true, brokerVersion: "9.9.9-test"),
+      vault: vault, activity: activity, personActivity: personActivity,
       personSaves: personSaves)
     broker.windows = windows
   }
@@ -170,9 +66,10 @@ final class BrokerHarness {
   }
 
   /// Set up, with agent sign-ins on (the default after setup), and `items`
-  /// saved in setup's visit, which then ends as if the window closed.
+  /// saved through the window before closing it.
   func ready(items: [ItemDraft] = []) async throws {
     try await broker.setUp()
+    try broker.windowOpened()
     for item in items { _ = try await broker.addLogin(item) }
     broker.windowClosed()
     XCTAssertEqual(broker.condition, .ready)

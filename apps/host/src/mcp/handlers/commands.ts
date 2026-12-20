@@ -51,7 +51,6 @@ import {
   commandFamilies,
   commandRow,
   commandTable,
-  presenceStopsAgent,
   type CommandRow,
   type CommandType,
 } from "@opensteer/protocol/command-table";
@@ -83,7 +82,7 @@ import { lentDevice, lentNow, lentMachineView } from "../lent-now.js";
 import type { ToolCall } from "./types.js";
 import type { HarnessAuthenticationCoordinator } from "../../identity/harness-authentication-coordinator.js";
 
-type Answer = "now" | "ask" | "now or ask" | "ask in person" | "person action";
+type Answer = "now" | "ask" | "now or ask" | "person action";
 const notFound = () => new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
 
 /** The read side of the same resources the apps use. A caller is admitted by
@@ -923,13 +922,11 @@ export function commandMark(
       if (rule.answer !== "not_found") answers.add(rule.answer);
     }
   });
-  // The one door puts every such command to the person, whose approval proves them present.
   if (row.personProposal) return { answer: "person action" };
-  if (presenceStopsAgent(row.presence) && answers.size > 0) return { answer: "ask in person" };
   // A connectionless caller can still narrow/remove or publish without a connection, but giving or
   // widening a plugin's connection asks the person; a connected agent delegates within its grant.
   if (
-    row.presence === "person-if-the-change-needs-it" &&
+    (type === "plugins.publish" || type === "plugins.connection.set") &&
     connection === null &&
     answers.has("now") &&
     (face === undefined || row.faces[face]?.class !== "narrow")

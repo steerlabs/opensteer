@@ -61,13 +61,11 @@ final class GrantTests: BrokerTestCase {
     XCTAssertEqual(grants.map(\.key), [Fixtures.grantKey()])
     XCTAssertEqual(grants.first?.deploymentName, "Personal")
 
-    let asked = presence.askCount
     let id = UUID().uuidString.lowercased()
     let decision = try await request(desktop, id)
     XCTAssertEqual(decision["decision"], .string("authorized"))
     XCTAssertEqual(decision["login"]?["account"], .string("a•••@example.com"))
     XCTAssertNil(decision["login"]?["password"])
-    XCTAssertEqual(presence.askCount, asked, "nobody was asked")
     same(try await desktop.call("signin.cancel", Fixtures.transaction(id)).result, .object([:]))
     await harness.activity.flush()
     let entries = await harness.activity.entries()
@@ -122,8 +120,6 @@ final class GrantTests: BrokerTestCase {
     XCTAssertNil(next, "it asks again")
   }
 
-  /// G4: a cancelled authentication grants nothing.
-
   /// G5: one account per personal Deployment and site. Two sign-ins offered accounts
   /// before either was allowed: the later Allow replaces the earlier.
   func testAllowForAnotherAccountReplacesTheGrant() async throws {
@@ -151,17 +147,15 @@ final class GrantTests: BrokerTestCase {
     XCTAssertEqual(next, "anna@example.com")
   }
 
-  /// G6, P2: Remove needs no authentication and no open window.
-  func testRemoveNeedsNoAuthentication() async throws {
+  /// G6, P2: Remove needs no open window.
+  func testRemoveWorksWithoutAnOpenWindow() async throws {
     try await harness.ready(items: [Self.alex])
     let desktop = try await harness.client()
     try await allow(desktop, "alex@example.com")
-    let asked = presence.askCount
-    XCTAssertFalse(broker.loginsShown)
+    XCTAssertNil(broker.windowSession)
     let grant = try unwrap(try harness.savedGrants().first)
     let list = try await broker.removeGrant(grant)
-    XCTAssertNil(list, "no list without a visit")
-    XCTAssertEqual(presence.askCount, asked)
+    XCTAssertNil(list, "no list outside the window")
     XCTAssertTrue(try harness.savedGrants().isEmpty)
     let next = try await automaticUsername(desktop)
     XCTAssertNil(next)
@@ -184,7 +178,7 @@ final class GrantTests: BrokerTestCase {
     let window = PasswordsWindowModel(
       broker: broker, activityLog: harness.activity,
       runner: ImportRunner(worker: URL(fileURLWithPath: "/usr/bin/false")))
-    await window.showPasswords()
+    await window.loadPasswords()
     let shown = try unwrap(
       window.visibleLogins.first { $0.username == "alex@example.com" }?.grants.first)
     _ = try await broker.removeGrant(priorGrant)
@@ -238,10 +232,11 @@ final class GrantTests: BrokerTestCase {
       origins: [String] = ["https://example.com"], loginURL: String = "https://example.com/login",
       username: String = "alex@example.com", password: String? = nil, label: String? = nil
     ) async throws {
-      _ = try await broker.showLogins()
+      try broker.windowOpened()
+      let revision = try unwrap(try await broker.listLogins().first).revision
       _ = try await broker.updateLogin(
         LoginEdit(
-          id: id, origins: origins, loginURL: loginURL, username: username, password: password,
+          id: id, revision: revision, origins: origins, loginURL: loginURL, username: username, password: password,
           totp: nil, label: label))
       broker.windowClosed()
     }
@@ -265,7 +260,7 @@ final class GrantTests: BrokerTestCase {
       username: "alex@example.org", label: "Work")
     XCTAssertTrue(try harness.savedGrants().isEmpty, "a websites change removes it")
     try await allow(desktop, "alex@example.org")
-    _ = try await broker.showLogins()
+    try broker.windowOpened()
     _ = try await broker.deleteLogin(id: id)
     XCTAssertTrue(try harness.savedGrants().isEmpty, "deleting the login removes it")
     let gone = try await request(desktop, UUID().uuidString.lowercased())

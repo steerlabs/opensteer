@@ -8,7 +8,7 @@ import PackageDescription
 /// every byte that can see a password is reviewed here. `PasswordsCore` is
 /// pure (Foundation, CryptoKit, Security, LocalAuthentication) so it can be
 /// tested without the app. `PasswordsBrokerKit` is the broker itself (socket,
-/// transactions, grants, the authentication policy, the window); the
+/// transactions, grants, the window); the
 /// `PasswordsBroker` executable derives its authority from its own signature.
 /// Same-user development trust requires an explicit Swift compilation condition.
 ///

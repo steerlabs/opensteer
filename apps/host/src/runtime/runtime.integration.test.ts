@@ -89,7 +89,6 @@ import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { fetchWithExplicitHost } from "../access/session-exchange.test-support.js";
-import { ownerSignedInMomentsAgo } from "./personal-machine.test-support.js";
 import {
   advanceExecutionClock,
   executionLeaseExpiresAt,
@@ -2053,11 +2052,6 @@ integration("Host vertical slice", () => {
     await initializeOwnerSession(origin);
 
     accountCaller = await attachHostingComputer(runtime, config, ownerSessionHeaders!, true);
-    // Adding a computer needs the person present; the person signs in to add it.
-    await ownerSignedInMomentsAgo({
-      store: runtime.store,
-      ownerId: await administratorId(runtime.store),
-    });
     const enrollment = await testRpcData(
       origin,
       "commands.dispatch",
@@ -2375,6 +2369,7 @@ integration("Host vertical slice", () => {
       body: JSON.stringify({
         kind: "local-machine-owner",
         token: "personal-owner-claim".padEnd(32, "x"),
+        present: true, // Accepted for older Desktops, ignored by this Host.
       }),
       headers: {
         [hostApiVersionHeader]: String(hostApiVersion),
@@ -2403,6 +2398,13 @@ integration("Host vertical slice", () => {
     expect(bootstrap.session.user.displayName).toBe("You");
     expect(bootstrap.session.sessionSurface).toBe("canonical");
     expect(bootstrap.session.sessionId).toMatch(/^ses_/u);
+    expect(
+      await runtime.store.database
+        .selectFrom("authSessions")
+        .select("signedInAt")
+        .where("id", "=", bootstrap.session.sessionId!)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ signedInAt: null });
     const settings = await testResourceData(origin, "settings", { headers: sessionHeaders });
     expect(settings.settings?.agentHome).toEqual({
       computerId: mainRunner.fence.runnerId,

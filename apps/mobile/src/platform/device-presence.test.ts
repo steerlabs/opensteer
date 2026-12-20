@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 const authenticateAsync = vi.fn();
 vi.mock("expo-local-authentication", () => ({ authenticateAsync }));
 
-const { confirmOnThisPhone, phonePresenceProver } = await import("./device-presence.js");
+const { phonePresenceProver } = await import("./device-presence.js");
 
 const deploymentId = "dep_0192f4a1-0000-4000-8000-000000000001";
 const ask = {
@@ -34,12 +34,16 @@ function bridge(
 }
 
 describe("the phone's presence prompt", () => {
-  it("names the action, then signs exactly the command the Home asked about", async () => {
+  it("uses the system prompt before signing an older Home’s exact command", async () => {
     const phone = bridge();
-    const prompt = vi.fn(async () => "confirmed" as const);
-    const prover = phonePresenceProver({ deploymentId, bridge: phone.value, prompt });
+    authenticateAsync.mockResolvedValueOnce({ success: true });
+    const prover = phonePresenceProver({ deploymentId, bridge: phone.value });
     await expect(prover(ask)).resolves.toEqual(proof);
-    expect(prompt).toHaveBeenCalledWith("Confirm it’s you to remove Alex's iMac");
+    expect(authenticateAsync).toHaveBeenCalledExactlyOnceWith({
+      promptMessage: "Confirm it’s you to remove Alex's iMac",
+      cancelLabel: "Cancel",
+      disableDeviceFallback: false,
+    });
     expect(phone.signPresence).toHaveBeenCalledWith({
       deploymentId,
       sessionId: "ses_1",
@@ -79,18 +83,20 @@ describe("the phone's presence prompt", () => {
     }
   });
 
-  it("reads the system prompt's answer: cancelled, cannot ask, or failed", async () => {
+  it("does not sign when the system prompt is cancelled or unavailable", async () => {
+    const phone = bridge();
+    const prover = phonePresenceProver({ deploymentId, bridge: phone.value });
     const cases = [
-      [{ success: true }, "confirmed"],
       [{ success: false, error: "user_cancel" }, "cancelled"],
       [{ success: false, error: "system_cancel" }, "cancelled"],
       [{ success: false, error: "not_enrolled" }, "unavailable"],
       [{ success: false, error: "passcode_not_set" }, "unavailable"],
-      [{ success: false, error: "lockout" }, "failed"],
+      [{ success: false, error: "lockout" }, "unavailable"],
     ] as const;
     for (const [result, expected] of cases) {
       authenticateAsync.mockResolvedValueOnce(result);
-      await expect(confirmOnThisPhone("Confirm it’s you")).resolves.toBe(expected);
+      await expect(prover(ask)).resolves.toBe(expected);
     }
+    expect(phone.signPresence).not.toHaveBeenCalled();
   });
 });

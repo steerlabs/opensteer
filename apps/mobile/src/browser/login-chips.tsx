@@ -23,7 +23,7 @@ import { Symbol } from "../ui/symbol.js";
  */
 export function LoginChips(props: {
   readonly offer: BrowserAutofillOffer;
-  /** The login being confirmed or filled; the others wait. */
+  /** The login being filled. Other choices wait for the result. */
   readonly busy: string | null;
   readonly onChoose: (loginId: string) => void;
 }): ReactNode {

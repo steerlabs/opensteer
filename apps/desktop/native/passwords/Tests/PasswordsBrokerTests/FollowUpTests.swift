@@ -94,11 +94,11 @@ final class FollowUpTests: BrokerTestCase {
         try await release(desktop, id),
         .object(["released": .bool(false), "reason": .string("passwords-off")]))
       try await broker.setAgentSignIns(true)
-      _ = try await broker.showLogins()
+      try broker.windowOpened()
       let item = try unwrap(try await harness.savedItems().first)
       _ = try await broker.updateLogin(
         LoginEdit(
-          id: item.id, origins: item.origins, loginURL: item.loginURL, username: item.username,
+          id: item.id, revision: item.revision, origins: item.origins, loginURL: item.loginURL, username: item.username,
           password: "synthetic-new", totp: nil, label: nil))
       same(
         try await release(desktop, id),

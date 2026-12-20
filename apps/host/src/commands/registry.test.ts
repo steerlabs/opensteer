@@ -116,7 +116,7 @@ describe("the command registry", () => {
       await dispatchCommand(
         personActor(context),
         { type } as HostApiCommand,
-        { registry, presence: { require: async () => {} } },
+        { registry },
         context,
       );
       expect({ type, family: routed.family }).toEqual({ type, family: [expectedFamily(type)] });

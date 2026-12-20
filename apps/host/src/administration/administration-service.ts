@@ -1,5 +1,4 @@
 import type { CommandProposal } from "../commands/actor.js";
-import type { PresenceWidensCheck } from "../commands/presence.js";
 import { finishDeviceRemoval, removeDevice } from "./device-removal.js";
 import { DeviceDriverService } from "./device-driver-service.js";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
@@ -48,8 +47,6 @@ export type AdministrationCaller =
       readonly sessionId?: AuthSessionId;
       /** An approved proposal's last admission, run where the change is written (K2). */
       readonly readmit?: CommandProposal["readmit"];
-      /** The door's presence check, for a command whose handler asks it only when it widens. */
-      readonly widens?: PresenceWidensCheck;
     } & AdministrationActor);
 export type AdministrationDependencies = Pick<
   HostServerDependencies,
@@ -632,7 +629,6 @@ export class AdministrationService {
         ).execute(
           { userId, sessionId: caller.kind === "person" ? (caller.sessionId ?? null) : null },
           command,
-          caller.kind === "person" ? caller.widens : undefined,
         );
         const merged =
           result.type === "iphone.screen.attach" || result.type === "phone.screen.attach"

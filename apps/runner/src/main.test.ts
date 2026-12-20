@@ -434,13 +434,27 @@ describe("reach-only Runner startup", () => {
         environmentId: null,
         enrolled: true,
       });
-      expect(await readdir(directory)).toEqual([".runner.lock", "identity.json"]);
+      expect(await readdir(directory)).toContain(".runner.lock");
     } finally {
       abort.abort();
       await daemon;
       for (const client of webSockets.clients) client.terminate();
       await new Promise<void>((resolve) => webSockets.close(() => resolve()));
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    // Shutdown flushes the optional macOS hardware cache, including any pending rename.
+    const files = await readdir(directory);
+    if (process.platform === "darwin" && files.includes("private")) {
+      expect(await readdir(join(directory, "private"))).toEqual(["startup-cache.v1.json"]);
+      const cache = await readFile(join(directory, "private", "startup-cache.v1.json"), "utf8");
+      expect(JSON.parse(cache)).toEqual({
+        schemaVersion: 1,
+        macDevice: { model: expect.any(String), form: expect.any(String) },
+        cliVersions: {},
+      });
+      expect(files).toEqual(["identity.json", "private"]);
+    } else {
+      expect(files).toEqual(["identity.json"]);
     }
   });
 

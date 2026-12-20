@@ -76,7 +76,6 @@ describeStore("where a connection stands, as a prepared statement", (it) => {
       connectionId: first.id,
       expectedRevision: 1,
       grant: narrowed,
-      widens: async () => {},
     });
     expect(await standing(first.id)).toMatchObject({ grant: narrowed });
     await first.connections.revoke(userId, first.id);

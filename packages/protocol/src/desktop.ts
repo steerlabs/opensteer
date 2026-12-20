@@ -1352,7 +1352,7 @@ export const DesktopMainComputerChoiceInputSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
 });
 export type DesktopMainComputerChoiceInput = z.infer<typeof DesktopMainComputerChoiceInputSchema>;
-/** `cancelled`: the person cancelled Touch ID, and nothing happened. */
+/** `cancelled`: kept in the schema for compatibility with older desktop builds. */
 export const DesktopStartNewHereResultSchema = z.discriminatedUnion("outcome", [
   z.strictObject({ outcome: z.literal("started") }),
   z.strictObject({ outcome: z.literal("cancelled") }),
@@ -2532,8 +2532,8 @@ export interface OpensteerDesktopBridge {
     /** Drops a planned Erase the person closed without carrying out. Absent from an older app. */
     cancelErase?(): Promise<void>;
     /**
-     * Carries it out. Erasing another account's Opensteer asks for Touch ID first: `cancelled`
-     * when the person cancelled it, and nothing was moved.
+     * Carries out a planned local data reset. `"cancelled"` is retained for compatibility with
+     * older desktop builds.
      */
     startFresh(): Promise<void | "cancelled">;
   };

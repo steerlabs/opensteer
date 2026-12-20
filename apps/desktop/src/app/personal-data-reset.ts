@@ -28,11 +28,6 @@ export function desktopPersonalDataReset(options: {
   readonly quiesce: () => Promise<void>;
   readonly clearSession: (deploymentId: string) => Promise<void>;
   readonly restart: () => void;
-  /**
-   * The person at this Mac, before another account's Opensteer is erased: Touch ID. A Mac that
-   * cannot prompt erases as before (docs/known-limits.md).
-   */
-  readonly confirmErase?: () => Promise<"confirmed" | "cancelled" | "unavailable">;
 }) {
   let pending: Promise<void> | null = null;
   /** Set once Erase was planned: Start fresh then erases this Opensteer, for these accounts. */
@@ -69,14 +64,10 @@ export function desktopPersonalDataReset(options: {
     identityChanged() {
       if (erasing && !sameTarget(erasing, options.eraseTarget?.() ?? null)) cancelErase();
     },
-    async startFresh(): Promise<void | "cancelled"> {
+    async startFresh(): Promise<void> {
       if (pending) return pending;
       const plan = options.personal.oldData;
       if (!plan) throw new Error("No old Personal database is awaiting reset.");
-      // Nothing is moved until the person at this Mac confirmed it; cancelling changes nothing.
-      if (erasing && options.confirmErase && (await options.confirmErase()) === "cancelled")
-        return "cancelled";
-      if (pending) return pending;
       // Checked again just before anything moves: the same Opensteer, still another account's,
       // with the same person signed in as when Erase was planned.
       if (

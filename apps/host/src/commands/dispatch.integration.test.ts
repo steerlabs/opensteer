@@ -37,12 +37,7 @@ import {
   retiredToolNames,
   type HostApiCommand,
 } from "@opensteer/protocol";
-import {
-  commandTable,
-  presenceStopsAgent,
-  type CommandRow,
-  type CommandType,
-} from "@opensteer/protocol/command-table";
+import { commandTable, type CommandRow, type CommandType } from "@opensteer/protocol/command-table";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { sql } from "kysely";
 import { expect, vi } from "vitest";
@@ -189,20 +184,12 @@ describeStore("the door with the Home's own admission", (it) => {
               code: "not_found",
               message: "That item is unavailable.",
             });
-          else if (
-            answer === "now" &&
-            !presenceStopsAgent((commandTable[type] as CommandRow).presence)
-          )
+          else if (answer === "now")
             // Run at once, by a handler written for agents: here there is none, and the door never
             // falls back to the person's.
             await expect(outcome, `${agent.key} ${type}`).rejects.toMatchObject({
               code: "internal",
               message: `No agent handler for ${type}`,
-            });
-          else if (answer === "now")
-            await expect(outcome, `${agent.key} ${type}`).resolves.toMatchObject({
-              status: "ask",
-              reason: "presence",
             });
           else
             await expect(outcome, `${agent.key} ${type}`).resolves.toMatchObject({ status: "ask" });
@@ -548,9 +535,7 @@ describeStore("the door with the Home's own admission", (it) => {
     expect(attempts).toEqual([]);
   });
 
-  it("refuses store-decided commands after Stop unless their face narrows", async ({
-    storeFixture,
-  }) => {
+  it("keeps human approval on narrowing changes even after Stop", async ({ storeFixture }) => {
     const { f, database, stop } = await stoppedInFlight(storeFixture, "door-faces");
     const connections = new AgentConnectionStore(database);
     const connection = await connections.create({
@@ -663,13 +648,29 @@ describeStore("the door with the Home's own admission", (it) => {
         });
         await (stored ? identity.face(transaction, stored) : identity.admit(transaction));
       });
-    for (const command of [...Object.values(told), answer])
+    const thread = told["thread.access.update"];
+    const requiresApproval = [
+      told["machine.access.update"],
+      told["connection.update"],
+      told["plugins.access.set"],
+    ];
+    const approvalRefusal = { code: "forbidden", reason: "authority-changed" };
+    for (const command of [thread, answer])
       await expect(atCommit(command), command.type).resolves.toBeUndefined();
+    for (const command of requiresApproval) {
+      await expect(atCommit(command), command.type).rejects.toMatchObject(approvalRefusal);
+      await expect(atCommit(command, { face: "narrow" }), command.type).rejects.toMatchObject(
+        approvalRefusal,
+      );
+    }
     await stop();
     for (const command of [...Object.values(told), answer])
       await expect(atCommit(command), command.type).rejects.toMatchObject(endedRefusal);
-    for (const command of Object.values(told))
-      await expect(atCommit(command, { face: "narrow" }), command.type).resolves.toBeUndefined();
+    await expect(atCommit(thread, { face: "narrow" })).resolves.toBeUndefined();
+    for (const command of requiresApproval)
+      await expect(atCommit(command, { face: "narrow" }), command.type).rejects.toMatchObject(
+        approvalRefusal,
+      );
     for (const command of Object.values(told))
       await expect(
         atCommit(command, {

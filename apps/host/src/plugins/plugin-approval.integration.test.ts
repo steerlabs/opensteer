@@ -1,20 +1,11 @@
-import { randomUUID, type KeyObject } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import {
-  encodePresenceProof,
-  presenceHeader,
-  presenceInputDigest,
-  presenceRequiredReason,
-  type AgentGrant,
-  type ThreadAccessMode,
-  type ThreadId,
-} from "@opensteer/core";
+import { type AgentGrant, type ThreadAccessMode, type ThreadId } from "@opensteer/core";
 import { PluginAgentStore, PluginStore } from "@opensteer/database";
-import { createPresenceSignature } from "@opensteer/runner-auth";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -54,9 +45,9 @@ import { defineApp, object, query, router } from "apps";
 const count = query({ input: object({}) }, async () => ${answer});
 export default defineApp({}, { tools: router({ count }) });`;
 
-type Home = Awaited<ReturnType<typeof presenceHome>>;
+type Home = Awaited<ReturnType<typeof pluginHome>>;
 
-async function presenceHome(owner: FixtureOwner) {
+async function pluginHome(owner: FixtureOwner) {
   const { pluginFixtureFiles, pluginFixtureRegistry } = await pluginFixture();
   const registry = await pluginFixtureRegistry(undefined, pluginFixtureFiles(1));
   owner.onTestFinished(() => registry.close());
@@ -78,65 +69,17 @@ async function presenceHome(owner: FixtureOwner) {
   await write("plain", [...base, { path: "index.ts", content: sandboxSource(1) }]);
   await write("site", [{ path: "index.html", content: "<h1>Static page</h1>" }]);
 
-  // Bind the owner's session to this Home's self device, signed by `host.hostingPrivateKey`.
   const { database } = home.host.store;
-  const self = await database
-    .selectFrom("deviceDrivers")
-    .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
-    .select(["deviceDrivers.deviceId", "deviceDrivers.runnerId"])
-    .where("deviceDrivers.role", "=", "self")
-    .where("deviceDrivers.detachedAt", "is", null)
-    .where("runners.id", "=", home.host.agentHome.computerId)
-    .executeTakeFirstOrThrow();
-  const session = await database
-    .selectFrom("authSessions")
-    .select("id")
-    .where("userId", "=", home.host.ownerId)
-    .executeTakeFirstOrThrow();
-  await database
-    .updateTable("authSessions")
-    .set({ deviceId: self.deviceId, signedInAt: new Date(Date.now() - 60 * 60_000) })
-    .where("id", "=", session.id)
-    .execute();
-  const deployment = await database
-    .selectFrom("deployments")
-    .select("id")
-    .where("singletonKey", "=", "primary")
-    .executeTakeFirstOrThrow();
-
   const makeStale = () =>
     database
       .updateTable("authSessions")
       .set({ signedInAt: new Date(Date.now() - 60 * 60_000) })
-      .where("id", "=", session.id)
       .execute();
-
-  const signProof = (
-    privateKey: KeyObject,
-    command: { readonly type: string } & Readonly<Record<string, unknown>>,
-  ) => {
-    const issuedAt = new Date().toISOString();
-    return encodePresenceProof({
-      issuedAt,
-      signature: createPresenceSignature(privateKey, {
-        deploymentId: deployment.id,
-        sessionId: session.id,
-        command: command.type,
-        inputDigest: presenceInputDigest(command),
-        issuedAt,
-      }),
-    });
-  };
 
   const dispatch = async (
     command: { readonly type: string } & Readonly<Record<string, unknown>>,
-    options: {
-      readonly proofFor?: { readonly type: string } & Readonly<Record<string, unknown>>;
-    } = {},
   ) => {
     const headers: Record<string, string> = { ...home.host.ownerHeaders };
-    if (options.proofFor)
-      headers[presenceHeader] = signProof(home.host.hostingPrivateKey, options.proofFor);
     const response = await testRpcRequest(home.host.origin, "commands.dispatch", command as never, {
       headers,
     });
@@ -173,7 +116,7 @@ async function presenceHome(owner: FixtureOwner) {
 let home!: Home;
 const cleanup: (() => unknown)[] = [];
 beforeAll(async () => {
-  home = await presenceHome({
+  home = await pluginHome({
     onTestFinished: (fn) => {
       cleanup.push(fn);
     },
@@ -211,17 +154,14 @@ it("applies a reviewed account change only while the other plugin accounts are u
       .parse(proposed.structuredContent);
     const revision = (await host.store.requests.revision(requestId as never))!;
     return () =>
-      home.dispatch(
-        {
-          type: "request.command.approve",
-          requestId,
-          expectedRevision: revision,
-          idempotencyKey: randomUUID(),
-        },
-        { proofFor: command },
-      );
+      home.dispatch({
+        type: "request.command.approve",
+        requestId,
+        expectedRevision: revision,
+        idempotencyKey: randomUUID(),
+      });
   };
-  await settings.setAccess(host.ownerId, pluginId, "all", undefined, initial);
+  await settings.setAccess(host.ownerId, pluginId, "all", initial);
   const valid = await propose({ ...set, accountAccess: changed, expectedAccountAccess: initial });
   expect(await valid()).toMatchObject({ ok: true, data: { outcome: { status: "done" } } });
   expect(await settings.settings(host.ownerId)).toContainEqual(
@@ -233,9 +173,7 @@ it("applies a reviewed account change only while the other plugin accounts are u
     accountAccess: [{ ...personal, access: "read" }, work],
     expectedAccountAccess: initial,
   };
-  expect(
-    await home.dispatch({ ...olderEdit, idempotencyKey: randomUUID() }, { proofFor: olderEdit }),
-  ).toMatchObject({
+  expect(await home.dispatch({ ...olderEdit, idempotencyKey: randomUUID() })).toMatchObject({
     ok: false,
     error: { code: "conflict" },
   });
@@ -243,7 +181,7 @@ it("applies a reviewed account change only while the other plugin accounts are u
     expect.objectContaining({ pluginId, accountAccess: changed }),
   );
   const stale = await propose({ ...set, accountAccess: initial, expectedAccountAccess: changed });
-  await settings.setAccess(host.ownerId, pluginId, "all", undefined, []);
+  await settings.setAccess(host.ownerId, pluginId, "all", []);
   expect(await stale()).toMatchObject({
     ok: true,
     data: { outcome: { status: "failed", code: "conflict" } },
@@ -253,7 +191,7 @@ it("applies a reviewed account change only while the other plugin accounts are u
   );
 });
 
-it("asks the person present when creating or widening a plugin's connection via plugins.connection.set, and never when narrowing, rebinding unchanged, or removing", async () => {
+it("lets the owner create, change and remove a plugin connection directly", async () => {
   const published = await home.dispatch({
     type: "plugins.publish",
     name: "Connection set target",
@@ -270,7 +208,6 @@ it("asks the person present when creating or widening a plugin's connection via 
       accessMode: ThreadAccessMode;
       resetPluginAccounts?: string[];
     } | null,
-    present = false,
   ) => {
     const command = {
       type: "plugins.connection.set",
@@ -278,16 +215,10 @@ it("asks the person present when creating or widening a plugin's connection via 
       idempotencyKey: randomUUID(),
       connection,
     };
-    return home.dispatch(command, present ? { proofFor: command } : {});
+    return home.dispatch(command);
   };
 
-  // Creating a connection asks; without presence nothing is written.
   expect(await set({ grant: tasksOnly, accessMode: "approval-required" })).toMatchObject({
-    ok: false,
-    error: { code: "forbidden", reason: presenceRequiredReason },
-  });
-  expect(await home.liveBinding(pluginId)).toBeUndefined();
-  expect(await set({ grant: tasksOnly, accessMode: "approval-required" }, true)).toMatchObject({
     ok: true,
   });
   expect(await home.liveBinding(pluginId)).toMatchObject({
@@ -300,24 +231,12 @@ it("asks the person present when creating or widening a plugin's connection via 
     ok: true,
   });
 
-  // Raising mode asks; without presence the mode stays unchanged.
   expect(await set({ grant: tasksOnly, accessMode: "full-access" })).toMatchObject({
-    ok: false,
-    error: { code: "forbidden", reason: presenceRequiredReason },
-  });
-  expect(await home.liveBinding(pluginId)).toMatchObject({ accessMode: "approval-required" });
-  expect(await set({ grant: tasksOnly, accessMode: "full-access" }, true)).toMatchObject({
     ok: true,
   });
   expect(await home.liveBinding(pluginId)).toMatchObject({ accessMode: "full-access" });
 
-  // Widening grant asks; without presence the grant stays unchanged.
   expect(await set({ grant: everything, accessMode: "full-access" })).toMatchObject({
-    ok: false,
-    error: { code: "forbidden", reason: presenceRequiredReason },
-  });
-  expect(await home.liveBinding(pluginId)).toMatchObject({ grant: tasksOnly });
-  expect(await set({ grant: everything, accessMode: "full-access" }, true)).toMatchObject({
     ok: true,
   });
   expect(await home.liveBinding(pluginId)).toMatchObject({
@@ -331,8 +250,7 @@ it("asks the person present when creating or widening a plugin's connection via 
   expect(await set(edit)).toMatchObject({ ok: true });
   expect((await home.liveBinding(pluginId))?.grant).toEqual(limitedCalendar);
   const reset = { ...edit, resetPluginAccounts: ["calendar"] };
-  expect(await set(reset)).toMatchObject({ ok: false, error: { reason: presenceRequiredReason } });
-  expect(await set(reset, true)).toMatchObject({ ok: true });
+  expect(await set(reset)).toMatchObject({ ok: true });
   expect((await home.liveBinding(pluginId))?.grant).toEqual(legacyCalendar);
 
   // Narrowing grant, lowering mode, and removing never ask.
@@ -345,18 +263,15 @@ it("asks the person present when creating or widening a plugin's connection via 
 });
 
 it.for(["pages", "sandbox"] as const)(
-  "asks the person present when plugins.publish (%s) creates or widens a connection, and never when narrowing, unchanged, removing, or omitting",
+  "lets the owner publish (%s) with new, widened, inherited or removed connections",
   { timeout: 240_000 },
   async (kind) => {
     const parts = kind === "pages" ? { pages: { path: "site" } } : { sandbox: { path: "plain" } };
-    const name = `Publish presence ${kind}`;
-    const publish = (
-      input: {
-        readonly pluginId?: string;
-        readonly connection?: { grant: AgentGrant; accessMode: ThreadAccessMode } | null;
-      },
-      present = false,
-    ) => {
+    const name = `Publish binding ${kind}`;
+    const publish = (input: {
+      readonly pluginId?: string;
+      readonly connection?: { grant: AgentGrant; accessMode: ThreadAccessMode } | null;
+    }) => {
       const command = {
         type: "plugins.publish",
         name,
@@ -365,24 +280,12 @@ it.for(["pages", "sandbox"] as const)(
         ...(input.pluginId ? { pluginId: input.pluginId } : {}),
         ...(input.connection !== undefined ? { connection: input.connection } : {}),
       };
-      return home.dispatch(command, present ? { proofFor: command } : {});
+      return home.dispatch(command);
     };
 
-    // Creating a new plugin with a connection asks; refusing writes no plugin row or binding.
-    expect(
-      await publish({ connection: { grant: tasksOnly, accessMode: "approval-required" } }),
-    ).toMatchObject({
-      ok: false,
-      error: { code: "forbidden", reason: presenceRequiredReason },
+    const created = await publish({
+      connection: { grant: tasksOnly, accessMode: "approval-required" },
     });
-    expect(
-      await home.db.selectFrom("plugins").select("id").where("name", "=", name).execute(),
-    ).toEqual([]);
-
-    const created = await publish(
-      { connection: { grant: tasksOnly, accessMode: "approval-required" } },
-      true,
-    );
     expect(created).toMatchObject({ ok: true });
     if (!created.ok) throw new Error(created.error.message);
     const pluginId = created.data.pluginId as string;
@@ -403,40 +306,12 @@ it.for(["pages", "sandbox"] as const)(
     // Omitting `connection` (inherits existing binding) never asks.
     expect(await publish({ pluginId })).toMatchObject({ ok: true, data: { pluginId, version: 3 } });
 
-    // Raising mode asks; refusing keeps version 3 and mode `approval-required`.
     expect(
       await publish({ pluginId, connection: { grant: tasksOnly, accessMode: "full-access" } }),
-    ).toMatchObject({
-      ok: false,
-      error: { code: "forbidden", reason: presenceRequiredReason },
-    });
-    expect(await home.liveBinding(pluginId)).toMatchObject({
-      accessMode: "approval-required",
-      pluginVersion: 3,
-    });
-    expect(
-      await publish(
-        { pluginId, connection: { grant: tasksOnly, accessMode: "full-access" } },
-        true,
-      ),
     ).toMatchObject({ ok: true, data: { pluginId, version: 4 } });
 
-    // Widening grant asks; refusing keeps version 4 and grant `tasksOnly`.
     expect(
       await publish({ pluginId, connection: { grant: everything, accessMode: "full-access" } }),
-    ).toMatchObject({
-      ok: false,
-      error: { code: "forbidden", reason: presenceRequiredReason },
-    });
-    expect(await home.liveBinding(pluginId)).toMatchObject({
-      grant: tasksOnly,
-      pluginVersion: 4,
-    });
-    expect(
-      await publish(
-        { pluginId, connection: { grant: everything, accessMode: "full-access" } },
-        true,
-      ),
     ).toMatchObject({ ok: true, data: { pluginId, version: 5 } });
 
     // Narrowing grant, lowering mode, and removing (`connection: null`) never ask.
@@ -450,7 +325,7 @@ it.for(["pages", "sandbox"] as const)(
     });
     // Both the build preflight and the commit must retain an omitted selection.
     expect(
-      await publish({ pluginId, connection: { grant: limitedCalendar, accessMode: "auto" } }, true),
+      await publish({ pluginId, connection: { grant: limitedCalendar, accessMode: "auto" } }),
     ).toMatchObject({ ok: true });
     expect(
       await publish({ pluginId, connection: { grant: legacyCalendar, accessMode: "auto" } }),
@@ -464,10 +339,10 @@ it.for(["pages", "sandbox"] as const)(
   },
 );
 
-it("lets a Full-access agent bind within its grant without ask or presence, refuses beyond its grant, and asks presence on approval of a lower-mode proposal before leaving pending", async (test) => {
+it("keeps delegation within the live grant and runs supervised proposals on owner approval", async (test) => {
   const { host, db } = home;
 
-  // 1. Full-access agent delegating within its own grant: runs `now`, no ask, no presence.
+  // 1. Full-access agent delegating within its own grant: runs `now`, no ask.
   const fullAgent = await connectAgent(host, everything, "full-access");
   test.onTestFinished(() => fullAgent.close());
   const published = await fullAgent.call("opensteer_command", {
@@ -531,7 +406,7 @@ it("lets a Full-access agent bind within its grant without ask or presence, refu
     error: { code: "not_found", message: "That item is unavailable.", next: null },
   });
 
-  // 3. Agent below Full access (`approval-required`): gets `pending` (mode ask), then approval asks presence.
+  // 3. Agent below Full access (`approval-required`): gets `pending` until the person approves.
   const supervised = await connectAgent(host, everything, "approval-required");
   test.onTestFinished(() => supervised.close());
   const proposedPublishCommand = {
@@ -548,18 +423,6 @@ it("lets a Full-access agent bind within its grant without ask or presence, refu
     .parse(proposed.structuredContent);
   const revision = (await host.store.requests.revision(requestId as never))!;
 
-  // Approving without presence is refused and leaves the Request `pending`.
-  expect(
-    await home.dispatch({
-      type: "request.command.approve",
-      requestId,
-      expectedRevision: revision,
-      idempotencyKey: randomUUID(),
-    }),
-  ).toMatchObject({
-    ok: false,
-    error: { code: "forbidden", reason: presenceRequiredReason },
-  });
   expect((await host.store.requests.get(requestId as never))?.status).toBe("pending");
   expect(
     await db
@@ -569,16 +432,12 @@ it("lets a Full-access agent bind within its grant without ask or presence, refu
       .execute(),
   ).toEqual([]);
 
-  // Approving with a presence proof over the proposed command succeeds.
-  const approvedPublish = await home.dispatch(
-    {
-      type: "request.command.approve",
-      requestId,
-      expectedRevision: revision,
-      idempotencyKey: randomUUID(),
-    },
-    { proofFor: proposedPublishCommand },
-  );
+  const approvedPublish = await home.dispatch({
+    type: "request.command.approve",
+    requestId,
+    expectedRevision: revision,
+    idempotencyKey: randomUUID(),
+  });
   expect(approvedPublish, JSON.stringify(approvedPublish)).toMatchObject({
     ok: true,
     data: { outcome: { status: "done" } },
@@ -594,7 +453,6 @@ it("lets a Full-access agent bind within its grant without ask or presence, refu
     parentConnectionId: supervised.id,
   });
 
-  // Approving a widening `plugins.connection.set` proposal also requires presence before leaving `pending`.
   const proposedWiden = {
     type: "plugins.connection.set" as const,
     pluginId: supervisedPlugin.id,
@@ -607,6 +465,8 @@ it("lets a Full-access agent bind within its grant without ask or presence, refu
     .object({ status: z.literal("pending"), requestId: z.string() })
     .parse(askedWiden.structuredContent);
   const widenRev = (await host.store.requests.revision(widenReqId as never))!;
+  expect((await host.store.requests.get(widenReqId as never))?.status).toBe("pending");
+  expect(await home.liveBinding(supervisedPlugin.id)).toMatchObject({ grant: tasksOnly });
   expect(
     await home.dispatch({
       type: "request.command.approve",
@@ -614,26 +474,9 @@ it("lets a Full-access agent bind within its grant without ask or presence, refu
       expectedRevision: widenRev,
       idempotencyKey: randomUUID(),
     }),
-  ).toMatchObject({
-    ok: false,
-    error: { code: "forbidden", reason: presenceRequiredReason },
-  });
-  expect((await host.store.requests.get(widenReqId as never))?.status).toBe("pending");
-  expect(await home.liveBinding(supervisedPlugin.id)).toMatchObject({ grant: tasksOnly });
-  expect(
-    await home.dispatch(
-      {
-        type: "request.command.approve",
-        requestId: widenReqId,
-        expectedRevision: widenRev,
-        idempotencyKey: randomUUID(),
-      },
-      { proofFor: proposedWiden },
-    ),
   ).toMatchObject({ ok: true, data: { outcome: { status: "done" } } });
   expect(await home.liveBinding(supervisedPlugin.id)).toMatchObject({ grant: everything });
 
-  // Approving a `plugins.publish` without `connection` (or with `connection: null`) asks no presence.
   for (const extra of [{}, { connection: null }] as const) {
     const plainName = `Supervised plain ${randomUUID().slice(0, 8)}`;
     const askedPlain = await supervised.call("opensteer_command", {
@@ -661,12 +504,12 @@ it("lets a Full-access agent bind within its grant without ask or presence, refu
 });
 
 it(
-  "refuses a sandbox publish across IPC that widens without presence confirmation, and catches a concurrent narrowing during the build",
+  "refuses sandbox widening across IPC without owner approval or a live parent",
   { timeout: 240_000 },
   async () => {
     const { host, db } = home;
 
-    // 1. Direct engine install with a widening binding and neither `presence-confirmed` nor a
+    // 1. Direct engine install with a widening binding and neither `person` nor a
     // parent connection (`widening` omitted, or `parent-delegation` with `originConnectionId: null`):
     // refused, nothing written.
     for (const [label, extraBinding] of [
@@ -715,7 +558,7 @@ it(
             { caller: "personal", mode: "automatic" },
           )
           .catch(hostError),
-      ).rejects.toMatchObject({ code: "forbidden", reason: presenceRequiredReason });
+      ).rejects.toMatchObject({ code: "forbidden", reason: "authority-changed" });
       expect(
         await db
           .selectFrom("pluginVersions")
@@ -732,83 +575,10 @@ it(
       ).toEqual([]);
       await new PluginStore(db).remove(host.ownerId, reservation.pluginId, { draft: true });
     }
-
-    // 2. Concurrent narrowing during a sandbox build: the publish initially narrowed (so no
-    // presence was asked before the build), then a concurrent narrowing lowered mode to
-    // `approval-required`; under the engine's commit lock, the publish now raises mode without
-    // `presenceConfirmed` and is refused with `presence-required`, leaving the narrowed row intact.
-    const raceName = "Raced sandbox binding";
-    const seedCommand = {
-      type: "plugins.publish",
-      name: raceName,
-      idempotencyKey: randomUUID(),
-      parts: { sandbox: { path: "plain" } },
-      connection: { grant: everything, accessMode: "full-access" as const },
-    };
-    const seeded = await home.dispatch(seedCommand, { proofFor: seedCommand });
-    expect(seeded).toMatchObject({ ok: true });
-    if (!seeded.ok) throw new Error(seeded.error.message);
-    const pluginId = seeded.data.pluginId as string;
-
-    const inBuild = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const install = host.runtime.plugins.install.bind(host.runtime.plugins);
-    vi.spyOn(host.runtime.plugins, "install").mockImplementationOnce(async (...args) => {
-      inBuild.resolve();
-      await release.promise;
-      return install(...args);
-    });
-
-    // Starts while the binding is `everything` / `full-access`: requesting `tasksOnly` / `full-access`
-    // initially narrows, so no presence is asked up front (`presenceConfirmed: false`).
-    const racing = home.dispatch({
-      type: "plugins.publish",
-      pluginId,
-      name: raceName,
-      idempotencyKey: randomUUID(),
-      parts: { sandbox: { path: "plain" } },
-      connection: { grant: tasksOnly, accessMode: "full-access" },
-    });
-    try {
-      await inBuild.promise;
-      // Concurrently narrow the plugin's live connection via `connection.update` (no presence needed).
-      const before = await home.liveBinding(pluginId);
-      expect(before).toBeDefined();
-      expect(
-        await home.dispatch({
-          type: "connection.update",
-          connectionId: before!.id,
-          expectedRevision: 1,
-          grant: tasksOnly,
-          accessMode: "approval-required",
-          idempotencyKey: randomUUID(),
-        }),
-      ).toMatchObject({ ok: true });
-      release.resolve();
-      expect(await racing).toMatchObject({
-        ok: false,
-        error: { code: "forbidden", reason: presenceRequiredReason },
-      });
-      // Version 1 and the concurrently narrowed `approval-required` binding stayed intact.
-      expect(await home.liveBinding(pluginId)).toMatchObject({
-        grant: tasksOnly,
-        accessMode: "approval-required",
-        pluginVersion: 1,
-      });
-      expect(
-        await db
-          .selectFrom("pluginVersions")
-          .select("version")
-          .where("pluginId", "=", pluginId)
-          .execute(),
-      ).toEqual([{ version: 1 }]);
-    } finally {
-      release.resolve();
-    }
   },
 );
 
-it("asks presence when the person re-parents a narrowed agent's binding to none, even with unchanged stored values", async () => {
+it("lets the owner re-parent a narrowed agent's binding to none, even with unchanged stored values", async () => {
   const { host, db } = home;
   const agent = await connectAgent(host, everything, "full-access");
   try {
@@ -852,7 +622,7 @@ it("asks presence when the person re-parents a narrowed agent's binding to none,
       result: { type: "plugins.connection.set" },
     });
 
-    // 2. Narrow the connected agent to `tasksOnly` (no presence needed).
+    // 2. Narrow the connected agent to `tasksOnly`.
     expect(
       await home.dispatch({
         type: "connection.update",
@@ -863,43 +633,19 @@ it("asks presence when the person re-parents a narrowed agent's binding to none,
       }),
     ).toMatchObject({ ok: true });
 
-    // 3. The person re-sets the EXACT same stored `{scope:"everything"}` at `full-access` with no
-    // proof of presence: refused because dropping the parent restores `everything` and survives
-    // the agent's Disconnect.
     const reparentCommand = {
       type: "plugins.connection.set",
       pluginId: row.id,
       idempotencyKey: randomUUID(),
       connection: { grant: everything, accessMode: "full-access" as const },
     };
-    expect(await home.dispatch(reparentCommand)).toMatchObject({
-      ok: false,
-      error: { code: "forbidden", reason: presenceRequiredReason },
-    });
     expect(await home.liveBinding(row.id)).toMatchObject({
       grant: everything,
       accessMode: "full-access",
       parentConnectionId: agent.id,
     });
 
-    // Even re-setting to `tasksOnly` (matching the narrowed parent's effective grant) without
-    // presence is refused because it drops the parent (`agent.id` -> `null`).
-    expect(
-      await home.dispatch({
-        type: "plugins.connection.set",
-        pluginId: row.id,
-        idempotencyKey: randomUUID(),
-        connection: { grant: tasksOnly, accessMode: "full-access" },
-      }),
-    ).toMatchObject({
-      ok: false,
-      error: { code: "forbidden", reason: presenceRequiredReason },
-    });
-    expect(await home.liveBinding(row.id)).toMatchObject({ parentConnectionId: agent.id });
-
-    // 4. With proof of presence, the person's re-set succeeds, drops the parent, and survives
-    // disconnecting the agent.
-    expect(await home.dispatch(reparentCommand, { proofFor: reparentCommand })).toMatchObject({
+    expect(await home.dispatch(reparentCommand)).toMatchObject({
       ok: true,
     });
     expect(await home.liveBinding(row.id)).toMatchObject({
@@ -925,18 +671,18 @@ it("asks presence when the person re-parents a narrowed agent's binding to none,
 });
 
 it(
-  "asks presence when a connectionless Run or automation creates or widens a plugin connection, while allowing narrowing, removal, and connectionless publish",
+  "asks for approval when a connectionless Run or automation creates or widens a plugin connection, while allowing narrowing, removal, and connectionless publish",
   { timeout: 240_000 },
   async () => {
     const { host, db } = home;
     const machine = await connectCallerMachine(host, {
-      name: "Presence caller machine",
+      name: "Plugin caller machine",
       token: host.hostingRunnerEnrollmentToken,
       automations: true,
     });
     const clients: Client[] = [];
     const mcp = async (bearer: string) => {
-      const client = new Client({ name: "presence-caller", version: "1" });
+      const client = new Client({ name: "plugin-caller", version: "1" });
       clients.push(client);
       await client.connect(
         new StreamableHTTPClientTransport(new URL(hostInternalRoutePaths.mcp, host.origin), {
@@ -972,13 +718,13 @@ it(
         { headers: host.ownerHeaders },
       )) as { thread: { id: ThreadId } };
       const run = await dispatchCallerRun(host, machine, {
-        key: `presence-run-${randomUUID().slice(0, 8)}`,
+        key: `plugin-run-${randomUUID().slice(0, 8)}`,
         title: "Person full-access Run",
         threadId: createdThread.thread.id,
       });
       const runClient = await mcp(run.toolsToken);
 
-      // `opensteer_commands` shows both commands as "now or ask", not "ask in person".
+      // `opensteer_commands` shows both commands as "now or ask".
       for (const type of ["plugins.publish", "plugins.connection.set"] as const) {
         expect(
           (await callTool(runClient, "opensteer_commands", { type })).structuredContent,
@@ -988,7 +734,7 @@ it(
         });
       }
 
-      // 1. Publishing without `connection` runs now with no ask and no presence.
+      // 1. Publishing without `connection` runs now with no ask.
       const plainPublish = await callTool(runClient, "opensteer_command", {
         command: {
           type: "plugins.publish",
@@ -1009,7 +755,7 @@ it(
         .executeTakeFirstOrThrow();
       expect(await home.liveBinding(plainPlugin.id)).toBeUndefined();
 
-      // 2. Creating a plugin's connection via `plugins.connection.set` gets ask/presence at the
+      // 2. Creating a plugin's connection via `plugins.connection.set` gets an approval request at the
       // door and opens a pending Request via MCP without writing anything.
       const createCmd = {
         type: "plugins.connection.set" as const,
@@ -1039,7 +785,7 @@ it(
       });
       expect(await dispatchCommand(runCaller, createCmd, door)).toEqual({
         status: "ask",
-        reason: "presence",
+        reason: "approval",
       });
       const pendingRequest = (type: string) =>
         waitForValue(() =>
@@ -1058,8 +804,11 @@ it(
       const setReqId = setReq.id;
       expect(await home.liveBinding(plainPlugin.id)).toBeUndefined();
 
-      // Approving without presence is refused and the Request stays `pending`.
       const setRev = (await host.store.requests.revision(setReqId))!;
+      expect((await host.store.requests.get(setReqId))?.status).toBe("pending");
+      expect(await home.liveBinding(plainPlugin.id)).toBeUndefined();
+
+      // Approving creates the unparented binding.
       expect(
         await home.dispatch({
           type: "request.command.approve",
@@ -1067,21 +816,6 @@ it(
           expectedRevision: setRev,
           idempotencyKey: randomUUID(),
         }),
-      ).toMatchObject({ ok: false, error: { code: "forbidden", reason: presenceRequiredReason } });
-      expect((await host.store.requests.get(setReqId))?.status).toBe("pending");
-      expect(await home.liveBinding(plainPlugin.id)).toBeUndefined();
-
-      // Approving with presence creates the unparented binding.
-      expect(
-        await home.dispatch(
-          {
-            type: "request.command.approve",
-            requestId: setReqId,
-            expectedRevision: setRev,
-            idempotencyKey: randomUUID(),
-          },
-          { proofFor: { ...createCmd, idempotencyKey: `command-request:${setReqId}` } },
-        ),
       ).toMatchObject({ ok: true, data: { outcome: { status: "done" } } });
       // The held command returns its actual outcome, just like a later request read.
       const receipt = (await askedSet).structuredContent;
@@ -1098,7 +832,7 @@ it(
         parentConnectionId: null,
       });
 
-      // 3. Narrowing, rebinding unchanged, and removing (`null`) all run with no ask and no presence.
+      // 3. Narrowing, rebinding unchanged, and removing (`null`) all run with no ask.
       expect(
         (
           await callTool(runClient, "opensteer_command", {
@@ -1137,7 +871,7 @@ it(
       ).toMatchObject({ status: "done", result: { type: "plugins.connection.set" } });
       expect(await home.liveBinding(plainPlugin.id)).toBeUndefined();
 
-      // 4. Creating a connection via `plugins.publish` also gets ask/presence and writes nothing.
+      // 4. Creating a connection via `plugins.publish` also gets an approval request and writes nothing.
       const publishWithConn = {
         type: "plugins.publish" as const,
         name: "Run bound publish",
@@ -1147,7 +881,7 @@ it(
       };
       expect(await dispatchCommand(runCaller, publishWithConn, door)).toEqual({
         status: "ask",
-        reason: "presence",
+        reason: "approval",
       });
       const askedPub = callTool(runClient, "opensteer_command", { command: publishWithConn });
       const pubReq = await pendingRequest("plugins.publish");
@@ -1185,7 +919,7 @@ it(
         parts: { sandbox: { path: "plain" } },
         connection: { grant: everything, accessMode: "full-access" as const },
       };
-      const seededRace = await home.dispatch(raceSeed, { proofFor: raceSeed });
+      const seededRace = await home.dispatch(raceSeed);
       expect(seededRace).toMatchObject({ ok: true });
       if (!seededRace.ok) throw new Error(seededRace.error.message);
       const racePluginId = seededRace.data.pluginId as string;
@@ -1286,12 +1020,12 @@ it(
           idempotencyKey: randomUUID(),
           input: {
             anchorThreadId: createdThread.thread.id,
-            name: "Presence automation",
+            name: "Plugin automation",
             source: {
               kind: "schedule",
               schedule: { kind: "cron", expression: "0 0 1 1 *", timezone: "UTC" },
             },
-            script: { interpreter: null, text: "console.log('presence automation')" },
+            script: { interpreter: null, text: "console.log('plugin automation')" },
           },
         } as never,
         { headers: host.ownerHeaders },
@@ -1314,7 +1048,7 @@ it(
       });
       const firingClient = await mcp(mcpToken);
 
-      // Automation creating a plugin connection gets ask/presence and writes nothing.
+      // Automation creating a plugin connection gets an approval request and writes nothing.
       const autoSetCmd = {
         type: "plugins.connection.set" as const,
         pluginId: plainPlugin.id,
@@ -1323,7 +1057,7 @@ it(
       };
       expect(await dispatchCommand(firingCaller, autoSetCmd, door)).toEqual({
         status: "ask",
-        reason: "presence",
+        reason: "approval",
       });
       const askedAuto = callTool(firingClient, "opensteer_command", { command: autoSetCmd });
       const autoReq = await pendingRequest("plugins.connection.set");
@@ -1337,18 +1071,15 @@ it(
       expect((await host.store.requests.get(autoReqId))?.status).toBe("pending");
       expect(await home.liveBinding(plainPlugin.id)).toBeUndefined();
 
-      // Approving with presence creates it; then the automation narrows and removes with no ask.
+      // Approving creates it; then the automation narrows and removes with no ask.
       const autoRev = (await host.store.requests.revision(autoReqId))!;
       expect(
-        await home.dispatch(
-          {
-            type: "request.command.approve",
-            requestId: autoReqId,
-            expectedRevision: autoRev,
-            idempotencyKey: randomUUID(),
-          },
-          { proofFor: { ...autoSetCmd, idempotencyKey: `command-request:${autoReqId}` } },
-        ),
+        await home.dispatch({
+          type: "request.command.approve",
+          requestId: autoReqId,
+          expectedRevision: autoRev,
+          idempotencyKey: randomUUID(),
+        }),
       ).toMatchObject({ ok: true, data: { outcome: { status: "done" } } });
       expect(await home.liveBinding(plainPlugin.id)).toMatchObject({
         grant: everything,

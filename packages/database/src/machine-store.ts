@@ -1,5 +1,4 @@
 import { deviceTasksChanged } from "./device-tasks-changed.js";
-import { policyWidens } from "./access-rule-store.js";
 import { compileDeviceAccess, policyView, deviceRules } from "./device-access-compiler.js";
 import { deviceRulesAfterPolicyEdit, compileDevicePolicy } from "@opensteer/protocol";
 import { requireRunnerHomeDeviceId } from "./device-inventory-store.js";
@@ -304,12 +303,6 @@ export async function updateDeviceAccessPolicy(
     readonly deviceId: DeviceId;
     readonly legacyRunnerId?: RunnerId;
     readonly requestReview?: { readonly requestId: RequestId; readonly revision: string };
-    /**
-     * Called inside this transaction, against the stored policy at the revision this write
-     * commits against, when the change lets agents use more than it does; throws to refuse
-     * (the presence rule). A change that only narrows never calls it.
-     */
-    readonly widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>;
   },
 ): Promise<
   | { readonly outcome: "conflict"; readonly replayed: boolean }
@@ -463,12 +456,6 @@ export async function updateDeviceAccessPolicy(
       apps: before.apps !== after.apps,
       agents: before.agents !== after.agents,
     };
-    if (
-      input.widens &&
-      stored.accessPolicyRevision === input.expectedRevision &&
-      policyWidens(stored.accessPolicy, policy)
-    )
-      await input.widens(transaction);
     const updated =
       stored.accessPolicyRevision === input.expectedRevision
         ? await compileDeviceAccess(transaction, input.deviceId, { policy, forceRevision: true })

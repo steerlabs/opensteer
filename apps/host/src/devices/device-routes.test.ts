@@ -141,15 +141,11 @@ describe("device routes", () => {
       },
       type: command.type,
     });
-    expect(setComputerConnection).toHaveBeenCalledWith(
-      {
-        ...command.input,
-        actorUserId: userId,
-        requestId: "test-request",
-        settlementSessionId: context.session?.id,
-      },
-      // A new or raised approval asks the person present, decided under its row lock.
-      { widens: expect.any(Function) },
-    );
+    expect(setComputerConnection).toHaveBeenCalledWith({
+      ...command.input,
+      actorUserId: userId,
+      requestId: "test-request",
+      settlementSessionId: context.session?.id,
+    });
   });
 });

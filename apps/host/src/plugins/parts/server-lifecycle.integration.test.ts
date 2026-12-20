@@ -1414,36 +1414,40 @@ it("retires the source and clears its device state on a same-version sandbox mov
 it("asks before widening a saved installation rule while the plugin is off", async (test) => {
   const { f, owner, pluginId, change, view } = await twoInstallations(test);
   const set = async (key: string, edit: Parameters<typeof setAccessRule>[1]["change"]) => {
-    const widens = vi.fn(async () => {});
+    const face = vi.fn(async () => {});
     await setAccessRule(
       f.database,
       { type: "access.set", change: edit, idempotencyKey: key },
       {
         ownerUserId: owner,
-        widens,
         identity: {
           type: "access.set",
           idempotencyKey: key,
           requestedBy: owner,
           authoritySource: { kind: "person" },
           request: { change: edit },
+          face,
         },
       },
     );
-    return widens;
+    return face;
   };
   await set("off", { kind: "plugin", pluginId, source: { kind: "plugin" }, rule: "refuse" });
   expect((await view()).sources.map((s) => s.decision)).toEqual(["refuse", "refuse"]);
   expect(
     await set("tools", { ...change, rule: undefined, tools: { kind: "all" } }),
-  ).toHaveBeenCalledOnce();
-  expect(await set("allow", { ...change, rule: "allow" })).toHaveBeenCalledOnce();
+  ).toHaveBeenCalledWith(expect.anything(), { face: "approve" });
+  expect(await set("allow", { ...change, rule: "allow" })).toHaveBeenCalledWith(expect.anything(), {
+    face: "approve",
+  });
   expect((await view()).sources).toMatchObject([
     { decision: "refuse", own: "refuse" },
     { decision: "allow", own: "allow" },
   ]);
   await set("off-again", { kind: "plugin", pluginId, source: { kind: "plugin" }, rule: "refuse" });
-  expect(await set("ask-again", change)).toHaveBeenCalledOnce();
+  expect(await set("ask-again", change)).toHaveBeenCalledWith(expect.anything(), {
+    face: "approve",
+  });
   expect((await view()).sources.map((s) => s.decision)).toEqual(["refuse", "ask"]);
   expect(
     await f.database

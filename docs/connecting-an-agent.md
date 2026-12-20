@@ -14,6 +14,10 @@ The MCP `initialize` response includes instructions for this connection.
 **Connected agents**. When an agent proposes a change to its grant, you
 review the change before it takes effect.
 
+Once you're signed in, you can change permissions and answer approval requests
+without Touch ID, Face ID or signing in again. Connected agents must still ask
+each time they want to use a [saved login or card](passwords.md).
+
 The agent has its own activity view. **Stop** interrupts its work and blocks
 new calls until you select **Resume**. **Disconnect** ends the connection.
 

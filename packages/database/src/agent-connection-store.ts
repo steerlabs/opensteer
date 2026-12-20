@@ -24,7 +24,6 @@ import {
   everythingAgentGrant,
   isAgentGrantCoveringResource,
   minThreadAccessMode,
-  presenceRequiredReason,
   threadAccessModeAtMost,
   type AgentGrant,
   type AgentGrantCoveringResource,
@@ -114,12 +113,6 @@ interface AgentConnectionEdit {
   readonly accessMode?: AgentConnection["accessMode"];
   readonly grant?: AgentGrant;
   readonly resetPluginAccounts?: readonly string[];
-  /**
-   * Called under the connection's row lock, against what is stored, when the edit lets the agent
-   * do more (`agentConnectionWidened`): the person's door asks them present there, so a concurrent
-   * edit cannot slip a widening past a check made on stale data. Narrowing and renaming never call it.
-   */
-  readonly widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>;
 }
 
 /** What a new messaging bridge covers and who may speak to it, chosen on its consent. */
@@ -145,15 +138,13 @@ export type AgentConnectionRefresh =
 
 /**
  * Why creating or widening a plugin's connection may commit under the binding's row lock:
- * - `"presence-confirmed"`: the person confirmed presence for this command (approval or sandbox
- *   pre-check).
+ * - `"person"`: the authenticated owner acted directly or approved a proposal.
  * - `"parent-delegation"`: a connected agent delegating within its own grant (valid only when the
  *   binding is parented to that live connection, so its grant is cut to the parent's and the
  *   parent's Disconnect ends it).
- * - `"none"`: narrowing, removing, inheriting, or an unchanged rebind only; any create or widening
- *   is refused with `presence-required`.
+ * - `"none"`: narrowing, removing, inheriting, or an unchanged rebind only.
  */
-export type PluginBindingWidening = "presence-confirmed" | "parent-delegation" | "none";
+export type PluginBindingWidening = "person" | "parent-delegation" | "none";
 
 /**
  * Old editors echo a retained plugin without its accounts. Only an explicit list or
@@ -225,24 +216,13 @@ export interface PluginBindingRequest {
   readonly originConnectionId: string | null;
   readonly subject: AuthoritySubject;
   readonly connection?: PluginConnectionEdit | null | undefined;
-  /**
-   * Called under the binding's row lock, against what is effectively held, when creating or
-   * widening a plugin's connection (`!previous`, losing a parent, or `agentConnectionWidened`).
-   * Narrowing, removing, and an unchanged rebind with the same parent never call it.
-   */
-  readonly widens?: ((tx: Kysely<DatabaseSchema>) => Promise<void>) | undefined;
-  /**
-   * Explicit authorization to commit a create or widening when `widens` is absent. Omitting both
-   * `widens` and `widening` fails closed with `presence-required`.
-   */
+  /** Rechecked against the locked binding. Omission grants no widening authority. */
   readonly widening?: PluginBindingWidening | undefined;
 }
 
 interface PluginBindingParentSnapshot {
   readonly grant: AgentGrant;
   readonly accessMode: AgentConnection["accessMode"];
-  /** True when `grant` already came from `readConnectionStanding` (`grantAsHeld`). */
-  readonly held?: boolean | undefined;
 }
 
 interface PluginBindingSnapshot {
@@ -262,35 +242,29 @@ async function pluginBindingWidened(
   // Losing a parent means the parent's Disconnect no longer ends this binding, even if the
   // effective grant and mode do not grow.
   if (previous.parentConnectionId !== null && next.parentConnectionId === null) return true;
-  const grantsToResolve: AgentGrant[] = [previous.grant, next.grant];
-  const previousParentIndex =
-    previous.parent && !previous.parent.held ? grantsToResolve.push(previous.parent.grant) - 1 : -1;
-  const nextParentIndex =
-    next.parent && !next.parent.held ? grantsToResolve.push(next.parent.grant) - 1 : -1;
-  const resolved = await connectionGrantsAsHeld(db, userId, grantsToResolve);
-  const heldPrevious = resolved[0]!;
-  const heldNext = resolved[1]!;
-  const heldPreviousParent = previous.parent
-    ? previousParentIndex >= 0
-      ? resolved[previousParentIndex]!
-      : previous.parent.grant
-    : undefined;
-  const heldNextParent = next.parent
-    ? nextParentIndex >= 0
-      ? resolved[nextParentIndex]!
-      : next.parent.grant
-    : undefined;
+  const [heldPrevious, heldNext, firstParent, secondParent] = await connectionGrantsAsHeld(
+    db,
+    userId,
+    [
+      previous.grant,
+      next.grant,
+      ...(previous.parent ? [previous.parent.grant] : []),
+      ...(next.parent ? [next.parent.grant] : []),
+    ],
+  );
+  const heldPreviousParent = previous.parent ? firstParent : undefined;
+  const heldNextParent = previous.parent ? secondParent : firstParent;
   return agentConnectionWidened(
     {
       grant: heldPreviousParent
-        ? intersectHeldGrants(heldPrevious, heldPreviousParent)
-        : heldPrevious,
+        ? intersectHeldGrants(heldPrevious!, heldPreviousParent)
+        : heldPrevious!,
       accessMode: previous.parent
         ? minThreadAccessMode(previous.accessMode, previous.parent.accessMode)
         : previous.accessMode,
     },
     {
-      grant: heldNextParent ? intersectHeldGrants(heldNext, heldNextParent) : heldNext,
+      grant: heldNextParent ? intersectHeldGrants(heldNext!, heldNextParent) : heldNext!,
       accessMode: next.parent
         ? minThreadAccessMode(next.accessMode, next.parent.accessMode)
         : next.accessMode,
@@ -426,8 +400,7 @@ export class AgentConnectionStore {
       plugin.originConnectionId !== originConnectionId
     )
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-    if (!input.connection)
-      return { originConnectionId, connection: input.connection, widens: false };
+    if (!input.connection) return { originConnectionId, connection: input.connection };
     const current = await this.#readActiveBinding(input.userId, plugin);
     const grant = editedConnectionGrant(
       current?.grant,
@@ -437,23 +410,10 @@ export class AgentConnectionStore {
     assertConnectionMode("agent", input.connection.accessMode);
     assertPluginDelegation(execution, grant, input.connection.accessMode);
     await assertGrantable(this.database, input.userId, grant);
-    const widens = await pluginBindingWidened(this.database, input.userId, current, {
-      grant,
-      accessMode: input.connection.accessMode,
-      parentConnectionId: originConnectionId,
-      parent: execution.agentConnection
-        ? {
-            grant: execution.agentConnection.grant,
-            accessMode: execution.agentConnection.accessMode,
-            held: true,
-          }
-        : undefined,
-    });
     return {
       originConnectionId,
       // Keep the original omissions so a concurrent change during a build is respected.
       connection: input.connection,
-      widens,
     };
   }
 
@@ -464,7 +424,6 @@ export class AgentConnectionStore {
     readonly subject: AuthoritySubject;
     readonly connection: Exclude<PluginBindingRequest["connection"], undefined>;
     readonly identity?: CommandIdentity;
-    readonly widens?: PluginBindingRequest["widens"];
     readonly widening?: PluginBindingRequest["widening"];
   }): Promise<void> {
     await commitPersonalMutation(this.database, (tx) =>
@@ -604,29 +563,20 @@ export class AgentConnectionStore {
             ? { grant: parent.grant, accessMode: parent.accessMode }
             : undefined;
         if (
-          await pluginBindingWidened(tx, input.userId, livePrevious, {
+          input.widening !== "person" &&
+          !(input.widening === "parent-delegation" && nextParent) &&
+          (await pluginBindingWidened(tx, input.userId, livePrevious, {
             grant,
             accessMode,
             parentConnectionId,
             parent: nextParent,
-          })
+          }))
         ) {
-          if (input.widens) {
-            await input.widens(tx);
-          } else if (
-            input.widening === "presence-confirmed" ||
-            (input.widening === "parent-delegation" && parentConnectionId !== null)
-          ) {
-            // Authorized: either the person confirmed presence for this command, or a live
-            // connected agent is delegating within its own grant (parented to its connection and
-            // checked above).
-          } else {
-            throw new OpensteerError({
-              code: "forbidden",
-              reason: presenceRequiredReason,
-              message: "Confirm it’s you to continue.",
-            });
-          }
+          throw new OpensteerError({
+            code: "forbidden",
+            reason: "authority-changed",
+            message: "Creating or widening this plugin connection requires approval.",
+          });
         }
       }
       const current = existing.find(
@@ -1386,14 +1336,6 @@ export class AgentConnectionStore {
         !threadAccessModeAtMost(accessMode, current.accessMode))
     )
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-    if (
-      input.widens &&
-      agentConnectionWidened(
-        { grant: held!, accessMode: current.accessMode },
-        { grant: next!, accessMode },
-      )
-    )
-      await input.widens(tx);
     const changed = !isDeepStrictEqual(current.grant, grant) || current.accessMode !== accessMode;
     const row = await tx
       .updateTable("agentConnections")

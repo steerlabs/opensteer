@@ -30,7 +30,6 @@ import type { Kysely, Transaction } from "kysely";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
-import { presenceRequired, type PresenceWidensCheck } from "../commands/presence.js";
 import type { DefaultPlugin } from "./default-plugins.js";
 import type { SandboxCommit, SandboxFiles } from "./engine-protocol.js";
 import type { PagesPart } from "./parts/pages-part.js";
@@ -62,9 +61,18 @@ export interface PublisherContext {
    * admitted agent's own standing (a Run's tool grant, a program's binding).
    */
   readonly readmit?: PluginAdmission;
-  /** The person's presence check when creating or widening a plugin's connection. */
-  readonly widens?: PresenceWidensCheck | undefined;
   readonly signal?: AbortSignal;
+}
+
+/** The Host supplies this from dispatch. The store verifies the parent and its grant at commit. */
+export function pluginBindingWidening(
+  authority: CommandAuthority | undefined,
+): PluginBindingWidening {
+  if (!authority) return "person";
+  const caller = authority.caller;
+  return caller.kind === "connection" || caller.agentConnection != null
+    ? "parent-delegation"
+    : "none";
 }
 
 /** A sandbox the Home holds itself rather than reads out of Agent home: a default's source. */
@@ -177,17 +185,7 @@ export class PluginPublisher {
           subject: subjectOf(context),
           connection: command.connection,
         });
-        // A connected agent delegates within its own grant (parented to its connection); a
-        // connectionless agent never creates or widens a binding on its own ("none"); a person
-        // creating or widening a sandbox plugin's connection confirms before the build starts,
-        // and the engine rechecks under the binding's row lock at commit.
-        let widening: PluginBindingWidening =
-          context.authority && binding?.originConnectionId != null ? "parent-delegation" : "none";
-        if ((sandbox || home) && binding?.connection && !context.authority && binding.widens) {
-          if (!context.widens) throw presenceRequired();
-          await context.widens();
-          widening = "presence-confirmed";
-        }
+        const widening = pluginBindingWidening(context.authority);
         const reservation = await this.#plugins.reserve({
           ownerId: owner,
           ...(command.pluginId ? { pluginId: command.pluginId } : {}),
@@ -285,9 +283,6 @@ export class PluginPublisher {
         receipt = await commitPersonalMutation(this.#options.database, (tx) =>
           this.#plugins.commitVersion(tx, {
             ...commit,
-            ...(commit.binding && context.widens && !context.authority
-              ? { binding: { ...commit.binding, widens: context.widens } }
-              : {}),
             sandbox: null,
             pageSource,
             admit: async (inner) => void (await admit(inner)),

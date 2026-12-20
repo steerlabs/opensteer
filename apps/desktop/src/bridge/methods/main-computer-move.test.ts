@@ -29,7 +29,7 @@ describe("moving Opensteer to this Mac over the bridge", () => {
     expect(moves.dismissNotice).toHaveBeenCalledOnce();
   });
 
-  it("refuses any window but the application's before asking for Touch ID", async () => {
+  it("refuses Start new outside the application window", async () => {
     const moves = service();
     const deploymentId = createId("deployment");
     await expect(

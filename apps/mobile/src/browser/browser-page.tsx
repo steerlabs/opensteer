@@ -545,7 +545,6 @@ export function BrowserPage(props: {
       if (!editing.get().negotiated) setTyping(false);
     });
   }, [editing, interactive, local, props.connected]);
-  const [confirmingLogin, setConfirmingLogin] = useState<string | null>(null);
   const [fillNotice, setFillNotice] = useState<string | null>(null);
   useEffect(() => {
     if (fillNotice === null) return;
@@ -591,13 +590,6 @@ export function BrowserPage(props: {
     () =>
       createPageAutofill({
         editing,
-        authenticate: async () =>
-          (await import("../thread/password-approval-auth.js")).authenticatePasswordApproval(
-            "fill",
-          ),
-        onConfirming: setConfirmingLogin,
-        // The device check can take the app out of the foreground and the
-        // keyboard with it; the person is still typing into the field.
         onChosen: () => {
           setFillNotice(null);
           setPageFocused(true);
@@ -615,7 +607,7 @@ export function BrowserPage(props: {
   const chooseLogin = useCallback(
     (loginId: string) => {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      void autofill.choose(loginId);
+      autofill.choose(loginId);
     },
     [autofill],
   );
@@ -1823,10 +1815,8 @@ export function BrowserPage(props: {
                 >
                   <BrowserStream
                     controller={controller}
-                    // The device check takes the app inactive; keeping the stream keeps
-                    // its connection, and with it the offer the person chose from.
-                    active={props.presence.shown || confirmingLogin !== null}
-                    held={props.presence.held || confirmingLogin !== null}
+                    active={props.presence.shown}
+                    held={props.presence.held}
                     tabId={tabId}
                     documentId={liveTab?.documentId}
                     hostClient={hostClient}
@@ -2053,7 +2043,6 @@ export function BrowserPage(props: {
             legacy={!editingState.negotiated}
             sendOperation={(operation) => editing.send(operation)}
             autofill={editingState.autofill}
-            confirmingLogin={confirmingLogin}
             onChooseLogin={chooseLogin}
           />
         ) : null}
@@ -2303,7 +2292,6 @@ export function PageTyping(props: {
   readonly legacy?: boolean;
   readonly ref?: Ref<NativeEditingProxyHandle>;
   readonly autofill?: BrowserAutofillState | null;
-  readonly confirmingLogin?: string | null;
   readonly onChooseLogin?: (loginId: string) => void;
 }): ReactNode {
   const offer = props.autofill?.offer;
@@ -2344,11 +2332,7 @@ export function PageTyping(props: {
           </ToolbarCapsule>
         </Animated.View>
         {offer && chooseLogin ? (
-          <LoginChips
-            busy={props.confirmingLogin ?? props.autofill?.pending ?? null}
-            offer={offer}
-            onChoose={chooseLogin}
-          />
+          <LoginChips busy={props.autofill?.pending ?? null} offer={offer} onChoose={chooseLogin} />
         ) : null}
         <ToolbarButton label="Done" onPress={props.onDone} selected symbol="checkmark" />
       </Toolbar>

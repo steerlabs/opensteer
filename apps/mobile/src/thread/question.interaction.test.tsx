@@ -8,9 +8,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createThreadMutationGate } from "./thread-mutation-gate.js";
 
-vi.mock("./password-approval-auth.js", () => ({
-  authenticatePasswordApproval: vi.fn(async () => true),
-}));
 vi.mock(
   "../ui/action-line.js",
   async () => (await import("../../test-support/action-line-mocks.js")).actionLine,

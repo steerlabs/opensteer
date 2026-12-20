@@ -316,7 +316,7 @@ export type SandboxCommit = Omit<
   PluginCommitInput,
   "sandbox" | "pageSource" | "admit" | "identity" | "binding"
 > & {
-  readonly binding?: Omit<PluginBindingRequest, "userId" | "pluginId" | "widens">;
+  readonly binding?: Omit<PluginBindingRequest, "userId" | "pluginId">;
   readonly pageSource?: PluginPageSource;
 };
 export const SandboxPublicationSchema = z.strictObject({

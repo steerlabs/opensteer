@@ -25,7 +25,6 @@ const Snapshot = z.object({
       deploymentName: z.string(),
     }),
   ),
-  presenceReasons: z.array(z.string()),
   headSeq: z.number(),
 });
 

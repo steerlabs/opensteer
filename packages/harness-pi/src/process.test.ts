@@ -169,6 +169,30 @@ describe("one-shot Pi stdin completion", () => {
 });
 
 describe("PiRpcClient resilience and diagnostics", () => {
+  it("delivers a prompt response before later events in the same stdout chunk", async () => {
+    fixture.rpcMode = true;
+    const order: string[] = [];
+    const client = PiRpcClient.start({
+      ...options,
+      onEvent: (event) => order.push(event.type),
+      onFailure: (error) => order.push(error.message),
+    });
+    try {
+      const response = client.command("prompt").then(() => order.push("response"));
+      const child = fixture.rpcChild!;
+      await vi.waitFor(() => expect(child.stdin.readableLength).toBeGreaterThan(0));
+      child.stdout.write(
+        '{"type":"response","id":"os-1","command":"prompt","success":true}\n' +
+          '{"type":"message_start"}\n{"type":"agent_settled"}\n',
+      );
+      await response;
+      await vi.waitFor(() => expect(order).toHaveLength(3));
+      expect(order).toEqual(["response", "message_start", "agent_settled"]);
+    } finally {
+      await client.close(0);
+    }
+  });
+
   it("tolerates and logs non-JSON stdout lines and unknown response IDs without killing the session", async () => {
     fixture.rpcMode = true;
     const nonProtocol: string[] = [];

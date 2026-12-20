@@ -109,9 +109,7 @@ export function createIdentityRpcHandlers(
         context,
         input.kind === "password"
           ? await identity.claimInitialOwner(input, contextHeaders(context))
-          : await identity.claimLocalMachineOwner(input.token, contextHeaders(context), {
-              present: input.present === true,
-            }),
+          : await identity.claimLocalMachineOwner(input.token, contextHeaders(context)),
       ),
     "auth.setup.exchange": async (input, context) => {
       await authSuccess(

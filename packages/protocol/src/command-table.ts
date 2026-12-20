@@ -240,39 +240,8 @@ export interface CommandRow<K extends CommandType = CommandType> {
    * leaves its outcome unknown. Each row's reason, with its handler's line, is in the rows file.
    */
   readonly effect?: "database";
-  /**
-   * It runs only with the person present: the person's own call carries a presence proof for
-   * exactly this command and input (the door's one presence check, called by `dispatchCommand`
-   * or, for `if-the-change-needs-it`, by the handler), and an
-   * agent's call, whatever its access, is always put to the person, whose approval carries it.
-   * `unless-own-device`: not when the session's own device is the device it governs (removing
-   * the device in your hand). `unless-own-key`: not when the command carries the key of the
-   * device this session is bound to (`preparedIdentity`, the device in your hand setting itself
-   * up again); a key the session is not bound to is any other device, which needs presence.
-   * `if-the-change-needs-it`: the handler decides, inside the transaction that makes the change,
-   * against what is stored there, and calls the door's presence check only then: signing out a
-   * session bound to a device other than the main computer (and not the device in your hand),
-   * turning on something agents may use on a device, approving an agent's sign-in, widening a
-   * connection, or approving an app or "Allow any app" on a device (what widens is defined once,
-   * in `agent-grants.ts` and `machineAccessWidens`). A change that only narrows never asks.
-   * An agent's call is put to the person all the same, and approving it needs presence.
-   * `person-if-the-change-needs-it`: like `if-the-change-needs-it` when the person acts or
-   * approves a non-null `connection`, and when a connectionless agent (Run or automation with no
-   * parent connection) creates or widens a plugin's connection. A connected agent delegating within
-   * its own grant (`canDelegatePlugin`), or any caller narrowing, removing, rebinding unchanged, or
-   * publishing without `connection`, runs `now` without asking.
-   */
-  readonly presence?:
-    | true
-    | "unless-own-device"
-    | "unless-own-key"
-    | "if-the-change-needs-it"
-    | "person-if-the-change-needs-it";
-}
-
-/** Whether a command row's presence requirement turns an agent's `now` into an ask in person. */
-export function presenceStopsAgent(presence: CommandRow["presence"]): boolean {
-  return presence !== undefined && presence !== "person-if-the-change-needs-it";
+  /** Even at Full access, an eligible agent must ask the person to approve this command. */
+  readonly requiresHumanApproval?: true;
 }
 
 /** The screen that performs a command, filled in for the person to review. */
@@ -814,7 +783,7 @@ export const commandTable: CommandTable = {
     face: stored,
     governsKinds: ["access"],
     governs: (c) => resource("access", accessTargetKey(accessChangeTarget(c.change))),
-    presence: "if-the-change-needs-it",
+    requiresHumanApproval: true,
   },
 
   // Devices
@@ -826,7 +795,7 @@ export const commandTable: CommandTable = {
     face: stored,
     governsKinds: ["device"],
     governs: (c) => resource("device", "deviceId" in c ? c.deviceId : c.runnerId),
-    presence: "if-the-change-needs-it",
+    requiresHumanApproval: true,
   },
   "machine.rename": {
     family: "devices",
@@ -842,7 +811,7 @@ export const commandTable: CommandTable = {
     faces: one("destroy"),
     governsKinds: ["device"],
     governs: (c) => resource("device", c.machineId),
-    presence: "unless-own-device",
+    requiresHumanApproval: true,
   },
   "machine.access.session.stop": {
     family: "devices",
@@ -880,9 +849,7 @@ export const commandTable: CommandTable = {
     faces: one("identity"),
     governsKinds: ["device"],
     governs: (c) => resource("device", c.target.kind === "existing" ? c.target.deviceId : null),
-    // Turning the screen on for agents in the same step (`screen.access`) asks, in the
-    // transaction that sets it; pairing alone, or keeping access as it is, never does.
-    presence: "if-the-change-needs-it",
+    requiresHumanApproval: true,
   },
   "iphone.screen.detach": {
     family: "devices",
@@ -898,9 +865,7 @@ export const commandTable: CommandTable = {
     faces: one("identity"),
     governsKinds: ["device"],
     governs: (c) => resource("device", c.target.kind === "phone" ? c.target.deviceId : null),
-    // Raising agents' access to the screen asks, in the transaction that sets it; joining or
-    // keeping access as it is never does.
-    presence: "if-the-change-needs-it",
+    requiresHumanApproval: true,
   },
   "phone.screen.detach": {
     family: "devices",
@@ -930,7 +895,7 @@ export const commandTable: CommandTable = {
     faces: one("widen-other", { also: "secret", personOnly: true }),
     governsKinds: ["enrollment"],
     governs: () => resource("enrollment"),
-    presence: "unless-own-key",
+    requiresHumanApproval: true,
   },
   "runner.enrollment.createPhone": {
     family: "devices",
@@ -939,7 +904,7 @@ export const commandTable: CommandTable = {
     faces: one("widen-other", { also: "secret", personOnly: true }),
     governsKinds: ["enrollment"],
     governs: () => resource("enrollment"),
-    presence: "unless-own-key",
+    requiresHumanApproval: true,
   },
   "runner.enrollment.retire": {
     family: "devices",
@@ -967,8 +932,7 @@ export const commandTable: CommandTable = {
     governs: (c) => resource("device-setup", c.setupRequestId),
     secretFields: ["secrets"],
     answersAsk: { faces: [0, 1], of: (c) => ({ kind: "device-setup", id: c.setupRequestId }) },
-    // Allowing a new or raised approval, "Allow any app" or a server asks; denying never.
-    presence: "if-the-change-needs-it",
+    requiresHumanApproval: true,
   },
   "integration.computer.setup.set": {
     family: "device-apps",
@@ -976,8 +940,7 @@ export const commandTable: CommandTable = {
     faces: one("approve"),
     governsKinds: ["device-app"],
     governs: () => resource("device-app"),
-    // A new or raised approval asks, under its row lock; lowering access never.
-    presence: "if-the-change-needs-it",
+    requiresHumanApproval: true,
   },
   "integration.computer.setup.cancel": {
     family: "device-apps",
@@ -1011,7 +974,7 @@ export const commandTable: CommandTable = {
     family: "device-apps",
     scope: "nameable",
     faces: one("approve"),
-    presence: "if-the-change-needs-it",
+    requiresHumanApproval: true,
     governsKinds: ["device-data"],
     governs: (c) => resource("device-data", c.input.connectionId),
   },
@@ -1106,8 +1069,8 @@ export const commandTable: CommandTable = {
     governsKinds: ["home"],
     governs: home("main-computer"),
 
-    // Moving Opensteer pauses every agent: the person confirms it with Touch ID or Face ID.
-    presence: true,
+    // Moving Opensteer pauses every agent: only the owner can start it.
+    requiresHumanApproval: true,
   },
   "mainComputer.change.cancel": {
     family: "home",
@@ -1122,7 +1085,7 @@ export const commandTable: CommandTable = {
     faces: one("narrow"),
     governsKinds: ["session"],
     governs: (c) => resource("session", c.sessionId),
-    presence: "if-the-change-needs-it",
+    requiresHumanApproval: true,
   },
 
   // Connected agents
@@ -1137,8 +1100,7 @@ export const commandTable: CommandTable = {
     answersAsk: { faces: [0, 1], of: (c) => ({ kind: "consent", id: c.requestId }) },
     // The code shown where the sign-in started is the person's to type, never an agent's.
     secretFields: ["decision.confirmationCode"],
-    // Approving asks the person present (its handler, before the code is read); denying never.
-    presence: "if-the-change-needs-it",
+    requiresHumanApproval: true,
   },
   "connection.intent.create": {
     family: "connections",
@@ -1156,7 +1118,7 @@ export const commandTable: CommandTable = {
     governsKinds: ["connection"],
     governs: () => resource("connection"),
     effect: "database",
-    presence: true,
+    requiresHumanApproval: true,
   },
   "connection.update": {
     family: "connections",
@@ -1166,8 +1128,7 @@ export const commandTable: CommandTable = {
     face: stored,
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.connectionId),
-    // Widening (`agentConnectionWidened`, under the row lock) asks; renaming and narrowing never.
-    presence: "if-the-change-needs-it",
+    requiresHumanApproval: true,
   },
   "connection.revoke": {
     family: "connections",
@@ -1218,7 +1179,6 @@ export const commandTable: CommandTable = {
     governsKinds: ["plugin", "device"],
     governs: (c) => resource("plugin", c.pluginId),
     // Creating or widening an unparented plugin connection asks the person; a connected agent within its grant runs now.
-    presence: "person-if-the-change-needs-it",
   },
   "plugins.connection.set": {
     family: "plugins",
@@ -1229,7 +1189,6 @@ export const commandTable: CommandTable = {
     governs: (command) => resource("plugin", command.pluginId),
     effect: "database",
     // Creating or widening an unparented plugin connection asks the person; narrowing, removing, or a connected agent within its grant never.
-    presence: "person-if-the-change-needs-it",
   },
   "plugins.install": {
     family: "plugins",
@@ -1367,8 +1326,7 @@ export const commandTable: CommandTable = {
     face: (c) => (c.access === "off" && c.accountAccess === undefined ? 0 : undefined),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
-    // Raising it (`pluginAgentAccessWidened`, under the setting's row lock) asks; lowering never.
-    presence: "if-the-change-needs-it",
+    requiresHumanApproval: true,
   },
   "plugins.account.create": {
     family: "plugins",
@@ -1566,7 +1524,7 @@ export const commandTable: CommandTable = {
     governsKinds: ["chat-account"],
     governs: (c) => resource("chat-account", c.accountId),
     // A chat is a new connection with its own grant, made on its consent: it always asks.
-    presence: true,
+    requiresHumanApproval: true,
   },
   "channel.me.link": {
     family: "chats",
@@ -1705,7 +1663,7 @@ export const commandTable: CommandTable = {
   "device.exit.enable": {
     family: "devices",
     scope: "home",
-    presence: true,
+    requiresHumanApproval: true,
     faces: one("identity"),
     governsKinds: ["device"],
     governs: (c) => resource("device", c.deviceId),
@@ -1713,7 +1671,7 @@ export const commandTable: CommandTable = {
   "device.exit.disable": {
     family: "devices",
     scope: "home",
-    presence: true,
+    requiresHumanApproval: true,
     faces: one("identity", { personOnly: true }),
     governsKinds: ["device"],
     governs: (c) => resource("device", c.deviceId),
@@ -1721,7 +1679,7 @@ export const commandTable: CommandTable = {
   "browser.exit.set": {
     family: "browser",
     scope: "home",
-    presence: true,
+    requiresHumanApproval: true,
     faces: one("identity"),
     governsKinds: ["home", "device"],
     governs: (c) =>

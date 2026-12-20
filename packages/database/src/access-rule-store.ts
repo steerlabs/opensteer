@@ -59,11 +59,10 @@ export interface DeviceAccessEffects {
 export interface AccessWriter {
   readonly ownerUserId: UserId;
   readonly identity: CommandIdentity;
-  readonly widens?: ((tx: Tx) => Promise<void>) | undefined;
 }
 
 const rank = { refuse: 0, selected: 1, ask: 2, allow: 3 };
-export function policyWidens(before: StoredDevicePolicy, after: StoredDevicePolicy) {
+function policyWidens(before: StoredDevicePolicy, after: StoredDevicePolicy) {
   const a = deviceRules(before),
     b = deviceRules(after);
   return (
@@ -270,7 +269,6 @@ export async function setAccessRule(
           thingWidens(before, policy, device.platform, row, savedThingEdit(row, reset)),
         );
       await identity.face?.(tx, { face: wider ? "approve" : "narrow" });
-      if (wider) await writer.widens?.(tx);
       const saved = await compileDeviceAccess(tx, deviceId, {
         policy,
         edits,
@@ -346,7 +344,6 @@ export async function editComputerGrant(tx: Tx, input: CreateIntegrationGrantInp
       message: "The selected integration connection is unavailable",
     });
   if (input.access !== row.computerAccess) {
-    if (input.access === "read-write") await input.widens?.(tx);
     await compileDeviceAccess(tx, named.deviceId, {
       edits: [{ ...savedThingEdit(row), access: input.access }],
     });

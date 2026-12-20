@@ -7,8 +7,7 @@ import {
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
-import type { DatabaseSchema, OpensteerStore } from "@opensteer/database";
-import type { Kysely } from "kysely";
+import type { OpensteerStore } from "@opensteer/database";
 import type { AdministrationDependencies } from "./administration-service.js";
 import type { HostAuthenticator } from "../identity/auth.js";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
@@ -171,7 +170,6 @@ export async function signOutDeviceSession(
   owner: UserId,
   sessionId: import("@opensteer/core").AuthSessionId,
   afterResponse?: (effect: () => void) => void,
-  removesDevice?: (deviceId: DeviceId, tx?: Kysely<DatabaseSchema>) => Promise<void>,
 ) {
   return deviceMembershipTurn(dependencies.store, async () => {
     const binding = await dependencies.store.database
@@ -184,7 +182,6 @@ export async function signOutDeviceSession(
       dependencies.store.revokeDeviceSession({
         sessionId,
         userId: owner,
-        ...(removesDevice ? { removesDevice } : {}),
       });
     const runnerId = binding?.deviceId
       ? await dependencies.store.getDeviceSelfRunnerId(binding.deviceId)

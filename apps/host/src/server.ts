@@ -298,7 +298,6 @@ import { createChannelRpcHandlers } from "./channels/channel-handlers.js";
 import type { ChannelService } from "./channels/channel-service.js";
 import type { PlaceContextService } from "./computer-use/place-context-service.js";
 import { HostAuthenticator } from "./identity/auth.js";
-import { createPresenceCheck, presenceFor } from "./commands/presence.js";
 import { registerPersonalRemoteExecutor } from "./access/personal-remote-administration-routes.js";
 import type { PersonalTelemetryRelay } from "./access/personal-telemetry.js";
 import {
@@ -1138,10 +1137,7 @@ export async function createHostServer(
   });
   if (dependencies.pluginOAuth)
     registerPluginOAuthRoutes(app, dependencies.pluginOAuth, dependencies.authenticator);
-  /** The one presence check: the command door's, and any route that acts like a command. */
-  const presence = createPresenceCheck(dependencies.store.database);
   const deviceRpcOptions: DeviceRpcOptions = {
-    presence,
     pluginsChanged: (viewers) => {
       if (viewers.length)
         dependencies.realtime.sendToUsers(viewers, { type: "host.plugins-changed" });
@@ -1233,7 +1229,6 @@ export async function createHostServer(
           !(standing === "moving" && (row?.change as { step?: string } | null)?.step === "waiting")
         );
       },
-      presence,
       dependencies.exportArchive,
     );
   if (dependencies.transferArchive)
@@ -2381,8 +2376,6 @@ export async function createHostServer(
       readonly userId: UserId;
       readonly sessionId: AuthSessionId | null;
       readonly afterResponse?: ((effect: () => void) => void) | undefined;
-      readonly session?: AuthenticatedSession;
-      readonly context?: HostApiServerContext;
     },
     command: OwnerCoreCommand,
   ): Promise<HostApiCommandOutput> => {
@@ -2755,19 +2748,6 @@ export async function createHostServer(
             ...("requestReview" in command && command.requestReview
               ? { requestReview: command.requestReview }
               : {}),
-            // Turning on something agents may use needs the person present; narrowing never does.
-            ...(owner.session && owner.context
-              ? {
-                  widens: (tx) =>
-                    presence.require({
-                      session: owner.session!,
-                      name: command.type,
-                      input: command as unknown as Readonly<Record<string, unknown>>,
-                      request: owner.context!,
-                      ...(tx ? { database: tx } : {}),
-                    }),
-                }
-              : {}),
           });
           if (result.outcome === "updated" && result.effects)
             await applyDeviceAccessEffects(userId, deviceId, runnerId, result.effects);
@@ -2809,24 +2789,7 @@ export async function createHostServer(
         return { type: command.type, operation };
       }
       case "session.revoke":
-        // Signing another device out removes it: the presence rule `machine.revoke` has.
-        await signOutDeviceSession(
-          dependencies,
-          userId,
-          command.sessionId,
-          owner.afterResponse,
-          owner.session && owner.context
-            ? (deviceId, tx) =>
-                presence.require({
-                  session: owner.session!,
-                  name: command.type,
-                  input: command as unknown as Readonly<Record<string, unknown>>,
-                  request: owner.context!,
-                  unlessOwnDevice: deviceId,
-                  ...(tx ? { database: tx } : {}),
-                })
-            : undefined,
-        );
+        await signOutDeviceSession(dependencies, userId, command.sessionId, owner.afterResponse);
         return { type: command.type };
       case "runner.enrollment.retire": {
         // Only the enrollment's own owner reaches it; anyone else is told it
@@ -2908,7 +2871,6 @@ export async function createHostServer(
         command,
         context,
         dependencies.connectionEffects,
-        presence,
       );
       if (command.type === "connection.authorize" && command.decision.kind !== "deny") {
         dependencies.personalTelemetry?.emit({
@@ -2934,14 +2896,13 @@ export async function createHostServer(
           userId,
           sessionId: session.id,
           ...(readmit ? { readmit } : {}),
-          widens: presenceFor(presence, session, command, context),
         },
         command,
         context.afterResponse,
       );
     if (isOwnerCoreCommand(command))
       return ownerCoreCommand(
-        { userId, sessionId: session.id, afterResponse: context.afterResponse, session, context },
+        { userId, sessionId: session.id, afterResponse: context.afterResponse },
         command,
       );
     switch (command.type) {
@@ -3227,14 +3188,7 @@ export async function createHostServer(
                 return;
               }
               case "integration.access": {
-                // Allowing makes or raises a standing grant of an app's data: the person present
-                // confirms it, asked under the grant's lock only when it is new or raised, as the
-                // direct edit (`integration.grant.create`) asks. Declining, or installing the app
-                // or choosing its server first, never asks.
-                const result = await dependencies.integrations.access.resolve({
-                  ...input,
-                  widens: presenceFor(presence, session, command, context),
-                });
+                const result = await dependencies.integrations.access.resolve(input);
                 if (result.request.status === "fulfilled")
                   dependencies.integrations.continuations.notify();
                 return;
@@ -3727,7 +3681,6 @@ export async function createHostServer(
       dependencies.commandRequests,
       dependencies.secretDigestKey,
       dependencies.ui,
-      presence,
       dependencies.sealedHome
         ? (command, apply) => dependencies.sealedHome!.run(command, apply)
         : undefined,

@@ -1037,10 +1037,6 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         routeOrigin: state.routeOrigin!,
         // A browser's session lasts only as long as the website sign-in its grant came from.
         ...(claims.clientSurface === "browser" ? { accountGrantId: claims.jti } : {}),
-        // When the person last signed in, as the Account signed it: a recent one is presence.
-        ...(claims.signedInAt !== undefined
-          ? { signedInAt: new Date(claims.signedInAt * 1_000) }
-          : {}),
         userAgent: input.userAgent,
       });
     });

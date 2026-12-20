@@ -990,8 +990,6 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
     let closeHost: (() => Promise<unknown>) | undefined;
     try {
       const { world } = s;
-      // The person at their screen, signed in moments ago: turning Apps back on widens what
-      // agents may use, so it needs them present.
       const sessionId = createId("authSession");
       const sessionExpiresAt = new Date(Date.now() + 60_000);
       await database
@@ -1004,7 +1002,6 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
           absoluteExpiresAt: sessionExpiresAt,
           memberGeneration: "1",
           deviceLabel: "Owner device",
-          signedInAt: new Date(),
         })
         .execute();
       const host = await createHostServer(

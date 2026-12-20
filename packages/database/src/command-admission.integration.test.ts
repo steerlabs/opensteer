@@ -74,13 +74,12 @@ const connectScreen = new Set<CommandType>([
   "plugin.authorization.return",
   "plugin.authorization.cancel",
 ]);
-/**
- * What every agent asks about even at Full access: the person's name and pairing a phone's screen
- * are their identity. The administration service once refused two more, idle compaction (a
- * preference) and detaching a phone's screen (a narrowing); the command rule alone decides now,
- * and both run.
- */
-const refusedToEveryAgent = new Set<CommandType>(["viewer.name.update", "iphone.screen.attach"]);
+/** These administration commands require human approval even at Full access. */
+const refusedToEveryAgent = new Set<CommandType>([
+  "viewer.name.update",
+  "iphone.screen.attach",
+  "machine.revoke",
+]);
 
 /** A real profile of the fixture's person, made in each test's setup. */
 let profileId = createId("browserProfile");
@@ -242,14 +241,17 @@ describeStore("one admission for Home commands", (it) => {
       ).answer;
     const run = `run:${f.run.id}`;
     const namedBySelected = (type: CommandType) => type === "browser.profile.rename";
-    // Full access, and for a connection's work `everything`; minus the identity rows.
-    const allowedBefore = (type: CommandType) => !refusedToEveryAgent.has(type);
+    // Full access, and for a connection's work `everything`; except where human approval is required.
+    const allowedDirectly = (type: CommandType) => !refusedToEveryAgent.has(type);
     for (const type of administrationTypes) {
-      expect([type, await answer(run, type)]).toEqual([type, allowedBefore(type) ? "now" : "ask"]);
+      expect([type, await answer(run, type)]).toEqual([
+        type,
+        allowedDirectly(type) ? "now" : "ask",
+      ]);
       // A chat account is another connection: not there for any connected agent (X13).
       expect([type, await answer(`connection:${everything.id}`, type)]).toEqual([
         type,
-        otherConnection(type) ? "not_found" : allowedBefore(type) ? "now" : "ask",
+        otherConnection(type) ? "not_found" : allowedDirectly(type) ? "now" : "ask",
       ]);
       expect([type, await answer(`connection:${supervised.id}`, type)]).not.toContainEqual("now");
       // A selected grant changes only what it names: here its one profile, renamed now.
@@ -262,7 +264,7 @@ describeStore("one admission for Home commands", (it) => {
     for (const type of administrationTypes)
       expect([type, await answer(run, type)]).toEqual([
         type,
-        otherConnection(type) ? "not_found" : allowedBefore(type) ? "now" : "ask",
+        otherConnection(type) ? "not_found" : allowedDirectly(type) ? "now" : "ask",
       ]);
     await workFor(selected.id);
     for (const type of administrationTypes)
@@ -1133,6 +1135,7 @@ describeStore("one admission for Home commands", (it) => {
         .execute();
     await recordEnabler(pluginId, publisher.id);
     const alwaysAsk = new Set<CommandType>([
+      "plugins.access.set",
       "plugins.share.grant",
       "plugins.server.secrets.set",
       "plugins.account.link",
@@ -1153,11 +1156,7 @@ describeStore("one admission for Home commands", (it) => {
               : sample.type === "plugins.publish" || "pluginId" in sample
                 ? { ...sample, pluginId }
                 : sample;
-      const answer = connectScreen.has(type)
-        ? "not_found"
-        : alwaysAsk.has(type) || (command.type === "plugins.access.set" && command.access === "all")
-          ? "ask"
-          : "now";
+      const answer = connectScreen.has(type) ? "not_found" : alwaysAsk.has(type) ? "ask" : "now";
       commands.push({ command, answer });
     }
     const key = () => ({ idempotencyKey: randomUUID() });
@@ -1180,7 +1179,7 @@ describeStore("one admission for Home commands", (it) => {
         answer: "now",
       },
       { command: { type: "plugins.access.set", pluginId, access: "all", ...key() }, answer: "ask" },
-      { command: { type: "plugins.access.set", pluginId, access: "off", ...key() }, answer: "now" },
+      { command: { type: "plugins.access.set", pluginId, access: "off", ...key() }, answer: "ask" },
       {
         command: { type: "plugins.connection.set", pluginId, connection: null, ...key() },
         answer: "now",

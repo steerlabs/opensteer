@@ -67,15 +67,22 @@ final class SnapshotTests: BrokerTestCase {
 
   /// The Dock and Command-Tab are how the person gets back from exporting, so the
   /// window is a real app only while it is open. Here because it orders a window in.
-  func testTheWindowIsAnAppOnlyWhileOpen() throws {
+  func testOpeningTheWindowLoadsSavedItemsAndClosingClearsThem() async throws {
+    try await harness.ready(items: [Fixtures.login()])
     NSApplication.shared.setActivationPolicy(.accessory)
     let model = PasswordsWindowModel(
       broker: broker, activityLog: harness.activity, runner: ImportRunner(worker: builtWorker))
     let windows = PasswordsWindowController(model: model)
-    windows.openPasswordsWindow()
-    XCTAssertEqual(NSApplication.shared.activationPolicy(), .regular)
-    model.leave()
-    XCTAssertEqual(NSApplication.shared.activationPolicy(), .accessory)
+    broker.windows = windows
+    defer { windows.closePasswordsWindow() }
+    for _ in 0..<2 {
+      windows.openPasswordsWindow()
+      XCTAssertEqual(NSApplication.shared.activationPolicy(), .regular)
+      try await harness.eventually("saved logins appear on open") { model.visibleLogins.count == 1 }
+      model.leave()
+      XCTAssertTrue(model.visibleLogins.isEmpty)
+      XCTAssertEqual(NSApplication.shared.activationPolicy(), .accessory)
+    }
   }
 
   func testWindowStates() async throws {
@@ -84,6 +91,7 @@ final class SnapshotTests: BrokerTestCase {
       broker: broker, activityLog: harness.activity, runner: ImportRunner(worker: builtWorker))
     try render(PasswordsWindowView(model: model), "window-1-set-up", size: size)
     await model.setUp()
+    await model.loadPasswords()
     try render(PasswordsWindowView(model: model), "window-2-add-passwords", size: size)
     await model.setAgentSignIns(false)
     try render(PasswordsWindowView(model: model), "window-2a-add-passwords-off", size: size)
@@ -118,9 +126,8 @@ final class SnapshotTests: BrokerTestCase {
     _ = try await desktop.call("signin.cancel", Fixtures.transaction(refused))
     await harness.activity.flush()
     await model.loadActivity()
-    try render(PasswordsWindowView(model: model), "window-3-ready-hidden", size: size)
-    await model.showPasswords()
-    try render(PasswordsWindowView(model: model), "window-4-ready-shown", size: size)
+    await model.loadPasswords()
+    try render(PasswordsWindowView(model: model), "window-4-ready", size: size)
 
     model.startImport()
     let flow = try XCTUnwrap(model.importFlow)
