@@ -71,7 +71,7 @@ import { sql, type Kysely, type RawBuilder } from "kysely";
 import type { BridgeSenders, DatabaseSchema, ThreadRow } from "./schema.js";
 import { connectionState, liveMcpParent } from "./connection-liveness.js";
 import { integrationConnectionGrantTarget } from "./agent-grant-targets.js";
-import { withDatabaseTransaction } from "./connection.js";
+import { executePrepared, withDatabaseTransaction } from "./connection.js";
 import { HomeWorkWaiting, mainComputerStanding, readMainComputer } from "./main-computer-store.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
 import { assertBridgeChatSender, type BridgeSenderContext } from "./bridge-admission.js";
@@ -700,7 +700,11 @@ async function readConnectionStanding(
     )
     .where("agentConnections.id", "=", agentConnectionId)
     .where("agentConnections.userId", "=", ownerUserId);
-  const row = await (lock ? query.forShare("agentConnections") : query).executeTakeFirst();
+  // Read many times in one call of an agent, and large: parsing and planning it costs several
+  // times what running it does.
+  const {
+    rows: [row],
+  } = await executePrepared(database, lock ? query.forShare("agentConnections") : query);
   if (!row) return undefined;
   const {
     connectionState: state,

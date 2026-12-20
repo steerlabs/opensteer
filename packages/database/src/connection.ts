@@ -4,10 +4,16 @@ import {
   CompiledQuery,
   Kysely,
   PostgresDialect,
+  type Compilable,
   type ControlConnectionProvider,
   type IsolationLevel,
+  type PostgresCursor,
+  type PostgresPoolClient,
+  type PostgresQueryResult,
+  type QueryResult,
   type Transaction,
 } from "kysely";
+import { createHash } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client, Pool, type PoolClient } from "pg";
@@ -30,6 +36,68 @@ interface DatabaseConnectionOptions {
 
 const databaseHolders = new WeakMap<object, () => string>();
 const databasePools = new WeakMap<object, Pool>();
+
+/** The name each statement of `executePrepared` is sent under, by its text. */
+const preparedNames = new Map<string, string>();
+
+/**
+ * Runs a statement as a named prepared statement: PostgreSQL parses it once on each server
+ * connection, and every run after that only binds its values. It reads the same rows under the
+ * same snapshot as any other statement; nothing of an answer is kept.
+ *
+ * For a large statement with a fixed text. Each text stays known to this process, and prepared on
+ * each connection that sent it, so a text that varies with its data must not come here.
+ *
+ * The driver keeps the names each of its server connections has accepted, so a new connection
+ * parses the statement again before its first run. The plan is PostgreSQL's own choice
+ * (`plan_cache_mode = auto`): a plan for the values given on the first five runs, then one plan
+ * for any values unless its estimated cost is higher. Both are planned again after the tables'
+ * statistics or definitions change.
+ */
+export function executePrepared<Schema, Row>(
+  database: Kysely<Schema>,
+  statement: Compilable<Row>,
+): Promise<QueryResult<Row>> {
+  const query = statement.compile();
+  // Named by its text: one name never stands for two statements.
+  if (!preparedNames.has(query.sql))
+    preparedNames.set(
+      query.sql,
+      `prepared_${createHash("sha256").update(query.sql).digest("hex")}`.slice(0, 63),
+    );
+  return database.executeQuery(query);
+}
+
+/** A pool's client as Kysely uses it: Kysely has no named statements, so the name is given here. */
+class NamingClient implements PostgresPoolClient {
+  readonly processID?: number;
+  readonly #client: PoolClient;
+
+  constructor(client: PoolClient) {
+    this.#client = client;
+    // The server process, known once connected: without it Kysely asks the server for it.
+    if ("processID" in client && typeof client.processID === "number")
+      this.processID = client.processID;
+  }
+
+  query<R>(sql: string, parameters: ReadonlyArray<unknown>): Promise<PostgresQueryResult<R>>;
+  query<R>(cursor: PostgresCursor<R>): PostgresCursor<R>;
+  query(
+    statement: string | PostgresCursor<unknown>,
+    parameters: ReadonlyArray<unknown> = [],
+  ): unknown {
+    if (typeof statement !== "string") throw new Error("This database has no cursors");
+    const name = preparedNames.get(statement);
+    const values = [...parameters];
+    return name
+      ? this.#client.query({ name, text: statement, values })
+      : this.#client.query(statement, values);
+  }
+
+  release() {
+    this.#client.release();
+  }
+}
 
 class DrainingPostgresDialect extends PostgresDialect {
   override createDriver() {
@@ -96,6 +164,8 @@ export function createDatabase<Schema = DatabaseSchema>(
 
   const holders = new Map<object, { origin: Error; started: number; state: string }>();
   const clients = new Map<PoolClient, object>();
+  // Kysely knows a connection by its client, so each client keeps one.
+  const namingClients = new WeakMap<PoolClient, NamingClient>();
   const forget = (client: PoolClient) => {
     const token = clients.get(client);
     if (token) holders.delete(token);
@@ -181,7 +251,9 @@ export function createDatabase<Schema = DatabaseSchema>(
             const client = await pool.connect();
             holder.state = "checked out";
             clients.set(client, token);
-            return client;
+            const naming = namingClients.get(client) ?? new NamingClient(client);
+            namingClients.set(client, naming);
+            return naming;
           } catch (error) {
             holders.delete(token);
             throw error;
