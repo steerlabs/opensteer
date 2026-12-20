@@ -832,10 +832,14 @@ describe("Opensteer MCP spine", () => {
       condition ? add(query) : query,
     );
     const read = vi.fn(async () => state.standing);
-    query.executeTakeFirst = read;
+    query.compile = vi.fn(() => ({ sql: "standing", parameters: [] }));
+    const executeQuery = vi.fn(async () => {
+      const row = await read();
+      return { rows: row ? [row] : [] };
+    });
     // No operation of these calls was handed off.
     query.execute = vi.fn(async () => []);
-    return { state, read, database: { selectFrom: vi.fn(() => query) } };
+    return { state, read, database: { selectFrom: vi.fn(() => query), executeQuery } };
   }
   /**
    * A database where the fixture's connection stands live, as every call it makes reads first,
@@ -845,6 +849,7 @@ describe("Opensteer MCP spine", () => {
     const standing = standingDatabase();
     standing.state.standing = liveStanding(f.callers.get("connection")!.accessMode, 1);
     return {
+      executeQuery: standing.database.executeQuery,
       selectFrom: vi.fn((table: string) =>
         table === "agentConnections" ? standing.database.selectFrom() : query,
       ),
