@@ -17,7 +17,7 @@ import {
   type BrowserProfileId,
   type UserId,
 } from "@opensteer/core";
-import { PluginAgentStore, type OpensteerStore } from "@opensteer/database";
+import { AgentConnectionStore, PluginAgentStore, type OpensteerStore } from "@opensteer/database";
 import { machineAccessPolicyDefault } from "@opensteer/protocol";
 import { AgentWorkService } from "../agent-work/agent-work-service.js";
 import { requireDeviceAccess } from "../administration/device-access.js";
@@ -30,6 +30,7 @@ import { createIntegrationId } from "@opensteer/integration-core";
 import { describeStore, enrollTestRunner } from "@opensteer/database/test-support/store";
 import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
+import { Client } from "pg";
 import { expect, vi } from "vitest";
 import {
   AdministrationService,
@@ -1250,5 +1251,50 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     expect(names(listed, ["app_hidden", "hidden plugin", hiddenServer, "Hidden server"])).toEqual(
       [],
     );
+  });
+
+  it("asks whether the connection is live on every listing, as a prepared statement", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture("listing-liveness");
+    const grant: AgentGrant = {
+      scope: "selected",
+      tasks: false,
+      resources: [
+        { kind: "plugin", target: { kind: "installed", pluginId: "shown" }, access: "read" },
+      ],
+    };
+    const agent = await connection(storeFixture.store, await serveMcp(storeFixture), {
+      userId: f.userId,
+      accessMode: "full-access",
+      grant,
+    });
+    const authority = new PluginAuthority({
+      store: storeFixture.store as OpensteerStore,
+      settings: new PluginAgentStore(storeFixture.database),
+      owner: async () => f.userId,
+    });
+    const caller = selectedCaller(f.userId, agent.id, grant);
+    await authority.scoped(caller, async () => {
+      const list = () => authority.authorize({ ...authority.admit(caller), operation: "listApps" });
+      const sent = vi.spyOn(Client.prototype, "query");
+      try {
+        for (let ask = 0; ask < 3; ask++) expect(await list()).toMatchObject({ allowed: true });
+        const asked = (sent.mock.calls as unknown[][])
+          .map(([query]) => (typeof query === "string" ? { text: query } : query))
+          .filter((query) =>
+            (query as { text: string }).text.startsWith('select "id" from "agent_connections"'),
+          );
+        expect(asked).toEqual(
+          Array.from({ length: 3 }, () =>
+            expect.objectContaining({ name: expect.stringMatching(/^prepared_/) }),
+          ),
+        );
+      } finally {
+        sent.mockRestore();
+      }
+      await new AgentConnectionStore(storeFixture.database).revoke(f.userId, agent.id);
+      expect(await list()).toEqual({ allowed: false });
+    });
   });
 });
