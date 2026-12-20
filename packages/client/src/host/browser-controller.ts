@@ -39,10 +39,12 @@ export function browserCapabilities(placement?: BrowserPlacementSummary): Browse
   }
 }
 
-interface LocalDevice {
+export interface LocalDevice {
   readonly platform: "phone" | "desktop";
   readonly computerId: string;
   readonly runnerId: string;
+  /** Profile IDs whose native store is ready on this device right now. */
+  readonly localProfileIds: ReadonlySet<string>;
 }
 interface NativePresentation {
   readonly surfaceId: string;
@@ -118,7 +120,8 @@ function localBrowser(client: HostClient): BrowserController {
         const profile = client
           .getSnapshot()
           .browserProfiles.find((entry) => entry.id === target.profileId);
-        if (profile?.homeRunnerId !== here.runnerId) return null;
+        if (profile?.homeRunnerId !== here.runnerId || !here.localProfileIds.has(profile.id))
+          return null;
         return launch(profile);
       }
       if (

@@ -31,7 +31,16 @@ it("gives a new tab this phone's own profile, then its Guest, and the main compu
   const own = await host();
   const mine = newTabChoice(own.client, browsing)!;
   expect(mine.identity).toEqual({ kind: "profile", profileId: own.profile("Shopping").id });
-  expect(opensHere(mine, browsing, own.shown.browserProfiles)).toBe(true);
+  // Unprovisioned on-device -> selected online, but opens via Host rather than synchronously here.
+  expect(opensHere(mine, browsing, own.shown.browserProfiles)).toBe(false);
+  // Once provisioned in the phone's local runtime -> opens synchronously here.
+  expect(
+    opensHere(
+      mine,
+      { ...browsing, localProfileIds: new Set([own.profile("Shopping").id]) },
+      own.shown.browserProfiles,
+    ),
+  ).toBe(true);
 
   const bare = await host({ ownProfile: false });
   const guest = newTabChoice(bare.client, browsing)!;

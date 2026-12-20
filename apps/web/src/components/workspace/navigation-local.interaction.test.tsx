@@ -40,12 +40,59 @@ import {
   until,
 } from "./workspace.interaction.test-support.js";
 
-function nativeBridge() {
+function nativeBridge(initialLocalProfiles?: {
+  readonly deploymentId: string | null;
+  readonly runnerId: string | null;
+  readonly profileIds: readonly string[];
+}) {
   const sessionId = BrowserSessionIdSchema.parse(`bsn_${crypto.randomUUID()}`);
   const presentationId = DesktopBrowserPresentationIdSchema.parse(crypto.randomUUID());
   const listeners = new Set<(event: DesktopBrowserPresentationEvent) => void>();
+  let localProfilesState =
+    initialLocalProfiles?.deploymentId && initialLocalProfiles.runnerId
+      ? {
+          deploymentId: initialLocalProfiles.deploymentId,
+          runnerId: initialLocalProfiles.runnerId,
+          profileIds: [...initialLocalProfiles.profileIds],
+        }
+      : null;
+  const emitLocalProfiles = (next: {
+    readonly deploymentId: string | null;
+    readonly runnerId: string | null;
+    readonly profileIds: readonly string[];
+  }) => {
+    localProfilesState =
+      next.deploymentId && next.runnerId
+        ? {
+            deploymentId: next.deploymentId,
+            runnerId: next.runnerId,
+            profileIds: [...next.profileIds],
+          }
+        : null;
+    for (const listener of listeners) {
+      listener({
+        type: "local-profiles",
+        deploymentId: next.deploymentId as never,
+        runnerId: next.runnerId as never,
+        profileIds: [...next.profileIds] as never,
+      });
+    }
+  };
   const bridge = {
     isLocal: vi.fn(async () => true),
+    ...(initialLocalProfiles
+      ? {
+          localProfiles: vi.fn(async () =>
+            localProfilesState
+              ? ({
+                  deploymentId: localProfilesState.deploymentId,
+                  runnerId: localProfilesState.runnerId,
+                  profileIds: [...localProfilesState.profileIds],
+                } as never)
+              : { deploymentId: null, runnerId: null, profileIds: [] },
+          ),
+        }
+      : {}),
     update: vi.fn<DesktopBrowserPresentationBridge["update"]>(async () => ({
       revision: 0,
       sessionId,
@@ -63,7 +110,7 @@ function nativeBridge() {
     releaseOverlay: vi.fn(async () => undefined),
     focusPage: vi.fn(async () => undefined),
   };
-  return { sessionId, presentationId, listeners, bridge };
+  return { sessionId, presentationId, listeners, bridge, emitLocalProfiles };
 }
 
 it.each(["profile", "guest"])(
@@ -71,7 +118,18 @@ it.each(["profile", "guest"])(
   async (identity) => {
     localStorage.setItem("opensteer.sidebar-collapsed", "true");
     await mount("/");
-    const { sessionId, listeners, bridge } = nativeBridge();
+    const snapshot = client.getSnapshot();
+    const profile = snapshot.browserProfiles.find((entry) => entry.homeRunnerId)!;
+    const machine = snapshot.machines.find((entry) => entry.selfRunnerId === profile.homeRunnerId)!;
+    const { sessionId, listeners, bridge, emitLocalProfiles } = nativeBridge(
+      identity === "profile"
+        ? {
+            deploymentId: snapshot.deploymentId,
+            runnerId: profile.homeRunnerId!,
+            profileIds: [profile.id],
+          }
+        : undefined,
+    );
     vi.stubGlobal("opensteerDesktop", {
       browserPresentation: bridge,
       setBadgeCount: async () => undefined,
@@ -79,9 +137,6 @@ it.each(["profile", "guest"])(
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
       new DOMRect(0, 0, 800, 600),
     );
-    const snapshot = client.getSnapshot();
-    const profile = snapshot.browserProfiles.find((entry) => entry.homeRunnerId)!;
-    const machine = snapshot.machines.find((entry) => entry.selfRunnerId === profile.homeRunnerId)!;
     const url = "https://instant.test/";
     const target = TabTargetSchema.parse(
       identity === "guest"
@@ -97,6 +152,16 @@ it.each(["profile", "guest"])(
     const open = vi.spyOn(client, "openTab");
     const sync = vi.spyOn(client, "syncLocalTabs");
     expect(beginLocalPage(client, target, "elsewhere")).toBeNull();
+    if (identity === "profile") {
+      await act(async () => {
+        beginLocalPage(client, target, machine.id);
+        emitLocalProfiles({
+          deploymentId: snapshot.deploymentId,
+          runnerId: profile.homeRunnerId!,
+          profileIds: [profile.id],
+        });
+      });
+    }
     expect(bridge.update).not.toHaveBeenCalled();
     let tabId!: TabId;
     await act(async () => {
@@ -172,7 +237,18 @@ it.each(["guest", "profile"])(
   "projects %s popups offline, follows only foreground tabs and syncs their live IDs",
   async (kind) => {
     await mount("/");
-    const { bridge, listeners } = nativeBridge();
+    const snapshot = client.getSnapshot();
+    const profile = snapshot.browserProfiles.find((entry) => entry.homeRunnerId)!;
+    const machine = snapshot.machines.find((entry) => entry.selfRunnerId === profile.homeRunnerId)!;
+    const { bridge, listeners, emitLocalProfiles } = nativeBridge(
+      kind === "profile"
+        ? {
+            deploymentId: snapshot.deploymentId,
+            runnerId: profile.homeRunnerId!,
+            profileIds: [profile.id],
+          }
+        : undefined,
+    );
     vi.stubGlobal("opensteerDesktop", {
       browserPresentation: bridge,
       setBadgeCount: async () => {},
@@ -180,9 +256,6 @@ it.each(["guest", "profile"])(
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
       new DOMRect(0, 0, 800, 600),
     );
-    const snapshot = client.getSnapshot();
-    const profile = snapshot.browserProfiles.find((entry) => entry.homeRunnerId)!;
-    const machine = snapshot.machines.find((entry) => entry.selfRunnerId === profile.homeRunnerId)!;
     const get = vi
       .spyOn(client, "getSnapshot")
       .mockReturnValue({ ...snapshot, connection: "offline" });
@@ -195,6 +268,14 @@ it.each(["guest", "profile"])(
     });
     let openerTabId!: TabId;
     await act(async () => {
+      if (kind === "profile") {
+        beginLocalPage(client, target, machine.id);
+        emitLocalProfiles({
+          deploymentId: snapshot.deploymentId,
+          runnerId: profile.homeRunnerId!,
+          profileIds: [profile.id],
+        });
+      }
       openerTabId = beginLocalPage(client, target, machine.id)!;
       await goTo!("/?panel=browser&tab=" + openerTabId);
     });
@@ -262,10 +343,14 @@ it.each(["guest", "profile"])(
   },
 );
 
-async function mountDesktop(hosting = false) {
-  const native = nativeBridge();
+async function mountDesktop(hosting = false, readyProfileIds?: readonly string[]) {
   const deploymentId = "dep_00000000-0000-4000-8000-000000000001";
   const runnerId = "rnr_88888888-8888-4888-8888-888888888888";
+  const native = nativeBridge({
+    deploymentId,
+    runnerId,
+    profileIds: readyProfileIds ?? [],
+  });
   type Shell = NonNullable<NonNullable<Parameters<typeof mount>[1]>["shell"]>;
   let command: ((event: DesktopPersonalTabCommand) => void) | undefined;
   const desktopBridge = {
@@ -313,6 +398,23 @@ async function mountDesktop(hosting = false) {
       desktopDeployment,
       ...(hosting ? { deploymentAccess: hostedDeploymentAccess(deploymentId) } : {}),
     },
+  });
+  const hostingRunnerId = hosting
+    ? (client.getSnapshot().browserProfiles.find((entry) => entry.name === "Personal")
+        ?.homeRunnerId ?? runnerId)
+    : runnerId;
+  const defaultReady =
+    readyProfileIds ??
+    client
+      .getSnapshot()
+      .browserProfiles.filter((entry) => entry.homeRunnerId === hostingRunnerId)
+      .map((entry) => entry.id);
+  await act(async () => {
+    native.emitLocalProfiles({
+      deploymentId,
+      runnerId: hostingRunnerId,
+      profileIds: defaultReady,
+    });
   });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
     new DOMRect(0, 0, 800, 600),
@@ -946,7 +1048,11 @@ it("captures and uploads a preview when a local saved Desktop tab settles or lea
   const snapshot = client.getSnapshot();
   const profile = snapshot.browserProfiles.find((entry) => entry.homeRunnerId)!;
   const machine = snapshot.machines.find((entry) => entry.selfRunnerId === profile.homeRunnerId)!;
-  const { sessionId, listeners, bridge } = nativeBridge();
+  const { sessionId, listeners, bridge, emitLocalProfiles } = nativeBridge({
+    deploymentId: snapshot.deploymentId,
+    runnerId: profile.homeRunnerId!,
+    profileIds: [profile.id],
+  });
   bridge.update = vi.fn<NonNullable<DesktopBrowserPresentationBridge["update"]>>(async (input) => {
     if ("localPage" in input && input.localPage.type === "open") {
       return { revision: 0, sessionId };
@@ -990,6 +1096,12 @@ it("captures and uploads a preview when a local saved Desktop tab settles or lea
   let savedId!: TabId;
   let guestId!: TabId;
   await act(async () => {
+    beginLocalPage(client, savedTarget, machine.id);
+    emitLocalProfiles({
+      deploymentId: snapshot.deploymentId,
+      runnerId: profile.homeRunnerId!,
+      profileIds: [profile.id],
+    });
     savedId = beginLocalPage(client, savedTarget, machine.id)!;
     guestId = beginLocalPage(client, guestTarget, machine.id)!;
     await Promise.all([localOpening(client, savedId)!.ready, localOpening(client, guestId)!.ready]);
@@ -1108,10 +1220,17 @@ it("captures and uploads a preview when a local saved Desktop tab settles or lea
 });
 
 it("keeps a pinned page's tab when the page closes itself, and closes it when the person does", async () => {
-  const { bridge, listeners, sessionId, send } = await mountDesktop();
+  const { bridge, listeners, sessionId, send, emitLocalProfiles } = await mountDesktop();
   const snapshot = client.getSnapshot();
   const profile = snapshot.browserProfiles.find((entry) => entry.homeRunnerId)!;
   const machine = snapshot.machines.find((entry) => entry.selfRunnerId === profile.homeRunnerId)!;
+  await act(async () => {
+    emitLocalProfiles({
+      deploymentId: snapshot.deploymentId,
+      runnerId: profile.homeRunnerId!,
+      profileIds: [profile.id],
+    });
+  });
   const sync = vi.spyOn(client, "syncLocalTabs");
   const url = "https://pinned.test/";
   const target = TabTargetSchema.parse({ kind: "page", profileId: profile.id, url });
@@ -1153,4 +1272,163 @@ it("keeps a pinned page's tab when the page closes itself, and closes it when th
   await until("The person's close never closed the pin", () =>
     expect(snapshot.tabs.strip.pinned).toEqual([kept]),
   );
+});
+
+it("routes a fresh unprovisioned local profile through Host openTab on first use, then switches to 0-RTT local open once provisioned", async () => {
+  const { bridge, send, emitLocalProfiles } = await mountDesktop(false, []);
+  const snapshot = client.getSnapshot();
+  const profile = snapshot.browserProfiles.find((entry) => entry.homeRunnerId)!;
+  const machine = snapshot.machines.find((entry) => entry.selfRunnerId === profile.homeRunnerId)!;
+  const openTab = vi.spyOn(client, "openTab");
+  const target = TabTargetSchema.parse({
+    kind: "page",
+    profileId: profile.id,
+    url: "https://google.com/",
+  });
+
+  // Before provisioning on disk: beginLocalPage refuses so Start Page routes through Host openTab().
+  expect(beginLocalPage(client, target, machine.id)).toBeNull();
+  expect(bridge.update).not.toHaveBeenCalled();
+
+  await send({ type: "new-tab" });
+  const address = element<HTMLInputElement>(".start-page__input");
+  await typeInto(address, "https://google.com");
+  await pressEnter(address);
+  await until("Unprovisioned profile did not route through Host openTab", () =>
+    expect(openTab).toHaveBeenCalledOnce(),
+  );
+  expect(bridge.update).not.toHaveBeenCalled();
+
+  // Wrong deploymentId never unlocks local open for this deployment.
+  await act(async () => {
+    emitLocalProfiles({
+      deploymentId: "dep_00000000-0000-4000-8000-000000000099",
+      runnerId: profile.homeRunnerId!,
+      profileIds: [profile.id],
+    });
+  });
+  expect(beginLocalPage(client, target, machine.id)).toBeNull();
+
+  // Once the local runtime provisions the profile and emits local-profiles, Tab #2 opens locally.
+  await act(async () => {
+    emitLocalProfiles({
+      deploymentId: snapshot.deploymentId,
+      runnerId: profile.homeRunnerId!,
+      profileIds: [profile.id],
+    });
+  });
+  let localTabId!: TabId;
+  await act(async () => {
+    localTabId = beginLocalPage(client, target, machine.id)!;
+  });
+  expect(localTabId).toMatch(/^bsf_/);
+  expect(bridge.update).toHaveBeenCalledOnce();
+  expect(openTab).toHaveBeenCalledOnce();
+
+  // If the profile is deleted or wiped, direct local open stops immediately.
+  await act(async () => {
+    emitLocalProfiles({
+      deploymentId: snapshot.deploymentId,
+      runnerId: profile.homeRunnerId!,
+      profileIds: [],
+    });
+  });
+  expect(beginLocalPage(client, target, machine.id)).toBeNull();
+  // Guest still opens locally while the matching runtime tuple is live.
+  const guestTarget = TabTargetSchema.parse({
+    kind: "page",
+    guest: true,
+    computerId: machine.id,
+    url: "https://guest-still-live.test/",
+  });
+  let guestTabId!: TabId;
+  await act(async () => {
+    guestTabId = beginLocalPage(client, guestTarget, machine.id)!;
+  });
+  expect(guestTabId).toMatch(/^bsf_/);
+
+  // Unregistering the runtime (null tuple) invalidates BOTH saved-profile AND Guest local opens.
+  await act(async () => {
+    emitLocalProfiles({
+      deploymentId: null,
+      runnerId: null,
+      profileIds: [],
+    });
+  });
+  expect(beginLocalPage(client, target, machine.id)).toBeNull();
+  expect(beginLocalPage(client, guestTarget, machine.id)).toBeNull();
+});
+
+it("defers offline Guest fallback until a matching local runtime registers, and gates deployment switches cleanly", async () => {
+  const { bridge, runnerId, send, emitLocalProfiles } = await mountDesktop(false, []);
+  const snapshot = client.getSnapshot();
+  const profile = snapshot.browserProfiles.find((entry) => entry.homeRunnerId === runnerId)!;
+  const machine = snapshot.machines.find((entry) => entry.selfRunnerId === runnerId)!;
+  const get = vi
+    .spyOn(client, "getSnapshot")
+    .mockReturnValue({ ...snapshot, connection: "offline", loadedResources: [] });
+  try {
+    // Simulate cold boot / deployment switch where main returned a null tuple before registerSource.
+    await act(async () => {
+      emitLocalProfiles({ deploymentId: null, runnerId: null, profileIds: [] });
+    });
+    await send({ type: "new-tab" });
+    const field = element<HTMLInputElement>(".start-page__input");
+    // First keystroke while local runtime is still registering does NOT latch Guest.
+    await typeInto(field, "https://offline-boot.test");
+    expect(element(".start-page__pill").textContent).not.toContain("Guest");
+
+    // Local runtime finishes registering with the provisioned profile -> latches profile, not Guest.
+    await act(async () => {
+      emitLocalProfiles({
+        deploymentId: snapshot.deploymentId,
+        runnerId: profile.homeRunnerId!,
+        profileIds: [profile.id],
+      });
+    });
+    await until("Saved profile did not latch after runtime registered", () =>
+      expect(element(".start-page__pill").textContent).toContain(profile.name),
+    );
+    await pressEnter(field);
+    await until("Provisioned profile did not open locally after cold boot", () =>
+      expect(bridge.update).toHaveBeenCalledWith({
+        localPage: expect.objectContaining({
+          type: "open",
+          profileId: profile.id,
+          url: "https://offline-boot.test/",
+        }),
+      }),
+    );
+
+    // Switching to another deployment's cached tuple blocks local opens (including Guest) until this deployment answers.
+    const guestTarget = TabTargetSchema.parse({
+      kind: "page",
+      guest: true,
+      computerId: machine.id,
+      url: "https://switch-guest.test/",
+    });
+    await act(async () => {
+      emitLocalProfiles({
+        deploymentId: "dep_00000000-0000-4000-8000-000000000099",
+        runnerId: profile.homeRunnerId!,
+        profileIds: [profile.id],
+      });
+    });
+    expect(beginLocalPage(client, guestTarget, machine.id)).toBeNull();
+    // Matching empty inventory for this deployment unlocks Guest while keeping unprovisioned profiles out.
+    await act(async () => {
+      emitLocalProfiles({
+        deploymentId: snapshot.deploymentId,
+        runnerId: profile.homeRunnerId!,
+        profileIds: [],
+      });
+    });
+    let switchedGuest!: TabId;
+    await act(async () => {
+      switchedGuest = beginLocalPage(client, guestTarget, machine.id)!;
+    });
+    expect(switchedGuest).toMatch(/^bsf_/);
+  } finally {
+    get.mockRestore();
+  }
 });

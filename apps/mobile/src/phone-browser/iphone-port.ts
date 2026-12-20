@@ -293,10 +293,14 @@ export async function invokePhoneBrowser<Result>(
     )
       throw error;
     const message = "message" in error ? error.message : undefined;
-    const refusal =
-      (android && typeof message === "string" ? nativeRefusals.get(message) : undefined) ??
-      nativeRefusals.get(error.code);
-    if (refusal) throw new PhoneBrowserError(...refusal);
+    const refusalReason =
+      android && typeof message === "string" && nativeRefusals.has(message)
+        ? message
+        : nativeRefusals.has(error.code)
+          ? error.code
+          : undefined;
+    const refusal = refusalReason !== undefined ? nativeRefusals.get(refusalReason) : undefined;
+    if (refusal) throw new PhoneBrowserError(refusal[0], refusal[1], refusalReason);
     const code = BrowserActionErrorCodeSchema.safeParse(error.code);
     if (!code.success) throw error;
     throw new PhoneBrowserError(

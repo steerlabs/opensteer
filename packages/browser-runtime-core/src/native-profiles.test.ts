@@ -580,4 +580,29 @@ describe("native profile runtime", () => {
       await expect(access(directory)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
+
+  it("tracks readyLocalProfileIds across fresh start, first-open provisioning, deletion, and shutdown", async () => {
+    const f = await fixture();
+    const changed = vi.fn();
+    const stop = f.runtime.onLocalProfilesChanged(changed);
+    expect(await f.runtime.readyLocalProfileIds()).toEqual([]);
+
+    const attachment = await f.open(1, 1);
+    expect(changed).toHaveBeenCalled();
+    expect(await f.runtime.readyLocalProfileIds()).toEqual([f.binding(1).profileId]);
+    await attachment.close();
+
+    const beforeDelete = changed.mock.calls.length;
+    const deletion = f.runtime.deleteLocalProfile(
+      f.binding(1),
+      "00000000-0000-4000-8000-000000000011",
+    );
+    expect(changed.mock.calls.length).toBeGreaterThan(beforeDelete);
+    expect(await f.runtime.readyLocalProfileIds()).toEqual([]);
+    expect(await deletion).toBe("deleted");
+
+    await f.runtime.shutdown();
+    expect(await f.runtime.readyLocalProfileIds()).toEqual([]);
+    stop();
+  });
 });

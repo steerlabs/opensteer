@@ -10,16 +10,19 @@ import {
 import { DeviceIdSchema, TabTargetSchema, type TabTarget } from "@opensteer/core";
 import { useMemo } from "react";
 import { useHereDeviceId } from "../computers/here-device.js";
-import { useLocalBrowserRunner } from "./local-tabs.js";
+import { useLocalBrowserProfiles, useLocalBrowserRunner } from "./local-tabs.js";
 
 /** Where this phone browses from: the Runner it is here, and whether its own browser is running. */
 export function useBrowserHere(hostClient: HostClient, deploymentId: string): BrowserHere {
   const localRunner = useLocalBrowserRunner(hostClient);
+  const localProfileIds = useLocalBrowserProfiles(hostClient);
   const runnerId = useHereDeviceId(deploymentId) ?? localRunner;
   return useMemo(
     () =>
-      localRunner === null ? { runnerId, local: false } : { runnerId: localRunner, local: true },
-    [localRunner, runnerId],
+      localRunner === null
+        ? { runnerId, local: false }
+        : { runnerId: localRunner, local: true, localProfileIds },
+    [localProfileIds, localRunner, runnerId],
   );
 }
 
@@ -48,7 +51,8 @@ export function opensHere(
   const { identity, placement } = input;
   return identity.kind === "guest"
     ? placement?.runnerId === here.runnerId
-    : profiles.find(({ id }) => id === identity.profileId)?.homeRunnerId === here.runnerId;
+    : profiles.find(({ id }) => id === identity.profileId)?.homeRunnerId === here.runnerId &&
+        (here.localProfileIds?.has(identity.profileId) ?? false);
 }
 
 /** What a new tab on this phone browses with now; null while nothing can. */

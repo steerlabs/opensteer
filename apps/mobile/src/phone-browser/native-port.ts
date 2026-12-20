@@ -201,10 +201,14 @@ export type PhoneBrowserNativeEvent =
 
 export class PhoneBrowserError extends Error {
   readonly code: BrowserActionErrorCode;
-  constructor(code: BrowserActionErrorCode, message: string) {
+  readonly reason?: string;
+  constructor(code: BrowserActionErrorCode, message: string, reason?: string) {
     super(message);
     this.name = "PhoneBrowserError";
     this.code = code;
+    if (reason !== undefined) {
+      Object.defineProperty(this, "reason", { value: reason, enumerable: false });
+    }
   }
 }
 

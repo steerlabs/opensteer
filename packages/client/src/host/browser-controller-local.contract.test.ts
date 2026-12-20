@@ -33,7 +33,7 @@ function setup() {
   Object.defineProperty(client, "rpc", { get: unexpectedRequest });
   vi.spyOn(client, "dispatch").mockImplementation(unexpectedRequest);
   const workspace = workspaceBrowsers(client);
-  return { workspace, client, runnerId, target, send, open };
+  return { workspace, client, runnerId, profileId, target, send, open };
 }
 
 beforeEach(() => {
@@ -46,11 +46,17 @@ afterEach(() => {
 });
 
 it("opens the matching native page offline without requesting an address or opening a second tab", () => {
-  const { workspace, client, target, runnerId, open, send } = setup();
+  const { workspace, client, target, runnerId, profileId, open, send } = setup();
   const page = workspace.forTarget(target);
   const launch = vi.fn(() => surfaceId);
-  const here = { runnerId, computerId: "this-mac", platform: "desktop" as const };
+  const here = {
+    runnerId,
+    computerId: "this-mac",
+    platform: "desktop" as const,
+    localProfileIds: new Set([profileId]),
+  };
   expect(page.openLocal(target, { ...here, runnerId: "another" }, launch)).toBeNull();
+  expect(page.openLocal(target, { ...here, localProfileIds: new Set() }, launch)).toBeNull();
   expect(page.openLocal(target, here, launch)).toBe(surfaceId);
   expect(launch).toHaveBeenCalledOnce();
   expect(page.capabilities).toMatchObject({ guest: true, extraProfiles: true, extensions: true });
@@ -61,7 +67,7 @@ it("opens the matching native page offline without requesting an address or open
 });
 
 it("does not start a desktop engine sign-in or assume an unplaced Guest belongs to the phone", () => {
-  const { workspace, client, target, runnerId } = setup();
+  const { workspace, client, target, runnerId, profileId } = setup();
   const snapshot = client.getSnapshot();
   // Engine sign-in profiles are partitioned out of `browserProfiles` into `engineSignInProfiles`.
   vi.mocked(client.getSnapshot).mockReturnValue({
@@ -70,7 +76,11 @@ it("does not start a desktop engine sign-in or assume an unplaced Guest belongs 
     engineSignInProfiles: snapshot.browserProfiles,
   });
   const launch = vi.fn();
-  const here = { runnerId, computerId: "this-device" };
+  const here = {
+    runnerId,
+    computerId: "this-device",
+    localProfileIds: new Set([profileId]),
+  };
   expect(
     workspace.forTarget(target).openLocal(target, { ...here, platform: "desktop" }, launch),
   ).toBeNull();
@@ -126,8 +136,11 @@ it("keeps a phone's Guest open and a refused device action on the phone, even wi
   const controller = workspace.forTarget(guest);
   const launch = vi.fn(() => ({ tabId: surfaceId, opened: Promise.resolve() }));
   expect(
-    controller.openLocal(guest, { runnerId, computerId: "device", platform: "phone" }, launch)
-      ?.tabId,
+    controller.openLocal(
+      guest,
+      { runnerId, computerId: "device", platform: "phone", localProfileIds: new Set() },
+      launch,
+    )?.tabId,
   ).toBe(surfaceId);
   const phone = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
   expect(controller.sendBrowserCommand(undefined, navigation, phone)).toBe(true);

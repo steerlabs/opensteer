@@ -2390,4 +2390,251 @@ describe("pointer diagnostics", () => {
 
     expect(log).not.toHaveBeenCalled();
   });
+
+  it("publishes ready local profiles on start, provision, delete, and deployment switch, and logs local-open failures", async () => {
+    const log = vi.fn<(event: string, fields: Fields) => void>();
+    const f = fixture(undefined, log);
+    const deploymentId = createId("deployment");
+    const otherDeploymentId = createId("deployment");
+    const runnerId = createId("runner");
+    const profileId = createId("browserProfile");
+    type AccessSnapshot = ReturnType<Parameters<typeof f.manager.observeAccess>[0]["snapshot"]>;
+    let selectedDeploymentId: string | null = deploymentId;
+    let accessStatus: "signed-in" | "signed-out" = "signed-in";
+    const accessListeners = new Set<(snapshot: AccessSnapshot) => void>();
+    const currentAccess = (): AccessSnapshot =>
+      ({
+        selectedDeploymentId,
+        deployments: [
+          { id: deploymentId, source: "account", status: "online" },
+          { id: otherDeploymentId, source: "account", status: "online" },
+        ],
+        account: {
+          status: accessStatus,
+          issuer: "https://account.test",
+          subject: accessStatus === "signed-in" ? "user-1" : null,
+        },
+      }) as unknown as AccessSnapshot;
+    f.manager.observeAccess({
+      snapshot: currentAccess,
+      subscribe: (listener) => {
+        accessListeners.add(listener);
+        return () => accessListeners.delete(listener);
+      },
+    });
+    const emitAccess = () => {
+      const next = currentAccess();
+      for (const listener of accessListeners) listener(next);
+    };
+
+    let readyIds: string[] = [];
+    const profileListeners = new Set<() => void>();
+    const notifyProfiles = () => {
+      for (const listener of profileListeners) listener();
+    };
+    const openLocalPage = vi.fn(async () => {
+      throw new Error("This profile is not available on this computer.");
+    });
+    const unregister = f.manager.registerSource(
+      {
+        hasSession: () => false,
+        presentSurface: () => null,
+        openLocalPage,
+        readyLocalProfileIds: async () => [...readyIds],
+        onLocalProfilesChanged: (listener) => {
+          profileListeners.add(listener);
+          return () => profileListeners.delete(listener);
+        },
+      },
+      { deploymentId, runnerId: async () => runnerId },
+    );
+
+    expect(await f.manager.localProfiles()).toEqual({
+      deploymentId,
+      runnerId,
+      profileIds: [],
+    });
+    const localProfileEvents = () =>
+      f.contents.send.mock.calls
+        .map(([, event]) => event)
+        .filter((event) => event.type === "local-profiles");
+    await vi.waitFor(() =>
+      expect(localProfileEvents().at(-1)).toEqual({
+        type: "local-profiles",
+        deploymentId,
+        runnerId,
+        profileIds: [],
+      }),
+    );
+
+    // Local-open failure is logged with a privacy-safe reason code.
+    await expect(
+      f.manager.openLocalPage(f.sender, {
+        type: "open",
+        deploymentId,
+        runnerId,
+        profileId,
+        tabId: createLocalTabId(),
+        url: "https://secret.example/token=abc",
+      }),
+    ).rejects.toThrow("This profile is not available on this computer.");
+    expect(log).toHaveBeenCalledWith("desktop.browser.local-page-open-failed", {
+      reason: "profile-unavailable",
+      hasProfile: true,
+    });
+
+    // Provisioning pushes the ready profile ID immediately.
+    readyIds = [profileId];
+    notifyProfiles();
+    await vi.waitFor(() =>
+      expect(localProfileEvents().at(-1)).toEqual({
+        type: "local-profiles",
+        deploymentId,
+        runnerId,
+        profileIds: [profileId],
+      }),
+    );
+    expect(await f.manager.localProfiles()).toEqual({
+      deploymentId,
+      runnerId,
+      profileIds: [profileId],
+    });
+
+    // Switching deployments clears ready local profiles for the previous deployment.
+    selectedDeploymentId = otherDeploymentId;
+    emitAccess();
+    await vi.waitFor(() =>
+      expect(localProfileEvents().at(-1)).toEqual({
+        type: "local-profiles",
+        deploymentId: null,
+        runnerId: null,
+        profileIds: [],
+      }),
+    );
+
+    // Switching back restores ready profiles; deleting clears them again.
+    selectedDeploymentId = deploymentId;
+    emitAccess();
+    await vi.waitFor(() =>
+      expect(localProfileEvents().at(-1)).toEqual({
+        type: "local-profiles",
+        deploymentId,
+        runnerId,
+        profileIds: [profileId],
+      }),
+    );
+    readyIds = [];
+    notifyProfiles();
+    await vi.waitFor(() =>
+      expect(localProfileEvents().at(-1)).toEqual({
+        type: "local-profiles",
+        deploymentId,
+        runnerId,
+        profileIds: [],
+      }),
+    );
+
+    unregister();
+  });
+
+  it("refreshes local profiles when runnerId becomes ready after registration and broadcasts invalidation on unregister", async () => {
+    const f = fixture();
+    const deploymentId = createId("deployment");
+    const runnerId = createId("runner");
+    const profileId = createId("browserProfile");
+    type AccessSnapshot = ReturnType<Parameters<typeof f.manager.observeAccess>[0]["snapshot"]>;
+    f.manager.observeAccess({
+      snapshot: () =>
+        ({
+          selectedDeploymentId: deploymentId,
+          deployments: [{ id: deploymentId, source: "account", status: "online" }],
+          account: { status: "signed-in", issuer: "https://account.test", subject: "user-1" },
+        }) as unknown as AccessSnapshot,
+      subscribe: () => () => {},
+    });
+
+    let currentRunnerId: string | null = null;
+    const runnerListeners = new Set<() => void>();
+    const unregisterWithoutOpen = f.manager.registerSource(
+      {
+        hasSession: () => false,
+        presentSurface: () => null,
+        readyLocalProfileIds: async () => [profileId],
+      },
+      {
+        deploymentId,
+        runnerId: async () => runnerId,
+      },
+    );
+    // A source without openLocalPage is never advertised as a local runtime.
+    expect(await f.manager.localProfiles()).toEqual({
+      deploymentId: null,
+      runnerId: null,
+      profileIds: [],
+    });
+    unregisterWithoutOpen();
+
+    const unregister = f.manager.registerSource(
+      {
+        hasSession: () => false,
+        presentSurface: () => null,
+        openLocalPage: vi.fn(async () => {
+          throw new Error("unused");
+        }),
+        readyLocalProfileIds: async () => [profileId],
+      },
+      {
+        deploymentId,
+        runnerId: async () => currentRunnerId,
+        onRunnerIdChanged: (listener) => {
+          runnerListeners.add(listener);
+          return () => runnerListeners.delete(listener);
+        },
+      },
+    );
+    const localProfileEvents = () =>
+      f.contents.send.mock.calls
+        .map(([, event]) => event)
+        .filter((event) => event.type === "local-profiles");
+
+    // Initially runnerId is null -> empty readiness broadcast.
+    await vi.waitFor(() =>
+      expect(localProfileEvents().at(-1)).toEqual({
+        type: "local-profiles",
+        deploymentId: null,
+        runnerId: null,
+        profileIds: [],
+      }),
+    );
+
+    // Runner finishes enrolling -> onRunnerIdChanged triggers immediate broadcast.
+    currentRunnerId = runnerId;
+    for (const listener of runnerListeners) listener();
+    await vi.waitFor(() =>
+      expect(localProfileEvents().at(-1)).toEqual({
+        type: "local-profiles",
+        deploymentId,
+        runnerId,
+        profileIds: [profileId],
+      }),
+    );
+
+    // Even if a renderer pulled the populated snapshot directly, unregister ALWAYS broadcasts empty invalidation.
+    const countBeforeUnregister = localProfileEvents().length;
+    expect(await f.manager.localProfiles()).toEqual({
+      deploymentId,
+      runnerId,
+      profileIds: [profileId],
+    });
+    unregister();
+    await vi.waitFor(() =>
+      expect(localProfileEvents().length).toBeGreaterThan(countBeforeUnregister),
+    );
+    expect(localProfileEvents().at(-1)).toEqual({
+      type: "local-profiles",
+      deploymentId: null,
+      runnerId: null,
+      profileIds: [],
+    });
+  });
 });

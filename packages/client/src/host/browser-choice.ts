@@ -21,6 +21,8 @@ import {
 export interface BrowserHere {
   readonly runnerId: string | null;
   readonly local: boolean;
+  /** Profile IDs whose native store is ready on this device right now. */
+  readonly localProfileIds?: ReadonlySet<string>;
 }
 
 export type BrowserChoicesSnapshot = Pick<
@@ -144,7 +146,11 @@ export function browserChoices(
     const hosted = snapshot.browserPlacements.find(
       (p) => p.hosted?.profileId === identity.profileId,
     );
-    const localHere = here.local && here.runnerId !== null && homeRunnerId === here.runnerId;
+    const localHere =
+      here.local &&
+      here.runnerId !== null &&
+      homeRunnerId === here.runnerId &&
+      (here.localProfileIds?.has(identity.profileId) ?? false);
     const away = localHere || hosted ? null : home && home.status !== "online" ? home.name : null;
     const available =
       localHere ||
@@ -326,14 +332,16 @@ export function replyLinkTarget(input: {
   if (linkOnComputerNetwork(url) && conversationRunnerId !== null) {
     if (!machineForRunner(snapshot.machines, conversationRunnerId)) return null;
     const localConversation = here.local && here.runnerId === conversationRunnerId;
-    const canBrowseThere =
-      localConversation ||
-      (snapshot.connection === "connected" &&
-        isOnlineBrowserRunner(snapshot, conversationRunnerId));
+    const hostCanBrowseThere =
+      snapshot.connection === "connected" && isOnlineBrowserRunner(snapshot, conversationRunnerId);
+    const canBrowseThere = localConversation || hostCanBrowseThere;
     if (!canBrowseThere) return null;
 
     const homedThere = snapshot.browserProfiles.filter(
-      (profile) => profile.homeRunnerId === conversationRunnerId,
+      (profile) =>
+        profile.homeRunnerId === conversationRunnerId &&
+        (hostCanBrowseThere ||
+          (localConversation && (here.localProfileIds?.has(profile.id) ?? false))),
     );
     if (
       preference?.kind === "profile" &&

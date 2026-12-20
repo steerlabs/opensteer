@@ -279,6 +279,8 @@ export class BrowserRuntime implements NativePresentationSource {
   private readonly onOpenTiming: NonNullable<BrowserRuntimeOptions["onOpenTiming"]>;
   private readonly localProfilesOptions: BrowserRuntimeOptions["localProfiles"];
   private localStore: LocalProfileStore | undefined;
+  private unsubscribeLocalStore: (() => void) | undefined;
+  private readonly localProfileListeners = new Set<() => void>();
   private readonly deletedProfiles = new Set<string>();
   private readonly deletions = new Map<
     string,
@@ -821,6 +823,9 @@ export class BrowserRuntime implements NativePresentationSource {
           }
           if (this.shuttingDown) throw new Error("Browser Runtime is shutting down.");
           this.localStore = acquired;
+          this.unsubscribeLocalStore?.();
+          this.unsubscribeLocalStore = acquired.onChanged(() => this.notifyLocalProfilesChanged());
+          this.notifyLocalProfilesChanged();
         }
         for (let attempt = 0; ; attempt += 1) {
           try {
@@ -840,7 +845,12 @@ export class BrowserRuntime implements NativePresentationSource {
         });
         if (this.shuttingDown) throw new Error("Browser Runtime is shutting down.");
       } catch (error) {
-        if (this.localStore === acquired) this.localStore = undefined;
+        if (this.localStore === acquired) {
+          this.unsubscribeLocalStore?.();
+          this.unsubscribeLocalStore = undefined;
+          this.localStore = undefined;
+          this.notifyLocalProfilesChanged();
+        }
         await acquired?.close();
         throw error;
       }
@@ -963,6 +973,36 @@ export class BrowserRuntime implements NativePresentationSource {
       : undefined;
   }
 
+  onLocalProfilesChanged(listener: () => void): () => void {
+    this.localProfileListeners.add(listener);
+    return () => {
+      this.localProfileListeners.delete(listener);
+    };
+  }
+
+  protected notifyLocalProfilesChanged(): void {
+    for (const listener of this.localProfileListeners) {
+      try {
+        listener();
+      } catch {
+        // Profile listeners never disrupt runtime lifecycle.
+      }
+    }
+  }
+
+  async readyLocalProfileIds(): Promise<readonly string[]> {
+    if (this.shuttingDown || this.state === "closed") return [];
+    await this.prepare();
+    if (!this.localStore || this.shuttingDown) return [];
+    const inventory = await this.localStore.inventory();
+    return inventory
+      .filter(
+        (claim) => claim.phase === "ready" && !this.deletedProfiles.has(claim.binding.profileId),
+      )
+      .map((claim) => claim.binding.profileId)
+      .sort();
+  }
+
   async localProfileInventory(): Promise<HeldLocalProfile[]> {
     await this.prepare();
     if (!this.localStore)
@@ -1004,6 +1044,7 @@ export class BrowserRuntime implements NativePresentationSource {
       return previous.result;
     }
     this.deletedProfiles.add(binding.profileId);
+    this.notifyLocalProfilesChanged();
     const store = this.localStore;
     const durable = store.tombstone(binding, deletionId);
     void durable.catch(() => undefined);
@@ -2033,6 +2074,9 @@ export class BrowserRuntime implements NativePresentationSource {
     this.pool?.close();
     if (this.shutdownResult) return this.shutdownResult;
     this.shuttingDown = true;
+    this.unsubscribeLocalStore?.();
+    this.unsubscribeLocalStore = undefined;
+    this.notifyLocalProfilesChanged();
     // Refuse new replay-ledger writes immediately and drain any in-flight writeAtomic before
     // shutdown() resolves, so stopping or cleaning up the state directory never races the ledger.
     const ticketsClosed = this.ticketVerifier.close?.();

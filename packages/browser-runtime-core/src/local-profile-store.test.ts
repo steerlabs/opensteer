@@ -311,4 +311,17 @@ describe("LocalProfileStore", () => {
       expect(await readdir(directory)).toEqual(before);
     },
   );
+
+  it("notifies change listeners on provision, tombstone, and erase", async () => {
+    const { store, binding } = await setup();
+    const changes = vi.fn();
+    const stop = store.onChanged(changes);
+    await store.provision(binding, false, async () => {}, new AbortController().signal);
+    expect(changes).toHaveBeenCalledTimes(1);
+    await store.tombstone(binding, "00000000-0000-4000-8000-000000000010");
+    expect(changes).toHaveBeenCalledTimes(2);
+    await store.erase(binding, "00000000-0000-4000-8000-000000000010");
+    expect(changes).toHaveBeenCalledTimes(3);
+    stop();
+  });
 });

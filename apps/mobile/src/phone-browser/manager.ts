@@ -129,6 +129,16 @@ const closeParametersSchema = z.strictObject({
   inventoryRevision: z.number().int().nonnegative(),
   durable: z.boolean().optional(),
 });
+const unavailableLocalProfileReasons = new Set([
+  "profile-storage-missing",
+  "profile-missing",
+  "profile-binding-mismatch",
+  "profile-deleted",
+  "profile-erasing",
+  "profile-unavailable",
+  "profile-manifest-missing",
+  "profile-manifest-corrupt",
+]);
 
 export class PhoneBrowserManager {
   readonly #native: PhoneBrowserNativePort;
@@ -147,6 +157,9 @@ export class PhoneBrowserManager {
   readonly #tabs = new Map<string, PhoneTab>();
   readonly #profiles = new Map<string, HeldLocalProfile>();
   readonly #erasingProfiles = new Set<string>();
+  readonly #pendingProfileCommit = new Set<string>();
+  readonly #profileListeners = new Set<() => void>();
+  #readyProfileIds: ReadonlySet<string> = new Set();
   readonly #attachments = new Map<string, AgentAttachment>();
   readonly #cdp = new Map<string, Promise<PhoneCdpSession>>();
   readonly #local = new LocalTabViews();
@@ -239,6 +252,42 @@ export class PhoneBrowserManager {
 
   get runnerId(): string {
     return this.#runnerId;
+  }
+
+  readyLocalProfileIds(): ReadonlySet<string> {
+    return this.#readyProfileIds;
+  }
+
+  onLocalProfilesChanged(listener: () => void): () => void {
+    this.#profileListeners.add(listener);
+    return () => {
+      this.#profileListeners.delete(listener);
+    };
+  }
+
+  #syncReadyProfiles(): void {
+    const next = new Set<string>();
+    if (!this.#disposed) {
+      for (const entry of this.#profiles.values()) {
+        if (entry.phase === "ready" && !this.#erasingProfiles.has(entry.binding.bindingId)) {
+          next.add(entry.binding.profileId);
+        }
+      }
+    }
+    if (
+      next.size === this.#readyProfileIds.size &&
+      [...next].every((id) => this.#readyProfileIds.has(id))
+    ) {
+      return;
+    }
+    this.#readyProfileIds = next;
+    for (const listener of this.#profileListeners) {
+      try {
+        listener();
+      } catch {
+        // Profile listeners never disrupt phone browser operations.
+      }
+    }
   }
 
   /** Read-only sizes of long-session tracking structures. */
@@ -367,17 +416,34 @@ export class PhoneBrowserManager {
     const opening: TabOpening = { session };
     this.#opening.set(id, opening);
     try {
-      const metadata = await this.#native.createLocalTab({
-        epoch: this.#epoch,
-        deploymentId: this.#deploymentId,
-        runnerId: this.#runnerId,
-        sessionId: session.id,
-        tabId: id,
-        ...(binding ? { binding } : {}),
-        state: "retained",
-        viewport: input.viewport ?? { width: 390, height: 760 },
-        url,
-      });
+      let metadata: NativeTabMetadata;
+      try {
+        metadata = await this.#native.createLocalTab({
+          epoch: this.#epoch,
+          deploymentId: this.#deploymentId,
+          runnerId: this.#runnerId,
+          sessionId: session.id,
+          tabId: id,
+          ...(binding ? { binding } : {}),
+          state: "retained",
+          viewport: input.viewport ?? { width: 390, height: 760 },
+          url,
+        });
+      } catch (error) {
+        if (
+          binding &&
+          error instanceof PhoneBrowserError &&
+          error.reason !== undefined &&
+          unavailableLocalProfileReasons.has(error.reason)
+        ) {
+          this.#pendingProfileCommit.delete(binding.bindingId);
+          if (this.#profiles.get(binding.bindingId)?.phase === "ready") {
+            this.#profiles.delete(binding.bindingId);
+            this.#syncReadyProfiles();
+          }
+        }
+        throw error;
+      }
       if (
         this.#disposed ||
         session.closing ||
@@ -393,7 +459,10 @@ export class PhoneBrowserManager {
         });
         throw new PhoneBrowserError("target-closed", "The tab closed while opening.");
       }
-      if (binding) this.#profiles.set(binding.bindingId, { phase: "ready", binding });
+      if (binding) {
+        this.#profiles.set(binding.bindingId, { phase: "ready", binding });
+        this.#syncReadyProfiles();
+      }
       const tab = this.#newTab(
         session,
         id,
@@ -723,7 +792,9 @@ export class PhoneBrowserManager {
       deploymentId: this.#deploymentId,
     });
     this.#profiles.clear();
+    this.#pendingProfileCommit.clear();
     for (const entry of entries) this.#profiles.set(entry.binding.bindingId, entry);
+    this.#syncReadyProfiles();
     return entries;
   }
 
@@ -734,6 +805,8 @@ export class PhoneBrowserManager {
   #dispose(reason: "disposed" | "deployment-removed"): Promise<void> {
     if (this.#disposal) return this.#disposal;
     this.#disposed = true;
+    this.#pendingProfileCommit.clear();
+    this.#syncReadyProfiles();
     this.#local.dispose();
     this.#unsubscribe();
     this.#wakeInitialization?.();
@@ -948,6 +1021,18 @@ export class PhoneBrowserManager {
         return;
       if (!this.#acceptMetadata(tab, navigationMetadata(event))) return;
       if (
+        event.type === "navigationCommitted" &&
+        session.identity.kind === "profile-local" &&
+        !this.#profileErased(session.identity.binding) &&
+        this.#pendingProfileCommit.delete(session.identity.binding.bindingId)
+      ) {
+        const { binding } = session.identity;
+        if (this.#profiles.get(binding.bindingId)?.phase !== "ready") {
+          this.#profiles.set(binding.bindingId, { phase: "ready", binding });
+          this.#syncReadyProfiles();
+        }
+      }
+      if (
         tab.deviceOwned &&
         (event.type === "navigationCommitted" || event.type === "navigationFailed")
       )
@@ -1094,12 +1179,14 @@ export class PhoneBrowserManager {
               deletionId: message.deletionId,
             }),
           );
+          this.#pendingProfileCommit.delete(message.binding.bindingId);
           this.#profiles.set(message.binding.bindingId, {
             phase: "deleted",
             binding: message.binding,
             deletionId: message.deletionId,
             erasure: state,
           });
+          this.#syncReadyProfiles();
           this.#inventoryConnection = null;
           await this.#sendRelay({ ...message, type: "browser.profile.delete.result", state });
           await this.#inventory();
@@ -1385,8 +1472,6 @@ export class PhoneBrowserManager {
       Date.parse(claims.operationExpiresAt),
     );
     this.#assertEpoch(epoch);
-    if (identity.kind === "profile-local")
-      this.#profiles.set(identity.binding.bindingId, { phase: "ready", binding: identity.binding });
     this.#sessions.set(claims.sessionId, session);
     try {
       await this.#bounded(
@@ -1405,6 +1490,11 @@ export class PhoneBrowserManager {
       if (!session.tabs.size && this.#sessions.get(claims.sessionId) === session)
         this.#sessions.delete(claims.sessionId);
       throw error;
+    }
+    if (identity.kind === "profile-local" && !this.#profileErased(identity.binding)) {
+      if (!identity.initialized) this.#pendingProfileCommit.add(identity.binding.bindingId);
+      this.#profiles.set(identity.binding.bindingId, { phase: "ready", binding: identity.binding });
+      this.#syncReadyProfiles();
     }
     return session;
   }
@@ -2812,6 +2902,8 @@ export class PhoneBrowserManager {
 
   async #revokeProfile(bindingId: string): Promise<void> {
     this.#erasingProfiles.add(bindingId);
+    this.#pendingProfileCommit.delete(bindingId);
+    this.#syncReadyProfiles();
     const sessions = [...this.#sessions.values()].filter(
       ({ identity }) =>
         identity.kind === "profile-local" && identity.binding.bindingId === bindingId,
@@ -2829,6 +2921,7 @@ export class PhoneBrowserManager {
       this.#assertBinding(profile.binding);
       this.#profiles.set(profile.binding.bindingId, profile);
     }
+    this.#syncReadyProfiles();
     await Promise.all(
       profiles
         .filter(

@@ -16,7 +16,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { app, BaseWindow, ipcMain, session, webContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8084,10 +8084,12 @@ async function localTabDesktop(kind: string) {
     initialSurface: () => scope.getStore()?.id,
   });
   const verifier = new FakeTicketVerifier();
+  const onLocalPageFailure = vi.fn();
   const runtime = new DesktopBrowserRuntime(
     {
       launcher,
       localProfiles: { root },
+      onLocalPageFailure,
       ticketVerifier: verifier,
       runtimeId: "runtime_test",
       sessionFilesRoot: sessionFilesRoot(root),
@@ -8113,6 +8115,8 @@ async function localTabDesktop(kind: string) {
   return {
     binding,
     launcher,
+    onLocalPageFailure,
+    root,
     runtime,
     verifier,
     input: {
@@ -8575,6 +8579,68 @@ describe("human local-first desktop tabs", () => {
       expect(secondGuest.clearStorageData).toHaveBeenCalledOnce();
     } finally {
       launcher.close();
+    }
+  });
+
+  it("tracks readyLocalProfileIds and reports privacy-safe diagnostics on DesktopBrowserRuntime local opens", async () => {
+    const f = await localTabDesktop("profile");
+    const onChanged = vi.fn();
+    const stop = f.runtime.onLocalProfilesChanged(onChanged);
+    try {
+      expect(await f.runtime.readyLocalProfileIds()).toEqual([]);
+      await expect(f.runtime.openLocalPage(f.input)).rejects.toThrow(
+        "This profile is not available on this computer.",
+      );
+      expect(f.onLocalPageFailure).toHaveBeenLastCalledWith({
+        reason: "profile-not-provisioned",
+        hasProfile: true,
+      });
+      expect(onChanged).toHaveBeenCalled();
+
+      onChanged.mockClear();
+      await f.provision();
+      expect(onChanged).toHaveBeenCalled();
+      expect(await f.runtime.readyLocalProfileIds()).toEqual([f.binding.profileId]);
+
+      const page = await f.runtime.openLocalPage(f.input);
+      await page.page.close();
+
+      // Corrupting the native sentinel on disk invalidates readiness and logs inventory-failed.
+      onChanged.mockClear();
+      const sentinelPath = path.join(
+        f.root,
+        "profiles",
+        f.binding.profileId,
+        "native",
+        "opensteer.v1.json",
+      );
+      const originalSentinel = await readFile(sentinelPath, "utf8");
+      await writeFile(sentinelPath, "{not valid json", "utf8");
+      try {
+        await expect(f.runtime.openLocalPage(f.input)).rejects.toThrow(/invalid/i);
+        expect(onChanged).toHaveBeenCalled();
+        expect(f.onLocalPageFailure).toHaveBeenLastCalledWith({
+          reason: "inventory-failed",
+          hasProfile: true,
+        });
+      } finally {
+        await writeFile(sentinelPath, originalSentinel, "utf8");
+      }
+
+      onChanged.mockClear();
+      await f.runtime.deleteLocalProfile(f.binding, randomUUID());
+      expect(onChanged).toHaveBeenCalled();
+      expect(await f.runtime.readyLocalProfileIds()).toEqual([]);
+      await expect(f.runtime.openLocalPage(f.input)).rejects.toThrow(
+        "This profile is not available on this computer.",
+      );
+      expect(f.onLocalPageFailure).toHaveBeenLastCalledWith({
+        reason: "profile-erased",
+        hasProfile: true,
+      });
+    } finally {
+      stop();
+      await f.close();
     }
   });
 });

@@ -2140,8 +2140,22 @@ export const DesktopBrowserPresentationEventSchema = z.discriminatedUnion("type"
     sceneRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
     type: z.literal("autofill-dismiss"),
   }),
+  /** Ready local profile IDs currently held on disk for the selected deployment's local runner. */
+  z.strictObject({
+    deploymentId: DeploymentIdSchema.nullable(),
+    profileIds: z.array(BrowserProfileIdSchema).max(1_024),
+    runnerId: RunnerIdSchema.nullable(),
+    type: z.literal("local-profiles"),
+  }),
 ]);
 export type DesktopBrowserPresentationEvent = z.infer<typeof DesktopBrowserPresentationEventSchema>;
+
+export const DesktopBrowserLocalProfilesSchema = z.strictObject({
+  deploymentId: DeploymentIdSchema.nullable(),
+  profileIds: z.array(BrowserProfileIdSchema).max(1_024),
+  runnerId: RunnerIdSchema.nullable(),
+});
+export type DesktopBrowserLocalProfiles = z.infer<typeof DesktopBrowserLocalProfilesSchema>;
 
 export const DesktopBrowserOverlayInputSchema = z.strictObject({
   overlayId: z.uuid(),
@@ -2343,6 +2357,8 @@ export interface DesktopBrowserPresentationBridge {
   ): Promise<void>;
   /** Whether this process's own runtime holds the session. Locality only, never authority. */
   isLocal(input: DesktopBrowserPresentationLocalInput): Promise<boolean>;
+  /** Ready local profile IDs currently held on disk for the selected deployment. */
+  localProfiles?(): Promise<DesktopBrowserLocalProfiles>;
   /** Mounts the page once this renderer's control socket for the session has its first snapshot. */
   present(input: DesktopBrowserPresentInput): Promise<DesktopBrowserPresentResult>;
   update(

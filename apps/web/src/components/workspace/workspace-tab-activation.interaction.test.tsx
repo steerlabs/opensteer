@@ -252,11 +252,27 @@ it.each(["guest", "profile"])(
   "projects a local %s tab before registration, then retries the same ID",
   async (choice) => {
     await mount("/");
-    vi.stubGlobal("opensteerDesktop", { browserPresentation: {} });
     const snapshot = client.getSnapshot();
     const profile = snapshot.browserProfiles.find((entry) => entry.homeRunnerId)!;
     const machine = snapshot.machines.find((entry) => entry.selfRunnerId === profile.homeRunnerId)!;
     const here = machine.id;
+    const listeners = new Set<(event: unknown) => void>();
+    vi.stubGlobal("opensteerDesktop", {
+      browserPresentation:
+        choice === "profile"
+          ? {
+              localProfiles: async () => ({
+                deploymentId: snapshot.deploymentId,
+                runnerId: profile.homeRunnerId!,
+                profileIds: [profile.id],
+              }),
+              onEvent: (listener: (event: unknown) => void) => {
+                listeners.add(listener);
+                return () => listeners.delete(listener);
+              },
+            }
+          : {},
+    });
     const url = "https://instant.test/";
     const target = TabTargetSchema.parse(
       choice === "guest"
@@ -267,6 +283,18 @@ it.each(["guest", "profile"])(
     const deferred = Promise.withResolvers<Awaited<ReturnType<typeof client.registerLocalTab>>>();
     const register = vi.spyOn(client, "registerLocalTab").mockReturnValueOnce(deferred.promise);
     expect(beginLocalPage(client, target, "another-machine")).toBeNull();
+    if (choice === "profile") {
+      // Unprovisioned before initial local-profiles arrives -> returns null.
+      expect(beginLocalPage(client, target, here)).toBeNull();
+      for (const listener of listeners) {
+        listener({
+          type: "local-profiles",
+          deploymentId: snapshot.deploymentId,
+          runnerId: profile.homeRunnerId!,
+          profileIds: [profile.id],
+        });
+      }
+    }
     let id!: NonNullable<ReturnType<typeof beginLocalPage>>;
     await act(async () => {
       id = beginLocalPage(client, target, here)!;

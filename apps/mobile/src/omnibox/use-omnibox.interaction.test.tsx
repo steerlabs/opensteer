@@ -6,6 +6,9 @@ import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("react-native", () => ({
+  Alert: { alert: vi.fn() },
+}));
 vi.mock("expo-haptics", () => ({
   NotificationFeedbackType: { Error: "error", Success: "success", Warning: "warning" },
   notificationAsync: vi.fn(async () => undefined),

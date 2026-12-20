@@ -18,6 +18,7 @@ import { MockHostClient, mockIphoneRunnerId } from "@opensteer/client/mock";
 import { computerReasonWords } from "@opensteer/client/integrations";
 import {
   BrowserProfileIdSchema,
+  BrowserSurfaceIdSchema,
   createId,
   RunnerIdSchema,
   WindowIdSchema,
@@ -26,7 +27,7 @@ import {
 import type { PluginSummaryView } from "@opensteer/protocol";
 import { createBrowsingChoiceStorage } from "../client/browsing-choice-storage.js";
 import { typeInto } from "../../test-support/tab-screen-mocks.js";
-import { bindLocalTabs } from "../browser/local-tabs.js";
+import { bindLocalTabs, closeOnPhone } from "../browser/local-tabs.js";
 import { FakePhoneBrowserNative } from "../phone-browser/fake-native.test-support.js";
 import { PhoneBrowserManager } from "../phone-browser/manager.js";
 import { OpenAppScreen, type OpenAppRoute } from "./open-app.js";
@@ -184,6 +185,7 @@ vi.mock("@expo/ui/community/menu", () => ({
 }));
 vi.mock("react-native", async () => ({
   AccessibilityInfo: { announceForAccessibility: vi.fn() },
+  Alert: { alert: vi.fn() },
   FlatList: (await import("../../test-support/tab-screen-mocks.js")).reactNative.FlatList,
   I18nManager: { isRTL: false },
   Platform: {
@@ -1668,6 +1670,68 @@ it("submits krillion.com as Guest offline before native creation settles and kee
     expect(state.goBack).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain("The new tab can’t be shown right now.");
   } finally {
+    await act(async () => detach());
+    await manager.dispose();
+  }
+});
+
+it("alerts once if a local omnibox open rejects after navigation blur, and stays silent when closed deliberately", async () => {
+  const { Alert } = await import("react-native");
+  const alertSpy = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+  const w = await setup({ guest: true });
+  w.snapshot.connection = "connecting";
+  w.snapshot.network = "offline";
+  w.snapshot.browserAvailable = false;
+  const native = new FakePhoneBrowserNative();
+  const manager = new PhoneBrowserManager({
+    deploymentId: "deployment",
+    runnerId: "rnr_00000000-0000-4000-8000-00000000000a",
+    uuid: () => crypto.randomUUID(),
+    native,
+  });
+  await manager.initialize();
+  const detach = bindLocalTabs(w.host, "deployment", manager);
+  try {
+    // 1. Genuine local allocation failure after navigation blur still alerts the user.
+    const firstGate = Promise.withResolvers<never>();
+    const createSpy = vi
+      .spyOn(native, "createLocalTab")
+      .mockImplementationOnce(() => firstGate.promise);
+    await w.render();
+    await type("example.com");
+    await submit();
+    expect(createSpy).toHaveBeenCalledOnce();
+    const firstTabId = createSpy.mock.calls[0]![0].tabId;
+    expect(state.dispatch).toHaveBeenCalledOnce();
+    // Simulate REPLACE blurring OpenApp (which invokes dismissOpen and increments generation).
+    await act(async () => {
+      for (const listener of state.blurListeners) listener();
+    });
+    await act(async () => {
+      firstGate.reject(new Error("native allocation failed"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(w.snapshot.tabs.get(firstTabId)).toBeUndefined();
+    expect(alertSpy).toHaveBeenCalledExactlyOnceWith("Couldn’t open this page. Try again.");
+
+    // 2. Deliberate close while starting suppresses any error alert.
+    alertSpy.mockClear();
+    const secondGate = Promise.withResolvers<never>();
+    createSpy.mockImplementationOnce(() => secondGate.promise);
+    await w.render();
+    await type("example.org");
+    await submit();
+    const secondTabId = createSpy.mock.calls[1]![0].tabId;
+    await act(async () => {
+      void closeOnPhone(w.host, BrowserSurfaceIdSchema.parse(secondTabId));
+      secondGate.reject(new Error("aborted after deliberate close"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(alertSpy).not.toHaveBeenCalled();
+  } finally {
+    alertSpy.mockRestore();
     await act(async () => detach());
     await manager.dispose();
   }

@@ -59,10 +59,16 @@ export class DesktopBrowserRuntime extends BrowserRuntime {
   readonly #launcher: ElectronBrowserLauncher;
   readonly #erased = new Set<string>();
   readonly #root: AsyncLocalStorage<{ id?: BrowserSurfaceId }>;
+  readonly #onLocalPageFailure:
+    ((diagnostic: { readonly reason: string; readonly hasProfile: boolean }) => void) | undefined;
 
   constructor(
     options: ConstructorParameters<typeof BrowserRuntime>[0] & {
       launcher: ElectronBrowserLauncher;
+      onLocalPageFailure?: (diagnostic: {
+        readonly reason: string;
+        readonly hasProfile: boolean;
+      }) => void;
     },
     root: AsyncLocalStorage<{ id?: BrowserSurfaceId }>,
     gate?: AgentBrowserGate,
@@ -87,6 +93,7 @@ export class DesktopBrowserRuntime extends BrowserRuntime {
     this.#root = root;
     this.#gate = gate;
     this.#launcher = options.launcher;
+    this.#onLocalPageFailure = options.onLocalPageFailure;
   }
 
   override async shutdown(): Promise<void> {
@@ -98,9 +105,16 @@ export class DesktopBrowserRuntime extends BrowserRuntime {
     if (
       binding.storageInstanceId === this.localProfileStorage?.storageInstanceId &&
       binding.engine === "electron"
-    )
+    ) {
       this.#erased.add(binding.profileId);
+      this.notifyLocalProfilesChanged();
+    }
     return super.deleteLocalProfile(binding, deletionId);
+  }
+
+  override async readyLocalProfileIds(): Promise<readonly string[]> {
+    const ids = await super.readyLocalProfileIds();
+    return ids.filter((id) => !this.#erased.has(id));
   }
 
   retireLocalGuest(): void {
@@ -109,11 +123,27 @@ export class DesktopBrowserRuntime extends BrowserRuntime {
 
   async openLocalPage(input: DesktopLocalPageOpen, current: () => boolean = () => true) {
     const profileId = input.profileId;
-    const held =
-      profileId &&
-      (await this.localProfileInventory()).find((claim) => claim.binding.profileId === profileId);
-    if (profileId && (!held || held.phase !== "ready" || this.#erased.has(profileId)))
+    let inventory: Awaited<ReturnType<BrowserRuntime["localProfileInventory"]>> | undefined;
+    if (profileId) {
+      try {
+        inventory = await this.localProfileInventory();
+      } catch (error) {
+        this.notifyLocalProfilesChanged();
+        this.#onLocalPageFailure?.({ reason: "inventory-failed", hasProfile: true });
+        throw error;
+      }
+    }
+    const held = profileId && inventory?.find((claim) => claim.binding.profileId === profileId);
+    if (profileId && (!held || held.phase !== "ready" || this.#erased.has(profileId))) {
+      this.notifyLocalProfilesChanged();
+      const reason = this.#erased.has(profileId)
+        ? "profile-erased"
+        : !held
+          ? "profile-not-provisioned"
+          : `profile-phase-${held.phase}`;
+      this.#onLocalPageFailure?.({ reason, hasProfile: true });
       throw new Error("This profile is not available on this computer.");
+    }
     const local = await this.#launcher.openLocalPage(
       input,
       this,
@@ -121,6 +151,8 @@ export class DesktopBrowserRuntime extends BrowserRuntime {
       () => current() && (!profileId || !this.#erased.has(profileId)),
     );
     if (profileId && this.#erased.has(profileId)) {
+      this.notifyLocalProfilesChanged();
+      this.#onLocalPageFailure?.({ reason: "profile-erased-during-open", hasProfile: true });
       await local.page.close();
       throw new Error("This profile has been deleted.");
     }
@@ -317,7 +349,14 @@ export async function startLocalBrowserRuntime(
         : ticketVerifier,
     };
     const runtime = new DesktopBrowserRuntime(
-      { ...runtimeOptions, launcher },
+      {
+        ...runtimeOptions,
+        launcher,
+        onLocalPageFailure: (diagnostic) =>
+          diagnostics.append(
+            `${JSON.stringify({ event: "browser.local-page.open.failed", ...diagnostic })}\n`,
+          ),
+      },
       root,
       options.agentGate,
     );
