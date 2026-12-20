@@ -10,7 +10,7 @@ import { AgentLinkSchema } from "./agent-links.js";
 
 /**
  * How the Home answers a command for this caller: it runs, it asks the person, or it depends.
- * `ask in person`: it always asks, and the person approves it only at one of their own devices.
+ * `ask in person` is kept in the schema for compatibility with older Hosts.
  */
 const CommandAnswerSchema = z.enum(["now", "ask", "now or ask", "ask in person", "person action"]);
 
@@ -18,7 +18,7 @@ export const opensteer_commands = defineAgentTool({
   name: "opensteer_commands",
   title: "List what you can change",
   description:
-    "List families, pass family for offered commands, or type for inputs and where to find IDs. Now runs directly. Ask requires approval. Ask in person requires presence. Person action creates a request the person completes on their own screen. Use opensteer_state for current facts.",
+    "List families, pass family for offered commands, or type for inputs and where to find IDs. Now runs directly. Ask requires approval. Person action creates a request the person completes on their own screen. Use opensteer_state for current facts.",
   input: z.strictObject({
     family: z.string().min(1).max(40).optional(),
     type: z.string().min(1).max(100).optional(),

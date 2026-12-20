@@ -19,9 +19,8 @@ export const PersonFillRoleSchema = z.enum(["username", "password", "code"]);
 export type PersonFillRole = z.infer<typeof PersonFillRoleSchema>;
 
 /**
- * `here`: the person activated the field on the vault Mac's own native page,
- * so the broker asks Touch ID itself. `elsewhere`: any other viewer, which is
- * responsible for its own device check.
+ * `here`: the person activated the field on the vault Mac's own native page.
+ * `elsewhere`: any other viewer. Retained on the wire for compatibility.
  */
 export const PersonFillPresenceSchema = z.enum(["here", "elsewhere"]);
 export type PersonFillPresence = z.infer<typeof PersonFillPresenceSchema>;
@@ -39,8 +38,8 @@ export const PersonFillAnchorSchema = z.strictObject({
 export type PersonFillAnchor = z.infer<typeof PersonFillAnchorSchema>;
 
 /**
- * One saved login an offer lists: never a password. `ready` means this viewer
- * already confirmed it on this tab, so it fills without another device check.
+ * One saved login an offer lists: never a password. `ready` is retained on the
+ * wire for compatibility with older viewers.
  */
 export const PersonFillAccountViewSchema = z.strictObject({
   id: z.uuid(),
@@ -52,9 +51,9 @@ export const PersonFillAccountViewSchema = z.strictObject({
 export type PersonFillAccountView = z.infer<typeof PersonFillAccountViewSchema>;
 
 /**
- * `cancelled`: the person cancelled the device check. `changed`: the login
- * changed or was deleted since the offer. `denied`: the setting is off.
- * `stale`: the bound field or page changed. `expired`: the offer ended.
+ * `cancelled`: kept for compatibility with older viewers/brokers. `changed`:
+ * the login changed or was deleted since the offer. `denied`: the setting is
+ * off. `stale`: the bound field or page changed. `expired`: the offer ended.
  */
 export const PersonFillStatusSchema = z.enum([
   "filled",

@@ -100,6 +100,9 @@ public final class PasswordsWindowModel: ObservableObject {
   private func brokerChanged(_ event: BrokerEvent) {
     if case .windowClosed = event { clearWindow() }
     refresh()
+    if case .changed = event, broker.condition == .ready, hasLoadedPasswords {
+      Task { await reloadPasswords() }
+    }
   }
 
   private func refresh() {
@@ -215,6 +218,21 @@ public final class PasswordsWindowModel: ObservableObject {
       guard generation == self.generation else { return }
       logins = .failed
       message = Self.sentence(for: error)
+    }
+  }
+
+  /// Refreshes the open window's summaries after external vault changes (for example, browser saves or grant updates).
+  private func reloadPasswords() async {
+    guard !Task.isCancelled, broker.condition == .ready, hasLoadedPasswords else { return }
+    let generation = self.generation
+    do {
+      let list = try await broker.listLogins()
+      let choices = try await broker.listCards()
+      guard generation == self.generation else { return }
+      cards = choices
+      logins = .shown(list)
+    } catch {
+      // Keep the previously loaded list visible if a background refresh fails or races with close.
     }
   }
 

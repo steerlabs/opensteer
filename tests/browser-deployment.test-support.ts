@@ -291,7 +291,6 @@ export async function enrollBrowserComputer(stack: VerticalStack, name: string) 
     },
     { schemaVersion: 1, mode: "private", routeOrigin: "https://personal.browser.test" },
   );
-  // Adding a computer asks the person present; the fixture's owner signs in moments ago.
   const owner = await browserFixtureOwner(stack);
   return enrollmentToken(
     { api: stack.api, store: stack.host.store, ownerId: owner.id },

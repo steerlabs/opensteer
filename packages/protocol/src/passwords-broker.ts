@@ -321,9 +321,9 @@ export const PasswordsBrokerFillAccountsResultSchema = z.strictObject({
 
 /**
  * Opens a person transaction pinned to the login, its revision and
- * `origin`'s site. With `here` the broker asks Touch ID or the Mac password
- * itself first; `elsewhere` never prompts. Fields are released with
- * `signin.release` (kind browser) and the transaction ends with
+ * `origin`'s site. `presence` (`here` or `elsewhere`) records where the fill
+ * originated for activity logs and wire compatibility. Fields are released
+ * with `signin.release` (kind browser) and the transaction ends with
  * `signin.cancel` or at `expiresAt`.
  */
 export const PasswordsBrokerFillBeginParamsSchema = z.strictObject({

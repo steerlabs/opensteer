@@ -44,7 +44,6 @@ import {
   configurePersonalRemoteAccess,
   createMachineAccessDatabase,
   nativeFsHelperBinary,
-  ownerSignedInMomentsAgo,
   startPersonalMachineHost,
 } from "../apps/host/src/runtime/personal-machine.test-support.js";
 import {
@@ -766,7 +765,6 @@ it.each(["before", "after"] as const)(
       await service.setUpDevice(input);
       const prepared = await service.prepareDeviceSetup(input);
       expect(prepared.runnerId).not.toBe(neverIssued.runnerId);
-      await ownerSignedInMomentsAgo(home);
       const command = {
         type: "runner.enrollment.createLocal" as const,
         name: "Prepared Mac",
@@ -1007,7 +1005,6 @@ it("keeps person and Guest placement while Browser is off and continues a pendin
       token: home.hostingRunnerEnrollmentToken,
     });
     closers.unshift(() => caller.close());
-    await ownerSignedInMomentsAgo(home);
     const minted = await testRpcData(
       home.origin,
       "commands.dispatch",

@@ -567,4 +567,31 @@ final class WindowTests: BrokerTestCase {
     XCTAssertEqual(
       flow.stage, .failed(.bitwarden, "Export from Bitwarden without a password, then import."))
   }
+
+  func testBrowserSaveRefreshesOpenWindowList() async throws {
+    try await harness.ready()
+    let window = try await shown()
+    XCTAssertEqual(window.screen, .addPasswords)
+    XCTAssertEqual(window.visibleLogins, [])
+
+    let client = try await harness.client(greet: false)
+    _ = try await client.hello(version: 10)
+    let id = UUID().uuidString.lowercased()
+    let began = try await client.call(
+      "save.begin",
+      .object([
+        "transactionId": .string(id),
+        "origin": .string("https://example.com"),
+        "username": .string("alice@example.com"),
+        "password": .string("synthetic-typed-1"),
+      ])
+    ).result
+    XCTAssertEqual(began?["decision"], .string("offer"))
+    let committed = try await client.call("save.commit", Fixtures.transaction(id)).result
+    XCTAssertEqual(committed, Wire.SaveCommitResult.saved.json)
+
+    try await harness.eventually("open Passwords window reloads logins saved from the browser") {
+      window.screen == .ready && window.visibleLogins.map(\.username) == ["alice@example.com"]
+    }
+  }
 }
