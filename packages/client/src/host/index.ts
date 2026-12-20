@@ -202,3 +202,4 @@ export * from "./message-outbox-storage.js";
 export * from "./message-delivery-view.js";
 export * from "./presence.js";
 export * from "./browser-exit.js";
+export * from "./thread-handoff.js";

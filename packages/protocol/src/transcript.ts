@@ -71,6 +71,23 @@ export const TranscriptPlaceSchema = z.strictObject({
   site: z.string().max(2048).nullable(),
 });
 const TranscriptPlaceViewSchema = z.object(TranscriptPlaceSchema.shape);
+/** Never expose private session keys in the transcript. */
+const RunExecutionChangeSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("handoff"),
+    from: z.string().nullable(),
+    to: z.string().nullable(),
+    messageCount: z.int().nonnegative().optional(),
+  }),
+  z.object({
+    kind: z.literal("model"),
+    model: z.string().optional(),
+    effort: z.string().optional(),
+  }),
+  z.object({ kind: z.literal("clear") }),
+]);
+export type RunExecutionChange = z.infer<typeof RunExecutionChangeSchema>;
+
 const card = {
   id: TranscriptItemIdSchema,
   revision: PersonalRevisionSchema,
@@ -193,8 +210,9 @@ export const TranscriptItemSchema = z.discriminatedUnion("kind", [
     stopConfirmedAt: z.iso.datetime().optional(),
     usage: RunUsageViewSchema.optional(),
     failure: RunFailureViewSchema.optional(),
-    /** The AI account a Run stopped by a usage limit ran on; the task may have moved since. */
+    /** The account that ran this turn. Older Hosts only sent it for usage limits. */
     harnessInstanceId: HarnessInstanceIdSchema.optional(),
+    executionChange: RunExecutionChangeSchema.optional(),
     retry: RunRetryViewSchema.optional(),
   }),
   z.object({

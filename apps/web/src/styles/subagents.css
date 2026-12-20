@@ -155,7 +155,7 @@ a.agent-step__head:hover .agent-step__title {
 }
 
 /* The mark: the engine's glyph in the trace's own quiet ink, and one status
-   dot cut out of the ground. A finished subagent has no dot. */
+   status cut out of the ground. */
 .subagent-mark {
   position: relative;
   display: grid;
@@ -186,6 +186,22 @@ a.agent-step__head:hover .agent-step__title {
 }
 
 /* A dot is the card's state, not motion: what is under way shimmers on its second line. */
+[data-dot="finished"] > .subagent-mark__dot {
+  display: grid;
+  place-items: center;
+  width: 10px;
+  height: 10px;
+  background: var(--ground);
+  color: var(--green);
+  box-shadow: none;
+}
+
+.subagent-mark__dot > .icon {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.5;
+}
+
 [data-dot="working"] > .subagent-mark__dot {
   background: var(--ember);
 }

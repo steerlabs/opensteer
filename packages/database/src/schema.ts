@@ -960,7 +960,9 @@ interface CausalChainTable {
   usedAutonomousRuns: number;
 }
 
+/** Frozen when work is first claimed. Survives replacement attempts and history rebudgeting. */
 export interface RunReportContext {
+  readonly executionChange?: import("@opensteer/protocol/transcript").RunExecutionChange;
   readonly messageIds: readonly MessageId[];
   readonly omittedCount: number;
   readonly throughSequence: string | null;

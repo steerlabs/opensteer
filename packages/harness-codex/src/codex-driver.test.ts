@@ -3169,6 +3169,80 @@ describe("Codex app-server harness", () => {
     }
   });
 
+  it("settles two siblings from parent reports and only interrupts the remaining child", async () => {
+    const fixture = await setup("subagents-reported");
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    const executing = session.execute(fixture.turn("Delegate three checks"));
+    try {
+      await waitForOccurrence(observer, "node.completed", 2);
+      const nodes = observer.events.filter((event) => event.type === "node.started");
+      const ended = observer.events.filter((event) => event.type === "node.completed");
+      expect(nodes).toHaveLength(3);
+      expect(ended.map(({ data }) => data.nodeId).sort()).toEqual(
+        nodes
+          .slice(0, 2)
+          .map(({ data }) => data.nodeId)
+          .sort(),
+      );
+      expect(ended.map(({ data }) => data.status)).toEqual(["completed", "completed"]);
+      expect(ended.find(({ data }) => data.nodeId === nodes[1]!.data.nodeId)?.data.result).toBe(
+        "Checked the diff",
+      );
+      await session.stopNode!(nodes[2]!.data.nodeId);
+      await waitForOccurrence(observer, "node.completed", 3);
+      expect(observer.events.filter((event) => event.type === "node.started")).toHaveLength(3);
+      expect((await fixture.capture()).filter((m) => m.method === "turn/interrupt")).toMatchObject([
+        { params: { turnId: "turn-2", threadId: nodes[2]!.data.sessionRef } },
+      ]);
+    } finally {
+      await session.interrupt();
+      await executing;
+      await session.stop();
+      await fixture.adapter.close();
+    }
+  });
+
+  it.each(["subagents-wait-resumed", "subagents-wait-both-ended", "subagents-wait-stale"])(
+    "binds parent-only reports to native turn headers across a follow-up (%s)",
+    async (scenario) => {
+      const fixture = await setup(scenario);
+      const session = await fixture.adapter.startSession(fixture.context);
+      const observer = observe(session.events);
+      try {
+        await session.execute(fixture.turn("Resume after a wait"));
+        await session.stop();
+        expect(observer.events.filter((e) => e.type === "node.started")).toHaveLength(2);
+        const ended = observer.events.filter((e) => e.type === "node.completed");
+        expect(ended.map(({ data }) => [data.status, data.result])).toEqual([
+          ["completed", "first result"],
+          ["completed", "second result"],
+        ]);
+      } finally {
+        await session.stop();
+        await fixture.adapter.close();
+      }
+    },
+  );
+
+  it("accepts a missing child start and ignores late completions after resumption", async () => {
+    const fixture = await setup("subagents-resumed");
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      await session.execute(fixture.turn("Follow up"));
+      await session.stop();
+      const ended = observer.events.filter((event) => event.type === "node.completed");
+      expect(ended.map(({ data }) => [data.status, data.result])).toEqual([
+        ["completed", null],
+        ["completed", "Second result"],
+      ]);
+    } finally {
+      await session.stop();
+      await fixture.adapter.close();
+    }
+  });
+
   it("interrupts only the named child turn and leaves the Codex Run live", async () => {
     const fixture = await setup("subagents-hold");
     const adapter = fixture.adapter;

@@ -586,6 +586,7 @@ export type RunEntryStatus =
 export interface RunEntry {
   readonly returnForAssignmentId?: string;
   compaction?: import("@opensteer/core").NativeCompactionActivity;
+  executionChange?: import("@opensteer/protocol/transcript").RunExecutionChange;
   retry?: import("@opensteer/core").RunRetry;
   /** Absent on an older Host: its waking input is unknown. */
   startedBy?: MessageAuthor;
@@ -610,7 +611,7 @@ export interface RunEntry {
     usageLimitResetAt?: string | null | undefined;
     retryable: boolean;
   } | null;
-  /** The AI account it ran on, when a usage limit stopped it. */
+  /** The account that ran this turn, even after the thread switches accounts. */
   harnessInstanceId?: string;
   id: string;
   kind: "run";

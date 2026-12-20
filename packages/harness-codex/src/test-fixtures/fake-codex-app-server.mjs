@@ -1336,6 +1336,16 @@ function handleClientMethod(message) {
       send({ id: message.id, result: {} });
       send({ method: "thread/realtime/closed", params: { threadId } });
       break;
+    case "thread/turns/list": {
+      const turnList = current().turnList ?? [];
+      const data = turnList.shift() ?? [];
+      // Another wait can complete while the previous turn is still being identified.
+      const afterHeader = current().afterHeader;
+      delete current().afterHeader;
+      afterHeader?.();
+      send({ id: message.id, result: { data, nextCursor: null } });
+      break;
+    }
     case "thread/read": {
       // Codex states a spawned child's parent; a child this fake only replays
       // belongs to the thread that named it, or to the root that ran it.
@@ -3082,6 +3092,120 @@ function handleTurnStart(message) {
     thread.inFlightTurn = true;
     return;
   }
+  if (scenario === "subagents-reported") {
+    const ids = ["codex-child-thread-a", "codex-child-thread-b", childThreadOf()];
+    for (const [index, child] of ids.entries()) {
+      sendSubagentActivity(`spawn-${index}`, "started", child);
+      if (index !== 1)
+        send({
+          method: "turn/started",
+          params: { threadId: child, turn: childTurn(`turn-${index}`, "inProgress") },
+        });
+    }
+    // The app server tells the parent first. The third child is still running.
+    sendSubagentActivity("subagent-completed-turn-0", "completed", ids[0]);
+    send({
+      method: "item/completed",
+      params: {
+        threadId,
+        turnId,
+        item: {
+          id: "wait-siblings",
+          type: "collabAgentToolCall",
+          tool: "wait",
+          status: "completed",
+          receiverThreadIds: ids,
+          senderThreadId: threadId,
+          agentsStates: {
+            [ids[1]]: { status: "completed", message: "Checked the diff" },
+            [ids[2]]: { status: "running", message: null },
+          },
+        },
+      },
+    });
+    // Child stream lags behind the parent. Neither frame is a resumption.
+    send({
+      method: "turn/started",
+      params: { threadId: ids[1], turn: childTurn("turn-1", "inProgress") },
+    });
+    send({
+      method: "item/completed",
+      params: {
+        threadId: ids[1],
+        turnId: "turn-1",
+        item: { id: "late", type: "userMessage", content: [] },
+      },
+    });
+    return;
+  }
+  if (scenario.startsWith("subagents-wait-")) {
+    const child = childThreadOf();
+    const first = childTurn("first", "completed");
+    const second = childTurn("second", "completed");
+    const stale = scenario === "subagents-wait-stale";
+    current().turnList = [
+      scenario === "subagents-wait-both-ended" ? [second, first] : [first],
+      ...(stale ? [[childTurn("second", "inProgress"), first]] : []),
+      [second, first],
+    ];
+    const report = (id, status) =>
+      send({
+        method: "item/completed",
+        params: {
+          threadId,
+          turnId,
+          item: {
+            type: "collabAgentToolCall",
+            id,
+            tool: "wait",
+            status: "completed",
+            receiverThreadIds: [child],
+            agentsStates: { [child]: { status, message: id } },
+          },
+        },
+      });
+    sendSubagentActivity("spawn-1", "started");
+    report("missing", "notFound");
+    report("first result", "completed");
+    sendSubagentActivity("follow-up", "interacted");
+    send({
+      method: "turn/started",
+      params: { threadId: child, turn: childTurn("first", "inProgress") },
+    });
+    sendChildTurnCompleted(child, "first", "completed");
+    send({
+      method: "turn/started",
+      params: { threadId: child, turn: childTurn("second", "inProgress") },
+    });
+    current().afterHeader = () => {
+      // Ended natively, but only the parent's wait result reaches the client.
+      threads.get(child).inFlightTurn = false;
+      if (stale) report("first result", "completed");
+      report("second result", "completed");
+      sendTurnCompleted("completed");
+    };
+    return;
+  }
+  if (scenario === "subagents-resumed") {
+    const child = childThreadOf();
+    sendSubagentActivity("spawn-1", "started");
+    // Missing first start, followed by a new invocation and delayed old frames.
+    sendChildTurnCompleted(child, "first", "completed");
+    send({
+      method: "turn/started",
+      params: { threadId: child, turn: childTurn("second", "inProgress") },
+    });
+    sendSubagentActivity("subagent-completed-first", "completed");
+    sendChildTurnCompleted(child, "first", "completed");
+    sendChildItem(
+      "item/completed",
+      { id: "reply", type: "agentMessage", text: "Second result" },
+      "second",
+    );
+    sendChildTurnCompleted(child, "second", "completed");
+    sendTurnCompleted("completed");
+    return;
+  }
   if (scenario.startsWith("subagents")) {
     sendResponseUsage("response", threadId, turnId, responseUsage.rootDelegates);
     // A subagent asking before the Runner has heard of it.
@@ -3529,11 +3653,11 @@ function childTurn(id, status) {
   return { error: null, id, items: [], status };
 }
 
-function sendSubagentActivity(id, kind) {
+function sendSubagentActivity(id, kind, agentThreadId = childThreadOf()) {
   const { id: threadId, turnId } = current();
   const item = {
     agentPath: "/root/researcher",
-    agentThreadId: childThreadOf(),
+    agentThreadId,
     id,
     kind,
     type: "subAgentActivity",

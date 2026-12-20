@@ -208,7 +208,7 @@ export function buildThreadModelPicker(input: ThreadModelPickerInput) {
         row.description,
         subject.kind === "thread" &&
         !canContinueThreadOnPlacement(subject.thread, row.route.placement)
-          ? "Starts fresh here"
+          ? "Transfers context"
           : null,
       ]
         .filter(Boolean)

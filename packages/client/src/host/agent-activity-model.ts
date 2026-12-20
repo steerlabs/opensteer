@@ -934,7 +934,7 @@ export function conversationRows(
  * a reply, a task that needs the reader, a failure or its work on a computer.
  */
 function conversationTurnShows(turn: Turn, { atComputer, live }: ConversationRowOptions): boolean {
-  if (turn.run?.compaction) return true;
+  if (turn.run?.compaction || turn.run?.executionChange) return true;
   if (turn.run?.retry?.status === "retrying") return true;
   const { composing, reply, startHold, unprompted } = conversationTurn(turn);
   const ended =

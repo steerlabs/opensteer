@@ -652,6 +652,7 @@ export function seedMockSubagentScene<Snapshot extends TranscriptFixtureSnapshot
       error: null,
       id: `run:${runId}`,
       kind: "run",
+      harnessInstanceId: base.harnessInstanceId,
       replyMessageId: settled ? replyId : null,
       runId,
       status: settled ? "completed" : "running",

@@ -49,6 +49,8 @@ interface ExecutionControlsProps extends ModelPickerActions {
    *
    * `reviewed` is present only for a choice the reader reviewed and confirmed.
    */
+  onClearContext?: (() => void) | undefined;
+  onHandoff?: ((selection: ExecutionSelection) => void) | undefined;
   onApply: (
     selection: ExecutionSelection,
     reviewed?: ReviewedChoice,
@@ -126,10 +128,8 @@ export function useModelPickerActions(
  * rest — accounts, models, the model's options and the access mode. Access
  * joins it in the footer only when it differs from Full access.
  *
- * A choice that would end the conversation's current session, or that needs
- * a different access mode, is not applied on press. It opens a review in the
- * same place, naming what stays and what changes; only the reader's
- * confirmation applies it, carrying the session they reviewed.
+ * A task stages session changes in its composer. Explicit recovery, changes
+ * to permissions and callers without a composer still get a review here.
  */
 export function ExecutionControls({
   access,
@@ -137,6 +137,8 @@ export function ExecutionControls({
   computer,
   disabled = false,
   onApply,
+  onHandoff,
+  onClearContext,
   onAuthenticate,
   onRefresh,
   onRevalidate,
@@ -182,6 +184,10 @@ export function ExecutionControls({
   const apply = (next: ExecutionSelection): Promise<void> | null => {
     const outcome = review?.(next) ?? { kind: "compatible" as const };
     if (outcome.kind === "compatible") return commit(next);
+    if (outcome.kind === "incompatible" && !outcome.access && onHandoff) {
+      onHandoff(next);
+      return Promise.resolve();
+    }
     setCandidate({ outcome, selection: next });
     return null;
   };
@@ -253,7 +259,11 @@ export function ExecutionControls({
         // engine and back.
         freshStart={
           reviewFresh && current
-            ? { label: `Start fresh with ${current.placement.engineName}`, onSelect: startFresh }
+            ? {
+                label: `Start fresh with ${current.placement.engineName}`,
+                onSelect: startFresh,
+                onClearContext,
+              }
             : undefined
         }
         favorites={preferences.favorites}

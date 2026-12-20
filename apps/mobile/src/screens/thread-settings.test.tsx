@@ -16,7 +16,11 @@ import {
   type HostSnapshot,
   type HostClient,
 } from "@opensteer/client/host";
-import { useHostSnapshot } from "@opensteer/client/react";
+import {
+  useThreadHandoff,
+  type ThreadHandoffController,
+  useHostSnapshot,
+} from "@opensteer/client/react";
 import { MockHostClient } from "@opensteer/client/mock";
 import { voiceAccount } from "@opensteer/client/voice";
 import { scopedTranscriptFixture } from "@opensteer/client/test-support";
@@ -142,6 +146,15 @@ describe("Expo engine/account/model journeys", () => {
     snapshot = next;
     for (const listener of listeners) listener();
   }
+  let handoff: ThreadHandoffController;
+  function PendingChoice() {
+    handoff = useThreadHandoff(mobile.hostClient!, original.id, {
+      waiting: 2,
+      running: snapshot.runQueue.length > 0,
+    });
+    return null;
+  }
+
   async function mount(draft = false, auto = false, history: readonly ExecutionSelection[] = []) {
     snapshot = {
       ...base,
@@ -191,9 +204,12 @@ describe("Expo engine/account/model journeys", () => {
         draft ? (
           <NewThreadScreen route={{ params: { deploymentId: "test-deployment" } }} />
         ) : (
-          <ThreadSettingsScreen
-            route={{ params: { deploymentId: "test-deployment", threadId: original.id } }}
-          />
+          <>
+            <PendingChoice />
+            <ThreadSettingsScreen
+              route={{ params: { deploymentId: "test-deployment", threadId: original.id } }}
+            />
+          </>
         ),
       ),
     );
@@ -324,18 +340,21 @@ describe("Expo engine/account/model journeys", () => {
     expect(document.body.textContent).not.toContain("no longer open");
   });
 
-  it("browses engines and accounts without committing and reviews incompatible accounts", async () => {
+  it("stages a different account, supports Undo, and switches only on Send", async () => {
     await mount();
     await browseSecond();
     expect(access).not.toHaveBeenCalled();
     expect(execution).not.toHaveBeenCalled();
     expect(remember).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain("starts fresh");
-    expect(execution).not.toHaveBeenCalled();
-    await press("Keep Codex");
+    expect(handoff.notice).toContain("Send to transfer context");
+    expect(handoff.notice).toContain("Also applies to 2 waiting messages.");
+    expect(button("Use Codex")).toBeUndefined();
+    await act(async () => handoff.cancel());
+    expect(handoff.notice).toBeNull();
     expect(execution).not.toHaveBeenCalled();
     await press("alex@opensteer.test");
-    await press("Use Codex");
+    await act(async () => handoff.commit());
+    expect(handoff.notice).toBeNull();
     expect(execution).toHaveBeenCalledExactlyOnceWith(
       original.id,
       {
@@ -581,7 +600,8 @@ describe("Expo engine/account/model journeys", () => {
     };
     await mount(false, false, [remembered]);
     await browseSecond();
-    await press("Use Codex");
+    expect(execution).not.toHaveBeenCalled();
+    await act(async () => handoff.commit());
     expect(execution.mock.calls[0]?.[1]).toMatchObject({
       modelSelection: { options: { effort: "medium", speed: "priority" } },
     });
@@ -656,8 +676,8 @@ describe("Expo engine/account/model journeys", () => {
       }),
     );
     await browseSecond();
-    expect(document.body.textContent).toContain("The reply in progress finishes first.");
-    await press("Use Codex");
+    expect(handoff.notice).toContain("The current reply finishes first.");
+    await act(async () => handoff.commit());
     expect(execution).toHaveBeenCalledExactlyOnceWith(
       original.id,
       {
@@ -677,9 +697,87 @@ describe("Expo engine/account/model journeys", () => {
         harnesses: snapshot.harnesses.filter(({ id }) => id !== second.harnessInstanceId),
       }),
     );
-    await press("Use Codex");
+    expect(handoff.blocked).toBeTruthy();
+    await expect(handoff.commit()).rejects.toThrow();
     expect(execution).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain("not available");
+  });
+
+  it("does not transfer to a replacement login on the same account", async () => {
+    await mount();
+    await browseSecond();
+    await act(async () =>
+      move({
+        ...snapshot,
+        environments: snapshot.environments.map((environment) => ({
+          ...environment,
+          harnessCatalogs: environment.harnessCatalogs.map((catalog) =>
+            catalog.status === "ready" && catalog.harnessInstanceId === second.harnessInstanceId
+              ? {
+                  ...catalog,
+                  continuationIdentity: {
+                    ...catalog.continuationIdentity,
+                    continuationKey: "runner:v1:" + "A".repeat(43),
+                  },
+                }
+              : catalog,
+          ),
+        })),
+      }),
+    );
+    expect(handoff.blocked).toContain("account changed");
+    await expect(handoff.commit()).rejects.toThrow("account changed");
+    expect(execution).not.toHaveBeenCalled();
+  });
+
+  it("picking the original account clears the transfer without changing settings", async () => {
+    await mount();
+    await browseSecond();
+    expect(handoff.selection?.harnessInstanceId).toBe(second.harnessInstanceId);
+    await press("demo@opensteer.test");
+    expect(handoff.notice).toBeNull();
+    expect(execution).not.toHaveBeenCalled();
+    expect(access).not.toHaveBeenCalled();
+  });
+
+  it("retains an unsent choice offline and rejects a stale session on reconnect", async () => {
+    await mount();
+    await browseSecond();
+    await act(async () => move({ ...snapshot, network: "offline" }));
+    expect(handoff.blocked).toContain("Reconnect");
+    await expect(handoff.commit()).rejects.toThrow("Reconnect");
+    await act(async () =>
+      move({
+        ...snapshot,
+        network: "online",
+        threads: snapshot.threads.map((t) => ({ ...t, providerSessionId: "another-session" })),
+      }),
+    );
+    expect(handoff.blocked).toContain("new session");
+    await expect(handoff.commit()).rejects.toThrow("new session");
+    expect(execution).not.toHaveBeenCalled();
+    expect(handoff.selection?.harnessInstanceId).toBe(second.harnessInstanceId);
+  });
+
+  it("clears the draft when another device has applied the same choice", async () => {
+    await mount();
+    await browseSecond();
+    const selection = handoff.selection!;
+    expect(selection.harnessInstanceId).toBe(second.harnessInstanceId);
+    await act(async () =>
+      move({ ...snapshot, threads: snapshot.threads.map((t) => ({ ...t, ...selection })) }),
+    );
+    expect(handoff.selection).toBeUndefined();
+    await act(async () => handoff.commit());
+    expect(execution).not.toHaveBeenCalled();
+  });
+
+  it("keeps the pending choice when the Host refuses the switch", async () => {
+    await mount();
+    await browseSecond();
+    execution.mockRejectedValueOnce(new Error("Conflict"));
+    await expect(handoff.commit()).rejects.toThrow("Conflict");
+    expect(handoff.selection?.harnessInstanceId).toBe(second.harnessInstanceId);
+    expect(execution).toHaveBeenCalledTimes(1);
   });
 
   it("browses AI chips without mutation and picks a model", async () => {
@@ -1027,6 +1125,20 @@ describe("Expo engine/account/model journeys", () => {
     await press("Full access");
     expect(document.body.textContent).toContain("Couldn't confirm this change.");
     expect(snapshot.threads[0]!.accessMode).toBe("approval-required");
+    expect(execution).not.toHaveBeenCalled();
+  });
+
+  it("arms a one-message context boundary with Undo and no settings writes", async () => {
+    await mount();
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
+    );
+    await press("Clear context for next message");
+    expect(handoff.freshContext).toBe(true);
+    expect(handoff.selection).toBeUndefined();
+    expect(handoff.notice).toContain("without earlier messages");
+    await act(async () => handoff.cancel());
+    expect(handoff.notice).toBeNull();
     expect(execution).not.toHaveBeenCalled();
   });
 

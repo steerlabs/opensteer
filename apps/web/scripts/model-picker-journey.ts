@@ -327,6 +327,64 @@ try {
         );
         return { thread: stored.thread?.id };
       });
+      await check(`${width}: a context transfer stays local until Send`, async () => {
+        await page.goto(`${web.origin}/?mock-subagents=finished`);
+        await page.getByRole("link", { name: /Fix checkout on mobile/ }).click();
+        const button = page.getByRole("button", { name: /^Agent and model:/ });
+        const menu = page.getByRole("dialog", { name: "Choose an agent and model" });
+        const input = page.getByRole("textbox", { name: "Message", exact: true });
+        const notice = page.getByText(/Send to transfer context/);
+        const selection = () =>
+          page.evaluate(() => {
+            const snapshot = (Reflect.get(window, "opensteerMock") as MockHostClient).getSnapshot();
+            const task = snapshot.threads.find((t) => t.title === "Fix checkout on mobile")!;
+            return {
+              account: task.harnessInstanceId,
+              session: task.providerSessionId,
+              model: task.modelLabel,
+            };
+          });
+        const pick = async () => {
+          await button.click();
+          await menu.getByRole("tab", { name: "Claude Code", exact: true }).click();
+          await menu.getByRole("menuitemradio", { name: "Claude Sonnet 5", exact: true }).click();
+          // The first Escape backs out of this model's settings.
+          await page.keyboard.press("Escape");
+          await page.keyboard.press("Escape");
+          await menu.waitFor({ state: "hidden" });
+          await notice.waitFor();
+        };
+        // Navigation keeps the previous composer mounted until the task is ready.
+        await page.getByText(/Pay works on iPhone Safari now/).waitFor();
+        await input.fill("Check the heading again.");
+        await page.getByRole("button", { name: "Send message", exact: true }).waitFor();
+        const before = await selection();
+        await pick();
+        await page.getByRole("button", { name: "Undo", exact: true }).click();
+        await notice.waitFor({ state: "hidden" });
+        expectThat(
+          {},
+          (await input.textContent()) === "Check the heading again.",
+          "Undo lost the draft",
+        );
+        await pick();
+        const staged = await selection();
+        expectThat(
+          staged,
+          staged.account === before.account && staged.session === before.session,
+          "Picking changed the task before Send",
+        );
+        await page.getByRole("button", { name: "Send message", exact: true }).click();
+        await page.getByText(/Codex → Claude Code · Context handoff/).waitFor();
+        const after = await selection();
+        expectThat(
+          after,
+          after.session !== before.session && after.model === "Claude Sonnet 5",
+          "The next run did not own the handoff",
+        );
+        await notice.waitFor({ state: "hidden" });
+        return { model: after.model };
+      });
     }
     await page.close();
   }

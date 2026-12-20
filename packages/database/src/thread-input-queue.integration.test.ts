@@ -1,3 +1,4 @@
+import { transcriptRuns, describeTranscriptRun } from "./execution-changes.js";
 import { readTranscriptItem } from "./personal-sync-store.js";
 import { readTranscriptPage } from "./personal-sync-store.js";
 import { jsonValue } from "./store-primitives.js";
@@ -107,7 +108,18 @@ integration.sequential("thread input queue promotion", () => {
                 displayName: "GPT-5.6 Sol",
                 isDefault: true,
                 modelId: modelSelection.modelId,
-                options: [],
+                options: [
+                  {
+                    id: "effort",
+                    label: "Reasoning",
+                    type: "select",
+                    defaultValue: "low",
+                    values: [
+                      { value: "low", label: "Low" },
+                      { value: "high", label: "High" },
+                    ],
+                  },
+                ],
                 providerId: modelSelection.providerId,
               },
             ],
@@ -452,7 +464,7 @@ integration.sequential("thread input queue promotion", () => {
         .where("id", "=", next.runId)
         .executeTakeFirstOrThrow();
       const context = await store.loadRunDispatchContext(next.commandId);
-      return { run, context };
+      return { run, context, commandId: next.commandId };
     }
 
     it("keeps the reply in progress and its session while the choice changes, and a pick back loses nothing", async ({
@@ -526,6 +538,7 @@ integration.sequential("thread input queue promotion", () => {
         providerSessionId: run.providerSessionId,
         seedInputId: waiting.message.id,
       });
+      expect(next.reportContext?.executionChange).toEqual({ kind: "model", effort: "High" });
       // The same native session continues, so nothing is handed over.
       expect(context.initialContext).toBeNull();
       expect(await sessions(storeFixture, f.thread.id)).toEqual(before);
@@ -549,8 +562,32 @@ integration.sequential("thread input queue promotion", () => {
       });
       const waiting = await queued(f, "after-pick");
       expect(waiting.run).toBeNull();
-      const { run: next, context } = await startNext(storeFixture, f);
+      const { run: next, context, commandId } = await startNext(storeFixture, f);
       expect(next).toMatchObject({ harnessInstanceId: work.id, seedInputId: waiting.message.id });
+      const handoff = {
+        kind: "handoff",
+        from: continuationIdentity.driverKind,
+        to: otherLogin.driverKind,
+      };
+      expect(next.reportContext?.executionChange).toEqual(handoff);
+      await expect(
+        readTranscriptItem(database, {
+          viewerId: f.userId,
+          scope: { kind: "thread", threadId: f.thread.id },
+          itemId: `run:${next.id}`,
+        }),
+      ).resolves.toMatchObject({
+        kind: "item",
+        item: { kind: "run", harnessInstanceId: work.id, executionChange: handoff },
+      });
+      await store.finalizeRunInitialContext({ commandId, messageIds: [f.initial.message.id] });
+      const frozen = await transcriptRuns(database)
+        .where("id", "=", next.id)
+        .executeTakeFirstOrThrow();
+      expect(describeTranscriptRun(frozen).executionChange).toEqual({
+        ...handoff,
+        messageCount: 1,
+      });
       expect(next.providerSessionId).not.toBe(run.providerSessionId);
       expect(await sessions(storeFixture, f.thread.id)).toEqual([
         expect.objectContaining({ id: run.providerSessionId, active: false }),
@@ -573,6 +610,34 @@ integration.sequential("thread input queue promotion", () => {
           .where("id", "=", run.id)
           .executeTakeFirstOrThrow(),
       ).toEqual({ harnessInstanceId: f.harness.id, providerSessionId: run.providerSessionId });
+    });
+
+    it("retains both driver labels if the target catalog disappears after selection", async ({
+      storeFixture,
+    }) => {
+      const { fixture, queued, store } = storeFixture;
+      const f = await fixture("no-new-identity");
+      const target = await account(storeFixture, f, "Other", otherLogin);
+      await store.updateThreadExecutionSelection({
+        continuation: { expectedProviderSessionId: f.initial.run!.providerSessionId },
+        continuationIdentity: otherLogin,
+        harnessInstanceId: target.id,
+        idempotencyKey: "move-without-identity",
+        modelSelection,
+        requestedBy: f.userId,
+        threadId: f.thread.id,
+      });
+      await queued(f, "after-pick");
+      await storeFixture.database
+        .deleteFrom("harnessCatalogs")
+        .where("harnessInstanceId", "=", target.id)
+        .execute();
+      const { run } = await startNext(storeFixture, f);
+      expect(run.reportContext?.executionChange).toEqual({
+        kind: "handoff",
+        from: "native",
+        to: "native",
+      });
     });
 
     it("moves the session to another account signed in to the same provider identity", async ({
@@ -650,6 +715,7 @@ integration.sequential("thread input queue promotion", () => {
       const { run: next, context } = await startNext(storeFixture, f);
       expect(next.providerSessionId).not.toBe(run.providerSessionId);
       expect(next.harnessInstanceId).toBe(f.harness.id);
+      expect(next.reportContext?.executionChange).toBeUndefined();
       expect(context.initialContext?.messages.map(({ id }) => id)).toContain(f.initial.message.id);
       expect(
         await database

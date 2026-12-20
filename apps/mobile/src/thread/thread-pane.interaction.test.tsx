@@ -400,6 +400,7 @@ function marginTopOf(style: unknown): number | undefined {
 }
 vi.mock("react-native-reanimated", () => {
   const View = (props: {
+    readonly entering?: unknown;
     readonly accessibilityLabel?: string;
     readonly children?: ReactNode;
     readonly onLayout?: (event: {
@@ -414,6 +415,7 @@ vi.mock("react-native-reanimated", () => {
       <div
         aria-label={props.accessibilityLabel}
         data-testid={props.testID}
+        data-bubble-rise={props.entering === "bubbleRise" ? "yes" : undefined}
         data-style={props.testID ? JSON.stringify(flatten(props.style)) : undefined}
       >
         {props.children}
@@ -654,7 +656,7 @@ vi.mock("../sidebar/sidebar-context.js", () => ({
 vi.mock("../ui/motion.js", () => ({
   appear: undefined,
   bubblePop: undefined,
-  bubbleRise: undefined,
+  bubbleRise: "bubbleRise",
   descend: undefined,
   dim: undefined,
   move: undefined,
@@ -4497,6 +4499,8 @@ describe("a task", () => {
       });
       const bubble = body();
       expect(bubble).toBeDefined();
+      // Reduce Motion must skip the initial transparent frame, even before acknowledgement.
+      expect(bubble!.closest("[data-bubble-rise]")).toBeNull();
       const runId = createId("run");
       const message = { ...said("Launch the task", runId), clientSendKey: "starts-run" };
       host.move(

@@ -1563,6 +1563,7 @@ function mockAccountCatalog(harness: HarnessSummary, ready: boolean): HarnessIns
 }
 
 interface ActiveMockRun {
+  readonly executionChange?: RunEntry["executionChange"];
   cancelled: boolean;
   id: string;
   /** People's messages that joined this Run and that it has not read yet. */
@@ -10445,11 +10446,16 @@ class MockHostState {
     // As the Host does, the Run applies the task's choice as it starts: its session carries on
     // unless a fresh start was asked for or the chosen account cannot continue it.
     const startsFresh = this.freshStarts.delete(thread.id);
-    if (
-      pending.input.freshContext ||
-      startsFresh ||
-      !canContinueThreadOnPlacement(thread, placement)
-    ) {
+    const changing = !canContinueThreadOnPlacement(thread, placement);
+    const handoff =
+      !pending.input.freshContext && !startsFresh && changing
+        ? {
+            kind: "handoff" as const,
+            from: thread.continuationIdentity?.driverKind ?? null,
+            to: placement.continuationIdentity?.driverKind ?? null,
+          }
+        : undefined;
+    if (pending.input.freshContext || startsFresh || changing) {
       thread = {
         ...thread,
         providerSessionId: createId("providerSession"),
@@ -10459,6 +10465,7 @@ class MockHostState {
     }
     const timestamp = this.now().toISOString();
     const run: ActiveMockRun = {
+      executionChange: pending.input.freshContext ? { kind: "clear" } : handoff,
       cancelled: false,
       id: this.nextId("run"),
       joined: [],
@@ -16173,6 +16180,7 @@ class MockHostState {
     this.activeRuns.set(thread.id, run);
     this.joinWaitingMessages(thread, run);
     let runEntry: RunEntry = {
+      ...(run.executionChange ? { executionChange: run.executionChange } : {}),
       createdAt: this.now().toISOString(),
       error: null,
       id: `run:${run.id}`,

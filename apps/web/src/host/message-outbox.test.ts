@@ -29,6 +29,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("queues an explicit context boundary without compacting the previous session", () => {
+  const command = sendMessageCommand(createId("thread"), {
+    body: "Start here",
+    attachments: [],
+    idempotencyKey: "clear-once",
+    freshContext: true,
+    compaction: "compactFirst",
+  });
+  expect(command).toMatchObject({ delivery: "queue", freshContext: true });
+  expect(command).not.toHaveProperty("compaction");
+});
+
 it("persists and sends messages through IndexedDB without Web Locks", async () => {
   vi.stubGlobal("navigator", {});
   vi.stubGlobal("BroadcastChannel", undefined);

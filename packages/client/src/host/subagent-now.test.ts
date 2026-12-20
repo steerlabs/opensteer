@@ -177,11 +177,11 @@ describe("subagent rows", () => {
     const { snapshot, threadId, turns } = scene("finished");
     const cards = subagentTurnModel(turns.at(-1)!, threadId, snapshot).groups[0]!.cards;
     expect(cards.map((card) => `${card.tone}:${agentDot(card)}`)).toEqual([
-      "finished:null",
-      "finished:null",
+      "finished:finished",
+      "finished:finished",
       "stopped:stopped",
       "failed:failed",
-      "finished:null",
+      "finished:finished",
     ]);
     expect(agentDot({ ...cards[0]!, tone: "working", lastKnown: true })).toBe("last-known");
     expect(agentDot({ ...cards[0]!, tone: "working", stopping: true })).toBe("waiting");
