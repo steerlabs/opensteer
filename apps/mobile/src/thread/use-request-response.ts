@@ -17,8 +17,6 @@ import { AccessibilityInfo } from "react-native";
 import type { ActionLineValue } from "../ui/action-line.js";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
 import { actionLine, notDone, useScreenAction } from "../ui/client-feedback.js";
-import { DeviceOwnerUnconfirmed } from "./device-owner.js";
-import { authenticatePasswordApproval } from "./password-approval-auth.js";
 import { nextRequestSubmission } from "./request-form-model.js";
 import { updateRequestSession, useRequestSession, type RequestSession } from "./request-session.js";
 import type { ThreadMutationGate } from "./thread-mutation-gate.js";
@@ -57,8 +55,6 @@ export interface RequestResponder {
     busyId: string,
     options: { readonly shareWithAi: boolean },
     act: () => Promise<void>,
-    /** Words for a failure this client caused itself, before the Host heard; null otherwise. */
-    describe?: (error: unknown) => string | null,
   ) => Promise<void>;
 }
 
@@ -104,7 +100,7 @@ export function useRequestResponse(input: {
   };
 
   // One answer per Request on this phone, whichever surface sent it.
-  const answering = useScreenAction<() => Promise<string | null>, string | null>(
+  const answering = useScreenAction<() => Promise<void>, void>(
     hostClient,
     `request-answer:${request.id}`,
     { ...answerSpec, execute: (act) => act() },
@@ -136,8 +132,8 @@ export function useRequestResponse(input: {
     );
   };
 
-  const attempt: RequestResponder["attempt"] = async (busyId, options, act, describe) => {
-    last.current = () => attempt(busyId, options, act, describe);
+  const attempt: RequestResponder["attempt"] = async (busyId, options, act) => {
+    last.current = () => attempt(busyId, options, act);
     if (session.responding || !answerable || !canStartResponse()) return;
     if (options.shareWithAi && !(await authorizeAiSharing(aiSharing, hostClient))) return;
     if (
@@ -153,19 +149,8 @@ export function useRequestResponse(input: {
     updateRequestSession(session, { failure: null, pendingId: busyId, responding: true });
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     try {
-      const outcome = await answering.run(async () => {
-        try {
-          await act();
-          return null;
-        } catch (error) {
-          const words = describe?.(error) ?? null;
-          if (words !== null) return words;
-          throw error;
-        }
-      });
-      if (outcome.kind === "confirmed") {
-        if (outcome.value !== null) fail(requestStopLine(outcome.value));
-      } else {
+      const outcome = await answering.run(act);
+      if (outcome.kind !== "confirmed") {
         const line = actionLine({ outcome, issue: outcome.issue }, { check }, busyId);
         if (line !== null) fail(line);
       }
@@ -261,61 +246,49 @@ export function useRequestResponse(input: {
     });
   };
 
-  // Consent is authenticated on this device; credentials stay on the vault Mac.
+  // Send only the chosen credential’s ID and revision. The Mac keeps the secret.
   const respondPassword: RequestResponder["respondPassword"] = (approval) => {
     const { payload } = request;
     if (payload.kind !== "browser.password-sign-in") return Promise.resolve();
-    let authenticated = approval === undefined;
     const busyId = approval
       ? approval.remember
         ? "password-allow"
         : "password-once"
       : "password-sign-in-decline";
-    return attempt(
-      busyId,
-      { shareWithAi: approval !== undefined },
-      async () => {
-        session.heldPasswordKey ??= mutationIdempotencyKey(`password-sign-in:${request.id}`);
-        if (
-          approval &&
-          !(await authenticatePasswordApproval(payload.credential === "card" ? "card" : "login"))
-        )
-          return;
-        authenticated = true;
-        if (!mounted.current || !stillAnswerable.current || currentRevision.current !== revision)
-          return;
-        const result = await hostClient.dispatch({
-          idempotencyKey: session.heldPasswordKey,
-          ...requestDecision(request),
-          type: "browser.password-sign-in.respond",
-          decision: approval
-            ? "brand" in approval.account
-              ? {
-                  kind: "approve-card",
-                  cardId: approval.account.id,
-                  revision: approval.account.revision,
-                  permissionVersion: 7,
-                }
-              : {
-                  kind: "approve",
-                  loginId: approval.account.id,
-                  revision: approval.account.revision,
-                  remember: approval.remember,
-                  permissionVersion: 6,
-                }
-            : { kind: "decline" },
-        });
-        if (result.type !== "browser.password-sign-in.respond") return;
-        updateRequestSession(session, {
-          ...(result.message ? { failure: requestStopLine(result.message) } : {}),
-          ...(result.status === "pending" ? { heldPasswordKey: null } : {}),
-          passwordCard: result.card ?? session.passwordCard,
-        });
-        if (result.status !== "pending") admitted();
-      },
-      // Before the Host heard, only this phone's own unlock can have stopped it.
-      (error) => (!authenticated && error instanceof DeviceOwnerUnconfirmed ? error.words : null),
-    );
+    return attempt(busyId, { shareWithAi: approval !== undefined }, async () => {
+      // The screen action can start after the request has changed or closed.
+      if (!mounted.current || !stillAnswerable.current || currentRevision.current !== revision)
+        return;
+      session.heldPasswordKey ??= mutationIdempotencyKey(`password-sign-in:${request.id}`);
+      const result = await hostClient.dispatch({
+        idempotencyKey: session.heldPasswordKey,
+        ...requestDecision(request),
+        type: "browser.password-sign-in.respond",
+        decision: approval
+          ? "brand" in approval.account
+            ? {
+                kind: "approve-card",
+                cardId: approval.account.id,
+                revision: approval.account.revision,
+                permissionVersion: 7,
+              }
+            : {
+                kind: "approve",
+                loginId: approval.account.id,
+                revision: approval.account.revision,
+                remember: approval.remember,
+                permissionVersion: 6,
+              }
+          : { kind: "decline" },
+      });
+      if (result.type !== "browser.password-sign-in.respond") return;
+      updateRequestSession(session, {
+        ...(result.message ? { failure: requestStopLine(result.message) } : {}),
+        ...(result.status === "pending" ? { heldPasswordKey: null } : {}),
+        passwordCard: result.card ?? session.passwordCard,
+      });
+      if (result.status !== "pending") admitted();
+    });
   };
 
   return { admitted, attempt, respondPassword, respondSignIn, session, submit };

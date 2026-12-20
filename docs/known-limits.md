@@ -39,8 +39,8 @@ use their own backup and restore process.
 
 - Agents using the same browser profile share its sign-ins. The [Chrome extension](../apps/browser-extension/README.md)
   can transfer a site's sign-in from a Chrome profile. Your Chrome tabs stay in Chrome.
-- [Saved logins and cards](passwords.md) stay on the Mac that saved them. When Opensteer
-  asks you to confirm a change, a Mac without Touch ID may ask you to sign in again.
+- [Saved logins and cards](passwords.md) stay on the Mac that saved them. That Mac
+  must be online to fill them, even when you approve a request from your phone.
 - An iPhone screen added on a Mac appears separately until you link it from that iPhone's
   device page. If the phone loses contact with your Home, an open tab in its own browser
   can keep working locally for up to 30 minutes.

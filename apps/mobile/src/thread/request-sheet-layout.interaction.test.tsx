@@ -85,7 +85,6 @@ vi.mock("./agent-mark.js", () => ({
   AskerMark: () => null,
   threadEngine: () => null,
 }));
-vi.mock("./password-approval-auth.js", () => ({ authenticatePasswordApproval: async () => true }));
 vi.mock("../client/mobile-client.js", () => ({
   operationDetail: (_reason: unknown, fallback: string) => fallback,
 }));

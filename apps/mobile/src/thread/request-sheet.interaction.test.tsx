@@ -2,7 +2,8 @@ import { requestDecision, threadPlacementOptions } from "@opensteer/client/host"
 // @vitest-environment happy-dom
 import { controlledClientSession } from "@opensteer/client/test-support";
 import { DeviceIdSchema } from "@opensteer/core";
-import { authenticatePasswordApproval } from "./password-approval-auth.js";
+import { authenticateAsync } from "expo-local-authentication";
+import { authorizeAiSharing } from "../ui/ai-sharing.js";
 
 import type { SurfaceModel } from "@opensteer/client/host";
 import {
@@ -32,9 +33,7 @@ vi.mock("./agent-mark.js", () => ({
   AskerMark: () => null,
   threadEngine: () => null,
 }));
-vi.mock("./password-approval-auth.js", () => ({
-  authenticatePasswordApproval: vi.fn(async () => true),
-}));
+vi.mock("expo-local-authentication", () => ({ authenticateAsync: vi.fn() }));
 vi.mock(
   "../ui/action-line.js",
   async () => (await import("../../test-support/action-line-mocks.js")).actionLine,
@@ -305,7 +304,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   resetRequestSessionsForTests();
-  vi.mocked(authenticatePasswordApproval).mockImplementation(async () => true);
+  vi.mocked(authenticateAsync).mockClear();
 });
 
 /*
@@ -488,16 +487,11 @@ function computerAppReview(request: Request): ReturnType<typeof vi.fn> {
 
 describe("saved card consent", () => {
   it.each(["allow", "cancel", "settled"] as const)(
-    "authenticates card use and fences %s",
+    "sends only a current, explicit card approval without a device prompt (%s)",
     async (mode) => {
       const request = mockCardUseRequest();
-      let finish: ((value: boolean) => void) | undefined;
-      vi.mocked(authenticatePasswordApproval).mockImplementation(
-        () =>
-          new Promise((resolve) => {
-            finish = resolve;
-          }),
-      );
+      const sharing = Promise.withResolvers<boolean>();
+      if (mode !== "allow") vi.mocked(authorizeAiSharing).mockReturnValueOnce(sharing.promise);
       const dispatch = vi.fn(async () => ({
         type: "browser.password-sign-in.respond",
         status: "fulfilled",
@@ -522,9 +516,9 @@ describe("saved card consent", () => {
       }));
       await render(surface(request), dispatch, { passwordRead });
       expect(text()).not.toContain("Sign in to");
-      await click("Allow");
-      expect(authenticatePasswordApproval).toHaveBeenCalledWith("card");
+      expect(text()).not.toContain("from now on");
       expect(dispatch).not.toHaveBeenCalled();
+      await click("Allow");
       if (mode === "settled")
         await render(
           surface(
@@ -539,12 +533,14 @@ describe("saved card consent", () => {
           dispatch,
           { passwordRead, root: roots.at(-1)! },
         );
-      await act(async () => {
-        finish?.(mode !== "cancel");
-      });
+      if (mode !== "allow") await act(async () => sharing.resolve(mode !== "cancel"));
+      expect(authenticateAsync).not.toHaveBeenCalled();
       if (mode === "allow")
-        expect(dispatch).toHaveBeenCalledWith(
+        expect(dispatch).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
+            type: "browser.password-sign-in.respond",
+            requestId: request.id,
+            expectedRevision: reviewedRevision,
             decision: {
               kind: "approve-card",
               cardId: "00000000-0000-4000-8000-000000000042",
@@ -745,7 +741,10 @@ describe("RequestSheetContent saved-password sign-ins", () => {
     },
   );
 
-  it("requires successful device-owner authentication before allowing the pinned account", async () => {
+  it.each([
+    ["Only this time", false],
+    ["Allow", true],
+  ] as const)("sends the pinned login on %s without a device prompt", async (label, remember) => {
     const account = {
       id: "00000000-0000-4000-8000-000000000001",
       revision: 7,
@@ -763,21 +762,22 @@ describe("RequestSheetContent saved-password sign-ins", () => {
       ok: true,
       data: { stage: "approval", permissionVersion: 6, accounts: [account] },
     }));
-    vi.mocked(authenticatePasswordApproval)
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(true);
-    await render(surface(passwordSignInRequest()), dispatch, { passwordRead });
+    const request = passwordSignInRequest();
+    await render(surface(request), dispatch, { passwordRead });
     expect(text()).toContain("Allow lets your agents sign in as person@example.com from now on.");
-    await click("Allow");
     expect(dispatch).not.toHaveBeenCalled();
-    await click("Only this time");
+    await click(label);
+    expect(authenticateAsync).not.toHaveBeenCalled();
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
+        type: "browser.password-sign-in.respond",
+        requestId: request.id,
+        expectedRevision: reviewedRevision,
         decision: {
           kind: "approve",
           loginId: account.id,
           revision: 7,
-          remember: false,
+          remember,
           permissionVersion: 6,
         },
       }),
@@ -2325,4 +2325,7 @@ describe("RequestSheetScreen opened from a link", () => {
   });
 });
 
-vi.mock("../ui/ai-sharing.js", () => import("../../test-support/ai-sharing.js"));
+vi.mock("../ui/ai-sharing.js", async () => {
+  const sharing = await import("../../test-support/ai-sharing.js");
+  return { ...sharing, authorizeAiSharing: vi.fn(sharing.authorizeAiSharing) };
+});

@@ -395,7 +395,7 @@ const config: ExpoConfig = {
     ["expo-secure-store", { configureAndroidBackup: true }],
     [
       "expo-local-authentication",
-      { faceIDPermission: "Opensteer uses Face ID to confirm using your saved logins and cards." },
+      { faceIDPermission: "Opensteer uses Face ID when your Home asks you to confirm a change." },
     ],
     ["@config-plugins/react-native-webrtc", { cameraPermission }],
     "./plugins/with-apple-data.cjs",
