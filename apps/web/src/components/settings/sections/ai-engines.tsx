@@ -131,6 +131,7 @@ export function AiEnginesSection({ children = null }: { readonly children?: Reac
         </>
       }
       hereId={hereId}
+      inventoryLoaded={accountKinds.every((kind) => snapshot.loadedResources.includes(kind))}
       machines={snapshot.machines}
       onAddAccount={addHarnessAccount}
       onAuthenticate={openHarnessAuthentication}
@@ -328,6 +329,7 @@ export function AiEngineSettings({
   harnesses,
   header = null,
   hereId = null,
+  inventoryLoaded = true,
   machines = [],
   onAddAccount,
   onAuthenticate,
@@ -349,6 +351,8 @@ export function AiEngineSettings({
   readonly header?: ReactNode;
   /** The computer this window is on; null in a browser, which can't say. */
   readonly hereId?: string | null;
+  /** Whether environments, accounts and catalogs have finished their first read. */
+  readonly inventoryLoaded?: boolean;
   readonly machines?: readonly MachineSummary[];
   readonly onAddAccount: ((input: AddHarnessAccount) => void) | null;
   readonly onAuthenticate:
@@ -870,6 +874,7 @@ export function AiEngineSettings({
   const awaitingCreatedAccount =
     opened !== null && "account" in opened && signInAfterCreate?.id === opened.account;
   const invalidOpen =
+    inventoryLoaded &&
     opened !== null &&
     environment !== null &&
     !opensAccount &&

@@ -337,7 +337,7 @@ describe("choosing between computers", () => {
     // Direct link to an account on Studio iMac returns to Studio iMac on Back.
     await act(async () =>
       root.render(
-        <MemoryRouter initialEntries={[`/settings/ai?account=${studioAccount.id}`]}>
+        <MemoryRouter key="direct" initialEntries={[`/settings/ai?account=${studioAccount.id}`]}>
           <Probe />
         </MemoryRouter>,
       ),
@@ -345,15 +345,48 @@ describe("choosing between computers", () => {
     await act(async () => container.querySelector<HTMLButtonElement>(".ai-back")!.click());
     expect(latestSearch).toBe(`?location=${studioId}`);
 
-    // Invalid account param is cleared once the computer is loaded.
+    // Invalid account param is cleared once the computer and its accounts are loaded.
     await act(async () =>
       root.render(
-        <MemoryRouter initialEntries={[`/settings/ai?location=${studioId}&account=does-not-exist`]}>
+        <MemoryRouter
+          key="invalid"
+          initialEntries={[`/settings/ai?location=${studioId}&account=does-not-exist`]}
+        >
           <Probe />
         </MemoryRouter>,
       ),
     );
     expect(latestSearch).toBe(`?location=${studioId}`);
+
+    // A direct account link is preserved while environments load before accounts arrive.
+    const partialShell = shell.current as { snapshot: HostSnapshot } & Record<string, unknown>;
+    shell.current = {
+      ...partialShell,
+      snapshot: {
+        ...partialShell.snapshot,
+        harnesses: [],
+        loadedResources: ["environment"],
+      },
+    };
+    await act(async () =>
+      root.render(
+        <MemoryRouter key="partial" initialEntries={[`/settings/ai?account=${studioAccount.id}`]}>
+          <Probe />
+        </MemoryRouter>,
+      ),
+    );
+    expect(latestSearch).toBe(`?account=${studioAccount.id}`);
+    // Once accounts arrive, the linked account opens on its own page.
+    shell.current = partialShell;
+    await act(async () =>
+      root.render(
+        <MemoryRouter key="partial" initialEntries={[`/settings/ai?account=${studioAccount.id}`]}>
+          <Probe />
+        </MemoryRouter>,
+      ),
+    );
+    expect(container.querySelector(".ai-detail")).not.toBeNull();
+    expect(latestSearch).toBe(`?account=${studioAccount.id}`);
   });
 
   it("shows an attention indicator on an unselected inline computer pill when its accounts need sign-in", async () => {
@@ -382,53 +415,38 @@ describe("choosing between computers", () => {
   });
 
   it("does not switch back to an earlier computer when an in-flight server creation finishes late", async () => {
-    const page = await mount({ link: macBookId });
+    const page = await mount({ link: mainId });
     const createGate = Promise.withResolvers<Awaited<ReturnType<typeof page.client.dispatch>>>();
     const originalDispatch = page.client.dispatch.bind(page.client);
-    vi.spyOn(page.client, "dispatch").mockImplementation((command) => {
+    const dispatchSpy = vi.spyOn(page.client, "dispatch").mockImplementation((command) => {
       if (command.type === "harness.create") return createGate.promise;
       return originalDispatch(command);
     });
-    // Open Add model server on MacBook Pro, inspect, and start Connect.
-    await page.addServer();
-    const dialog = document.querySelector<HTMLElement>(
-      '[aria-labelledby="add-model-server-title"]',
-    )!;
-    const address = dialog.querySelector<HTMLInputElement>("input")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-        address,
-        "http://localhost:11434/v1",
+    // Wait for the discovered local server's Connect button on Main and start connecting.
+    const connectButton = () =>
+      [...page.container.querySelectorAll<HTMLButtonElement>("button")].find(
+        ({ textContent }) => textContent === "Connect",
       );
-      address.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(connectButton()).toBeDefined());
+    await act(async () => connectButton()!.click());
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ environmentId: mainId, type: "harness.create" }),
+    );
+    // Switch to MacBook Pro while harness.create is still in flight.
+    await page.follow(macBookId);
+    expect(page.chosen()).toEqual(["Alex's MacBook Pro"]);
+    const snapshot = page.client.getSnapshot();
+    const createdHarness = {
+      ...snapshot.harnesses.find(({ environmentId }) => environmentId === mainId)!,
+      id: "hin_late_server_created",
+      name: "oMLX",
+    };
+    await act(async () => {
+      createGate.resolve({ harness: createdHarness, type: "harness.create" } as never);
     });
-    const checkBtn = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
-      ({ textContent }) => textContent === "Check",
-    );
-    if (checkBtn) {
-      await act(async () => checkBtn.click());
-    }
-    const connectBtn = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
-      ({ textContent }) => textContent === "Connect",
-    );
-    if (connectBtn) {
-      await act(async () => connectBtn.click());
-      // Switch to Main computer while harness.create is still in flight.
-      await page.follow(mainId);
-      expect(page.chosen()).toEqual(["Mac mini (Main)"]);
-      const snapshot = page.client.getSnapshot();
-      const createdHarness = {
-        ...snapshot.harnesses.find(({ environmentId }) => environmentId === macBookId)!,
-        id: "hin_late_server_created",
-        name: "Ollama",
-      };
-      await act(async () => {
-        createGate.resolve({ harness: createdHarness, type: "harness.create" } as never);
-      });
-      // Still on Main computer list — did not open MacBook Pro's late account!
-      expect(page.chosen()).toEqual(["Mac mini (Main)"]);
-      expect(page.container.querySelector(".ai-detail")).toBeNull();
-    }
+    // Still on MacBook Pro list — did not open Main's late account!
+    expect(page.chosen()).toEqual(["Alex's MacBook Pro"]);
+    expect(page.container.querySelector(".ai-detail")).toBeNull();
   });
 });
 

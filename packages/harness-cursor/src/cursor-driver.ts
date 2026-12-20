@@ -318,11 +318,26 @@ async function readStoredCursorCredentials(
   }
 }
 
+class CursorCredentialWriteAbortedError extends Error {
+  constructor() {
+    super("Cursor sign-in was cancelled.");
+  }
+}
+
 async function writeStoredCursorCredentials(
   path: string,
   credentials: CursorStoredCredentials,
+  signal?: AbortSignal,
 ): Promise<void> {
-  await replacePrivateFileAtomically(path, `${JSON.stringify(credentials, null, 2)}\n`);
+  await replacePrivateFileAtomically(
+    path,
+    `${JSON.stringify(credentials, null, 2)}\n`,
+    signal
+      ? () => {
+          if (signal.aborted) throw new CursorCredentialWriteAbortedError();
+        }
+      : undefined,
+  );
 }
 
 function envCursorApiKey(environment: Readonly<Record<string, string>>): string | undefined {
@@ -641,13 +656,17 @@ export class CursorHarnessDriver implements HarnessDriver {
             signal,
           });
           if (signal.aborted) return;
-          await writeStoredCursorCredentials(credentialPath, {
-            apiKey: secret,
-            backendUrl: storedBackendUrl,
-            createdAtMs: Date.now(),
-            ...(snapshot.user?.userEmail ? { email: snapshot.user.userEmail } : {}),
-            version: 1,
-          });
+          await writeStoredCursorCredentials(
+            credentialPath,
+            {
+              apiKey: secret,
+              backendUrl: storedBackendUrl,
+              createdAtMs: Date.now(),
+              ...(snapshot.user?.userEmail ? { email: snapshot.user.userEmail } : {}),
+              version: 1,
+            },
+            signal,
+          );
         },
         storeFailedDetail: "Cursor rejected that API key or could not verify it.",
       });
@@ -685,27 +704,35 @@ export class CursorHarnessDriver implements HarnessDriver {
         if (controller.signal.aborted) {
           return { detail: "Cursor sign-in was cancelled.", status: "failed" as const };
         }
-        await writeStoredCursorCredentials(credentialPath, {
-          apiKey: loginResult.apiKey,
-          ...(loginResult.apiKeyExpiresAtMs === undefined
-            ? {}
-            : { apiKeyExpiresAtMs: loginResult.apiKeyExpiresAtMs }),
-          backendUrl: loginResult.backendUrl ?? storedBackendUrl,
-          createdAtMs: Date.now(),
-          ...(loginResult.email ? { email: loginResult.email } : {}),
-          version: 1,
-        });
+        await writeStoredCursorCredentials(
+          credentialPath,
+          {
+            apiKey: loginResult.apiKey,
+            ...(loginResult.apiKeyExpiresAtMs === undefined
+              ? {}
+              : { apiKeyExpiresAtMs: loginResult.apiKeyExpiresAtMs }),
+            backendUrl: loginResult.backendUrl ?? storedBackendUrl,
+            createdAtMs: Date.now(),
+            ...(loginResult.email ? { email: loginResult.email } : {}),
+            version: 1,
+          },
+          controller.signal,
+        );
+        if (controller.signal.aborted) {
+          return { detail: "Cursor sign-in was cancelled.", status: "failed" as const };
+        }
         return { status: "ready" as const };
       })
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
-        const detail = message.includes("Login succeeded, but creating an SDK API key failed")
-          ? "Cursor signed you in, but creating an API key failed. Your team's settings may restrict API keys—ask a team admin or sign in with an API key."
-          : message.includes("Login failed or timed out")
-            ? "Cursor sign-in failed or timed out. Check your connection and try again."
-            : controller.signal.aborted
-              ? "Cursor sign-in was cancelled."
-              : `Cursor sign-in failed: ${message}`;
+        const detail =
+          error instanceof CursorCredentialWriteAbortedError || controller.signal.aborted
+            ? "Cursor sign-in was cancelled."
+            : message.includes("Login succeeded, but creating an SDK API key failed")
+              ? "Cursor signed you in, but creating an API key failed. Your team's settings may restrict API keys—ask a team admin or sign in with an API key."
+              : message.includes("Login failed or timed out")
+                ? "Cursor sign-in failed or timed out. Check your connection and try again."
+                : `Cursor sign-in failed: ${message}`;
         rejectUrl(new OpensteerError({ code: "harness_error", message: detail }));
         return { detail, status: "failed" as const };
       })
