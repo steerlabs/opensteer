@@ -66,6 +66,8 @@ public final class PasswordsWindowModel: ObservableObject {
   private let runner: ImportRunner
   private var observation: UUID?
   private var generation = 0
+  private var passwordRead: Task<Void, Error>?
+  private var passwordRevision = 0
 
   public init(broker: Broker, activityLog: ActivityLog, runner: ImportRunner) {
     self.broker = broker
@@ -100,8 +102,9 @@ public final class PasswordsWindowModel: ObservableObject {
   private func brokerChanged(_ event: BrokerEvent) {
     if case .windowClosed = event { clearWindow() }
     refresh()
-    if case .changed = event, broker.condition == .ready, hasLoadedPasswords {
-      Task { await reloadPasswords() }
+    if case .changed = event, broker.condition == .ready, hasLoadedPasswords || passwordRead != nil {
+      // A failed background read leaves the last successful list visible.
+      _ = reloadPasswords()
     }
   }
 
@@ -132,6 +135,7 @@ public final class PasswordsWindowModel: ObservableObject {
 
   private func clearWindow() {
     generation += 1
+    passwordRead = nil
     logins = .loading
     cards = []
     search = ""
@@ -209,11 +213,7 @@ public final class PasswordsWindowModel: ObservableObject {
     logins = .loading
     do {
       try broker.windowOpened()
-      let list = try await broker.listLogins()
-      let choices = try await broker.listCards()
-      guard generation == self.generation else { return }
-      cards = choices
-      logins = .shown(list)
+      try await reloadPasswords().value
     } catch {
       guard generation == self.generation else { return }
       logins = .failed
@@ -221,19 +221,27 @@ public final class PasswordsWindowModel: ObservableObject {
     }
   }
 
-  /// Refreshes the open window's summaries after external vault changes (for example, browser saves or grant updates).
-  private func reloadPasswords() async {
-    guard !Task.isCancelled, broker.condition == .ready, hasLoadedPasswords else { return }
+  /// One reader per window. A change during either read invalidates the pair,
+  /// including while the window is first opening.
+  private func reloadPasswords() -> Task<Void, Error> {
+    passwordRevision += 1
+    if let passwordRead { return passwordRead }
     let generation = self.generation
-    do {
-      let list = try await broker.listLogins()
-      let choices = try await broker.listCards()
-      guard generation == self.generation else { return }
-      cards = choices
-      logins = .shown(list)
-    } catch {
-      // Keep the previously loaded list visible if a background refresh fails or races with close.
+    let read = Task {
+      defer { if generation == self.generation { passwordRead = nil } }
+      while generation == self.generation {
+        let revision = passwordRevision
+        let list = try await broker.listLogins()
+        let choices = try await broker.listCards()
+        guard generation == self.generation else { return }
+        guard revision == passwordRevision else { continue }
+        cards = choices
+        logins = .shown(list)
+        return
+      }
     }
+    passwordRead = read
+    return read
   }
 
   public enum FormOutcome: Equatable {
@@ -324,9 +332,16 @@ public final class PasswordsWindowModel: ObservableObject {
     working = true
     defer { if generation == self.generation { working = false } }
     do {
+      let revision = passwordRevision
       guard let list = try await change(), generation == self.generation else { return .stays(nil) }
       sheet = nil
-      logins = .shown(list)
+      if revision == passwordRevision {
+        passwordRevision += 1
+        logins = .shown(list)
+      } else {
+        // The returned list may predate a change made while the write was finishing.
+        await showUpdatedList()
+      }
       return .saved
     } catch VaultServiceError.windowClosed {
       return .stays(nil)
@@ -347,6 +362,7 @@ public final class PasswordsWindowModel: ObservableObject {
       try await broker.saveCard(draft, editing: card)
       let choices = try await broker.listCards()
       guard generation == self.generation, case .shown = logins else { return false }
+      passwordRevision += 1
       cards = choices
       sheet = nil
       return true
@@ -366,7 +382,10 @@ public final class PasswordsWindowModel: ObservableObject {
     do {
       try await broker.deleteCard(id: id)
       let choices = try await broker.listCards()
-      if generation == self.generation, case .shown = logins { cards = choices }
+      if generation == self.generation, case .shown = logins {
+        passwordRevision += 1
+        cards = choices
+      }
     } catch {
       if generation == self.generation { message = Self.sentence(for: error) }
     }
@@ -406,8 +425,7 @@ public final class PasswordsWindowModel: ObservableObject {
     guard case .shown = logins else { return }
     let generation = self.generation
     do {
-      let list = try await broker.listLogins()
-      if generation == self.generation { logins = .shown(list) }
+      try await reloadPasswords().value
     } catch {
       guard generation == self.generation else { return }
       logins = .failed

@@ -181,6 +181,51 @@ final class WindowTests: BrokerTestCase {
     XCTAssertNil(broker.windowSession)
   }
 
+  func testChangeDuringOpeningInvalidatesTheFirstList() async throws {
+    try await restart { try BrokerHarness(controlledStore: true) }
+    try await harness.ready()
+    let store = try unwrap(harness.controlled)
+    let window = model()
+    store.close()
+    defer { store.open() }
+    let opening = Task { await window.loadPasswords() }
+    try await harness.eventually("first list blocked") { store.waitingReads == 1 }
+
+    // Queue a save behind the first list. Publish a change while the window is
+    // still loading, so it has to read again to see the new login.
+    let draft = Fixtures.login()
+    let save = Task { try await self.harness.vault.change { _ in VaultChanges(add: [draft]) } }
+    let setting = Task { try await self.broker.setPersonFill(false) }
+    try await harness.eventually("change delivered") { !window.personFill }
+    store.open()
+    _ = try await save.value
+    try await setting.value
+    await opening.value
+    XCTAssertEqual(window.visibleLogins.map(\.username), [draft.username])
+  }
+
+  func testInFlightRefreshCannotRepopulateAfterCloseLockOrSleep() async throws {
+    try await restart { try BrokerHarness(controlledStore: true) }
+    try await harness.ready(items: [Fixtures.login()])
+    let store = try unwrap(harness.controlled)
+    defer { store.open() }
+    let window = model()
+    for end in [window.windowClosed, broker.screenLocked, broker.willSleep] {
+      await window.loadPasswords()
+      XCTAssertEqual(window.visibleLogins.count, 1)
+      store.close()
+      try await broker.setAgentSignIns(!window.agentSignIns)
+      try await harness.eventually("refresh blocked") { store.waitingReads == 1 }
+      end()
+      store.open()
+      _ = try await harness.vault.summaries()
+      XCTAssertEqual(window.logins, .loading)
+      XCTAssertTrue(window.cards.isEmpty)
+      XCTAssertNil(window.message)
+      XCTAssertNil(broker.windowSession)
+    }
+  }
+
   func testBrokerRefusesWindowActionsOutsideAnOpenWindow() async throws {
     try await harness.ready(items: [Fixtures.login()])
     let id = try unwrap(try await harness.savedItems().first).id
@@ -335,6 +380,7 @@ final class WindowTests: BrokerTestCase {
 
   /// U23, G14: each login says which personal Deployments may use it, each with Remove.
   func testLoginsShowWhereAgentsMayUseThem() async throws {
+    try await restart { try BrokerHarness(controlledStore: true) }
     try await harness.ready(items: [Fixtures.login()])
     let desktop = try await harness.client()
     for deployment in [Fixtures.deployment, Fixtures.otherDeployment] {
@@ -350,10 +396,20 @@ final class WindowTests: BrokerTestCase {
     XCTAssertEqual(
       Copy.allowedIn("Personal", site: "example.org"),
       "Allowed for your agent in: Personal, on example.org")
+    // The background read starts before removal and finishes listing cards
+    // afterward. Its old list must not bring the removed grant back.
+    let store = try unwrap(harness.controlled)
+    store.close()
+    defer { store.open() }
+    try await broker.setAgentSignIns(false)
+    try await harness.eventually("refresh blocked") { store.waitingReads == 1 }
+    Task { store.open() }
     await window.removeGrant(try XCTUnwrap(login.grants.first))
     XCTAssertEqual(
       window.visibleLogins.first?.grants.map(\.deploymentName), ["Other Opensteer"],
       "the list follows at once")
+    _ = try await harness.vault.summaries()
+    XCTAssertEqual(window.visibleLogins.first?.grants.map(\.deploymentName), ["Other Opensteer"])
     XCTAssertEqual(try harness.savedGrants().map(\.deploymentName), ["Other Opensteer"])
   }
 
