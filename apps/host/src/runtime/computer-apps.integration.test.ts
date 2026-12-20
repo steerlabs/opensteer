@@ -310,7 +310,8 @@ integration("computer apps", () => {
         },
         type: "integration.computer.setup.set",
       },
-      { headers: host.ownerHeaders },
+      // A legacy client may still attach a proof. The Host ignores it.
+      { headers: { ...host.ownerHeaders, "x-opensteer-presence": "legacy-proof" } },
     );
     const narrowed = await pluginCall(gateway, sendMessage, {
       text: "again",

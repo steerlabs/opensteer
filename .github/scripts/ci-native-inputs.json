@@ -402,7 +402,6 @@
     "apps/host/src/commands/dispatch.ts",
     "apps/host/src/commands/owner-commands.ts",
     "apps/host/src/commands/personal-actions.ts",
-    "apps/host/src/commands/presence.ts",
     "apps/host/src/commands/registry.ts",
     "apps/host/src/commands/requests.ts",
     "apps/host/src/commands/secret-digest.ts",

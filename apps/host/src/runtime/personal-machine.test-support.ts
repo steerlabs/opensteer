@@ -47,17 +47,6 @@ export async function configurePersonalRemoteAccess(
   return PersonalRemoteAccessStatusSchema.parse(response.json());
 }
 
-/** Sets the historical sign-in timestamp for compatibility fixtures outside the Host. */
-export async function ownerSignedInMomentsAgo(
-  host: Pick<MachineAccessHost, "store" | "ownerId">,
-): Promise<void> {
-  await host.store.database
-    .updateTable("authSessions")
-    .set({ signedInAt: new Date() })
-    .where("userId", "=", host.ownerId)
-    .execute();
-}
-
 /**
  * A computer the person adds for their agents, as setup leaves it: "Let agents use" on, with
  * Browser, Apps, Files and tasks allowed (tasks run where all files are). A new device starts off;
@@ -66,7 +55,7 @@ export async function ownerSignedInMomentsAgo(
 const addedForAgents: DeviceInitialAccess = { use: true, browser: true, apps: true, files: true };
 
 export async function enrollmentToken(
-  host: Pick<MachineAccessHost, "api"> & Partial<Pick<MachineAccessHost, "store" | "ownerId">>,
+  host: Pick<MachineAccessHost, "api">,
   input: {
     readonly allowedModules: readonly RunnerModuleName[];
     readonly idempotencyKey: string;

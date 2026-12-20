@@ -291,9 +291,8 @@ export async function enrollBrowserComputer(stack: VerticalStack, name: string) 
     },
     { schemaVersion: 1, mode: "private", routeOrigin: "https://personal.browser.test" },
   );
-  const owner = await browserFixtureOwner(stack);
   return enrollmentToken(
-    { api: stack.api, store: stack.host.store, ownerId: owner.id },
+    { api: stack.api },
     { allowedModules: ["browser"], idempotencyKey: randomUUID(), name },
   );
 }

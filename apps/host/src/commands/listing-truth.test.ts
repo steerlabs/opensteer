@@ -72,13 +72,6 @@ const agents: readonly (readonly [string, AgentCaller])[] = [
 const grantOf = (agent: AgentCaller) =>
   agent.kind === "connection" ? agent.grant : agent.agentConnection?.grant;
 
-/** What an agent sends: a valid command of the type, never a value only the person types. */
-const sample = (type: CommandType) =>
-  ({
-    ...proposedCommand(commandTable[type] as CommandRow, sampleCommand(type).command),
-    idempotencyKey: "k",
-  }) as unknown as HostApiCommand;
-
 /** Every family stands in by saying it ran: what is checked here is the door, not the family. */
 const ran = async (...args: readonly unknown[]) => {
   const command = args.find(
@@ -152,8 +145,8 @@ function door(agent: AgentCaller, own: boolean): AgentCommandDoor {
 }
 
 /** What dispatch did: ran it now, asked the person, or found nothing. */
-async function did(agent: AgentCaller, type: CommandType, own: boolean) {
-  return dispatchCommand(agent, sample(type), door(agent, own)).then(
+async function did(agent: AgentCaller, command: HostApiCommand, own: boolean) {
+  return dispatchCommand(agent, command, door(agent, own)).then(
     (outcome) => (outcome.status === "done" ? "now" : "ask"),
     (error: { readonly code?: string }) => error.code ?? "error",
   );
@@ -162,23 +155,32 @@ async function did(agent: AgentCaller, type: CommandType, own: boolean) {
 describe("the listing tells the truth about dispatch (ruling 2)", () => {
   it("marks every command, for every kind of caller, as dispatch then answers it", async () => {
     const wrong: string[] = [];
-    for (const [name, agent] of agents) {
-      const grant = grantOf(agent);
-      for (const type of types) {
-        if (!sampleCommand(type).valid) continue;
+    for (const type of types) {
+      const sample = sampleCommand(type);
+      if (!sample.valid) continue;
+      // All callers send the same proposal, without fields only a person can supply.
+      const command = {
+        ...proposedCommand(commandTable[type] as CommandRow, sample.command),
+        idempotencyKey: "k",
+      } as unknown as HostApiCommand;
+      const face = commandFace(command as never);
+      for (const [name, agent] of agents) {
+        const grant = grantOf(agent);
         const held = commandHolds(type, {
           scope: grant?.scope ?? null,
           grant: grant ?? null,
           mode: agent.accessMode,
         });
-        const outcomes = new Set([await did(agent, type, true), await did(agent, type, false)]);
+        const outcomes = new Set([
+          await did(agent, command, true),
+          await did(agent, command, false),
+        ]);
         if (!held) {
           if (!outcomes.has("not_found") || outcomes.size !== 1)
             wrong.push(`${name} ${type}: not listed, dispatch ${[...outcomes]}`);
           continue;
         }
         // The mark for the face this command is on (all faces where only the store can tell).
-        const face = commandFace(sample(type) as never);
         const { answer } = commandMark(
           type,
           { scope: grant?.scope ?? null, mode: agent.accessMode },
@@ -219,6 +221,22 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     expect(mark("device.exit.enable")).toBe("ask");
     expect(mark("browser.exit.set")).toBe("ask");
     expect({ waiting: waiting.length, byRule: byRule.length }).toMatchSnapshot();
+  });
+
+  it("lists human approvals as asks, except when the person must pair an iPhone", () => {
+    for (const type of types) {
+      const row = commandTable[type] as CommandRow;
+      if (!row.requiresHumanApproval) continue;
+      for (const scope of [null, "everything", "selected"] as const) {
+        for (const mode of ["approval-required", "auto", "full-access"] as const) {
+          for (const face of [undefined, ...row.faces.keys()]) {
+            expect(commandMark(type, { scope, mode }, face).answer, type).toBe(
+              type === "iphone.screen.attach" ? "person action" : "ask",
+            );
+          }
+        }
+      }
+    }
   });
 
   it("marks plugins.publish and plugins.connection.set accurately for connected and connectionless callers", () => {

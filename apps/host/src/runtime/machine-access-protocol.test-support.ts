@@ -293,12 +293,11 @@ export async function resetMachineAccessDatabase(databaseUrl: string): Promise<v
     await database.destroy();
   }
 }
-/** The person's side of a Home; with `store` and `ownerId`, helpers can sign them in first. */
+/** The person's side of a Home. */
 export type MachineAccessOwner = Pick<
   MachineAccessHost,
   "api" | "hostPort" | "origin" | "ownerHeaders"
-> &
-  Partial<Pick<MachineAccessHost, "store" | "ownerId">>;
+>;
 export interface PrimaryConnection {
   readonly bootId: RunnerBootId;
   /** Kept for 0.1.808: what the Host's challenge advertised; a module handler sends `confirmed` only then. */
