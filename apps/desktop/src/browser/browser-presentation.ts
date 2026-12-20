@@ -22,6 +22,7 @@ import {
   type BrowserSurfaceId,
 } from "@opensteer/protocol/browser";
 import {
+  DesktopBrowserLocalProfilesSchema,
   DesktopBrowserPresentationIdSchema,
   type DesktopBrowserAutofillInput,
   type DesktopBrowserExtensionActivation,
@@ -30,6 +31,7 @@ import {
   type DesktopBrowserFindInput,
   type DesktopBrowserGlassInput,
   type DesktopBrowserLocalCommand,
+  type DesktopBrowserLocalProfiles,
   type DesktopLocalPageOpen,
   type DeploymentAccessSnapshot,
   type DesktopBrowserOverlayInput,
@@ -72,6 +74,7 @@ import { AutofillKeys, AutofillSceneState } from "./autofill-state.js";
 interface LocalComputer {
   readonly deploymentId: string;
   runnerId(): Promise<string | null>;
+  onRunnerIdChanged?(listener: () => void): () => void;
 }
 
 interface ViewerConnections {
@@ -199,6 +202,7 @@ export class DesktopBrowserPresentationManager {
   #deployment: string | null | undefined;
   #selected: string | null = null;
   #accessGeneration = 0;
+  #localProfilesSeq = 0;
   readonly #computers = new Map<DesktopPageSource, LocalComputer>();
   readonly #local = new Map<
     BrowserSessionId,
@@ -240,6 +244,7 @@ export class DesktopBrowserPresentationManager {
         this.#end(presentation, "access-ended");
       this.#viewers.clear();
       for (const owner of this.#owners.values()) this.#clearBackground(owner);
+      this.#refreshLocalProfiles();
     };
     changed(access.snapshot());
     this.#unsubscribeAccess = access.subscribe(changed);
@@ -294,16 +299,62 @@ export class DesktopBrowserPresentationManager {
   registerSource(source: DesktopPageSource, computer?: LocalComputer): () => void {
     if (computer) this.#computers.set(source, computer);
     this.#sources.add(source);
+    const unsubscribeProfiles = source.onLocalProfilesChanged?.(() => this.#refreshLocalProfiles());
+    const unsubscribeRunner = computer?.onRunnerIdChanged?.(() => this.#refreshLocalProfiles());
     this.#passkeyChanged();
+    if (computer) this.#refreshLocalProfiles();
     return () => {
+      unsubscribeProfiles?.();
+      unsubscribeRunner?.();
       this.#computers.delete(source);
       this.#discardLocal(undefined, source);
       this.#sources.delete(source);
       this.#pruneSessionDeployments();
       this.#passkeyChanged();
+      if (computer) this.#refreshLocalProfiles();
       for (const presentation of this.#presentations.values())
         if (presentation.source === source) this.#end(presentation, "runtime-stopped");
     };
+  }
+
+  async localProfiles(): Promise<DesktopBrowserLocalProfiles> {
+    return this.#readLocalProfiles();
+  }
+
+  async #readLocalProfiles(): Promise<DesktopBrowserLocalProfiles> {
+    const empty: DesktopBrowserLocalProfiles = {
+      deploymentId: null,
+      runnerId: null,
+      profileIds: [],
+    };
+    const deploymentId = this.#selected;
+    if (!this.#deployment || !deploymentId) return empty;
+    const candidates = [...this.#computers].filter(
+      ([, computer]) => computer.deploymentId === deploymentId,
+    );
+    const [source, computer] = candidates[0] ?? [];
+    if (candidates.length !== 1 || !source?.openLocalPage || !computer) return empty;
+    const [runnerId, profileIds] = await Promise.all([
+      computer.runnerId().catch(() => null),
+      source.readyLocalProfileIds?.().catch(() => []) ?? Promise.resolve([]),
+    ]);
+    if (!runnerId || this.#selected !== deploymentId || this.#computers.get(source) !== computer)
+      return empty;
+    const parsed = DesktopBrowserLocalProfilesSchema.safeParse({
+      deploymentId,
+      runnerId,
+      profileIds: [...new Set(profileIds)].sort(),
+    });
+    return parsed.success ? parsed.data : empty;
+  }
+
+  #refreshLocalProfiles(): void {
+    const seq = ++this.#localProfilesSeq;
+    void this.#readLocalProfiles().then((snapshot) => {
+      if (seq !== this.#localProfilesSeq) return;
+      for (const owner of this.#owners.values())
+        this.#emit(owner, { type: "local-profiles", ...snapshot });
+    });
   }
 
   #clearBackground(owner: Owner): void {
@@ -342,6 +393,7 @@ export class DesktopBrowserPresentationManager {
     const owner = this.#owner(sender);
     const generation = this.#accessGeneration;
     const renderer = owner.generation;
+    const hasProfile = input.profileId !== null;
     const candidates = [...this.#computers].filter(
       ([, computer]) => computer.deploymentId === input.deploymentId,
     );
@@ -353,8 +405,10 @@ export class DesktopBrowserPresentationManager {
       !this.#deployment ||
       this.#selected !== input.deploymentId ||
       (await computer.runnerId()) !== input.runnerId
-    )
+    ) {
+      this.#log?.("desktop.browser.local-page-open-failed", { reason: "not-admitted", hasProfile });
       throw new BrowserPresentationUnavailable("not-admitted");
+    }
     const current = () =>
       this.#accessGeneration === generation &&
       this.#selected === input.deploymentId &&
@@ -363,9 +417,35 @@ export class DesktopBrowserPresentationManager {
       owner.generation === renderer &&
       !sender.isDestroyed() &&
       !owner.window.isDestroyed();
-    if (!current()) throw new BrowserPresentationUnavailable("not-admitted");
-    const local = await source.openLocalPage(input, current);
+    if (!current()) {
+      this.#log?.("desktop.browser.local-page-open-failed", { reason: "not-current", hasProfile });
+      throw new BrowserPresentationUnavailable("not-admitted");
+    }
+    let local: LocalDesktopPage;
+    try {
+      local = await source.openLocalPage(input, current);
+    } catch (error) {
+      const errorReason =
+        typeof error === "object" && error !== null && "reason" in error
+          ? (error as { reason?: unknown }).reason
+          : undefined;
+      const reason =
+        errorReason === "local-profile.storage-invalid"
+          ? "inventory-failed"
+          : error instanceof Error &&
+              error.message === "This profile is not available on this computer."
+            ? "profile-unavailable"
+            : error instanceof Error && error.message === "This profile has been deleted."
+              ? "profile-deleted"
+              : "open-failed";
+      this.#log?.("desktop.browser.local-page-open-failed", { reason, hasProfile });
+      throw error;
+    }
     if (!current() || local.page.isClosed()) {
+      this.#log?.("desktop.browser.local-page-open-failed", {
+        reason: "closed-during-open",
+        hasProfile,
+      });
       await local.page.close();
       throw new BrowserPresentationUnavailable("not-admitted");
     }

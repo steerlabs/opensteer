@@ -139,21 +139,106 @@ describe("resolveBrowserChoice (3-rule model)", () => {
     expect(resolveBrowserChoice({ snapshot, here, preference: null })).toBeNull();
   });
 
-  it("stays usable offline when this device has its own local browser", () => {
+  it("stays usable offline when this device has its own local browser, distinguishing ready vs unprovisioned local profiles", () => {
     const snapshot = makeSnapshot({
       connection: "connecting",
       loadedResources: [],
     });
-    const here: BrowserHere = { runnerId: mainRunner, local: true };
-    expect(resolveBrowserChoice({ snapshot, here, preference: null })).toEqual({
+    // Ready on disk -> offline picks the local profile.
+    const readyHere: BrowserHere = {
+      runnerId: mainRunner,
+      local: true,
+      localProfileIds: new Set([personalId]),
+    };
+    expect(resolveBrowserChoice({ snapshot, here: readyHere, preference: null })).toEqual({
       identity: { kind: "profile", profileId: personalId },
     });
+
+    // Unprovisioned on disk -> offline falls back honestly to local Guest instead of failing.
+    const unprovisionedHere: BrowserHere = {
+      runnerId: mainRunner,
+      local: true,
+      localProfileIds: new Set(),
+    };
+    expect(resolveBrowserChoice({ snapshot, here: unprovisionedHere, preference: null })).toEqual({
+      identity: { kind: "guest" },
+      placement: { kind: "runner", runnerId: mainRunner },
+    });
+    expect(
+      browserChoices(snapshot, unprovisionedHere).find(
+        (c) => c.identity.kind === "profile" && c.identity.profileId === personalId,
+      )?.available,
+    ).toBe(false);
 
     const secondHere: BrowserHere = { runnerId: secondRunner, local: true };
     expect(resolveBrowserChoice({ snapshot, here: secondHere, preference: null })).toEqual({
       identity: { kind: "guest" },
       placement: { kind: "runner", runnerId: secondRunner },
     });
+
+    // While offline before the local runtime has registered (local: false), defer automatic
+    // fallback so the launcher does not prematurely latch Guest before the saved profile arrives.
+    expect(
+      resolveBrowserChoice({
+        snapshot,
+        here: {
+          runnerId: mainRunner,
+          local: false,
+        },
+        preference: null,
+      }),
+    ).toBeNull();
+    // Online never blocks when local runtime is not yet registered because Host can open immediately.
+    expect(
+      resolveBrowserChoice({
+        snapshot: makeSnapshot(),
+        here: {
+          runnerId: mainRunner,
+          local: false,
+        },
+        preference: null,
+      }),
+    ).toEqual({
+      identity: { kind: "profile", profileId: personalId },
+    });
+  });
+
+  it("keeps a freshly created online unprovisioned local profile selectable via Host while marking it away if its runner is offline", () => {
+    const onlineSnapshot = makeSnapshot();
+    const unprovisionedHere: BrowserHere = {
+      runnerId: mainRunner,
+      local: true,
+      localProfileIds: new Set(),
+    };
+    expect(
+      resolveBrowserChoice({ snapshot: onlineSnapshot, here: unprovisionedHere, preference: null }),
+    ).toEqual({
+      identity: { kind: "profile", profileId: personalId },
+    });
+
+    const runnerOfflineSnapshot = makeSnapshot({
+      machines: [
+        makeMachine(mainRunner, mainDeviceId, "Studio Mac", { status: "offline" }),
+        makeMachine(secondRunner, secondDeviceId, "MacBook Air"),
+      ],
+      browserPlacements: [
+        makePlacement(mainRunner, "Studio Mac", false),
+        makePlacement(secondRunner, "MacBook Air", true),
+      ],
+    });
+    const unprovisionedChoice = browserChoices(runnerOfflineSnapshot, unprovisionedHere).find(
+      (c) => c.identity.kind === "profile" && c.identity.profileId === personalId,
+    );
+    expect(unprovisionedChoice?.available).toBe(false);
+    expect(unprovisionedChoice?.away).toBe("Studio Mac");
+
+    // Once provisioned locally, it stays available even when the runner looks offline to Host.
+    const provisionedChoice = browserChoices(runnerOfflineSnapshot, {
+      ...unprovisionedHere,
+      localProfileIds: new Set([personalId]),
+    }).find((c) => c.identity.kind === "profile" && c.identity.profileId === personalId);
+    expect(provisionedChoice?.available).toBe(true);
+    expect(provisionedChoice?.away).toBeNull();
   });
 
   it("defaults Main Mac to its local Personal profile", () => {
@@ -408,6 +493,34 @@ describe("replyLinkTarget", () => {
         url: "http://localhost:3000/",
       }),
     ).toBeNull();
+  });
+
+  it("falls back to local Guest for private-network links offline when the homed profile is unprovisioned", () => {
+    const snapshot = makeSnapshot({ connection: "connecting" });
+    expect(
+      replyLinkTarget({
+        snapshot,
+        here: { runnerId: mainRunner, local: true, localProfileIds: new Set() },
+        preference: { kind: "profile", profileId: personalId },
+        conversationRunnerId: mainRunner,
+        url: "http://localhost:3000/",
+      }),
+    ).toEqual({
+      identity: { kind: "guest" },
+      placement: { kind: "runner", runnerId: mainRunner },
+    });
+
+    expect(
+      replyLinkTarget({
+        snapshot,
+        here: { runnerId: mainRunner, local: true, localProfileIds: new Set([personalId]) },
+        preference: { kind: "profile", profileId: personalId },
+        conversationRunnerId: mainRunner,
+        url: "http://localhost:3000/",
+      }),
+    ).toEqual({
+      identity: { kind: "profile", profileId: personalId },
+    });
   });
 });
 

@@ -11,12 +11,12 @@ import WebKit
       try stores.initialize(deploymentId: input.deploymentId, runnerId: input.runnerId)
     }
     await stores.recoverErasures()
-    try gate.check(input.epoch)
+    let profiles = try await stores.verifiedInventory(input.deploymentId, epoch: input.epoch, gate: gate)
     initialized = true
     var capabilities: [String: Any] = ["basicInput": 1]
     if #available(iOS 18.4, *) { capabilities["fileStaging"] = true }
     return ["available": true, "epoch": gate.current, "storageInstanceId": stores.storageInstanceId,
-      "capabilities": capabilities, "profiles": stores.inventory(input.deploymentId)]
+      "capabilities": capabilities, "profiles": profiles]
   }
 
   func webURL(_ address: String) throws -> URL {

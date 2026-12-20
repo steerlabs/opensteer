@@ -212,10 +212,11 @@ public final class PhoneBrowserModule: Module {
     }
     browserAsyncFunction("listProfiles") { (input: BrowserDeploymentInput) async throws -> [[String: Any]] in
       guard #available(iOS 17, *) else { throw BrowserRefusal.unsupportedOperation }
-      return try await MainActor.run {
-        let pool = PhoneBrowserPool.shared
-        return try pool.gate.perform(input.epoch) { pool.stores.inventory(input.deploymentId) }
-      }
+      return try await PhoneBrowserPool.shared.stores.verifiedInventory(
+        input.deploymentId,
+        epoch: input.epoch,
+        gate: PhoneBrowserPool.shared.gate
+      )
     }
     browserAsyncFunction("eraseProfile") { (input: BrowserProfileInput) async throws -> String in
       guard #available(iOS 17, *) else { throw BrowserRefusal.unsupportedOperation }
@@ -224,7 +225,11 @@ public final class PhoneBrowserModule: Module {
     browserAsyncFunction("eraseDeployment") { (input: BrowserDeploymentInput) async throws -> [[String: Any]] in
       guard #available(iOS 17, *) else { throw BrowserRefusal.unsupportedOperation }
       _ = try await PhoneBrowserPool.shared.eraseDeployment(input)
-      return await PhoneBrowserPool.shared.stores.inventory(input.deploymentId)
+      return try await PhoneBrowserPool.shared.stores.verifiedInventory(
+        input.deploymentId,
+        epoch: input.epoch,
+        gate: PhoneBrowserPool.shared.gate
+      )
     }
     browserAsyncFunction("createLocalTab") { (input: BrowserCreateInput) async throws -> [String: Any] in
       guard #available(iOS 17, *) else { throw BrowserRefusal.unsupportedOperation }

@@ -38,6 +38,7 @@ import type { ClientReadState } from "@opensteer/client/reads";
 import { DeviceIdSchema, type TabId, type TabTarget } from "@opensteer/core";
 import type { ApprovedComputerApp, PluginSummaryView } from "@opensteer/protocol";
 import * as Haptics from "expo-haptics";
+import { Alert } from "react-native";
 import {
   useCallback,
   useDeferredValue,
@@ -375,8 +376,8 @@ export function useTabOpener(config: {
       const target = withOpeningViewport(resolved, config.viewport);
       const local = openOnPhone(hostClient, target);
       if (local) {
+        void local.opened.catch(() => Alert.alert("Couldn’t open this page. Try again."));
         latestOnShowRef.current(local.tabId);
-        await raceCancellation(local.opened, token);
         return;
       }
       preconnectRemotePageMedia(hostClient, target, {

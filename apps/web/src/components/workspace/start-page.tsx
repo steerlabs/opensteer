@@ -104,7 +104,7 @@ export function openWorkspaceWebLink(
     threadId === null ? null : conversationComputerId(snapshot, threadId);
   const input = replyLinkTarget({
     snapshot,
-    here: browserHere(snapshot.machines, hereId),
+    here: browserHere(snapshot.machines, hereId, snapshot.deploymentId),
     preference: hostClient.browserPreferences.browserChoice,
     conversationRunnerId,
     url,
@@ -288,7 +288,7 @@ export const StartPage = memo(function StartPage({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const listId = useId();
 
-  const here = useBrowserHere(snapshot.machines);
+  const here = useBrowserHere(snapshot.machines, snapshot.deploymentId);
   const computer = hereMachine(snapshot.machines, hereId);
   const localMachineId = computer?.id ?? null;
   // What a new tab browses with follows this device until the person starts: then it is theirs.

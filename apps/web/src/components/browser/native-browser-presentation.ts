@@ -325,7 +325,8 @@ export function useNativeBrowserPresentation({
         event.type === "key" ||
         event.type === "window-focus" ||
         event.type === "local-tab" ||
-        event.type === "local-tab-ended"
+        event.type === "local-tab-ended" ||
+        event.type === "local-profiles"
       )
         return;
       if (busy && buffer && event.type !== "ended") {

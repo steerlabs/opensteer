@@ -134,7 +134,12 @@ it("chooses placement before creation or activation, and keeps a paired Mac nati
   const localTarget = TabTargetSchema.parse({ kind: "page", profileId: paired, url });
   const local = workspace.forTarget(localTarget);
   const launch = vi.fn(() => true);
-  const here = { platform: "desktop" as const, runnerId: macId, computerId: macId };
+  const here = {
+    platform: "desktop" as const,
+    runnerId: macId,
+    computerId: macId,
+    localProfileIds: new Set([paired]),
+  };
   expect(local.openLocal(localTarget, here, launch)).toBe(true);
   expect(controller.openLocal(target, here, launch)).toBeNull();
   expect(launch).toHaveBeenCalledOnce();

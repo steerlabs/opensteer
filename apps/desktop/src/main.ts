@@ -1048,15 +1048,32 @@ async function runDesktop(
         active: (webContentsId) => downloads.active(webContentsId),
       },
       pagePolicyPreloadPath: browserPagePolicyPreloadPath,
-      registerPresentationSource: (source) =>
-        browserPresentation.registerSource(source, {
+      registerPresentationSource: (source) => {
+        const readRunnerId = async () => {
+          if (input.mediaPortSink) return localRunner.runnerIdFor(input.deploymentId);
+          const manifest = await personalFiles.load();
+          return manifest?.deploymentId === input.deploymentId ? manifest.runnerId : null;
+        };
+        return browserPresentation.registerSource(source, {
           deploymentId: input.deploymentId,
-          runnerId: async () => {
-            if (input.mediaPortSink) return localRunner.runnerIdFor(input.deploymentId);
-            const manifest = await personalFiles.load();
-            return manifest?.deploymentId === input.deploymentId ? manifest.runnerId : null;
+          runnerId: readRunnerId,
+          onRunnerIdChanged: (listener) => {
+            let last: string | null | undefined;
+            let seq = 0;
+            const check = () => {
+              const currentSeq = ++seq;
+              void readRunnerId()
+                .catch(() => null)
+                .then((next) => {
+                  if (currentSeq !== seq || next === last) return;
+                  last = next;
+                  listener();
+                });
+            };
+            return input.mediaPortSink ? localRunner.subscribe(check) : personal.subscribe(check);
           },
-        }),
+        });
+      },
       agentGate: agentBrowserGate,
       tabCapture,
       ...(passwordsLoginAuthority ? { loginAuthority: passwordsLoginAuthority } : {}),

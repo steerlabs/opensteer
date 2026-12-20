@@ -160,9 +160,21 @@ internal class NativeProfiles(context: Context) {
     return result
   }
 
-  fun list(deploymentId: String, runnerId: String) = manifest.inventory(deploymentId, runnerId).map { entry ->
-    if (entry.deletionId == null) mapOf("phase" to "ready", "binding" to entry.binding.fields())
-    else mapOf("phase" to "deleted", "binding" to entry.binding.fields(), "deletionId" to entry.deletionId, "erasure" to if (entry.deleted) "deleted" else "pending-restart")
+  fun list(deploymentId: String, runnerId: String): List<Map<String, Any>> {
+    val store = ProfileStore.getInstance()
+    val present = store.allProfileNames
+    return manifest.inventory(deploymentId, runnerId)
+      .filter { entry ->
+        entry.deletionId != null || (
+          entry.initialized &&
+          present.contains(entry.name) &&
+          (loaded[entry.handle] ?: store.getProfile(entry.name))?.let { hasMarker(it, entry) } == true
+        )
+      }
+      .map { entry ->
+        if (entry.deletionId == null) mapOf("phase" to "ready", "binding" to entry.binding.fields())
+        else mapOf("phase" to "deleted", "binding" to entry.binding.fields(), "deletionId" to entry.deletionId, "erasure" to if (entry.deleted) "deleted" else "pending-restart")
+      }
   }
 
   fun guestActive(handle: String) = activeGuests.contains(handle)
