@@ -1243,9 +1243,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
     ).resolves.toEqual({ deviceId: setup.runnerId, status: "revoked" });
   });
 
-  it("asks the person present for a new or raised grant, never for a lowered one", async ({
-    storeFixture,
-  }) => {
+  it("updates the same grant when raising and lowering access", async ({ storeFixture }) => {
     const { fixture, setApprovedComputerConnection, definition, platform } = storeFixture;
     const setup = await fixture("grant-widens");
     const connected = await setApprovedComputerConnection({
@@ -1257,8 +1255,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       runnerId: setup.runnerId,
       tools: null,
     });
-    const widens = vi.fn(async () => undefined);
-    const write = (access: "read" | "read-write", confirm = widens) =>
+    const write = (access: "read" | "read-write") =>
       platform.createGrant({
         access,
         alias: "Messages",
@@ -1267,21 +1264,11 @@ integration.sequential("PostgreSQL computer app connections", () => {
         installationId: setup.installationId,
         isDefault: true,
         ownerUserId: setup.ownerUserId,
-        widens: confirm,
       });
     await write("read");
-    expect(widens).toHaveBeenCalledTimes(0);
     await write("read");
-    expect(widens).toHaveBeenCalledTimes(0);
     await write("read-write");
-    expect(widens).toHaveBeenCalledTimes(1);
     await write("read");
-    expect(widens).toHaveBeenCalledTimes(1);
-    // A refusal to confirm writes nothing.
-    const refuse = vi.fn(async () => {
-      throw new Error("Confirm it’s you to continue.");
-    });
-    await expect(write("read-write", refuse)).rejects.toThrow("Confirm");
     expect(
       (await platform.listGrants({ ownerUserId: setup.ownerUserId })).map(({ access }) => access),
     ).toEqual(["read"]);
@@ -1508,18 +1495,18 @@ integration.sequential("PostgreSQL computer app connections", () => {
     });
   });
 
-  it("allowing an agent's ask for an app's data asks the person present only when it makes or raises the grant", async ({
+  it("keeps the request pending when the chosen connection only allows reading", async ({
     storeFixture,
   }) => {
     const { fixture, setApprovedComputerConnection, definition, platform, store } = storeFixture;
-    const run = await runningRunFixture(store, "access-request-presence");
-    const setup = await fixture("access-request-presence", run.userId);
+    const run = await runningRunFixture(store, "access-request-approval");
+    const setup = await fixture("access-request-approval", run.userId);
     const own = await setApprovedComputerConnection({
       access: "read-write",
       actorUserId: run.userId,
       createIfMissing: true,
       definitionId: definition.id,
-      requestId: "presence-connect",
+      requestId: "approval-connect",
       runnerId: setup.runnerId,
       tools: null,
     });
@@ -1539,7 +1526,6 @@ integration.sequential("PostgreSQL computer app connections", () => {
       ).request.id;
     const answer = async (
       requestId: Awaited<ReturnType<typeof open>>,
-      widens: () => Promise<void>,
       value: Record<string, unknown>,
     ) =>
       platform.integrationRequests.resolveIntegrationAccessRequest({
@@ -1547,7 +1533,6 @@ integration.sequential("PostgreSQL computer app connections", () => {
         expectedRevision: (await platform.requests.revision(requestId))!,
         resolvedBy: run.userId,
         response: { kind: "external", value: value as never },
-        widens,
       });
     const allow = (access: "read" | "read-write") => ({
       connectionId: own.connection.id,
@@ -1556,22 +1541,14 @@ integration.sequential("PostgreSQL computer app connections", () => {
       alias: "Messages",
       isDefault: true,
     });
-    const refuse = vi.fn(async () => {
-      throw new Error("Confirm it’s you to continue.");
-    });
-    // Declining never asks.
-    const declined = await open("presence-decline", "read");
-    await answer(declined, refuse, { decision: "declined" });
-    expect(refuse).not.toHaveBeenCalled();
+    const declined = await open("approval-decline", "read");
+    await answer(declined, { decision: "declined" });
     await expect(platform.requests.get(declined)).resolves.toMatchObject({ status: "declined" });
     // The connection already granted control. A read-only edit lowers it.
-    const first = await open("presence-new", "read");
-    await answer(first, refuse, allow("read"));
-    expect(refuse).not.toHaveBeenCalled();
-    const raised = await open("presence-raise", "read-write");
-    await expect(answer(raised, refuse, allow("read-write"))).rejects.toThrow(
-      "allows reading only",
-    );
+    const first = await open("approval-new", "read");
+    await answer(first, allow("read"));
+    const raised = await open("approval-raise", "read-write");
+    await expect(answer(raised, allow("read-write"))).rejects.toThrow("allows reading only");
     await expect(platform.requests.get(raised)).resolves.toMatchObject({ status: "pending" });
     expect((await platform.listGrants({ ownerUserId: run.userId })).map((g) => g.access)).toEqual([
       "read",
@@ -2922,7 +2899,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
           access: "read",
           actorUserId: setup.ownerUserId,
           app: notes,
-          requestId: "app-presence-wrong-definition",
+          requestId: "app-approval-wrong-definition",
           runnerId: setup.runnerId,
           tools: setup.gui.tools("read"),
         }),

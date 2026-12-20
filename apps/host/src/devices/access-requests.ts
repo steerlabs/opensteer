@@ -23,7 +23,6 @@ import {
 } from "@opensteer/core";
 import { isPhoneDisplayDefinitionId } from "@opensteer/core";
 import { computerUseDefinitionId } from "../computer-use/computer-use-service.js";
-import type { PresenceWidensCheck } from "../commands/presence.js";
 import type { DeviceService } from "./device-service.js";
 
 type AccessRequestDevices = Pick<
@@ -58,11 +57,6 @@ export class AccessRequests {
     readonly resolvedBy: UserId;
     readonly settlementSessionId?: string;
     readonly response: RequestResponse;
-    /**
-     * The person present confirms an approval that makes or raises a standing grant, asked by the
-     * grant writer under its lock; refused, nothing is written and the Request still waits.
-     */
-    readonly widens?: PresenceWidensCheck;
   }): Promise<{
     readonly grant: IntegrationGrant | null;
     readonly installation: IntegrationInstallation | null;
@@ -136,7 +130,6 @@ export class AccessRequests {
         resolvedBy: input.resolvedBy,
         ...settlement,
         response,
-        ...(input.widens ? { widens: input.widens } : {}),
       });
     };
     if (

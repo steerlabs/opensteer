@@ -38,7 +38,6 @@ import {
   commandAgentOutput,
   commandRow,
   commandTable,
-  presenceStopsAgent,
   type CommandAnsweredAsk,
   type CommandRow,
   type CommandType,
@@ -48,7 +47,6 @@ import type { AgentCaller } from "../mcp/agent-caller.js";
 import { isPersonActor, type Actor, type PersonActor } from "./actor.js";
 import type { CommandHandler, CommandRegistry } from "./registry.js";
 import type { CommandProposed } from "./requests.js";
-import { presenceRequired, type PresenceCheck } from "./presence.js";
 
 /**
  * What an agent's command came to. `done`: it ran, and `output` is what an agent may read of the
@@ -101,11 +99,6 @@ type RegisterCommandReceipt = (committed: () => Promise<boolean>) => void;
 
 export interface CommandDoor {
   readonly registry: CommandRegistry;
-  /**
-   * The one presence check, for a command whose row says `presence`; without it such a command
-   * never runs for the person.
-   */
-  readonly presence?: PresenceCheck;
   /**
    * Which pending proposals a successful change on the person's own screen satisfied.
    */
@@ -162,7 +155,7 @@ export interface AgentCommandDoor extends CommandDoor {
     face: number | undefined,
   ) => Promise<CommandProposed>;
   /**
-   * Advisory check for a connectionless agent on `person-if-the-change-needs-it` commands: whether
+   * Advisory check for a connectionless agent on a plugin command: whether
    * the proposed connection creates or widens the plugin's active binding (the binding's row lock
    * decides authoritatively at commit).
    */
@@ -219,7 +212,7 @@ export function agentCommandReadmission(): NonNullable<AgentCommandDoor["readmit
 }
 
 /**
- * Advisory check for a connectionless agent on `person-if-the-change-needs-it` commands: whether
+ * Advisory check for a connectionless agent on a plugin command: whether
  * setting the proposed connection would create or widen the plugin's active binding. The binding's
  * row lock decides authoritatively at commit.
  */
@@ -294,7 +287,6 @@ export async function dispatchCommand(
     if (!isPersonActor(actor))
       throw new OpensteerError({ code: "unauthorized", message: "Authentication required" });
     if (!context) throw new OpensteerError({ code: "internal", message: "Missing request" });
-    await requirePresence(door, actor, command, context);
     const handler = door.registry[command.type] as CommandHandler<HostApiCommand["type"]>;
     const apply = () =>
       handler.accepts === "person"
@@ -377,19 +369,14 @@ async function dispatchAdmittedAgentCommand(
 ): Promise<AgentCommandOutcome> {
   const admission = await door.admit(actor, command, holder);
   if (admission.answer === "not_found") throw notFound();
-  // An agent never proves the person present. A row whose presence stops agents waits for the
-  // person; on `person-if-the-change-needs-it`, a connected agent delegates within its own grant
-  // (parented to its connection and ended by its Disconnect), while a connectionless caller whose
-  // command creates or widens a plugin connection asks the person (the lock decides at commit).
-  const needsPresence =
+  // Only unparented plugin creations and widenings need a separate decision against live state.
+  const needsApproval =
     admission.answer === "now" &&
-    (presenceStopsAgent(row.presence) ||
-      (row.presence === "person-if-the-change-needs-it" &&
-        !admission.execution?.agentConnection &&
-        (command.type === "plugins.publish" || command.type === "plugins.connection.set") &&
-        command.connection != null &&
-        (door.pluginBindingWidens ? await door.pluginBindingWidens(actor, command) : true)));
-  const runsNow = admission.answer === "now" && !needsPresence;
+    !admission.execution?.agentConnection &&
+    (command.type === "plugins.publish" || command.type === "plugins.connection.set") &&
+    command.connection != null &&
+    (door.pluginBindingWidens ? await door.pluginBindingWidens(actor, command) : true);
+  const runsNow = admission.answer === "now" && !needsApproval;
   assertNoSecretPaths(row, command, runsNow);
   door.signal?.throwIfAborted();
   if (runsNow) {
@@ -471,8 +458,7 @@ async function dispatchAdmittedAgentCommand(
       : undefined;
   const ask: CommandAsk = {
     status: "ask",
-    // A `now` that needs the person present waits for the person too.
-    reason: needsPresence ? "presence" : (admission.reason ?? "mode"),
+    reason: needsApproval ? "approval" : (admission.reason ?? "mode"),
     ...(answers ? { answers } : {}),
   };
   // An ask about an ask is not a new ask: the agent is pointed at the one the person has.
@@ -499,57 +485,6 @@ async function dispatchAdmittedAgentCommand(
   return proposed.status === "pending" ? { ...proposed, reason: ask.reason } : proposed;
 }
 
-/**
- * The person's command whose row says `presence` runs only with the person present for exactly
- * this command and input, checked by the door's one presence check. The device removing itself
- * needs none when the row says `unless-own-device`, and the device in your hand setting itself up
- * with its own key needs none when the row says `unless-own-key`. A row that says
- * `if-the-change-needs-it` is checked by its handler, in the transaction that makes the change;
- * approving an agent's proposal of one (`approving`) needs the person present whatever it changes.
- */
-export async function requirePresence(
-  door: CommandDoor,
-  actor: PersonActor,
-  command: HostApiCommand,
-  context: HostApiServerContext,
-  approving = false,
-): Promise<void> {
-  if (!Object.hasOwn(commandTable, command.type)) return;
-  const row = commandRow(command.type) as CommandRow;
-  if (row.presence === undefined) return;
-  if (
-    (row.presence === "if-the-change-needs-it" ||
-      row.presence === "person-if-the-change-needs-it") &&
-    !approving
-  )
-    return;
-  if (
-    row.presence === "person-if-the-change-needs-it" &&
-    approving &&
-    (!("connection" in command) || command.connection == null)
-  )
-    return;
-  if (!door.presence) throw presenceRequired();
-  await door.presence.require({
-    session: actor.session,
-    name: command.type,
-    input: command as unknown as Readonly<Record<string, unknown>>,
-    request: context,
-    ...(row.presence === "unless-own-device"
-      ? {
-          unlessOwnDevice: (row.governs as (c: HostApiCommand) => { id: string | null })(command)
-            .id,
-        }
-      : {}),
-    // Screen control set up with a phone turns its screen on: that asks the person even on the
-    // phone setting itself up.
-    ...(row.presence === "unless-own-key" &&
-    "preparedIdentity" in command &&
-    !("screen" in command && command.screen)
-      ? { unlessOwnKey: command.preparedIdentity?.publicKeyPem ?? null }
-      : {}),
-  });
-}
 /** What a handler written for agents is given: the identity its store admits at commit. */
 export interface CommandAuthority {
   readonly caller: AgentCaller;

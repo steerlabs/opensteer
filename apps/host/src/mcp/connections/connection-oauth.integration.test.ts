@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { z } from "zod";
-import { createId, presenceRequiredReason, type ThreadAccessMode } from "@opensteer/core";
+import { createId, type ThreadAccessMode } from "@opensteer/core";
 import {
   agentDirectoryJwtTyp,
   agentDirectoryPath,
@@ -63,7 +63,6 @@ import {
 } from "./connection-routes.js";
 import { credentialHash } from "./connection-authenticator.js";
 import { AgentDirectoryCache } from "./agent-directory.js";
-import { createPresenceCheck } from "../../commands/presence.js";
 
 // The integration launcher supplies isolated PostgreSQL; skip only when it is absent.
 const integration = process.env.OPENSTEER_TEST_DATABASE_URL ? describe : describe.skip;
@@ -78,11 +77,6 @@ async function fixture(
     readonly admit?: ConnectionRoutesOptions["admit"];
     /** Public keys of the Host instances that ran this Deployment before it moved here. */
     readonly predecessorVerificationKeys?: readonly KeyObject[];
-    /**
-     * The owner signed in moments ago (the default), so approving or widening finds them
-     * present; `false` leaves the session's sign-in stale, as the Mac's automatic claim does.
-     */
-    readonly signedInMomentsAgo?: boolean;
   } = {},
 ) {
   const fixture = await createStoreFixture();
@@ -112,13 +106,6 @@ async function fixture(
   await identity.initialize();
   const signedIn = await identity.claimLocalMachineOwner(enrollment, new Headers({ origin }));
   const owner = signedIn.data.session;
-  if (options.signedInMomentsAgo !== false)
-    await database
-      .updateTable("authSessions")
-      .set({ signedInAt: new Date() })
-      .where("userId", "=", owner.user.id)
-      .execute();
-  const presence = createPresenceCheck(database);
   const cookie = signedIn.headers
     .getSetCookie()
     .map((value) => value.split(";", 1)[0])
@@ -203,7 +190,7 @@ async function fixture(
     ...createConnectionRpcHandlers(oauth),
     "commands.dispatch": async (command, context) => {
       if (!isConnectionCommand(command)) throw new Error("Unexpected command");
-      return rpcSuccess(await handleConnectionCommand(oauth, command, context, effects, presence));
+      return rpcSuccess(await handleConnectionCommand(oauth, command, context, effects));
     },
   } as HostApiHandlers);
   const mcp = new McpServer({ name: "connection-authority-test", version: "1" });
@@ -790,7 +777,6 @@ integration("external MCP OAuth over HTTP", () => {
         },
         f.owner.user.id,
         f.owner.id,
-        async () => undefined,
       );
       const code = new URL(oauth.complete(requestId, at, started.browser)).searchParams.get(
         "code",
@@ -2279,7 +2265,6 @@ integration("external MCP OAuth over HTTP", () => {
         },
         other,
         f.owner.id,
-        async () => undefined,
       ),
     ).rejects.toMatchObject({ code: "forbidden" });
     // Still waiting for its owner, who reads it and may answer it.
@@ -2380,24 +2365,18 @@ integration("external MCP OAuth over HTTP", () => {
   });
 });
 
-integration("Confirm it's you for an agent's authority", () => {
+integration("Owner management of agent authority without recent sign-in", () => {
   const stale = (f: Awaited<ReturnType<typeof fixture>>) =>
     f.database
       .updateTable("authSessions")
       .set({ signedInAt: new Date(Date.now() - 60 * 60_000) })
       .where("userId", "=", f.owner.user.id)
       .execute();
-  const signedInMomentsAgo = (f: Awaited<ReturnType<typeof fixture>>) =>
-    f.database
-      .updateTable("authSessions")
-      .set({ signedInAt: new Date() })
-      .where("userId", "=", f.owner.user.id)
-      .execute();
   const dispatch = (f: Awaited<ReturnType<typeof fixture>>, command: Record<string, unknown>) =>
     injectRpcRequest(f.app, "commands.dispatch", command, f.headers);
 
-  it("approving a sign-in asks; denying it never does", async () => {
-    const f = await fixture({ signedInMomentsAgo: false });
+  it("accepts the owner’s denial or approval with the sign-in code", async () => {
+    const f = await fixture();
     const first = await f.begin();
     const approve = (requestId: string, code: string) =>
       dispatch(f, {
@@ -2411,14 +2390,6 @@ integration("Confirm it's you for an agent's authority", () => {
           confirmationCode: code,
         },
       });
-    const refused = await approve(first.requestId, await f.codeOf(first.requestId));
-    expect(refused.statusCode, refused.body).toBe(403);
-    expect(refused.json().error.reason).toBe(presenceRequiredReason);
-    expect(await f.connections.list(f.owner.user.id)).toEqual([]);
-    // A wrong code is never read without the person present: no attempt is spent on it.
-    expect((await approve(first.requestId, "000000")).json().error.reason).toBe(
-      presenceRequiredReason,
-    );
     const denied = await dispatch(f, {
       type: "connection.authorize",
       requestId: first.requestId,
@@ -2428,12 +2399,11 @@ integration("Confirm it's you for an agent's authority", () => {
     expect(denied.statusCode, denied.body).toBe(200);
 
     const second = await f.begin();
-    await signedInMomentsAgo(f);
     const approved = await approve(second.requestId, await f.codeOf(second.requestId));
     expect(approved.statusCode, approved.body).toBe(200);
   });
 
-  it("widening a connection asks under its lock; renaming and narrowing never do", async () => {
+  it("allows the owner to rename, narrow and widen an agent connection", async () => {
     const f = await fixture();
     const selected = { scope: "selected", tasks: true, resources: [] } as const;
     const grant = await f.authorize("approval-required");
@@ -2460,24 +2430,7 @@ integration("Confirm it's you for an agent's authority", () => {
       (await update("narrow", { grant: { scope: "selected", tasks: false, resources: [] } }))
         .statusCode,
     ).toBe(200);
-    for (const [key, change] of [
-      ["everything", { grant: { scope: "everything" } }],
-      ["tasks", { grant: selected }],
-      ["mode", { accessMode: "full-access" }],
-    ] as const) {
-      const refused = await update(key, change);
-      expect(refused.statusCode, `${key}: ${refused.body}`).toBe(403);
-      expect(refused.json().error.reason).toBe(presenceRequiredReason);
-    }
-    // Nothing of a refused widening was written.
-    const [kept] = await f.connections.list(f.owner.user.id);
-    expect(kept).toMatchObject({
-      grant: { scope: "selected", tasks: false },
-      accessMode: "approval-required",
-    });
-
-    await signedInMomentsAgo(f);
-    const widened = await update("everything-present", { grant: { scope: "everything" } });
+    const widened = await update("everything", { grant: { scope: "everything" } });
     expect(widened.statusCode, widened.body).toBe(200);
     expect(widened.json().data.connection.grant).toEqual({ scope: "everything" });
   });

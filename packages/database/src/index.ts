@@ -156,7 +156,6 @@ export * from "./plugin-schedule-store.js";
 export * from "./plugin-workflow-authority-store.js";
 
 export * from "./device-inventory-store.js";
-export * from "./presence-store.js";
 export * from "./device-driver-store.js";
 export { deviceOwnershipIn } from "./machine-ownership.js";
 

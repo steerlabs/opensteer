@@ -1,7 +1,6 @@
 import { OpensteerError, raisedBeforeEffect } from "@opensteer/core";
 import { z } from "zod";
 import { confirmedCommandFailure } from "../../commands/command-effect.js";
-import { presenceRequired } from "../../commands/presence.js";
 import {
   PluginServiceError,
   type PluginCaller,
@@ -115,7 +114,6 @@ export function hostError(error: unknown): never {
           message: error.message,
         }),
       );
-    if (error.tag === "PluginPresenceRequired") throw raisedBeforeEffect(presenceRequired());
     const code =
       error.code === "invalid"
         ? "bad_request"

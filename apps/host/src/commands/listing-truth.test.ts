@@ -187,7 +187,7 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
         const marked = new Set(
           answer === "now or ask"
             ? ["now", "ask"]
-            : answer === "ask in person" || answer === "person action"
+            : answer === "person action"
               ? ["ask"]
               : [answer],
         );
@@ -206,7 +206,7 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     // A connected agent with everything at Full access. Every command the rule may run now has a
     // handler that takes the agent (the step column is gone); what still asks is the rule's own
     // ask (secrets, account sign-in, identity, raising a mode, answering a Request) or commands
-    // that need the person present (an agent never proves presence).
+    // that require human approval.
     const mark = (type: CommandType) =>
       commandMark(type, { scope: "everything", mode: "full-access" }).answer;
     const waiting = types.filter(
@@ -216,8 +216,8 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     expect(waiting).toEqual([]);
     expect(mark("plugins.hosted.exec")).toBe("now or ask");
     expect(mark("plugins.hosted.inspect")).toBe("now or ask");
-    expect(mark("device.exit.enable")).toBe("ask in person");
-    expect(mark("browser.exit.set")).toBe("ask in person");
+    expect(mark("device.exit.enable")).toBe("ask");
+    expect(mark("browser.exit.set")).toBe("ask");
     expect({ waiting: waiting.length, byRule: byRule.length }).toMatchSnapshot();
   });
 
@@ -247,12 +247,11 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     expect(
       commandMark("plugins.connection.set", { scope: "everything", mode: "full-access" }, 0).answer,
     ).toBe("now");
-    // Rows whose presence stops agents still read as "ask in person".
     expect(
       commandMark("connection.update", { scope: "everything", mode: "full-access" }).answer,
-    ).toBe("ask in person");
+    ).toBe("ask");
     expect(
       commandMark("plugins.access.set", { scope: "everything", mode: "full-access" }).answer,
-    ).toBe("ask in person");
+    ).toBe("ask");
   });
 });

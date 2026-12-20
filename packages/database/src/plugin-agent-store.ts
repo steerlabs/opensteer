@@ -183,7 +183,6 @@ export class PluginAgentStore {
     owner: UserId,
     plugin: string,
     access: PluginAgentAccess,
-    widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>,
     accountAccess?: PluginAccountAccess | null,
     expectedAccountAccess?: PluginAccountAccess | null,
   ) {
@@ -195,7 +194,6 @@ export class PluginAgentStore {
       { pluginId: plugin, access, accountAccess, expectedAccountAccess },
       {
         ownerUserId: owner,
-        widens,
         pluginChanged: ({ narrowed, accessChanged }) => {
           effect = { narrowed, accessChanged };
         },

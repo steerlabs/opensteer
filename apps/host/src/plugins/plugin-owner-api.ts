@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
-import type { PresenceWidensCheck } from "../commands/presence.js";
 import { ownerManagementResults, EngineWorkflowRunSchema } from "./engine-feature-schemas.js";
 import {
   OpensteerError,
@@ -68,7 +67,11 @@ import {
 } from "./plugin-catalogue.js";
 import type { PluginHosting } from "./plugin-hosting.js";
 import type { PluginPageGateway, PluginPages } from "./plugin-page-gateway.js";
-import type { PluginPublisher, PublisherContext } from "./plugin-publisher.js";
+import {
+  pluginBindingWidening,
+  type PluginPublisher,
+  type PublisherContext,
+} from "./plugin-publisher.js";
 
 type ConnectionCommand = Extract<PluginCommand, { type: "plugins.connection.set" }>;
 /**
@@ -418,16 +421,7 @@ export class PluginOwnerApi {
   }
 
   /** `commands.dispatch` for plugin commands; the caller has already parsed the command. */
-  /**
-   * `widens`: the person's door asking them present, called only by a change that lets agents
-   * do more (raising a plugin's access), under that setting's row lock.
-   */
-  async command(
-    command: PluginCommand,
-    context: HostApiServerContext,
-    proposal?: CommandProposal,
-    widens?: PresenceWidensCheck,
-  ) {
+  async command(command: PluginCommand, context: HostApiServerContext, proposal?: CommandProposal) {
     const session = await this.#owner(context);
     const key =
       command.type === "plugins.workflow.start"
@@ -435,7 +429,7 @@ export class PluginOwnerApi {
         : `${session.user.id}:${command.type}:${command.idempotencyKey}`;
     const existing = this.#recent.get(key);
     if (existing) return existing;
-    const run = () => this.#run(command, session.user.id, session.id, proposal, undefined, widens);
+    const run = () => this.#run(command, session.user.id, session.id, proposal);
     // One change at a time per plugin; a new plugin's publish is alone under its own key.
     const queueKey =
       queuedForPerson.has(command.type) &&
@@ -489,7 +483,6 @@ export class PluginOwnerApi {
     subject: AuthoritySubject,
     identity: CommandIdentity,
     widening: PluginBindingWidening,
-    widens?: PresenceWidensCheck,
   ) {
     if (!this.#options.connections)
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
@@ -500,7 +493,6 @@ export class PluginOwnerApi {
       connection: command.connection,
       identity,
       widening,
-      ...(widens ? { widens } : {}),
     });
     this.#options.changed(userId);
     return { type: command.type } as const;
@@ -543,7 +535,6 @@ export class PluginOwnerApi {
     sessionId: string | null,
     proposal?: CommandProposal,
     authority?: CommandAuthority,
-    widens?: PresenceWidensCheck,
   ): Promise<PluginCommandResult> {
     const { service, settings, publisher, hosting, server } = this.#options;
     const context = this.#context(userId, authority, proposal);
@@ -575,10 +566,7 @@ export class PluginOwnerApi {
       );
     switch (command.type) {
       case "plugins.publish": {
-        const published = await publisher.publish(
-          widens ? { ...context, widens } : context,
-          command,
-        );
+        const published = await publisher.publish(context, command);
         const { pagePublished } = this.#options;
         // Counting is never part of the publication: a failed read only goes uncounted.
         if (pagePublished)
@@ -589,12 +577,6 @@ export class PluginOwnerApi {
         return { type: command.type, ...published };
       }
       case "plugins.connection.set": {
-        // A connected agent (or a Run/automation in its lineage) delegates within its own grant
-        // (verified with `parentConnectionId !== null` under the binding's row lock). A
-        // connectionless agent never widens on its own ("none"); the person confirms via `widens`.
-        const hasParentConnection =
-          authority !== undefined &&
-          (authority.caller.kind === "connection" || authority.caller.agentConnection != null);
         return this.#setConnection(
           userId,
           command,
@@ -607,8 +589,7 @@ export class PluginOwnerApi {
             authoritySource: { kind: "person" },
             ...(proposal?.readmit ? { admit: proposal.readmit } : {}),
           },
-          hasParentConnection ? "parent-delegation" : "none",
-          widens,
+          pluginBindingWidening(authority),
         );
       }
       case "plugins.install": {
@@ -735,7 +716,6 @@ export class PluginOwnerApi {
           userId,
           pluginId,
           command.access,
-          widens,
           command.accountAccess,
           command.expectedAccountAccess,
         );

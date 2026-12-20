@@ -448,17 +448,8 @@ export function commands(
   const context = {
     session: { id: createId("authSession"), user: { id: userId, disabledAt: null } },
   } as unknown as HostApiServerContext;
-  // The fixture's session is made up, with no row to mark signed in: the person is taken as
-  // present here. Asking for presence is tested where a real session is (connection-oauth).
-  const present = { require: async () => undefined };
   const run = (command: ConnectionCommand) =>
-    handleConnectionCommand(
-      { store } as unknown as ConnectionOAuth,
-      command,
-      context,
-      effects,
-      present,
-    );
+    handleConnectionCommand({ store } as unknown as ConnectionOAuth, command, context, effects);
   return {
     failures,
     effects,

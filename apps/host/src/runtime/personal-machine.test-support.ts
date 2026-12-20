@@ -47,11 +47,7 @@ export async function configurePersonalRemoteAccess(
   return PersonalRemoteAccessStatusSchema.parse(response.json());
 }
 
-/**
- * A change that needs the person present (adding a device, turning on something agents may use)
- * is made by a person: the fixture's owner sessions are the machine's own unattended claim, which
- * never is, so the person signing in moments ago stands in for them.
- */
+/** Sets the historical sign-in timestamp for compatibility fixtures outside the Host. */
 export async function ownerSignedInMomentsAgo(
   host: Pick<MachineAccessHost, "store" | "ownerId">,
 ): Promise<void> {
@@ -79,8 +75,6 @@ export async function enrollmentToken(
     readonly access?: DeviceInitialAccess;
   },
 ) {
-  if (host.store && host.ownerId)
-    await ownerSignedInMomentsAgo({ ...host, store: host.store, ownerId: host.ownerId });
   const response = await host.api["commands.dispatch"]({
     type: "runner.enrollment.createLocal",
     ...input,
@@ -149,7 +143,6 @@ export async function startPersonalMachineHost(input: {
         }
       },
     };
-    await ownerSignedInMomentsAgo(host);
     if (input.remoteAccess)
       await configurePersonalRemoteAccess(host, {
         schemaVersion: 1,

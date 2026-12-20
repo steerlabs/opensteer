@@ -357,7 +357,6 @@ describe("the command rule, generated from the table", () => {
       "browser.history.clear",
       "browser.history.remove",
       "browser.site.remove",
-      "machine.revoke",
     ]) {
       const at = (grant: "everything" | "selected", mode: ThreadAccessMode) =>
         answer(type, 0, {
@@ -487,7 +486,10 @@ describe("the command rule, generated from the table", () => {
   it("holds a face only the store can tell to the strictest of its faces", () => {
     const own = callers.a();
     expect(commandRule(row("machine.access.update"), undefined, own).answer).toBe("ask");
-    expect(commandRule(row("machine.access.update"), 0, own).answer).toBe("now");
+    expect(commandRule(row("machine.access.update"), 0, own)).toEqual({
+      answer: "ask",
+      reason: "approval",
+    });
     expect(commandRule(row("connection.update"), undefined, callers.c()).answer).toBe("ask");
   });
 });

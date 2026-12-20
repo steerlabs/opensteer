@@ -11,13 +11,7 @@ import {
   legacySelfSetupRequest,
   legacySelfSessionReset,
 } from "./device-legacy-store.js";
-import {
-  appApprovalModeWidened,
-  deviceApprovalWidened,
-  isPhoneDisplayDefinitionId,
-  type DeviceId,
-} from "@opensteer/core";
-import { computerAppIdentitiesEqual } from "@opensteer/integration-core";
+import { isPhoneDisplayDefinitionId, type DeviceId } from "@opensteer/core";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import { directDriverSlot } from "./device-driver-routing.js";
@@ -51,7 +45,7 @@ import {
   type UserId,
   type RunnerId,
 } from "@opensteer/core";
-import { type Kysely, type Transaction } from "kysely";
+import { type Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { integrationConnectionFromRow } from "./integration-connections.js";
 import {
@@ -343,11 +337,6 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
           readonly appApproval: "automatic";
           readonly setupRequestId: string;
           readonly definitionDigest: string;
-          /**
-           * Called under the computer's row lock when "Allow any app" was not already on
-           * (`appApprovalModeWidened`): the person's door asks them present there.
-           */
-          readonly widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>;
         }
     ),
   ) {
@@ -387,17 +376,6 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
             message: "This approval changed or is no longer waiting.",
           });
       }
-      const previous = await computerUsePolicyInTransaction(
-        transaction,
-        input.deviceId,
-        input.ownerUserId,
-      );
-      if (
-        input.appApproval === "automatic" &&
-        input.widens &&
-        appApprovalModeWidened(previous.appApproval, input.appApproval)
-      )
-        await input.widens(transaction);
       const rules = deviceRules(device.accessPolicy);
       const { revision, narrowed } = await compileDeviceAccess(transaction, input.deviceId, {
         policy: {
@@ -750,24 +728,9 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
           )
         : null;
       if (lockstep) {
-        await input.widens?.(transaction);
         await compileDeviceAccess(transaction, input.deviceId, { policy: lockstep });
       }
       const target = await computerConnectionTargetInTransaction(transaction, input);
-      // Decided against the approval row just locked: an edit racing this one cannot widen past it.
-      const held =
-        target.current?.computerRule === "allow" || target.current?.status === "connected"
-          ? target.current
-          : null;
-      if (
-        input.widens &&
-        !lockstep &&
-        (deviceApprovalWidened(held?.computerAccess ?? null, input.access) ||
-          (held !== null &&
-            input.app !== null &&
-            !computerAppIdentitiesEqual(held.computerApp, input.app)))
-      )
-        await input.widens(transaction);
       return input.setupRequestId
         ? consumeComputerAppApprovalInTransaction(transaction, {
             ...input,

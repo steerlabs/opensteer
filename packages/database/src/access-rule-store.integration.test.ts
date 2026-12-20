@@ -7,7 +7,7 @@ import {
   type DeviceReachRule,
 } from "@opensteer/core";
 import { deviceAccess, type AccessChange, type AccessSetCommand } from "@opensteer/protocol";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { createDatabase } from "./connection.js";
 import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
 import { seedPersonalFixture } from "./personal-fixture.test-support.js";
@@ -51,10 +51,7 @@ afterEach(async () => {
   await db.destroy();
   await clone.drop();
 });
-function save(
-  change: AccessChange,
-  options: { key?: string; expectedRevision?: string; widens?: () => Promise<void> } = {},
-) {
+function save(change: AccessChange, options: { key?: string; expectedRevision?: string } = {}) {
   const idempotencyKey = options.key ?? randomUUID();
   const command: AccessSetCommand = {
     type: "access.set",
@@ -71,7 +68,6 @@ function save(
       authoritySource: { kind: "person" },
       request: { change },
     },
-    widens: options.widens,
   });
 }
 const rows = () =>
@@ -230,22 +226,20 @@ it("keeps a selection and alias through disconnect, re-allow, replay and stale r
   expect(await grantedDeviceApprovals(db, ownerUserId, grant)).toHaveLength(0);
   expect(reachesAccessTarget(grant, target, await rows())).toBe(true);
   expect(reachesAccessTarget(grant, calendar, await rows())).toBe(false);
-  const options = { key: randomUUID(), widens: vi.fn(async () => {}) };
+  const options = { key: randomUUID() };
   const first = await save({ ...target, rule: null }, options);
-  expect(options.widens).toHaveBeenCalledOnce();
   expect(await save({ ...target, rule: null }, options)).toEqual({
     result: first.result,
     effects: null,
     plugin: null,
   });
-  expect(options.widens).toHaveBeenCalledOnce();
   expect(
     (await save({ ...target, rule: "refuse" }, { expectedRevision: "1" })).result.outcome,
   ).toBe("conflict");
   expect(await personal()).toMatchObject({ id: held.id, alias: held.alias, status: "active" });
   expect(await grantedDeviceApprovals(db, ownerUserId, grant)).toHaveLength(1);
 });
-it("keeps a selected tool list with Apps off and compares hidden authority while the device is off", async () => {
+it("keeps a selected tool list with Apps off while the device is off", async () => {
   const store = new IntegrationPlatformStore(db);
   await save({ kind: "apps", deviceId, rule: "refuse" });
   await save({ ...calendar, rule: "allow", tools: { kind: "selected", names: ["list_events"] } });
@@ -255,12 +249,6 @@ it("keeps a selected tool list with Apps off and compares hidden authority while
   expect(await callable()).toHaveLength(1);
   await save({ kind: "device", deviceId, access: "none" });
   expect(await callable()).toEqual([]);
-  const widens = vi.fn(async () => {
-    throw new Error("Confirm");
-  });
-  await expect(save({ ...calendar, tools: { kind: "all" } }, { widens })).rejects.toThrow(
-    "Confirm",
-  );
   await save({ kind: "device", deviceId, access: "ask" });
   expect(await callable()).toHaveLength(1);
 });
@@ -379,29 +367,24 @@ it.each(["android", "ios"] as const)(
       );
     };
     await appsOff();
-    const widens = vi.fn(async () => {});
-    const allowed = await save({ kind: "screen", deviceId, rule: "allow" }, { widens });
-    expect(widens).toHaveBeenCalledOnce();
+    const allowed = await save({ kind: "screen", deviceId, rule: "allow" });
     expect(allowed.result.decision).toBe("allow");
     expect(deviceAccess((await policy()).accessPolicy).apps).toBe(true);
     // Allowed already: saving it again neither turns the apps the person turned off back on, nor
     // asks.
     await appsOff();
-    const again = await save({ kind: "screen", deviceId, rule: "allow" }, { widens });
-    expect(widens).toHaveBeenCalledOnce();
+    const again = await save({ kind: "screen", deviceId, rule: "allow" });
     expect(again.result.decision).toBe("refuse");
     expect(deviceAccess((await policy()).accessPolicy).apps).toBe(false);
   },
 );
 
-it("clears every choice Reset counts, a limit on tools included, as a widening", async () => {
+it("clears every choice Reset counts, a limit on tools included", async () => {
   await save({ kind: "device", deviceId, access: "allow" });
   await save({ ...calendar, tools: { kind: "readOnly" } });
   const before = (await rows()).find((r) => r.integrationDefinitionId === "apple-calendar")!;
   expect(before).toMatchObject({ computerAccess: "read", status: "connected" });
-  const widens = vi.fn(async () => {});
-  await save({ kind: "device", deviceId, access: "allow", reset: true }, { widens });
-  expect(widens).toHaveBeenCalledOnce();
+  await save({ kind: "device", deviceId, access: "allow", reset: true });
   expect((await rows()).find((r) => r.id === before.id)).toMatchObject({
     computerAccess: "read-write",
     computerRule: null,

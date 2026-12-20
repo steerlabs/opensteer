@@ -76,8 +76,6 @@ export interface AttachIphoneScreenInput extends IphoneScreenActor {
   readonly identityHash?: string | undefined;
   /** Agents' access to the screen, set with the attach (a new phone, or the iPhone's own row). */
   readonly screen?: { readonly access: PhoneScreenAccess } | undefined;
-  /** Asked before the attach gives agents more (turns the screen on). */
-  readonly widens?: ((tx: Transaction<DatabaseSchema>) => Promise<void>) | undefined;
   readonly target:
     | { readonly kind: "new"; readonly name: string }
     | { readonly kind: "phone"; readonly deviceId: DeviceId }
@@ -859,7 +857,6 @@ export async function attachIphoneScreen(
           (await turnOnPhoneScreenInTransaction(transaction, {
             deviceId,
             access: input.screen.access,
-            widens: input.widens,
           }));
         if (!turnedOn) await compileDeviceAccess(transaction, deviceId);
         await audit(transaction, input, "device.screen.attached", deviceId, generation);
@@ -1050,15 +1047,13 @@ async function insertScreenPhoneInTransaction(
 /**
  * Turns a phone's screen on as setup does: "Let agents use" on, and the screen allowed at `access`,
  * with its apps when that raises it. A screen allowed already is never lowered, and null leaves it
- * as it is. Every change here gives agents more, so `widens` is asked before any; with nothing to
- * change, nothing is asked. The caller holds the phone's row.
+ * as it is. The caller holds the phone’s row.
  */
 async function turnOnPhoneScreenInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: {
     readonly deviceId: DeviceId;
     readonly access: PhoneScreenAccess;
-    readonly widens?: ((tx: Transaction<DatabaseSchema>) => Promise<void>) | undefined;
   },
 ): Promise<boolean> {
   const device = await transaction
@@ -1079,7 +1074,6 @@ async function turnOnPhoneScreenInTransaction(
   const access = input.access === null || allowed === "read-write" ? allowed : input.access;
   const raises = access !== null && access !== allowed;
   if (deviceAllowed(device.accessPolicy).use && !raises) return false;
-  await input.widens?.(transaction);
   const lockstep = phoneScreenLockstep(device.accessPolicy, allowed, access);
   await compileDeviceAccess(transaction, input.deviceId, {
     policy: editedDevicePolicy(lockstep ?? device.accessPolicy, { use: true }),
@@ -1352,7 +1346,6 @@ async function attachAndroidScreenInTransaction(
     readonly access?: PhoneScreenAccess | undefined;
     /** A new phone's policy, when no `access` sets it. */
     readonly policy?: MachineAccessPolicy | undefined;
-    readonly widens?: ((tx: Transaction<DatabaseSchema>) => Promise<void>) | undefined;
     /** The person acting, recorded in the audit; a redemption is the helper's own act. */
     readonly actor?: IphoneScreenActor | undefined;
   },
@@ -1462,7 +1455,6 @@ async function attachAndroidScreenInTransaction(
     await turnOnPhoneScreenInTransaction(transaction, {
       deviceId,
       access: input.access,
-      widens: input.widens,
     });
   return { deviceId, mergedDeviceIds: [...fold], removal };
 }
@@ -1477,7 +1469,6 @@ export interface AttachPhoneScreenInput extends IphoneScreenActor {
   readonly proof?: PhoneScreenProof | undefined;
   /** The phone that proof names now, as the Host checked it. */
   readonly proofDeviceId?: DeviceId | undefined;
-  readonly widens?: ((tx: Transaction<DatabaseSchema>) => Promise<void>) | undefined;
 }
 export interface PhoneScreenChange {
   readonly deviceId: DeviceId;
@@ -1495,8 +1486,7 @@ export interface PhoneScreenChange {
  * screen approval, the agents' grants of it and its tab move); rows carrying its identity fold
  * too. Two rules keep the phone a helper is on: a new phone, for a helper that is a phone of its
  * own already, is that phone; and a helper that drives a phone beside another driver stays that
- * phone's screen unless the app proves it is another. With nothing to change it writes nothing
- * and asks no presence.
+ * phone's screen unless the app proves it is another. With nothing to change it writes nothing.
  */
 export async function attachPhoneScreen(
   database: Kysely<DatabaseSchema>,
@@ -1591,7 +1581,6 @@ export async function attachPhoneScreen(
           current,
           fold,
           access: input.access,
-          widens: input.widens,
           actor: input,
         });
       },

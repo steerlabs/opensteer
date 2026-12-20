@@ -79,7 +79,6 @@ import {
   configurePersonalRemoteAccess,
   enrollmentToken,
   nativeFsHelperBinary,
-  ownerSignedInMomentsAgo,
 } from "./personal-machine.test-support.js";
 export {
   createMachineAccessDatabase,
@@ -264,7 +263,6 @@ export async function startMachineAccessWireHost(
         ownerEnvironmentId: environmentId,
         close,
       };
-      await ownerSignedInMomentsAgo(host);
       if (!options.manualRunner)
         hosting = await connectCallerMachine(host, { name: "Hosting computer", token: enrollment });
       return host;
@@ -1802,8 +1800,6 @@ export async function updateAccessPolicy(
     readonly runnerId: RunnerId;
   },
 ) {
-  if (host.store && host.ownerId)
-    await ownerSignedInMomentsAgo({ store: host.store, ownerId: host.ownerId });
   const result = await testRpcData(
     host.origin,
     "commands.dispatch",

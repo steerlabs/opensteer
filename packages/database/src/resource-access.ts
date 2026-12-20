@@ -2144,7 +2144,7 @@ export function directOperationsAllowed(connection: AgentConnectionAuthority): b
  * A plugin binding can only carry authority the publishing execution already holds. Accepting any
  * grant when there is no connection is the reach/admission answer (the person's own agents hold
  * the person's reach); creating or widening an unparented plugin connection is governed by
- * presence at the door and under the binding's row lock, not by reach.
+ * human approval at dispatch and under the binding's row lock.
  */
 function canDelegatePlugin(
   execution: ExecutionAuthority,
@@ -2301,15 +2301,7 @@ function executionAccessCeiling(
 export type CommandAnswer = "now" | "ask" | "not_found";
 /** Why an agent is asked rather than let through; nothing here is shown to a connection. */
 export type CommandAskReason =
-  | "widens-other"
-  | "grant"
-  | "approval"
-  | "secret"
-  | "identity"
-  | "mode"
-  | "lineage"
-  /** It needs the person present: an agent never proves that, so the person's approval does. */
-  | "presence";
+  "widens-other" | "grant" | "approval" | "secret" | "identity" | "mode" | "lineage";
 
 /** A caller as the command rule reads it. The person never reaches the rule. */
 export interface CommandRuleCaller {
@@ -2359,10 +2351,20 @@ export function commandRule(
   face: number | undefined,
   caller: CommandRuleCaller,
 ): CommandRuleAnswer {
-  if (face === undefined)
-    return row.faces
-      .map((_, index) => commandRule(row, index, caller))
-      .reduce((left, right) => stricter(left, right));
+  const answer =
+    face === undefined
+      ? row.faces.map((_, index) => commandFaceRule(row, index, caller)).reduce(stricter)
+      : commandFaceRule(row, face, caller);
+  return answer.answer === "now" && row.requiresHumanApproval
+    ? { answer: "ask", reason: "approval" }
+    : answer;
+}
+
+function commandFaceRule(
+  row: CommandRow,
+  face: number,
+  caller: CommandRuleCaller,
+): CommandRuleAnswer {
   const shape = row.faces[face];
   if (!shape) return { answer: "not_found" };
   // A task of the owner's can ask for review of a personal action. The
@@ -2380,7 +2382,7 @@ export function commandRule(
   const answer = classes
     .map((effect) => classRule(effect, row.scope, shape, caller))
     .reduce((left, right) => stricter(left, right));
-  // Answering an ask the person has is their own input: the agent is pointed at that ask.
+  // An agent answering an existing ask is pointed back to that ask.
   return answer.answer === "now" && row.answersAsk?.faces.includes(face)
     ? { answer: "ask", reason: "approval" }
     : answer;

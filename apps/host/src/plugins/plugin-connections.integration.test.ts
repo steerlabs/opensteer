@@ -236,7 +236,7 @@ describeStore("plugin connections", (test) => {
       version: v1.version,
       subject,
       connection: { grant: tasksOnly, accessMode: requestedMode },
-      widening: "presence-confirmed",
+      widening: "person",
     });
     const first = await connections.pluginBinding(f.userId, v1.appId, v1.version);
     expect(first).toBeDefined();
@@ -252,7 +252,7 @@ describeStore("plugin connections", (test) => {
         originConnectionId: null,
         subject: person,
         connection: { grant: everything, accessMode: "approval-required" },
-        widening: "presence-confirmed",
+        widening: "person",
       },
     });
     await expect(

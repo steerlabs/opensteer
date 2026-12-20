@@ -14,7 +14,7 @@ import {
   type RpcResult,
 } from "@opensteer/protocol";
 import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
-import { OpensteerError, presenceHeader, unsupportedVersionReason } from "@opensteer/core";
+import { OpensteerError, unsupportedVersionReason } from "@opensteer/core";
 import { attachmentMaxBytes } from "@opensteer/core";
 import {
   apiCurrentQueryParameter,
@@ -382,13 +382,12 @@ function rpcInput<Declaration extends RpcDeclaration>(
     const variants = appCommandVariants(raw.type);
     if (!variants.length) throw new OpensteerError(unsupportedHostFeature);
     const row = commandTable[raw.type as CommandType];
-    // Never discard part of a signed command, an approval, a secret-bearing or
+    // Never discard part of an approval, a secret-bearing or
     // plugin operation (whose caller context the Home alone supplies), or turn one
     // variant of an operation into another.
     if (
       raw.type.startsWith("plugins.") ||
-      request.headers[presenceHeader] !== undefined ||
-      row.presence ||
+      row.requiresHumanApproval ||
       row.answersAsk ||
       row.secretFields ||
       row.personOnHome ||

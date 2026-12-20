@@ -77,16 +77,16 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `access.set` | one rule for what agents may use ← `change` (a device, its apps, its files, one app, a phone's screen, or a plugin on a device or account) vs stored | narrow / approve | now/ask | ask | now/ask | now/ask | the store compares both under the row lock |
-| `machine.access.update` | device switches ← `deviceId`\|`runnerId`, `policy` vs stored; all down/equal narrow / any up approve | narrow / approve | now/ask | ask | now/ask | nf | `server.ts:2339`; store already computes `changed` (`packages/database/src/machine-store.ts:396-400`) |
+| `access.set` | one rule for what agents may use ← `change` (a device, its apps, its files, one app, a phone's screen, or a plugin on a device or account) vs stored | narrow / approve | ask | ask | ask | ask | the store compares both under the row lock |
+| `machine.access.update` | device switches ← `deviceId`\|`runnerId`, `policy` vs stored; all down/equal narrow / any up approve | narrow / approve | ask | ask | ask | nf | `server.ts:2339`; store already computes `changed` (`packages/database/src/machine-store.ts:396-400`) |
 | `machine.rename` | device ← `machineId` | preference | now | ask | now | nf | `admin-svc:545`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
-| `machine.revoke` | device ← `machineId` (deletes its profiles) | destroy | now | ask | now | nf | `admin-svc:532`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
+| `machine.revoke` | device ← `machineId` (deletes its profiles) | destroy | ask | ask | ask | nf | `admin-svc:532`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `machine.access.session.stop` | a device shell session ← `sessionId` | narrow | now | ask | now | nf | `admin-svc:577`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `machine.session.bind` | binds this client's session to its device ← signed `proof` | person-view | nf | nf | nf | nf | device-bound proof (`server.ts:2329`) |
 | `machine.notice.dismiss` | dismisses a connected-device notice ← `machineId` | person-view | nf | nf | nf | nf | person-only notice dismissal (`server.ts`) |
 | `iphone.screen.attach` | an existing iPhone screen and Mac ← `target.deviceId`, `driverRunnerId` | identity | ask | ask | ask | nf | the person completes Add this Mac in Desktop; the agent proposes only an existing screen and Mac |
 | `iphone.screen.detach` | same | narrow | now | ask | now | nf | ends what the screen driver could do; needs no session |
-| `phone.screen.attach` | a phone ← `target.deviceId` and the screen helper `runnerId` | identity | ask | ask | ask | nf | the person sets up screen control by cable; raising the screen's access asks for presence |
+| `phone.screen.attach` | a phone ← `target.deviceId` and the screen helper `runnerId` | identity | ask | ask | ask | nf | the person sets up screen control by cable |
 | `phone.screen.detach` | a phone ← `deviceId` | narrow | now | ask | now | nf | turns off what drives the phone's screen, on Android or iPhone; the phone and its Opensteer app stay |
 | `computer.view.close` | the person's live view | person-view | nf | nf | nf | nf |  |
 | `computer.view.renew` | same | person-view | nf | nf | nf | nf |  |
@@ -127,7 +127,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `backup.run` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.change.start` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.change.cancel` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
-| `session.revoke` | another signed-in client ← `sessionId` | narrow | now | ask | now | nf | `server.ts:2452` |
+| `session.revoke` | another signed-in client ← `sessionId` | narrow | ask | ask | ask | nf | `server.ts:2452` |
 
 ## Connected agents (9)
 
@@ -136,7 +136,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `connection.authorize` | a pending consent ← its request id | widen-other / narrow | nf | nf | nf | nf | Only the person sees and answers this consent. |
 | `connection.intent.create` | what the person is connecting ← its directory id | person-view | nf | nf | nf | nf | the person's own choice of what to connect; an agent must not mark its own sign-in expected |
 | `connection.token.create` | a new token connection ← label, accessMode, grant | person-view | nf | nf | nf | nf | creates a direct access token shown once to the person; never available to agents or Runs |
-| `connection.update` | a connection, a chat included ← `connectionId`; grant ⊆ and mode ≤ narrow / otherwise widen-other | narrow / widen-other | now/ask | ask | now/ask | now/ask | on the branch a chat's grant and mode are edited here (`channel-handlers.ts:64-65` comment); (c)(d): own connection only — a chat is another principal, not_found |
+| `connection.update` | a connection, a chat included ← `connectionId`; grant ⊆ and mode ≤ narrow / otherwise widen-other | narrow / widen-other | ask | ask | ask | ask | on the branch a chat's grant and mode are edited here (`channel-handlers.ts:64-65` comment); (c)(d): own connection only — a chat is another principal, not_found |
 | `connection.revoke` | a connection, a chat included ← `connectionId` (a chat's Disconnect) | narrow | now | ask | now | now | (c)(d): own connection only; a chat is another principal, not_found |
 | `agent.stop` | a connected agent ← `connectionId`: its work ends, its asks close, every call refused until Resume | narrow | nf | nf | nf | nf | person only, as `agent.resume`: an agent never stops itself or another; every agent reads it as not there. A narrowing, so it runs on a sealed Home |
 | `agent.resume` | same | widen-other | nf | nf | nf | nf | person only: an agent may never lift a Stop, its own or another's, not even at Full access or through an approved proposal; every agent reads it as not there |
@@ -165,7 +165,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.install` | a plugin ← `source` | widen-self | now | ask | now | ask | An install creates a plugin in the installer's lineage, like a new publication. A selected grant asks because the new plugin is outside the grant. |
 | `plugins.version.activate` | a plugin version ← `pluginId`,`version` | widen-self | now | ask | now | now | Changes the active version of an existing plugin. A selected grant must cover the plugin. A connection asks when the plugin belongs to another lineage (X11). |
 | `plugins.remove` | a plugin ← `pluginId` | destroy | now | ask | now | ask | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
-| `plugins.access.set` | agents' access to a plugin ← `pluginId`,`access`; only Home-wide callers can replace the reviewed account selection | narrow / approve | now/ask | ask | now/ask | now/ask |  |
+| `plugins.access.set` | agents' access to a plugin ← `pluginId`,`access`; only Home-wide callers can replace the reviewed account selection | narrow / approve | ask | ask | ask | ask |  |
 | `plugins.account.create` | an API-key account ← `pluginId`, fields | secret | nf | nf | nf | nf | Credentials are provided on the Connect screen. Agents request plugins.account.link. |
 | `plugins.account.update` | a saved plugin account ← `accountId` | preference | now | ask | now | nf | The name and description apply across plugins. Only Home-wide access covers these edits. Links and permissions stay the same. |
 | `plugins.account.remove` | a plugin account | narrow | now | ask | now | now |  |

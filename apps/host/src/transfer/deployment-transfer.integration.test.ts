@@ -1513,18 +1513,45 @@ it(
 
         // 1. Owner archive download (POST /maintenance/v1/archive) exports with the in-memory key.
         const ownerHeaders = await claimPrivateMachineOwner(runtime, config);
-        // A copy of everything is the person's to take, moments after they signed in: this
-        // Mac's own unattended claim is nobody being present.
-        const presenceDb = createDatabase({
-          connectionString: clone.url,
-          applicationName: "opensteer-mac-key-export-presence",
-          maxConnections: 1,
+        const move = {
+          type: "mainComputer.change.start",
+          idempotencyKey: "move-to-cloud",
+          target: { kind: "cloud-computer", computerId: "cc_1" },
+        };
+        const token = {
+          type: "connection.token.create",
+          idempotencyKey: "direct-access",
+          label: "Test agent",
+          accessMode: "approval-required",
+          grant: { scope: "everything" },
+        };
+        const created = await runtime.app.inject({
+          method: "POST",
+          url: "/v1/rpc/commands.dispatch",
+          headers: ownerHeaders,
+          payload: token,
         });
-        try {
-          await presenceDb.updateTable("authSessions").set({ signedInAt: new Date() }).execute();
-        } finally {
-          await presenceDb.destroy();
+        expect(created.statusCode).toBe(200);
+        expect(created.json().data.type).toBe("connection.token.create");
+        const { cookie, origin, ...version } = ownerHeaders;
+        for (const payload of [undefined, move, token]) {
+          for (const headers of [
+            { ...version, origin },
+            { ...version, origin, authorization: `Bearer ${created.json().data.token}` },
+            { ...version, cookie },
+            { ...version, cookie, origin: "https://other.invalid" },
+          ]) {
+            const denied = await runtime.app.inject({
+              method: "POST",
+              headers,
+              ...(payload
+                ? { url: "/v1/rpc/commands.dispatch", payload }
+                : { url: "/maintenance/v1/archive" }),
+            });
+            expect([401, 403]).toContain(denied.statusCode);
+          }
         }
+        expect(begun).toBeNull();
         const download = await runtime.app.inject({
           method: "POST",
           url: "/maintenance/v1/archive",
@@ -1555,11 +1582,7 @@ it(
           method: "POST",
           url: "/v1/rpc/commands.dispatch",
           headers: { ...ownerHeaders, "content-type": "application/json" },
-          payload: {
-            type: "mainComputer.change.start",
-            idempotencyKey: "move-to-cloud",
-            target: { kind: "cloud-computer", computerId: "cc_1" },
-          },
+          payload: move,
         });
         expect(started.statusCode, started.body).toBe(200);
         await vi.waitFor(() => expect(ready).not.toBeNull(), { timeout: 60_000 });

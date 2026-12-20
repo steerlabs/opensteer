@@ -1,6 +1,5 @@
 import { readTogether } from "./device-reads.js";
 import type { ComputerInventoryAuthority } from "../computer-use/computer-use-service.js";
-import type { PresenceWidensCheck } from "../commands/presence.js";
 import type { RemovedComputerApp as RemovedDeviceComputerApp } from "@opensteer/database";
 import type { AdministrationCommandIdentity } from "@opensteer/database";
 import {
@@ -168,11 +167,6 @@ type ComputerConnectionChange =
 /** The session is revalidated inside admission after any queued wait. */
 interface ComputerApprovalAuthorization {
   readonly authorize?: () => Promise<void>;
-  /**
-   * The person's door asking them present, called by the store under the approval's row lock
-   * only when the change lets agents do more (a new or raised approval, "Allow any app" on).
-   */
-  readonly widens?: PresenceWidensCheck;
 }
 
 export interface ComputerAppApprovalServiceOptions {
@@ -326,8 +320,6 @@ export class ComputerAppApprovalService {
     readonly actorUserId: UserId;
     readonly requestId: string;
     readonly authorize: () => Promise<void>;
-    /** Allowing lets agents do more: the person's door asks them present (`widens`). */
-    readonly widens?: PresenceWidensCheck;
   }): Promise<void> {
     await this.#store.connections.assertOwner(input.actorUserId);
     const request = await this.#store.getDeviceComputerAppSetupRequest({
@@ -385,7 +377,6 @@ export class ComputerAppApprovalService {
         requestId: input.requestId,
       },
       {
-        ...(input.widens ? { widens: input.widens } : {}),
         authorize: async () => {
           await input.authorize();
           if (
@@ -593,7 +584,6 @@ export class ComputerAppApprovalService {
           appApproval: "automatic",
           setupRequestId: input.setupRequestId,
           definitionDigest: digest,
-          ...(options.widens ? { widens: options.widens } : {}),
         });
       });
       this.#onConnectionsChanged();
@@ -617,7 +607,6 @@ export class ComputerAppApprovalService {
           tools: definition.config.kind
             ? (connectionId) => computerAppTools(definition, input.access, connectionId)
             : null,
-          ...(options.widens ? { widens: options.widens } : {}),
         });
         if (isPhoneDisplayDefinitionId(input.definitionId) && input.access !== "read-write")
           await this.#onInputAccessWithdrawn(input.deviceId);
