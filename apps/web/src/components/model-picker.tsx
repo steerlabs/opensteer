@@ -643,7 +643,7 @@ export function EnginePickerPanel({
       return true;
     }
     if (modified || event.altKey) return false;
-    if (key.length === 1 && key !== " " && target.tagName !== "INPUT") {
+    if (view === null && key.length === 1 && key !== " " && target.tagName !== "INPUT") {
       search(query + key);
       searchRef.current?.focus();
       return true;
@@ -743,7 +743,6 @@ export function EnginePickerPanel({
   return (
     <div
       className="execution-menu"
-      data-settable={settable ? "" : undefined}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing || !steer(event)) return;
         event.preventDefault();
@@ -961,11 +960,10 @@ export function EnginePickerPanel({
               <section
                 aria-label={`${options.model.displayName} settings`}
                 className="execution-menu__options"
-                // Under another AI's models these would read as that AI's; beside them they are titled.
+                // Under another AI's models these would read as that AI's, so hide them while away.
                 data-away={menu.settings.length === 0 || (query !== "" && !picked) ? "" : undefined}
                 ref={optionsRef}
               >
-                <h3 className="execution-menu__options-title">{options.model.displayName}</h3>
                 <ModelSettingsPanel
                   model={options.model}
                   values={options.values}

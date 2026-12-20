@@ -911,14 +911,21 @@ async function authenticateCodexHarness(
     resolveResult = resolvePromise;
   });
   let authenticationTimer: NodeJS.Timeout | undefined;
+  const earlyCompletions = new Map<string, HarnessAuthenticationResult>();
+  const cleanup = () => {
+    if (authenticationTimer) {
+      clearTimeout(authenticationTimer);
+      authenticationTimer = undefined;
+    }
+    context.signal.removeEventListener("abort", abort);
+  };
   const abort = () => {
     void finish({ detail: "Codex sign-in was canceled", status: "failed" });
   };
   const finish = async (outcome: HarnessAuthenticationResult) => {
     if (settled) return;
     settled = true;
-    if (authenticationTimer) clearTimeout(authenticationTimer);
-    context.signal.removeEventListener("abort", abort);
+    cleanup();
     lifetime.abort(new Error("Codex authentication finished"));
     await client?.close().catch(() => undefined);
     resolveResult(outcome);
@@ -932,18 +939,23 @@ async function authenticateCodexHarness(
   const onMethodMessage = (message: CodexMethodMessage) => {
     if (message.method !== "account/login/completed") return;
     const params = requireObject(message.params, "account/login/completed params");
-    if (typeof params.loginId !== "string" || params.loginId !== loginId) return;
-    if (params.success === true) {
-      void finish({ status: "ready" });
+    if (typeof params.loginId !== "string") return;
+    const outcome: HarnessAuthenticationResult =
+      params.success === true
+        ? { status: "ready" }
+        : {
+            detail:
+              typeof params.error === "string" && params.error.trim()
+                ? params.error.slice(0, 500)
+                : "Codex sign-in was not completed",
+            status: "failed",
+          };
+    if (loginId === undefined) {
+      earlyCompletions.set(params.loginId, outcome);
       return;
     }
-    void finish({
-      detail:
-        typeof params.error === "string" && params.error.trim()
-          ? params.error.slice(0, 500)
-          : "Codex sign-in was not completed",
-      status: "failed",
-    });
+    if (params.loginId !== loginId) return;
+    void finish(outcome);
   };
 
   try {
@@ -967,14 +979,9 @@ async function authenticateCodexHarness(
       capabilities: { experimentalApi: true },
       clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
     });
-    const account = requireObject(
-      await client.request("account/read", { refreshToken: false }),
-      "account/read result",
-    );
-    if (account.account !== null) {
-      await finish({ status: "ready" });
-      return { status: "ready" };
-    }
+    // Codex still reports an account after OpenAI refuses it, so whether one is there says nothing
+    // about this request: the person asked to sign in. Codex keeps the old sign-in until the new
+    // one completes.
     const started = requireObject(
       await client.request("account/login/start", { type: mode }),
       "account/login/start result",
@@ -983,17 +990,24 @@ async function authenticateCodexHarness(
       throw protocolError("Codex returned an unexpected authentication method");
     }
     loginId = requireString(started.loginId, "account/login/start result.loginId");
+    const earlyOutcome = earlyCompletions.get(loginId);
+    earlyCompletions.clear();
+    if (earlyOutcome) {
+      void finish(earlyOutcome);
+    }
     const cancel = async () => {
       if (settled) return;
       await client?.request("account/login/cancel", { loginId }).catch(() => undefined);
       await finish({ detail: "Codex sign-in was canceled", status: "failed" });
     };
     // An unfinished sign-in flow must not hold the app-server open forever.
-    authenticationTimer = setTimeout(
-      () => void finish({ detail: "Codex sign-in timed out", status: "failed" }),
-      codexAuthenticationTimeoutMs,
-    );
-    authenticationTimer.unref?.();
+    if (!settled) {
+      authenticationTimer = setTimeout(
+        () => void finish({ detail: "Codex sign-in timed out", status: "failed" }),
+        codexAuthenticationTimeoutMs,
+      );
+      authenticationTimer.unref?.();
+    }
     if (mode === "chatgpt") {
       const authUrl = requireString(started.authUrl, "account/login/start result.authUrl");
       const pendingLoopback = parseLoopbackOAuthAuthorizationUrl(authUrl);
@@ -1045,7 +1059,7 @@ async function authenticateCodexHarness(
       status: "pending",
     };
   } catch (error) {
-    context.signal.removeEventListener("abort", abort);
+    cleanup();
     lifetime.abort(error);
     await client?.close(0).catch(() => undefined);
     throw error;

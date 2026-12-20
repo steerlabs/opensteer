@@ -9,6 +9,7 @@ import {
   type DesktopBrowserOverlayInput,
 } from "@opensteer/protocol/desktop";
 import {
+  isOverNativeBrowserStage,
   nativeBrowserPresented,
   onNextNativeBrowserPlacement,
   useNativeBrowserLayer,
@@ -27,6 +28,67 @@ afterEach(() => {
   Reflect.deleteProperty(window, "opensteerDesktop");
   document.body.replaceChildren();
 });
+
+it("recognizes only nodes in a native stage, including nodes from another window", () => {
+  expect(isOverNativeBrowserStage(null)).toBe(false);
+  expect(isOverNativeBrowserStage(document)).toBe(false);
+  const panel = window.open("", "_blank")!;
+  const stage = panel.document.createElement("div");
+  stage.className = "browser-stage";
+  stage.dataset.native = "";
+  stage.textContent = "Page";
+  expect(isOverNativeBrowserStage(stage)).toBe(true);
+  expect(isOverNativeBrowserStage(stage.firstChild)).toBe(true);
+  panel.close();
+});
+
+it.each(["pointerdown", "blur"])(
+  "releases a pending popover on %s before acquisition completes",
+  async (reason) => {
+    const pending = Promise.withResolvers<void>();
+    const acquireOverlay = vi.fn((_input: DesktopBrowserOverlayInput) => pending.promise);
+    const releaseOverlay = vi.fn(async () => {});
+    Reflect.set(window, "opensteerDesktop", {
+      browserPresentation: { acquireOverlay, releaseOverlay },
+    });
+    nativeBrowserPresented(
+      DesktopBrowserPresentationTargetSchema.parse({
+        presentationId: crypto.randomUUID(),
+        revision: 1,
+      }),
+    );
+    const host = document.createElement("div");
+    const anchor = document.createElement("button");
+    document.body.append(host, anchor);
+    root = createRoot(host);
+    const close = vi.fn(() => root!.render(null));
+    act(() => {
+      root!.render(
+        <Popover anchor={anchor} label="Actions" onClose={close}>
+          <button type="button">Open</button>
+        </Popover>,
+      );
+    });
+    expect(acquireOverlay).toHaveBeenCalledOnce();
+    expect(document.querySelector(".popover")).toBeNull();
+    act(() => {
+      if (reason === "blur") window.dispatchEvent(new Event("blur"));
+      else
+        document.body.dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, pointerId: 1 }),
+        );
+    });
+    expect(close).toHaveBeenCalledOnce();
+    if (reason === "pointerdown") {
+      document.body.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1 }));
+      await new Promise(requestAnimationFrame);
+    }
+    expect(releaseOverlay).toHaveBeenCalledWith(acquireOverlay.mock.calls[0]![0]);
+    await act(async () => pending.resolve());
+    expect(document.querySelector(".popover")).toBeNull();
+    expect(releaseOverlay).toHaveBeenCalledOnce();
+  },
+);
 
 it("acquires and releases a single-window overlay token and notifies layer subscribers only on state transitions", async () => {
   const calls: string[] = [];

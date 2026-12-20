@@ -8,12 +8,16 @@ import {
   createContext,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
+import { desktopBridge } from "../desktop/desktop-bridge.js";
+import { appWindowFocused, observeAppWindowFocus } from "../desktop/window-focus.js";
 import { WindowLayer } from "./window-layer.js";
 
 const focusableSelector =
@@ -97,8 +101,8 @@ interface PopoverProps {
  * the screen) and flips below when there is no room. Escape and outside
  * pointer-down close it, and so does its anchor leaving the layout (a
  * composer control folded away by a narrower composer); focus starts on the
- * checked item and returns to the anchor on close, unless the chosen item
- * sent it elsewhere; arrow keys rove through the items.
+ * checked item and returns to the trigger on Escape or selection unless the
+ * item sent it elsewhere. Arrow keys rove through the items.
  *
  * Inside a `PopoverSheetHost` it is a sheet instead: drawn in the host's slot,
  * in place of what the host shows, with the same keys, focus and dismissal.
@@ -107,9 +111,85 @@ export function Popover(props: PopoverProps) {
   const host = useContext(PopoverSheetHost);
   // A sheet is part of a surface that already holds its own place above any
   // native view; only a floating panel needs one of its own.
+  const panelRef = usePopoverDismissal(props, host === null);
   const ready = useNativeBrowserOverlay(host === null, undefined, "popover");
-  if (host) return <PopoverSheet host={host} {...props} />;
-  return ready ? <PopoverContent {...props} /> : null;
+  if (host) return <PopoverSheet host={host} panelRef={panelRef} {...props} />;
+  return ready ? <PopoverContent panelRef={panelRef} {...props} /> : null;
+}
+
+type PanelProps = PopoverProps & { readonly panelRef: RefObject<HTMLDivElement | null> };
+
+// A submenu owns Escape from the moment it opens, even before its panel is drawn.
+const submenuParents = new WeakSet<HTMLElement>();
+
+function usePopoverDismissal(props: PopoverProps, floating: boolean) {
+  const { anchor, parent } = props;
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const native = useNativeBrowserLayer().live;
+  const close = useEffectEvent(props.onClose);
+  const escape = useEffectEvent(props.onEscape ?? props.onClose);
+  const trigger = useEffectEvent(() => props.returnFocusTo ?? anchor);
+  const overStage = useEffectEvent(
+    (target: Node) => floating && native && isOverNativeBrowserStage(target),
+  );
+
+  // Listen on mount, including while the desktop is still raising the overlay.
+  useLayoutEffect(() => {
+    const doc = anchor.ownerDocument;
+    const view = doc.defaultView;
+    if (parent) submenuParents.add(parent);
+    let dismissed = false;
+    const dismiss = () => {
+      if (dismissed) return;
+      dismissed = true;
+      close();
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      const panel = panelRef.current;
+      if (!isNode(target) || trigger().contains(target) || (panel && withinPanel(panel, target)))
+        return;
+      if (overStage(target)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      dismiss();
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || dismissed) return;
+      if (panelRef.current && submenuParents.has(panelRef.current)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      escape();
+    };
+    doc.addEventListener("pointerdown", handlePointerDown, true);
+    doc.addEventListener("keydown", handleKeyDown, true);
+    view?.addEventListener("blur", dismiss);
+    let stopFocus: (() => void) | undefined;
+    if (
+      view === window &&
+      typeof desktopBridge()?.browserPresentation?.windowFocused === "function"
+    ) {
+      // The desktop snapshot starts false until its first reply. Only a loss
+      // of known focus is deactivation. DOM blur also works before that reply.
+      let focused = appWindowFocused();
+      stopFocus = observeAppWindowFocus(() => {
+        const next = appWindowFocused();
+        if (focused && !next) dismiss();
+        focused = next;
+      });
+    }
+    return () => {
+      if (parent) submenuParents.delete(parent);
+      doc.removeEventListener("pointerdown", handlePointerDown, true);
+      doc.removeEventListener("keydown", handleKeyDown, true);
+      view?.removeEventListener("blur", dismiss);
+      stopFocus?.();
+      // An outside press or deactivation leaves focus to the new destination.
+      if (!dismissed) returnFocus(panelRef.current, anchor, trigger());
+    };
+  }, [anchor, parent]);
+  return panelRef;
 }
 
 /** Initial focus: the field that asks for it, else the checked item, else the first item. */
@@ -126,20 +206,15 @@ function focusInitial(panel: HTMLElement | null) {
  * gone: an item that sent it on (a field it chose, a dialog) keeps it there.
  * A target or anchor no longer on the page is never focused.
  */
-function returnFocus(
-  panel: HTMLElement | null,
-  anchor: HTMLElement,
-  back: HTMLElement | null,
-  inside: (panel: HTMLElement, node: Node) => boolean,
-) {
+function returnFocus(panel: HTMLElement | null, anchor: HTMLElement, back: HTMLElement) {
   const active = anchor.ownerDocument.activeElement;
   if (
     focusable(active) &&
     active !== anchor.ownerDocument.body &&
-    !(panel && inside(panel, active))
+    !(panel && withinPanel(panel, active))
   )
     return;
-  (back?.isConnected ? back : anchor.isConnected ? anchor : null)?.focus();
+  (back.isConnected ? back : anchor.isConnected ? anchor : null)?.focus();
 }
 
 /** Arrow keys, Home and End rove through a panel's items. */
@@ -185,23 +260,14 @@ function PopoverContent({
   id,
   label,
   onClose,
-  onEscape,
-  returnFocusTo = null,
+  panelRef,
   role = "menu",
   parent = null,
   below = false,
   align = "start",
   matchAnchorWidth = false,
-}: PopoverProps) {
-  const native = useNativeBrowserLayer().live;
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  const onEscapeRef = useRef(onEscape);
-  onEscapeRef.current = onEscape;
-  const returnFocusRef = useRef(returnFocusTo);
-  returnFocusRef.current = returnFocusTo;
-
+}: PanelProps) {
+  const close = useEffectEvent(onClose);
   const atX = at?.x;
   const atY = at?.y;
   // Positions imperatively (not via state) so the panel is visible within the
@@ -212,7 +278,7 @@ function PopoverContent({
     const view = anchor.ownerDocument.defaultView ?? window;
     const position = () => {
       if (anchor.getClientRects().length === 0) {
-        onCloseRef.current();
+        close();
         return;
       }
       const anchorRect = anchor.getBoundingClientRect();
@@ -295,34 +361,6 @@ function PopoverContent({
     focusInitial(panelRef.current);
   }, []);
 
-  useEffect(() => {
-    const panel = panelRef.current;
-    const doc = anchor.ownerDocument;
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (!isNode(target)) return;
-      const pressed = returnFocusRef.current ?? anchor;
-      if ((panel && withinPanel(panel, target)) || pressed.contains(target)) return;
-      if (native && isOverNativeBrowserStage(target)) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-      onCloseRef.current();
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.stopPropagation();
-      (onEscapeRef.current ?? onCloseRef.current)();
-    };
-    doc.addEventListener("pointerdown", handlePointerDown, true);
-    doc.addEventListener("keydown", handleKeyDown, true);
-    return () => {
-      doc.removeEventListener("pointerdown", handlePointerDown, true);
-      doc.removeEventListener("keydown", handleKeyDown, true);
-      returnFocus(panel, anchor, returnFocusRef.current, withinPanel);
-    };
-  }, [anchor, native]);
-
   return (
     <WindowLayer>
       <div
@@ -341,8 +379,6 @@ function PopoverContent({
   );
 }
 
-const nestedSheet = "data-popover-sheet-nested";
-
 /**
  * A popover drawn as its host's sheet. It is deliberately not a `.popover`: it
  * takes the host's width and look, never a floating panel's position, size or
@@ -350,65 +386,28 @@ const nestedSheet = "data-popover-sheet-nested";
  */
 function PopoverSheet({
   host,
-  anchor,
   children,
   className,
   id,
   label,
   onClose,
-  onEscape,
-  returnFocusTo = null,
+  panelRef,
   role = "menu",
   parent = null,
-}: PopoverProps & { readonly host: PopoverSheetSurface }) {
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  const onEscapeRef = useRef(onEscape);
-  onEscapeRef.current = onEscape;
-  const returnFocusRef = useRef(returnFocusTo);
-  returnFocusRef.current = returnFocusTo;
+}: PanelProps & { readonly host: PopoverSheetSurface }) {
+  const close = useEffectEvent(onClose);
   const nested = parent !== null;
 
   // Presented before paint, so the host swaps its content for the sheet in
   // one frame; presenting closes any sheet already shown.
   useLayoutEffect(() => {
     if (nested) return;
-    return host.onPresent(() => onCloseRef.current());
+    return host.onPresent(() => close());
   }, [host, nested]);
 
   useEffect(() => {
     focusInitial(panelRef.current);
   }, []);
-
-  useEffect(() => {
-    const panel = panelRef.current;
-    const doc = anchor.ownerDocument;
-    const inside = (sheet: HTMLElement, node: Node) => sheet.contains(node);
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (!isNode(target)) return;
-      const pressed = returnFocusRef.current ?? anchor;
-      if ((panel && panel.contains(target)) || pressed.contains(target)) return;
-      onCloseRef.current();
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
-      // A submenu drawn inside this sheet answers Escape first, alone.
-      if (!nested && panel?.querySelector(`[${nestedSheet}]`)) return;
-      // Also no close request for a dialog the sheet's host may sit in.
-      event.preventDefault();
-      event.stopPropagation();
-      (onEscapeRef.current ?? onCloseRef.current)();
-    };
-    doc.addEventListener("pointerdown", handlePointerDown, true);
-    doc.addEventListener("keydown", handleKeyDown, true);
-    return () => {
-      doc.removeEventListener("pointerdown", handlePointerDown, true);
-      doc.removeEventListener("keydown", handleKeyDown, true);
-      returnFocus(panel, anchor, returnFocusRef.current, inside);
-    };
-  }, [anchor, nested]);
 
   const sheet = (
     <div
@@ -419,7 +418,6 @@ function PopoverSheet({
       ref={panelRef}
       role={role}
       tabIndex={-1}
-      {...(nested ? { [nestedSheet]: "" } : {})}
     >
       {children}
     </div>

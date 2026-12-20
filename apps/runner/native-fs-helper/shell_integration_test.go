@@ -36,20 +36,32 @@ import (
 var shellTestBinary string
 
 func TestMain(testingMain *testing.M) {
+	// The SSH proxy exits inside TestShellProxyProcess. Only the parent
+	// can clean up the helper, so every proxy reuses its build.
+	if os.Getenv("OPENSTEER_SHELL_TEST_PROXY") == "1" {
+		shellTestBinary = os.Getenv("OPENSTEER_SHELL_TEST_BINARY")
+		os.Exit(testingMain.Run())
+	}
 	directory, err := os.MkdirTemp("", "opensteer-shell-tests-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	defer os.RemoveAll(directory)
 	shellTestBinary = filepath.Join(directory, "opensteer-native-fs")
 	command := exec.Command("go", "build", "-o", shellTestBinary, ".")
 	command.Stdout = os.Stdout
 	command.Stderr = os.Stderr
-	if err := command.Run(); err != nil {
-		os.Exit(1)
+	code := 1
+	if err := command.Run(); err == nil {
+		code = testingMain.Run()
 	}
-	os.Exit(testingMain.Run())
+	if err := os.RemoveAll(directory); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
 }
 
 func TestShellProxyProcess(t *testing.T) {
@@ -1805,6 +1817,7 @@ func newShellSSHFixtureWithIdle(t *testing.T, policy shellPolicy, idle time.Dura
 func (fixture *shellSSHFixture) environment() []string {
 	return append(os.Environ(),
 		"OPENSTEER_SHELL_TEST_PROXY=1",
+		"OPENSTEER_SHELL_TEST_BINARY="+shellTestBinary,
 		"OPENSTEER_SHELL_TEST_INIT="+fixture.initEncoded,
 		"OPENSTEER_SHELL_TEST_RECORDS="+fixture.recordPath,
 		"OPENSTEER_SHELL_TEST_DRAIN=1",

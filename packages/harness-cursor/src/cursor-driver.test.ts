@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InteractionUpdate, ModelListItem } from "@cursor/sdk";
@@ -42,9 +42,11 @@ import {
 } from "./cursor-sdk-worker-protocol.js";
 import {
   CursorSdkCatalogError,
+  createHttpCursorSdkCatalogClient,
   cursorContextWindowTokens,
   cursorModelDescriptorsFromSdk,
   cursorSdkModelSelection,
+  defaultCursorApiEndpoint,
   parseCursorUsageResponse,
   readCursorWorkspaceMcpServers,
   sniffImageMimeType,
@@ -452,9 +454,11 @@ describe("CursorHarnessDriver inspection, auth, and worker lifecycle", () => {
     };
 
     const loginGate = new Deferred<{ apiKey: string; email: string }>();
+    const receivedBackendUrls: Array<string | undefined> = [];
     const driver = new CursorHarnessDriver({
       catalogClient,
-      login: async ({ onLoginUrl }) => {
+      login: async ({ backendUrl, onLoginUrl }) => {
+        receivedBackendUrls.push(backendUrl);
         onLoginUrl("https://cursor.com/loginDeepControl?uuid=test-uuid");
         return loginGate.promise;
       },
@@ -468,7 +472,8 @@ describe("CursorHarnessDriver inspection, auth, and worker lifecycle", () => {
       expect(initial.setupMethods?.map((m) => m.methodId)).toEqual(["browser", "api-key"]);
     }
 
-    // Browser OAuth login writes profile credential store and yields ready catalog.
+    // Browser OAuth login omits backendUrl when CURSOR_BACKEND_URL is unset so @cursor/sdk
+    // polls https://api2.cursor.sh/auth/poll instead of https://api.cursor.com.
     const started = await driver.authenticate(ctx, { methodId: "browser" });
     expect(started.status).toBe("pending");
     if (started.status === "pending") {
@@ -479,6 +484,35 @@ describe("CursorHarnessDriver inspection, auth, and worker lifecycle", () => {
       loginGate.resolve({ apiKey: "key_browser_ok", email: "tim@example.test" });
       expect(await started.result).toEqual({ status: "ready" });
     }
+    expect(receivedBackendUrls).toEqual([undefined]);
+    const storedAfterBrowser = JSON.parse(
+      await readFile(join(ctx.providerState.providerHomeDirectory!, "cursor-auth.json"), "utf8"),
+    ) as { backendUrl: string };
+    expect(storedAfterBrowser.backendUrl).toBe(defaultCursorApiEndpoint);
+
+    // Explicit CURSOR_BACKEND_URL is still forwarded to browser login.
+    const customLoginGate = new Deferred<{ apiKey: string; email: string }>();
+    const customDriver = new CursorHarnessDriver({
+      catalogClient,
+      login: async ({ backendUrl, onLoginUrl }) => {
+        receivedBackendUrls.push(backendUrl);
+        onLoginUrl("https://cursor.example/loginDeepControl?uuid=custom");
+        return customLoginGate.promise;
+      },
+      nodeExecutable: process.execPath,
+    });
+    const customStarted = await customDriver.authenticate(
+      makeInspectionContext(root, {
+        environment: { CURSOR_BACKEND_URL: "https://staging.cursor.sh" },
+      }),
+      { methodId: "browser" },
+    );
+    expect(customStarted.status).toBe("pending");
+    if (customStarted.status === "pending") {
+      customLoginGate.resolve({ apiKey: "key_browser_ok", email: "tim@example.test" });
+      expect(await customStarted.result).toEqual({ status: "ready" });
+    }
+    expect(receivedBackendUrls).toEqual([undefined, "https://staging.cursor.sh"]);
 
     const ready = await driver.inspect(ctx);
     expect(ready.status).toBe("ready");
@@ -490,6 +524,8 @@ describe("CursorHarnessDriver inspection, auth, and worker lifecycle", () => {
         status: "connected",
       });
       expect(ready.connections?.[0]?.usage?.windows[0]?.usedPercent).toBe(25);
+      // A signed-in account can be signed in again.
+      expect(ready.setupMethods?.map(({ methodId }) => methodId)).toEqual(["browser", "api-key"]);
     }
 
     // Plan required reports clear unavailable message.
@@ -511,6 +547,171 @@ describe("CursorHarnessDriver inspection, auth, and worker lifecycle", () => {
     }
     const readyAfterKey = await driver.inspect(ctx);
     expect(readyAfterKey.status).toBe("ready");
+  });
+
+  it("exchanges the Cursor API key for an access token before fetching usage limits", async () => {
+    const calls: Array<{ auth: string | null; url: string }> = [];
+    const fetchMock: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      calls.push({ auth: headers.get("authorization"), url });
+      if (url === `${defaultCursorApiEndpoint}/auth/exchange_user_api_key`) {
+        return new Response(JSON.stringify({ accessToken: "jwt_exchanged_token" }), {
+          headers: { "content-type": "application/json" },
+          status: 200,
+        });
+      }
+      if (
+        url === `${defaultCursorApiEndpoint}/aiserver.v1.DashboardService/GetCurrentPeriodUsage`
+      ) {
+        return new Response(
+          JSON.stringify({
+            billingCycleEnd: "1798761600000",
+            planUsage: { apiPercentUsed: 12, autoPercentUsed: 4, totalPercentUsed: 18 },
+          }),
+          { headers: { "content-type": "application/json" }, status: 200 },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const client = createHttpCursorSdkCatalogClient(fetchMock);
+    const usage = await client.readUsageLimits?.({
+      apiKey: "key_cursor_user",
+      signal: new AbortController().signal,
+    });
+    expect(calls).toEqual([
+      {
+        auth: "Bearer key_cursor_user",
+        url: `${defaultCursorApiEndpoint}/auth/exchange_user_api_key`,
+      },
+      {
+        auth: "Bearer jwt_exchanged_token",
+        url: `${defaultCursorApiEndpoint}/aiserver.v1.DashboardService/GetCurrentPeriodUsage`,
+      },
+    ]);
+    expect(usage?.windows).toEqual([
+      { label: "Total", resetsAt: "2027-01-01T00:00:00.000Z", usedPercent: 18 },
+      { label: "Auto", resetsAt: "2027-01-01T00:00:00.000Z", usedPercent: 4 },
+      { label: "API", resetsAt: "2027-01-01T00:00:00.000Z", usedPercent: 12 },
+    ]);
+
+    // Non-default custom endpoints do not exchange API keys.
+    const customUsage = await client.readUsageLimits?.({
+      apiEndpoint: "https://custom.cursor.example",
+      apiKey: "key_cursor_user",
+      signal: new AbortController().signal,
+    });
+    expect(customUsage).toBeUndefined();
+    expect(calls).toHaveLength(2);
+  });
+
+  it("does not send custom-backend credentials to the default Cursor usage endpoint and preserves existing credentials on cancelled sign-in", async () => {
+    const root = await makeRoot();
+    const ctx = makeInspectionContext(root);
+    const credentialPath = join(ctx.providerState.providerHomeDirectory!, "cursor-auth.json");
+    const usageCalls: string[] = [];
+
+    const fetchMock: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/v1/me")) {
+        return new Response(JSON.stringify({ userEmail: "staging@example.test" }), {
+          headers: { "content-type": "application/json" },
+          status: 200,
+        });
+      }
+      if (url.endsWith("/v1/models")) {
+        return new Response(JSON.stringify({ items: sampleSdkModels }), {
+          headers: { "content-type": "application/json" },
+          status: 200,
+        });
+      }
+      usageCalls.push(url);
+      return new Response("unexpected usage call", { status: 500 });
+    };
+
+    const lateLoginGate = new Deferred<{ apiKey: string; email: string }>();
+    const driver = new CursorHarnessDriver({
+      catalogClient: createHttpCursorSdkCatalogClient(fetchMock),
+      login: async ({ onLoginUrl }) => {
+        onLoginUrl("https://cursor.com/loginDeepControl?uuid=late");
+        return lateLoginGate.promise;
+      },
+      nodeExecutable: process.execPath,
+    });
+
+    // Store credentials bound to a custom backend URL.
+    await writeFile(
+      credentialPath,
+      JSON.stringify({
+        apiKey: "key_staging_only",
+        backendUrl: "https://staging.cursor.sh",
+        createdAtMs: Date.now(),
+        email: "staging@example.test",
+        version: 1,
+      }),
+      "utf8",
+    );
+
+    const inspected = await driver.inspect(ctx);
+    expect(inspected.status).toBe("ready");
+    expect(usageCalls).toEqual([]);
+
+    // Cancelling a browser re-login before it resolves must not overwrite existing credentials.
+    const started = await driver.authenticate(ctx, { methodId: "browser" });
+    expect(started.status).toBe("pending");
+    if (started.status === "pending") {
+      const cancelPromise = started.cancel?.();
+      lateLoginGate.resolve({ apiKey: "key_late_overwrite", email: "other@example.test" });
+      await cancelPromise;
+      expect(await started.result).toEqual({
+        detail: "Cursor sign-in was cancelled.",
+        status: "failed",
+      });
+    }
+    const stored = JSON.parse(await readFile(credentialPath, "utf8")) as {
+      apiKey: string;
+      backendUrl: string;
+    };
+    expect(stored.apiKey).toBe("key_staging_only");
+    expect(stored.backendUrl).toBe("https://staging.cursor.sh");
+
+    // Cancelling an API-key replacement while catalog verification is in flight must not
+    // overwrite existing credentials, and concurrent submissions are rejected.
+    const catalogGate = new Deferred<Awaited<ReturnType<CursorSdkCatalogClient["readCatalog"]>>>();
+    let observedAbortSignal: AbortSignal | undefined;
+    const apiKeyDriver = new CursorHarnessDriver({
+      catalogClient: {
+        readCatalog: async ({ signal }) => {
+          observedAbortSignal = signal;
+          return catalogGate.promise;
+        },
+      },
+      nodeExecutable: process.execPath,
+    });
+    const keyFlow = await apiKeyDriver.authenticate(ctx, { methodId: "api-key" });
+    expect(keyFlow.status).toBe("pending");
+    if (keyFlow.status === "pending") {
+      const firstSubmit = keyFlow.submit?.("key_replacement_aborted");
+      await expect(keyFlow.submit?.("key_concurrent_second")).rejects.toThrow(/no longer pending/u);
+      await keyFlow.cancel?.();
+      expect(observedAbortSignal?.aborted).toBe(true);
+      catalogGate.resolve({
+        models: [],
+        user: { userEmail: "late@example.test" },
+      });
+      await firstSubmit;
+      expect(await keyFlow.result).toEqual({
+        detail: "Cursor API key setup was cancelled.",
+        status: "failed",
+      });
+    }
+    const storedAfterKeyCancel = JSON.parse(await readFile(credentialPath, "utf8")) as {
+      apiKey: string;
+      backendUrl: string;
+    };
+    expect(storedAfterKeyCancel.apiKey).toBe("key_staging_only");
+    expect(storedAfterKeyCancel.backendUrl).toBe("https://staging.cursor.sh");
   });
 
   it("runs a real NDJSON child worker process for streaming, tools, subagents, steering, compaction, and protocol logging", async () => {

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   accountCreateRequest,
   addAccountComplete,
+  aiAccountsSummary,
   aiEngineAccountLine,
   aiEngineAccountRow,
   aiEngineActions,
@@ -516,7 +517,24 @@ describe("an AI engine row's actions", () => {
       profile: { ...profile, reportedSignedOut: true },
       source: null,
     };
-    expect(aiEngineActions({ ...input, setupOpenable: true }).primary?.id).toBe("sign-in");
+    const refused = aiEngineActions({ ...input, setupOpenable: true });
+    const offline = aiEngineActions({
+      ...input,
+      environment: { ...environment, connected: false, status: "disconnected" },
+      setupOpenable: true,
+    });
+    expect(offline.primary).toBeNull();
+    expect(offline.menu.map(({ id }) => id)).not.toContain("sign-in");
+    const offlineReady = aiEngineActions({
+      catalog,
+      environment: { ...environment, connected: false, status: "disconnected" },
+      profile,
+      setupOpenable: true,
+      source: null,
+    });
+    expect(offlineReady.menu.map(({ id }) => id)).not.toContain("sign-in");
+    expect(refused.primary).toEqual({ id: "sign-in", label: "Sign in again" });
+    expect(labels(refused).menu).not.toContain("sign-in");
     expect(
       aiEngineAccountRow({ ...input, engineName: "Engine", unavailableReason: null }),
     ).toMatchObject({
@@ -527,6 +545,39 @@ describe("an AI engine row's actions", () => {
       aiEngineAccountRow({ ...input, profile, engineName: "Engine", unavailableReason: null })
         .status,
     ).toBeNull();
+  });
+
+  it("offers a working account to sign in again, first in its menu", () => {
+    const method = { connectionSlot: "primary", kind: "browser", label: "Plan", methodId: "plan" };
+    const signable = (catalog: ReturnType<typeof ready>, setupOpenable = true) =>
+      aiEngineActions({
+        catalog: { ...catalog, setupMethods: [method] } as typeof catalog,
+        environment,
+        profile,
+        setupOpenable,
+      });
+    const working = signable(ready([model("sample")]));
+    expect(working.primary).toBeNull();
+    expect(working.menu[0]).toEqual({ id: "sign-in", label: "Sign in again" });
+
+    // Never signed in: the button says so, and the menu does not repeat it.
+    const fresh = signable({ ...ready([]), status: "authentication-required" } as never);
+    expect(fresh.primary).toEqual({ id: "sign-in", label: "Sign in" });
+    expect(labels(fresh).menu).not.toContain("sign-in");
+
+    // Nothing to sign in with, nowhere to do it, or a computer still reading the account.
+    for (const actions of [
+      aiEngineActions({ catalog: ready([]), environment, profile, setupOpenable: true }),
+      signable(ready([]), false),
+      signable(preparing),
+      aiEngineActions({
+        catalog: { ...ready([]), setupMethods: [method] } as never,
+        environment,
+        profile: { ...profile, enabled: false },
+        setupOpenable: true,
+      }),
+    ])
+      expect(labels(actions).menu).not.toContain("sign-in");
   });
 
   it("leads with setting up models only when a context size would make one usable", () => {
@@ -595,6 +646,47 @@ describe("an AI engine row's actions", () => {
       ).menu,
     ).not.toContain("models");
   });
+});
+
+it("sums up a computer's accounts in one line", () => {
+  const account = (id: string, changes: Partial<HarnessSummary> = {}) =>
+    ({ enabled: true, environmentId: "one", id, ...changes }) as HarnessSummary;
+  const summary = (
+    statuses: Record<string, string>,
+    accounts: readonly HarnessSummary[] = Object.keys(statuses).map((id) => account(id)),
+  ) =>
+    aiAccountsSummary(
+      {
+        harnessCatalogs: Object.entries(statuses).map(([harnessInstanceId, status]) => ({
+          harnessInstanceId,
+          status,
+        })),
+        id: "one",
+      } as unknown as EnvironmentSummary,
+      accounts,
+    );
+  expect(summary({ a: "ready", b: "ready" })).toEqual({ attention: false, label: "2 connected" });
+  expect(
+    summary({ a: "ready", b: "authentication-required", c: "authentication-required" }),
+  ).toEqual({ attention: true, label: "1 connected · 2 need sign-in" });
+  expect(summary({ a: "ready" }, [account("a", { reportedSignedOut: true })])).toEqual({
+    attention: true,
+    label: "1 sign-in expired",
+  });
+  // One line has room for one count: an expired sign-in is one more to sign in.
+  expect(
+    summary({ a: "ready", b: "authentication-required" }, [
+      account("a", { reportedSignedOut: true }),
+      account("b"),
+    ]).label,
+  ).toBe("2 need sign-in");
+  // Another computer's account and one that is turned off say nothing about this one.
+  expect(
+    summary({ a: "authentication-required", b: "authentication-required" }, [
+      account("a", { environmentId: "two" }),
+      account("b", { enabled: false }),
+    ]),
+  ).toEqual({ attention: false, label: "No accounts connected" });
 });
 
 it("validates ACP names and variable names before an account request is submitted", () => {

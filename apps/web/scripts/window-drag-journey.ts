@@ -13,7 +13,7 @@
  *   - nothing the person can use is under a drag region;
  *   - only a titlebar (a bar along the window's top, or the band a screen or scrim keeps where
  *     the titlebar would be) drags;
- *   - every titlebar drags everywhere but its holes.
+ *   - every titlebar drags everywhere but its holes, unless a menu needs the outside press.
  * On a Mac with Electron installed (apps/desktop), the same states run again in a real frameless
  * Electron window, and its draggable-region debugger has to report the regions this resolved:
  * the same boxes, the same region and the same bounds. `OPENSTEER_WINDOW_DRAG_ELECTRON=0` skips
@@ -581,6 +581,8 @@ interface Scenario {
   readonly name: string;
   /** The titlebars it shows, each of which has to drag. */
   readonly titlebars: readonly string[];
+  /** A floating menu takes the first press on a titlebar. */
+  readonly menu?: boolean;
   /** Whether a band (a screen's or a scrim's) keeps the window's top-right corner dragging. */
   readonly band?: boolean;
   readonly open: (window: Window, origin: string) => Promise<void>;
@@ -647,6 +649,15 @@ async function settle(page: Page) {
   });
 }
 
+async function openWorkMenu(window: Window, origin: string) {
+  await openWork(window, origin);
+  await window.page
+    .locator(".side-tab[data-kind=page] .side-tab__main")
+    .first()
+    .click({ button: "right" });
+  await window.page.locator("body > .popover").first().waitFor();
+}
+
 const scenarios: readonly Scenario[] = [
   {
     name: "work: the place beside the conversation",
@@ -655,14 +666,27 @@ const scenarios: readonly Scenario[] = [
   },
   {
     name: "a menu open over the sidebar",
+    titlebars: [],
+    menu: true,
+    open: openWorkMenu,
+  },
+  {
+    name: "a titlebar press dismisses the menu and restores dragging",
     titlebars: [".sidebar__header", ".place .surface-row", ".conv-header"],
     async open(window, origin) {
-      await openWork(window, origin);
-      await window.page
-        .locator(".side-tab[data-kind=page] .side-tab__main")
-        .first()
-        .click({ button: "right" });
-      await window.page.locator(".popover").first().waitFor();
+      await openWorkMenu(window, origin);
+      const { page } = window;
+      const point = await page.locator(".conv-header").evaluate((bar, controls) => {
+        const rect = bar.getBoundingClientRect();
+        const y = rect.top + rect.height / 2;
+        for (let x = rect.left + 5; x < rect.right; x += 5) {
+          const hit = document.elementFromPoint(x, y);
+          if (hit && bar.contains(hit) && !hit.closest(controls)) return { x, y };
+        }
+        throw new Error("No blank titlebar space");
+      }, controls);
+      await page.mouse.click(point.x, point.y);
+      await page.locator("body > .popover").waitFor({ state: "detached" });
     },
   },
   {
@@ -758,6 +782,10 @@ function judge(scenario: Scenario, resolved: Resolved) {
   expectThat(observed, resolved.topLayer === 0, "a top-layer element: its ::backdrop covers all");
   expectThat(observed, resolved.stolen.length === 0, "a control is under a drag region");
   expectThat(observed, resolved.stray.length === 0, "a drag region outside a titlebar");
+  if (scenario.menu) {
+    expectThat(observed, resolved.drag === 0, "a titlebar steals the menu's outside press");
+    return;
+  }
   expectThat(observed, resolved.dead.length === 0, "a titlebar does not drag where it should");
   for (const titlebar of scenario.titlebars)
     expectThat(

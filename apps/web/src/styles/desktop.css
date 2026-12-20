@@ -91,6 +91,18 @@ html.electron-shell
   user-select: none;
 }
 
+/* A floating menu needs the first press outside it, including on a blank
+   titlebar or over a frame whose own document would receive the press. */
+html.electron-shell:has(> body > .popover)
+  #root
+  :is(.sidebar__header, .topbar, .conv-header, .tab-strip, .place .surface-row) {
+  app-region: initial;
+}
+
+body:has(> .popover) #root iframe {
+  pointer-events: none;
+}
+
 /* Every control in a titlebar is a hole in it. A browser's tabs are one hole
    that holds still while they scroll inside it, since a scroll can leave the
    native region out of step with holes that move (electron/electron#52063);
@@ -200,6 +212,16 @@ html.electron-shell
     app-region: drag;
     pointer-events: none;
   }
+}
+
+/* Scrim and narrow-Settings drag bands also stand down while a floating popover
+   is open, so clicking them dismisses the popover instead of starting a drag. */
+html.electron-shell:has(> body > .popover)
+  :is(.onboarding, .splash, .setup-frame):not(.app-shell *)::before,
+html.electron-shell:has(> body > .popover)
+  :is(.dialog-scrim, .shelf-preview__scrim, .watch-theater, .sidebar-scrim)::before,
+html.electron-shell:has(> body > .popover) .dialog--large:not(:has(.dialog-layer))::after {
+  app-region: initial;
 }
 
 html.electron-shell .sidebar__header {

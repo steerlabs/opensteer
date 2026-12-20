@@ -22,9 +22,10 @@ let consumeClick = false;
 
 /** True when a pointer event targets the live native browser well behind appView. */
 export function isOverNativeBrowserStage(target: EventTarget | null): boolean {
-  const element =
-    target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
-  return element?.closest(".browser-stage[data-native]") !== null;
+  if (!target || !("nodeType" in target)) return false;
+  const node = target as Node;
+  const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
+  return Boolean(element?.closest(".browser-stage[data-native]"));
 }
 
 function observePointers() {

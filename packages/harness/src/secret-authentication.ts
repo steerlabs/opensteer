@@ -18,7 +18,7 @@ export interface SecretInputAuthenticationOptions {
   /** Abandoning the request that opened the flow cancels it. */
   readonly signal?: AbortSignal;
   /** Writes the secret where the driver keeps it. Never told anything else. */
-  readonly store: (secret: string) => Promise<void>;
+  readonly store: (secret: string, signal: AbortSignal) => Promise<void>;
 }
 
 /**
@@ -34,11 +34,16 @@ export function secretInputAuthentication(
   options: SecretInputAuthenticationOptions,
 ): HarnessAuthenticationStart {
   const outcome = new Deferred<HarnessAuthenticationResult>();
+  const attempt = new AbortController();
   let settled = false;
+  let submitting = false;
   const finish = (result: HarnessAuthenticationResult) => {
     if (settled) return;
     settled = true;
     options.signal?.removeEventListener("abort", abort);
+    if (result.status !== "ready" && !attempt.signal.aborted) {
+      attempt.abort(new Error(result.detail ?? options.cancelledDetail));
+    }
     outcome.resolve(result);
   };
   const abort = () => finish({ detail: options.cancelledDetail, status: "failed" });
@@ -55,7 +60,7 @@ export function secretInputAuthentication(
     result: outcome.promise,
     status: "pending",
     submit: async (value) => {
-      if (settled) {
+      if (settled || submitting) {
         throw new OpensteerError({
           code: "conflict",
           message: `${options.engineLabel} setup is no longer pending`,
@@ -68,12 +73,16 @@ export function secretInputAuthentication(
       ) {
         throw new OpensteerError({ code: "bad_request", message: options.requiredMessage });
       }
+      submitting = true;
       try {
-        await options.store(secret);
+        await options.store(secret, attempt.signal);
       } catch {
         finish({ detail: options.storeFailedDetail, status: "failed" });
         return;
+      } finally {
+        submitting = false;
       }
+      if (settled || attempt.signal.aborted) return;
       finish({ status: "ready" });
     },
   };

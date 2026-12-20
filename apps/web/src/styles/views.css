@@ -1078,35 +1078,40 @@ label.machine-access__grant-head {
 }
 
 /* ---- AI accounts ----
-   The computer on top, its engines and accounts in a list, and the open one
-   beside them. Where there is no room for both, the list and what it opened
-   take turns. */
+   The computer on top, then a line an account: whose engine, who, and the one thing worth
+   knowing or doing. An account opens on a page of its own. */
 .ai-bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-8) var(--space-16);
+  gap: var(--space-12);
+  min-width: 0;
 }
 
-.ai-bar__computers {
+.ai-bar__computers,
+.ai-bar__pills {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-6);
+  align-items: center;
+  gap: var(--space-4);
   min-width: 0;
+}
+
+.ai-bar__computers > .icon-btn {
+  flex: none;
 }
 
 .ai-computer {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-8);
+  gap: var(--space-6);
   min-width: 0;
   min-height: var(--control-height);
-  padding: 0 var(--space-12);
+  padding: 0 var(--space-10);
   border: 1px solid transparent;
   border-radius: var(--radius-full);
   color: var(--text-soft);
-  font-size: var(--text-lg);
+  font-size: var(--text-md);
+  white-space: nowrap;
   transition:
     background-color var(--duration-fast) var(--ease-out),
     color var(--duration-fast) var(--ease-out);
@@ -1117,9 +1122,10 @@ button.ai-computer:hover {
   color: var(--text);
 }
 
-.ai-computer[aria-pressed="true"] {
+.ai-computer[aria-pressed="true"],
+.ai-computer--menu {
   border-color: var(--rim-selected);
-  background: var(--sheen) var(--fill-plate-hover);
+  background: var(--sheen) var(--fill-plate);
   box-shadow: var(--edge-plate);
   color: var(--text);
 }
@@ -1129,7 +1135,28 @@ button.ai-computer:hover {
   padding: 0;
 }
 
+.ai-computer--menu {
+  max-width: 310px;
+  border-radius: var(--radius-sm);
+}
+
+.ai-computer--menu > svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--muted);
+}
+
+.ai-computer__name {
+  flex: 1 1 auto;
+  min-width: 3ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .ai-computer__note {
+  flex: 0 2 auto;
+  min-width: 0;
   margin-inline-start: calc(var(--space-6) * -1);
   overflow: hidden;
   color: var(--muted);
@@ -1137,114 +1164,272 @@ button.ai-computer:hover {
   white-space: pre;
 }
 
-.ai-computer__note:empty {
-  display: none;
+.ai-computer__count {
+  flex: none;
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-full);
+  background: var(--fill-plate-hover);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+.ai-dot,
+.ai-attention {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--radius-full);
+  background: var(--green);
+}
+
+.ai-dot--starting,
+.ai-attention {
+  background: var(--amber);
+}
+
+.ai-dot--offline {
+  background: var(--muted-dim);
+  opacity: 0.6;
+}
+
+.popover.popover--computers {
+  display: flex;
+  flex-direction: column;
+  width: min(316px, calc(100vw - 20px));
+  max-height: min(380px, 60vh);
+  padding: 0;
+  overflow: hidden;
+}
+
+.ai-computer-option__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.ai-computer-option__name > .ai-pill {
+  flex: none;
+}
+
+.ai-computer-option__note {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.ai-computer-option__note.is-waiting {
+  color: var(--amber-text);
+}
+
+.popover--computers .picker__footer svg {
+  width: 13px;
+  height: 13px;
 }
 
 .ai-bar__actions {
   display: flex;
-  flex-wrap: wrap;
+  flex: none;
   align-items: center;
-  gap: var(--space-4);
-  margin-inline-start: auto;
+  gap: var(--space-8);
 }
 
-.ai-bar__checked {
-  margin-inline-end: var(--space-6);
+.ai-bar__actions .btn--ghost,
+span.ai-bar__checked {
   color: var(--muted);
-  font-size: var(--text-sm);
 }
 
-.ai-workbench {
-  display: grid;
-  grid-template-columns: 224px minmax(0, 1fr);
-  align-items: start;
-  gap: var(--space-24);
-}
-
-.ai-rail {
-  position: sticky;
-  top: var(--space-16);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-12);
-  min-width: 0;
-}
-
-.ai-rail ul,
-.ai-servers,
-.ai-backends,
-.ai-models__list {
+.settings-layout .ai-list {
   margin: 0;
   padding: 0;
+  overflow: hidden;
   list-style: none;
 }
 
-.ai-rail__group--apart {
-  padding-top: var(--space-12);
+.ai-list > li + li {
   border-top: 1px solid var(--line);
 }
 
-.ai-rail__label {
-  margin: 0;
-  padding: 0 var(--space-8) var(--space-4);
-  color: var(--muted);
-  font-size: var(--text-sm);
+.ai-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  min-height: 54px;
+  padding: var(--space-10) var(--space-14);
+}
+
+.ai-row__open,
+.ai-row__words {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+  text-align: left;
+}
+
+/* The whole line opens it; what stands at the line's end is pressed on its own. */
+.ai-row__open::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  content: "";
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.ai-row__open:hover::after {
+  background-color: var(--fill-quiet);
+}
+
+.ai-row__open:focus-visible {
+  outline: none;
+}
+
+.ai-row__open:focus-visible::after {
+  outline: 2px solid var(--ember);
+  outline-offset: -2px;
+}
+
+.ai-row__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--text-xl);
   font-weight: var(--weight-medium);
 }
 
-.ai-rail__head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
+.ai-row__title:focus {
+  outline: none;
 }
 
-.ai-rail__head > .icon-btn {
-  color: var(--muted);
-}
-
-.ai-rail__item {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: var(--space-8);
-  width: 100%;
-  min-width: 0;
-  min-height: var(--control-height);
-  padding: 0 var(--space-8);
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  color: var(--text-soft);
-  font-size: var(--text-lg);
-  text-align: left;
-  transition:
-    background-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
-}
-
-.ai-rail__item:hover {
-  background-color: var(--fill-quiet);
-  color: var(--text);
-}
-
-.ai-rail__item[aria-current="true"] {
-  border-color: var(--rim-selected);
-  background: var(--sheen) var(--fill-plate-hover);
-  box-shadow: var(--edge-plate);
-  color: var(--text);
-}
-
-.ai-rail__item--head {
-  color: var(--text);
-  font-weight: var(--weight-bold);
-}
-
-.ai-rail__name {
-  flex: 1;
-  min-width: 0;
+.ai-row__name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ai-row__sub {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* With nothing to open, the line says all there is, so it is never cut short. */
+.ai-row__words > .ai-row__sub {
+  white-space: normal;
+}
+
+.ai-row__sub--warn {
+  color: var(--amber-text);
+}
+
+/* Above the line's own press, which still gets every part that isn't a control. */
+.ai-row__end {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-10);
+  pointer-events: none;
+}
+
+.ai-row__end button {
+  pointer-events: auto;
+}
+
+.ai-row__usage {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-row__usage > .usage-meter {
+  width: 56px;
+  height: 4px;
+}
+
+.ai-row__chevron {
+  display: grid;
+  color: var(--muted-dim);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.ai-row__chevron > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.ai-row__open:hover ~ .ai-row__end > .ai-row__chevron {
+  transform: translateX(1px);
+}
+
+/* Several accounts of one engine stand under its name, level with its first letter. */
+.ai-group__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  padding: var(--space-10) var(--space-14) var(--space-6);
+}
+
+.ai-group__head > .ai-row__title {
+  flex: 1;
+}
+
+.ai-group__count {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-normal);
+}
+
+.ai-group__accounts {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0 var(--space-4) var(--space-8) calc(var(--space-14) + 32px + var(--space-2));
+  list-style: none;
+}
+
+.ai-group__accounts > .ai-row {
+  gap: var(--space-10);
+  min-height: 36px;
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-sm);
+}
+
+.ai-group__accounts .ai-row__open {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+/* All on one line: the name, what it is, then which is the default. */
+.ai-group__accounts .ai-row__title {
+  display: contents;
+  font-size: var(--text-lg);
+}
+
+.ai-group__accounts .ai-row__name {
+  flex: 0 1 auto;
+}
+
+.ai-group__accounts .ai-row__sub {
+  flex: 0 10 auto;
+  min-width: 0;
+}
+
+.ai-group__accounts .ai-pill {
+  flex: none;
+  order: 1;
 }
 
 .ai-mark {
@@ -1262,17 +1447,259 @@ button.ai-computer:hover {
   height: 16px;
 }
 
-/* The account's color sits in the column its engine's mark opens. */
-.accent-dot {
-  width: 8px;
-  height: 8px;
-  margin: 0 5px;
-  flex: none;
-  border-radius: var(--radius-full);
+.ai-mark--tile,
+.ai-mark--large {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--rim-plate);
+  border-radius: 9px;
+  background: var(--fill-quiet);
 }
 
-.accent-dot[data-accent] {
-  background: var(--accent);
+.ai-mark--large {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+}
+
+.ai-mark--large svg,
+.ai-mark--large img {
+  width: 20px;
+  height: 20px;
+}
+
+/* ---- One account ---- */
+.ai-detail {
+  display: grid;
+  gap: var(--space-12);
+}
+
+.ai-detail > * {
+  min-width: 0;
+}
+
+.ai-back {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: var(--space-4);
+  min-height: var(--control-height-sm);
+  margin-inline-start: calc(var(--space-6) * -1);
+  padding: 0 var(--space-8) 0 var(--space-4);
+  border-radius: var(--radius-xs);
+  color: var(--muted);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+}
+
+.ai-back:hover {
+  background-color: var(--fill-quiet);
+  color: var(--text);
+}
+
+.ai-back > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.settings-layout .ai-detail__card {
+  overflow: hidden;
+}
+
+.ai-detail__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-14);
+  padding: var(--space-14) var(--space-16);
+}
+
+.ai-detail__mark {
+  position: relative;
+  flex: none;
+}
+
+.ai-detail__color {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 14px;
+  min-width: 0;
+  height: 14px;
+  min-height: 0;
+  border: 2px solid var(--surface-elevated);
+  border-radius: var(--radius-full);
+  background: var(--accent, var(--muted-dim));
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+/* Bigger to press than it is drawn. */
+.ai-detail__color::after {
+  position: absolute;
+  inset: -8px;
+  content: "";
+}
+
+.ai-detail__color:hover:not(:disabled) {
+  transform: scale(1.15);
+}
+
+.popover.popover--accent {
+  min-width: 0;
+}
+
+.ai-detail__who {
+  display: grid;
+  flex: 1;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.ai-detail__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.ai-detail__title {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-root);
+  font-weight: var(--weight-bold);
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-detail__title:focus {
+  outline: none;
+}
+
+.ai-detail__meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+
+.ai-detail__controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.ai-detail__rename {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.ai-detail__rename .text-input {
+  flex: 1 1 10rem;
+  max-width: 20rem;
+  min-width: 0;
+}
+
+/* What an account or its engine waits for, right under who it is. */
+.ai-strip {
+  display: grid;
+  gap: var(--space-8);
+  padding: var(--space-10) var(--space-16);
+  border-top: 1px solid var(--line);
+}
+
+.ai-strip__line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8) var(--space-12);
+  min-height: var(--control-height-sm);
+}
+
+.ai-strip__line > .btn,
+.ai-strip__actions {
+  flex: none;
+}
+
+.ai-strip__words {
+  display: block;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-soft);
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+
+.ai-strip__words strong {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+
+.ai-strip__words > .spinner {
+  margin-inline-end: var(--space-8);
+}
+
+.ai-strip__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.ai-strip--amber {
+  border-top-color: var(--amber-line);
+  background: var(--amber-wash);
+}
+
+.ai-strip--amber strong {
+  color: var(--amber-text);
+}
+
+.ai-strip--ember {
+  border-top-color: var(--ember-line);
+  background: var(--ember-wash);
+}
+
+.ai-strip--ember .settings-engine__label {
+  color: var(--ember-bright);
+  font-weight: var(--weight-medium);
+}
+
+.ai-strip--bad .ai-strip__words {
+  color: var(--red-text);
+}
+
+/* Warm buttons: something new is waiting, and something waits for the person. */
+.ai-step {
+  border-color: var(--ember-line);
+  background: var(--ember-wash);
+  color: var(--ember-bright);
+}
+
+.ai-step:hover:not(:disabled) {
+  border-color: var(--rim-attention);
+  background: color-mix(in srgb, var(--ember) 18%, transparent);
+}
+
+.ai-attend {
+  border-color: var(--amber-line);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+  color: var(--amber-text);
+}
+
+.ai-attend:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--amber) 20%, transparent);
+}
+
+.accent-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: var(--radius-full);
+  background: var(--accent, var(--muted-dim));
 }
 
 [data-accent="ember"] {
@@ -1334,7 +1761,7 @@ button.ai-computer:hover {
 }
 
 /* Drawn from the dot, so it stays round however tall the touch target is. */
-.accent-swatch[aria-pressed="true"]::before {
+.accent-swatch:is([aria-pressed="true"], [aria-checked="true"])::before {
   outline: 1.5px solid var(--accent);
   outline-offset: 3px;
 }
@@ -1344,7 +1771,7 @@ button.ai-computer:hover {
   opacity: 0.45;
 }
 
-/* A state in a word or two. Ready needs no word beside a name: the dot says it. */
+/* Trouble in a word or two. An account that is ready says nothing. */
 .ai-status {
   display: inline-flex;
   align-items: center;
@@ -1367,326 +1794,111 @@ button.ai-computer:hover {
   color: var(--ember-bright);
 }
 
-.ai-rail .ai-status--ok .ai-status__label {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-.ai-detail {
-  min-width: 0;
-}
-
-.ai-detail__back {
-  display: none;
-}
-
-.ai-detail__body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-20);
-  min-width: 0;
-  padding: var(--space-20);
-  border: 1px solid var(--rim-plate);
-  border-radius: var(--radius-md);
-  background: var(--sheen) var(--fill-match);
-  box-shadow: var(--edge-sheet);
-}
-
-.ai-detail__head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-12);
-}
-
-.ai-detail__head > .ai-mark {
-  width: 36px;
-  height: 36px;
-  border: 1px solid var(--rim-plate);
-  border-radius: var(--radius-sm);
-  background: var(--fill-quiet);
-}
-
-.ai-detail__head > .ai-mark svg,
-.ai-detail__head > .ai-mark img {
-  width: 18px;
-  height: 18px;
-}
-
-.ai-detail__heading {
-  flex: 1;
-  min-width: 0;
-}
-
-.ai-detail__title-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-}
-
-.ai-detail__title-row > .icon-btn {
-  color: var(--muted);
-}
-
-.ai-detail__title {
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
-  color: var(--text);
-  font-size: var(--display-xs);
-  font-weight: var(--weight-bold);
-  letter-spacing: -0.015em;
-}
-
-/* Where focus waits when something opens: nothing to press, so no ring. */
-.ai-detail__title:focus {
-  outline: none;
-}
-
-.ai-detail__facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2) var(--space-10);
+/* One measure for every window, so the bars compare and the words line up. */
+.ai-usage {
+  display: grid;
+  grid-template-columns: minmax(3.5rem, max-content) minmax(0, 1fr) max-content;
+  gap: var(--space-10) var(--space-12);
   margin: 0;
   color: var(--muted);
-  font-size: var(--text-md);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
 }
 
-.ai-detail__facts .ai-status {
-  font-size: inherit;
-}
-
-.ai-detail__actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-}
-
-.ai-detail__rename {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-6);
-}
-
-.ai-detail__rename .text-input {
-  flex: 1 1 10rem;
-  min-width: 0;
-}
-
-.ai-detail__color {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-8) var(--space-16);
-  color: var(--text-soft);
-  font-size: var(--text-lg);
-}
-
-.ai-detail__confirm,
-.ai-detail__notice {
-  align-items: center;
-}
-
-.ai-detail__confirm {
-  flex-wrap: wrap;
-}
-
-.ai-detail__confirm > :first-child {
-  flex: 1 1 16rem;
-}
-
-.ai-detail__section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-10);
-  min-width: 0;
-  padding-top: var(--space-16);
+.ai-detail__card > .ai-usage {
+  padding: var(--space-12) var(--space-16);
   border-top: 1px solid var(--line);
 }
 
-.ai-detail__section-head {
-  display: flex;
+.ai-usage__window {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-12);
-  min-height: var(--control-height-sm);
-}
-
-.ai-detail__section-head h3 {
-  margin: 0;
-  color: var(--text);
-  font-size: var(--text-lg);
-  font-weight: var(--weight-bold);
-}
-
-.ai-detail__count {
-  margin-inline-start: var(--space-2);
-  color: var(--muted);
-  font-weight: var(--weight-normal);
-  font-variant-numeric: tabular-nums;
-}
-
-.ai-detail__section-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-6);
-}
-
-.ai-detail__start {
-  align-self: flex-start;
-}
-
-.ai-sign-in p,
-.ai-connection p,
-.ai-usage__out {
-  margin: 0;
-  color: var(--text-soft);
-  font-size: var(--text-lg);
-  overflow-wrap: anywhere;
-}
-
-.ai-sign-in {
-  display: grid;
-  gap: var(--space-12);
-}
-
-.ai-sign-in__ways {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-8);
-}
-
-.ai-connection {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-12);
-}
-
-.ai-connection p {
-  display: grid;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.ai-connection p > strong {
-  color: var(--text);
-  font-weight: var(--weight-medium);
-}
-
-.ai-connection p > span {
-  color: var(--muted);
-  font-size: var(--text-md);
-}
-
-.ai-connection > .btn {
-  flex: none;
-}
-
-.ai-connection .ai-connection__bad {
-  color: var(--red-text);
-}
-
-.ai-connection__who {
-  display: grid;
-  flex: 1;
-  gap: var(--space-10);
-  min-width: 0;
-}
-
-.ai-usage {
-  display: grid;
-  gap: var(--space-8);
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--text-md);
-  font-variant-numeric: tabular-nums;
-}
-
-.ai-usage > div {
-  display: grid;
-  grid-template-columns: 4.5rem minmax(0, 1fr);
-  align-items: center;
-  gap: var(--space-12);
 }
 
 .ai-usage dt {
   color: var(--text-soft);
-}
-
-/* One measure for every window, so the bars compare and the words line up. */
-.ai-usage dd {
-  display: grid;
-  grid-template-columns: minmax(3rem, 14rem) 13.5rem;
-  align-items: center;
-  gap: var(--space-4) var(--space-12);
-  margin: 0;
-}
-
-.ai-backends {
-  display: grid;
-  gap: var(--space-8);
-}
-
-.ai-backends li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-12);
-  color: var(--muted);
   font-size: var(--text-md);
-}
-
-.ai-backends strong {
-  color: var(--text-soft);
   font-weight: var(--weight-medium);
 }
 
-.ai-servers {
+/* An engine's own name for a limit can come in lower case. */
+.ai-usage dt::first-letter {
+  text-transform: uppercase;
+}
+
+.ai-usage dd {
   display: grid;
-}
-
-.ai-servers > li {
+  grid-column: 2 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
-  padding: var(--space-12) 0;
-  border-top: 1px solid var(--line);
-}
-
-.ai-servers__empty {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-16);
   margin: 0;
-  padding-top: var(--space-16);
-  border-top: 1px solid var(--line);
-  color: var(--text-soft);
-  font-size: var(--text-lg);
 }
 
-p.ai-servers__empty {
-  justify-content: flex-start;
-  gap: var(--space-8);
+.ai-usage .usage-meter {
+  height: 5px;
 }
 
-.ai-servers__empty p {
+.ai-usage__words {
+  text-align: end;
+}
+
+.ai-usage__out {
   margin: 0;
-  max-width: 46ch;
+  color: var(--red-text);
+  font-size: var(--text-md);
 }
 
-.ai-servers__empty > .btn {
-  flex: none;
+.ai-detail__card > .ai-usage__out {
+  padding: var(--space-12) var(--space-16);
+  border-top: 1px solid var(--line);
 }
 
 /* ---- An account's models ---- */
+.ai-models__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+  min-height: 48px;
+  padding: var(--space-8) var(--space-14) var(--space-8) var(--space-16);
+}
+
+.ai-models__head h2 {
+  flex: none;
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-medium);
+}
+
+.ai-models__count {
+  margin-inline-start: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-md);
+  font-weight: var(--weight-normal);
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-models__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.ai-models__actions > .btn,
+.ai-models__actions > .icon-btn,
+.ai-models__actions > .spinner {
+  flex: none;
+}
+
 .ai-search {
   position: relative;
   display: block;
+  min-width: 0;
 }
 
 .ai-search > svg {
@@ -1701,17 +1913,23 @@ p.ai-servers__empty {
 }
 
 .ai-search > .text-input {
-  width: 100%;
+  width: 10rem;
+  max-width: 100%;
+  min-height: var(--control-height-sm);
+  padding-block: 0;
   padding-inline-start: calc(var(--space-10) * 2 + 14px);
+  font-size: var(--text-md);
 }
 
-.ai-models {
+.ai-models__body {
   display: grid;
-  gap: var(--space-12);
+  gap: var(--space-10);
+  padding: var(--space-6);
+  border-top: 1px solid var(--line);
 }
 
-.ai-models__group h4 {
-  margin: 0 0 var(--space-4);
+.ai-models__group h3 {
+  margin: var(--space-4) 0 var(--space-4) var(--space-10);
   color: var(--muted);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
@@ -1724,9 +1942,14 @@ p.ai-servers__empty {
   font-size: var(--text-md);
 }
 
+.ai-models__empty {
+  padding: var(--space-6) var(--space-10);
+}
+
 .ai-models__more {
   justify-self: start;
   min-height: var(--control-height-sm);
+  padding: 0 var(--space-10);
   color: var(--text-soft);
   font-size: var(--text-md);
 }
@@ -1735,15 +1958,23 @@ p.ai-servers__empty {
   color: var(--text);
 }
 
+.ai-models__list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .ai-model {
   display: flex;
   align-items: center;
-  gap: var(--space-4);
   min-height: 34px;
+  padding: var(--space-2) var(--space-4) var(--space-2) var(--space-10);
+  border-radius: var(--radius-sm);
 }
 
-.ai-model + .ai-model {
-  border-top: 1px solid var(--line);
+.ai-model:hover {
+  background-color: var(--fill-quiet);
 }
 
 .ai-model__body {
@@ -1770,15 +2001,19 @@ p.ai-servers__empty {
 
 .ai-model.is-hidden .ai-model__name {
   color: var(--muted);
+  text-decoration: line-through;
 }
 
 .ai-model__star,
 .eye-toggle {
-  color: var(--muted-dim);
+  color: var(--muted);
 }
 
-.ai-model__star {
-  margin-inline-start: calc(var(--space-6) * -1);
+/* Offered where the pointer is; a mark already made stays in view. */
+@media (hover: hover) {
+  .ai-model:not(:hover, :focus-within) > .icon-btn[aria-pressed="false"] {
+    opacity: 0;
+  }
 }
 
 .ai-model__star[aria-pressed="true"] {
@@ -1787,6 +2022,10 @@ p.ai-servers__empty {
 
 .ai-model__star[aria-pressed="true"] svg {
   fill: currentColor;
+}
+
+.ai-model .eye-toggle[aria-pressed="true"] {
+  color: var(--amber);
 }
 
 /* The same eye, struck through while it is closed. */
@@ -1822,40 +2061,6 @@ p.ai-servers__empty {
 }
 
 /* ---- An engine's version and the step that changes it ---- */
-.settings-engine__status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-4) var(--space-8);
-  min-height: var(--control-height-sm);
-  color: var(--text-soft);
-  font-size: var(--text-lg);
-}
-
-.settings-engine__dot {
-  width: 7px;
-  height: 7px;
-  flex: none;
-  border-radius: var(--radius-full);
-  background: var(--muted);
-}
-
-.settings-engine__dot--ok {
-  background: var(--green);
-}
-
-.settings-engine__dot--accent {
-  background: var(--ember);
-}
-
-.settings-engine__dot--warn {
-  background: var(--amber);
-}
-
-.settings-engine__dot--bad {
-  background: var(--red);
-}
-
 .settings-engine__state {
   display: inline-flex;
   flex-wrap: wrap;
@@ -1874,59 +2079,6 @@ p.ai-servers__empty {
   overflow-wrap: anywhere;
 }
 
-/* Small and round, warm only when something new is waiting or a step failed. */
-.settings-engine__chip {
-  display: inline-flex;
-  align-items: center;
-  min-height: 24px;
-  padding: 0 var(--space-10);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-full);
-  color: var(--text-soft);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  white-space: nowrap;
-  transition:
-    background-color var(--duration-fast) var(--ease-out),
-    border-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
-}
-
-.settings-engine__chip:hover:not(:disabled),
-.settings-engine__chip[aria-expanded="true"] {
-  border-color: var(--line-hover);
-  background-color: var(--fill-quiet);
-  color: var(--text);
-}
-
-.settings-engine__chip--accent {
-  border-color: var(--ember-line);
-  background-color: var(--ember-wash);
-  color: var(--ember-bright);
-}
-
-.settings-engine__chip--accent:hover:not(:disabled) {
-  border-color: var(--rim-attention);
-  background-color: color-mix(in srgb, var(--ember) 18%, transparent);
-  color: var(--ember-bright);
-}
-
-.settings-engine__chip:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
-/* What went wrong and how to do it by hand, there only when there is
-   something to say. */
-.settings-engine__notes {
-  display: grid;
-  gap: var(--space-10);
-}
-
-.settings-engine__notes > [hidden] {
-  display: none;
-}
-
 .settings-engine__detail,
 .settings-engine__hint {
   margin: 0;
@@ -1940,6 +2092,10 @@ p.ai-servers__empty {
   flex-wrap: wrap;
   align-items: flex-start;
   gap: var(--space-4) var(--space-6);
+}
+
+.settings-engine__detail:has(> .settings-link) {
+  align-items: baseline;
 }
 
 .settings-engine__detail > svg {
@@ -1970,21 +2126,6 @@ p.ai-servers__empty {
 .settings-engine__command .field__hint {
   display: block;
   padding: 0 var(--space-12) var(--space-8);
-}
-
-.ai-updates {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-16);
-  color: var(--text-soft);
-  font-size: var(--text-lg);
-}
-
-.ai-updates p {
-  margin: var(--space-2) 0 0;
-  color: var(--muted);
-  font-size: var(--text-md);
 }
 
 /* "Add account": who it talks to, then what that source asks for. */
@@ -2083,73 +2224,71 @@ p.ai-servers__empty {
   color: var(--ember);
 }
 
-/* Switch to single-pane AI settings when the pane is <= 640px (either a narrow
-   viewport <= 640px, or the modal dialog with the 224px nav sidebar at 901–928px). */
-@media (max-width: 640px), (min-width: 901px) and (max-width: 928px) {
-  .ai-workbench {
-    display: block;
-  }
-
-  .ai-rail {
-    position: static;
-  }
-
-  .ai-workbench[data-opened] .ai-rail,
-  .ai-workbench:not([data-opened]) .ai-detail {
+/* The pane is <= 640px wide: a narrow window, or the dialog beside its 224px list at
+   901-960px. */
+@media (max-width: 640px), (min-width: 901px) and (max-width: 960px) {
+  .ai-row__usage > .usage-meter {
     display: none;
   }
 
-  .ai-rail__item {
-    min-height: var(--touch-target);
-  }
-
-  .ai-detail__back {
-    display: inline-flex;
-    margin: 0 0 var(--space-8) calc(var(--space-8) * -1);
-  }
-
-  .ai-bar__actions {
-    gap: 0;
-    margin-inline-start: calc(var(--space-10) * -1);
-  }
-
-  .ai-bar__checked {
-    margin-inline: var(--space-10) 0;
-  }
-
-  /* One row of computers, scrolled rather than stacked over the accounts. */
-  .ai-bar__computers {
-    flex-wrap: nowrap;
+  .ai-computer--menu {
     max-width: 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .ai-computer {
-    flex: none;
   }
 }
 
-@media (max-width: 420px) {
-  .ai-detail__body {
-    padding: var(--space-16) var(--space-14);
-  }
-
-  .ai-usage > div {
-    grid-template-columns: minmax(0, 1fr);
+@media (max-width: 480px) {
+  /* Refresh all keeps its icon, and its age for a screen reader, so the bar stays one line. */
+  .ai-bar,
+  .ai-bar__actions {
     gap: var(--space-4);
   }
 
-  .ai-usage dd {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  /* The name needs the room, and the line under it already says the engine. */
-  .ai-detail__head > .ai-mark {
+  .ai-bar__checked {
     display: none;
   }
 
-  .ai-detail__color {
+  .ai-computer--menu > .ai-computer__note {
+    display: none;
+  }
+
+  .ai-group__accounts {
+    padding-inline-start: var(--space-4);
+  }
+
+  .ai-detail__head {
+    gap: var(--space-12);
+    padding-inline: var(--space-14);
+  }
+
+  .ai-detail__name {
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
+  }
+
+  .ai-detail__title {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  /* The bar gets the line under its words. */
+  .ai-usage {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+
+  .ai-usage .usage-meter {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  .ai-usage dd {
+    display: contents;
+  }
+
+  .ai-usage__window {
+    row-gap: var(--space-4);
+  }
+
+  .ai-strip--confirm .ai-strip__line {
     flex-wrap: wrap;
   }
 }
@@ -2169,8 +2308,13 @@ p.ai-servers__empty {
     height: 18px;
   }
 
+  .ai-detail__color::after {
+    inset: -15px;
+  }
+
+  .ai-back,
   .ai-computer,
-  .ai-rail__item,
+  .ai-group__accounts > .ai-row,
   .add-account__agent {
     min-height: var(--touch-target);
   }
