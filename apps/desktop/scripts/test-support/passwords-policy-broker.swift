@@ -2,18 +2,8 @@ import Foundation
 import PasswordsCore
 @testable import PasswordsBrokerKit
 
-// E2E-only authentication. Grant lookup, approval, persistence, release and IPC
-// are the production broker; software owner keys avoid Secure Enclave prompts.
-final class JourneyPresence: PresenceChecker, @unchecked Sendable {
-  private let lock = NSLock()
-  private var asked: [String] = []
-  var reasons: [String] { lock.withLock { asked } }
-  func authenticate(reason: String) async throws -> Authentication {
-    lock.withLock { asked.append(reason) }
-    return Authentication(reason: reason)
-  }
-}
-
+// Grant lookup, approval, persistence, release and IPC are the production
+// broker; software owner keys avoid Secure Enclave access in tests.
 @main struct PolicyBrokerJourney {
   @MainActor static func main() async throws {
     let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -21,18 +11,17 @@ final class JourneyPresence: PresenceChecker, @unchecked Sendable {
     let paths = BrokerPaths(root: root)
     let protected = try FileProtectedStore(directory: paths.protectedFiles)
     let keys = SoftwareOwnerKeys()
-    let presence = JourneyPresence()
     let activity = ActivityLog(url: paths.activity)
     let vault = VaultService(root: paths.vault, protectedStore: protected, keys: keys, deviceName: "Policy journey")
     let broker = Broker(
       configuration: BrokerConfiguration(development: true, brokerVersion: "1.0.0-journey"),
       vault: vault,
-      presence: presence,
       activity: activity,
       personActivity: PersonActivityLog(url: paths.personActivity),
       personSaves: PersonSaveLog(url: paths.personSaves))
     await broker.load()
     try await broker.setUp()
+    try broker.windowOpened()
     _ = try await broker.addLogin(ItemDraft(origins: [seed.site], loginURL: seed.site + "/login", username: seed.username, password: seed.password))
     broker.windowClosed()
     guard broker.condition == .ready else { throw JourneyError.notReady }
@@ -53,7 +42,7 @@ final class JourneyPresence: PresenceChecker, @unchecked Sendable {
         "deploymentName": grant.deploymentName,
       ] }
       unlocked.close()
-      let snapshot: [String: Any] = ["grants": grants, "presenceReasons": presence.reasons, "headSeq": disk.head.seq]
+      let snapshot: [String: Any] = ["grants": grants, "headSeq": disk.head.seq]
       try JSONSerialization.data(withJSONObject: snapshot, options: [.sortedKeys]).write(to: root.appendingPathComponent(filename), options: .atomic)
     }
     await activity.flush()
