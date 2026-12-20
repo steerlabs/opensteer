@@ -90,7 +90,6 @@ final class IPCTests: BrokerTestCase {
   func testEveryMethodValidatesItsParameters() async throws {
     try await harness.ready(items: [Fixtures.login()])
     let desktop = try await harness.client()
-    let asked = presence.askCount
     let id = UUID().uuidString.lowercased()
     let login = UUID().uuidString.lowercased()
     func approve(_ fields: [String: JSONValue]) -> JSONValue {
@@ -173,7 +172,6 @@ final class IPCTests: BrokerTestCase {
       Fixtures.request(deployment: ("DEP_00000000-0000-4000-8000-00000000000A", "Main")))
     XCTAssertNotNil(
       upperDeployment.result, "personal Deployment IDs match case-insensitively, as the Host's schema does")
-    XCTAssertEqual(presence.askCount, asked, "no refusal asked for anyone")
     XCTAssertFalse(desktop.isClosed, "refusals keep the connection")
   }
 

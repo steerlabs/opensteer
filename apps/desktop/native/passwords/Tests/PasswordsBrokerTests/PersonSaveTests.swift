@@ -65,7 +65,6 @@ final class PersonSaveTests: BrokerTestCase {
     let client = try await desktop()
     same(try await begin(client), skip(.notSetUp))
     try await harness.ready(items: [Fixtures.login("login.example.com")])
-    let prompts = presence.askCount
     let head = try harness.headSeq()
     // The scope release uses: the registrable site, any subdomain, ports ignored.
     for origin in ["https://example.com", "https://app.example.com:8443"] {
@@ -89,7 +88,6 @@ final class PersonSaveTests: BrokerTestCase {
     // Usernames match byte for byte, never by case.
     same(try await begin(client, username: "Alice@example.com")?["decision"], .string("offer"))
     same(broker.heldSaves.count, 1)
-    same(presence.askCount, prompts)
     same(try harness.headSeq(), head)
   }
 
@@ -100,7 +98,6 @@ final class PersonSaveTests: BrokerTestCase {
     let password = "  pa\u{301}ss word  "
     let origin = "https://app.example.com:8443"
     let head = try harness.headSeq()
-    let prompts = presence.askCount
     let id = UUID().uuidString.lowercased()
     let started = Date()
     let offer = try unwrap(
@@ -123,7 +120,6 @@ final class PersonSaveTests: BrokerTestCase {
     XCTAssertNil(added.totp)
     XCTAssertTrue(added.passkeys.isEmpty)
     XCTAssertTrue(try harness.savedGrants().isEmpty)
-    same(presence.askCount, prompts)
     same(try await begin(client, origin: "https://example.com", username: username), skip(.saved))
 
     let saves = await harness.personSaves.entries()
@@ -172,7 +168,7 @@ final class PersonSaveTests: BrokerTestCase {
     try await harness.ready()
     let client = try await desktop()
     let id = try await offered(client)
-    _ = try await harness.vault.change(Authentication(reason: "test")) { _ in
+    _ = try await harness.vault.change { _ in
       VaultChanges(add: [Fixtures.login("www.example.com", password: "synthetic-other")])
     }
     let head = try harness.headSeq()

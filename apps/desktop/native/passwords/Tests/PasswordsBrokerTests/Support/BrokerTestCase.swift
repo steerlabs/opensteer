@@ -28,7 +28,6 @@ class BrokerTestCase: XCTestCase {
   }
 
   var broker: Broker { harness.broker }
-  var presence: ScriptedPresence { harness.presence }
 
   /// A greeted desktop's request, answered: the decision.
   func request(

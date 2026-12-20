@@ -1,7 +1,6 @@
 import Foundation
 
-/// Every sentence the broker shows, and the reasons it writes for the system
-/// authentication prompt. Plain words, sentence case, curly ’ and …; buttons
+/// The broker's copy uses sentence case, curly ’ and …, with buttons
 /// in macOS title case; titles end without a period unless they ask. The
 /// sentences the web and phone also say are pinned to
 /// `packages/client/src/host/passwords.ts` by `CopyParityTests`.
@@ -13,7 +12,6 @@ public enum Copy {
   public static let personSave = "Offer to save passwords in Opensteer"
   public static let personSaveDetail = "After you sign in by hand in Opensteer’s browser, on this Mac or another device, asks to keep that login on this Mac."
   public static func personSaveTitle(_ entry: PersonSaveEntry) -> String { "You saved \(entry.account) for \(entry.site)" }
-  public static func fillReason(_ site: String) -> String { "fill your saved login on \(site)" }
   public static func personFillTitle(_ entry: PersonActivityEntry) -> String {
     entry.kind == .code ? "You filled a verification code" : "You filled \(entry.account)"
   }
@@ -35,20 +33,6 @@ public enum Copy {
     "This Mac can’t keep Opensteer Passwords. It needs Touch ID–class security hardware (Apple silicon, or an Intel Mac with a T2 chip)."
   public static let developmentBanner = "Development build: use test passwords only."
 
-  // What the system authentication prompt says the broker is trying to do:
-  // macOS shows "“Opensteer Passwords” is trying to <reason>."
-  public static let setUpReason = "set up Opensteer Passwords"
-  public static let startFreshReason = "delete the passwords saved on this Mac"
-  public static let showReason = "show your saved passwords"
-  public static func repointReason(site: String) -> String {
-    "change the website or username saved for \(site)"
-  }
-
-  // The card shows these when Allow or Only this time did not go through.
-  public static let notConfirmed = "Touch ID or your password didn’t match. Try again."
-  public static let authenticationCancelled = "Touch ID was cancelled. Try again when you’re ready."
-  public static let cannotAuthenticate =
-    "This Mac can’t check Touch ID or your password right now. Try again later."
   // Said with the accounts offered again, when the one chosen changed or went.
   public static let accountChanged = "That account changed. Choose it again."
   public static let accountGone = "That account is no longer saved for this site."
@@ -65,7 +49,6 @@ public enum Copy {
   // The Passwords window.
   public static let agentSignInsDetail =
     "Your agent uses only the accounts you allowed for your Opensteer. Sign-ins can stay saved in the browser profile."
-  public static let confirming = "Confirm with Touch ID or your Mac password."
   public static let addPasswords = "Add your passwords"
   public static let addPassword = "Add One by Hand…"
   public static let addCard = "Add a Card…"
@@ -75,9 +58,6 @@ public enum Copy {
     "\(count) password\(count == 1 ? "" : "s") saved"
   }
   public static let savedPasswords = "Saved passwords"
-  public static let locked = "Your saved passwords are hidden"
-  public static let showPasswords = "Show Passwords"
-  public static let hidePasswords = "Hide"
   public static let noSavedPasswords = "No saved passwords yet."
   public static let noMatches = "No saved passwords match."
   public static let search = "Search"
@@ -107,13 +87,18 @@ public enum Copy {
     "These saved passwords were set up by an earlier version of Opensteer Passwords. Set up Opensteer Passwords again."
   public static let startFresh = "Start Fresh"
   public static let startFreshConfirm =
-    "This permanently deletes the passwords saved on this Mac. Ones you added or changed here can’t be recovered unless you also keep them somewhere else."
+    "This permanently deletes the passwords and cards saved on this Mac. You can’t recover them unless you also keep them somewhere else."
   public static let tryAgain = "Try Again"
   public static func deleteConfirm(_ site: String, _ account: String) -> String {
     "Delete the saved password for \(account) on \(site)?"
   }
 
   // Forms.
+  public static let reviewLogin = "Change where this login can be used?"
+  public static func loginChanges(_ edit: LoginEdit) -> String {
+    let sites = edit.origins.joined(separator: "\n")
+    return "Websites\n\(sites)\n\nLogin page\n\(edit.loginURL)\n\nUsername\n\(Display.account(edit.username))"
+  }
   public static let website = "Website"
   public static let websites = "Websites"
   public static let websitesHelp = "One website per line, such as github.com."

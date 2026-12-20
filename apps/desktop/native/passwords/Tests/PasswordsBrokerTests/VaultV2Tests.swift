@@ -68,7 +68,7 @@ final class VaultV2Tests: BrokerTestCase {
     let result = try await client.call("signin.request", Fixtures.request()).result
     same(result?["decision"], .string("approve"))
     same(result?["accounts"], .array([]))
-    let summaries = try await harness.vault.summaries(Authentication(reason: "test"))
+    let summaries = try await harness.vault.summaries()
     XCTAssertEqual(summaries.count, 1)
     let key = GrantKey(deploymentId: "d", site: "https://example.com")
     let lookup = try await harness.vault.lookUp(withinSite: "https://example.com", grant: key, permissionVersion: 6)

@@ -66,12 +66,10 @@ final class VaultStateTests: BrokerTestCase {
     let account = try unwrap(try await request(desktop, id)["accounts"]?[0])
     try harness.protected.delete(.ownerKeyPolicy)
     await broker.reload()
-    let asked = presence.askCount
     same(
       try await desktop.allow(Fixtures.approve(id, account, remember: false))
         .result,
       .object(["decision": .string("unavailable"), "reason": .string("not-set-up")]))
-    XCTAssertEqual(presence.askCount, asked)
   }
 
   /// S1.
@@ -205,17 +203,7 @@ final class VaultStateTests: BrokerTestCase {
     same(try await desktop.call("status").result, statusJSON("unsupported", "off"))
   }
 
-  /// S3, P1: setup asks first and creates nothing when cancelled; then it
-  /// replaces whatever protected state an earlier attempt left.
-  func testSetUpAuthenticatesFirst() async throws {
-    presence.next(.cancel)
-    do {
-      try await broker.setUp()
-      XCTFail("a cancelled Touch ID sets nothing up")
-    } catch {
-      XCTAssertEqual(error as? PresenceError, .cancelled)
-    }
-    XCTAssertEqual(presence.lastReason, "set up Opensteer Passwords")
+  func testSetupReplacesOrphanedProtectedState() async throws {
     XCTAssertEqual(broker.condition, .notSetUp)
     XCTAssertFalse(FileManager.default.fileExists(atPath: harness.paths.vault.path))
     for name in ProtectedName.allCases {
@@ -227,7 +215,6 @@ final class VaultStateTests: BrokerTestCase {
     try await broker.setUp()
     XCTAssertEqual(broker.condition, .ready)
     XCTAssertTrue(broker.agentSignInsSetting, "setting up is the opt-in")
-    XCTAssertTrue(broker.loginsShown, "setup's authentication opens the first visit")
     XCTAssertEqual(try harness.headSeq(), 0)
     XCTAssertTrue(OwnerKeyPolicy.isCurrent(try harness.protected.read(.ownerKeyPolicy)))
   }
@@ -240,7 +227,7 @@ final class VaultStateTests: BrokerTestCase {
       XCTFail("setup over a vault")
     } catch {}
     do {
-      _ = try await harness.vault.setUp(Authentication(reason: "test"))
+      _ = try await harness.vault.setUp()
       XCTFail("setup over a vault")
     } catch {
       XCTAssertEqual(error as? VaultServiceError, .alreadySetUp)
@@ -264,8 +251,7 @@ final class VaultStateTests: BrokerTestCase {
     }
   }
 
-  /// S7, G9, P1: Start Fresh only for a vault that needs a reset, after
-  /// authentication, and the grants go with the vault.
+  /// Start Fresh is restricted to a vault that needs reset and removes grants.
   func testStartFresh() async throws {
     try await harness.ready(items: [Fixtures.login()])
     let desktop = try await harness.client()
@@ -281,14 +267,6 @@ final class VaultStateTests: BrokerTestCase {
     try harness.protected.delete(.checkpoint)
     await broker.reload()
     XCTAssertEqual(broker.condition, .needsReset(.damaged))
-    presence.next(.cancel)
-    do {
-      try await broker.startFresh()
-      XCTFail("Start Fresh needs the person")
-    } catch {
-      XCTAssertEqual(error as? PresenceError, .cancelled)
-    }
-    XCTAssertEqual(presence.lastReason, "delete the passwords saved on this Mac")
     XCTAssertTrue(
       FileManager.default.fileExists(atPath: harness.paths.vault.path), "nothing deleted")
     try await broker.startFresh()
@@ -325,7 +303,6 @@ final class VaultStateTests: BrokerTestCase {
     let account = try unwrap(try await request(desktop, id)["accounts"]?[0])
     _ = try await desktop.allow(Fixtures.approve(id, account, remember: true))
     XCTAssertEqual(try harness.savedGrants().count, 1)
-    presence.next(.cancel)
     same(try await desktop.call("vault.erase").result, .object([:]))
     XCTAssertEqual(broker.condition, .notSetUp)
     XCTAssertFalse(FileManager.default.fileExists(atPath: harness.paths.vault.path))

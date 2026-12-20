@@ -24,9 +24,7 @@ public struct BrokerBuild: Sendable {
 
 /// `Opensteer Passwords.app`: an accessory app (no Dock tile, no menu bar)
 /// that serves one socket and draws its own window, and a regular app while
-/// that window is open. The person approves sign-ins in the Opensteer window;
-/// the broker shows only the system authentication prompt it asks for and the
-/// Passwords window.
+/// that window is open. The person approves sign-ins in the Opensteer window.
 @MainActor
 public final class BrokerApplication: NSObject, NSApplicationDelegate {
   /// How long a new instance waits for one that is quitting to let go.
@@ -97,7 +95,7 @@ public final class BrokerApplication: NSObject, NSApplicationDelegate {
     let activity = ActivityLog(url: paths.activity)
     let broker = Broker(
       configuration: BrokerConfiguration(development: build.development, brokerVersion: version), vault: vault,
-      presence: LocalAuthenticationPresence(), activity: activity,
+      activity: activity,
       personActivity: PersonActivityLog(url: paths.personActivity), personSaves: PersonSaveLog(url: paths.personSaves))
     await broker.load()
     let windows = PasswordsWindowController(

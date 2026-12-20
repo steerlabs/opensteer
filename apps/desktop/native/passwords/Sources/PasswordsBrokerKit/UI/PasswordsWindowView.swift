@@ -25,6 +25,9 @@ public struct PasswordsWindowView: View {
         .animation(.easeInOut(duration: 0.18), value: model.screen)
     }
     .frame(minWidth: 520, idealWidth: 560, minHeight: 440, idealHeight: 600)
+    .task(id: model.screen == .ready || model.screen == .addPasswords) {
+      await model.loadPasswords()
+    }
     .sheet(item: $model.sheet) { sheet in
       switch sheet {
       case .addCard: CardForm(model: model, editing: nil)
@@ -116,11 +119,7 @@ private struct SetUpView: View {
         Text(message).foregroundStyle(.orange)
       }
       if model.screen == .settingUp {
-        HStack(spacing: 6) {
-          ProgressView().controlSize(.small)
-          Text(Copy.confirming).foregroundStyle(.secondary)
-        }
-        .frame(height: 28)
+        ProgressView().controlSize(.small).frame(height: 28)
       } else {
         Button(Copy.setUpAction) { Task { await model.setUp() } }
           .buttonStyle(.borderedProminent)
@@ -142,13 +141,17 @@ private struct AddPasswordsView: View {
       if !model.agentSignIns { AgentSignInsToggle(model: model) }
       PersonFillToggle(model: model)
       PersonSaveToggle(model: model)
-      SourceList { source in Task { await model.importPasswords(from: source) } }
+      SourceList { source in model.importPasswords(from: source) }
+        .disabled(!model.hasLoadedPasswords)
+      if case .failed = model.logins {
+        Button(Copy.tryAgain) { Task { await model.loadPasswords() } }
+      }
       if let message = model.message {
         Text(message).foregroundStyle(.orange)
       }
       HStack {
-        Button(Copy.addPassword) { Task { await model.addPassword() } }
-        Button(Copy.addCard) { Task { await model.addCard() } }
+        Button(Copy.addPassword) { model.addPassword() }.disabled(!model.hasLoadedPasswords)
+        Button(Copy.addCard) { model.addCard() }.disabled(!model.hasLoadedPasswords)
         Spacer()
         Button(Copy.notNow) { model.leave() }
       }
@@ -272,9 +275,7 @@ private struct ReadyView: View {
         HStack(spacing: 12) {
           Text(Copy.savedPasswords)
           Spacer()
-          // Adding and importing happen in the visit the list opened.
           if case .shown = model.logins {
-            Button(Copy.hidePasswords) { model.hidePasswords() }.modifier(HeaderAction())
             Button(Copy.importShort) { model.startImport() }.modifier(HeaderAction())
             Button(Copy.add) { model.sheet = .add }.modifier(HeaderAction())
           }
@@ -316,17 +317,10 @@ private struct ReadyView: View {
       Text(message).foregroundStyle(.orange)
     }
     switch model.logins {
-    case .hidden:
-      HStack {
-        Label(Copy.locked, systemImage: "lock.fill").foregroundStyle(.secondary)
-        Spacer()
-        Button(Copy.showPasswords) { Task { await model.showPasswords() } }
-      }
-    case .showing:
-      HStack(spacing: 6) {
-        ProgressView().controlSize(.small)
-        Text(Copy.confirming).foregroundStyle(.secondary)
-      }
+    case .loading:
+      ProgressView().controlSize(.small)
+    case .failed:
+      Button(Copy.tryAgain) { Task { await model.loadPasswords() } }
     case .shown(let all):
       VStack(alignment: .leading) {
         HStack {
@@ -590,6 +584,7 @@ private struct LoginForm: View {
   @State private var removeTwoFactor = false
   @State private var label = ""
   @State private var problem: String?
+  @State private var review: LoginEdit?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -638,6 +633,24 @@ private struct LoginForm: View {
       .padding(20)
     }
     .frame(width: 460)
+    .confirmationDialog(
+      Copy.reviewLogin, isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } }),
+      titleVisibility: .visible, presenting: review
+    ) { edit in
+      Button(Copy.save) {
+        Task {
+          if case .stays(let sentence) = await model.saveEdit(edit) { problem = sentence }
+        }
+      }
+      Button(Copy.cancel, role: .cancel) {}
+    } message: { edit in
+      Text(verbatim: Copy.loginChanges(edit))
+    }
+    .onDisappear {
+      password = ""
+      twoFactor = ""
+      review = nil
+    }
     .onAppear {
       guard let editing else { return }
       websites = editing.origins.map { String($0.dropFirst("https://".count)) }.joined(separator: "\n")
@@ -655,7 +668,11 @@ private struct LoginForm: View {
     } else {
       outcome = await model.add(website: websites, username: username, password: password, twoFactor: twoFactor, label: label)
     }
-    if case .stays(let sentence) = outcome { problem = sentence }
+    switch outcome {
+    case .saved: break
+    case .review(let edit): review = edit
+    case .stays(let sentence): problem = sentence
+    }
   }
 }
 
@@ -695,7 +712,7 @@ private struct CardForm: View {
             let draft = CardDraft(number: number, expiryMonth: month, expiryYear: year, cvc: cvc,
               name: name.isEmpty ? nil : name, label: label.isEmpty ? nil : label,
               postalCode: postal.isEmpty ? nil : postal)
-            if await model.saveCard(draft, id: editing?.id) { clear(); dismiss() }
+            if await model.saveCard(draft, editing: editing) { clear(); dismiss() }
           }
         }.disabled(!loaded || model.working)
       }

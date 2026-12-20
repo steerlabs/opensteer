@@ -5,13 +5,10 @@ public struct BrokerConfiguration: Sendable {
   /// Compiled into the executable; reported truthfully in `hello`.
   public var development: Bool
   public var brokerVersion: String
-  /// How long the window's saved logins stay shown without a window action.
-  public var windowIdleLimit: TimeInterval
 
-  public init(development: Bool, brokerVersion: String, windowIdleLimit: TimeInterval = 5 * 60) {
+  public init(development: Bool, brokerVersion: String) {
     self.development = development
     self.brokerVersion = brokerVersion
-    self.windowIdleLimit = windowIdleLimit
   }
 }
 
@@ -25,17 +22,15 @@ public struct ImportID: Hashable, Sendable {
 public enum BrokerEvent: Sendable {
   /// The status, the vault's condition or the history changed.
   case changed
-  /// The window's visit ended: its saved logins are hidden again.
-  case windowLocked
+  /// Drop the window's lists, forms and import.
+  case windowClosed
 }
 
 /// The broker's state machine: connections, sign-in transactions, the
-/// vault's condition, the sign-in settings and the Passwords window’s
-/// visit. It is where the authentication policy lives: the owner keys never
-/// need the person, so every action the design lists asks here first.
+/// vault's condition, settings and window lifetime.
 ///
-/// Everything runs on the main actor. Frames arrive in order per connection;
-/// work that waits (an authentication, the vault queue) resumes here and
+/// Everything runs on the main actor. Frames arrive in order per connection.
+/// Work that waits on the vault queue resumes here and
 /// re-checks that its transaction is still the one it started for. Vault
 /// work that writes for a sign-in also holds its transaction's authority,
 /// because the queue runs it whether or not the sign-in has ended.
@@ -57,25 +52,13 @@ public final class Broker: IPCServerDelegate {
     var protocolVersion: Int64?
   }
 
-  /// The window's saved logins, shown after one authentication until the
-  /// window closes, the Mac locks or sleeps, or `windowIdleLimit` passes
-  /// without a window action.
-  private struct Visit {
-    let serial: Int
-    let authentication: Authentication
-    var idle: DispatchWorkItem
-  }
-
   private struct OpenImport {
     let id: ImportID
-    /// The visit it belongs to; it ends with it.
-    let visit: Int
     var prepared = false
   }
 
   private let configuration: BrokerConfiguration
   private let vault: VaultService
-  private let presence: any PresenceChecker
   private let activity: ActivityLog
   public let personActivity: PersonActivityLog
   public let personSaves: PersonSaveLog
@@ -94,22 +77,17 @@ public final class Broker: IPCServerDelegate {
   private var lastStatus: Wire.Status?
   private var serial = 0
   private var observers: [UUID: @MainActor (BrokerEvent) -> Void] = [:]
-  private var visit: Visit?
-  /// Bumped whenever a visit ends, so a window authentication that finishes
-  /// afterwards opens nothing.
-  private var windowGeneration = 0
-  /// Window authentications showing now; ending the visit withdraws them.
-  private var windowPrompts: [Int: Task<Authentication, Error>] = [:]
+  /// A window owns its queued work until close, lock, sleep or vault replacement.
+  private(set) var windowSession: TransactionAuthority?
   /// The one import the window may show. The broker alone ends it.
   private var openImport: OpenImport?
 
   public init(
-    configuration: BrokerConfiguration, vault: VaultService, presence: any PresenceChecker,
+    configuration: BrokerConfiguration, vault: VaultService,
     activity: ActivityLog, personActivity: PersonActivityLog, personSaves: PersonSaveLog
   ) {
     self.configuration = configuration
     self.vault = vault
-    self.presence = presence
     self.activity = activity
     self.personActivity = personActivity
     self.personSaves = personSaves
@@ -141,9 +119,6 @@ public final class Broker: IPCServerDelegate {
   var deadlines: [String: Date] { transactions.mapValues(\.expiresAt) }
   /// Each held typed login's deadline, by transaction ID.
   var heldSaves: [String: Date] { saves.mapValues(\.expiresAt) }
-
-  /// Whether the window's saved logins are shown: a visit is live.
-  public var loginsShown: Bool { visit != nil }
 
   public func observe(_ handler: @escaping @MainActor (BrokerEvent) -> Void) -> UUID {
     let token = UUID()
@@ -371,32 +346,17 @@ public final class Broker: IPCServerDelegate {
       do {
         guard self.isCurrent(transaction, serial) else { return }
         if let reason = self.fillRefusal { return finish(.unavailable(reason)) }
-        // Validate before prompting, then recheck the pinned login after authentication.
         let found = try await self.vault.authorizePerson(params, authority: transaction.authority, expiresAt: transaction.expiresAt)
         guard self.isCurrent(transaction, serial) else { return }
         if let reason = self.fillRefusal { return finish(.unavailable(reason)) }
-        guard case .authorized = found else {
+        guard case .authorized(let login) = found else {
           return finish(self.personDecision(found))
         }
-        var checked = found
-        if params.presence == .here {
-          _ = try await self.presence.authenticate(reason: Copy.fillReason(params.siteHost))
-          guard self.isCurrent(transaction, serial), !Task.isCancelled else { return }
-          if let reason = self.fillRefusal { return finish(.unavailable(reason)) }
-          checked = try await self.vault.authorizePerson(params, authority: transaction.authority, expiresAt: transaction.expiresAt)
-          guard self.isCurrent(transaction, serial) else { return }
-          if let reason = self.fillRefusal { return finish(.unavailable(reason)) }
-        }
-        guard case .authorized(let login) = checked else { return finish(self.personDecision(checked)) }
         guard transaction.expiresAt > Date() else { return finish(.cancelled) }
         transaction.pending = nil
         transaction.stage = .authorized(login: login, remembered: false)
         transaction.account = login.account
         self.reply(call, Wire.FillDecision.authorized(transaction.expiresAt).json)
-      } catch is PresenceError {
-        guard self.isCurrent(transaction, serial) else { return }
-        if let reason = self.fillRefusal { return finish(.unavailable(reason)) }
-        finish(.cancelled)
       } catch {
         guard self.isCurrent(transaction, serial) else { return }
         if let reason = self.fillRefusal { return finish(.unavailable(reason)) }
@@ -1017,9 +977,7 @@ public final class Broker: IPCServerDelegate {
   }
 
   /// Holds `call` on `transaction` while `work` waits. Ending the
-  /// transaction cancels the work, which withdraws an authentication still
-  /// showing, revokes its authority over vault work already queued, and
-  /// answers the call.
+  /// transaction cancels the work, revokes queued vault access and answers the call.
   private func hold(
     _ transaction: Transaction, _ kind: Transaction.Pending.Kind, _ call: HeldCall,
     _ work: @escaping @MainActor (Int) async -> Void
@@ -1084,13 +1042,15 @@ public final class Broker: IPCServerDelegate {
   /// The screen locked: the window's saved logins are hidden again. Sign-ins
   /// carry on: an allowed account still signs in while the Mac is locked.
   public func screenLocked() {
-    endVisit()
+    windows?.closePasswordsWindow()
+    windowClosed()
     dropSaves()
   }
 
   /// The Mac is going to sleep.
   public func willSleep() {
-    endVisit()
+    windows?.closePasswordsWindow()
+    windowClosed()
     dropSaves()
   }
 
@@ -1101,10 +1061,9 @@ public final class Broker: IPCServerDelegate {
     Task { await reload() }
   }
 
-  /// The broker is quitting: the visit and the import end now, before the
-  /// process does.
+  /// End window work and imports before the broker quits.
   public func stop() {
-    endVisit()
+    windowClosed()
     dropSaves()
   }
 
@@ -1238,27 +1197,23 @@ public final class Broker: IPCServerDelegate {
   private func apply(_ next: VaultCondition) {
     condition = next
     if next != .ready {
-      endVisit()
+      windowClosed()
       dropSaves()
     }
   }
 
-  /// Setup asks for the person first; its authentication then opens the
-  /// window's first visit, so Import and Add follow without another prompt.
   public func setUp() async throws {
     guard condition == .notSetUp else { throw VaultServiceError.alreadySetUp }
-    let authentication = try await authenticateForWindow(Copy.setUpReason)
-    let next = try await vault.setUp(authentication)
+    let next = try await vault.setUp()
     apply(next)
     agentSignInsSetting = await vault.agentSignIns()
     personFillSetting = await vault.personFill()
     personSaveSetting = await vault.personSave()
-    if next == .ready { beginVisit(authentication) }
     await readContents()
     publish()
   }
 
-  /// No authentication either way: off stops every later field release.
+  /// Off stops every later field release.
   public func setAgentSignIns(_ on: Bool) async throws {
     try await vault.setAgentSignIns(on)
     agentSignInsSetting = on
@@ -1297,9 +1252,8 @@ public final class Broker: IPCServerDelegate {
 
   public func startFresh() async throws {
     guard case .needsReset = condition else { throw VaultServiceError.notReady }
-    let authentication = try await authenticateForWindow(Copy.startFreshReason)
     endImport()
-    apply(try await vault.startFresh(authentication))
+    apply(try await vault.startFresh())
     agentSignInsSetting = await vault.agentSignIns()
     personFillSetting = await vault.personFill()
     personSaveSetting = await vault.personSave()
@@ -1327,8 +1281,7 @@ public final class Broker: IPCServerDelegate {
         transaction, outcome: nil,
         failure: Wire.Failure(.unavailable, "Saved passwords on this Mac were erased."))
     }
-    endVisit()
-    endImport()
+    windowClosed()
     dropSaves()
     apply(try await vault.erase())
     agentSignInsSetting = await vault.agentSignIns()
@@ -1339,51 +1292,48 @@ public final class Broker: IPCServerDelegate {
     publish()
   }
 
-  // MARK: The Passwords window's visit
+  // MARK: The Passwords window
 
-  /// Authenticates, opens a visit and lists the saved logins.
-  public func showLogins() async throws -> [LoginSummary] {
-    let authentication = try await authenticateForWindow(Copy.showReason)
-    let opened = beginVisit(authentication)
-    let list = try await vaultWork { try await self.vault.summaries(authentication) }
-    guard visit?.serial == opened else { throw VaultServiceError.windowLocked }
-    return list
+  func windowOpened() throws {
+    guard condition == .ready else { throw VaultServiceError.notReady }
+    if windowSession == nil { windowSession = TransactionAuthority() }
   }
 
-  /// The saved logins again, within the live visit.
+  public func windowClosed() {
+    endImport()
+    guard let session = windowSession else { return }
+    windowSession = nil
+    session.revoke()
+    notify(.windowClosed)
+  }
+
+  private func currentWindow() throws -> TransactionAuthority {
+    guard let session = windowSession else { throw VaultServiceError.windowClosed }
+    return session
+  }
+
+  private func windowRead<T>(_ read: () async throws -> T) async throws -> T {
+    let session = try currentWindow()
+    let result = try await vaultWork(read)
+    guard windowSession === session else { throw VaultServiceError.windowClosed }
+    return result
+  }
+
   public func listLogins() async throws -> [LoginSummary] {
-    let live = try useVisit()
-    let list = try await vaultWork { try await self.vault.summaries(live.authentication) }
-    guard visit?.serial == live.serial else { throw VaultServiceError.windowLocked }
-    return list
+    try await windowRead { try await self.vault.summaries() }
   }
 
-  /// Within the visit; no further authentication. Returns the logins after
-  /// the change, or nil when the visit ended meanwhile.
   public func addLogin(_ draft: ItemDraft) async throws -> [LoginSummary]? {
     try draft.validate()
-    let visit = try useVisit()
-    return try await windowChange(visit) { _ in VaultChanges(add: [draft]) }
+    return try await windowChange { _ in VaultChanges(add: [draft]) }
   }
 
-  /// A password, two-factor or label change is within the visit. A change
-  /// of websites, login page or username always authenticates afresh, and
-  /// applies only to the login as it was when that was decided.
+  /// Apply only to the revision the person saw in the form.
   public func updateLogin(_ edit: LoginEdit) async throws -> [LoginSummary]? {
     try edit.draftForValidation.validate()
-    var visit = try useVisit()
-    guard let current = try await vaultWork({ try await self.vault.summary(id: edit.id) }) else {
-      throw VaultError.itemNotFound(edit.id)
-    }
-    var authentication = visit.authentication
-    if current.repoints(origins: edit.origins, loginURL: edit.loginURL, username: edit.username) {
-      authentication = try await authenticateForWindow(Copy.repointReason(site: current.site))
-      visit = try useVisit()
-    }
-    let revision = current.revision
-    return try await windowChange(visit, authentication) { unlocked in
+    return try await windowChange { unlocked in
       let saved = try unlocked.item(id: edit.id)
-      guard saved.revision == revision else { throw VaultError.headMoved }
+      guard saved.revision == edit.revision else { throw VaultError.headMoved }
       var item = saved
       item.origins = edit.origins
       item.loginURL = edit.loginURL
@@ -1396,148 +1346,63 @@ public final class Broker: IPCServerDelegate {
   }
 
   public func deleteLogin(id: String) async throws -> [LoginSummary]? {
-    let visit = try useVisit()
-    return try await windowChange(visit) { _ in VaultChanges(delete: [id]) }
+    try await windowChange { unlocked in
+      _ = try unlocked.item(id: id)
+      return VaultChanges(delete: [id])
+    }
   }
 
   public func listCards() async throws -> [Wire.CardChoice] {
-    let live = try useVisit()
-    let cards = try await vaultWork { try await self.vault.cardChoices() }
-    guard visit?.serial == live.serial else { throw VaultServiceError.windowLocked }
-    return cards
+    try await windowRead { try await self.vault.cardChoices() }
   }
 
   public func cardForEditing(id: String) async throws -> CardItem {
-    let live = try useVisit()
-    let card = try await vaultWork { try await self.vault.readCard(id: id) }
-    guard visit?.serial == live.serial else { throw VaultServiceError.windowLocked }
-    return card
+    try await windowRead { try await self.vault.readCard(id: id) }
   }
 
-  public func saveCard(_ draft: CardDraft, id: String? = nil) async throws {
+  public func saveCard(_ draft: CardDraft, editing card: Wire.CardChoice? = nil) async throws {
     try draft.validate()
-    var live = try useVisit()
-    let current: CardItem?
-    if let id { current = try await cardForEditing(id: id) } else { current = nil }
-    guard visit?.serial == live.serial else { throw VaultServiceError.windowLocked }
-    if let current, !current.draft.number.utf8.elementsEqual(draft.number.utf8) {
-      _ = try await authenticateForWindow("Change this saved card’s number")
-      guard visit?.serial == live.serial else { throw VaultServiceError.windowLocked }
-      live = try useVisit()
+    _ = try await windowChange(listing: false) { unlocked in
+      guard let card else { return VaultChanges(addCards: [draft]) }
+      var saved = try unlocked.card(id: card.id)
+      guard saved.revision == card.revision else { throw VaultError.headMoved }
+      saved.draft = draft
+      return VaultChanges(updateCards: [saved])
     }
-    let authentication = live.authentication
-    _ = try await vaultWork {
-      try await self.vault.change(authentication) { unlocked in
-        if let current {
-          var saved = try unlocked.card(id: current.id)
-          guard saved.revision == current.revision else { throw VaultError.headMoved }
-          saved.draft = draft
-          return VaultChanges(updateCards: [saved])
-        }
-        return VaultChanges(addCards: [draft])
-      }
-    }
-    await contentsChanged()
-    guard visit?.serial == live.serial else { throw VaultServiceError.windowLocked }
   }
 
   public func deleteCard(id: String) async throws {
-    let live = try useVisit()
-    let authentication = live.authentication
-    _ = try await vaultWork {
-      try await self.vault.change(authentication) { unlocked in
-        _ = try unlocked.card(id: id)
-        return VaultChanges(delete: [id])
-      }
+    _ = try await windowChange(listing: false) { unlocked in
+      _ = try unlocked.card(id: id)
+      return VaultChanges(delete: [id])
     }
-    await contentsChanged()
-    guard visit?.serial == live.serial else { throw VaultServiceError.windowLocked }
   }
 
-  /// Remove on "Allowed for your agent in": it only reduces what agents may do,
-  /// so it needs no authentication. It removes the grant the line showed,
-  /// for its login, never one that replaced it since. Returns the logins
-  /// after it while the visit lives.
+  /// Remove only the grant the person saw, never a replacement.
   public func removeGrant(_ grant: Grant) async throws -> [LoginSummary]? {
-    let live = try? useVisit()
-    let list = try await vaultWork { try await self.vault.removeGrant(grant, listing: live != nil) }
-    guard let live, visit?.serial == live.serial else { return nil }
-    return list
+    let session = windowSession
+    let list = try await vaultWork { try await self.vault.removeGrant(grant, listing: session != nil) }
+    return windowSession === session ? list : nil
   }
 
-  /// The window closed: the visit ends with it.
-  public func windowClosed() {
-    endVisit()
-  }
-
-  /// Replaces any visit; an import of the one before can no longer commit.
-  @discardableResult
-  private func beginVisit(_ authentication: Authentication) -> Int {
-    visit?.idle.cancel()
-    let serial = nextSerial()
-    visit = Visit(serial: serial, authentication: authentication, idle: scheduleIdle(serial))
-    return serial
-  }
-
-  private func scheduleIdle(_ serial: Int) -> DispatchWorkItem {
-    let work = DispatchWorkItem { [weak self] in
-      MainActor.assumeIsolated {
-        guard let self, self.visit?.serial == serial else { return }
-        self.endVisit()
-      }
-    }
-    DispatchQueue.main.asyncAfter(deadline: .now() + configuration.windowIdleLimit, execute: work)
-    return work
-  }
-
-  /// The live visit, kept alive by this use; refused once it ended.
-  private func useVisit() throws -> Visit {
-    guard var live = visit else { throw VaultServiceError.windowLocked }
-    live.idle.cancel()
-    live.idle = scheduleIdle(live.serial)
-    visit = live
-    return live
-  }
-
-  /// Ends the visit, the authentications showing for the window and the
-  /// import: the window closed, the Mac locked or slept, the vault changed
-  /// state, or the visit sat idle.
-  private func endVisit() {
-    windowGeneration += 1
-    for prompt in windowPrompts.values { prompt.cancel() }
-    windowPrompts = [:]
-    endImport()
-    guard let ended = visit else { return }
-    ended.idle.cancel()
-    visit = nil
-    notify(.windowLocked)
-  }
-
-  /// One authentication for a window action, withdrawn when the visit ends
-  /// (the window closing, a lock, sleep) and refused if it finished after.
-  private func authenticateForWindow(_ reason: String) async throws -> Authentication {
-    let generation = windowGeneration
-    let key = nextSerial()
-    let presence = presence
-    let prompt = Task { try await presence.authenticate(reason: reason) }
-    windowPrompts[key] = prompt
-    defer { windowPrompts[key] = nil }
-    let authentication = try await prompt.value
-    guard generation == windowGeneration else { throw PresenceError.cancelled }
-    return authentication
-  }
-
-  /// One commit in `authentication` (the visit's unless named), then the
-  /// logins as they are, while the visit that asked is still live.
+  /// Reject queued changes if the window closed while the vault was opening.
+  /// Only the requesting window may receive the updated list.
   private func windowChange(
-    _ asking: Visit, _ authentication: Authentication? = nil,
+    listing: Bool = true,
     _ build: @escaping @Sendable (UnlockedVault) throws -> VaultChanges?
   ) async throws -> [LoginSummary]? {
+    let session = try currentWindow()
     let list = try await vaultWork {
-      try await self.vault.change(authentication ?? asking.authentication, listing: true, build)
+      try await self.vault.change(listing: listing) { unlocked in
+        guard let change = try session.whileLive({ try build(unlocked) }) else {
+          throw VaultServiceError.windowClosed
+        }
+        return change
+      }
     }
     await contentsChanged()
-    return visit?.serial == asking.serial ? list : nil
+    guard windowSession === session else { throw VaultServiceError.windowClosed }
+    return list
   }
 
   /// A vault error that means the vault is no longer what it was reloads it.
@@ -1561,28 +1426,25 @@ public final class Broker: IPCServerDelegate {
 
   // MARK: Import
 
-  /// Opens an import in the live visit, ending any other.
+  /// Only one import belongs to the open window.
   public func beginImport() throws -> ImportID {
-    let live = try useVisit()
+    _ = try currentWindow()
     endImport()
     let id = ImportID(serial: nextSerial())
-    openImport = OpenImport(id: id, visit: live.serial)
+    openImport = OpenImport(id: id)
     return id
   }
 
-  /// The visit's authentication covers the preview and the import's commit.
   /// The import is checked again after the wait, so a file read that
   /// finishes after it ended prepares nothing. A failure ends the import.
   public func prepareImport(_ result: ImportResult, for id: ImportID) async throws -> ImportPreview
   {
-    guard let open = openImport, open.id == id, !open.prepared, let live = try? useVisit(),
-      live.serial == open.visit
-    else { throw VaultServiceError.noImport }
+    guard let open = openImport, open.id == id, !open.prepared else { throw VaultServiceError.noImport }
     do {
       let preview = try await vaultWork {
-        try await self.vault.prepareImport(result, id: id, live.authentication)
+        try await self.vault.prepareImport(result, id: id)
       }
-      guard openImport?.id == id, visit?.serial == open.visit else {
+      guard openImport?.id == id else {
         vault.discardImport(id)
         throw VaultServiceError.noImport
       }
@@ -1596,9 +1458,7 @@ public final class Broker: IPCServerDelegate {
 
   /// Commits prepared import `id`, which ends it either way.
   public func commitImport(_ id: ImportID) async throws -> Int {
-    guard let open = openImport, open.id == id, open.prepared, let live = try? useVisit(),
-      live.serial == open.visit
-    else { throw VaultServiceError.noImport }
+    guard let open = openImport, open.id == id, open.prepared else { throw VaultServiceError.noImport }
     defer { endImport(id) }
     let count = try await vault.commitImport(id)
     await contentsChanged()
@@ -1615,8 +1475,9 @@ public final class Broker: IPCServerDelegate {
 }
 
 /// The Edit form's result.
-public struct LoginEdit: Sendable {
+public struct LoginEdit: Sendable, Equatable {
   public let id: String
+  public let revision: Int64
   public let origins: [String]
   public let loginURL: String
   public let username: String
@@ -1627,11 +1488,12 @@ public struct LoginEdit: Sendable {
   public let label: String?
 
   public init(
-    id: String, origins: [String], loginURL: String, username: String, password: String?,
+    id: String, revision: Int64, origins: [String], loginURL: String, username: String, password: String?,
     totp: TOTPParameters??,
     label: String?
   ) {
     self.id = id
+    self.revision = revision
     self.origins = origins
     self.loginURL = loginURL
     self.username = username
@@ -1640,8 +1502,7 @@ public struct LoginEdit: Sendable {
     self.label = label
   }
 
-  /// Checked before any authentication, so a bad form never costs one. The
-  /// saved password is unknown here; a placeholder stands in for its limits.
+  /// A placeholder stands in for the saved password during form validation.
   var draftForValidation: ItemDraft {
     ItemDraft(
       origins: origins, loginURL: loginURL, username: username, password: password ?? "unchanged",

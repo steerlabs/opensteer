@@ -22,10 +22,7 @@ final class QueuedVaultWorkTests: BrokerTestCase {
     _ = try await harness.vault.hasLogin(withinSite: "https://example.com")
   }
 
-  /// X32 (off race): the person turns agent sign-ins off
-  /// while an approval authenticates; the switch's write is queued ahead of
-  /// the approval's vault work. Nothing is granted or released, and the card
-  /// hears why.
+  /// Turning off agent sign-ins between approval and commit blocks the grant.
   func testSwitchingOffAheadOfAQueuedApprovalReleasesNothing() async throws {
     try await harness.ready(items: [Fixtures.login()])
     let desktop = try await harness.client()

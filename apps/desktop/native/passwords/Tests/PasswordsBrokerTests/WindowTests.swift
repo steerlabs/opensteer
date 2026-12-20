@@ -3,9 +3,7 @@ import XCTest
 
 @testable import PasswordsBrokerKit
 
-/// Section 18's window visit, U7, U8, U23 and the import (W11, U10–U12, U16),
-/// driven through the window's model. What needs authentication, and when
-/// the logins hide, is checked against the broker, not the model's flags.
+/// Window lifetime, saved items and imports driven through the window model.
 @MainActor
 final class WindowTests: BrokerTestCase {
   private func model() -> PasswordsWindowModel {
@@ -13,17 +11,16 @@ final class WindowTests: BrokerTestCase {
       broker: broker, activityLog: harness.activity, runner: ImportRunner(worker: builtWorker))
   }
 
-  /// A model whose saved logins are shown: one authentication, a live visit.
   private func shown(file: StaticString = #filePath, line: UInt = #line) async throws
     -> PasswordsWindowModel
   {
     let window = model()
-    await window.showPasswords()
+    await window.loadPasswords()
     guard case .shown = window.logins else {
       XCTFail("the list should be showing", file: file, line: line)
       throw TestClient.Timeout()
     }
-    XCTAssertTrue(broker.loginsShown, file: file, line: line)
+    XCTAssertNotNil(broker.windowSession, file: file, line: line)
     return window
   }
 
@@ -32,8 +29,9 @@ final class WindowTests: BrokerTestCase {
     XCTAssertEqual(window.screen, .setUp)
     XCTAssertTrue(window.development)
     await window.setUp()
+    await window.loadPasswords()
     XCTAssertEqual(window.screen, .addPasswords, "ready, but nothing an agent could use yet")
-    XCTAssertEqual(window.logins, .shown([]), "setup opened the first visit")
+    XCTAssertEqual(window.logins, .shown([]), "the first list is empty")
     XCTAssertTrue(window.agentSignIns)
     _ = try await broker.addLogin(Fixtures.login())
     XCTAssertEqual(window.screen, .ready)
@@ -45,29 +43,24 @@ final class WindowTests: BrokerTestCase {
     try harness.protected.delete(.ownerSigningKey)
     await window.tryAgain()
     try await harness.eventually("needs reset") { window.screen == .needsReset(.otherMac) }
-    XCTAssertEqual(window.logins, .hidden)
+    XCTAssertEqual(window.logins, .loading)
     try harness.protected.delete(.ownerKeyPolicy)
     await window.tryAgain()
     try await harness.eventually("an older version") { window.screen == .needsReset(.olderVersion) }
-    presence.next(.cancel)
-    await window.startFresh()
-    XCTAssertEqual(window.screen, .needsReset(.olderVersion), "cancelled: nothing deleted")
     XCTAssertNil(window.message)
     await window.startFresh()
     XCTAssertEqual(window.screen, .setUp)
   }
 
-  /// Setup's authentication covers the first import, with no second prompt.
-  func testTheFirstStepFollowsSetupWithoutAskingAgain() async throws {
+  func testSetupEnablesImportAndManualEntry() async throws {
     let window = model()
     await window.setUp()
-    let before = presence.askCount
-    await window.importPasswords(from: .chrome)
-    XCTAssertEqual(presence.askCount, before)
+    await window.loadPasswords()
+    window.importPasswords(from: .chrome)
     XCTAssertEqual(window.importFlow?.stage, .steps(.chrome))
     window.importFlow?.back()
     XCTAssertNil(window.importFlow, "chosen on the screen, so Back returns to it")
-    await window.addPassword()
+    window.addPassword()
     XCTAssertEqual(window.sheet, .add)
   }
 
@@ -75,12 +68,12 @@ final class WindowTests: BrokerTestCase {
   func testAnEmptyVaultReturnsToTheFirstStep() async throws {
     let window = model()
     await window.setUp()
+    await window.loadPasswords()
     window.windowClosed()
     XCTAssertEqual(window.screen, .addPasswords)
-    XCTAssertEqual(window.logins, .hidden)
-    let before = presence.askCount
-    await window.importPasswords(from: .safari)
-    XCTAssertEqual(presence.askCount, before + 1, "a new visit authenticates once")
+    XCTAssertEqual(window.logins, .loading)
+    await window.loadPasswords()
+    window.importPasswords(from: .safari)
     XCTAssertEqual(window.importFlow?.stage, .steps(.safari))
     window.importFlow?.close()
 
@@ -90,74 +83,50 @@ final class WindowTests: BrokerTestCase {
     XCTAssertEqual(window.screen, .addPasswords, "deleting the last one starts over")
   }
 
-  func testCancellingAuthenticationLeavesTheFirstStepAlone() async throws {
-    let window = model()
-    await window.setUp()
-    window.windowClosed()
-    presence.next(.cancel)
-    await window.importPasswords(from: .chrome)
-    XCTAssertNil(window.importFlow)
-    XCTAssertEqual(window.logins, .hidden)
-  }
-
   /// Cards are never imported, so the first step is how a person with only a card gets here.
   func testTheFirstCardNeedsNoPasswordFirst() async throws {
     let window = model()
     await window.setUp()
+    await window.loadPasswords()
     window.windowClosed()
-    await window.addCard()
+    await window.loadPasswords()
+    window.addCard()
     XCTAssertEqual(window.sheet, .addCard)
     let saved = await window.saveCard(
-      CardDraft(number: "4242424242424242", expiryMonth: 3, expiryYear: 2030, cvc: "123"), id: nil)
+      CardDraft(number: "4242424242424242", expiryMonth: 3, expiryYear: 2030, cvc: "123"), editing: nil)
     XCTAssertTrue(saved)
     XCTAssertEqual(window.screen, .ready, "a card is enough to not be empty")
+    window.windowClosed()
+    XCTAssertTrue(window.cards.isEmpty)
+    await window.loadPasswords()
+    let card = try XCTUnwrap(window.cards.first)
+    var edit = try await window.cardForEditing(id: card.id).draft
+    edit.number = "5555555555554444"
+    same(await window.saveCard(edit, editing: card), true)
+    XCTAssertEqual(window.cards.first?.lastFour, "4444")
   }
 
-  func testCancelledSetupStaysOnSetUp() async throws {
-    let window = model()
-    presence.next(.cancel)
-    await window.setUp()
-    XCTAssertEqual(window.screen, .setUp)
-    XCTAssertNil(window.message, "cancelling is the person's choice, not an error")
-    presence.next(.fail)
-    await window.setUp()
-    XCTAssertEqual(window.message, Copy.notConfirmed)
-  }
-
-  /// P4, P8: one authentication shows the list; hiding it ends the visit.
-  func testLoginListNeedsAuthenticationOncePerVisit() async throws {
+  func testWindowLoadsAndSearchesSavedLogins() async throws {
     try await harness.ready(items: [
       Fixtures.login(username: "zed@example.com"), Fixtures.login("github.com", username: "sam"),
     ])
     let window = model()
-    XCTAssertEqual(window.logins, .hidden)
-    let before = presence.askCount
-    await window.showPasswords()
-    XCTAssertEqual(presence.askCount, before + 1)
-    XCTAssertEqual(presence.lastReason, "show your saved passwords")
+    XCTAssertEqual(window.logins, .loading)
+    await window.loadPasswords()
     XCTAssertEqual(window.visibleLogins.map(\.site), ["example.com", "github.com"])
     window.search = "GIT"
     XCTAssertEqual(window.visibleLogins.map(\.username), ["sam"])
-    window.hidePasswords()
-    XCTAssertEqual(window.logins, .hidden)
+    window.windowClosed()
+    XCTAssertEqual(window.visibleLogins, [])
     XCTAssertEqual(window.search, "")
-    XCTAssertFalse(broker.loginsShown, "Hide ends the visit in the broker")
-    await window.showPasswords()
-    XCTAssertEqual(presence.askCount, before + 2, "showing again asks again")
-    window.hidePasswords()
-    presence.next(.cancel)
-    await window.showPasswords()
-    XCTAssertEqual(window.logins, .hidden)
-    XCTAssertNil(window.message)
-    XCTAssertFalse(broker.loginsShown, "a cancelled authentication opens nothing")
+    XCTAssertNil(broker.windowSession)
+    await window.loadPasswords()
+    XCTAssertEqual(window.visibleLogins.count, 2)
   }
 
-  /// P4: within the visit, add, a password or label edit, delete and import
-  /// ask for nothing more.
-  func testInVisitChangesNeedNoFurtherPrompt() async throws {
+  func testAddEditImportAndDelete() async throws {
     try await harness.ready()
     let window = try await shown()
-    let asked = presence.askCount
     same(
       await window.add(
         website: "example.com", username: "ana", password: "synthetic-1", twoFactor: "", label: ""),
@@ -174,13 +143,10 @@ final class WindowTests: BrokerTestCase {
     await flow.importNow()
     XCTAssertEqual(flow.stage, .done(count: 1))
     await window.delete(try XCTUnwrap(window.visibleLogins.first { $0.username == "ana" }))
-    XCTAssertEqual(presence.askCount, asked, "nothing asked again")
     same(try await harness.savedItems().map(\.username), ["a"])
   }
 
-  /// P5: the visit ends with the window, a screen lock, sleep and idle time.
-  func testVisitEndsOnCloseLockSleepAndIdle() async throws {
-    try await restart { try BrokerHarness(windowIdleLimit: 0.4) }
+  func testCloseLockAndSleepClearTheWindow() async throws {
     try await harness.ready(items: [Fixtures.login()])
     for (what, end) in [
       ("closing the window", { (window: PasswordsWindowModel) in window.windowClosed() }),
@@ -188,49 +154,36 @@ final class WindowTests: BrokerTestCase {
       ("sleep", { (_: PasswordsWindowModel) in self.broker.willSleep() }),
     ] {
       let window = try await shown()
+      window.sheet = .add
+      window.search = "example"
       end(window)
-      XCTAssertEqual(window.logins, .hidden, what)
-      XCTAssertFalse(broker.loginsShown, what)
+      XCTAssertNil(window.sheet)
+      XCTAssertEqual(window.search, "")
+      XCTAssertEqual(window.logins, .loading, what)
+      XCTAssertNil(broker.windowSession, what)
     }
-    // Idle: a window action keeps the visit; none for the limit ends it. The check has to fall
-    // inside the restarted limit, read on the timer's own clock: an attempt this process
-    // overslept says nothing about the broker, so it is taken again, never judged.
-    let limit: UInt64 = 400_000_000
-    let uptime = { DispatchTime.now().uptimeNanoseconds }
-    var kept: PasswordsWindowModel?
-    for _ in 0..<20 where kept == nil {
-      let began = uptime()
-      let window = try await shown()
-      try await Task.sleep(nanoseconds: 250_000_000)
-      guard uptime() - began < limit - 50_000_000 else {
-        window.windowClosed()
-        continue
-      }
-      let acted = uptime()
-      _ = try await broker.listLogins()
-      try await Task.sleep(nanoseconds: 250_000_000)
-      let stillShown = broker.loginsShown
-      guard uptime() - acted < limit else {
-        window.windowClosed()
-        continue
-      }
-      XCTAssertTrue(stillShown, "the action restarted the idle time")
-      kept = window
-    }
-    let window = try XCTUnwrap(kept, "every attempt overslept its own idle limit")
-    try await harness.eventually("idle", timeout: 2) { !broker.loginsShown }
-    XCTAssertEqual(window.logins, .hidden)
-    let asked = presence.askCount
-    await window.showPasswords()
-    XCTAssertEqual(presence.askCount, asked + 1)
   }
 
-  /// P6: the broker refuses window actions outside a visit, whatever the
-  /// window shows.
-  func testBrokerRefusesWindowActionsOutsideAVisit() async throws {
+  func testLateListCannotRepopulateClosedWindow() async throws {
+    try await restart { try BrokerHarness(controlledStore: true) }
+    try await harness.ready(items: [Fixtures.login()])
+    let store = try unwrap(harness.controlled)
+    let window = model()
+    store.close()
+    defer { store.open() }
+    let reading = Task { await window.loadPasswords() }
+    try await harness.eventually("list blocked") { store.waitingReads == 1 }
+    window.windowClosed()
+    store.open()
+    await reading.value
+    XCTAssertTrue(window.visibleLogins.isEmpty)
+    XCTAssertNil(window.message)
+    XCTAssertNil(broker.windowSession)
+  }
+
+  func testBrokerRefusesWindowActionsOutsideAnOpenWindow() async throws {
     try await harness.ready(items: [Fixtures.login()])
     let id = try unwrap(try await harness.savedItems().first).id
-    let asked = presence.askCount
     let seq = try harness.headSeq()
     let attempts: [(String, () async throws -> Void)] = [
       ("list", { _ = try await self.broker.listLogins() }),
@@ -240,7 +193,7 @@ final class WindowTests: BrokerTestCase {
         {
           _ = try await self.broker.updateLogin(
             LoginEdit(
-              id: id, origins: ["https://example.com"], loginURL: "https://example.com/login",
+              id: id, revision: 1, origins: ["https://example.com"], loginURL: "https://example.com/login",
               username: "alice@example.com",
               password: "synthetic-x", totp: nil, label: nil))
         }
@@ -251,19 +204,18 @@ final class WindowTests: BrokerTestCase {
     for (what, attempt) in attempts {
       do {
         try await attempt()
-        XCTFail("\(what) outside a visit")
+        XCTFail("\(what) outside a window")
       } catch {
-        XCTAssertEqual(error as? VaultServiceError, .windowLocked, what)
+        XCTAssertEqual(error as? VaultServiceError, .windowClosed, what)
       }
     }
-    XCTAssertEqual(presence.askCount, asked)
     XCTAssertEqual(try harness.headSeq(), seq, "nothing written")
 
-    // A window still drawn as shown after its visit ended.
+    // A window still drawn as shown after it closed.
     let window = try await shown()
     let stale = PasswordsWindowModel(
       broker: broker, activityLog: harness.activity, runner: ImportRunner(worker: builtWorker))
-    window.hidePasswords()
+    window.windowClosed()
     same(
       await stale.add(
         website: "example.net", username: "x", password: "synthetic", twoFactor: "", label: ""),
@@ -271,46 +223,26 @@ final class WindowTests: BrokerTestCase {
     XCTAssertEqual(try harness.headSeq(), seq)
   }
 
-  /// P7, P8: a websites, login page or username change authenticates
-  /// afresh, even within the visit.
-  func testDestinationEditsAlwaysAuthenticate() async throws {
+  func testDestinationEditsRequireReviewBeforeWriting() async throws {
     try await harness.ready()
     let window = try await shown()
     _ = await window.add(
       website: "example.com", username: "ana", password: "synthetic-1", twoFactor: "", label: "")
-    var asked = presence.askCount
-    func login() throws -> LoginSummary { try XCTUnwrap(window.visibleLogins.first) }
-    same(
-      await window.edit(
-        try login(), websites: "example.com", username: "ana", newPassword: "synthetic-2",
-        twoFactor: "", removeTwoFactor: false, label: "Work"),
-      .saved)
-    XCTAssertEqual(presence.askCount, asked, "a password or label change rides on the visit")
-
-    let seq = try harness.headSeq()
-    presence.next(.cancel)
-    same(
-      await window.edit(
-        try login(), websites: "example.com", username: "ana@example.com", newPassword: "",
-        twoFactor: "", removeTwoFactor: false, label: "Work"),
-      .stays(nil))
-    XCTAssertEqual(presence.lastReason, "change the website or username saved for example.com")
-    XCTAssertEqual(try harness.headSeq(), seq, "cancelled: nothing written")
-    XCTAssertTrue(broker.loginsShown, "the visit is unchanged")
-    asked = presence.askCount
-
     for (websites, username, what) in [
       ("example.com", "ana@example.com", "username"),
       ("example.com\nlogin.example.com", "ana@example.com", "websites"),
       ("login.example.com", "ana@example.com", "login page"),
     ] {
-      same(
-        await window.edit(
-          try login(), websites: websites, username: username, newPassword: "", twoFactor: "",
-          removeTwoFactor: false, label: "Work"),
-        .saved, what)
-      XCTAssertEqual(presence.askCount, asked + 1, what)
-      asked += 1
+      let seq = try harness.headSeq()
+      let login = try XCTUnwrap(window.visibleLogins.first)
+      let outcome = await window.edit(
+        login, websites: websites, username: username, newPassword: "", twoFactor: "",
+        removeTwoFactor: false, label: "Work")
+      guard case .review(let edit) = outcome else { return XCTFail(what) }
+      XCTAssertTrue(Copy.loginChanges(edit).contains(username))
+      XCTAssertTrue(Copy.loginChanges(edit).contains(edit.loginURL))
+      XCTAssertEqual(try harness.headSeq(), seq, "no write before review")
+      same(await window.saveEdit(edit), .saved, what)
     }
     let saved = try unwrap(try await harness.savedItems().first)
     XCTAssertEqual(saved.origins, ["https://login.example.com"])
@@ -318,11 +250,22 @@ final class WindowTests: BrokerTestCase {
     XCTAssertEqual(saved.username, "ana@example.com")
   }
 
-  /// U7: a form error costs no authentication.
-  func testInvalidFormsNeverAskForAuthentication() async throws {
+  func testDestinationReviewCannotOverwriteANewerLogin() async throws {
+    try await harness.ready(items: [Fixtures.login()])
+    let window = try await shown()
+    let login = try XCTUnwrap(window.visibleLogins.first)
+    let outcome = await window.edit(login, websites: "example.org", username: login.username,
+      newPassword: "", twoFactor: "", removeTwoFactor: false, label: "")
+    guard case .review(let edit) = outcome else { return XCTFail("expected review") }
+    same(await window.edit(login, websites: "example.com", username: login.username,
+      newPassword: "synthetic-new", twoFactor: "", removeTwoFactor: false, label: ""), .saved)
+    same(await window.saveEdit(edit), .stays(Copy.changedElsewhere))
+    same(try await harness.savedItems().first?.origins, login.origins)
+  }
+
+  func testInvalidFormsAreRejected() async throws {
     try await harness.ready()
     let window = try await shown()
-    let before = presence.reasons.count
     for (website, password, twoFactor, expected) in [
       ("", "x", "", Copy.badWebsite), ("http://example.com", "x", "", Copy.badWebsite),
       ("127.0.0.1", "x", "", Copy.badWebsite),
@@ -342,7 +285,6 @@ final class WindowTests: BrokerTestCase {
         login, websites: "http://example.com", username: "b", newPassword: "", twoFactor: "",
         removeTwoFactor: false, label: ""),
       .stays(Copy.badWebsite), "a bad destination edit asks nothing")
-    XCTAssertEqual(presence.reasons.count, before, "no form error asked")
   }
 
   /// U8: one commit per action.
@@ -366,7 +308,8 @@ final class WindowTests: BrokerTestCase {
       login, websites: "example.com\nlogin.example.com", username: "ana@example.com",
       newPassword: "", twoFactor: "",
       removeTwoFactor: true, label: "Work")
-    XCTAssertEqual(edited, .saved)
+    guard case .review(let edit) = edited else { return XCTFail("expected review") }
+    same(await window.saveEdit(edit), .saved)
     XCTAssertEqual(try harness.headSeq(), seq + 1)
     seq += 1
     let saved = try await harness.savedItems()
@@ -407,17 +350,14 @@ final class WindowTests: BrokerTestCase {
     XCTAssertEqual(
       Copy.allowedIn("Personal", site: "example.org"),
       "Allowed for your agent in: Personal, on example.org")
-    let asked = presence.askCount
     await window.removeGrant(try XCTUnwrap(login.grants.first))
     XCTAssertEqual(
       window.visibleLogins.first?.grants.map(\.deploymentName), ["Other Opensteer"],
       "the list follows at once")
-    XCTAssertEqual(presence.askCount, asked, "Remove asks nothing")
     XCTAssertEqual(try harness.savedGrants().map(\.deploymentName), ["Other Opensteer"])
   }
 
-  /// W11: the visit covers the preview and the import's one commit.
-  func testImportIsOneCommitInTheVisit() async throws {
+  func testImportIsOneCommit() async throws {
     try await harness.ready(items: [Fixtures.login(username: "alice", password: "synthetic-same")])
     let window = try await shown()
     window.startImport()
@@ -436,7 +376,6 @@ final class WindowTests: BrokerTestCase {
       """
     try Data(csv.utf8).write(to: export)
     let seq = try harness.headSeq()
-    let asked = presence.reasons.count
 
     await flow.read(export, from: .other)
     guard case .preview(_, let preview) = flow.stage else { return XCTFail("\(flow.stage)") }
@@ -457,7 +396,6 @@ final class WindowTests: BrokerTestCase {
 
     await flow.importNow()
     XCTAssertEqual(flow.stage, .done(count: 2))
-    XCTAssertEqual(presence.reasons.count, asked, "the visit covered the preview and the import")
     XCTAssertEqual(try harness.headSeq(), seq + 1, "one commit")
     let usernames = try await harness.savedItems().map(\.username).sorted()
     XCTAssertEqual(usernames, ["alice", "bob", "carol"])
@@ -502,8 +440,8 @@ final class WindowTests: BrokerTestCase {
     let id = try XCTUnwrap(flow.importID)
     let seq = try harness.headSeq()
     broker.screenLocked()
-    XCTAssertNil(window.importFlow, "the sheet closes with the visit")
-    XCTAssertEqual(window.logins, .hidden)
+    XCTAssertNil(window.importFlow, "the sheet closes with the window")
+    XCTAssertEqual(window.logins, .loading)
     await assertEnded(id, seq: seq)
   }
 
@@ -556,7 +494,7 @@ final class WindowTests: BrokerTestCase {
     let seq = try harness.headSeq()
     window.windowClosed()
     XCTAssertNil(window.importFlow)
-    XCTAssertFalse(broker.loginsShown)
+    XCTAssertNil(broker.windowSession)
     await assertEnded(id, seq: seq)
   }
 
@@ -568,17 +506,15 @@ final class WindowTests: BrokerTestCase {
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: slow.path)
     let window = PasswordsWindowModel(
       broker: broker, activityLog: harness.activity, runner: ImportRunner(worker: slow))
-    await window.showPasswords()
+    await window.loadPasswords()
     window.startImport()
     let reading = try XCTUnwrap(window.importFlow)
-    let asked = presence.reasons.count
     let first = try export()
     let parse = Task { await reading.read(first, from: .other) }
     try await harness.eventually("reading") { reading.stage == .reading(.other) }
     let parsing = try XCTUnwrap(reading.importID)
     window.windowClosed()
     await parse.value
-    XCTAssertEqual(presence.reasons.count, asked, "nothing asked for an import that was closed")
     await assertEnded(parsing, seq: try harness.headSeq())
   }
 
@@ -627,10 +563,8 @@ final class WindowTests: BrokerTestCase {
     let export = harness.directory.appendingPathComponent("encrypted.json")
     try Data(contentsOf: coreFixtures.appendingPathComponent("bitwarden-encrypted.json")).write(
       to: export)
-    let asked = presence.reasons.count
     await flow.read(export, from: .bitwarden)
     XCTAssertEqual(
       flow.stage, .failed(.bitwarden, "Export from Bitwarden without a password, then import."))
-    XCTAssertEqual(presence.reasons.count, asked, "a file that cannot be read asks nothing")
   }
 }

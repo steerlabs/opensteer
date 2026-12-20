@@ -11,12 +11,9 @@ final class PasswordsAnywhereTests: BrokerTestCase {
   {
     let decision = try await desktop.call("signin.request", Fixtures.request(id))
     let account = try unwrap(decision.result?["accounts"]?[0])
-    let before = presence.askCount
     same(
       try await desktop.call("signin.approve", Fixtures.approve(id, account, remember: remember))
         .result?["decision"], .string("authorized"))
-    XCTAssertEqual(
-      presence.askCount, before, "sign-in consent never asks the vault Mac for presence")
     return account
   }
   private func release(_ id: String, kind: String = "app", origin: String? = nil) -> JSONValue {
@@ -71,11 +68,11 @@ final class PasswordsAnywhereTests: BrokerTestCase {
     let desktop = try await harness.client()
     let id = UUID().uuidString.lowercased()
     let selected = try await prepare(desktop, id)
-    _ = try await broker.showLogins()
+    try broker.windowOpened()
     let item = try unwrap(try await harness.savedItems().first)
     _ = try await broker.updateLogin(
       LoginEdit(
-        id: item.id, origins: item.origins, loginURL: item.loginURL, username: item.username,
+        id: item.id, revision: item.revision, origins: item.origins, loginURL: item.loginURL, username: item.username,
         password: "changed", totp: nil, label: nil))
     same(
       try await desktop.call("signin.commit", Fixtures.transaction(id)).result?["committed"],
@@ -147,12 +144,5 @@ final class PasswordsAnywhereTests: BrokerTestCase {
     fields["protocolVersion"] = .integer(10)
     fields["workspaceId"] = .string("wsp_00000000-0000-4000-8000-000000000003")
     XCTAssertThrowsError(try Wire.SignInRequestParams(json: .object(fields)))
-  }
-
-  func testVaultManagementStillRequiresPresence() async throws {
-    try await harness.ready(items: [Fixtures.login()])
-    let before = presence.askCount
-    _ = try await broker.showLogins()
-    XCTAssertEqual(presence.askCount, before + 1)
   }
 }

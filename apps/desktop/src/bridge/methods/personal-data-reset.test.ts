@@ -101,14 +101,12 @@ it("exposes the exact temp-directory reset plan and fences simultaneous bridge r
 const ada = { issuer: "https://accounts.opensteer.test", subject: "acct_ada" };
 const bea = { issuer: "https://accounts.opensteer.test", subject: "acct_bea" };
 
-it("erases another account's Opensteer only after the person at this Mac confirms it", async () => {
+it("erases another account's Opensteer only when the application window commits the plan", async () => {
   const deploymentId = createId("deployment");
   const plan = { deploymentId, entries: [] } as never;
   let oldData: unknown = null;
   const startFresh = vi.fn(async () => ({}) as never);
   const steps: string[] = [];
-  const answers: ("confirmed" | "cancelled" | "unavailable")[] = [];
-  const confirmErase = vi.fn(async () => answers.shift() ?? "cancelled");
   const personalDataReset = desktopPersonalDataReset({
     personal: {
       dropErasePlan: () => {
@@ -133,7 +131,6 @@ it("erases another account's Opensteer only after the person at this Mac confirm
     restart: () => {
       steps.push("restart");
     },
-    confirmErase,
   });
   const mainFrame = { url: "app://opensteer/" };
   const sender = { mainFrame };
@@ -146,20 +143,14 @@ it("erases another account's Opensteer only after the person at this Mac confirm
     },
   } as unknown as DesktopBridgeContext;
   await personalDataReset.prepareErase();
-  // Cancelled: nothing is moved, and the window hears it was cancelled, not that it failed.
-  answers.push("cancelled");
-  expect(await handleStartFresh(context)(event, { bridgeToken: "fixture" })).toBe("cancelled");
   expect(steps).toEqual([]);
   expect(startFresh).not.toHaveBeenCalled();
-  answers.push("confirmed");
   expect(await handleStartFresh(context)(event, { bridgeToken: "fixture" })).toBeUndefined();
-  expect(confirmErase).toHaveBeenCalledTimes(2);
   expect(steps).toEqual(["quiesce", "clear-session", "restart"]);
   expect(startFresh).toHaveBeenCalledExactlyOnceWith();
 });
 
 it("asks nothing before a repair the same owner already chose", async () => {
-  const confirmErase = vi.fn(async () => "cancelled" as const);
   const startFresh = vi.fn(async () => ({}) as never);
   const personalDataReset = desktopPersonalDataReset({
     personal: {
@@ -173,10 +164,8 @@ it("asks nothing before a repair the same owner already chose", async () => {
     quiesce: async () => undefined,
     clearSession: async () => undefined,
     restart: () => undefined,
-    confirmErase,
   });
   await personalDataReset.startFresh();
-  expect(confirmErase).not.toHaveBeenCalled();
   expect(startFresh).toHaveBeenCalledOnce();
 });
 
@@ -206,7 +195,6 @@ describe("a planned Erase", () => {
       quiesce,
       clearSession: async () => undefined,
       restart: () => undefined,
-      confirmErase: async () => "confirmed",
     });
     return {
       deploymentId,

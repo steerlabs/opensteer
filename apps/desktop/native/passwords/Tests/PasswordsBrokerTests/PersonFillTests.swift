@@ -44,11 +44,9 @@ final class PersonFillTests: BrokerTestCase {
         .result,
       Wire.FillDecision.unavailable(.notSetUp).json)
     try await harness.ready()
-    let prompts = presence.askCount
     same(try await accounts(client), Wire.fillAccounts(.on))
     try await broker.setPersonFill(false)
     same(try await accounts(client), Wire.fillAccounts(.off))
-    same(presence.askCount, prompts)
     let id = UUID().uuidString.lowercased()
     let absent = JSONValue.object(["id": .string(id), "revision": .integer(0)])
     same(
@@ -65,11 +63,10 @@ final class PersonFillTests: BrokerTestCase {
       Fixtures.login("example.com", username: "outside"),
       Fixtures.login("different.com", username: "excluded"),
     ])
-    _ = try await harness.vault.change(Authentication(reason: "test")) { _ in
+    _ = try await harness.vault.change { _ in
       VaultChanges(add: [Fixtures.login("sub.example.com", username: "zulu", totp: code)])
     }
     let client = try await desktop()
-    let prompts = presence.askCount
     let result = try await accounts(client, origin: "https://sub.example.com:8443")
     same(result["accounts"]?.count, 4)
     same(result["accounts"]?[0]?["username"], .string("zulu"))
@@ -79,7 +76,6 @@ final class PersonFillTests: BrokerTestCase {
     same(result["accounts"]?[1]?["label"], .string("Work"))
     same(result["accounts"]?[2]?["username"], .string("bob"))
     same(result["accounts"]?[3]?["username"], .string("outside"))
-    same(presence.askCount, prompts)
   }
 
   func testAccountCapAndStableOrdering() async throws {
@@ -87,7 +83,7 @@ final class PersonFillTests: BrokerTestCase {
     let drafts = (0..<101).map {
       Fixtures.login(username: "same", password: "synthetic-unique-\($0)")
     }
-    _ = try await harness.vault.change(Authentication(reason: "test")) { _ in
+    _ = try await harness.vault.change { _ in
       VaultChanges(add: drafts)
     }
     let client = try await desktop()
@@ -101,7 +97,7 @@ final class PersonFillTests: BrokerTestCase {
 
   func testOversizedAccountListReturnsBoundedError() async throws {
     try await harness.ready()
-    _ = try await harness.vault.change(Authentication(reason: "test")) { _ in
+    _ = try await harness.vault.change { _ in
       VaultChanges(
         add: (0..<100).map {
           Fixtures.login(
@@ -116,32 +112,23 @@ final class PersonFillTests: BrokerTestCase {
     present(try await client.call("status").result)
   }
 
-  func testHereConfirmsCancelsOrFailsWithBrokerReasonAndElsewhereNeverPrompts() async throws {
+  func testPersonalFillHereAndElsewhereOnlyReleasesAfterSelection() async throws {
     try await harness.ready(items: [Fixtures.login()])
     let client = try await desktop()
     let login = try await account(client)
-    let before = presence.askCount
-    for (outcome, expected) in [
-      (ScriptedPresence.Outcome.confirm, "authorized"), (.cancel, "cancelled"),
-      (.fail, "cancelled"), (.unavailable, "cancelled"),
-    ] {
-      presence.next(outcome)
+    for location in ["here", "elsewhere"] {
       let id = UUID().uuidString.lowercased()
-      same(
-        try await client.call("fill.begin", begin(login, id: id, presence: "here")).result?[
-          "decision"], .string(expected))
+      let decision = try await client.call("fill.begin", begin(login, id: id, presence: location))
+      same(decision.result?["decision"], .string("authorized"))
+      XCTAssertNil(decision.result?["value"])
+      XCTAssertNil(decision.result?["password"])
+      same(try await client.call("signin.release", Fixtures.release(id)).result?["released"], .bool(true))
       _ = try await client.call("signin.cancel", Fixtures.transaction(id))
     }
-    same(presence.askCount, before + 4)
-    same(presence.lastReason, "fill your saved login on example.com")
-    let id = UUID().uuidString.lowercased()
-    same(
-      try await client.call("fill.begin", begin(login, id: id)).result?["decision"],
-      .string("authorized"))
-    same(presence.askCount, before + 4)
+    XCTAssertTrue(try harness.savedGrants().isEmpty)
   }
 
-  func testBeginPinsRevisionAndSiteAndRechecksAfterAuthentication() async throws {
+  func testBeginPinsRevisionAndSite() async throws {
     try await harness.ready(items: [Fixtures.login()])
     let client = try await desktop()
     let login = try await account(client)
@@ -158,52 +145,37 @@ final class PersonFillTests: BrokerTestCase {
         try await client.call("fill.begin", begin(choice, id: id, presence: "here", origin: origin))
           .result, Wire.FillDecision.changed.json)
     }
-    let waiting = expectation(description: "person authentication started")
-    presence.onHolding = { waiting.fulfill() }
-    presence.next(.holdThenConfirm)
-    let id = UUID().uuidString.lowercased()
-    let call = client.send("fill.begin", begin(login, id: id, presence: "here"))
-    await fulfillment(of: [waiting], timeout: 2)
     let loginID = try unwrap(login["id"]?.string)
-    _ = try await harness.vault.change(Authentication(reason: "test")) { unlocked in
+    _ = try await harness.vault.change { unlocked in
       var item = try unlocked.item(id: loginID)
       item.password = "synthetic-revision-change"
       return VaultChanges(update: [item])
     }
-    presence.releaseHeld()
-    same(try await client.reply(to: call).result, Wire.FillDecision.changed.json)
+    let id = UUID().uuidString.lowercased()
+    same(try await client.call("fill.begin", begin(login, id: id, presence: "here")).result,
+      Wire.FillDecision.changed.json)
     XCTAssertTrue(try harness.savedGrants().isEmpty)
   }
 
-  func testCloseWithdrawsPromptAndRejectsLateSuccess() async throws {
+  func testConnectionCloseEndsQueuedPersonalFill() async throws {
+    try await restart { try BrokerHarness(controlledStore: true) }
     try await harness.ready(items: [Fixtures.login()])
-    for outcome in [ScriptedPresence.Outcome.holdUntilWithdrawn, .holdThenConfirm] {
-      let client = try await desktop()
-      let login = try await account(client)
-      let waiting = expectation(description: "person prompt started")
-      let withdrawn = expectation(description: "connection close withdrew person prompt")
-      let finished = expectation(description: "withdrawn prompt completed")
-      presence.onHolding = { waiting.fulfill() }
-      presence.onWithdrawn = { withdrawn.fulfill() }
-      presence.onFinished = { finished.fulfill() }
-      presence.next(outcome)
-      let id = UUID().uuidString.lowercased()
-      client.send("fill.begin", begin(login, id: id, presence: "here"))
-      await fulfillment(of: [waiting], timeout: 2)
-      client.close()
-      await fulfillment(of: [withdrawn], timeout: 2)
-      presence.releaseHeld()
-      await fulfillment(of: [finished], timeout: 2)
-      let observer = try await desktop()
-      _ = try await observer.call("status")
-      XCTAssertNil(broker.deadlines[id], "late authentication must not restore authority")
-      same(
-        try await observer.call("signin.release", Fixtures.release(id)).result?["reason"],
-        .string("ended"))
-      presence.onFinished = nil
-      presence.onHolding = nil
-      presence.onWithdrawn = nil
-    }
+    let client = try await desktop()
+    let login = try await account(client)
+    let id = UUID().uuidString.lowercased()
+    let store = try unwrap(harness.controlled)
+    store.close()
+    defer { store.open() }
+    client.send("fill.begin", begin(login, id: id, presence: "here"))
+    try await harness.eventually("queued fill") { store.waitingReads == 1 }
+    client.close()
+    try await harness.eventually("connection closed") { broker.deadlines[id] == nil }
+    store.open()
+    let observer = try await desktop()
+    _ = try await accounts(observer)
+    XCTAssertNil(broker.deadlines[id])
+    same(try await observer.call("signin.release", Fixtures.release(id)).result?["reason"],
+      .string("ended"))
   }
 
   func testPersonPolicyAllowsAgentSettingOffAndRefusesAgentAndCardPaths() async throws {
@@ -250,23 +222,22 @@ final class PersonFillTests: BrokerTestCase {
     XCTAssertNil(broker.deadlines[id])
   }
 
-  func testSettingOffDuringPromptWithdrawsItAndDoesNotAuthorizeAfterReenable() async throws {
+  func testSwitchingOffDuringQueuedFillPreventsLateAuthorization() async throws {
+    try await restart { try BrokerHarness(controlledStore: true) }
     try await harness.ready(items: [Fixtures.login()])
     let client = try await desktop()
     let login = try await account(client)
-    let waiting = expectation(description: "person prompt started")
-    let finished = expectation(description: "late prompt completed")
-    presence.onHolding = { waiting.fulfill() }
-    presence.onFinished = { finished.fulfill() }
-    presence.next(.holdThenConfirm)
     let id = UUID().uuidString.lowercased()
+    let store = try unwrap(harness.controlled)
+    store.close()
+    defer { store.open() }
     let call = client.send("fill.begin", begin(login, id: id, presence: "here"))
-    await fulfillment(of: [waiting], timeout: 2)
-    try await broker.setPersonFill(false)
+    try await harness.eventually("queued fill") { store.waitingReads == 1 }
+    let toggle = Task { try await broker.setPersonFill(false) }
     same(try await client.reply(to: call).result, Wire.FillDecision.unavailable(.off).json)
+    store.open()
+    try await toggle.value
     try await broker.setPersonFill(true)
-    presence.releaseHeld()
-    await fulfillment(of: [finished], timeout: 2)
     _ = try await client.call("status")
     same(
       try await client.call("signin.release", Fixtures.release(id)).result?["reason"],
@@ -338,7 +309,7 @@ final class PersonFillTests: BrokerTestCase {
         permissionVersion: 8, authority: authority, expiresAt: deadline, kind: .person),
       .refused(.passwordsOff))
     try await harness.vault.setPersonFill(true)
-    _ = try await harness.vault.change(Authentication(reason: "test")) { unlocked in
+    _ = try await harness.vault.change { unlocked in
       var item = try unlocked.item(id: descriptor.id)
       item.password = "synthetic-password-changed"
       return VaultChanges(update: [item])
@@ -359,19 +330,19 @@ final class PersonFillTests: BrokerTestCase {
   }
 
   func testPersonBeginsShareConcurrencyLimits() async throws {
+    try await restart { try BrokerHarness(controlledStore: true) }
     try await harness.ready(items: [Fixtures.login()])
     let client = try await desktop()
     let login = try await account(client)
-    let waiting = expectation(description: "four person authentications started")
-    waiting.expectedFulfillmentCount = Broker.maxUnderWay
-    presence.onHolding = { waiting.fulfill() }
+    let store = try unwrap(harness.controlled)
+    store.close()
+    defer { store.open() }
     var transactions: [(String, Int64)] = []
     for _ in 0..<Broker.maxUnderWay {
-      presence.next(.holdUntilWithdrawn)
       let id = UUID().uuidString.lowercased()
       transactions.append((id, client.send("fill.begin", begin(login, id: id, presence: "here"))))
     }
-    await fulfillment(of: [waiting], timeout: 2)
+    try await harness.eventually("all fills admitted") { broker.deadlines.count == Broker.maxUnderWay }
     same(
       try await client.call("fill.begin", begin(login, id: UUID().uuidString.lowercased())).result,
       Wire.FillDecision.unavailable(.busy).json)

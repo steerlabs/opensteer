@@ -60,11 +60,10 @@ public enum VaultServiceError: Error, Equatable, Sendable {
   case notReady
   case alreadySetUp
   case unsupported
-  /// The import ended (the window closed, Cancel, the visit ended) or was never prepared.
+  /// The import ended or was never prepared.
   case noImport
-  /// The window's saved logins are hidden again: it closed, the Mac locked
-  /// or slept, or nothing happened for a while. Showing them authenticates again.
-  case windowLocked
+  /// The window that requested the work is no longer open.
+  case windowClosed
 }
 
 /// What an approval's vault work found. Nothing is written unless it is
@@ -121,7 +120,7 @@ public struct LoginSummary: Equatable, Sendable, Identifiable {
   }
 
   /// Whether an edit to these values would sign in somewhere else, or as
-  /// someone else: the change that always authenticates afresh.
+  /// someone else. The form asks the person to review these changes.
   func repoints(origins: [String], loginURL: String, username: String) -> Bool {
     origins.count != self.origins.count
       || !zip(origins, self.origins).allSatisfy { $0.utf8.elementsEqual($1.utf8) }
@@ -151,12 +150,6 @@ public struct ImportPreview: Equatable, Sendable {
 
 /// The vault, its keys and the broker's protected settings, used only on one
 /// serial queue: `Vault` is not thread-safe.
-///
-/// The owner keys never need the person, so nothing here prompts. Whether
-/// the person must authenticate is the broker's policy: every call that
-/// writes or lists for them takes the `Authentication` it asked for. The
-/// reads an agent's sign-in makes (the probe, a lookup that a grant answers)
-/// and removing a grant take none.
 public final class VaultService: @unchecked Sendable {
   private let queue = DispatchQueue(label: "com.opensteer.passwords.vault")
   private let root: URL
@@ -254,7 +247,7 @@ public final class VaultService: @unchecked Sendable {
   /// Creates new owner keys, records their policy and creates the vault.
   /// Whatever an earlier setup or vault left in protected state is replaced:
   /// no vault depends on it, and setup is the opt-in, so the settings go too.
-  public func setUp(_ authentication: Authentication) async throws -> VaultCondition {
+  public func setUp() async throws -> VaultCondition {
     return try await run {
       guard self.keys.isAvailable else { throw VaultServiceError.unsupported }
       guard !Vault.exists(at: self.root) else { throw VaultServiceError.alreadySetUp }
@@ -269,7 +262,7 @@ public final class VaultService: @unchecked Sendable {
   }
 
   /// Removes the vault folder, grants included, and every protected value.
-  public func startFresh(_ authentication: Authentication) async throws -> VaultCondition {
+  public func startFresh() async throws -> VaultCondition {
     try await run {
       guard case .needsReset = self.examineNow() else { throw VaultServiceError.notReady }
       self.discardImportNow()
@@ -394,8 +387,8 @@ public final class VaultService: @unchecked Sendable {
   }
 
   enum CapturedLoginOutcome: Sendable { case added, alreadySaved, off }
-  /// The one vault write that takes no window visit: the person tapped Save
-  /// for a login they had just typed. It adds exactly that login (its
+  /// The person tapped Save for a login they just typed in the browser.
+  /// This adds exactly that login (its
   /// origin, username and password, nothing else, no grant) and can change
   /// nothing already saved. Nil when the save ended first.
   func addCapturedLogin(_ login: CapturedLogin, authority: TransactionAuthority) async throws
@@ -637,25 +630,11 @@ public final class VaultService: @unchecked Sendable {
   // MARK: The Passwords window
 
   /// Every login, without passwords, with its grants.
-  public func summaries(_ authentication: Authentication) async throws -> [LoginSummary] {
+  public func summaries() async throws -> [LoginSummary] {
     try await run {
       let unlocked = try self.unlockNow()
       defer { unlocked.close() }
       return try Self.summaries(unlocked)
-    }
-  }
-
-  /// One login as it is now, for the broker to decide whether an edit needs
-  /// a fresh authentication. Never asks anyone.
-  func summary(id: String) async throws -> LoginSummary? {
-    try await run {
-      let unlocked = try self.unlockNow()
-      defer { unlocked.close() }
-      do {
-        return LoginSummary(try unlocked.item(id: id), grants: unlocked.grants)
-      } catch VaultError.itemNotFound {
-        return nil
-      }
     }
   }
 
@@ -664,7 +643,7 @@ public final class VaultService: @unchecked Sendable {
   /// change are read in the same unlock.
   @discardableResult
   public func change(
-    _ authentication: Authentication, listing: Bool = false,
+    listing: Bool = false,
     _ build: @escaping @Sendable (UnlockedVault) throws -> VaultChanges?
   ) async throws -> [LoginSummary]? {
     try await run {
@@ -677,8 +656,7 @@ public final class VaultService: @unchecked Sendable {
 
   /// Removes `grant`: its key's grant, while it still names the same login.
   /// One that an Allow put in its place since is not the one the person
-  /// removed, and stays. It only reduces what agents may do, so it takes no
-  /// authentication.
+  /// removed, and stays.
   @discardableResult
   public func removeGrant(_ grant: Grant, listing: Bool) async throws -> [LoginSummary]? {
     try await run {
@@ -702,7 +680,7 @@ public final class VaultService: @unchecked Sendable {
   /// vault waits, on this queue only, for `commitImport` or `discardImport`
   /// of the same ID. Only the broker's open import comes here; another still
   /// pending has ended and its discard has not run yet.
-  public func prepareImport(_ result: ImportResult, id: ImportID, _ authentication: Authentication)
+  public func prepareImport(_ result: ImportResult, id: ImportID)
     async throws
     -> ImportPreview
   {

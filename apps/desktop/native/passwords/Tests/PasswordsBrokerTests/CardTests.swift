@@ -7,6 +7,7 @@ import XCTest
 final class CardTests: BrokerTestCase {
   func ready() async throws -> Wire.CardChoice {
     try await broker.setUp()
+    try broker.windowOpened()
     try await broker.saveCard(CardDraft(number: "4242424242424242", expiryMonth: 3, expiryYear: 2030, cvc: "123"))
     return try unwrap(try await broker.listCards().first)
   }
@@ -58,7 +59,7 @@ final class CardTests: BrokerTestCase {
     try await broker.setAgentSignIns(true)
     var edit = try await broker.cardForEditing(id: card.id).draft
     edit.label = "Changed"
-    try await broker.saveCard(edit, id: card.id)
+    try await broker.saveCard(edit, editing: card)
     same(try await desktop.call("card.release", release(id)).result?["reason"], .string("revoked"))
     _ = try await desktop.call("signin.cancel", Fixtures.transaction(id))
     let entries = await harness.activity.entries()
@@ -73,7 +74,7 @@ final class CardTests: BrokerTestCase {
     XCTAssertTrue(try harness.savedGrants().isEmpty)
   }
 
-  func testCrossKindRefusedAndPANNeedsPresence() async throws {
+  func testCrossKindRefusedAndCardNumberCanBeChanged() async throws {
     let card = try await ready()
     let desktop = try await client()
     _ = try await broker.addLogin(Fixtures.login())
@@ -89,9 +90,8 @@ final class CardTests: BrokerTestCase {
       extra: ["protocolVersion": .integer(10), "permissionVersion": .integer(7)])).errorCode, "invalid")
     var draft = try await broker.cardForEditing(id: card.id).draft
     draft.number = "5555555555554444"
-    let before = presence.askCount
-    try await broker.saveCard(draft, id: card.id)
-    XCTAssertEqual(presence.askCount, before + 1)
+    try await broker.saveCard(draft, editing: card)
+    same(try await broker.listCards().first?.lastFour, "4444")
   }
   func testDeadlineCappedAtAdmissionAndNeverExtended() async throws {
     let card = try await ready()
@@ -108,38 +108,38 @@ final class CardTests: BrokerTestCase {
     XCTAssertEqual(broker.deadlines[id], deadline)
   }
 
-  func testPANAuthenticationPinsRevisionAndVisit() async throws {
+  func testNumberEditRejectsStaleCardRevision() async throws {
     let card = try await ready()
     var edit = try await broker.cardForEditing(id: card.id).draft
-    edit.number = "5555555555554444"
-    presence.next(.holdThenConfirm)
-    let changing = Task { try await broker.saveCard(edit, id: card.id) }
-    try await harness.eventually("card authentication") { presence.holdingCount == 1 }
-    var other = try await broker.cardForEditing(id: card.id).draft
+    var other = edit
     other.label = "Concurrent edit"
-    try await broker.saveCard(other, id: card.id)
-    presence.releaseHeld()
-    do { try await changing.value; XCTFail("stale number edit committed") }
+    try await broker.saveCard(other, editing: card)
+    edit.number = "5555555555554444"
+    do { try await broker.saveCard(edit, editing: card); XCTFail("stale number edit committed") }
     catch VaultError.headMoved { }
     let saved = try await broker.cardForEditing(id: card.id)
-    XCTAssertEqual(saved.draft.number, "4242424242424242")
+    XCTAssertEqual(saved.draft.number, other.number)
+    XCTAssertEqual(saved.draft.label, other.label)
     broker.windowClosed()
-    do { _ = try await broker.cardForEditing(id: card.id); XCTFail("closed visit read") }
-    catch VaultServiceError.windowLocked { }
+    do { _ = try await broker.cardForEditing(id: card.id); XCTFail("closed window read") }
+    catch VaultServiceError.windowClosed { }
   }
 
-  func testClosingVisitDuringPANAuthenticationWritesNothing() async throws {
+  func testClosingWindowDuringQueuedCardEditWritesNothing() async throws {
+    try await restart { try BrokerHarness(controlledStore: true) }
     let card = try await ready()
     var edit = try await broker.cardForEditing(id: card.id).draft
     edit.number = "5555555555554444"
-    presence.next(.holdThenConfirm)
-    let changing = Task { try await broker.saveCard(edit, id: card.id) }
-    try await harness.eventually("card authentication") { presence.holdingCount == 1 }
+    let store = try unwrap(harness.controlled)
+    store.close()
+    defer { store.open() }
+    let changing = Task { try await broker.saveCard(edit, editing: card) }
+    try await harness.eventually("queued card edit") { store.waitingReads == 1 }
     broker.windowClosed()
-    presence.releaseHeld()
-    do { try await changing.value; XCTFail("closed visit committed") }
-    catch PresenceError.cancelled { }
-    _ = try await broker.showLogins()
+    try broker.windowOpened()
+    store.open()
+    do { try await changing.value; XCTFail("closed window committed") }
+    catch VaultServiceError.windowClosed { }
     let saved = try await broker.cardForEditing(id: card.id)
     XCTAssertEqual(saved.revision, card.revision)
   }
