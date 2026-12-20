@@ -8,7 +8,7 @@ import { AutomationScriptSchema } from "./script.js";
 const repositoryRoot = resolve(import.meta.dirname, "../../..");
 
 describe("Automation skill and script guide", () => {
-  it("describes safe simulation and revision registration with no contract boilerplate", () => {
+  it("leads with writing, testing, and registering an ordinary script with no contract boilerplate", () => {
     const skill = readFileSync(
       resolve(repositoryRoot, "apps/runner/agent-skills/skills/automations/SKILL.md"),
       "utf8",
@@ -17,9 +17,9 @@ describe("Automation skill and script guide", () => {
       resolve(repositoryRoot, "apps/runner/agent-skills/skills/automations/references/scripts.md"),
       "utf8",
     );
-    expect(skill).toContain("Simulated events and stubbed sends");
-    expect(skill).toContain("registered revision unchanged");
-    expect(skill).toContain("expectedRevisionId");
+    expect(skill).toContain("Write a normal file in the folder you work in");
+    expect(skill).toContain("run it in your shell to test it like any file");
+    expect(skill).toContain("To change it, edit the file, test it, and register the updated text");
     expect(skill).not.toContain("wrapper");
     expect(guide).toContain("OPENSTEER_EVENT");
     expect(guide).toContain("OPENSTEER_SECRET_");
