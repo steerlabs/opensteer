@@ -611,3 +611,30 @@ it("accepts settings.json as written and rejects anything else", () => {
   ])
     expect(AgentHomeSettingsSchema.safeParse(invalid).success).toBe(false);
 });
+
+it("recognizes reasoning and reasoning_effort select options in modelEffortOption", () => {
+  for (const optionId of ["reasoning", "reasoning_effort"] as const) {
+    const chosen = selectionForModelEffort(
+      {
+        displayName: "GPT-6 Luna",
+        isDefault: true,
+        providerId: ModelSelectionSchema.shape.providerId.parse("openai"),
+        modelId: ModelSelectionSchema.shape.modelId.parse("gpt-6-luna"),
+        options: [
+          {
+            id: optionId,
+            type: "select",
+            defaultValue: "medium",
+            values: [
+              { value: "low", label: "Low" },
+              { value: "medium", label: "Medium" },
+              { value: "high", label: "High" },
+            ],
+          },
+        ],
+      },
+      "high",
+    );
+    expect(chosen.options).toEqual({ [optionId]: "high" });
+  }
+});

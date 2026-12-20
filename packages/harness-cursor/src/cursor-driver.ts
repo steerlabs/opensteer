@@ -154,7 +154,7 @@ const cursorHarnessCapabilities: HarnessCapabilities = Object.freeze({
   warmReuse: true,
   warmSelection: {
     model: true,
-    options: ["effort", "reasoning", "contextWindow", "fastMode", "thinking"],
+    options: ["effort", "reasoning", "reasoning_effort", "context", "fast", "thinking"],
   },
 });
 

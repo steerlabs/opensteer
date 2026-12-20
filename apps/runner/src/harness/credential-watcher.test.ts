@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -40,6 +40,113 @@ describe("AmbientCredentialWatcher", () => {
       expect(seen.every((entry) => entry.driverKind === "fx" && entry.kind === "credential")).toBe(
         true,
       );
+    } finally {
+      watcher.close();
+    }
+  });
+
+  it("ignores atomic rewrites with identical content (e.g. Muse keychain refresh) while detecting real changes", async () => {
+    const home = await mkdtemp(join(tmpdir(), "opensteer-muse-noop-rewrite-"));
+    cleanups.push(home);
+    const museConfigDir = join(home, ".config", "muse");
+    const fxDir = join(home, ".fx");
+    await mkdir(museConfigDir, { recursive: true });
+    await mkdir(fxDir, { recursive: true });
+    const authPath = join(museConfigDir, "auth.json");
+    const initialBody = JSON.stringify({
+      schema_version: 2,
+      providers: { meta: { storage: "keychain", user_email: "a@example.com" } },
+    });
+    await writeFile(authPath, initialBody);
+
+    const seen: { driverKind: string; kind: AmbientWatchEventKind }[] = [];
+    const watcher = new AmbientCredentialWatcher({
+      debounceMs: 40,
+      environment: { HOME: home, XDG_CONFIG_HOME: join(home, ".config") },
+      homeDirectory: home,
+      onChanged: (driverKind, kind) => seen.push({ driverKind, kind }),
+    });
+
+    try {
+      // Atomic replacement with identical bytes (new inode, same content) must not fire.
+      const tmpPath = join(museConfigDir, ".auth.json.tmp");
+      await writeFile(tmpPath, initialBody);
+      await rename(tmpPath, authPath);
+
+      // Trigger a sentinel change on another driver and wait for its debounced delivery.
+      await writeFile(join(fxDir, "auth.json"), '{"sentinel":1}');
+      await vi.waitFor(
+        () => {
+          expect(seen).toContainEqual({ driverKind: "fx", kind: "credential" });
+        },
+        { timeout: 2_000 },
+      );
+      expect(seen.some((entry) => entry.driverKind === "muse")).toBe(false);
+
+      // A genuine external account change (logout/deletion) must still fire.
+      await rm(authPath);
+      await vi.waitFor(
+        () => {
+          expect(seen).toContainEqual({ driverKind: "muse", kind: "credential" });
+        },
+        { timeout: 2_000 },
+      );
+    } finally {
+      watcher.close();
+    }
+  });
+
+  it("ignores unrelated dotfiles and temp files in shared install directories like ~/.local/bin", async () => {
+    const home = await mkdtemp(join(tmpdir(), "opensteer-local-bin-noise-"));
+    cleanups.push(home);
+    const localBin = join(home, ".local", "bin");
+    const fxDir = join(home, ".fx");
+    await mkdir(localBin, { recursive: true });
+    await mkdir(fxDir, { recursive: true });
+
+    const seen: { driverKind: string; kind: AmbientWatchEventKind }[] = [];
+    const watcher = new AmbientCredentialWatcher({
+      debounceMs: 40,
+      environment: { HOME: home },
+      homeDirectory: home,
+      onChanged: (driverKind, kind) => seen.push({ driverKind, kind }),
+    });
+
+    try {
+      await writeFile(join(localBin, ".muse-launcher.abc123"), "");
+      await writeFile(join(localBin, ".muse-update-checked-at"), "1797768299\n");
+
+      await writeFile(join(fxDir, "auth.json"), '{"sentinel":1}');
+      await vi.waitFor(
+        () => {
+          expect(seen).toContainEqual({ driverKind: "fx", kind: "credential" });
+        },
+        { timeout: 2_000 },
+      );
+      expect(seen.some((entry) => entry.driverKind === "muse")).toBe(false);
+
+      // Installing the actual `muse` binary must notify only `muse`.
+      seen.length = 0;
+      const museBin = join(localBin, "muse");
+      await writeFile(museBin, "#!/bin/sh\necho muse\n", { mode: 0o644 });
+      await vi.waitFor(
+        () => {
+          expect(seen).toEqual([{ driverKind: "muse", kind: "install" }]);
+        },
+        { timeout: 2_000 },
+      );
+
+      // Making an already-present binary executable must also be observed.
+      if (process.platform !== "win32") {
+        seen.length = 0;
+        await chmod(museBin, 0o755);
+        await vi.waitFor(
+          () => {
+            expect(seen).toEqual([{ driverKind: "muse", kind: "install" }]);
+          },
+          { timeout: 2_000 },
+        );
+      }
     } finally {
       watcher.close();
     }
