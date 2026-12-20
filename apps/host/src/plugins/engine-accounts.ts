@@ -4,6 +4,7 @@ export { migrateEngineProduct };
 import { pluginAskMessage } from "./plugin-decision.js";
 import { createHash } from "node:crypto";
 import {
+  hiddenTarget,
   OpensteerError,
   type PluginAccountAccess,
   UserIdSchema,
@@ -132,8 +133,7 @@ async function writeEngineIdentity(tx: Transaction<DatabaseSchema>, userId: User
     .where("ownerId", "=", userId)
     .where("deleting", "=", false)
     .executeTakeFirst();
-  if (updated.numUpdatedRows !== 1n)
-    throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+  if (updated.numUpdatedRows !== 1n) throw hiddenTarget("That item is unavailable.", "not_found");
 }
 
 export function engineAccounts(options: {

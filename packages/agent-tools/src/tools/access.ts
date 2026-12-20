@@ -106,6 +106,8 @@ export function accessRequestCall(ask: AccessAsk): string {
 }
 
 export const AccessRequestOutputSchema = z.object({
+  profile: z.object({ id: BrowserProfileIdSchema, name: z.string() }).optional(),
+  pluginId: z.string().optional(),
   computerId: z.string().optional(),
   computer: z.string().optional(),
   app: z.object({ displayName: z.string(), bundleId: z.string() }).nullable().optional(),

@@ -33,6 +33,7 @@ import {
   standingSubject,
   stillReaches,
   storedProposal,
+  withoutProposalFields,
   type AuthoritySubject,
   type CommandRequestOrigin,
   type CommandRequestOpened,
@@ -202,16 +203,7 @@ function localInputs(row: CommandRow) {
 
 /** The stable goal, without the execution key or inputs supplied on the person’s device. */
 export function proposedCommand(row: CommandRow, command: HostApiCommand): Record<string, unknown> {
-  const copy = structuredClone(command) as Record<string, unknown>;
-  delete copy.idempotencyKey;
-  for (const path of localInputs(row)) {
-    const keys = path.split(".");
-    let at: unknown = copy;
-    for (const key of keys.slice(0, -1))
-      at = typeof at === "object" && at !== null ? (at as Record<string, unknown>)[key] : undefined;
-    if (typeof at === "object" && at !== null) delete (at as Record<string, unknown>)[keys.at(-1)!];
-  }
-  return copy;
+  return withoutProposalFields(command, ["idempotencyKey", ...localInputs(row)]);
 }
 
 /**
@@ -612,7 +604,7 @@ export class CommandRequestService {
       throw new OpensteerError({
         code: "conflict",
         reason: "command-needs-person-screen",
-        message: "Complete this on the requested device in Opensteer.",
+        message: "Complete this on its own screen in Opensteer.",
       });
     if (pending.command.secretPaths.length > 0)
       throw new OpensteerError({
@@ -1359,7 +1351,7 @@ export function commandPresentation(
             }
           : {
               prompt: completedOnDevice(part)
-                ? "Continue on the requested device in Opensteer, or decline."
+                ? "Continue in Opensteer, or decline."
                 : "Approve runs it as you, exactly as shown. Decline tells the agent no.",
               choices: [{ label: "Decline", value: commandRequestAnswers.decline }],
             }),

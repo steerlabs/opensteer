@@ -1,4 +1,4 @@
-import { OpensteerError } from "@opensteer/core";
+import { OpensteerError, formatReferenceLink } from "@opensteer/core";
 import { boundedReplFailure, type ReplFailure } from "../../computer-use/computer-repl/messages.js";
 import type { ReplResult } from "../../computer-use/computer-repl/computer-repl-service.js";
 import {
@@ -19,7 +19,12 @@ export function directResult<Result extends object>(outcome: DirectOperationResu
     operationId,
     ...(outcome.replayed ? { replayed: outcome.replayed } : {}),
     ...(outcome.status === "completed" ? { summary: outcome.summary } : {}),
-    ...(outcome.status === "pending" ? { requestId: outcome.requestId } : {}),
+    ...(outcome.status === "pending"
+      ? {
+          requestId: outcome.requestId,
+          ...(outcome.requestId ? { link: formatReferenceLink(outcome.requestId, "Request") } : {}),
+        }
+      : {}),
     ...(outcome.status === "completed" ? {} : { next: outcome.next }),
   };
 }

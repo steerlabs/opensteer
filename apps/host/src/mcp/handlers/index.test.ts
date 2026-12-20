@@ -21,12 +21,12 @@ it("sends each plugin change through the command door, as the command the person
     ({ input, caller: {}, operationKey: "op" }) as never as ToolCall<never>;
   await handlers.opensteer_plugin_remove!(call({ pluginId: "board" }) as never);
   await handlers.opensteer_plugin_activate!(call({ pluginId: "board", version: 2 }) as never);
-  await handlers.opensteer_plugin_start!(call({ pluginId: "board" }) as never);
-  await handlers.opensteer_plugin_stop!(call({ pluginId: "board" }) as never);
+  await handlers.opensteer_plugin_start!(call({ pluginId: "board", deviceId: "laptop" }) as never);
+  await handlers.opensteer_plugin_stop!(call({ pluginId: "board", deviceId: "laptop" }) as never);
   expect(opensteer_command.mock.calls.map(([c]) => c.input)).toEqual([
     { command: { type: "plugins.remove", pluginId: "board" } },
     { command: { type: "plugins.version.activate", pluginId: "board", version: 2 } },
-    { command: { type: "plugins.server.start", pluginId: "board" } },
-    { command: { type: "plugins.server.stop", pluginId: "board" } },
+    { command: { type: "plugins.server.start", pluginId: "board", deviceId: "laptop" } },
+    { command: { type: "plugins.server.stop", pluginId: "board", deviceId: "laptop" } },
   ]);
 });

@@ -4,7 +4,13 @@ import {
   cardAgentResult,
   chromeCookiesAgentResult,
 } from "../browser/agent-request-results.js";
-import { commandReceipt, pluginAccountResult, requestResult } from "./request-result.js";
+import {
+  approvedProfile,
+  questionResult,
+  commandReceipt,
+  pluginAccountResult,
+  requestResult,
+} from "./request-result.js";
 import { OpensteerError, RequestIdSchema, type Request } from "@opensteer/core";
 import type { HeldRunStopReason, OpensteerStore } from "@opensteer/database";
 import { PasswordSignInRequestResponseSchema } from "@opensteer/protocol";
@@ -48,6 +54,7 @@ export class RequestHold {
     readonly caller: RunCaller;
     readonly result: Record<string, unknown>;
     readonly tool: string;
+    readonly tools?: ReadonlySet<string>;
     readonly admittedAt: number;
     readonly steersAtAdmission: number;
     readonly limitMs: number;
@@ -97,7 +104,7 @@ export class RequestHold {
             await stopRun("queued-input");
           } else if (Date.now() < deadline) {
             const outcome = await withTimeout(
-              this.options.continuations.outcome(snapshot.request),
+              this.options.continuations.outcome(snapshot.request, input.tools),
               deadline - Date.now(),
               { signal: input.signal, timeoutError: () => pastDeadline },
             );
@@ -130,7 +137,7 @@ export class RequestHold {
               input.signal.throwIfAborted();
               const delivery = await this.options.store.requests.markToolDelivered(id.data, claims);
               if (delivery === "refused") throw executionEnded;
-              return { record: { ...record, next: outcome.text }, text: outcome.text };
+              return { record, text: outcome.text };
             }
             if (snapshot.steered)
               return {
@@ -160,17 +167,22 @@ function outcomeRecord(
   pending: Record<string, unknown>,
   outcome: {
     readonly request: Request;
+    readonly text: string;
     readonly loginRef?: string;
     readonly publicCard?: { readonly brand: string; readonly lastFour: string };
   },
 ): Record<string, unknown> {
   const { request, loginRef } = outcome;
+  if (tool === "ask_person") return questionResult(request, pending.replayed === true);
   if (request.command?.type === "plugins.account.link" && tool === "access_request")
-    return pluginAccountResult(request);
+    return {
+      ...pluginAccountResult(request),
+      ...(typeof pending.pluginId === "string" ? { pluginId: pending.pluginId } : {}),
+    };
   if (request.command && tool === "opensteer_command") {
     const result = commandReceipt(request);
     if (result) {
-      const { waitingFor: _waitingFor, onPending: _onPending, ...receipt } = pending;
+      const { waitingFor: _waitingFor, onPending: _onPending, next: _next, ...receipt } = pending;
       return { ...receipt, ...result };
     }
   }
@@ -214,10 +226,8 @@ function outcomeRecord(
   }
   const record: Record<string, unknown> = {
     ...pending,
-    ...requestResult(
-      request,
-      `The request was ${request.status}. Continue using the delivered outcome.`,
-    ),
+    ...approvedProfile(request),
+    ...requestResult(request, outcome.text),
   };
   // A retry can see the approval before the command finishes. Discard that
   // interim status, preserving any final receipt already scoped to this caller.

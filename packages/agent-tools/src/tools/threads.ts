@@ -26,6 +26,8 @@ import { z } from "zod";
 import { OperationKeySchema, CursorSchema } from "./inputs.js";
 import {
   TaskSchema,
+  TaskDecisionFields,
+  TaskDecisionSchema,
   SubagentCancelOutputSchema,
   ThreadReadOutputSchema,
   ThreadListOutputSchema,
@@ -245,7 +247,7 @@ export const opensteer_task_send = defineAgentTool({
       message: "freshContext requires queue delivery",
       path: ["freshContext"],
     }),
-  output: ThreadMessageOutputSchema,
+  output: ThreadMessageOutputSchema.or(TaskDecisionSchema),
   access: "write",
   callers: ["run", "program", "connection"] as const,
 });
@@ -257,7 +259,7 @@ export const opensteer_task_interrupt = defineAgentTool({
   description:
     "Stop a task's current Run and outstanding delegated work, and hold its queue until the person writes to it. An explicit Voice conversation ID stops only its current Run. opensteer_task_resume releases the hold.",
   input: z.strictObject({ taskId: TargetTaskIdSchema }),
-  output: ThreadInterruptOutputSchema,
+  output: ThreadInterruptOutputSchema.or(TaskDecisionSchema),
   access: "write",
   destructive: true,
   callers: ["run", "program", "connection"] as const,
@@ -276,7 +278,7 @@ export const opensteer_task_update = defineAgentTool({
       done: z.boolean().optional(),
     })
     .refine((i) => i.title !== undefined || i.done !== undefined, "Provide title or done"),
-  output: ThreadUpdateOutputSchema,
+  output: ThreadUpdateOutputSchema.extend(TaskDecisionFields).or(TaskDecisionSchema),
   access: "write",
   callers: ["run", "program", "connection"] as const,
 });
@@ -317,7 +319,7 @@ export const opensteer_task_configure = defineAgentTool({
       if (!input.aiAccountId && !input.modelSelection)
         ctx.addIssue({ code: "custom", message: "Provide aiAccountId or modelSelection" });
     }),
-  output: ThreadConfigureOutputSchema,
+  output: ThreadConfigureOutputSchema.or(TaskDecisionSchema),
   access: "write",
 
   callers: ["run", "program", "connection"] as const,
@@ -338,16 +340,31 @@ export const opensteer_task_queue = defineAgentTool({
     })
     .superRefine((input, ctx) => {
       if (["cancel", "move", "steer"].includes(input.action) !== !!input.messageId)
-        ctx.addIssue({ code: "custom", message: "cancel, move and steer require messageId" });
+        ctx.addIssue({
+          code: "custom",
+          message:
+            input.action === "list"
+              ? "list excludes messageId"
+              : "cancel, move and steer require messageId",
+        });
       if ((input.action === "move") !== (input.beforeMessageId !== undefined))
         ctx.addIssue({
           code: "custom",
-          message: "move requires beforeMessageId (null for the end)",
+          message:
+            input.action === "move"
+              ? "move requires beforeMessageId (null for the end)"
+              : "Only move accepts beforeMessageId",
         });
       if ((input.action === "steer") !== !!input.expectedRunId)
-        ctx.addIssue({ code: "custom", message: "steer requires expectedRunId" });
+        ctx.addIssue({
+          code: "custom",
+          message:
+            input.action === "steer"
+              ? "steer requires expectedRunId"
+              : "Only steer accepts expectedRunId",
+        });
     }),
-  output: ThreadQueueOutputSchema,
+  output: ThreadQueueOutputSchema.or(TaskDecisionSchema),
   access: "write",
   readsOnly: (input) => input.action === "list",
   callers: ["run", "program", "connection"] as const,
@@ -367,7 +384,15 @@ export const opensteer_task_create = defineAgentTool({
       ),
       operationKey: OperationKeySchema.optional(),
     }),
-  output: opensteer_task_delegate.output,
+  output: opensteer_task_delegate.output
+    .extend({
+      ...TaskDecisionFields,
+      initialMessageId: MessageIdSchema.optional(),
+      disposition: z
+        .enum(["cancelled", "pending", "steering", "run-queued", "unconfirmed"])
+        .optional(),
+    })
+    .or(TaskDecisionSchema),
   access: "write",
   callers: ["run", "program", "connection"] as const,
 });
@@ -390,7 +415,9 @@ export const opensteer_subagent_read = defineAgentTool({
     .omit({ taskId: true, query: true, aroundMessageId: true })
     .safeExtend({ subagentId: ExecutionNodeIdSchema })
     .superRefine(validateReadWindow),
-  output: ThreadReadOutputSchema,
+  output: ThreadReadOutputSchema.transform(
+    ({ recentRuns: _runs, recentPlaces: _places, ...history }) => history,
+  ),
   access: "read",
   callers: ["run", "program", "connection"] as const,
 });
@@ -412,7 +439,7 @@ export const opensteer_task_resume = defineAgentTool({
     "Release a task's held queue. A person's Stop holds until they write or ask to resume.",
   input: z.strictObject({ taskId: TargetTaskIdSchema }),
   targetFields: ["taskId"],
-  output: ThreadQueueOutputSchema,
+  output: ThreadQueueOutputSchema.or(TaskDecisionSchema),
   access: "write",
   callers: ["run", "program", "connection"] as const,
 });

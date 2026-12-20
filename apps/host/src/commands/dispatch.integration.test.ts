@@ -15,7 +15,7 @@ import {
   admitCommand,
   admitExecution,
   commandAdmission,
-  commandHolds,
+  commandUnavailable,
   commandNotFoundMessage,
   commandSubject,
   configurePluginSchedule,
@@ -166,14 +166,19 @@ describeStore("the door with the Home's own admission", (it) => {
             subject: commandSubject(agent.key),
             command: command as never,
           });
-          // The listing's own answer, from the caller's grant and execution (AD1).
           const holder = await door.scope(agent);
-          const held = holder !== "gone" && commandHolds(type, holder);
+          if (holder === "gone") throw new Error("Expected a live caller");
+          const unavailable = commandUnavailable(type, holder);
           const outcome = dispatchCommand(agent, command, door);
-          if (!held)
+          if (unavailable)
             await expect(outcome, `${agent.key} ${type}`).rejects.toMatchObject({
-              code: "not_found",
-              message: "That item is unavailable.",
+              code: "forbidden",
+              reason:
+                type === "backup.run" || type === "connection.authorize"
+                  ? "person-only"
+                  : type === "harness.rename"
+                    ? "selected-grant"
+                    : unavailable,
             });
           else if (!sampleCommand(type).valid)
             await expect(outcome, `${agent.key} ${type}`).rejects.toMatchObject({

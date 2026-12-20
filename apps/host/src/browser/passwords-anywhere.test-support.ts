@@ -147,7 +147,7 @@ export function passwordsAnywhereJourneys() {
                 status: "blocked",
                 requestId: null,
                 kind: "browser.password-sign-in",
-                next: "No saved login was released. Continue without it and report the reason.",
+                next: "No saved login was released.",
                 loginStatus: "unavailable",
                 site: passwordFixture.site,
                 reason: "runtime-outdated",

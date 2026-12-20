@@ -12,6 +12,8 @@ import {
   tab_list,
 } from "@opensteer/agent-tools/tools";
 import {
+  hiddenTarget,
+  hiddenTargetMessage,
   AgentOperationIdSchema,
   agentGrantToolFamilies,
   BlockedSchema,
@@ -27,11 +29,12 @@ import { coveredPluginServers } from "@opensteer/database";
 import { z } from "zod";
 import { AgentOperationFailure } from "../../agent-work/agent-work-service.js";
 import { localToolPath } from "../../plugins/provider-names.js";
-import { createProfileCommand } from "./browser.js";
+
 import type { TabService } from "../../tabs/tab-service.js";
 import type { AgentCaller, ConnectionCaller } from "../agent-caller.js";
 import { productToolOutput } from "../tool-output.js";
 import type { AgentToolHandlers } from "./types.js";
+import { createProfileCommand } from "./browser.js";
 
 type DiscoverInput = z.output<typeof discover.input>;
 type DiscoverCall = LookupCall<DiscoverInput>;
@@ -109,13 +112,13 @@ function recordedMissing(read: ReadReceipt) {
   if (!read.operationId) return unavailable();
   return {
     ...read,
-    error: { code: "not_found" as const, message: "That item is unavailable.", next: null },
+    error: { code: "not_found" as const, message: hiddenTargetMessage, next: null },
   };
 }
 const inventoryPageSize = 50;
 
 function unavailable(): never {
-  throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+  throw hiddenTarget(hiddenTargetMessage, "not_found");
 }
 
 function encode(value: unknown): string {
@@ -306,7 +309,7 @@ export function discoverHandler(
         return {
           ...read,
           error: {
-            code: "bad_request" as const,
+            code: "invalid_input" as const,
             message: "Use the cursor with the same discover arguments.",
             next: null,
           },
@@ -342,12 +345,7 @@ export function discoverHandler(
         const cause = error;
         if (
           cause instanceof OpensteerError &&
-          (cause.code === "not_found" ||
-            cause.reason === "target-unavailable" ||
-            (cause.code === "forbidden" &&
-              ["Parent task is unavailable", "task is unavailable to this user"].includes(
-                cause.message,
-              )))
+          (cause.code === "not_found" || cause.reason === "target-unavailable")
         )
           return unavailable();
         throw error;
@@ -566,19 +564,19 @@ export function discoverHandler(
         ...(tasks?.items ?? []),
       ];
       // Nothing at all, asked for nothing in particular: say what is true and what can be done.
-      const empty =
-        position === undefined && !query && items.length === 0 && !plugins?.pluginsUnavailable;
-      const everything = (await currentCaller()).grant.scope === "everything";
+      const empty = position === undefined && items.length === 0 && !Object.keys(following).length;
       return {
         items,
         nextCursor: Object.keys(following).length ? next(following) : null,
         ...(plugins?.pluginsUnavailable
-          ? { next: "Installed plugins are currently unavailable." }
+          ? { next: "Results are incomplete. Installed plugins are currently unavailable." }
           : empty
             ? {
-                next: everything
-                  ? `This Home has nothing set up yet. To browse, create a browser profile with opensteer_command ${createProfileCommand}; opensteer_commands lists what else you can set up.`
-                  : "Nothing shared with you is here yet. What else you can use is the person's to decide.",
+                next: query
+                  ? "No shared items matched."
+                  : (await currentCaller()).grant.scope === "everything"
+                    ? `This Home has nothing set up yet. opensteer_command ${createProfileCommand} creates a browser profile. opensteer_commands lists what else can be set up.`
+                    : "Nothing shared with you is here yet. The person decides what to share.",
               }
             : {}),
       };

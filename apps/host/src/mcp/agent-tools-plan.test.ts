@@ -120,6 +120,10 @@ it("describes work beyond the turn only when the run can arrange it", () => {
     expect(shared.tools).not.toContain(tool);
     expect(restricted.tools).not.toContain(tool);
   }
+  expect(personal.skills).toContain("opensteer:interface");
+  expect(shared.skills).not.toContain("opensteer:automations");
+  expect(restricted.skills).not.toContain("opensteer:interface");
+  expect(restricted.skills).not.toContain("opensteer:plugins");
   expect(personal.instructions).toContain("memory/open.md");
   expect(shared.instructions).not.toMatch(/Agent home|AGENTS\.md|memory\//u);
 });
@@ -198,10 +202,11 @@ it("hashes exactly the revision the uncached derivation hashed, for every tool s
   const seen = new Set<string>();
   let compared = 0;
   // The uncached derivation is deterministic per tool; derive each once so the matrix stays fast.
-  const derived = new Map<AnyAgentToolSpec, Record<string, unknown>>();
+  const derived = new Map<object, Record<string, unknown>>();
   const expectedSchema = (tool: AnyAgentToolSpec) => {
-    let schema = derived.get(tool);
-    if (!schema) derived.set(tool, (schema = uncachedInputSchema(tool)));
+    const source = tool.advertisedInputSchema ?? tool.input;
+    let schema = derived.get(source);
+    if (!schema) derived.set(source, (schema = uncachedInputSchema(tool)));
     return schema;
   };
   for (let bits = 0; bits < 16; bits++)
@@ -345,4 +350,21 @@ it("includes deferred-proxy instructions and revises warm plans while keeping fu
   expect(proxy.instructions).toContain("`tool_search`");
   expect(proxy.instructions).toContain("`tool_call({ name, arguments })`");
   expect(ordinary.instructions).not.toContain("Only core Opensteer tools are declared directly.");
+});
+
+it("advertises only meaningful inputs while retaining legacy decoding", () => {
+  for (const tool of agentTools) {
+    const properties = advertisedToolInputSchema(tool).properties;
+    if ("operationId" in tool.input.shape || tool.name === "opensteer_command") {
+      expect(properties, tool.name).not.toHaveProperty("taskId");
+      expect(properties, tool.name).not.toHaveProperty("operationId");
+      expect(tool.input.shape).toHaveProperty("taskId");
+    }
+    if (tool.name === "opensteer_subagent_read") expect(properties).not.toHaveProperty("runLimit");
+  }
+  const program = toolsFor({ kind: "program", accessMode: "full-access" });
+  expect(
+    advertisedToolInputSchema(program.find((t) => t.name === "opensteer_task_delegate")!)
+      .properties,
+  ).not.toHaveProperty("places");
 });

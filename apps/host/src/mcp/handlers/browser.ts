@@ -1,4 +1,5 @@
 import {
+  hiddenTarget,
   OpensteerError,
   TabIdSchema,
   agentGrantAccess,
@@ -33,22 +34,25 @@ import type { ToolCall } from "./types.js";
 /** How long one reviewed attachment may hold full control of a profile. */
 /** V4: what an agent is told of a tab that was opened again at its address after it slept. */
 const reopenedNote =
-  "This tab was asleep and was reopened at its address: its typed text, scroll position and page state are gone.";
+  "The tab reopened at its URL. Typed text, scroll position and page state were lost.";
 
 export const browserConnectIntervalMs = 10 * 60_000;
 export const browserConnectCompletedNext =
-  "This connection was already handed out. Call browser_connect without the operationId for a new connection.";
+  "This connection was already handed out. For a new connection, browser_connect accepts the same tabId with a fresh operationKey and no operationId.";
 const intervalWords = "10 minutes";
 
 type ScriptTabs = Pick<TabService, "browserScriptPages" | "bindBrowserScript" | "open">;
 type ScriptResult = Awaited<ReturnType<BrowserScriptService["runBrowserScript"]>>;
 
-const tabNotFound = () => new OpensteerError({ code: "not_found", message: "Tab not found." });
+const tabNotFound = () => hiddenTarget("Tab not found.", "not_found");
 const notShared = () =>
+  hiddenTarget("That browser profile is not shared with this connected agent.", "forbidden");
+/** No profile was named and none is usable: the caller's own grant, so said plainly. */
+const noneShared = () =>
   refused(
     "forbidden",
-    "That browser profile is not shared with this connected agent.",
-    "Ask the person to share it from Connected agents.",
+    "No browser profile is shared with this connected agent.",
+    "The person can share one in Connected agents.",
   );
 
 /**
@@ -108,8 +112,8 @@ export class BrowserScriptConfinement {
         if (target.kind !== "page" || !("profileId" in target) || target.profileId !== profileId)
           throw refused(
             "forbidden",
-            "This script runs in one browser profile; open pages there.",
-            "Run another browser_use call with that profile's tabId or profileId.",
+            "This script is limited to its selected profile.",
+            "Other profiles require separate access.",
           );
         return tabs.open(actor, target, key, ...rest);
       },
@@ -529,6 +533,11 @@ export class BrowserToolHandlers {
       caller.kind === "connection"
         ? caller.grant
         : (caller.agentConnection?.grant ?? { scope: "everything" as const });
+    if (
+      grant.scope === "selected" &&
+      !grant.resources.some((item) => item.kind === "browser-profile")
+    )
+      throw noneShared();
     const profiles = (await this.#ports.profiles(caller.userId)).filter(
       (profile) =>
         agentGrantAccess(grant, { kind: "browser-profile", profileId: profile.id }) ===
@@ -553,11 +562,7 @@ export class BrowserToolHandlers {
       const row = await this.#ports.tabs.connectionTab(actor, tabId);
       generation = row.generation;
       const owned = row.kind === "page" ? row.profileId : undefined;
-      if (!owned)
-        throw refused(
-          "forbidden",
-          "A connected agent works only in a browser profile shared with it, never in a Guest tab.",
-        );
+      if (!owned) throw hiddenTarget("A connected agent cannot use a Guest tab.", "forbidden");
       profile = profiles.find(({ id }) => id === owned);
       if (!profile) throw tabNotFound();
       if (place.profileId !== undefined && place.profileId !== profile.id)
@@ -577,11 +582,7 @@ export class BrowserToolHandlers {
           "This Home has no browser profile yet.",
           `Create one with opensteer_command ${createProfileCommand}, then call ${tool} again.`,
         );
-      throw refused(
-        "forbidden",
-        "No browser profile is shared with this connected agent.",
-        "Ask the person to share one from Connected agents.",
-      );
+      throw noneShared();
     } else {
       throw refused(
         "bad_request",
@@ -594,7 +595,7 @@ export class BrowserToolHandlers {
       throw refused(
         "conflict",
         `The device that holds the browser profile "${profile.name}" is not available.`,
-        "A profile opens only on its own device. Tell the person.",
+        "A profile opens only on its own device.",
       );
     const deviceId = await this.#ports.requireDevice(profile.home.runnerId);
     return {

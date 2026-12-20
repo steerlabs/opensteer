@@ -20,7 +20,7 @@ export {
   type ToolError,
   type ToolFailure,
 } from "@opensteer/core";
-import type { ToolError, ToolFailureReceipt } from "@opensteer/core";
+import { hiddenTargetMessage, type ToolError, type ToolFailureReceipt } from "@opensteer/core";
 import { agentTools } from "./tools/index.js";
 const legacyErrorCodes = new Map<string, string>([
   ["bad_request", "invalid_input"],
@@ -61,112 +61,169 @@ const connectionErrorCodes = new Map([
   ["agent-work-closed", "access_changed"],
   ["target-unavailable", "not_found"],
 ]);
-const toolNames = new Set<string>(agentTools.map(({ name }) => name));
-type ConnectionFailureContext = {
+const toolNames = new Set<string>([
+  ...agentTools.map(({ name }) => name),
+  "discover",
+  "tool_search",
+  "tool_call",
+]);
+type FailureContext = {
   readonly tools: ReadonlySet<string>;
-  readonly notFoundMessage?: string;
+  readonly underGrant?: boolean;
 };
 
-/** Whether text names a tool of the catalog that this connection is not offered. */
+/** Whether text names a tool of the catalog that this caller is not offered. */
 export function namesUnofferedTool(text: string, offered: ReadonlySet<string>): boolean {
   return (
     text
-      .match(/[a-z][a-z0-9]*(?:_[a-z0-9]+)+/gu)
+      .match(/\b[a-z][a-z0-9_]*\b/gu)
       ?.some((name) => toolNames.has(name) && !offered.has(name)) ?? false
   );
 }
 
 /**
- * The one rule for text a connected agent reads that Opensteer wrote for its own agents: a
- * sentence naming a tool this connection is not offered is left out. Empty when none is left.
+ * The one rule for text a caller reads that Opensteer wrote: a
+ * sentence naming a tool this caller is not offered is left out. Empty when none is left.
  */
 export function withoutUnofferedTools(text: string, offered: ReadonlySet<string>): string {
   if (!namesUnofferedTool(text, offered)) return text;
-  return (text.match(/[^.!?]+(?:[.!?]+(?=\s|$)|$)\s*/gu) ?? [])
+  return (text.match(/[\s\S]+?(?:[.!?]+(?=\s|$)|$)\s*/gu) ?? [])
     .filter((sentence) => !namesUnofferedTool(sentence, offered))
     .join("")
     .trim();
 }
 
-const continueWithShared =
-  "Continue with what is shared with you, or tell the person what you need.";
+/** Opensteer owns the envelopes, not a plugin value, command result, or a person's words. */
+const guidanceContainers = new Set([
+  "items",
+  "item",
+  "calls",
+  "results",
+  "requests",
+  "request",
+  "outcome",
+  "progress",
+  "wait",
+  "structuredContent",
+  "computers",
+  "computer",
+  "phones",
+  "apps",
+  "plugins",
+  "local",
+  "unavailableApps",
+  "namespaces",
+  "view",
+  "guidance",
+  "blocked",
+  "error",
+]);
 
-/** A refusal object Opensteer wrote: `{ code, message, next }` and nothing else. */
-function isRefusal(
-  value: unknown,
-): value is { code: string; message: string; next: string | null } {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const keys = Object.keys(value).sort().join(",");
-  const entry = value as Record<string, unknown>;
-  return (
-    keys === "code,message,next" &&
-    typeof entry.code === "string" &&
-    typeof entry.message === "string" &&
-    (typeof entry.next === "string" || entry.next === null)
-  );
+/** A JSON Schema with each `description` filtered; one left empty is dropped. */
+function withoutUnofferedSchemaText(schema: unknown, filter: (text: string) => string): unknown {
+  if (Array.isArray(schema)) return schema.map((item) => withoutUnofferedSchemaText(item, filter));
+  if (!schema || typeof schema !== "object") return schema;
+  const result: Record<string, unknown> = {};
+  for (const [name, item] of Object.entries(schema)) {
+    if (name !== "description" || typeof item !== "string")
+      result[name] = withoutUnofferedSchemaText(item, filter);
+    else if (filter(item)) result[name] = filter(item);
+  }
+  return result;
 }
 
-/**
- * A connected agent's successful result, with the same rule applied to what Opensteer wrote in
- * it: a top-level `next`, and each `blocked` note or refusal-shaped `error` of a listed item or
- * plugin call. Other values, page, app and plugin text among them, are left exactly as they are.
- */
-export function withoutUnofferedGuidance<Value>(value: Value, offered: ReadonlySet<string>): Value {
-  const refusal = (entry: { code: string; message: string; next: string | null }) => ({
-    ...entry,
-    message: withoutUnofferedTools(entry.message, offered) || "This is unavailable now.",
-    next:
-      entry.next === null ? null : withoutUnofferedTools(entry.next, offered) || continueWithShared,
-  });
-  // Only containers Opensteer itself builds are entered; a plugin call's own `value` never is.
-  const containers = new Set(["items", "item", "calls", "results", "result", "execution"]);
+export function withoutUnofferedGuidance<Value>(
+  value: Value,
+  offered: ReadonlySet<string>,
+  tool?: string,
+): Value {
+  const filter = (text: string) => withoutUnofferedTools(text, offered);
   const visit = (entry: unknown, key?: string): unknown => {
     if (Array.isArray(entry)) return entry.map((item) => visit(item, key));
     if (!entry || typeof entry !== "object") return entry;
-    if ((key === "blocked" || key === "error") && isRefusal(entry)) return refusal(entry);
-    return Object.fromEntries(
-      Object.entries(entry).map(([name, item]) => [
-        name,
-        containers.has(name) ||
-        name === "blocked" ||
-        name === "error" ||
-        (name === "value" && key === "execution")
-          ? visit(item, name)
-          : item,
-      ]),
-    );
+    const record = entry as Record<string, unknown>;
+    const refusal =
+      (key === "blocked" || key === "error") &&
+      typeof record.code === "string" &&
+      typeof record.message === "string";
+    const result: Record<string, unknown> = { ...record };
+    for (const [name, item] of Object.entries(record)) {
+      if (key === "guidance" && typeof item === "string") {
+        const text = filter(item);
+        if (text) result[name] = text;
+        else delete result[name];
+      } else if (guidanceContainers.has(name)) result[name] = visit(item, name);
+      // Only direct plugin calls have a Host-owned call envelope inside result.
+      else if (
+        !key &&
+        name === "result" &&
+        (!tool || tool === "plugin_call" || tool === "plugin_resume") &&
+        item &&
+        typeof item === "object" &&
+        "execution" in item
+      ) {
+        result.result = { ...item, execution: visit(item.execution, "execution") };
+      } else if (!key && name === "input" && tool === "opensteer_commands") {
+        // A command's input schema is Opensteer's own text: its field hints follow the offer too.
+        result.input = withoutUnofferedSchemaText(item, filter);
+      } else if (key === "execution" && name === "value") {
+        const call = (item: unknown) =>
+          item &&
+          typeof item === "object" &&
+          "path" in item &&
+          "ok" in item &&
+          item.ok === false &&
+          "error" in item
+            ? { ...item, error: visit(item.error, "error") }
+            : item;
+        result.value = Array.isArray(item) ? item.map(call) : call(item);
+      }
+    }
+    if (
+      (refusal || !key || key === "outcome" || key === "progress") &&
+      typeof record.message === "string"
+    ) {
+      const message = filter(record.message);
+      if (message) result.message = message;
+      else if (key === "outcome") result.message = "The command failed.";
+      else if (key === "progress") result.message = "The command outcome is unconfirmed.";
+      else if (refusal) result.message = "Tool call failed.";
+      else delete result.message;
+    }
+    if (typeof record.next === "string") {
+      const next = filter(record.next);
+      if (next) result.next = next;
+      // BlockedSchema requires nonempty text. Other refusals permit a null next.
+      else if (key === "blocked") result.next = result.message;
+      else if (refusal) result.next = null;
+      else delete result.next;
+    }
+    return result;
   };
-  const visited = visit(value) as Record<string, unknown>;
-  return (
-    visited && typeof visited === "object" && typeof visited.next === "string"
-      ? { ...visited, next: withoutUnofferedTools(visited.next, offered) || continueWithShared }
-      : visited
-  ) as Value;
+  return visit(value) as Value;
 }
 
-export function normalizeToolError(
-  failure: AgentToolFailure,
-  connection?: ConnectionFailureContext,
-): ToolError {
+export function normalizeToolError(failure: AgentToolFailure, context?: FailureContext): ToolError {
+  const underGrant = context && context.underGrant !== false;
   const code =
-    (connection ? connectionErrorCodes.get(failure.reason ?? "") : undefined) ??
+    (underGrant ? connectionErrorCodes.get(failure.reason ?? "") : undefined) ??
     classifiedErrorCodes.get(failure.reason ?? "") ??
     legacyErrorCodes.get(failure.code) ??
     failure.code;
-  let next = connection && code === "not_found" ? null : (failure.next ?? null);
+  if (code === "not_found" && underGrant) return { code, message: hiddenTargetMessage, next: null };
+  const filter = (text: string) => (context ? withoutUnofferedTools(text, context.tools) : text);
+  let next = failure.next ?? null;
   if (
-    connection &&
-    next
-      ?.match(/[a-z][a-z0-9]*(?:_[a-z0-9]+)+/gu)
-      ?.some((name) => toolNames.has(name) && !connection.tools.has(name))
-  )
-    next = null;
-  if (failure.computerId && failure.capability && !next?.includes(failure.computerId)) {
+    code !== "not_found" &&
+    failure.computerId &&
+    failure.capability &&
+    !next?.includes(failure.computerId)
+  ) {
     const target = `computerId=${failure.computerId}, access=${failure.capability}.`;
     next = `${target} ${
       next ??
-      (connection
-        ? "Check the device's current state or tell the person what is unavailable."
+      (underGrant
+        ? ""
         : failure.reason === "device-stopped"
           ? "Check computer_list; wait until the person resumes agents there and do not request access."
           : failure.reason === "device-asleep"
@@ -174,18 +231,12 @@ export function normalizeToolError(
             : failure.reason === "device-offline"
               ? "Check computer_list; do not request access while it is offline."
               : "Use access_request if needed.")
-    }`;
+    }`.trim();
   }
   return {
     code: code.slice(0, 100) || "internal_error",
-    message:
-      connection && code === "not_found"
-        ? (connection.notFoundMessage ?? "That item is unavailable.")
-        : (connection
-            ? withoutUnofferedTools(failure.message, connection.tools)
-            : failure.message
-          ).slice(0, 2000) || "Tool call failed.",
-    next: next?.slice(0, 2000) ?? null,
+    message: filter(failure.message).slice(0, 2000) || "Tool call failed.",
+    next: next ? filter(next).slice(0, 2000) || null : null,
     ...(failure.access ? { access: failure.access } : {}),
     ...(failure.device && (code === "computer_asleep" || code === "computer_stopped")
       ? { device: { id: failure.device.id, name: failure.device.name.slice(0, 200) } }
@@ -195,10 +246,14 @@ export function normalizeToolError(
 /** Both MCP result channels carry exactly the same failure. */
 export function agentToolFailureResult(
   failure: AgentToolFailure,
-  connection?: ConnectionFailureContext,
+  context?: FailureContext,
   receipt?: ToolFailureReceipt,
 ) {
-  const result = { error: normalizeToolError(failure, connection), ...receipt };
+  const error = normalizeToolError(failure, context);
+  const result = {
+    error,
+    ...(error.code === "not_found" && context?.underGrant !== false ? {} : receipt),
+  };
   return {
     content: [{ type: "text" as const, text: JSON.stringify(result) }],
     structuredContent: result,

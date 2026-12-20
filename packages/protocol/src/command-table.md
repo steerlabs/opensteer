@@ -47,7 +47,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `execution.preferences.remember` | execution defaults and model access ← `selection`,`accessMode`,`allowedModels` | preference / approve | now/ask | ask | now/ask | nf | `admin-svc:369`; review G2: raising the mode new tasks start in lifts a gate (`packages/database/src/harness-store.ts:1098-1131`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
-| `viewer.timeZone.update` | the person's time zone | preference | now | ask | now | nf | echoes only, stores nothing (`admin-svc:366-367`) |
+| `viewer.timeZone.update` | the person's time zone | person-view | nf | nf | nf | nf | echoes only, stores nothing (`admin-svc:366-367`) |
 | `viewer.quietTasks.update` | quiet-task days | preference | now | ask | now | nf | `admin-svc:342` |
 | `viewer.name.update` | the owner's display name | identity | ask | ask | ask | nf | refused today (`admin-svc:135-137`) |
 | `settings.idleCompaction.set` | Claude idle compaction policy | preference | now | ask | now | nf | the shared settings read returns the policy after the write |
@@ -117,7 +117,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ui.publish` | interface ← `platform` | preference | now | ask | now | nf | Agents can stage a preview. Applying it requires a separate owner action. |
-| `ui.activate` | interface ← `platform` | preference | ask | ask | nf | nf | Only the owner can switch interfaces. Their own task may request review of an exact replacement. |
+| `ui.activate` | interface ← `platform` | preference | ask | ask | ask | nf | Only the owner can switch interfaces. Any agent eligible to publish may request review of an exact replacement. |
 | `ui.update` | interface ← `platform` | preference | nf | nf | nf | nf | Only the owner can start an update task. It prepares a preview. |
 | `personal.remoteAccess.request` | Remote access ← `intent`; on widen-other / off narrow | widen-other / narrow | now/ask | ask | now/ask | nf | session-bound service (`server.ts:2393`) |
 | `personal.accountLink.approve` | the Home's link to the Opensteer account | identity | nf | nf | nf | nf | Proof is exchanged only on the signed-in Account screen. |

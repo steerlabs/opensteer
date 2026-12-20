@@ -55,7 +55,7 @@ const runOnly: Readonly<Record<string, RunOnly>> = {
     connection:
       "This tab lost its browser connection. Open it again with the same tabId; discover lists the tabs shared with you.",
   },
-  "This browser profile is already available. Open a page with tab_open": {
+  "Open a page with tab_open and its profileId": {
     reason:
       "requestAccess is reached only from access_request's browser-profile ask, whose callers are Runs.",
   },

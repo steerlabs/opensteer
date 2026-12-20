@@ -1,5 +1,10 @@
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
-import { agentTools, connectionToolSchema, isRemovedConnectionTool } from "@opensteer/agent-tools";
+import {
+  agentTools,
+  connectionToolSchema,
+  isRemovedConnectionTool,
+  toolsFor,
+} from "@opensteer/agent-tools";
 import { discover } from "@opensteer/agent-tools/discover";
 import {
   advertisedJsonSchema,
@@ -9,7 +14,6 @@ import {
 } from "@opensteer/shared/advertisedJsonSchema";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { expect, it } from "vitest";
-import type { z } from "zod";
 import {
   TOOL_CALL,
   TOOL_SEARCH,
@@ -122,17 +126,20 @@ it.each(["run", "program", "connection"] as const)(
         !(kind === "connection" && isRemovedConnectionTool(t.name)),
     );
     expect(listed.map((t) => t.name)).toEqual(specs.map((t) => t.name));
+    const offered = toolsFor({
+      kind,
+      accessMode: "full-access",
+      ...(kind === "connection" ? { grant: { scope: "everything" as const } } : {}),
+    });
     for (const spec of specs) {
       const tool = listed.find((t) => t.name === spec.name)!;
-      const input: z.ZodObject = spec.input;
+      const advertised = offered.find((t) => t.name === spec.name)!.advertisedInputSchema;
       expect(tool.inputSchema).toEqual(
         advertisedJsonSchema(
           kind === "connection"
             ? connectionToolSchema(spec, { scope: "everything" })
-            : toJsonSchemaCompat(
-                "operationId" in input.shape ? input.omit({ operationId: true }) : input,
-                { strictUnions: true, pipeStrategy: "input" },
-              ),
+            : (advertised ??
+                toJsonSchemaCompat(spec.input, { strictUnions: true, pipeStrategy: "input" })),
         ),
       );
       assertPortableTool(tool);

@@ -12,6 +12,7 @@ import { pluginTargetBlocked } from "../../plugins/target-blocked.js";
 import { pluginAccountResult } from "../request-result.js";
 import type { PluginCaller } from "../../plugins/engine-protocol.js";
 import {
+  hiddenTarget,
   agentOperationHoldMs,
   OpensteerError,
   type ThreadAccessMode,
@@ -70,7 +71,32 @@ const owner = { caller: "personal", mode: "automatic" } as const;
 export const catalogUnavailable: Blocked = {
   code: "catalog_unavailable",
   message: "The plugin catalog can't be reached right now.",
-  next: "Retry opensteer_plugin_catalog in a few minutes. Installed plugins still work.",
+  next: "Installed plugins still work. A later call may list the catalog.",
+};
+
+const assertCallsLength = (text: string) => {
+  if (text.length > requestOperationCallsMaxLength)
+    throw new OpensteerError({
+      code: "bad_request",
+      message: `Use at most ${requestOperationCallsMaxLength.toLocaleString("en-US")} characters per connected plugin operation.`,
+    });
+};
+const assertPluginPaths = (paths: readonly string[]) => {
+  const namespaces = new Set<string>();
+  for (const path of paths) {
+    const parsed = parseToolPath(path);
+    if (parsed.malformed)
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Invalid plugin tool path. Pass an exact path from discover.",
+      });
+    if (parsed.namespace !== null) namespaces.add(parsed.namespace);
+  }
+  if (namespaces.size > 1)
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "Call one plugin per operation.",
+    });
 };
 
 export class PluginToolHandlers {
@@ -489,9 +515,13 @@ export class PluginToolHandlers {
     const o = this.options;
     const access = o.access?.();
     let ready: PluginOutput<"resolveTools"> | undefined;
+    const items = Array.isArray(call.input.calls) ? call.input.calls : [call.input.calls];
+    const paths = items.map((i) => i.path);
+    if (call.caller.kind === "connection") {
+      assertCallsLength(canonicalJson({ calls: call.input.calls }));
+      assertPluginPaths(paths);
+    }
     if (access) {
-      const items = Array.isArray(call.input.calls) ? call.input.calls : [call.input.calls];
-      const paths = items.map((i) => i.path);
       const resolved = await o.service.resolveTools(
         { paths },
         o.authority.admit(call.caller),
@@ -502,7 +532,11 @@ export class PluginToolHandlers {
       // check below answers it exactly like a path that never existed.
       const grant = callerLineage(call.caller)?.grant;
       const visible = resolved.map((r) =>
-        r && (!grant || grantHolds(grant, r.plugin, false)) ? r : null,
+        r &&
+        (!grant ||
+          (grantHolds(grant, r.plugin, !r.readOnly) && r.blocked?.code !== "access_required"))
+          ? r
+          : null,
       );
       // An old device has no tools to resolve. A caller that can see that
       // device's plugin can still learn why its previously known path stopped working.
@@ -525,6 +559,9 @@ export class PluginToolHandlers {
             throw new ToolBlockedError(provider.blocked);
         }
       }
+      // Before requesting access, a missing or ungranted path must have the same result.
+      if (grant && (visible.length !== paths.length || visible.some((item) => !item)))
+        throw hiddenTarget("Plugin tool is unavailable to this caller.", "forbidden");
       const plugins = new Set(visible.flatMap((r) => (r ? [r.plugin] : [])));
       if (call.caller.kind === "connection" && plugins.size > 1)
         throw new OpensteerError({
@@ -562,10 +599,18 @@ export class PluginToolHandlers {
           signal: call.signal,
           hold: call.hold !== false,
         });
-        if (wait)
-          return call.caller.kind === "connection"
-            ? access.direct(call.caller, wait, "plugin_call", call)
-            : wait;
+        if (wait) {
+          const receipt =
+            call.caller.kind === "connection"
+              ? await access.direct(call.caller, wait, "plugin_call", call)
+              : wait;
+          return {
+            ...receipt,
+            phase: "access",
+            replayed: wait.replayed,
+            next: "No plugin calls ran. " + receipt.next,
+          };
+        }
       }
       let entries = visible;
       if (!ready && call.caller.kind !== "connection" && o.devices && o.needAsk) {
@@ -576,7 +621,11 @@ export class PluginToolHandlers {
           call.signal,
         );
         entries = after.map((r) =>
-          r && (!grant || grantHolds(grant, r.plugin, false)) ? r : null,
+          r &&
+          (!grant ||
+            (grantHolds(grant, r.plugin, !r.readOnly) && r.blocked?.code !== "access_required"))
+            ? r
+            : null,
         );
       }
       const off = await this.#turnOn(call, entries);
@@ -586,7 +635,8 @@ export class PluginToolHandlers {
           requestId: off.requestId,
           status: off.status === "ended" ? "cancelled" : off.status,
           replayed: off.replayed,
-          next: off.text,
+          phase: "access",
+          next: "No plugin calls ran. " + off.text,
         };
       if (!ready) await call.checkLive?.();
     }
@@ -640,10 +690,7 @@ export class PluginToolHandlers {
     const work = requireDirectWork(o.agentWork?.());
     const context = o.authority.admit(caller);
     const unavailable = () =>
-      new OpensteerError({
-        code: "forbidden",
-        message: "Plugin tool is unavailable to this caller.",
-      });
+      hiddenTarget("Plugin tool is unavailable to this caller.", "forbidden");
     const { reason } = call.input;
     const signal = call.signal;
     // What this connection's grant lets it do in an app: a tool it does not hold reads as absent.
@@ -670,39 +717,13 @@ export class PluginToolHandlers {
     let continuationWrites = false;
     let continuationMode: ThreadAccessMode | null = null;
     let continuation: Awaited<ReturnType<PluginExecutions["agentExecution"]>> | undefined;
-    const assertCallsLength = (text: string) => {
-      if (text.length > requestOperationCallsMaxLength)
-        throw new OpensteerError({
-          code: "bad_request",
-          message: `Use at most ${requestOperationCallsMaxLength.toLocaleString("en-US")} characters per connected plugin operation.`,
-        });
-    };
-    const assertPluginPaths = (paths: readonly string[]) => {
-      const namespaces = new Set<string>();
-      for (const path of paths) {
-        const parsed = parseToolPath(path);
-        if (parsed.malformed)
-          throw new OpensteerError({
-            code: "bad_request",
-            message: "Invalid plugin tool path. Pass an exact path from discover.",
-          });
-        if (parsed.namespace !== null) namespaces.add(parsed.namespace);
-      }
-      if (namespaces.size > 1)
-        throw new OpensteerError({
-          code: "bad_request",
-          message: "Call one plugin per operation.",
-        });
-    };
     if ("calls" in call.input) {
       tool = "plugin_call";
       input = { calls: call.input.calls };
       calls = canonicalJson(input);
-      assertCallsLength(calls);
       const paths = (Array.isArray(input.calls) ? input.calls : [input.calls]).map(
         ({ path }) => path,
       );
-      assertPluginPaths(paths);
       // The shared catalog resolves each path with its own parser and escaping; a
       // tool that is there but blocked comes with its reason.
       const resolved = ready ?? (await o.service.resolveTools({ paths }, context, signal));
@@ -777,7 +798,15 @@ export class PluginToolHandlers {
             signal,
             hold: call.hold !== false,
           });
-          if (answer) return access.direct(caller, answer, "plugin_execute", call);
+          if (answer) {
+            const receipt = await access.direct(caller, answer, "plugin_execute", call);
+            return {
+              ...receipt,
+              phase: "access",
+              replayed: answer.replayed,
+              next: "The program did not run. " + receipt.next,
+            };
+          }
         }
       }
       target = {
@@ -880,6 +909,7 @@ export class PluginToolHandlers {
           return {
             status: "pending",
             executionId: row.id,
+            phase: "input",
             requestId: row.requestId,
             next: pluginInputNext(row.id),
           };
@@ -960,6 +990,7 @@ export class PluginToolHandlers {
     if (outcome.status === "pending")
       return {
         ...result,
+        phase: "approval",
         next: `Waiting for the person's approval in Needs you. Call ${tool} again with the same arguments and the returned operationId to wait up to ${agentOperationHoldMs / 1_000} seconds. Avoid polling in a tight loop.`,
       };
     if (outcome.status === "completed" && outcome.result) {
@@ -969,7 +1000,9 @@ export class PluginToolHandlers {
         ...execution,
         ...(tool === "plugin_resume" && status === "pending" ? {} : { operationId }),
         status,
-        ...(status === "pending" ? { next: pluginInputNext(executionId) } : {}),
+        ...(status === "pending" && outcome.result.phase === "input"
+          ? { next: pluginInputNext(executionId) }
+          : {}),
       };
     }
     return result;
@@ -998,19 +1031,18 @@ export class PluginToolHandlers {
     return {
       directory: c.input.directory,
       files: files.length,
-      next: `Edit the draft, then publish it with opensteer_plugin_publish and pluginId ${c.input.pluginId}.`,
+      next: "Sandbox source exported. Separate page and server parts were excluded.",
     };
   }
   /** A Home change, as the same command through the one door (rule 2). */
   #door(c: Parameters<NonNullable<PluginToolHandlers["options"]["command"]>>[0]) {
-    if (!this.options.command)
-      throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+    if (!this.options.command) throw hiddenTarget(commandNotFoundMessage, "not_found");
     return this.options.command(c);
   }
   /** The engine's version ID of a numbered version; one it does not run reads as not there. */
   async #engineVersion(userId: UserId, pluginId: string, version: number) {
     const id = await this.options.owner().engineVersion(userId, pluginId, version);
-    if (!id) throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    if (!id) throw hiddenTarget("That item is unavailable.", "not_found");
     return id;
   }
   async #installedPlugin(userId: UserId, pluginId: string) {
@@ -1076,15 +1108,14 @@ export class PluginToolHandlers {
     // A link is always reviewed, even when another account is already linked.
     if (proposed.status === "done") throw new Error("Account review did not return a Request");
     const request = await this.options.store.requests.get(proposed.requestId);
-    if (!request)
-      throw new OpensteerError({
-        code: "not_found",
-        message: "This request is no longer available.",
-      });
-    return pluginAccountResult(
-      request,
-      proposed.status === "pending" && proposed.onPending === "return",
-    );
+    if (!request) throw hiddenTarget("This request is no longer available.", "not_found");
+    return {
+      pluginId,
+      ...pluginAccountResult(
+        request,
+        proposed.status === "pending" && proposed.onPending === "return",
+      ),
+    };
   }
 
   /** Called after a person-reviewed link commits, including an OAuth completion. */
@@ -1171,6 +1202,7 @@ export class PluginToolHandlers {
               name,
               description,
               accounts: [],
+              accountsKnown: false,
             })),
             ...page.items.map((entry) => ({
               id: entry.id,
@@ -1184,6 +1216,9 @@ export class PluginToolHandlers {
             })),
           ],
           cursor: page.cursor,
+          ...(page.feed.status === "listed"
+            ? {}
+            : { next: "The catalog feed was unavailable. Only built-in matches are shown." }),
         };
       },
       plugin_skills: (c) => o.service.skills(c.input, o.authority.admit(c.caller), c.signal),

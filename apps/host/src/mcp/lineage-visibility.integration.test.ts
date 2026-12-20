@@ -221,6 +221,26 @@ describeStore("a selected connection reads only its own lineage", (it) => {
     );
     const runTool = (name: string, arguments_: Record<string, unknown>) =>
       scopedRun.callTool({ name, arguments: arguments_ });
+    const concealed = {
+      error: {
+        code: "not_found",
+        message: "That item doesn't exist or isn't shared with you.",
+        next: null,
+      },
+    };
+    for (const invoke of [call, runTool]) {
+      const missing = await invoke("opensteer_task_read", { taskId: createId("thread") });
+      const outside = await invoke("opensteer_task_read", { taskId: foreign });
+      expect(JSON.stringify(outside)).toBe(JSON.stringify(missing));
+      expect(outside).toMatchObject({
+        isError: true,
+        structuredContent: concealed,
+        content: [{ type: "text", text: JSON.stringify(concealed) }],
+      });
+    }
+    expect(
+      await runTool("opensteer_request_withdraw", { requestId: hiddenRequest.request.id }),
+    ).toEqual(await runTool("opensteer_request_withdraw", { requestId: createId("request") }));
     expect(
       (await runTool("opensteer_subagent_read", { subagentId: ownNode })).structuredContent,
     ).toMatchObject({ subagent: { id: ownNode } });
@@ -260,7 +280,11 @@ describeStore("a selected connection reads only its own lineage", (it) => {
     expect(unknownParent).toMatchObject({
       isError: true,
       structuredContent: {
-        error: { code: "not_found", message: "That item is unavailable.", next: null },
+        error: {
+          code: "not_found",
+          message: "That item doesn't exist or isn't shared with you.",
+          next: null,
+        },
       },
     });
     for (const id of [f.threadId, foreign])

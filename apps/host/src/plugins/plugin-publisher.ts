@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  hiddenTarget,
   OpensteerError,
   raisedBeforeEffect,
   type ComputerFolder,
@@ -112,8 +113,7 @@ export interface PluginPublisherOptions {
   readonly onError: (error: unknown) => void;
 }
 
-const notFound = () =>
-  raisedBeforeEffect(new OpensteerError({ code: "not_found", message: commandNotFoundMessage }));
+const notFound = () => raisedBeforeEffect(hiddenTarget(commandNotFoundMessage, "not_found"));
 const sandboxStays = () =>
   invalidPublication(
     "This plugin has a sandbox. Publish it with one, or remove the plugin and publish a new one.",

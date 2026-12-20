@@ -278,7 +278,7 @@ describe("delegationPlacement on another machine", () => {
     ).rejects.toMatchObject({
       code: "bad_request",
       message:
-        "Build machine has no enabled native AI account on native. Name another with aiAccountId; opensteer_ai_account_list lists the accounts a task there can run.",
+        "Build machine has no enabled native AI account on native. Choose another eligible account or ask the person to enable one.",
     });
   });
   it("names every compatible choice and requires an explicit profile when several qualify", async () => {

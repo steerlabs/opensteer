@@ -198,7 +198,7 @@ integration.sequential("Computer use on Windows and Linux, end to end", () => {
           await w.click(1);
         }`;
         const pending = await gateway.call("computer_use", { code });
-        expect(pending, JSON.stringify(pending)).toMatchObject({ status: "pending" });
+        expect(pending.isError).not.toBe(true);
         expect(world.fakeMac.frames.filter(({ operation }) => operation === "act")).toEqual(
           actsBefore,
         );
@@ -209,6 +209,7 @@ integration.sequential("Computer use on Windows and Linux, end to end", () => {
           .where("status", "=", "pending")
           .where("kind", "=", "person.question")
           .executeTakeFirstOrThrow();
+        expect(pending.structuredContent).toMatchObject({ status: "pending", requestId });
         await world.store.requests.answerPersonQuestion({
           requestId,
           expectedRevision: (await world.store.requests.revision(requestId))!,

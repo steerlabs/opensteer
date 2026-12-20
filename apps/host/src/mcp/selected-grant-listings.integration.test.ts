@@ -745,14 +745,20 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     const computers = await handler.computer_list({ caller, input: {}, operationKey: "list" });
     expect(computers.computers.map((computer) => computer.computerId)).toEqual([granted]);
     expect(computers.nextCursor).toBeNull();
-    // Nothing about the granted Mac beyond that it exists: no drivers, switches or capabilities.
-    expect(computers.computers[0]).toMatchObject({
-      sessions: [],
-      drivers: [],
-      selfRunnerId: null,
-      capabilities: [],
-      hosting: false,
-    });
+    // Nothing about the granted Mac beyond that it exists: drivers, switches, capabilities and
+    // sessions are left out rather than reported as empty or unsupported.
+    // The granted Mac keeps the default policy, so its "Let agents use this device" switch is off:
+    // the listing says so instead of leaving the agent to find out from a refused call.
+    expect(computers.computers[0]).toMatchObject({ visibility: "limited", agentsMayUse: false });
+    for (const withheld of [
+      "sessions",
+      "drivers",
+      "selfRunnerId",
+      "capabilities",
+      "hosting",
+      "access",
+    ])
+      expect(computers.computers[0]).not.toHaveProperty(withheld);
     expect(computers.computers[0]).not.toHaveProperty("link");
     expect(
       names(computers, [hidden, "Hidden Mac", f.runnerId, "shell-session-secret", "/Users/secret"]),

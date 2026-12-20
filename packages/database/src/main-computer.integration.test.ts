@@ -706,7 +706,7 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
           ownWork: true,
           reach: true,
         }),
-      ).toEqual({ answer: "not_found" });
+      ).toEqual({ answer: "not_found", unavailable: "person-only" });
       expect(
         commandRule(row, 0, {
           connection: { grant: "everything" },
@@ -714,7 +714,7 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
           ownWork: true,
           reach: true,
         }),
-      ).toEqual({ answer: "not_found" });
+      ).toEqual({ answer: "not_found", unavailable: "person-only" });
     }
   });
 

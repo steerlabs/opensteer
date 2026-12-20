@@ -42,7 +42,7 @@ it("snapshots the personal guide and model-facing inventory", () => {
       callers: tool.callers,
       access: tool.access,
       description: tool.description,
-      input: z.toJSONSchema(tool.input, { io: "input" }),
+      input: tool.advertisedInputSchema ?? z.toJSONSchema(tool.input, { io: "input" }),
     })),
   ).toMatchSnapshot();
 });

@@ -2,6 +2,8 @@ import type { OpensteerStore } from "@opensteer/database";
 import { PluginStore, requireSelfDeviceId } from "@opensteer/database";
 import { normalizeToolError } from "@opensteer/agent-tools";
 import {
+  hiddenTarget,
+  hiddenTargetMessage,
   OpensteerError,
   TabIdSchema,
   TabSchema,
@@ -148,7 +150,7 @@ function owner(actor: TabActor): UserId {
       : actor.caller.userId;
 }
 function notFound(): never {
-  throw new OpensteerError({ code: "not_found", message: "Tab not found." });
+  throw hiddenTarget("Tab not found.", "not_found");
 }
 function conflict(): never {
   throw new OpensteerError({
@@ -1423,7 +1425,12 @@ export class TabService implements TabServicePort {
               tabId,
               error: normalizeToolError({
                 code: error instanceof OpensteerError ? error.code : "internal_error",
-                message: error instanceof OpensteerError ? error.message : "Unable to close tab.",
+                message:
+                  error instanceof OpensteerError
+                    ? error.reason === "target-unavailable"
+                      ? hiddenTargetMessage
+                      : error.message
+                    : "Unable to close tab.",
                 next: error instanceof OpensteerError ? (error.next ?? null) : null,
               }),
             });
@@ -2383,11 +2390,7 @@ export class TabService implements TabServicePort {
         message: "Use Browser Harness only with a page tab.",
       });
     if (options?.savedProfileOnly && !row.profileId)
-      throw new OpensteerError({
-        code: "forbidden",
-        message:
-          "This browser connection requires a granted saved profile. Guest tabs are unavailable.",
-      });
+      throw hiddenTarget("This browser connection requires a granted saved profile.", "forbidden");
     await this.options.authorize(actor, row, this.options.store.database);
     if (actor.kind === "browser-binding") actor.signal?.throwIfAborted();
     const binding =

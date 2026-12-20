@@ -4,6 +4,7 @@ import { archivedTreeDeletions } from "../../transfer/archived-tree-deletions.js
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import {
+  hiddenTarget,
   OpensteerError,
   appBundleMaxBytes,
   appBundleMaxFileBytes,
@@ -43,8 +44,7 @@ export interface PageRequest {
   readonly originMode?: AppOriginMode | undefined;
 }
 
-const unavailable = () =>
-  new OpensteerError({ code: "not_found", message: "App content is unavailable" });
+const unavailable = () => hiddenTarget("App content is unavailable", "not_found");
 const blobGcGraceMs = 10 * 60 * 1_000;
 const bundleMaxDepth = 10;
 const htmlPath = /\.html?$/iu;

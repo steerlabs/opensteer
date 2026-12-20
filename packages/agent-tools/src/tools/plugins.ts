@@ -1,4 +1,4 @@
-import { BlockedSchema, PluginAccountAccessViewSchema } from "@opensteer/core";
+import { DeviceIdSchema, BlockedSchema, PluginAccountAccessViewSchema } from "@opensteer/core";
 import { PluginCommandSchema, PluginInstallSourceSchema } from "@opensteer/protocol";
 import { z } from "zod";
 import { defineAgentTool } from "../registry.js";
@@ -21,6 +21,8 @@ const searchInput = z.strictObject({
 });
 const executionOutput = z.object({
   executionId: id,
+  phase: z.enum(["access", "approval", "input", "answered", "running"]).optional(),
+  replayed: z.boolean().optional(),
   status: z.enum(["pending", "completed", "cancelled", "expired", "interrupted", "failed"]),
   requestId: id.optional(),
   result: json.optional(),
@@ -45,6 +47,8 @@ const directExecutionOutput = z
     z.object({
       status: z.enum(["pending", "declined", "cancelled"]),
       requestId: id,
+      phase: z.literal("access").optional(),
+      replayed: z.boolean().optional(),
       next: z.string(),
     }),
   );
@@ -110,7 +114,14 @@ export const plugin_call = defineAgentTool({
   callers: executionCallers,
   openWorld: true,
   description: `Call plugin tools at exact paths from plugin_search. Pass one {path,input} as calls, or an array of independent calls to run concurrently; results keep that order with ok and value or error. Use plugin_execute when output feeds another call or to filter large results. Connected agents call one plugin per operation. Accounts connect through access_request; never collect secrets in chat. ${pending}`,
-  input: z.strictObject({ ...directInput, calls: z.union([call, z.array(call).min(1).max(100)]) }),
+  input: z.strictObject({
+    ...directInput,
+    operationKey: directInput.operationKey.describe(
+      "Identifies a repeated call or access request.",
+    ),
+    reason: directInput.reason.describe("Shown to the person if access is requested."),
+    calls: z.union([call, z.array(call).min(1).max(100)]),
+  }),
   output: directExecutionOutput,
 });
 export const plugin_execute = defineAgentTool({
@@ -120,6 +131,9 @@ export const plugin_execute = defineAgentTool({
   callers: executionCallers,
   openWorld: true,
   description: `Run a short JavaScript program over tools.<plugin>.<tool>() when one result feeds another call or large results should be filtered before reaching you. For one or a few independent calls use plugin_call. Discover with plugin_search or tools.search, and full signatures with plugin_describe or tools.search.describe({paths}). First read opensteer:plugins and its code mode reference. A blocked plugin setting returns {kind:'blocked',blocked:{code,message,next}}. Return only the result needed. Connected agents supply the one plugin namespace the program may use, as shown by plugin_search. No filesystem, process or direct network APIs. ${pending}`,
+  advertisedInputSchema: z.toJSONSchema(z.strictObject({ code: z.string().min(1).max(65536) }), {
+    io: "input",
+  }),
   input: z.strictObject({
     ...directInput,
     namespace: id.optional(),
@@ -134,6 +148,7 @@ export const plugin_resume = defineAgentTool({
   callers: executionCallers,
   description:
     "Collect or continue an execution by executionId after the person answers in Needs you. Pass no approval or input answer; only the person can provide those. An id belongs to the task, program or connected agent that started it. Pending means wait, without polling. Interrupted or expired means check current state before starting any new work; never rerun blindly.",
+  advertisedInputSchema: z.toJSONSchema(z.strictObject({ executionId: id }), { io: "input" }),
   input: z.strictObject({ ...directInput, executionId: id }),
   output: directExecutionOutput,
 });
@@ -251,7 +266,7 @@ export const opensteer_plugin_start = defineAgentTool({
   capability: "apps",
   description:
     "Start the plugin server on its assigned computer. It remains running until stopped or its authority ends. Opening its page does not start it.",
-  input: z.strictObject({ pluginId: id }),
+  input: z.strictObject({ pluginId: id, deviceId: DeviceIdSchema.optional() }),
   output: opensteer_command.output,
 });
 export const opensteer_plugin_stop = defineAgentTool({
@@ -262,7 +277,7 @@ export const opensteer_plugin_stop = defineAgentTool({
   capability: "apps",
   description:
     "Stop this plugin server and keep it stopped on reconnect. Its version, data, and page tabs stay.",
-  input: z.strictObject({ pluginId: id }),
+  input: z.strictObject({ pluginId: id, deviceId: DeviceIdSchema.optional() }),
   output: opensteer_command.output,
 });
 export const opensteer_plugin_export = defineAgentTool({
@@ -314,9 +329,16 @@ export const opensteer_plugin_catalog = defineAgentTool({
   }),
   output: z.object({
     items: z.array(
-      z.object({ id, name: z.string(), description: z.string(), accounts: z.array(z.string()) }),
+      z.object({
+        id,
+        name: z.string(),
+        description: z.string(),
+        accounts: z.array(z.string()),
+        accountsKnown: z.boolean().optional(),
+      }),
     ),
     cursor: z.string().nullable(),
+    next: z.string().optional(),
   }),
 });
 export const plugin_skills = defineAgentTool({
@@ -326,13 +348,20 @@ export const plugin_skills = defineAgentTool({
   callers: discoveryCallers,
   description:
     "List live plugin skills with {} or {app:namespace}; read one with {app,name}, and a referenced file with {app,name,file}. Use the namespace from plugin_search or opensteer_plugin_list. These skills may depend on linked accounts; a read never links one. Native packaged skills remain available without starting the plugin engine.",
-  input: z.strictObject({
-    app: id.optional(),
-    name: id.optional(),
-    file: id.optional(),
-    version: id.optional(),
-    revision: id.optional(),
-  }),
+  input: z
+    .strictObject({
+      app: id.optional(),
+      name: id.optional(),
+      file: id.optional(),
+      version: id.optional(),
+      revision: id.optional(),
+    })
+    .superRefine((value, ctx) => {
+      if (!value.app && (value.name || value.version || value.revision))
+        ctx.addIssue({ code: "custom", message: "name, version and revision require app." });
+      if (value.file && (!value.app || !value.name))
+        ctx.addIssue({ code: "custom", message: "file requires app and name." });
+    }),
   output: json,
 });
 export const pluginTools = [

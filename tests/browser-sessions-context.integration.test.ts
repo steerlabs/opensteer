@@ -227,7 +227,7 @@ run("Browser Sessions through a whole deployment", () => {
           `The person included this browser page: ${JSON.stringify(candidate.title)} ${JSON.stringify(candidate.url)}`,
         );
         expect(answer).toContain(
-          `(tab ${JSON.stringify(pageId)}). Use it with Browser Harness --tab or switchTab`,
+          `(tab ${JSON.stringify(pageId)}). If Browser Harness is available, bind it with --tab or await openPage(tabId).`,
         );
         outcomes.push({
           label,

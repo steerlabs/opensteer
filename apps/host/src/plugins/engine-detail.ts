@@ -111,9 +111,11 @@ export function sharedWebhook({
 }
 /** A workflow run as an agent reads it: a stale end says plainly what to do. */
 export function agentWorkflowRun<R extends { status: string }>(run: R) {
-  return "error" in run && run.error === "stale"
-    ? { ...run, error: pluginStaleRunText.workflow }
-    : run;
+  return {
+    ...run,
+    outputIncluded: "output" in run,
+    ...("error" in run && run.error === "stale" ? { error: pluginStaleRunText.workflow } : {}),
+  };
 }
 /** A scheduled run as an agent reads it: a stale end says plainly what to do. */
 export function agentScheduledRun<

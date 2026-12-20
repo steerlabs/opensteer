@@ -407,7 +407,9 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
       name: "opensteer_task_interrupt",
       arguments: { taskId: threadId },
     });
-    expect(stopReplay.structuredContent).toEqual({
+    expect(stopReplay.structuredContent).toMatchObject({
+      scope: "task-and-delegations",
+      queuePaused: true,
       interruptedRunId: null,
       link: expect.stringMatching(new RegExp(`\\]\\(opensteer:${threadId}\\)$`, "u")),
     });
@@ -758,6 +760,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     await expectUnknownTool(agent.client, "opensteer_task_resume", task);
     const sent = await send(agent, f.thread.id, "wait-while-paused");
     expect(sent.isError).not.toBe(true);
+    expect(sent.structuredContent).toMatchObject({ disposition: "pending", paused: true });
     const items = await queue();
     const messageId = items.items[0]!.message.id;
     const callQueue = (input: Record<string, unknown>) =>
@@ -1321,7 +1324,7 @@ describeStore("connection grants and lineage", (it) => {
                 : { taskId: f.thread.id },
           }),
         ),
-      ).toContain("Task is unavailable");
+      ).toContain("That item doesn't exist or isn't shared with you.");
 
     const request = (threadId: import("@opensteer/core").ThreadId, runId: RunId, callId: string) =>
       store.requests.create({
@@ -1492,9 +1495,11 @@ describeStore("connection grants and lineage", (it) => {
     const firstTask = await createTask(first, f, "first-lineage");
     const owners = await ownerTask(storeFixture, f, "send-lineage");
     expect(errorText(await send(everything, firstTask, "into-first"))).toContain(
-      "Task is unavailable",
+      "That item doesn't exist or isn't shared with you.",
     );
-    expect(errorText(await send(first, owners, "into-owner"))).toContain("Task is unavailable");
+    expect(errorText(await send(first, owners, "into-owner"))).toContain(
+      "That item doesn't exist or isn't shared with you.",
+    );
     const allowed = await send(everything, owners, "into-owners");
     expect(allowed.isError, JSON.stringify(allowed.content)).not.toBe(true);
     // A task delegating stays inside its lineage: a different lineage is never reused.

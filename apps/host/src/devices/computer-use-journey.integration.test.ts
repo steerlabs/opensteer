@@ -604,7 +604,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       expect(rows).toHaveLength(6);
       expect(rows.every((row) => row.status === "completed" && row.isError === false)).toBe(true);
       expect(JSON.stringify(rows)).not.toContain('"hello"');
-      const discovery = json(await gateway.call("computer_apps", { query: "Android phone" }));
+      const discovery = json(await gateway.call("computer_apps", {}));
       expect(JSON.stringify(discovery)).not.toContain("toolRef");
       const listed = await gateway.call("computer_use", {
         code: 'const [entry]=await phones(); const p=await phone("Pixel 8"); return [entry.definitionId, entry.platform, entry.navigation, entry.access, await p.installedApps({query:"mess"})]',
@@ -692,13 +692,12 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
         expect(await requests()).toHaveLength(0);
         for (const allow of [false, true]) {
           const result = await invoke(change, String(allow));
-          expect(result, JSON.stringify(result)).toMatchObject({
-            status: "pending",
-          });
+          expect(result.isError).not.toBe(true);
           expect(fake.received("act")).toBe(0);
           const pending = await requests();
           expect(pending).toHaveLength(1);
           const requestId = pending[0]!.id;
+          expect(result.structuredContent).toMatchObject({ status: "pending", requestId });
           await world.store.requests.answerPersonQuestion({
             requestId,
             expectedRevision: (await world.store.requests.revision(requestId))!,
@@ -718,10 +717,10 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
           }
         }
         if (accessMode === "auto-accept-edits") {
-          expect(await invoke(change, "before-mode-change")).toMatchObject({
-            status: "pending",
-          });
+          const review = await invoke(change, "before-mode-change");
           const requestId = (await requests())[0]!.id;
+          expect(review.isError).not.toBe(true);
+          expect(review.structuredContent).toMatchObject({ status: "pending", requestId });
           await world.store.requests.answerPersonQuestion({
             requestId,
             expectedRevision: (await world.store.requests.revision(requestId))!,
@@ -1255,6 +1254,13 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
         await world.store.requests.waitingOnUserPage({ userId: world.owner.userId, limit: 5 })
       ).requests;
       expect(pending).toHaveLength(1);
+      expect(again.isError).not.toBe(true);
+      expect(again.structuredContent).toMatchObject({
+        status: "pending",
+        requestId: pending[0]!.request.id,
+        repeated: false,
+      });
+      expect(text(again)).toContain(pending[0]!.request.id);
       expect(pending[0]!.request.command?.command).toMatchObject({
         type: "access.set",
         change: { kind: "screen", deviceId: world.phoneId, rule: "allow" },
@@ -1379,9 +1385,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       expect(await world.tabStore.snapshot(world.owner.userId)).toEqual(reopenedTabs);
       const code = "await readWindow.click(1)";
       const review = await gateway.call("computer_use", { code });
-      expect(review, JSON.stringify(review)).toMatchObject({
-        status: "pending",
-      });
+      expect(review.isError).not.toBe(true);
       const requestId = (
         await database
           .selectFrom("requests")
@@ -1390,6 +1394,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
           .where("status", "=", "pending")
           .executeTakeFirstOrThrow()
       ).id;
+      expect(review.structuredContent).toMatchObject({ status: "pending", requestId });
       expect(world.fakeMac.frames.filter(({ operation }) => operation === "act")).toHaveLength(2);
       await world.store.requests.answerPersonQuestion({
         requestId,
@@ -1525,7 +1530,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
           .join("\n"),
       ).toContain(`update_required: ${mac} needs an Opensteer update.`);
       expect(world.fakeMac.frames.filter((frame) => frame.operation === "windows")).toEqual([]);
-      const search = json(await gateway.call("computer_apps", { query: "Computer use" }));
+      const search = json(await gateway.call("computer_apps", {}));
       expect(macRow(search).computers[0]).toMatchObject({ blocked: { code: "update_required" } });
       expect(search.computers).toHaveLength(1);
     } finally {
@@ -2468,7 +2473,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     expect(mcp.instructions).toBeUndefined();
 
     // 1. Search without computerId: the catalog row names the Mac and the next step.
-    const catalog = json(await a.call("computer_apps", { query: "Computer use" }));
+    const catalog = json(await a.call("computer_apps", {}));
     const row = catalog;
     expect(row).toMatchObject({
       computers: [{ computerId: world.macId, name: mac, apps: [] }],
@@ -2694,7 +2699,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     await world.allowMac("Notes", "read-write");
     // The Mac's owner turns on automatic approval there.
     await world.automaticOnMac();
-    const catalog = json(await a.call("computer_apps", { query: "Computer use" }));
+    const catalog = json(await a.call("computer_apps", {}));
     expect(macRow(catalog)).toMatchObject({
       computers: [{ computerId: world.macId, apps: expect.any(Array) }],
     });
@@ -2747,7 +2752,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       }),
     ).toEqual(toolRefusal("conflict", 'No app on this Mac is called "Photoshop".'));
 
-    const readyCatalog = macRow(json(await a.call("computer_apps", { query: "Computer use" })));
+    const readyCatalog = macRow(json(await a.call("computer_apps", {})));
     expect(readyCatalog.computers[0]!.apps).toContainEqual(
       expect.objectContaining({
         name: "Notes",
@@ -2810,9 +2815,9 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       Calendar: "blocked",
       TextEdit: "read",
     });
-    expect(
-      macRow(json(await a.call("computer_apps", { query: "Computer use" }))).computers[0],
-    ).toMatchObject({ computerId: world.macId });
+    expect(macRow(json(await a.call("computer_apps", {}))).computers[0]).toMatchObject({
+      computerId: world.macId,
+    });
 
     const runD = await world.startRun("More notes");
     // Several Macs and no matching local device require an explicit choice.
@@ -2838,7 +2843,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       setupRequests,
     );
     const offlineSearch = json(await a.call("computer_apps", { computerId: world.macId }));
-    const offlineCatalog = json(await a.call("computer_apps", { query: "Computer use" }));
+    const offlineCatalog = json(await a.call("computer_apps", {}));
     expect(macRow(offlineCatalog).computers[0]).toMatchObject({
       blocked: { code: "computer_offline" },
     });

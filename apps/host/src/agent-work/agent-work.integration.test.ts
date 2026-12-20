@@ -11,6 +11,7 @@ import {
   agentOperationEndingWords,
   agentWorkIdleMs,
   createId,
+  hiddenTargetMessage,
   type AgentGrant,
   type AgentLive,
   type AgentOperationTarget,
@@ -44,6 +45,7 @@ import { NotificationDispatcher } from "../notifications/notification-dispatcher
 import { BrowserReplService } from "../browser-use/browser-repl-service.js";
 import { BrowserPoolGate } from "../browser/browser-pool-gate.js";
 import {
+  browserConnectCompletedNext,
   BrowserScriptConfinement,
   BrowserToolHandlers,
   type BrowserToolPorts,
@@ -534,13 +536,20 @@ describeStore("a connected agent's direct work", (it) => {
         decision: { by: "full-access" },
       },
     ] as const;
+    const seen: string[] = [];
     for (const [index, entry] of cases.entries()) {
       s.runBrowserScript.mockRejectedValueOnce(entry.error);
       const result = await s.call("browser_use", { ...script, code: `print(${index})` });
+      // A target that reads as not found carries no receipt: it must look like one never named.
       expect(result, JSON.stringify(result.content)).toMatchObject({
         isError: true,
-        structuredContent: { status: entry.status, error: { code: entry.code } },
+        structuredContent:
+          entry.code === "not_found"
+            ? { error: { code: entry.code } }
+            : { status: entry.status, error: { code: entry.code } },
       });
+      if (entry.code === "not_found")
+        expect(result.structuredContent).not.toHaveProperty("operationId");
       // A refusal says nothing was sent; nothing says part of it may have happened.
       expect(JSON.stringify(result.content)).not.toContain("may have happened");
       if (entry.status === "refused" && entry.code !== "not_found")
@@ -550,9 +559,11 @@ describeStore("a connected agent's direct work", (it) => {
       expect(JSON.stringify(result.content)).not.toContain("runner_offline");
       const operation = await storeFixture.database
         .selectFrom("agentOperations")
-        .select(["state", "outcome", "decision", "handedOffAt"])
-        .where("id", "=", (result.structuredContent as { operationId: never }).operationId)
+        .select(["id", "state", "outcome", "decision", "handedOffAt"])
+        .where("tool", "=", "browser_use")
+        .$if(seen.length > 0, (query) => query.where("id", "not in", seen as never[]))
         .executeTakeFirstOrThrow();
+      seen.push(operation.id);
       expect(operation).toMatchObject({
         state: entry.status,
         outcome: entry.status,
@@ -1370,7 +1381,7 @@ describeStore("a connected agent's direct work", (it) => {
       operationId: first.operationId,
       status: "completed",
       summary: { tabId, mode: "whole-context" },
-      next: "This connection was already handed out. Call browser_connect without the operationId for a new connection.",
+      next: browserConnectCompletedNext,
     });
     expect(issueTicket).toHaveBeenCalledOnce();
 
@@ -1692,11 +1703,7 @@ describeStore("a connected agent's direct work", (it) => {
     );
     expect(JSON.stringify(hidden)).toBe(JSON.stringify(missing));
     expect(hidden.structuredContent).toEqual({
-      error: {
-        code: "not_found",
-        message: "That item is unavailable.",
-        next: null,
-      },
+      error: { code: "not_found", message: hiddenTargetMessage, next: null },
     });
   });
 
@@ -2150,7 +2157,7 @@ describeStore("a connected agent's direct work", (it) => {
       profileId: other,
       operationKey: "elsewhere",
     });
-    expect(errorText(refusal)).toMatch(/not shared with this connected agent/);
+    expect(errorText(refusal)).toBe(hiddenTargetMessage);
     expect(JSON.stringify(refusal)).not.toContain(other);
     await expect(
       s.agentWork.run({
@@ -3501,7 +3508,7 @@ describeStore("a connected agent's direct work", (it) => {
     );
     expect(early).toMatchObject({
       isError: true,
-      structuredContent: { error: { code: "not_found", message: "Operation is unavailable." } },
+      structuredContent: { error: { code: "not_found", message: hiddenTargetMessage } },
     });
     expect(
       await database

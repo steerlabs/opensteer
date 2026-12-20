@@ -235,6 +235,36 @@ async function retryAfterPersonChange(
 }
 
 describeStore("MCP administration", (it) => {
+  it("commits and replays the usage-limit recovery policy with its agent receipt", async ({
+    storeFixture: fixture,
+  }) => {
+    const run = await fixture.createRunFixture("usage-limit-recovery");
+    const agent = await mcp(
+      { store: fixture.store, realtime: realtime() } as unknown as AdministrationDependencies,
+      run,
+    );
+    try {
+      const settings = () => agent.call("opensteer_state", { area: "settings" });
+      const off = { view: { usageLimitRecovery: { autoResume: false } } };
+      expect(await settings()).toMatchObject(off);
+      const command = { type: "settings.usageLimitRecovery.set", policy: { autoResume: true } };
+      const key = randomUUID();
+      const set = () => agent.call("opensteer_command", { command }, key);
+      const receipt = await set();
+      expect(receipt).toMatchObject({ status: "done", result: command });
+      expect(await settings()).toMatchObject({ view: { usageLimitRecovery: command.policy } });
+
+      await fixture.store.notificationState.setUsageLimitRecoveryPolicy({
+        userId: run.userId,
+        policy: { autoResume: false },
+      });
+      expect(await set()).toEqual(receipt);
+      expect(await settings()).toMatchObject(off);
+    } finally {
+      await agent.service.close();
+    }
+  });
+
   for (const [name, change, refusal] of [
     // A mode that no longer reaches asks the person: authority-changed, as the tools map it.
     [
@@ -535,11 +565,13 @@ describeStore("MCP administration", (it) => {
     try {
       await agent.expectRemoved("browser_profile_list", {});
       const listed = await agent.call("browser_profile_list", {});
+      // computerId is the device ID computer_list and task placement take, not the Runner ID.
+      const browserDeviceId = await f.store.requireSelfDeviceId(browserRunnerId);
       expect(listed.profiles).toEqual([
         {
           id: profile.id,
           name: "Private",
-          home: { computerId: browserRunnerId, name: "Browser", reachable: false },
+          home: { computerId: browserDeviceId, name: "Browser", reachable: false },
         },
       ]);
       expect(JSON.stringify(listed)).not.toContain("storageInstanceId");

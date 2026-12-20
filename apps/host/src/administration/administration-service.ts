@@ -256,7 +256,11 @@ export class AdministrationService {
           fields = {
             timeZone: result,
           };
-        if (command.type === "settings.idleCompaction.set") fields = { policy: result };
+        if (
+          command.type === "settings.idleCompaction.set" ||
+          command.type === "settings.usageLimitRecovery.set"
+        )
+          fields = { policy: result };
         if (command.type === "viewer.quietTasks.update")
           fields = {
             quietTaskDays: result,

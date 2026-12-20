@@ -9,7 +9,7 @@ import { grantAsHeld } from "@opensteer/database";
 import { describe, expect, it } from "vitest";
 import { measureMcpContext } from "../agents/agent-context-budget.test-support.js";
 import { PluginServiceError } from "../plugins/plugin-service.js";
-import { agentToolFailure, hiddenTargetRefusals } from "./agent-tool-failure.js";
+import { agentToolFailure } from "./agent-tool-failure.js";
 
 const full = { scope: "everything" } as const;
 const profile = { kind: "browser-profile", profileId: createId("browserProfile") };
@@ -410,7 +410,7 @@ describe("the connection's actual MCP listing", () => {
         "If you need something you do not have, use ask_person to say what and why. The person can share more under Connected agents.";
       if (grant.scope === "selected" && names.has("ask_person"))
         expect(instructions).toContain(askForMore);
-      else expect(instructions).not.toContain("something you do not have");
+      else expect(instructions).not.toContain(askForMore);
     },
   );
 
@@ -422,7 +422,7 @@ describe("the connection's actual MCP listing", () => {
   });
 
   it("answers every refusal outside the grant as not_found, same words, no reason and no advice", () => {
-    // Written out, so taking a refusal off the list fails here.
+    // Classification follows the target check, even when its wording changes.
     const hidden = [
       "Task is unavailable",
       "Parent task is unavailable",
@@ -435,22 +435,31 @@ describe("the connection's actual MCP listing", () => {
       "That browser profile is not shared with this connected agent.",
       "A connected agent works only in a browser profile shared with it, never in a Guest tab.",
     ];
-    expect([...hiddenTargetRefusals].toSorted()).toEqual(hidden.toSorted());
+    hidden.push("A future lookup with completely different wording.");
     for (const message of hidden)
       for (const code of ["forbidden", "not_found"] as const)
         for (const access of ["read", "write"] as const)
           expect(
             agentToolFailure(
-              new OpensteerError({ code, message, next: "Ask the person.", reason: "why" }),
+              new OpensteerError({
+                code,
+                message,
+                next: "Ask the person.",
+                reason: "target-unavailable",
+              }),
               access,
               undefined,
               true,
             ),
-          ).toEqual({ code: "not_found", message, retryable: false });
+          ).toEqual({
+            code: "not_found",
+            message: "That item doesn't exist or isn't shared with you.",
+            retryable: false,
+          });
   });
 
   it("uses the same failure for a plugin outside the grant and a missing installation", () => {
-    const next = "Continue with the access currently available; the person controls plugin access.";
+    const next = "The person controls plugin access.";
     const hidden = new OpensteerError({
       code: "forbidden",
       message: "Plugin operation is unavailable to this caller.",
@@ -465,7 +474,7 @@ describe("the connection's actual MCP listing", () => {
     ]) {
       expect(agentToolFailure(error, "read", undefined, true)).toEqual({
         code: "not_found",
-        message: "That item is unavailable.",
+        message: "That item doesn't exist or isn't shared with you.",
         retryable: false,
       });
     }
@@ -481,13 +490,25 @@ describe("the connection's actual MCP listing", () => {
         undefined,
         true,
       ),
-    ).toEqual({ code: "not_found", message: "That item is unavailable.", retryable: false });
+    ).toEqual({
+      code: "not_found",
+      message: "That item doesn't exist or isn't shared with you.",
+      retryable: false,
+    });
     expect(
       agentToolFailure(
         new PluginServiceError("forbidden", "Plugin operation is not authorized"),
         "read",
       ),
     ).toMatchObject({ code: "access_denied", message, next });
+  });
+
+  it("distinguishes retrying a plugin read from repeating a change", () => {
+    const error = new PluginServiceError("unavailable", "The server is offline.");
+    expect(agentToolFailure(error, "read").next).toBe(
+      "No result was returned. You can retry this read.",
+    );
+    expect(agentToolFailure(error, "write").next).toContain("Earlier calls may have taken effect.");
   });
 
   it("keeps a database permission failure private", () => {

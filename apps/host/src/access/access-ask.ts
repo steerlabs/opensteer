@@ -4,6 +4,7 @@ import { delay } from "@opensteer/shared/delay";
 import { operationArgumentDigest } from "../agent-work/agent-work-service.js";
 import type { ConnectionCaller } from "../mcp/agent-caller.js";
 import {
+  hiddenTarget,
   agentOperationHoldMs,
   allTools,
   decideAccess,
@@ -51,15 +52,8 @@ export type AccessWait = {
 };
 
 /** Outside what this caller was given: it reads exactly as something that isn't there. */
-export function accessUnavailable(target: AccessTarget) {
-  return new ToolBlockedError({
-    code: "not_found",
-    message:
-      target.kind === "plugin"
-        ? "Plugin tool is unavailable to this caller."
-        : "That item is unavailable.",
-    next: "Continue without it. No request was sent.",
-  });
+export function accessUnavailable(_target: AccessTarget) {
+  return hiddenTarget("That item is unavailable.", "not_found");
 }
 
 /** The person's own setting refused it, which the app can say and link to. */
@@ -224,7 +218,7 @@ export class AccessAsk {
       change: { ...target, rule: "allow" },
     };
     const admission = await agentCommandAdmission(this.database)(caller, command);
-    if (admission.answer !== "ask") throw refused("not_found", "That item is unavailable.");
+    if (admission.answer !== "ask") throw accessUnavailable(target);
     const origin =
       caller.kind === "connection" ? { connectionId: caller.connectionId } : taskOrigin(caller);
     const admittedAt = Date.now();

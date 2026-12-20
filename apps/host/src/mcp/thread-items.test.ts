@@ -24,8 +24,18 @@ it("cuts text that escapes past the item bound and still pages to its end", () =
 });
 
 it("pages text by code point without splitting a surrogate pair", () => {
-  expect(itemText("a😀b", 2)).toEqual({ text: "a😀", textTruncated: true, nextTextOffset: 2 });
-  expect(itemText("a😀b", 2, 2)).toEqual({ text: "b", textTruncated: false, nextTextOffset: null });
+  expect(itemText("a😀b", 2)).toEqual({
+    text: "a😀",
+    textState: "cut",
+    textTruncated: true,
+    nextTextOffset: 2,
+  });
+  expect(itemText("a😀b", 2, 2)).toEqual({
+    text: "b",
+    textState: "complete",
+    textTruncated: false,
+    nextTextOffset: null,
+  });
 });
 
 it.each([

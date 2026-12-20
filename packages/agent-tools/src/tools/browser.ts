@@ -1,5 +1,9 @@
 import { defineAgentTool } from "../registry.js";
-import { BrowserProfileIdSchema, BrowserSurfaceIdSchema } from "@opensteer/core";
+import {
+  requestOperationCallsMaxLength,
+  BrowserProfileIdSchema,
+  BrowserSurfaceIdSchema,
+} from "@opensteer/core";
 
 import { z } from "zod";
 import { TabIdSchema } from "@opensteer/core";
@@ -112,7 +116,7 @@ export const browser_use = defineAgentTool({
   description:
     "Run one browser script in a granted profile. In Supervised and Auto-accept edits the person reviews the script before it runs. To use a pending answer, repeat the exact call with the Request ID as operationKey. await pages() finds your tabs, openPage(tabId) binds one and newPage(url, { profileId }) opens one. Pages have goto, getByRole, locator, js(expression), cdp(method, params) and screenshot(), which captures the viewport without resizing the person's view. Await every call; print() results; handles kept on globalThis last for this task. Saved passwords and cards need saved_login_request and card_request. Look at the page before repeating an uncertain action.",
   input: z.strictObject({
-    code: z.string().min(1).max(65_536),
+    code: z.string().min(1).max(requestOperationCallsMaxLength),
     ...browserPlace,
     ...scriptInput,
   }),
@@ -131,6 +135,8 @@ export const browser_connect = defineAgentTool({
   input: z.strictObject({ ...browserPlace, ...directInput }),
   output: z
     .object({
+      reopened: z.boolean(),
+      note: z.string(),
       endpoint: z.string().max(2_048),
       mode: StandardCdpModeSchema,
       connect: z.string().max(200),

@@ -154,7 +154,7 @@ function browserPageLine(
 ): string {
   const who = input.author.kind === "human" ? "The person included" : "This input includes";
   return escapeOpensteerPromptMarkers(
-    `${who} this browser page: ${JSON.stringify(lineText(page.title, 256))} ${JSON.stringify(lineText(page.url, 2048))} (tab ${JSON.stringify(lineText(page.tabId, 512))}). Use it with Browser Harness --tab or switchTab; if it is gone, say so.`,
+    `${who} this browser page: ${JSON.stringify(lineText(page.title, 256))} ${JSON.stringify(lineText(page.url, 2048))} (tab ${JSON.stringify(lineText(page.tabId, 512))}). If Browser Harness is available, bind it with --tab or await openPage(tabId).`,
   );
 }
 

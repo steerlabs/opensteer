@@ -80,6 +80,12 @@ export function projectDirectPluginTools(
   return {
     ...parsed.data,
     execution: { ...body, value },
+    ...(Array.isArray(value)
+      ? {
+          successCount: value.filter((item) => item.ok).length,
+          failureCount: value.filter((item) => !item.ok).length,
+        }
+      : {}),
     ...(kind ? { hostPresentation: kind } : {}),
   };
 }

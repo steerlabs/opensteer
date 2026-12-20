@@ -948,11 +948,12 @@ test("one-click completion commits a reviewed managed link, fulfils its Request 
   });
   continuations.start();
   try {
-    expect(
-      JSON.stringify(
-        await deadline(continued.promise, "Account Request did not continue the task"),
-      ),
-    ).toContain("plugin_search");
+    const continuation = JSON.stringify(
+      await deadline(continued.promise, "Account Request did not continue the task"),
+    );
+    expect(continuation).toContain("The person linked the requested plugin account");
+    expect(continuation).toContain(`Request ${access_request.output.parse(request).requestId}`);
+    expect(continuation).not.toContain("plugin_search");
   } finally {
     await continuations.close();
   }

@@ -43,6 +43,8 @@ import {
   opensteer_task_queue,
   opensteer_task_delegate,
   opensteer_task_update,
+  opensteer_task_create,
+  opensteer_request_withdraw,
   opensteer_task_interrupt,
   opensteer_delegation_wait,
   opensteer_request_list,
@@ -212,6 +214,7 @@ function setup(storeFixture: StoreFixture, f: Fixture) {
     });
   return {
     product,
+    threads,
     caller,
     read,
     show,
@@ -645,8 +648,8 @@ describeStore("agents answering task questions", (it) => {
           code: "conflict",
           reason: "asks-person",
           message: "This waits for the person in Opensteer.",
-          next: "See it with opensteer_state, area requests.",
-          details: { requestId: request.id },
+          next: expect.stringContaining("opensteer_request_read"),
+          details: { requestId: request.id, waitingFor: "person-action" },
           retryable: false,
         });
       }
@@ -1290,7 +1293,7 @@ describeStore("shaped agent task tools", (it) => {
       code: "forbidden",
       message: "The personal owner is required.",
     });
-    expect(missing).toMatchObject({ code: "forbidden", message: "Subagent is unavailable" });
+    expect(missing).toMatchObject({ code: "not_found", message: "Subagent is unavailable" });
     await expect(
       s.product.opensteer_delegation_cancel({
         caller: { ...s.caller, claims: { ...s.caller.claims, runId: createId("run") } },
@@ -1872,7 +1875,10 @@ describeStore("shaped agent task tools", (it) => {
         .reverse(),
     );
     const actor = { ...s.caller, userId: reader };
-    await expect(s.read({ view: "activity" }, actor)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(s.read({ view: "activity" }, actor)).rejects.toMatchObject({
+      code: "forbidden",
+      message: "The personal owner is required.",
+    });
     const part = {
       type: "computer-app",
       machineId: createId("runner"),
@@ -2107,7 +2113,8 @@ describeStore("shaped agent task tools", (it) => {
     await expect(
       s.read({ view: "activity", itemId: `request:${requestId}` }),
     ).rejects.toMatchObject({
-      code: "forbidden",
+      code: "not_found",
+      message: "Item is unavailable in this task",
     });
   });
 
@@ -2232,6 +2239,136 @@ describeStore("shaped agent task tools", (it) => {
     ).toEqual([]);
   });
 
+  it("keeps the committed title and a pending Done decision in the same receipt", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture("partial-update");
+    const s = setup(storeFixture, f);
+    const requestId = createId("request");
+    vi.spyOn(s.commands, "setThreadDone").mockRejectedValueOnce(
+      new OpensteerError({
+        code: "conflict",
+        reason: "asks-person",
+        message: "Decision pending",
+        details: { requestId, waitingFor: "approval" },
+      }),
+    );
+    const result = await s.product.opensteer_task_update({
+      caller: s.caller,
+      operationKey: randomUUID(),
+      input: { title: "New title", done: true },
+    });
+    expect(opensteer_task_update.output.parse(productToolOutput(result))).toMatchObject({
+      taskId: f.thread.id,
+      title: "New title",
+      status: "partial",
+      applied: ["title"],
+      remaining: ["done"],
+      requestId,
+      waitingFor: "approval",
+    });
+    expect((await s.read()).thread).toMatchObject({ title: "New title", doneAt: null });
+  });
+
+  it("keeps the created task if the initial message fails and retries on that task", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture("partial-create");
+    const s = setup(storeFixture, f);
+    const input = opensteer_task_create.input.parse({
+      message: "Start this task",
+      title: "New task",
+    });
+    const call = {
+      caller: s.caller,
+      operationKey: randomUUID(),
+      input: { ...input, create: true as const },
+    };
+    const sends = vi
+      .spyOn(s.threads, "sendInput")
+      .mockRejectedValueOnce(new OpensteerError({ code: "conflict", message: "Not ready" }));
+    const created = await s.product.opensteer_task_delegate(call);
+    expect(opensteer_task_create.output.parse(productToolOutput(created))).toMatchObject({
+      taskId: created.threadId,
+      disposition: "unconfirmed",
+      runId: null,
+      next: expect.stringContaining("Task created"),
+    });
+    const retry = await s.product.opensteer_task_delegate(call);
+    expect(sends).toHaveBeenCalledTimes(2);
+    expect(retry).toMatchObject({
+      threadId: created.threadId,
+      initialMessageId: expect.any(String),
+    });
+    expect(await s.product.opensteer_task_delegate(call)).toMatchObject({
+      threadId: created.threadId,
+      initialMessageId: "initialMessageId" in retry && retry.initialMessageId,
+    });
+  });
+
+  it("keeps the task and does not repeat an initial send whose outcome is unknown", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture("uncertain-create");
+    const s = setup(storeFixture, f);
+    const input = opensteer_task_create.input.parse({ message: "Start this task" });
+    const call = {
+      caller: s.caller,
+      operationKey: randomUUID(),
+      input: { ...input, create: true as const },
+    };
+    const sends = vi
+      .spyOn(s.threads, "sendInput")
+      .mockRejectedValueOnce(new Error("Lost the response"));
+    const first = await s.product.opensteer_task_delegate(call);
+    const retry = await s.product.opensteer_task_delegate(call);
+    expect(retry).toMatchObject({ threadId: first.threadId, disposition: "unconfirmed" });
+    expect(sends).toHaveBeenCalledTimes(1);
+  });
+
+  it("separates unconfirmed stops from interrupted Runs", async ({ storeFixture }) => {
+    const f = await storeFixture.startRunFixture("partial-stop");
+    const s = setup(storeFixture, f);
+    vi.spyOn(s.commands, "stopTask").mockResolvedValueOnce({
+      interruptedRunIds: [f.run.id],
+      unconfirmedRunIds: [f.run.id],
+      wasDuplicate: false,
+      stopRequested: false,
+    });
+    const stopped = await s.product.opensteer_task_interrupt({
+      caller: s.caller,
+      input: {},
+      operationKey: randomUUID(),
+    });
+    expect(stopped).toMatchObject({
+      interruptedRunId: null,
+      unconfirmedRunIds: [f.run.id],
+      next: "Stop is unconfirmed for the listed unconfirmedRunIds. They may still be running. The queue is on hold until it is resumed or the person writes to the task. Held messages then go first. opensteer_task_resume releases the hold.",
+    });
+    expect(stopped).not.toHaveProperty("interruptedRunIds");
+  });
+
+  it("distinguishes withdrawal from replay on the originating task", async ({ storeFixture }) => {
+    const f = await storeFixture.startRunFixture("withdraw-replay");
+    const s = setup(storeFixture, f);
+    const asked = await s.product.ask_person({
+      caller: s.caller,
+      operationKey: randomUUID(),
+      input: ask_person.input.parse({ title: "Decide", questions: [{ question: "Which day?" }] }),
+    });
+    for (const replayed of [false, true]) {
+      const result = await s.product.opensteer_request_withdraw({
+        caller: s.caller,
+        operationKey: randomUUID(),
+        input: { requestId: asked.requestId },
+      });
+      expect(opensteer_request_withdraw.output.parse(productToolOutput(result))).toMatchObject({
+        request: { id: asked.requestId, status: "withdrawn" },
+        replayed,
+      });
+    }
+  });
+
   it("reads configure and lists queue by default on this task and refuses unnamed connection targets", async ({
     storeFixture,
   }) => {
@@ -2250,6 +2387,7 @@ describeStore("shaped agent task tools", (it) => {
       operationKey: randomUUID(),
     });
     expect(queue).toEqual({
+      action: "list",
       paused: false,
       items: [],
       link: formatReferenceLink(f.thread.id, f.thread.title),
@@ -2268,7 +2406,12 @@ describeStore("shaped agent task tools", (it) => {
         input: listing,
         operationKey: randomUUID(),
       }),
-    ).toEqual({ paused: false, items: [], link: formatReferenceLink(f.thread.id, f.thread.title) });
+    ).toEqual({
+      action: "list",
+      paused: false,
+      items: [],
+      link: formatReferenceLink(f.thread.id, f.thread.title),
+    });
     await expect(
       s.product.opensteer_task_queue({
         caller: lower,
@@ -2371,6 +2514,7 @@ describeStore("shaped agent task tools", (it) => {
         }),
       ),
     );
+    if ("requestId" in sent) throw new Error("Unexpected pending message");
     expect(sent.messageId).not.toBeNull();
     const link = formatReferenceLink(sent.messageId!, `Message · ${target.thread.title}`);
     expect(sent.link).toBe(link);
@@ -2384,6 +2528,7 @@ describeStore("shaped agent task tools", (it) => {
         }),
       ),
     );
+    if ("requestId" in queue) throw new Error("Unexpected pending queue");
     expect(queue.items).toContainEqual(
       expect.objectContaining({
         messageId: sent.messageId,
@@ -2579,7 +2724,9 @@ describeStore("shaped agent task tools", (it) => {
         input: opensteer_task_interrupt.input.parse({ taskId: idle.threadId }),
         operationKey: randomUUID(),
       }),
-    ).toEqual({
+    ).toMatchObject({
+      scope: "task-and-delegations",
+      queuePaused: true,
       interruptedRunId: null,
       link: formatReferenceLink(idle.threadId, idle.thread.title),
     });

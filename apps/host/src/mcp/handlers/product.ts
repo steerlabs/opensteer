@@ -10,7 +10,13 @@ import {
   utf8Prefix,
   type ThreadAccessMode,
 } from "@opensteer/core";
-import { agentRequest, commandReceipt, requestResult } from "../request-result.js";
+import {
+  agentRequest,
+  commandReceipt,
+  questionResult,
+  taskChangeReceipt,
+  reachableRequestPage,
+} from "../request-result.js";
 import { readUntilSettled } from "../request-wait.js";
 import { requestPendingGuidance } from "@opensteer/shared/requestGuidance";
 import {
@@ -83,6 +89,7 @@ import {
   isPlaceContentPart,
   zeroSequence,
   OpensteerError,
+  hiddenTarget,
   refused,
   placeContentLabel,
   provisionalThreadTitle,
@@ -173,8 +180,7 @@ interface StandaloneTask {
 
 const unknownEnvironment = "Selected execution environment does not exist";
 const chooseExecutionNext = "See the current choices with opensteer_ai_account_list.";
-const computerUnavailable = () =>
-  new OpensteerError({ code: "not_found", message: "That computer is not available" });
+const computerUnavailable = () => hiddenTarget("That computer is not available", "not_found");
 
 function taskDetail(caller: AgentCaller, thread: Thread) {
   const { folder, groupId, icon, color, listed, ...task } = thread;
@@ -206,6 +212,19 @@ function delegatedAccessMode(
   if (!threadAccessModeAtMost(requested, caller.accessMode))
     throw forbidden("A delegated task's access mode cannot exceed this task's");
   return requested;
+}
+
+// A stopped caller, a revoked grant and a concealed target never get an earlier task snapshot.
+function canReportPartial(error: unknown) {
+  if (error instanceof OpensteerError)
+    return (
+      !["not_found", "forbidden", "unauthorized"].includes(error.code) &&
+      (!error.reason ||
+        ["asks-person", "request-settled", "person-declined", "outcome-unknown"].includes(
+          error.reason,
+        ))
+    );
+  return error instanceof Error && error.name !== "AbortError";
 }
 
 export class ProductToolHandlers {
@@ -435,7 +454,7 @@ export class ProductToolHandlers {
     } else if (
       !(await this.#store.readTask(callerReader(caller), target.taskId, claims.requestedBy))
     )
-      throw new OpensteerError({ code: "not_found", message: "Task not found." });
+      throw hiddenTarget("Task not found.", "not_found");
     return target;
   }
 
@@ -450,7 +469,7 @@ export class ProductToolHandlers {
     );
     if (!admission.wasDuplicate && "tabId" in target)
       await this.#tabs!.authorizeShow(claims, target.tabId);
-    if (admission.wasDuplicate) return { status: "already-requested", connectedDevices: 0 };
+    if (admission.wasDuplicate) return { status: "already-requested" };
     const result = await liveWorkspace(
       this.#store.database,
       this.#realtime,
@@ -478,6 +497,10 @@ export class ProductToolHandlers {
     return {
       connectedDevices,
       status: connectedDevices > 0 ? "sent-unconfirmed" : "no-device-connected",
+      next:
+        connectedDevices > 0
+          ? "Sent. Display is unconfirmed."
+          : "No device is following this task.",
     };
   }
 
@@ -567,13 +590,7 @@ export class ProductToolHandlers {
       requestedBy: caller.userId,
       requiredActor: "requester",
     });
-    return requestResult(
-      created.request,
-      created.request.status === "pending"
-        ? requestPendingGuidance
-        : "The question is closed; continue using the delivered answer.",
-      created.replayed,
-    );
+    return questionResult(created.request, created.replayed, caller.kind === "program");
   }
 
   async opensteer_ai_account_list({ caller, input }: ToolCall<"opensteer_ai_account_list">) {
@@ -665,7 +682,7 @@ export class ProductToolHandlers {
         !parent ||
         (lineageId && (await this.#store.threadOrigins([parent.id])).get(parent.id) !== lineageId)
       )
-        throw forbidden("Parent task is unavailable");
+        throw hiddenTarget("Parent task is unavailable");
     }
     const connectionAuthority = connectionAuthorityForLineage(caller);
     const plugin =
@@ -760,7 +777,7 @@ export class ProductToolHandlers {
       claims.requestedBy,
       lineageOption(caller),
     );
-    if (!thread) throw forbidden("task is unavailable to this user");
+    if (!thread) throw hiddenTarget("task is unavailable to this user");
 
     const connectionAuthority = connectionAuthorityForLineage(caller);
     const recent = await readAgentThreadRecent(this.#store.database, {
@@ -769,7 +786,7 @@ export class ProductToolHandlers {
       runLimit: input.runLimit,
       ...(connectionAuthority ? { connectionAuthority } : {}),
     });
-    if (!recent) throw forbidden("task is unavailable to this user");
+    if (!recent) throw hiddenTarget("task is unavailable to this user");
     const seen = new Set<string>();
     const references = recent.places.flatMap((place) => {
       const key = `${place.runId}:${place.tabId}`;
@@ -803,6 +820,10 @@ export class ProductToolHandlers {
       })),
       recentPlaces,
       ...(pendingRequests.length ? { pendingRequests } : {}),
+      ...(pendingRequests.length < reachedPending.length ||
+      (recent.pendingRequestCount ?? thread.pendingRequests) > recent.pendingRequests.length
+        ? { pendingRequestsTruncated: true }
+        : {}),
     };
     if (input.itemId ? !MessageIdSchema.safeParse(input.itemId).success : input.view === "activity")
       return { ...context, ...(await this.#activity(caller, thread.id, input)) };
@@ -828,17 +849,17 @@ export class ProductToolHandlers {
             : {}),
       });
     } catch (error) {
-      if (input.itemId) throw forbidden("Item is unavailable in this task");
+      if (input.itemId) throw hiddenTarget("Item is unavailable in this task");
       throw error;
     }
-    if (!page) throw forbidden("task is unavailable to this user");
+    if (!page) throw hiddenTarget("task is unavailable to this user");
     const messages = [...(await this.#readableMessages(caller, page.messages))].sort((a, b) =>
       compareSequence(b.sequence, a.sequence),
     );
     const items = boundedThreadItems(
       messages.map((m) => messageItem(m, input.maxCharsPerItem, input.textOffset)),
     );
-    if (input.itemId && !items.length) throw forbidden("Item is unavailable in this task");
+    if (input.itemId && !items.length) throw hiddenTarget("Item is unavailable in this task");
     const hasMore = items.length < messages.length || page.window.hasMore;
     return {
       ...context,
@@ -857,7 +878,7 @@ export class ProductToolHandlers {
       subagentId?: import("@opensteer/core").ExecutionNodeId | undefined;
     },
   ) {
-    const missing = () => forbidden("Subagent is unavailable");
+    const missing = () => hiddenTarget("Subagent is unavailable");
     const node = await reachableNode(
       this.#store.database,
       input.subagentId!,
@@ -905,9 +926,9 @@ export class ProductToolHandlers {
       ...(input.itemId ? { itemId: input.itemId } : {}),
     });
     if (!page)
-      throw forbidden(nodeId ? "Subagent is unavailable" : "task is unavailable to this user");
+      throw hiddenTarget(nodeId ? "Subagent is unavailable" : "task is unavailable to this user");
     if (input.itemId && !page.items.some(({ id }) => id === input.itemId))
-      throw forbidden(
+      throw hiddenTarget(
         nodeId ? "Item is unavailable in this subagent" : "Item is unavailable in this task",
       );
     const machineOf = (item: (typeof page.items)[number]) =>
@@ -965,7 +986,7 @@ export class ProductToolHandlers {
     });
     const items = boundedThreadItems(mapped.map(({ view }) => view));
     if (input.itemId && !items.length)
-      throw forbidden(
+      throw hiddenTarget(
         nodeId ? "Item is unavailable in this subagent" : "Item is unavailable in this task",
       );
     const trimmed = items.length < mapped.length;
@@ -1025,13 +1046,23 @@ export class ProductToolHandlers {
           this.#threads.interrupt(caller, command, door),
         );
       }
-      return { interruptedRunId: runId ?? null, link };
+      return {
+        interruptedRunId: runId ?? null,
+        link,
+        scope: "run" as const,
+        next: runId ? "Stop requested for this Run only." : "No active Run was found.",
+      };
     }
 
     const command = { type: "thread.stop", threadId, idempotencyKey: interruptKey } as const;
-    const { interruptedRunIds, unconfirmedRunIds } = await this.#through(caller, command, (door) =>
+    const {
+      interruptedRunIds: targeted,
+      unconfirmedRunIds,
+      stopRequested,
+    } = await this.#through(caller, command, (door) =>
       this.#threads.stopTask(caller, command, door),
     );
+    const interruptedRunIds = targeted.filter((id) => !unconfirmedRunIds?.includes(id));
     // The task's own Run, never a descendant's: an idle parent's Stop reaches only its children.
     const rootRun = interruptedRunIds.length
       ? await this.#store.database
@@ -1043,6 +1074,19 @@ export class ProductToolHandlers {
       : undefined;
     return {
       interruptedRunId: rootRun?.id ?? null,
+      scope: "task-and-delegations" as const,
+      // A replay describes the original stop, even if someone has since resumed the queue.
+      queuePaused: true,
+      next: [
+        stopRequested ? "A stop was requested. Some Runs may still be ending." : "",
+        unconfirmedRunIds?.length
+          ? "Stop is unconfirmed for the listed unconfirmedRunIds. They may still be running."
+          : "",
+        "The queue is on hold until it is resumed or the person writes to the task. Held messages then go first.",
+        "opensteer_task_resume releases the hold.",
+      ]
+        .filter(Boolean)
+        .join(" "),
       ...(interruptedRunIds.length ? { interruptedRunIds } : {}),
       ...(unconfirmedRunIds ? { unconfirmedRunIds } : {}),
       link,
@@ -1051,12 +1095,39 @@ export class ProductToolHandlers {
 
   async opensteer_task_update({ caller, input, operationKey }: ToolCall<"opensteer_task_update">) {
     if (input.title !== undefined && input.done !== undefined) {
-      await this.opensteer_task_update({
+      const renamed = await this.#updateTask({
         caller,
         input: { taskId: input.taskId, title: input.title },
         operationKey: operationKey + ":title",
       });
+      try {
+        return await this.#updateTask({ caller, input, operationKey });
+      } catch (error) {
+        if (!canReportPartial(error)) throw error;
+        const decision = taskChangeReceipt(error);
+        return {
+          ...renamed,
+          status: "partial" as const,
+          threadId: taskTargetId(caller, input.taskId),
+          applied: ["title"],
+          remaining: ["done"],
+          ...(decision
+            ? {
+                requestId: decision.requestId,
+                requestLink: decision.link,
+                waitingFor: decision.waitingFor,
+                next: "Title saved. Done is pending. " + decision.next,
+              }
+            : {
+                next: "Title saved. Done was not confirmed. Check Done with opensteer_task_read before retrying.",
+              }),
+        };
+      }
     }
+    return this.#updateTask({ caller, input, operationKey });
+  }
+
+  async #updateTask({ caller, input, operationKey }: ToolCall<"opensteer_task_update">) {
     const action: "rename" | "done" | "reopen" =
       input.done === undefined ? "rename" : input.done ? "done" : "reopen";
     const threadId = taskTargetId(caller, input.taskId);
@@ -1092,7 +1163,7 @@ export class ProductToolHandlers {
 
     const write = { ...input, action };
     const target = await this.#store.readTask(callerReader(caller), threadId, caller.userId);
-    if (!target) throw forbidden("task is unavailable");
+    if (!target) throw hiddenTarget("task is unavailable");
     assertMutableTarget(caller, target);
     const command = {
       threadId,
@@ -1144,6 +1215,26 @@ export class ProductToolHandlers {
     };
   }
 
+  // An assignment ID is not a task target field. Check both ends of the
+  // delegation before reading a result or acting on it for a selected grant.
+  async #visibleAssignment(
+    caller: AgentCaller,
+    assignmentId: import("@opensteer/core").AssignmentId,
+  ) {
+    const reader = callerReader(caller);
+    const assignment = await this.#store.getAssignmentForOwner({
+      assignmentId,
+      ownerId: caller.userId,
+      reader,
+    });
+    if (assignment && selectedLineageId(caller)) {
+      for (const id of [assignment.parentThreadId, assignment.workerThreadId]) {
+        if (!(await this.#store.readTask(reader, id, caller.userId, lineageOption(caller))))
+          return null;
+      }
+    }
+    return assignment;
+  }
   async assignmentTargets({
     caller,
     input,
@@ -1160,16 +1251,12 @@ export class ProductToolHandlers {
         caller.userId,
         selectedLineageId(caller),
       );
-      if (!node) throw forbidden("Subagent is unavailable");
+      if (!node) throw hiddenTarget("Subagent is unavailable");
       return [node.threadId];
     }
-    const assignment = await this.#store.getAssignmentForOwner({
-      assignmentId: input.delegationId!,
-      ownerId: caller.userId,
-      reader: callerReader(caller),
-    });
+    const assignment = await this.#visibleAssignment(caller, input.delegationId!);
     // The same refusal as a delegation whose task lies outside the caller's lineage.
-    if (!assignment) throw forbidden("Task is unavailable");
+    if (!assignment) throw hiddenTarget("Task is unavailable");
     return [assignment.workerThreadId];
   }
   async opensteer_delegation_cancel({
@@ -1191,7 +1278,7 @@ export class ProductToolHandlers {
         caller.userId,
         selectedLineageId(caller),
       );
-      if (!node) throw forbidden("Subagent is unavailable");
+      if (!node) throw hiddenTarget("Subagent is unavailable");
       if (node.runId !== claims.runId)
         throw forbidden("Only this Run's agent may stop its subagents");
       await this.#commands.stopNode({
@@ -1206,18 +1293,14 @@ export class ProductToolHandlers {
     }
     if (caller.kind === "connection") requireRun(caller);
 
-    const assignment = await this.#store.getAssignmentForOwner({
-      assignmentId: input.delegationId!,
-      ownerId: caller.userId,
-      reader: callerReader(caller),
-    });
-    if (!assignment) throw forbidden("delegation is unavailable");
+    const assignment = await this.#visibleAssignment(caller, input.delegationId!);
+    if (!assignment) throw hiddenTarget("delegation is unavailable");
     const target = await this.#store.readTask(
       callerReader(caller),
       assignment.workerThreadId,
       caller.userId,
     );
-    if (!target) throw forbidden("task is unavailable");
+    if (!target) throw hiddenTarget("task is unavailable");
     assertMutableTarget(caller, target);
     const cancelled = await this.#commands.cancelAssignment({
       assignmentId: input.delegationId!,
@@ -1232,7 +1315,10 @@ export class ProductToolHandlers {
         : {}),
       idempotencyKey: idempotencyKey(caller, requestId, "assignment.cancel"),
     });
-    return this.#task(caller, cancelled.assignment);
+    const task = await this.#task(caller, cancelled.assignment);
+    return assignment.status !== "open"
+      ? { ...task, next: "The delegation had already settled." }
+      : task;
   }
 
   async #task(caller: AgentCaller, summary: AssignmentSummary) {
@@ -1243,7 +1329,7 @@ export class ProductToolHandlers {
       reader: callerReader(caller),
       ...(connectionAuthority ? { connectionAuthority } : {}),
     });
-    if (!assignment) throw forbidden("delegation is unavailable");
+    if (!assignment) throw hiddenTarget("delegation is unavailable");
     return taskItem(
       assignment.pendingRequests === undefined
         ? summary
@@ -1255,19 +1341,15 @@ export class ProductToolHandlers {
     );
   }
   async opensteer_delegation_status({ caller, input }: ToolCall<"opensteer_delegation_status">) {
-    const assignment = await this.#store.getAssignmentForOwner({
-      assignmentId: input.delegationId,
-      ownerId: caller.userId,
-      reader: callerReader(caller),
-    });
+    const assignment = await this.#visibleAssignment(caller, input.delegationId);
     // One refusal for a missing delegation and one outside the caller's lineage.
-    if (!assignment) throw forbidden("Task is unavailable");
+    if (!assignment) throw hiddenTarget("Task is unavailable");
     const worker = await this.#store.readTask(
       callerReader(caller),
       assignment.workerThreadId,
       caller.userId,
     );
-    if (!worker) throw forbidden("Task is unavailable");
+    if (!worker) throw hiddenTarget("Task is unavailable");
 
     const connectionAuthority = connectionAuthorityForLineage(caller);
     const read = await readAssignmentResult(this.#store.database, {
@@ -1289,13 +1371,12 @@ export class ProductToolHandlers {
     door: CommandAuthority,
   ): Promise<{ readonly type: "request.respond" }> {
     if (caller.kind === "connection") requireRun(caller);
-    const { request } = await readAgentRequest(
-      this.#store.database,
-      threadCallerAuthority(caller),
-      command.requestId,
-    );
+    const { request } = await this.#visibleRequest(caller, command.requestId);
     if (!requestIsAgentAnswerable(request))
-      throw forbidden("This Request needs the person to answer");
+      throw forbidden(
+        "Only the person may answer this Request.",
+        "Read its status with opensteer_request_read.",
+      );
     if (!this.#requestResponseVault) throw conflict("Request answers are unavailable on this Host");
     const threadId = request.originatingThreadId;
     if (!request.originatingRunId || !threadId) throw conflict("This Request has no waiting Run");
@@ -1363,22 +1444,15 @@ export class ProductToolHandlers {
         ),
       };
       await this.#through(caller, respond, (door) => this.answerRequest(caller, respond, door));
-      const request = await this.#store.requests.get(respond.requestId);
-      return { request: agentRequest(request!, "full") };
+      const { request, revision } = await this.#visibleRequest(caller, respond.requestId);
+      return { request: { ...agentRequest(request, "full"), revision }, next: "Answer recorded." };
     }
     if (input.action === "read") {
       const id = input.requestId!;
       const readCurrent = async () => {
         if (liveCaller) caller = await liveCaller();
         else await checkLive?.();
-        const current = await readAgentRequest(
-          this.#store.database,
-          threadCallerAuthority(caller),
-          id,
-        );
-        if (!(await this.#reaches(caller, current.request)))
-          throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
-        return current;
+        return this.#visibleRequest(caller, id);
       };
       let checkedReceipt = false;
       const { request, revision } = await readUntilSettled({
@@ -1404,6 +1478,10 @@ export class ProductToolHandlers {
           request.status === "pending" ||
           Boolean(request.command && commandAgentStatus(request) === "approved-running"),
       });
+      const waiting =
+        request.status === "pending" ||
+        Boolean(request.command && commandAgentStatus(request) === "approved-running");
+      let deliveredHere: boolean | undefined;
       // Only a wait by the original Run can take delivery instead of its
       // continuation. Plain reads, observers and answers with files never do.
       if (
@@ -1419,6 +1497,7 @@ export class ProductToolHandlers {
         // A refused claim doesn't invalidate an otherwise authorized read.
         const delivery = await this.#store.requests.markToolDelivered(request.id, caller.claims);
         if (delivery === "refused") await checkLive?.();
+        deliveredHere = delivery === "delivered";
       }
       const own =
         caller.kind === "connection"
@@ -1428,6 +1507,18 @@ export class ProductToolHandlers {
               (caller.agentConnection?.agentConnectionId ?? null);
       const receipt = own && request.command ? commandReceipt(request) : undefined;
       return {
+        ...(input.waitMs ? { timedOut: waiting } : {}),
+        ...(deliveredHere === undefined ? {} : { deliveredHere }),
+        ...(waiting
+          ? {
+              next:
+                request.status !== "pending"
+                  ? "Approved. Execution is still running. Use waitMs on this Request to wait for the outcome."
+                  : requestIsAgentAnswerable(request)
+                    ? "The engine is waiting for an answer."
+                    : "The Request awaits the person in Opensteer. Use waitMs on this Request to wait.",
+            }
+          : {}),
         request: {
           ...agentRequest(request, "full"),
           ...(receipt?.status === "answered" ? { outcome: receipt.outcome } : {}),
@@ -1446,28 +1537,31 @@ export class ProductToolHandlers {
         caller.userId,
         lineageOption(caller),
       );
-      if (!target) throw forbidden("Task is unavailable");
+      if (!target) throw hiddenTarget("Task is unavailable");
     }
-    const page = await this.#store.requests.agentPage({
-      ownerId: caller.userId,
-      reader,
-      scope,
-      scopeId: caller.kind === "connection" ? caller.key : callerThread(caller).id,
-      ...(connectionAuthority ? { connectionAuthority } : {}),
-      ...(input.taskId ? { originatingThreadId: input.taskId } : {}),
-      ...(input.status ? { status: input.status } : {}),
-      ...(input.cursor ? { before: input.cursor } : {}),
-      limit: input.limit,
-    });
-    const reached: Request[] = [];
-    for (const request of page.requests)
-      if (await this.#reaches(caller, request)) reached.push(request);
+    const page = await reachableRequestPage(
+      (before, limit) =>
+        this.#store.requests.agentPage({
+          ownerId: caller.userId,
+          reader,
+          scope,
+          scopeId: caller.kind === "connection" ? caller.key : callerThread(caller).id,
+          ...(connectionAuthority ? { connectionAuthority } : {}),
+          ...(input.taskId ? { originatingThreadId: input.taskId } : {}),
+          ...(input.status ? { status: input.status } : {}),
+          ...(before ? { before } : {}),
+          limit,
+        }),
+      callerLineage(caller) ? (request) => this.#reaches(caller, request) : undefined,
+      input.cursor,
+      input.limit,
+    );
     // A plugin's own asks come from its connection, in no task: it reads them as its own.
     const pluginConnectionId =
       caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin"
         ? caller.connectionId
         : undefined;
-    const projected = reached.map((request) => ({
+    const projected = page.requests.map((request) => ({
       ...agentRequest(request, "list"),
       ...(pluginConnectionId && request.originatingConnectionId === pluginConnectionId
         ? { connectionId: pluginConnectionId }
@@ -1476,7 +1570,10 @@ export class ProductToolHandlers {
     return {
       requests: projected,
       window: {
-        ...page.window,
+        itemCount: projected.length,
+        hasMore: page.nextBefore !== null,
+        nextBefore: page.nextBefore,
+        ...("totalItems" in page ? { totalItems: page.totalItems } : {}),
         byteCount: Buffer.byteLength(JSON.stringify(productToolOutput(projected)), "utf8"),
       },
     };
@@ -1494,16 +1591,41 @@ export class ProductToolHandlers {
       : false;
   }
 
+  async #visibleRequest(caller: AgentCaller, id: Request["id"]) {
+    try {
+      const current = await readAgentRequest(
+        this.#store.database,
+        threadCallerAuthority(caller),
+        id,
+      );
+      if (await this.#reaches(caller, current.request)) return current;
+    } catch (error) {
+      if (
+        !callerLineage(caller) ||
+        !(error instanceof OpensteerError) ||
+        (error.code !== "forbidden" && error.code !== "not_found") ||
+        error.reason
+      )
+        throw error;
+    }
+    throw hiddenTarget(commandNotFoundMessage, "not_found");
+  }
+
   async opensteer_request_withdraw({ caller, input }: ToolCall<"opensteer_request_withdraw">) {
     if (caller.kind === "connection") requireRun(caller);
     const claims = callerContext(caller);
 
+    if (callerLineage(caller)) await this.#visibleRequest(caller, input.requestId);
     const withdrawn = await this.#store.requests.withdraw({
       requestId: input.requestId,
       threadId: claims.threadId,
       withdrawnBy: claims.requestedBy,
     });
-    return { request: agentRequest(withdrawn.request, "full") };
+    return {
+      request: agentRequest(withdrawn.request, "full"),
+      replayed: withdrawn.replayed,
+      next: withdrawn.replayed ? "Already withdrawn." : "Request withdrawn.",
+    };
   }
 
   /**
@@ -1554,7 +1676,7 @@ export class ProductToolHandlers {
     const existingThread = input.taskId
       ? await this.#store.readTask(callerReader(caller), input.taskId, claims.requestedBy)
       : null;
-    if (input.taskId && !existingThread) throw forbidden("Target task is unavailable");
+    if (input.taskId && !existingThread) throw hiddenTarget("Target task is unavailable");
     if (existingThread) {
       assertMutableTarget(caller, existingThread);
       if (existingThread.purpose !== "task" || existingThread.id === currentThread.id) {
@@ -1639,7 +1761,7 @@ export class ProductToolHandlers {
       throw new OpensteerError({
         code: "conflict",
         message: "The idempotency key was already used for a different command",
-        next: "Call again with a new operationKey.",
+        next: "Use a new operationKey only for a distinct creation.",
       });
     const { expectedHarnessRevision } = requested;
     return {
@@ -1765,15 +1887,28 @@ export class ProductToolHandlers {
   }
   async opensteer_task_delegate(call: DelegationCall) {
     const task = await this.#delegate(call);
-    if (call.input.mode !== "wait") return task;
-    const wait = await this.opensteer_task_wait({
-      ...call,
-      input: {
-        ...(task.assignmentId ? { delegationId: task.assignmentId } : { taskId: task.threadId }),
-        timeoutMs: call.input.timeoutMs,
-      },
-    });
-    return { ...(wait.task ?? task), wait };
+    if (
+      call.input.mode !== "wait" ||
+      ("disposition" in task &&
+        (task.disposition === "unconfirmed" || task.disposition === "cancelled"))
+    )
+      return task;
+    try {
+      const wait = await this.opensteer_task_wait({
+        ...call,
+        input: {
+          ...(task.assignmentId ? { delegationId: task.assignmentId } : { taskId: task.threadId }),
+          timeoutMs: call.input.timeoutMs,
+        },
+      });
+      return { ...task, ...wait.task, wait };
+    } catch (error) {
+      if (!canReportPartial(error)) throw error;
+      return {
+        ...task,
+        next: "The task was accepted, but the wait failed. Check its status with opensteer_task_read and taskId.",
+      };
+    }
   }
   async #delegate(call: DelegationCall) {
     const { caller, operationKey } = call;
@@ -1786,8 +1921,9 @@ export class ProductToolHandlers {
         input.create ? "opensteer_task_create" : "opensteer_task_delegate",
       );
       // The receipt first: a retry keeps the task and placement it already has.
+      const prior = await this.#priorStandaloneTask(caller, input, operationKey);
       const { thread: created, expectedHarnessRevision } =
-        (await this.#priorStandaloneTask(caller, input, operationKey)) ??
+        prior ??
         (caller.kind === "connection"
           ? await this.#createConnectionTask(caller, input, requestId, call)
           : await this.#createRunStandaloneTask(call, requestId));
@@ -1823,22 +1959,64 @@ export class ProductToolHandlers {
         );
       // A shared wake can release several retries at once. Admit the opening
       // message once, then let followers validate the committed receipt.
-      const delivered = this.#managedMain(caller, input, created.environmentId)
-        ? await this.#commands.withInputAdmission(caller.userId, seedKey, send)
-        : await send();
+      let delivered: Awaited<ReturnType<typeof send>> | undefined;
+      let decision;
+      try {
+        delivered = this.#managedMain(caller, input, created.environmentId)
+          ? await this.#commands.withInputAdmission(caller.userId, seedKey, send)
+          : await send();
+      } catch (error) {
+        if (
+          // A chat bridge marks the incoming message delivered on success. Keep its retry path.
+          (caller.kind === "connection" && caller.chat) ||
+          !canReportPartial(error) ||
+          (prior && error instanceof OpensteerError && error.code === "conflict" && !error.reason)
+        )
+          throw error;
+        decision = taskChangeReceipt(error);
+      }
       const connectionAuthority = connectionAuthorityForLineage(caller);
-      const thread = (await this.#store.readTask(
-        callerReader(caller),
-        created.id,
-        caller.userId,
-        connectionAuthority ? { connectionAuthority } : undefined,
-      ))!;
+      const thread = await this.#store
+        .readTask(
+          callerReader(caller),
+          created.id,
+          caller.userId,
+          connectionAuthority ? { connectionAuthority } : undefined,
+        )
+        .catch((error: unknown) => {
+          // A personal creation receipt remains usable if a subsequent refresh fails.
+          // Never substitute an unscoped pending count under a connection's grant.
+          if (connectionAuthority || !canReportPartial(error)) throw error;
+          return created;
+        });
+      if (!thread) throw hiddenTarget("Task is unavailable");
       return {
+        ...(delivered
+          ? {
+              initialMessageId: delivered.message.id,
+              disposition: delivered.disposition,
+              ...(delivered.disposition === "cancelled"
+                ? { next: "Task created. The initial message was cancelled and will not run." }
+                : {}),
+            }
+          : {
+              disposition: "unconfirmed" as const,
+              ...(decision
+                ? {
+                    requestId: decision.requestId,
+                    requestLink: decision.link,
+                    waitingFor: decision.waitingFor,
+                    next: "Task created. The initial message is pending. " + decision.next,
+                  }
+                : {
+                    next: "Task created. Initial message delivery is unconfirmed. Check the task before creating another. Reuse the original operationKey for a retry.",
+                  }),
+            }),
         assignmentId: null,
         link: formatReferenceLink(thread.id, thread.title),
         threadId: thread.id,
-        runId: delivered.run?.id ?? null,
-        runStatus: delivered.run?.status ?? null,
+        runId: delivered?.run?.id ?? null,
+        runStatus: delivered?.run?.status ?? null,
         status: "open" as const,
         title: thread.title,
         objective: null,
@@ -2063,7 +2241,9 @@ export class ProductToolHandlers {
         result.status === "pending"
           ? requestPendingGuidance
           : result.status === "fulfilled"
-            ? "Check computer access and continue the task."
+            ? ask.access === "files"
+              ? "Files and Commands share this access switch. macOS Full Disk Access is separate."
+              : `${ask.access} access is on. Device and app permissions can still apply.`
             : "The request is closed. Continue without this access.",
     };
   }
@@ -2110,7 +2290,7 @@ export class ProductToolHandlers {
         request.status === "pending"
           ? requestPendingGuidance
           : request.status === "fulfilled"
-            ? "Full Disk Access is on. Continue the task."
+            ? "macOS Full Disk Access is on. The Opensteer Files and Commands switch is separate."
             : "The request is closed. Continue without this access.",
     };
   }
@@ -2146,7 +2326,9 @@ export class ProductToolHandlers {
         result.status === "pending"
           ? requestPendingGuidance
           : result.status === "fulfilled"
-            ? "Use tab_open with the approved profile."
+            ? result.profile
+              ? `The person chose browser profile ${result.profile.id}. Use tab_open with that profileId.`
+              : "Profile access was approved. Check available profiles with browser_profile_list."
             : "The request is closed. Continue without this profile.",
     };
   }
@@ -2158,7 +2340,7 @@ export class ProductToolHandlers {
     if (destination === anchor?.id && caller.kind === "run")
       throw badRequest("An agent cannot message its own active task");
     const thread = await this.#store.readTask(callerReader(caller), destination, caller.userId);
-    if (!thread) throw forbidden("task is unavailable to this user");
+    if (!thread) throw hiddenTarget("task is unavailable to this user");
     if (caller.kind !== "connection" || input.delivery !== "queue")
       assertMutableTarget(caller, thread);
     try {
@@ -2198,6 +2380,7 @@ export class ProductToolHandlers {
           ),
       );
       return {
+        ...(delivered.disposition === "pending" ? { paused: thread.inputQueuePaused } : {}),
         assignmentId: delivered.input.assignmentId,
         link: formatReferenceLink(delivered.message.id, `Message · ${thread.title}`),
         disposition: delivered.disposition,
@@ -2306,6 +2489,7 @@ export class ProductToolHandlers {
           ).thread
         : target;
     return {
+      next: "Saved for the next turn. The current turn keeps its model.",
       providerSessionId: thread.providerSessionId,
       link: formatReferenceLink(thread.id, thread.title),
       threadId: thread.id,
@@ -2324,7 +2508,8 @@ export class ProductToolHandlers {
     };
   }) {
     const target = await this.#reachableThread(caller, input.taskId);
-    if (input.action === "list") return this.#queue(caller, target);
+    if (input.action === "list")
+      return { action: input.action, ...(await this.#queue(caller, target)) };
     await this.#threads.assertTarget(caller, target.id);
     const command = {
       threadId: target.id,
@@ -2372,7 +2557,19 @@ export class ProductToolHandlers {
         break;
       }
     }
-    return this.#queue(caller, target);
+    return {
+      action: input.action,
+      ...(input.messageId ? { affectedMessageId: input.messageId } : {}),
+      ...(input.action === "resume"
+        ? {
+            wasPaused: target.inputQueuePaused,
+            next: target.inputQueuePaused
+              ? "The hold was released. A new turn has not been confirmed."
+              : "The queue was already unpaused.",
+          }
+        : {}),
+      ...(await this.#queue(caller, target)),
+    };
   }
   async #queue(caller: AgentCaller, thread: Thread) {
     const queue = await this.#store.getThreadInputQueue({
@@ -2417,14 +2614,8 @@ export class ProductToolHandlers {
     const authority = caller.kind === "connection" ? threadCallerAuthority(caller) : undefined;
     const connectionAuthority = connectionAuthorityForLineage(caller);
     const assignmentId = input.delegationId ?? (input.afterMessageId ? undefined : own);
-    const assignment = assignmentId
-      ? await this.#store.getAssignmentForOwner({
-          assignmentId,
-          ownerId: caller.userId,
-          reader: callerReader(caller),
-        })
-      : null;
-    if (assignmentId && !assignment) throw forbidden("delegation is unavailable");
+    const assignment = assignmentId ? await this.#visibleAssignment(caller, assignmentId) : null;
+    if (assignmentId && !assignment) throw hiddenTarget("delegation is unavailable");
     const threadId = assignment?.workerThreadId ?? input.taskId!;
     await this.#assertWaitTarget(caller, threadId);
     // Watching its own task's messages holds that task's return too: it reads the result at the end.
@@ -2463,7 +2654,7 @@ export class ProductToolHandlers {
               threadId,
               caller.userId,
             );
-            if (!thread) throw forbidden("task is unavailable");
+            if (!thread) throw hiddenTarget("task is unavailable");
 
             await this.#assertWaitTarget(caller, threadId);
             await withDatabaseTransaction(this.#store.database, (tx) =>
@@ -2487,7 +2678,7 @@ export class ProductToolHandlers {
                   reader: callerReader(caller),
                 })
               : null;
-            if (assignment && !task) throw forbidden("delegation is unavailable");
+            if (assignment && !task) throw hiddenTarget("delegation is unavailable");
             const connection =
               caller.kind === "connection"
                 ? await this.#store.database
@@ -2527,7 +2718,7 @@ export class ProductToolHandlers {
         );
       await call.checkLive?.();
       const target = await this.#store.readTask(callerReader(caller), threadId, caller.userId);
-      if (!target) throw forbidden("task is unavailable");
+      if (!target) throw hiddenTarget("task is unavailable");
 
       await withDatabaseTransaction(this.#store.database, (tx) =>
         assertThreadCaller(tx, threadCallerAuthority(caller), { threadId, readOnly: true }),
@@ -2579,6 +2770,16 @@ export class ProductToolHandlers {
             }
           : {}),
         items,
+        ...(items.length ? { afterMessageId: items.at(-1)!.itemId } : {}),
+        ...(result.pendingRequest
+          ? {
+              next: "A Request is pending in Opensteer. Read it with opensteer_request_read using pendingRequest.id.",
+            }
+          : result.status === "timed_out"
+            ? { next: "The wait timed out. It did not stop the work." }
+            : assignment && task
+              ? { next: "The delegated reply, when collected here, is in task.result." }
+              : {}),
         hasMore: result.hasMore === true || items.length < result.messages.length,
       };
     } finally {
@@ -2639,7 +2840,7 @@ export class ProductToolHandlers {
       taskTargetId(caller, threadId),
       caller.userId,
     );
-    if (!thread) throw forbidden("task is unavailable");
+    if (!thread) throw hiddenTarget("task is unavailable");
 
     return thread;
   }

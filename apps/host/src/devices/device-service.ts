@@ -15,7 +15,7 @@ import {
   DeviceIntegrationConnectionReaderSchema,
   type IntegrationConnectionSummary as LegacyIntegrationConnectionSummary,
 } from "@opensteer/integration-core";
-import { isPhoneDisplayDefinitionId, type DeviceId } from "@opensteer/core";
+import { hiddenTarget, isPhoneDisplayDefinitionId, type DeviceId } from "@opensteer/core";
 import {
   AndroidPhoneNavigationSchema,
   PhoneDisplayActionTypeSchema,
@@ -311,10 +311,7 @@ function computerOwner(caller: ComputerCaller): UserId {
 
 /** What a target that is not this session's reads as: nothing about whether it exists. */
 function notThisAgentsTarget(): never {
-  throw refused(
-    "not_found",
-    "No app or phone screen shared with this agent matches. Call discover for what you can use.",
-  );
+  throw hiddenTarget("No shared app or phone screen matches.", "not_found");
 }
 
 const computerObservations = new Set([
@@ -2163,8 +2160,8 @@ export class DeviceService {
         );
       if (request.operation === "tab")
         throw refused(
-          "not_found",
-          "Use target for the shared app or phone (app() or phone()). See help().",
+          "forbidden",
+          "This script is limited to the selected app or phone. tab() is unavailable.",
         );
       if (
         request.operation !== "apps" &&
@@ -2180,7 +2177,7 @@ export class DeviceService {
         !caller.run ||
         caller.run.aud !== "opensteer-run-tools"
       )
-        throw refused("not_found", "This tab is unavailable.");
+        throw hiddenTarget("This tab is unavailable.", "not_found");
       const claims: RunToolScope = { ...caller.run, aud: "opensteer-run-tools" };
       let facts: ReturnType<DeviceService["computerAccess"]> | undefined;
       const computerAccess = () =>

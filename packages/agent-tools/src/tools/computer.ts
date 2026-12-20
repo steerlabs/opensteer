@@ -41,18 +41,22 @@ export const computer_list = defineAgentTool({
         asleep: z.boolean().optional(),
         facts: DeviceFactsSchema.nullable().optional(),
         live: LiveMachineFactsSchema.optional(),
-        hosting: z.boolean(),
+        visibility: z.literal("limited").optional(),
+        agentsMayUse: z.boolean().optional(),
+        hosting: z.boolean().optional(),
         canRunTasks: z.boolean(),
         temporary: z.literal(true).optional(),
-        capabilities: z.array(z.string()),
+        capabilities: z.array(z.string()).optional(),
         revoked: z.boolean(),
-        access: z.object({
-          browser: accessState,
-          apps: accessState,
-          files: accessState,
-          agents: accessState.optional(),
-        }),
-        sessions: z.array(z.object({ id: z.string() })),
+        access: z
+          .object({
+            browser: accessState,
+            apps: accessState,
+            files: accessState,
+            agents: accessState.optional(),
+          })
+          .optional(),
+        sessions: z.array(z.object({ id: z.string() })).optional(),
         phoneDisplay: PhoneDisplaySchema.optional(),
       }),
     ),
@@ -67,6 +71,14 @@ export const computer_use = defineAgentTool({
   title: "Operate desktop apps and phones",
   description:
     "Run JavaScript to operate approved desktop app windows (Mac, Windows, Linux) and phone screens (Android Agent Phones and Mac-driven iPhones); variables and handles last for this Run attempt. tab(tabId), using an ID from tab_list or tab_open, binds that exact window or phone. apps() and phones() list visible targets with either access (read/read-write) or blocked {code,message,next}; app(query) and phone(query) match name, id or computerId and ask the person automatically where access is set to Ask first. Bound handles report tabId. Observe before using screenshot coordinates or element indices. Await calls and print() results; execution has a 100 second deadline. Read opensteer:computer-use for the window and phone API. After an outcome-unknown action, observe before repeating it. In Supervised and Auto-accept edits the person reviews changes once per script on one app or phone. To use a pending answer, repeat the exact call with its Request ID as operationKey. Connected agents: name one app or phone screen shared with you by computerId and app (omit app for a phone screen); the script reaches only that one, and tab() is not available. Use at most 20,000 characters. Set readOnly: true to observe without approval.",
+  advertisedInputSchema: z.toJSONSchema(
+    z.strictObject({
+      code: z.string().min(1).max(65536),
+      reason: scriptInput.reason,
+      operationKey: scriptInput.operationKey,
+    }),
+    { io: "input" },
+  ),
   input: z.strictObject({
     code: z.string().min(1).max(65536),
     computerId: DeviceIdSchema.optional().describe(
@@ -92,20 +104,27 @@ export const computer_use = defineAgentTool({
   destructive: true,
 });
 
-export const ComputerAppsInputSchema = z.strictObject({
-  computerId: DeviceIdSchema.optional().describe(
-    "computerId from this listing or computer_list; omit to list Macs and phone screens.",
-  ),
-  query: z.string().trim().max(240).default("").describe("Filters a computer's installed apps."),
-  limit: z.number().int().min(1).max(50).default(20),
-  cursor: z
-    .string()
-    .regex(/^\d{1,5}$/u)
-    .transform(Number)
-    .pipe(z.number().int().max(10_000))
-    .optional()
-    .describe("nextCursor from the previous page."),
-});
+export const ComputerAppsInputSchema = z
+  .strictObject({
+    computerId: DeviceIdSchema.optional().describe(
+      "Omit for an overview. Required for query, limit and cursor.",
+    ),
+    query: z.string().trim().max(240).optional().describe("Filters a computer's installed apps."),
+    limit: z.number().int().min(1).max(50).optional().describe("Defaults to 20."),
+    cursor: z
+      .string()
+      .regex(/^\d{1,5}$/u)
+      .transform(Number)
+      .pipe(z.number().int().max(10_000))
+      .optional()
+      .describe("nextCursor from the previous page."),
+  })
+  .refine(
+    ({ computerId, query, limit, cursor }) =>
+      computerId !== undefined ||
+      (query === undefined && limit === undefined && cursor === undefined),
+    "query, limit and cursor require computerId.",
+  );
 export const computer_apps = defineAgentTool({
   name: "computer_apps",
   title: "List desktop apps and phones",

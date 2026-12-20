@@ -309,8 +309,8 @@ describe("Product tool handlers", () => {
         kind: type === "saved_login_request" ? "browser.password-sign-in" : "browser.sign-in",
         next:
           type === "saved_login_request"
-            ? "No saved login was released. Continue without it and report the reason."
-            : "No cookies were copied. Continue without them and report the reason.",
+            ? "No saved login was released."
+            : "No cookies were copied.",
         status: "blocked",
         site: result.site,
         reason: result.reason,
@@ -820,7 +820,7 @@ describe("Product tool handlers", () => {
     it("answers for a computer the task can't reach as for one that does not exist", async () => {
       const { ask, open, permission } = makeAsk();
       const refusal = await ask(createId("runner")).catch((error: unknown) => error);
-      expect(refusal).toMatchObject({ blocked: { code: "not_found" } });
+      expect(refusal).toMatchObject({ code: "not_found", reason: "target-unavailable" });
       expect(String(refusal)).not.toContain(reached);
       expect(permission).not.toHaveBeenCalled();
       expect(open).not.toHaveBeenCalled();

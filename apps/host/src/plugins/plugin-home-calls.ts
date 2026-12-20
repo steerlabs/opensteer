@@ -6,7 +6,7 @@
  * invocation's own authority.
  */
 import { createHash } from "node:crypto";
-import { OpensteerError, type UserId } from "@opensteer/core";
+import { hiddenTargetMessage, OpensteerError, type UserId } from "@opensteer/core";
 import { PluginAgentStore, PluginStore, type OpensteerStore } from "@opensteer/database";
 import type { HomeCallInput, HomeCallResult } from "./engine-protocol.js";
 import type { EngineProcess } from "./engine-process.js";
@@ -24,11 +24,10 @@ export interface PluginHomeCallsOptions {
   readonly engineProcess: () => EngineProcess | null;
 }
 
-const unavailableMessage = "That item is unavailable.";
 const refused = (): HomeCallResult => ({
   ok: false,
   code: "not_found",
-  message: unavailableMessage,
+  message: hiddenTargetMessage,
 });
 
 /**
@@ -51,6 +50,11 @@ export function homeOperationKey(
 
 /** A Home refusal as the plugin's code reads it, the same whether it was thrown or returned. */
 function failure(error: unknown): HomeCallResult {
+  if (
+    error instanceof OpensteerError &&
+    (error.reason === "target-unavailable" || error.code === "not_found")
+  )
+    return refused();
   if (error instanceof OpensteerError)
     return {
       ok: false,

@@ -17,6 +17,7 @@ import {
   AssignmentIdSchema,
   AssignmentStatusSchema,
   BrowserProfileIdSchema,
+  DeviceIdSchema,
   DelegationModelChoiceSchema,
   ExecutionNodeViewSchema,
   HarnessIdSchema,
@@ -26,6 +27,7 @@ import {
   QuietTaskDaysSchema,
   TaskGroupViewSchema,
   IdleCompactionPolicyViewSchema,
+  UsageLimitRecoveryPolicyViewSchema,
   ModelIdSchema,
   ModelProviderIdSchema,
   ModelSelectionSchema,
@@ -40,7 +42,6 @@ import {
   MessageAuthorViewSchema,
   TriggerIdSchema,
   RunSchema,
-  RunnerIdSchema,
   TaskWorkSchema,
   ThreadDoneBySchema,
   ThreadIdSchema,
@@ -99,7 +100,7 @@ const AiAccountModelLimitsSchema = z.object({
 });
 const AiAccountSchema = z.object({
   aiAccountId: HarnessInstanceIdSchema,
-  computerId: RunnerIdSchema,
+  computerId: DeviceIdSchema.optional(),
   name: z.string().min(1).max(120),
   engine: HarnessIdSchema,
   enabled: z.boolean(),
@@ -122,6 +123,7 @@ export const AiAccountListOutputSchema = z.object({
     .max(64)
     .refine((rows) => rows.reduce((count, row) => count + row.models.length, 0) <= 40),
   nextCursor: z.string().min(1).max(2_048).optional(),
+  cursorKind: z.enum(["accounts", "models"]).optional(),
   delegationDefault: z
     .object({ aiAccountId: HarnessInstanceIdSchema, model: AiAccountModelChoiceSchema })
     .optional(),
@@ -150,6 +152,7 @@ export const DefaultsReadOutputSchema = DefaultsOutputSchema.extend({
   /** In the order they stand in the person's list, top first. */
   taskGroups: z.array(TaskGroupViewSchema.omit({ orderKey: true, pinned: true })),
   idleCompactionPolicy: IdleCompactionPolicyViewSchema,
+  usageLimitRecovery: UsageLimitRecoveryPolicyViewSchema,
   /** Null until the person sets one in Settings → Account. */
   ownerName: PersonNameSchema.nullable(),
   ownerNameVersion: z.string().nullable(),
@@ -231,6 +234,8 @@ export const TaskSchema = z.object({
   status: AssignmentStatusSchema,
   title: z.string(),
   objective: z.string().nullable(),
+  delivery: z.enum(["pending", "returned-here", "inbox-claimed"]).optional(),
+  next: z.string().optional(),
   result: z.string().nullable(),
   pendingRequests: task.pendingRequests,
   parentTaskId: ThreadIdSchema.nullable(),
@@ -238,6 +243,7 @@ export const TaskSchema = z.object({
   finishedAt: z.string().nullable(),
 });
 export const ThreadMessageOutputSchema = z.object({
+  paused: z.boolean().optional(),
   link: AgentLinkSchema.optional(),
   delegationId: AssignmentIdSchema.nullable(),
   disposition: z.enum(["cancelled", "pending", "steering", "run-queued", "skipped"]),
@@ -246,12 +252,32 @@ export const ThreadMessageOutputSchema = z.object({
   runId: RunSchema.shape.id.nullable(),
 });
 export const ThreadInterruptOutputSchema = z.object({
+  scope: z.enum(["run", "task-and-delegations"]).optional(),
+  queuePaused: z.boolean().optional(),
+  next: z.string().optional(),
   link: AgentLinkSchema.optional(),
   interruptedRunId: RunSchema.shape.id.nullable(),
   interruptedRunIds: z.array(RunSchema.shape.id).optional(),
   unconfirmedRunIds: z.array(RunSchema.shape.id).optional(),
 });
+export const TaskDecisionSchema = z.object({
+  status: z.literal("pending"),
+  requestId: RequestIdSchema,
+  link: AgentLinkSchema,
+  waitingFor: z.enum(["approval", "person-action"]),
+  next: z.string(),
+});
+export const TaskDecisionFields = {
+  requestId: RequestIdSchema.optional(),
+  requestLink: AgentLinkSchema.optional(),
+  waitingFor: z.enum(["approval", "person-action"]).optional(),
+};
 export const ThreadUpdateOutputSchema = z.object({
+  taskId: ThreadIdSchema.optional(),
+  status: z.literal("partial").optional(),
+  next: z.string().optional(),
+  applied: z.array(z.enum(["title", "done"])).optional(),
+  remaining: z.array(z.enum(["title", "done"])).optional(),
   link: AgentLinkSchema.optional(),
   title: task.title,
   doneAt: task.doneAt,
@@ -278,7 +304,8 @@ export const PersonMessageOutputSchema = z.object({
 export const PersonShowOutputSchema = z.object({
   status: z.enum([...WorkspaceStatusSchema.options, "no-device-connected", "already-requested"]),
   view: WorkspaceSnapshotSchema.optional(),
-  connectedDevices: z.number().int().nonnegative(),
+  connectedDevices: z.number().int().nonnegative().optional(),
+  next: z.string().optional(),
 });
 const [humanAuthor, agentAuthor, triggerAuthor, watchAuthor, platformAuthor, connectionAuthor] =
   MessageAuthorViewSchema.options;
@@ -324,7 +351,8 @@ export const RequestOutputSchema = z.object({
   // A command Request reads its value-free status, as every agent surface does.
   status: z.union([RequestStatusSchema, CommandAgentStatusSchema]),
   type: z.string().optional(),
-  waitingFor: z.enum(["approval", "person-action"]).optional(),
+  waitingFor: z.enum(["approval", "person-action", "answer", "execution"]).optional(),
+  profile: z.object({ id: BrowserProfileIdSchema, name: z.string() }).optional(),
   cancellationReason: RequestCancellationReasonSchema.optional(),
   outcome: commandRequestOutcomeSchema.optional(),
   reason: z.string().nullable().optional(),
@@ -341,14 +369,22 @@ export const RequestOutputSchema = z.object({
 });
 export const RequestListOutputSchema = z.object({
   requests: z.array(RequestOutputSchema),
-  window: WindowSchema,
+  window: WindowSchema.partial({ totalItems: true }),
 });
-export const RequestWithdrawOutputSchema = z.object({ request: RequestOutputSchema });
+export const RequestWithdrawOutputSchema = z.object({
+  request: RequestOutputSchema,
+  next: z.string().optional(),
+  replayed: z.boolean().optional(),
+  timedOut: z.boolean().optional(),
+  deliveredHere: z.boolean().optional(),
+});
 /**
  * What a connected agent's ask_person, saved_login_request or card_request reports: its operation,
  * not a task.
  */
 export const AgentPersonOutputSchema = z.object({
+  link: AgentLinkSchema.optional(),
+  replayed: z.boolean().optional(),
   operationId: AgentOperationIdSchema,
   requestId: RequestIdSchema.nullable().optional(),
   status: z.enum(["pending", "completed", "failed", "unknown"]),
@@ -363,6 +399,7 @@ export const AgentPersonOutputSchema = z.object({
 });
 
 export const RequestCreationOutputSchema = z.object({
+  question: PersonQuestionRecordSchema.optional(),
   link: AgentLinkSchema.optional(),
   kind: RequestKindSchema,
   replayed: z.boolean(),
@@ -375,7 +412,7 @@ export const BrowserProfileOutputSchema = z.object({
   name: z.string(),
   home: z
     .object({
-      computerId: RunnerIdSchema.optional(),
+      computerId: DeviceIdSchema.optional(),
       name: z.string().optional(),
       reachable: z.boolean(),
     })
@@ -383,7 +420,7 @@ export const BrowserProfileOutputSchema = z.object({
 });
 export const BrowserProfileListOutputSchema = z.object({
   profiles: z.array(BrowserProfileOutputSchema),
-  sites: z.array(z.object({ site: z.string() })),
+  sites: z.array(z.object({ site: z.string() })).optional(),
 });
 const BrowserRequestOutputSchema = RequestCreationOutputSchema.omit({ replayed: true }).extend({
   replayed: z.boolean().optional(),
@@ -474,6 +511,8 @@ export const AutomationSummarySchema = TriggerSummaryViewSchema.omit({
   createdByTaskId: ThreadIdSchema.nullable(),
 });
 export const TriggerOutputSchema = z.object({
+  next: z.string().optional(),
+  action: z.string().optional(),
   automation: SafeTriggerSchema.optional(),
   revision: AutomationRevisionSchema.optional(),
   automations: z.array(AutomationSummarySchema).optional(),
@@ -527,6 +566,11 @@ export const TriggerWriteOutputSchema = z.union([
       "done-by-person",
     ]),
     requestId: RequestIdSchema,
+    link: AgentLinkSchema.optional(),
+    waitingFor: z.enum(["approval", "person-action"]).optional(),
+    onPending: z.enum(["hold", "notify", "return"]).optional(),
+    accessNote: z.string().optional(),
+    action: z.string().optional(),
     next: z.string().optional(),
     outcome: z.unknown().optional(),
   }),
@@ -550,6 +594,7 @@ export const ThreadItemSchema = z.object({
   title: z.string().nullable(),
   text: z.string().nullable(),
   textTruncated: z.boolean(),
+  textState: z.enum(["complete", "cut", "withheld", "oversized", "absent"]).optional(),
   nextTextOffset: z.number().int().nonnegative().nullable(),
   places: z.array(PlaceContentPartSchema).max(64).optional(),
   createdAt: z.string(),
@@ -557,6 +602,8 @@ export const ThreadItemSchema = z.object({
 export type ThreadItem = z.infer<typeof ThreadItemSchema>;
 
 export const ThreadWaitOutputSchema = z.object({
+  afterMessageId: MessageIdSchema.optional(),
+  next: z.string().optional(),
   work: TaskWorkSchema.optional(),
   status: z.enum(["running", "settled", "offline", "timed_out"]),
   pendingRequest: z
@@ -574,6 +621,7 @@ export const ThreadWaitOutputSchema = z.object({
   task: TaskSchema.optional(),
 });
 export const ThreadConfigureOutputSchema = z.object({
+  next: z.string().optional(),
   link: AgentLinkSchema.optional(),
   taskId: ThreadIdSchema,
   aiAccountId: HarnessInstanceIdSchema,
@@ -585,6 +633,10 @@ export const ThreadConfigureOutputSchema = z.object({
   providerSessionId: ProviderSessionIdSchema.nullable(),
 });
 export const ThreadQueueOutputSchema = z.object({
+  wasPaused: z.boolean().optional(),
+  action: z.enum(["list", "cancel", "move", "steer", "resume"]).optional(),
+  affectedMessageId: MessageIdSchema.optional(),
+  next: z.string().optional(),
   link: AgentLinkSchema.optional(),
   paused: z.boolean(),
   items: z
@@ -638,6 +690,7 @@ export const ThreadReadOutputSchema = z
       )
       .max(10),
     pendingRequests: z.array(RequestOutputSchema).max(25).optional(),
+    pendingRequestsTruncated: z.boolean().optional(),
     items: z.array(ThreadItemSchema).max(100),
     ...PageSchema,
   })

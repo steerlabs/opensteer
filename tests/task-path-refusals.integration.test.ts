@@ -5,7 +5,7 @@ import {
   StreamableHTTPClientTransport,
   type Transport,
 } from "../apps/host/src/mcp/mcp-sdk-client.test-support.js";
-import type { AgentGrant } from "../packages/core/src/index.js";
+import { hiddenTargetMessage, type AgentGrant } from "../packages/core/src/index.js";
 import { AgentConnectionStore } from "../packages/database/src/index.js";
 import {
   connectionCredentialPrefix,
@@ -210,19 +210,19 @@ integration("the task path's refusals on a real Home", () => {
     const missing = missingTask();
     const outside = await client.callTool({ name, arguments: { ...args, taskId: ownerTask } });
     const absent = await client.callTool({ name, arguments: { ...args, taskId: missing } });
-    return { outside: JSON.stringify(outside).replaceAll(ownerTask, missing), absent };
+    return { outside: JSON.stringify(outside), absent };
   }
 
   const tasks: AgentGrant = { scope: "selected", tasks: true, resources: [] };
-  /** "Task is unavailable", as an agent tool answers it, with no advice. */
+  /** A concealed target has no receipt or advice. */
   const unavailable = (code: string) => ({
     content: [
       {
         type: "text",
-        text: JSON.stringify({ error: { code, message: "Task is unavailable", next: null } }),
+        text: JSON.stringify({ error: { code, message: hiddenTargetMessage, next: null } }),
       },
     ],
-    structuredContent: { error: { code, message: "Task is unavailable", next: null } },
+    structuredContent: { error: { code, message: hiddenTargetMessage, next: null } },
     isError: true,
   });
 

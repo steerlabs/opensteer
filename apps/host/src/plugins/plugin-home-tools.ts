@@ -1,4 +1,9 @@
-import { AgentConnectionIdSchema, OpensteerError, type UserId } from "@opensteer/core";
+import {
+  hiddenTarget,
+  AgentConnectionIdSchema,
+  OpensteerError,
+  type UserId,
+} from "@opensteer/core";
 import { AgentConnectionStore, type OpensteerStore } from "@opensteer/database";
 import type { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 
@@ -69,5 +74,5 @@ export type PluginHomeToolService = Pick<
 >;
 
 function unavailable() {
-  return new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+  return hiddenTarget("That item is unavailable.", "not_found");
 }

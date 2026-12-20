@@ -45,9 +45,22 @@ export const drivers: Record<"claude" | "codex", () => HarnessDriver> = {
       sdk: claudeAgentSdk,
       inspectExecutable: inspectClaudeExecutable,
     }),
+  // The copied login carries the account's apps (Gmail, Drive, …); an eval never reaches them.
   codex: () =>
-    new CodexHarnessDriver({ launch: { executable: packagedCodexExecutable(), arguments: [] } }),
+    new CodexHarnessDriver({
+      launch: { executable: packagedCodexExecutable(), arguments: ["--disable", "apps"] },
+    }),
 };
+
+/**
+ * Tools a sample may call: the eval's own Opensteer server and the engine's native tools. Codex
+ * reports its built-in MCP resource listing under `mcp:codex`; listing reads nothing, but reading
+ * a resource could reach a server outside the eval.
+ */
+export function evalToolNamespace(engine: Engine, namespace: string, name: string): boolean {
+  if (namespace === `mcp:${engine}`) return /^list_mcp_resource(?:s|_templates)$/u.test(name);
+  return namespace === "opensteer" || namespace === engine || namespace.startsWith(`${engine}.`);
+}
 export type Engine = keyof typeof drivers;
 
 /** Codex ships with Opensteer; Claude Code is the person's own install. */
@@ -102,6 +115,11 @@ export async function runEngine(input: {
     computerUse: c.capabilities.computerUse ?? true,
     apps: c.capabilities.apps ?? true,
   };
+  const tools = toolsFor({
+    kind: c.caller,
+    ...(c.caller === "run" ? { capabilities } : {}),
+    accessMode: c.accessMode,
+  }).map(({ name }) => name);
   const bundlePath = join(p.privateRoot, "bundled-skills");
   await cp(join(input.checkout, "apps/runner/agent-skills"), bundlePath, { recursive: true });
   const bundle = await loadAgentSkillBundle(bundlePath);
@@ -115,7 +133,7 @@ export async function runEngine(input: {
   const selected = await Promise.all(
     planAgentSkills(
       bundle,
-      c.caller === "run" ? opensteerAgentSkillsFor({ capabilities }) : [],
+      c.caller === "run" ? opensteerAgentSkillsFor({ capabilities, tools, ui: true }) : [],
     ).map(async (skill) => {
       const { fullName, path } = skill;
       const destination = join(p.workspace, ".eval-skills", fullName);
@@ -129,11 +147,6 @@ export async function runEngine(input: {
     home: (await discoverAgentHomeSkills(p.workspace)).skills,
   });
   const instructions = c.fixtures["AGENTS.md"] ?? "";
-  const tools = toolsFor({
-    kind: c.caller,
-    ...(c.caller === "run" ? { capabilities } : {}),
-    accessMode: c.accessMode,
-  }).map(({ name }) => name);
   const guide =
     c.caller === "run"
       ? platformGuideForRun({
@@ -170,6 +183,7 @@ export async function runEngine(input: {
     denied: !capabilities.pages,
   });
   host.tabs.attach(browser.statePath);
+  const environment = { ...p.environment, ...browser.commandEnvironment };
   const context: HarnessSessionContext = {
     accessMode: c.accessMode,
     agentTools: {
@@ -182,7 +196,9 @@ export async function runEngine(input: {
     },
     environmentId: host.scope.environmentId,
     commandEnvironment: browser.commandEnvironment,
-    environment: p.environment,
+    // As the Runner does: an engine whose shell inherits its process environment still finds
+    // the Browser Harness.
+    environment,
     harnessInstanceId: p.instanceId,
     history: [],
     historyWindow: { hasEarlier: false, byteCount: 0, itemCount: 0 },
@@ -270,7 +286,7 @@ export async function runEngine(input: {
           threadState: { previousAssignment: null, previousRun: null },
           startedAt: new Date().toISOString(),
         },
-        environment: p.environment,
+        environment,
         inputs: [inputForCaseTurn(turn, c.origin)],
         reports: { messages: [], omittedCount: 0, throughSequence: null },
         runId: createId("run"),

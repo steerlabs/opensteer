@@ -5,7 +5,8 @@ import {
   type ToolIdentity,
 } from "@opensteer/core";
 import { parseHttpEndpointBaseUrl } from "@opensteer/shared/httpEndpoint";
-import type { z } from "zod";
+import { z } from "zod";
+import { UiBuildSchema } from "./ui-builds.js";
 import { accessChangeTarget, accessTargetKey } from "./access.js";
 import {
   PluginAccessSwitchSchema,
@@ -105,11 +106,7 @@ export interface CommandFace {
    * even on its own task work, the person is asked, as every tool that writes asks there.
    */
   readonly readWrite?: true;
-  /**
-   * Only the person can run this command. A row with personProposal also lets the owner's
-   * own tasks ask for review, but the person still has to act on the trusted screen.
-   * All other agent callers see the command as unavailable.
-   */
+  /** Only the person may do this. Agents cannot even propose this face for review. */
   readonly personOnly?: true;
   /**
    * What it starts goes on after the command returns. True uses the governed thing's lineage.
@@ -231,6 +228,8 @@ export interface CommandRow<K extends CommandType = CommandType> {
     readonly localFields: readonly string[];
     readonly next: string;
   };
+  /** Facts for the agent about what remains after success and who can complete it. */
+  readonly after?: (output: unknown) => string | undefined;
   /** Where the person reviews and changes it before approving; null where no screen exists. */
   readonly editor?: CommandEditor | null;
   /**
@@ -581,7 +580,7 @@ export const commandTable: CommandTable = {
   "viewer.timeZone.update": {
     family: "settings",
     scope: "home",
-    faces: one("preference"),
+    faces: [personView],
     governsKinds: ["home"],
     governs: home("time-zone"),
     effect: "database",
@@ -590,6 +589,23 @@ export const commandTable: CommandTable = {
     family: "home",
     scope: "home",
     personOnHome: true,
+    agentSchemas: () => {
+      const variants = hostApi["commands.dispatch"].payload as unknown as z.ZodUnion<z.ZodObject[]>;
+      const publish = variants.options.find(
+        (schema) => (schema.shape.type as z.ZodLiteral).value === "ui.publish",
+      )!;
+      return [publish.extend({ activate: z.literal(false).optional() })];
+    },
+    after: (output) => {
+      const build = z.object({ build: UiBuildSchema }).safeParse(output).data?.build;
+      if (!build?.draft || !build.review) return;
+      const { platform, buildId, review } = build;
+      const preview = platform === "web" ? "Preview interface" : "Review phone sidebar";
+      const notice = review.taskId
+        ? ` Desktop and web show “${preview}” in the publishing task while this draft is eligible.`
+        : "";
+      return `Draft staged. The active interface is unchanged. The owner can apply it in Settings → General → Interface.${notice} You can ask the owner to review it now with opensteer_command ${JSON.stringify({ command: { type: "ui.activate", platform, buildId, expectedActiveBuildId: review.replaces } })}.`;
+    },
     editor: null,
     faces: one("preference"),
     governsKinds: ["home"],
@@ -598,15 +614,16 @@ export const commandTable: CommandTable = {
   "ui.activate": {
     family: "home",
     scope: "home",
+    personOnHome: true,
     agentSchemas: () => [InterfaceReviewProposalSchema],
     personProposal: {
       // The confirmation belongs to the owner's review screen. Older clients
       // also use this field list to withhold generic approval.
       localFields: ["confirmation"],
-      next: "The owner can review this exact build and switch interfaces in Opensteer. Check opensteer_state ui for the active build.",
+      next: "The owner reviews this exact switch in the Request or Settings → General → Interface. opensteer_state ui shows the active build for each platform.",
     },
     editor: { screen: "general-settings" },
-    faces: one("preference", { personOnly: true }),
+    faces: one("preference"),
     governsKinds: ["home"],
     governs: (command) => home(`ui-${command.platform}`)(),
     effect: "database",
@@ -736,7 +753,7 @@ export const commandTable: CommandTable = {
     agentSchemas: () => [HarnessSignInProposalSchema],
     personProposal: {
       localFields: ["methodId"],
-      next: "The person can open this request to sign in. Check opensteer_state engines for the account and connection. Starting sign-in leaves the request pending.",
+      next: "The person signs in from the Request on their device. Starting sign-in leaves it pending. opensteer_state engines shows the account’s connection status.",
     },
     faces: one("secret"),
     governsKinds: ["engine"],
@@ -843,7 +860,7 @@ export const commandTable: CommandTable = {
     agentSchemas: () => [IphoneScreenAttachProposalSchema],
     personProposal: {
       localFields: ["identityHash", "target.expectedGeneration"],
-      next: "The person pairs the iPhone on the selected Mac. Check opensteer_state devices for that Mac in phoneDisplay.drivers. Pairing and current availability are separate.",
+      next: "The person pairs the iPhone on the selected Mac. opensteer_state devices lists paired Macs in phoneDisplay.drivers and reports current availability separately.",
     },
     // Pairing a phone's screen with a Mac names a physical device: the person's own identity.
     faces: one("identity"),
@@ -1358,7 +1375,7 @@ export const commandTable: CommandTable = {
     agentSchemas: () => [PluginLinkProposalSchema],
     personProposal: {
       localFields: ["accountId", "consent"],
-      next: "The person chooses an account and reviews what this plugin can do. Linking does not expand your grant.",
+      next: "The person chooses an account and reviews plugin access in the Request. A done-by-person status confirms the link. Your grant stays the same.",
     },
     faces: one("approve"),
     governsKinds: ["plugin"],
@@ -1425,7 +1442,7 @@ export const commandTable: CommandTable = {
     agentSchemas: () => [PluginWebhookProposalSchema],
     personProposal: {
       localFields: ["revision", "state"],
-      next: "The person completes setup with the provider. The request closes when this webhook is active.",
+      next: "The person completes setup with the provider from the Request. A done-by-person status confirms the webhook is active.",
     },
     faces: one("secret"),
     governsKinds: ["plugin"],
@@ -1531,7 +1548,7 @@ export const commandTable: CommandTable = {
     scope: "other-connection",
     personProposal: {
       localFields: ["code"],
-      next: "The person can open this request to link their identity. Check opensteer_state chats for that account’s me entry.",
+      next: "The person links their identity from the Request. opensteer_state chats shows the account’s me entry.",
     },
     faces: one("identity"),
     governsKinds: ["chat-account"],
@@ -1614,7 +1631,7 @@ export const commandTable: CommandTable = {
     scope: "home",
     personProposal: {
       localFields: ["pairing"],
-      next: "The person can open this request on the computer with Chrome. Check opensteer_state browser-sources for the paired source and its connection status.",
+      next: "The person opens the Request on the computer with Chrome to pair it. opensteer_state browser-sources shows the paired source and its connection status.",
     },
     faces: one("widen-other", { also: "secret" }),
     governsKinds: ["chrome"],

@@ -15,7 +15,7 @@ import {
   permissionBlocked,
 } from "../devices/target-blocked.js";
 import type { Blocked } from "@opensteer/core";
-import { isPhoneDisplayDefinitionId, OpensteerError } from "@opensteer/core";
+import { hiddenTarget, isPhoneDisplayDefinitionId, OpensteerError } from "@opensteer/core";
 import { isLocalProviderId, localNamespace, slugify } from "./provider-names.js";
 import { createHash } from "node:crypto";
 import type { ServerToolResult } from "./parts/server-mcp.js";
@@ -404,8 +404,7 @@ export class HostProviders {
     signal: AbortSignal,
     elicit: PluginElicit,
   ): Promise<HostToolResult> {
-    const missing = () =>
-      new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+    const missing = () => hiddenTarget(commandNotFoundMessage, "not_found");
     const [entry] = await this.#serverProviders(caller, input.plugin);
     const tool = entry?.provider.tools.find(({ name }) => name === input.tool);
     if (!entry || !tool) throw missing();

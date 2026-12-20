@@ -12,6 +12,7 @@ import { lentNow, lentPhoneDisplay } from "../lent-now.js";
 import type { z } from "zod";
 import {
   defaultIdleCompactionPolicy,
+  defaultUsageLimitRecoveryPolicy,
   OpensteerError,
   agentGrantAllows,
   type DeviceId,
@@ -46,7 +47,7 @@ export class AdministrationToolHandlers {
     const database = this.service.dependencies.store.database;
     return lentNow(caller, (owner, grant) => grantedDeviceApprovals(database, owner, grant));
   }
-  /** The person's name and what a new task starts with: opensteer_state's settings area. */
+  /** Home preferences and new-task defaults visible in opensteer_state settings. */
   async settingsView(caller: AgentCaller) {
     const store = this.service.dependencies.store;
     await this.service.actor(caller);
@@ -61,6 +62,7 @@ export class AdministrationToolHandlers {
       ownerNameVersion: owner ? ownerProfileView(owner).version : null,
       quietTaskDays,
       taskGroups,
+      usageLimitRecovery: settings?.usageLimitRecovery ?? defaultUsageLimitRecoveryPolicy,
       idleCompactionPolicy: settings?.idleCompactionPolicy ?? defaultIdleCompactionPolicy,
     });
   }
@@ -286,26 +288,20 @@ export class AdministrationToolHandlers {
             const live = holdsDevice ? runners.liveMachineFacts?.(self.runnerId) : undefined;
             // Said only of a device the grant holds whole, where `computerId` may name it.
             const canRunTasks = holdsDevice && taking(self.runnerId);
+            // What it withholds is left out, not filled in: an absent field is "not shown to
+            // you", never "unsupported" or "none".
             return {
               computerId: device.id,
               name: device.name,
               kind: device.kind,
-              selfRunnerId: null,
-              drivers: [],
+              visibility: "limited" as const,
+              agentsMayUse,
               online: summary?.status === "online",
               asleep: Boolean(summary?.asleepSince),
               ...(live ? { live } : {}),
-              hosting: false,
               canRunTasks,
-              capabilities: [],
               ...(phoneDisplay ? { phoneDisplay } : {}),
               revoked: device.removedAt !== null,
-              access: {
-                browser: "unsupported" as const,
-                files: "unsupported" as const,
-                apps: agentsMayUse ? ("enabled" as const) : ("disabled" as const),
-              },
-              sessions: [],
             };
           }
           const live = self ? runners.liveMachineFacts?.(self.runnerId) : undefined;
@@ -365,14 +361,14 @@ export class AdministrationToolHandlers {
     return {
       profiles: await Promise.all(
         profiles.map(async ({ home, ...profile }) => {
-          const deviceId =
-            home && grantedDevices?.size ? await store.getSelfDeviceId(home.runnerId) : null;
-          const visible = !grantedDevices || (deviceId !== null && grantedDevices.has(deviceId));
+          // The device ID every other tool takes as computerId, never the Runner's own ID.
+          const deviceId = home ? await store.getSelfDeviceId(home.runnerId) : null;
+          const visible = deviceId !== null && (!grantedDevices || grantedDevices.has(deviceId));
           return {
             ...profile,
             home: home && {
               reachable: home.reachable,
-              ...(visible ? { computerId: home.runnerId, name: home.name } : {}),
+              ...(visible ? { computerId: deviceId, name: home.name } : {}),
             },
           };
         }),

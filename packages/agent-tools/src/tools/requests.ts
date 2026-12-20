@@ -7,7 +7,11 @@ import {
 } from "@opensteer/core";
 import { z } from "zod";
 import { CursorSchema } from "./inputs.js";
-import { RequestListOutputSchema, RequestWithdrawOutputSchema } from "./outputs.js";
+import {
+  RequestListOutputSchema,
+  RequestWithdrawOutputSchema,
+  TaskDecisionSchema,
+} from "./outputs.js";
 export const opensteer_request_list = defineAgentTool({
   name: "opensteer_request_list",
   title: "List Requests",
@@ -52,7 +56,7 @@ export const opensteer_request_answer = defineAgentTool({
     response: EngineQuestionResponseSchema,
     expectedRevision: z.string().min(1).max(128),
   }),
-  output: RequestWithdrawOutputSchema,
+  output: RequestWithdrawOutputSchema.or(TaskDecisionSchema),
   access: "write",
   callers: ["run", "program"] as const,
 });

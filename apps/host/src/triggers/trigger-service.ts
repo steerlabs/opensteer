@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { isUnreadableSecretEnvelopeError } from "@opensteer/access/host";
 import type { ThreadId, TriggerId, TriggerOccurrenceId, UserId } from "@opensteer/core";
-import { isLoopbackHostname, OpensteerError, ThreadIdSchema } from "@opensteer/core";
+import { hiddenTarget, isLoopbackHostname, OpensteerError, ThreadIdSchema } from "@opensteer/core";
 import type {
   CommandIdentity,
   OpensteerStore,
@@ -191,11 +191,7 @@ export class TriggerService {
       reader,
       originConnectionId,
     );
-    if (!detail)
-      throw new OpensteerError({
-        code: "not_found",
-        message: "Automation not found",
-      });
+    if (!detail) throw hiddenTarget("Automation not found", "not_found");
     const webhook: TriggerWebhookAddress | null =
       detail.trigger.kind === "webhook" && this.#publicUrl
         ? detail.trigger.webhookRouteKey

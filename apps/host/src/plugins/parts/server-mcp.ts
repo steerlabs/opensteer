@@ -16,7 +16,7 @@ import {
   createCredentialResponseRedactor,
   type CredentialResponseRedactor,
 } from "@opensteer/access/host";
-import { refused, type DeviceId, type RunId, type RunnerId } from "@opensteer/core";
+import { hiddenTarget, refused, type DeviceId, type RunId, type RunnerId } from "@opensteer/core";
 import {
   commandNotFoundMessage,
   withPersonalTransaction,
@@ -595,7 +595,7 @@ export class ServerMcp {
         // handler without the capability.
         if (persistent) this.#inputs.register(client, Object.values(secrets));
         if (descriptor.kind === "start") {
-          if (!descriptor.spec.mcpPath) throw refused("not_found", commandNotFoundMessage);
+          if (!descriptor.spec.mcpPath) throw hiddenTarget(commandNotFoundMessage, "not_found");
           const spec = await this.#options.runtimeSpec(server);
           wire = new HttpMcpTransport(
             this.#options.tunnels,

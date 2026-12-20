@@ -1,3 +1,4 @@
+import { hiddenTargetMessage } from "@opensteer/core";
 import { createHash, randomUUID } from "node:crypto";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { commandTable, type CommandRow, type CommandType } from "@opensteer/protocol/command-table";
@@ -13,7 +14,7 @@ import { PagePlugins } from "./plugin-publish.test-support.js";
  * plugin: one that does not exist, to any caller, and one outside a selected grant. The Home
  * asks the person nothing about either.
  */
-it("answers every plugin command the one not found for a plugin that is not there or not in the grant, and asks the person nothing", async () => {
+it("answers plugin commands identically for missing and ungranted targets without asking the person", async () => {
   const database = await cloneTestDatabase("host");
   const close: (() => Promise<unknown>)[] = [database.drop];
   try {
@@ -95,7 +96,7 @@ it("answers every plugin command the one not found for a plugin that is not ther
       );
     const before = await requests();
     const notFound = {
-      error: { code: "not_found", message: "That item is unavailable.", next: null },
+      error: { code: "not_found", message: hiddenTargetMessage, next: null },
     };
 
     const wrong: string[] = [];
@@ -109,10 +110,24 @@ it("answers every plugin command the one not found for a plugin that is not ther
       for (const command of named(pluginId)) {
         const answered = JSON.stringify(await answer(agent, command));
         if (label === "selected, missing") missingAnswers.set(command.type, answered);
+        // This grant has no computer. The command itself is unavailable before any target lookup.
+        const unavailable = [
+          "plugins.publish",
+          "plugins.server.start",
+          "plugins.server.install",
+        ].includes(command.type);
         const expected =
-          label === "selected, ungranted and off"
+          label === "selected, ungranted and off" || label === "selected, ungranted"
             ? missingAnswers.get(command.type)
-            : JSON.stringify(notFound);
+            : label === "selected, missing" && unavailable
+              ? JSON.stringify({
+                  error: {
+                    code: "access_denied",
+                    message: "This connection doesn't have access to that command.",
+                    next: null,
+                  },
+                })
+              : JSON.stringify(notFound);
         if (answered !== expected) wrong.push(`${label} / ${command.type}: ${answered}`);
       }
     // The access switch also takes the names tools list under. One that names no server and no

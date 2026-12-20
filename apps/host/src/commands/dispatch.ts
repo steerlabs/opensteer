@@ -1,4 +1,4 @@
-import { commandAgentReceipt, OpensteerError } from "@opensteer/core";
+import { commandAgentReceipt, hiddenTarget, OpensteerError } from "@opensteer/core";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import {
   runCommandEffect,
@@ -14,6 +14,7 @@ import {
   commandAdmission,
   commandCallerHolder,
   commandHolds,
+  commandUnavailable,
   commandNotFoundMessage,
   commandSubject,
   connectionAdmissionSubject,
@@ -23,6 +24,7 @@ import {
   type CommandAdmission,
   type CommandAskReason,
   type CommandHolder,
+  type CommandUnavailable,
   type CommandIdentity,
   type DatabaseSchema,
 } from "@opensteer/database";
@@ -137,6 +139,11 @@ export interface AgentCommandDoor extends CommandDoor {
    * effective grant (null for your own agents) and its live mode; `gone` once it may not act.
    */
   readonly scope: (caller: AgentCaller) => Promise<CommandHolder | "gone">;
+  /**
+   * Set only for opensteer_command itself: a type this caller reaches only through a dedicated
+   * tool is refused here, as its listing and lookup refuse it.
+   */
+  readonly refuseDirect?: (type: CommandType, holder: CommandHolder) => Error | undefined;
   /** Where an outside command's attempt is recorded and settled (G4); a stand-in door has none. */
   readonly attempts?: CommandAttempts;
   /** The last admission, in the transaction that records the attempt (G3). */
@@ -255,12 +262,42 @@ export function agentCommandAdmission(database: Kysely<DatabaseSchema>): AgentCo
   };
 }
 
-const notFound = () => new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+const notFound = () => hiddenTarget(commandNotFoundMessage, "not_found");
+
+/** A type the table doesn't know is invalid input, not a concealed target: say so plainly. */
+export const unknownCommandType = () =>
+  new OpensteerError({
+    code: "bad_request",
+    reason: "unknown-command-type",
+    message: "No such command type. Use opensteer_commands with query or family to find one.",
+  });
+
+/** These facts describe the caller alone. Never use them to explain a target lookup. */
+export function commandRefusal(unavailable: CommandUnavailable, caller: AgentCaller) {
+  const messages = {
+    "person-only": "Only the person can do this, in Opensteer.",
+    "selected-grant": "This connection has selected access. That command needs whole-Home access.",
+    "other-connection": "That belongs to another connection. Connected agents can't use it.",
+    "caller-kind":
+      caller.kind === "program"
+        ? "Automations can't do this. It acts with the person's session."
+        : "This caller can't act with the person's session.",
+    "not-held":
+      caller.kind === "connection" || caller.agentConnection
+        ? "This connection doesn't have access to that command."
+        : "That command isn't offered to this caller.",
+  };
+  return new OpensteerError({
+    code: "forbidden",
+    reason: unavailable,
+    message: messages[unavailable],
+  });
+}
 
 /**
  * The one door every Home command passes. The person's command runs as it always has: no
  * statement before the handler, the same handler; only an actor `personActor` made is the person.
- * An agent's command is, in this order: a type the table knows, or the fixed not found; admitted
+ * An agent's command is, in this order: a known type the caller holds, then parsed and admitted
  * by the one rule, and not found if it is outside the agent's reach; free of anything only the
  * person types; then run by a handler written for agents, with the authority the store rechecks at
  * commit, or put to the person.
@@ -327,12 +364,16 @@ export async function dispatchCommand(
           throw new OpensteerError({ code: "bad_request", message: retired.message });
       }
     }
-    throw notFound();
+    throw unknownCommandType();
   }
   const row = commandRow(command.type) as CommandRow;
-  // A type this caller does not hold reads as nothing at all, before its input is looked at.
+  // Explain type policy before parsing any input or looking up any target.
   const holder = await door.scope(actor);
-  if (holder === "gone" || !commandHolds(command.type as CommandType, holder)) throw notFound();
+  if (holder === "gone") throw notFound();
+  const unavailable = commandUnavailable(command.type, holder);
+  if (unavailable) throw commandRefusal(unavailable, actor);
+  const direct = door.refuseDirect?.(command.type, holder);
+  if (direct) throw direct;
   // A type it holds is read with its schema; what is wrong with it may be said. A value only the
   // person types is left out by the agent, so a schema that requires it reads the rest without it.
   const parsed = parseHeld(holder, command);

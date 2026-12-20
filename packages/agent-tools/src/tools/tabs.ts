@@ -5,6 +5,7 @@ import {
   TabViewSchema,
   ThreadIdSchema,
 } from "@opensteer/core";
+import { AgentLinkSchema } from "./agent-links.js";
 import { defineAgentTool } from "../registry.js";
 import {
   TabCloseInputSchema,
@@ -61,6 +62,7 @@ export const tab_list = defineAgentTool({
   title: "List tabs",
   description:
     "Find the person's page, window, phone and plugin tabs, including asleep and unavailable tabs. Query matches title, URL, group, profile, app or computer name. Results follow workspace order, 50 per page; keep query and kind when using nextCursor. Groups organize tabs and grant no access. pinnedTabIds names the tabs the person pinned: work in them, but they cannot be closed or moved. Use tab_open to open a target, Browser Harness openPage(tabId) for pages, or computer_use tab(tabId) for windows and phones.",
+  advertisedInputSchema: z.toJSONSchema(TabListInputSchema, { io: "input" }),
   input: TabListInputSchema.extend(directInput),
   output: TabListResultSchema.partial().extend({
     ...directOutput,
@@ -75,8 +77,37 @@ export const tab_open = defineAgentTool({
   title: "Open a tab",
   description:
     "Open a website, desktop window, phone screen or plugin page in the shared tab list. A profile stays on its home computer. Use windowId from computer_use or an approved bundleId for Mac apps. Phone screens and plugin pages reuse their tab. Use the returned tabId with tab tools and show_to_person.",
+  advertisedInputSchema: z.toJSONSchema(
+    TabOpenInputSchema.extend({
+      operationKey: directInput.operationKey.describe("Identifies a repeated open command."),
+    }),
+    { io: "input" },
+  ),
   input: TabOpenInputSchema.extend(directInput),
-  output: TabOpenResultSchema.partial().extend({ ...directOutput, tab: AgentTabSchema.optional() }),
+  output: TabOpenResultSchema.partial().extend({
+    tab: AgentTabSchema.optional(),
+    status: z
+      .enum([
+        "done",
+        "pending",
+        "running",
+        "failed",
+        "unknown",
+        "declined",
+        "withdrawn",
+        "closed",
+        "person-says-done",
+        "done-by-person",
+      ])
+      .optional(),
+    requestId: RequestIdSchema.optional(),
+    link: AgentLinkSchema.optional(),
+    waitingFor: z.enum(["approval", "person-action"]).optional(),
+    onPending: z.enum(["hold", "notify", "return"]).optional(),
+    code: z.string().optional(),
+    message: z.string().optional(),
+    next: z.string().optional(),
+  }),
   access: "write",
   callers: ["run", "program"] as const,
   capability: "tabs",
@@ -86,8 +117,17 @@ export const tab_close = defineAgentTool({
   title: "Close tabs",
   description:
     "Remove entries from the shared tab list. The underlying program keeps running. The result includes successes and per-tab errors. Use opensteer_plugin_stop to stop a plugin server.",
+  advertisedInputSchema: z.toJSONSchema(
+    TabCloseInputSchema.extend({
+      operationKey: directInput.operationKey.describe("Identifies a repeated close command."),
+    }),
+    { io: "input" },
+  ),
   input: TabCloseInputSchema.extend(directInput),
-  output: TabCloseResultSchema.partial().extend(directOutput),
+  output: TabCloseResultSchema.extend({
+    status: z.enum(["completed", "partial", "failed"]),
+    next: z.string(),
+  }),
   access: "write",
   callers: ["run", "program"] as const,
   capability: "tabs",

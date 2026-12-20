@@ -162,7 +162,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         expect(result.structuredContent, JSON.stringify(result.structuredContent)).toEqual({
           requestId: null,
           kind: "browser.password-sign-in",
-          next: "Use loginRef to sign in and continue the task.",
+          next: "Login reference ready. The fields still need filling and the account needs verification after sign-in.",
           status: "fulfilled",
           loginStatus: "ready",
           site: passwordFixture.site,

@@ -43,7 +43,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
-import { createId, workOwnerKey } from "../packages/core/src/index.js";
+import { hiddenTargetMessage, createId, workOwnerKey } from "../packages/core/src/index.js";
 import { KeyedMutationQueue } from "../packages/shared/src/mutationQueue.js";
 import { withTimeout } from "../packages/shared/src/withTimeout.js";
 import { BrowserPoolGate } from "../apps/host/src/browser/browser-pool-gate.js";
@@ -5453,7 +5453,7 @@ it("V8 & V9 (Sol Round 6): tab_open hides ungranted profiles with identical read
 
     expect(privateFailure).toMatchObject({
       code: "not_found",
-      message: "Tab not found.",
+      message: hiddenTargetMessage,
       retryable: false,
     });
     expect(privateFailure).toEqual(missingFailure);

@@ -53,7 +53,10 @@ export function platformGuideSectionsForRun(input: {
     personal && memoryGuide,
     voiceCall ? voiceGuide : replyGuide,
     capabilities.pages && browserGuide,
-    capabilities.tabs && !capabilities.pages && "Tab tools are available without Browser Harness.",
+    capabilities.tabs &&
+      tools.includes("tab_list") &&
+      !capabilities.pages &&
+      "Tab tools are available without Browser Harness.",
     purpose === "background-job" && "This is a background job. Task history defaults to this job.",
     purpose === "voice" && "There is no current task in Voice.",
     purpose !== "task" &&

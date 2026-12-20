@@ -1,4 +1,5 @@
 import {
+  hiddenTargetMessage,
   createId,
   OpensteerError,
   requestOperationCallsMaxLength,
@@ -10,6 +11,8 @@ import {
   type TabId,
   type UserId,
 } from "@opensteer/core";
+import { browser_connect } from "@opensteer/agent-tools/tools";
+import { agentToolFailure } from "../agent-tool-failure.js";
 import { agentWorkBinding } from "@opensteer/database";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -272,6 +275,42 @@ describe("browser_use and browser_connect targets", () => {
 });
 
 describe("browser_connect", () => {
+  it("keeps the page state warning through output projection", async () => {
+    const { handlers, ports } = fixture();
+    vi.mocked(ports.tabs.bindBrowserScript).mockResolvedValue({
+      tabId: myTab,
+      sessionId: "bss_1",
+      reopened: true,
+    } as never);
+    const result = await handlers.browser_connect(call(connection(selected(mine)), {}));
+    expect(
+      browser_connect.output.parse({ ...result, operationId: createId("agentOperation") }),
+    ).toMatchObject({
+      reopened: true,
+      note: expect.stringContaining("Typed text, scroll position and page state were lost"),
+    });
+  });
+  it("conceals missing and private profiles alike but explains an empty grant before lookup", async () => {
+    const { handlers, ports } = fixture();
+    const profiles = vi.spyOn(ports, "profiles");
+    const failure = async (grant: AgentGrant, profileId: BrowserProfileId) => {
+      const error = await handlers
+        .browser_connect(call(connection(grant), { profileId }))
+        .catch((error: unknown) => error);
+      return agentToolFailure(error, "write", undefined, true);
+    };
+    expect(await failure(selected(), theirs)).toMatchObject({
+      code: "forbidden",
+      message: expect.stringContaining("No browser profile"),
+    });
+    expect(profiles).not.toHaveBeenCalled();
+    for (const profileId of [theirs, signIn])
+      expect(await failure(selected(mine), profileId)).toEqual({
+        code: "not_found",
+        message: hiddenTargetMessage,
+        retryable: false,
+      });
+  });
   it("hands out an endpoint on the Home's own origin, bound to the agent's work for one interval", async () => {
     const { handlers, operations, ports } = fixture();
     const before = Date.now();

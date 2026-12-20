@@ -96,7 +96,8 @@ async function main() {
     return;
   }
   provideBuiltProcessSupervisor(process.env, checkout);
-  const { engineVersion, prepareEngine, runEngine } = await import("./engine.js");
+  const { engineVersion, evalToolNamespace, prepareEngine, runEngine } =
+    await import("./engine.js");
   const { startFakeHost } = await import("./host.js");
   let output = resolve(
     parsed.values.out ??
@@ -286,7 +287,18 @@ async function main() {
                     clock?.note(event, performance.now());
                     await transcript.write(`${JSON.stringify(event)}\n`);
                     if (event.type === "run.usage") usage.push(event.data);
-                    if (event.type === "tool.started") nativeCalls.push(event.data);
+                    if (event.type === "tool.started") {
+                      nativeCalls.push(event.data);
+                      // Anything else is the person's own account: stop the whole run at once.
+                      const { name, namespace } = event.data.tool;
+                      if (!evalToolNamespace(engine, namespace, name)) {
+                        const breach = new Error(
+                          `Isolation breach: ${c.id} called ${namespace}.${name}, outside this eval. Run stopped.`,
+                        );
+                        stop.abort(breach);
+                        throw breach;
+                      }
+                    }
                     if (event.type === "assistant.message") {
                       finalText = event.data.content
                         .flatMap((part) => (part.type === "text" ? [part.text] : []))

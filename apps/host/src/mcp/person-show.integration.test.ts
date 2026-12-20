@@ -117,10 +117,10 @@ integration("explicit show_to_person", () => {
     expect(await product.show_to_person(call)).toEqual({
       status: "sent-unconfirmed",
       connectedDevices: 1,
+      next: "Sent. Display is unconfirmed.",
     });
     expect(await product.show_to_person(call)).toEqual({
       status: "already-requested",
-      connectedDevices: 0,
     });
     expect(messages).toEqual([
       { type: "host.show", threadId: f.threadId, runId: f.runId, target: { tabId } },
@@ -132,7 +132,11 @@ integration("explicit show_to_person", () => {
         input: { target: { taskId: f.threadId } },
         operationKey: "task",
       }),
-    ).toEqual({ status: "no-device-connected", connectedDevices: 0 });
+    ).toEqual({
+      status: "no-device-connected",
+      connectedDevices: 0,
+      next: "No device is following this task.",
+    });
     expect(messages[1]?.target).toEqual({ taskId: f.threadId });
     await tabs.close(f.userId, [tabId], "close");
     await expect(product.show_to_person({ ...call, operationKey: "closed" })).rejects.toMatchObject(
@@ -319,7 +323,6 @@ integration("explicit show_to_person", () => {
     expect(await show(target, "back")).toEqual({ ...changed, connectedDevices: 1 });
     expect(await show(target, "back")).toEqual({
       status: "already-requested",
-      connectedDevices: 0,
     });
     expect(workspace.mock.calls).toEqual([
       [f.userId, sessionId, { runId, threadId, target: undefined }, undefined],
@@ -351,7 +354,6 @@ integration("explicit show_to_person", () => {
     });
     expect(await show({ tabId }, "open")).toEqual({
       status: "already-requested",
-      connectedDevices: 0,
     });
     expect(workspace).toHaveBeenCalledTimes(3);
     expect(messages).toHaveLength(0);
@@ -377,7 +379,10 @@ integration("explicit show_to_person", () => {
     await expect(show({ ...target, sessionId })).rejects.toMatchObject({ name: "ZodError" });
     await expect(show({ tabId: "missing" })).rejects.toMatchObject({ code: "not_found" });
     const taskId = createId("thread");
-    await expect(show({ taskId })).rejects.toMatchObject({ code: "forbidden" });
+    await expect(show({ taskId })).rejects.toMatchObject({
+      code: "not_found",
+      message: "Task is unavailable",
+    });
     await expect(show({ referenceId: taskId })).rejects.toMatchObject({ name: "ZodError" });
     const userId = createId("user");
     const other = { ...voice, userId, claims: { ...voice.claims, requestedBy: userId } };

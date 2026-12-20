@@ -1,3 +1,12 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { RunFileRelay } from "../agents/run-file-relay.js";
+import {
+  createInProcessHomeFilesTransport,
+  testNativeFsHelperBinary,
+} from "../threads/home-files.test-support.js";
+import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
+import { writeStamp, writePreview } from "../ui/ui-builds.test-support.js";
 import type { FastifyInstance } from "fastify";
 import { sql } from "kysely";
 import pg from "pg";
@@ -6,7 +15,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { RequestIdSchema, type AgentGrant, type ThreadId } from "@opensteer/core";
+import { createId, RequestIdSchema, type AgentGrant, type ThreadId } from "@opensteer/core";
 import { AgentConnectionStore, CommandRequestStore, admitCommand } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { expect, it, vi } from "vitest";
@@ -28,7 +37,7 @@ import { injectRpcRequest, testRpcData } from "../server/test-host-api-request.j
 import { seedDeviceApproval } from "../mcp/device-approvals.test-support.js";
 import { commandHome } from "./command-home.test-support.js";
 
-it("keeps the unpooled Home's command list and refuses exit proposals like unknown commands", async () => {
+it("keeps unsupported exits out of discovery and refuses them before parsing", async () => {
   const close: (() => Promise<unknown>)[] = [];
   try {
     const { host, runFor, connect, call } = await commandHome(close);
@@ -76,27 +85,116 @@ it("keeps the unpooled Home's command list and refuses exit proposals like unkno
       const submit = (command: object) =>
         call(client, "opensteer_command", { command, onPending: "return" });
       const refused = await submit(unknown);
-      expect(missing.isError).toBe(true);
-      expect(refused.isError).toBe(true);
-      for (const type of ["device.exit.enable", "device.exit.disable", "browser.exit.set"]) {
-        expect((await call(client, "opensteer_commands", { type })).content).toEqual(
-          missing.content,
-        );
-        // Do not reveal the input schema of an unavailable command.
-        expect((await submit({ type })).content).toEqual(refused.content);
+      for (const result of [missing, refused]) {
+        expect.soft(result.structuredContent).toMatchObject({
+          error: {
+            code: "invalid_input",
+            message:
+              "No such command type. Use opensteer_commands with query or family to find one.",
+          },
+        });
       }
-      expect(
-        (
-          await submit({
-            type: "browser.exit.set",
-            browserId: randomUUID(),
-            expectedVersion: 1,
-            setting: { kind: "proxy", source: "managed" },
-          })
-        ).content,
-      ).toEqual(refused.content);
+      for (const type of ["device.exit.enable", "device.exit.disable", "browser.exit.set"]) {
+        const lookup = await call(client, "opensteer_commands", { type });
+        expect(lookup.structuredContent).toMatchObject({
+          error: { code: "access_denied", message: "This Home doesn't offer that command." },
+        });
+        expect(lookup.structuredContent).not.toHaveProperty("input");
+        expect((await submit({ type })).content).toEqual(lookup.content);
+        expect(
+          (await submit({ type, setting: { kind: "proxy", source: "managed" } })).content,
+        ).toEqual(lookup.content);
+      }
     }
     expect(await requests()).toEqual(before);
+  } finally {
+    for (const step of close) await step().catch(() => undefined);
+  }
+}, 75_000);
+
+it("keeps the connection lineage when the owner asks a task to apply its preview", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  try {
+    const relay = new RunFileRelay();
+    let files: HomeFilesTransport;
+    const { host, connect, call, task, machine, mcp } = await commandHome(close, {
+      homeFilesTransport: { relay, requestHomeFile: (...args) => files.requestHomeFile(...args) },
+    });
+    files = createInProcessHomeFilesTransport({
+      relay,
+      runnerId: host.agentHome.computerId,
+      agentHomePath: host.agentHome.path,
+      helperBinary: testNativeFsHelperBinary,
+    }).transport;
+    const path = "preview";
+    const folder = join(host.agentHome.path, path);
+    await writeStamp(folder);
+    await writePreview(folder);
+    await writeFile(join(folder, "index.html"), "<!doctype html><title>Preview</title>");
+    const connection = await connect({ scope: "everything" });
+    const threadId = await task("Interface review", "full-access");
+    await host.store.database
+      .updateTable("threads")
+      .set({ originConnectionId: connection.id })
+      .where("id", "=", threadId)
+      .execute();
+    // The owner sends a message to a task that a connection started.
+    const run = await dispatchCallerRun(host, machine, {
+      key: "interface-review",
+      title: "Interface review",
+      threadId,
+    });
+    const client = await mcp(new URL(hostInternalRoutePaths.mcp, host.origin), run.toolsToken);
+    const send = (command: object) =>
+      call(client, "opensteer_command", { command, onPending: "return" });
+    const catalog = await call(client, "opensteer_commands", { query: "apply preview" });
+    expect(catalog.structuredContent?.commands).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "ui.activate", answer: "person action" }),
+        expect.objectContaining({ type: "ui.publish", answer: "now" }),
+      ]),
+    );
+    const staged = await send({ type: "ui.publish", platform: "web", path, activate: false });
+    expect(staged.structuredContent, JSON.stringify(staged.content)).toMatchObject({
+      status: "done",
+      next: expect.stringContaining("Preview interface"),
+    });
+    const { build } = staged.structuredContent!.result as { build: { buildId: string } };
+    const choice = {
+      type: "ui.activate",
+      platform: "web",
+      buildId: build.buildId,
+      expectedActiveBuildId: null,
+    };
+    expect(staged.structuredContent?.next).toContain(JSON.stringify(choice));
+    const pending = await send(choice);
+    expect(pending.structuredContent, JSON.stringify(pending.content)).toMatchObject({
+      status: "pending",
+      waitingFor: "person-action",
+    });
+    const id = RequestIdSchema.parse(pending.structuredContent?.requestId);
+    expect((await send(choice)).structuredContent?.requestId).toBe(id);
+    expect(await host.store.requests.get(id)).toMatchObject({
+      status: "pending",
+      command: { proposer: { connectionId: connection.id }, secretPaths: ["confirmation"] },
+    });
+    const active = async () =>
+      (await call(client, "opensteer_state", { area: "ui" })).structuredContent?.view;
+    expect(await active()).toMatchObject({ platforms: { web: { active: null } } });
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "connection.revoke",
+        idempotencyKey: randomUUID(),
+        connectionId: connection.id,
+      },
+      { headers: host.ownerHeaders },
+    );
+    expect(await host.store.requests.get(id)).toMatchObject({
+      status: "cancelled",
+      cancellationReason: "authority-revoked",
+    });
   } finally {
     for (const step of close) await step().catch(() => undefined);
   }
@@ -230,7 +328,10 @@ it("returns, waits or continues according to the originating task and only deliv
       },
     });
     expect(await deliveries(notified.id)).toEqual([{ status: "delivered" }]);
-    expect((await read(notified.id)).structuredContent).toEqual(receipt.structuredContent);
+    expect(receipt.structuredContent).toMatchObject({ timedOut: false, deliveredHere: true });
+    expect((await read(notified.id)).structuredContent).toEqual({
+      request: receipt.structuredContent?.request,
+    });
     expect(await deliveries(notified.id)).toEqual([{ status: "delivered" }]);
 
     const plain = await ask("Third name", "notify");
@@ -270,7 +371,43 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect((await call(full, "opensteer_command", useStandard)).isError).toBe(true);
     const available = (await call(full, "opensteer_commands", { family: "home" })).structuredContent
       ?.commands as { type: string }[];
-    expect(available.map((item) => item.type)).toContain("ui.publish");
+    expect(available).toContainEqual(
+      expect.objectContaining({ type: "ui.publish", answer: "now" }),
+    );
+    const search = async (client: Client, query: string) =>
+      (await call(client, "opensteer_commands", { query })).structuredContent?.commands as {
+        type: string;
+        answer: string;
+      }[];
+    for (const query of ["APPLY preview", "custom interface", "theme", "switch"]) {
+      const found = await search(full, query);
+      expect(found.map(({ type }) => type)).toEqual(
+        expect.arrayContaining(["ui.activate", "ui.publish"]),
+      );
+      expect(found.map(({ type }) => type)).not.toContain("ui.update");
+    }
+    expect((await search(full, "ui.activate"))[0]).toEqual({
+      type: "ui.activate",
+      answer: "person action",
+      title: "Switch the active interface",
+      family: "home",
+    });
+    expect((await search(full, "default model"))[0]?.type).toBe("execution.preferences.remember");
+    expect((await search(full, "auto-resume usage limit")).map(({ type }) => type)).toContain(
+      "settings.usageLimitRecovery.set",
+    );
+    expect(await search(full, "notifications")).toEqual([]);
+    expect(await search(full, "time zone")).toEqual([]);
+    expect(await search(full, "plugins")).toHaveLength(15);
+    for (const type of ["ui.update", "viewer.timeZone.update"]) {
+      const lookup = await call(full, "opensteer_commands", { type });
+      expect(lookup.structuredContent).toMatchObject({
+        error: { code: "access_denied", message: "Only the person can do this, in Opensteer." },
+      });
+      expect((await call(full, "opensteer_command", { command: { type } })).content).toEqual(
+        lookup.content,
+      );
+    }
     expect(available).toContainEqual(
       expect.objectContaining({ type: "ui.activate", answer: "person action" }),
     );
@@ -282,7 +419,12 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(available.map((item) => item.type)).not.toContain("ui.update");
     const families = await call(full, "opensteer_commands", {});
     expect(families.structuredContent?.families).toEqual(
-      expect.arrayContaining([expect.objectContaining({ family: "engines" })]),
+      expect.arrayContaining([
+        expect.objectContaining({
+          family: "engines",
+          samples: expect.arrayContaining(["Add an AI engine account"]),
+        }),
+      ]),
     );
     // Its mode as the Home has it now marks its list, never the one its token was minted with
     // (G1): the person lowers this Run's mode, and the same command now asks.
@@ -298,12 +440,31 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       .where("id", "=", runIds["commands-full"] as never)
       .execute();
     expect(await marked()).toBe("ask");
+    expect((await search(full, "ui.publish"))[0]?.answer).toBe("ask");
+    expect((await search(full, "ui.activate"))[0]?.answer).toBe("person action");
+    const rejected = await call(full, "opensteer_command", {
+      command: { type: "ui.publish", platform: "web", path: "sample", activate: true },
+      onPending: "return",
+    });
+    expect(rejected.structuredContent).toMatchObject({ error: { code: "invalid_input" } });
+
     await host.store.database
       .updateTable("runs")
       .set({ accessMode: "full-access" })
       .where("id", "=", runIds["commands-full"] as never)
       .execute();
     const page = await call(full, "opensteer_commands", { family: "engines" });
+    const engineCounts = (
+      families.structuredContent!.families as {
+        family: string;
+        now: number;
+        ask: number;
+        nowOrAsk: number;
+      }[]
+    ).find(({ family }) => family === "engines")!;
+    expect(engineCounts.now + engineCounts.ask + engineCounts.nowOrAsk).toBe(
+      (page.structuredContent!.commands as unknown[]).length,
+    );
     expect(page.structuredContent?.commands).toEqual(
       expect.arrayContaining([
         { type: "harness.rename", title: expect.any(String), answer: "now" },
@@ -439,7 +600,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       link: `[Request](opensteer:${request.id})`,
       waitingFor: "person-action",
       onPending: "return",
-      next: "This waits for the person in Opensteer. Use opensteer_request_read with requestId to check or wait.",
+      next: "This waits for the person in Opensteer. opensteer_request_read with requestId shows the status or waits for a decision.",
     });
     expect(await host.store.requests.get(request.id)).toMatchObject({ status: "pending" });
     await testRpcData(
@@ -720,11 +881,17 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     });
     // Chats are other connections, for every connected agent.
     const chats = await call(someone.client, "opensteer_state", { area: "chats" });
-    const nowhere = await call(someone.client, "opensteer_command", {
-      command: { type: "no.such.command" },
-    });
     expect(chats.isError).toBe(true);
-    expect(JSON.stringify(chats.content)).toBe(JSON.stringify(nowhere.content));
+    const otherConnection = await call(someone.client, "opensteer_commands", {
+      type: "channel.me.link",
+    });
+    expect(otherConnection.structuredContent).toMatchObject({
+      error: { code: "access_denied", message: expect.stringContaining("another connection") },
+    });
+    expect(
+      (await call(someone.client, "opensteer_command", { command: { type: "channel.me.link" } }))
+        .content,
+    ).toEqual(otherConnection.content);
     const tasksOnly = await connect({ scope: "selected", tasks: true, resources: [] });
     const automations = await call(tasksOnly.client, "opensteer_automation_list", {});
     expect(automations.structuredContent, JSON.stringify(automations.content)).toMatchObject({
@@ -752,7 +919,9 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(forbiddenDirectoryActivity.isError).toBe(true);
     const selectedUi = await call(tasksOnly.client, "opensteer_command", useStandard);
     expect(selectedUi.isError).toBe(true);
-    expect(selectedUi.content).toEqual(nowhere.content);
+    expect(selectedUi.structuredContent).toMatchObject({
+      error: { code: "access_denied", message: expect.stringContaining("whole-Home") },
+    });
     for (const area of [
       "settings",
       "engines",
@@ -763,7 +932,26 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       "remote-access",
       "device-apps",
     ])
-      expect((await call(tasksOnly.client, "opensteer_state", { area })).isError, area).toBe(true);
+      // Area names are public: the refusal names the connection's own limit, not a missing item.
+      expect(
+        (await call(tasksOnly.client, "opensteer_state", { area })).structuredContent,
+        area,
+      ).toMatchObject({
+        error: {
+          code: "access_denied",
+          message: `This connection's access doesn't include the ${area} area.`,
+        },
+      });
+    // A family is public too: one this connection holds nothing in lists nothing; a typo says so.
+    expect(
+      (await call(tasksOnly.client, "opensteer_commands", { family: "engines" })).structuredContent,
+    ).toEqual({ family: "engines", commands: [] });
+    expect(
+      (await call(tasksOnly.client, "opensteer_commands", { family: "no-such-family" }))
+        .structuredContent,
+    ).toMatchObject({
+      error: { code: "invalid_input", message: expect.stringContaining("No such family.") },
+    });
     const own = await call(tasksOnly.client, "opensteer_state", { area: "activity" });
     expect(own.isError).not.toBe(true);
 
@@ -901,7 +1089,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     ]);
     for (const { sentence } of settled) expect(sentence).toMatch(/^Reviewed agent asked to /u);
 
-    // A selected grant holds no engine: not listed, and not there, in the same bytes as nothing.
+    // Caller policy is independent of inputs. A denied type never reveals a schema.
     const selected = await connect({ scope: "selected", tasks: true, resources: [] });
     const listed = await call(selected.client, "opensteer_commands", {});
     expect(JSON.stringify(listed.structuredContent)).not.toContain("engines");
@@ -909,14 +1097,26 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     const unknown = await call(selected.client, "opensteer_command", {
       command: { type: "no.such.command" },
     });
+    expect(unknown.isError).toBe(true);
     expect(outside.isError).toBe(true);
-    expect(JSON.stringify(outside.content)).toBe(JSON.stringify(unknown.content));
-    expect(
-      (await call(selected.client, "opensteer_commands", { type: "harness.rename" })).isError,
-    ).toBe(true);
-
-    // A selected grant with Tasks: it renames a task of its own lineage, and a task outside it
-    // answers in the bytes of a command that does not exist.
+    expect(unknown.structuredContent).toMatchObject({ error: { code: "invalid_input" } });
+    expect(outside.structuredContent).toMatchObject({
+      error: { code: "access_denied", message: expect.stringContaining("whole-Home") },
+    });
+    for (const type of ["harness.rename", "ui.activate", "ui.publish"]) {
+      const lookup = await call(selected.client, "opensteer_commands", { type });
+      const bad = await call(selected.client, "opensteer_command", {
+        command: { type, invalid: "ignored" },
+      });
+      expect(lookup.isError).toBe(true);
+      expect(bad.isError).toBe(true);
+      expect(lookup.content).toEqual(outside.content);
+      expect(bad.content).toEqual(outside.content);
+      expect(lookup.structuredContent).not.toHaveProperty("input");
+      expect(JSON.stringify(lookup)).not.toContain("expectedActiveBuildId");
+    }
+    expect(await search(selected.client, "apply preview")).toEqual([]);
+    // A selected grant with Tasks can rename in its lineage. All other targets look absent.
     const lineageTask = await task("Started by the selected agent", "full-access");
     await host.store.database
       .updateTable("threads")
@@ -940,14 +1140,20 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
         .executeTakeFirstOrThrow();
     const before = await lineageState();
     const resumed = await call(ownAgent, "opensteer_task_resume", { taskId: lineageTask });
-    expect(resumed.isError, JSON.stringify(resumed.content)).toBe(true);
-    expect(JSON.stringify(resumed.content)).toContain("This waits for the person in Opensteer.");
     const configured = await call(ownAgent, "opensteer_task_configure", {
       taskId: lineageTask,
       modelSelection: { modelId: "gpt-5.6-sol", options: { effort: "high" }, providerId: "openai" },
     });
-    expect(configured.isError, JSON.stringify(configured.content)).toBe(true);
-    expect(JSON.stringify(configured.content)).toContain("This waits for the person in Opensteer.");
+    for (const response of [resumed, configured]) {
+      expect(response.isError).not.toBe(true);
+      const requestId = RequestIdSchema.parse(response.structuredContent?.requestId);
+      expect(response.structuredContent).toMatchObject({
+        status: "pending",
+        waitingFor: "approval",
+        link: `[Request](opensteer:${requestId})`,
+        next: expect.stringContaining("opensteer_request_read"),
+      });
+    }
     expect(await lineageState()).toEqual(before);
     await host.store.database
       .updateTable("threads")
@@ -992,7 +1198,14 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       renameTask(theirs, "Not its to rename"),
     );
     expect(elsewhere.isError).toBe(true);
-    expect(JSON.stringify(elsewhere.content)).toBe(JSON.stringify(unknown.content));
+    const absent = await call(
+      selected.client,
+      "opensteer_command",
+      renameTask(createId("thread"), "Absent"),
+    );
+    expect(elsewhere.structuredContent).toMatchObject({ error: { code: "not_found" } });
+    expect(elsewhere.content).toEqual(absent.content);
+    expect(elsewhere.structuredContent).toEqual(absent.structuredContent);
     expect(
       (
         await host.store.database
@@ -1027,9 +1240,11 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     const onA = await call(holdsA.client, "opensteer_command", renameProfile(a.id));
     expect(onA.isError, JSON.stringify(onA.content)).not.toBe(true);
     const onB = await call(holdsA.client, "opensteer_command", renameProfile(b.id));
-    const nothing = await call(holdsA.client, "opensteer_command", {
-      command: { type: "no.such.command" },
-    });
+    const nothing = await call(
+      holdsA.client,
+      "opensteer_command",
+      renameProfile(createId("browserProfile")),
+    );
     expect(onB.isError).toBe(true);
     expect(JSON.stringify(onB.content)).toBe(JSON.stringify(nothing.content));
     // A browser grant alone can see its own proposals. It cannot see a task's
@@ -2064,7 +2279,7 @@ it.each(["everything", "selected"] as const)(
             arguments: { command: { type: "plugins.account.link", ...target } },
           });
         expect((await requestLink()).structuredContent).toMatchObject({
-          error: { code: "not_found" },
+          error: { code: "access_denied" },
         });
         const directory = await client.callTool({
           name: "opensteer_state",
@@ -2101,7 +2316,7 @@ it.each(["everything", "selected"] as const)(
           status: "pending",
         });
         expect((await requestLink()).structuredContent).toMatchObject({
-          error: { code: "not_found" },
+          error: { code: "access_denied" },
         });
         expect(await connections.list(host.ownerId, { ids: [connection.id] })).toMatchObject([
           { grant, grantRevision: 1 },
@@ -2316,14 +2531,21 @@ it("keeps the plugin engine idle when a connected agent discovers an empty inven
       if (index < 3)
         expect(partial.structuredContent).toHaveProperty(
           "next",
-          "Installed plugins are currently unavailable.",
+          "Results are incomplete. Installed plugins are currently unavailable.",
         );
       // A selected grant that lists no installed plugins has nothing here: it is told so.
-      else
+      else {
         expect(partial.structuredContent).toHaveProperty(
           "next",
-          "Nothing shared with you is here yet. What else you can use is the person's to decide.",
+          "Nothing shared with you is here yet. The person decides what to share.",
         );
+        const miss = await client.callTool({ name: "discover", arguments: { query: "missing" } });
+        expect(miss.isError).not.toBe(true);
+        expect(miss.structuredContent).toMatchObject({
+          items: [],
+          next: "No shared items matched.",
+        });
+      }
     }
     expect(host.runtime.plugins.state().generation).toBe(idle.generation + 1);
   } finally {

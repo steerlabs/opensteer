@@ -1,6 +1,18 @@
 import { z } from "zod";
 import { AgentOperationEndingSchema } from "./agent-operation-endings.js";
+import { OpensteerError } from "./opensteer-error.js";
 import { AgentOperationIdSchema } from "./ids.js";
+
+/**
+ * A target this caller may not learn about: missing and unshared read alike. Under a grant every
+ * caller reads the uniform not_found; anyone else reads this message with `code`, which stays
+ * not_found unless the check knows the target exists and refuses it by rule (another task's tab).
+ */
+export function hiddenTarget(message: string, code: "forbidden" | "not_found" = "not_found") {
+  return new OpensteerError({ code, message, reason: "target-unavailable" });
+}
+export const hiddenTargetMessage = "That item doesn't exist or isn't shared with you.";
+
 export const ToolErrorSchema = z.strictObject({
   code: z.string().min(1).max(100),
   message: z.string().min(1).max(2000),

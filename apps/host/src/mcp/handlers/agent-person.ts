@@ -1,6 +1,8 @@
 import { parseSignInSite } from "../../browser/sign-in-admission.js";
 import {
   OpensteerError,
+  formatReferenceLink,
+  hiddenTarget,
   agentGrantAllows,
   refused,
   sameOwner,
@@ -46,7 +48,7 @@ export function questionFields(
 }
 
 function tabRefusal() {
-  return refused("forbidden", "This tab is unavailable to this connected agent.");
+  return hiddenTarget("This tab is unavailable to this connected agent.", "forbidden");
 }
 
 interface AgentPersonOptions {
@@ -99,7 +101,11 @@ export class AgentPersonTools {
     const tab = await this.#options.tabs
       .connectionTab({ kind: "connection", caller }, tabId)
       .catch((error: unknown) => {
-        if (error instanceof OpensteerError && ["not_found", "forbidden"].includes(error.code))
+        if (
+          error instanceof OpensteerError &&
+          !error.reason &&
+          ["not_found", "forbidden"].includes(error.code)
+        )
           throw tabRefusal();
         throw error;
       });
@@ -252,9 +258,14 @@ export class AgentPersonTools {
     } = input;
     const answer = async (requestId: RequestId | null) => {
       const request = requestId && (await this.#options.store.requests.get(requestId));
-      return request && request.status === "fulfilled" && request.response?.kind === "form"
-        ? { answer: request.response.answers.question_1?.[0] }
-        : {};
+      const answer =
+        request && request.status === "fulfilled" && request.response?.kind === "form"
+          ? request.response.answers.question_1?.[0]
+          : undefined;
+      return {
+        ...(requestId ? { requestId, link: formatReferenceLink(requestId, "Request") } : {}),
+        ...(answer === undefined ? { next: "The question closed without an answer." } : { answer }),
+      };
     };
     return directResult(
       await this.#options.agentWork.run({
@@ -292,7 +303,9 @@ export class AgentPersonTools {
         },
         execute: (context) => answer(context.requestId),
         replay: (row) => answer(row.requestId),
-        summarize: () => ({ answers: 1 }),
+        summarize: (result) => ({
+          answers: "answer" in result && result.answer !== undefined ? 1 : 0,
+        }),
       }),
     );
   }

@@ -266,6 +266,7 @@ describe("opensteer_plugin_catalog", () => {
       name: "Mail",
       description: "Mail for your Home",
       accounts: [],
+      accountsKnown: false,
     };
     const listedFeed = catalogTool(
       { items: [], cursor: null, feed: { status: "listed" } },
@@ -291,7 +292,11 @@ describe("opensteer_plugin_catalog", () => {
       { items: [], cursor: null, feed: { status: "unavailable" } },
       defaultCatalog,
     );
-    expect(await unread()).toEqual({ items: [listed], cursor: null });
+    expect(await unread()).toEqual({
+      items: [listed],
+      cursor: null,
+      next: expect.stringContaining("Only built-in"),
+    });
     await expect(unread("next")).rejects.toThrow();
     expect(defaultCatalog.mock.calls).toEqual([
       ["user_1", "mail"],
@@ -311,7 +316,7 @@ describe("opensteer_plugin_catalog", () => {
       expect(result.structuredContent.error).toEqual({
         code: "catalog_unavailable",
         message: "The plugin catalog can't be reached right now.",
-        next: expect.stringContaining("Retry opensteer_plugin_catalog"),
+        next: "Installed plugins still work. A later call may list the catalog.",
       });
     }
   });
@@ -463,6 +468,12 @@ describe("plugin_call to a device app whose Mac keeps its permission off", () =>
   /** Each path names its app's connection and whether it reads; every call is blocked as listed. */
   async function call(input: {
     readonly calls: readonly { id: string; tool: string; readOnly: boolean }[];
+    readonly observe?: (spies: {
+      appPermissionOff: unknown;
+      refused: unknown;
+      ask: unknown;
+      execute: unknown;
+    }) => void;
     readonly permissions?: (call: { operation: string; effect: "read" | "write" }) => Off;
     readonly answers?: readonly Pick<DeviceNeedAnswer, "status" | "text">[];
     readonly caller?: AgentCaller;
@@ -483,11 +494,13 @@ describe("plugin_call to a device app whose Mac keeps its permission off", () =>
     );
     const refused = vi.fn(async (refusal: object) => refusal as never);
     const answers = [...(input.answers ?? [])];
-    const ask = vi.fn(async () => ({
-      requestId,
-      replayed: false,
-      ...(answers.shift() ?? { status: "ready" as const, text: "Studio Mac is ready." }),
-    }));
+    const ask = vi.fn(async () => {
+      return {
+        requestId,
+        replayed: false,
+        ...(answers.shift() ?? { status: "ready" as const, text: "Studio Mac is ready." }),
+      };
+    });
     const execute = vi.fn(async () => ({ status: "completed", result: "Three messages" }));
     // The person has no rule of their own for this app, so access itself asks nothing.
     const noRule: object = new Proxy(
@@ -509,6 +522,7 @@ describe("plugin_call to a device app whose Mac keeps its permission off", () =>
       devices: { appPermissionOff },
       needAsk: { refused, ask },
     } as unknown as PluginToolHandlers["options"]).handlers();
+    input.observe?.({ appPermissionOff, refused, ask, execute });
     const result = await handlers.plugin_call!({
       caller: input.caller ?? caller,
       input: {
@@ -583,22 +597,32 @@ describe("plugin_call to a device app whose Mac keeps its permission off", () =>
       calls: [read, { ...read, id: other }],
       answers: [{ status, text }],
     });
-    expect(result).toEqual({ requestId, status: told, replayed: false, next: text });
+    expect(result).toEqual({
+      requestId,
+      status: told,
+      phase: "access",
+      replayed: false,
+      next: "No plugin calls ran. " + text,
+    });
     expect(ask).toHaveBeenCalledOnce();
     expect(execute).not.toHaveBeenCalled();
   });
 
   it("asks nothing for an app outside the grant the task works under", async () => {
-    const { appPermissionOff, ask, refused } = await call({
-      calls: [read],
-      caller: {
-        ...caller,
-        agentConnection: { grant: { scope: "selected", tasks: true, resources: [] } },
-      } as unknown as AgentCaller,
-    });
-    expect(appPermissionOff).not.toHaveBeenCalled();
-    expect(refused).not.toHaveBeenCalled();
-    expect(ask).not.toHaveBeenCalled();
+    const observe = vi.fn();
+    await expect(
+      call({
+        calls: [read],
+        observe,
+        caller: {
+          ...caller,
+          agentConnection: { grant: { scope: "selected", tasks: true, resources: [] } },
+        } as unknown as AgentCaller,
+      }),
+    ).rejects.toMatchObject({ reason: "target-unavailable" });
+    expect(observe).toHaveBeenCalledOnce();
+    const { appPermissionOff, refused, ask, execute } = observe.mock.calls[0]![0];
+    for (const spy of [appPermissionOff, refused, ask, execute]) expect(spy).not.toHaveBeenCalled();
   });
 
   it("opens nothing when no permission stands in the way any more", async () => {

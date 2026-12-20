@@ -8,10 +8,10 @@ export function savedLoginAgentResult(result: SavedLoginResult, request: Request
     request?.status === "pending"
       ? requestPendingGuidance
       : result.status === "ready"
-        ? "Use loginRef to sign in and continue the task."
+        ? "Login reference ready. The fields still need filling and the account needs verification after sign-in."
         : result.status === "unavailable" && result.reason === "no-passwords-in-this-browser"
           ? noPasswordsHere("login")
-          : "No saved login was released. Continue without it and report the reason.";
+          : withReason("No saved login was released.", result);
   return {
     ...(request
       ? requestResult(request, next, "replayed" in result && result.replayed === true)
@@ -32,12 +32,12 @@ export function cardAgentResult(result: UseCardResult, request: Request | null) 
     request?.status === "pending"
       ? requestPendingGuidance
       : result.status === "ready"
-        ? "Use cardRef to fill the approved card."
+        ? "Card reference ready for filling only. A purchase needs separate authorization from the person."
         : result.status === "needs-approval"
-          ? "No card was released. Ask the parent task to request the person's approval."
+          ? "No card was released. The person’s approval is required."
           : result.status === "unavailable" && result.reason === "no-passwords-in-this-browser"
             ? noPasswordsHere("card")
-            : "No card was released. Continue without it and report the reason.";
+            : withReason("No card was released.", result);
   return {
     ...(request
       ? requestResult(request, next)
@@ -55,9 +55,24 @@ export function cardAgentResult(result: UseCardResult, request: Request | null) 
   };
 }
 
+/** What a Passwords reason means on the Mac running this browser, where the name says less. */
+const passwordsReasons: Readonly<Record<string, string>> = {
+  "no-saved-login": "Passwords on the Mac running this browser has no saved login for this site.",
+  "no-saved-card": "Passwords on the Mac running this browser has no saved card.",
+  "passwords-off": "The person turned off agent use of Passwords on the Mac running this browser.",
+  "passwords-not-set-up": "Passwords isn't set up yet on the Mac running this browser.",
+  "passwords-not-responding": "Passwords on the Mac running this browser isn't responding.",
+};
+
+function withReason(sentence: string, result: { status: string; reason?: string }): string {
+  const meaning =
+    result.status === "unavailable" && result.reason && passwordsReasons[result.reason];
+  return meaning ? `${sentence} ${meaning}` : sentence;
+}
+
 /** Names no other computer: which ones the agent may use is its grant's to say. */
 function noPasswordsHere(credential: "login" | "card"): string {
-  return `No saved ${credential} was released: saved passwords and cards belong to each Mac, and this browser is not on a Mac that has them. Continue without it and report the reason.`;
+  return `No saved ${credential} was released: saved passwords and cards belong to each Mac, and this browser is not on a Mac that has them.`;
 }
 
 export function chromeCookiesAgentResult(result: ChromeCookiesResult, request: Request | null) {
@@ -65,12 +80,14 @@ export function chromeCookiesAgentResult(result: ChromeCookiesResult, request: R
     request?.status === "pending"
       ? requestPendingGuidance
       : result.status === "copied"
-        ? "Cookies were copied; reload the tab and check the account."
+        ? "Cookies were copied. They take effect when the page reloads."
         : result.status === "unavailable" && result.reason === "unconfirmed"
-          ? "The sign-in may have been applied; check the page before asking again."
+          ? "The sign-in may already have taken effect."
           : result.status === "unavailable" && result.reason === "chrome-unreachable"
-            ? "The person chose to sign in another way because Chrome was not connected. They did not decline signing in: try saved_login_request if appropriate, or show the tab and ask them to sign in there."
-            : "No cookies were copied. Continue without them and report the reason.";
+            ? "Chrome wasn't connected, so the person chose another way to sign in. They did not decline. saved_login_request can also sign in."
+            : result.status === "unavailable" && result.reason === "chrome-signed-out"
+              ? "No cookies were copied. No paired Chrome profile is signed in to this site."
+              : "No cookies were copied.";
   return {
     ...(request
       ? requestResult(request, next, "replayed" in result && result.replayed === true)

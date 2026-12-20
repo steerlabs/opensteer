@@ -5,6 +5,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   createId,
+  formatReferenceLink,
   OpensteerError,
   type Thread,
   type Request,
@@ -1749,7 +1750,7 @@ describe("Opensteer MCP spine", () => {
     }
   });
   it.each([
-    ["opensteer_request_list", {}, "Try once more"],
+    ["opensteer_request_list", {}, null],
     [
       "opensteer_request_answer",
       {
@@ -1757,12 +1758,12 @@ describe("Opensteer MCP spine", () => {
         expectedRevision: "seen",
         response: { kind: "form", answers: { answer: ["42"] } },
       },
-      "It may have taken effect, so check before retrying.",
+      "The change may have taken effect. Check the current state before retrying.",
     ],
     [
       "opensteer_task_send",
       { delivery: "queue", message: "Hello" },
-      "It may have taken effect, so check before retrying.",
+      "The change may have taken effect. Check the current state before retrying.",
     ],
   ] as const)(
     "keeps an unexpected failure out of %s's result and logs it",
@@ -1786,12 +1787,12 @@ describe("Opensteer MCP spine", () => {
             error: {
               code: "internal_error",
               message: "Opensteer hit an internal error.",
-              next: expect.stringContaining(advice),
+              next: advice,
             },
           },
         });
         const text = (result.content as [{ text: string }])[0].text;
-        expect(text).toContain(advice);
+        if (advice) expect(text).toContain(advice);
         expect(JSON.stringify(result)).not.toContain("credentials");
         expect(f.options.onToolError).toHaveBeenCalledWith(failure, name);
       } finally {
@@ -1902,7 +1903,7 @@ describe("Opensteer MCP spine", () => {
     const client = await connect(f.url, "run");
     try {
       const result = await client.callTool(
-        { name: "computer_apps", arguments: { query: "notes" } },
+        { name: "computer_apps", arguments: { computerId: createId("device"), query: "notes" } },
         undefined,
         { timeout: 5000 },
       );
@@ -1912,7 +1913,7 @@ describe("Opensteer MCP spine", () => {
         error: {
           code: "internal_error",
           message: "Opensteer hit an internal error.",
-          next: "Try once more, and if it fails again, tell the person.",
+          next: null,
         },
       });
       expect(text).not.toContain("invalid_arguments");
@@ -2389,4 +2390,181 @@ describe("stateless connected-agent calls", () => {
       await f.service.close();
     }
   });
+});
+
+it("conceals a missing discovery item even when the device read has a receipt", async () => {
+  const f = fixture();
+  const invoke = () =>
+    f.service.callToolResult(
+      "connection",
+      "discover",
+      { id: "missing" },
+      { operationKey: "discovery" },
+    );
+  try {
+    Object.assign(f.handlers, {
+      discover: async () => ({
+        status: "completed",
+        operationId: createId("agentOperation"),
+        summary: { apps: 1 },
+        error: { code: "not_found", message: "No matching app.", next: null },
+      }),
+    });
+    const read = await invoke();
+    Object.assign(f.handlers, {
+      discover: async () => {
+        throw new OpensteerError({ code: "not_found", message: "No matching device." });
+      },
+    });
+    const missing = await invoke();
+    expect(JSON.stringify(read)).toBe(JSON.stringify(missing));
+    expect(read.structuredContent).toEqual({
+      error: {
+        code: "not_found",
+        message: "That item doesn't exist or isn't shared with you.",
+        next: null,
+      },
+    });
+  } finally {
+    await f.service.close();
+  }
+});
+
+it("preserves the plugin ID when a held account link completes", async () => {
+  const f = fixture();
+  const requestId = createId("request");
+  const pluginId = "calendar";
+  f.holdSnapshot.mockResolvedValue({
+    request: {
+      id: requestId,
+      status: "fulfilled",
+      command: { type: "plugins.account.link" },
+    } as Request,
+    run: { status: "running", phase: "turn", voiceSessionId: null },
+    steered: false,
+    queued: false,
+  });
+  Object.assign(f.handlers, {
+    access_request: async () => ({
+      requestId,
+      pluginId,
+      status: "pending",
+      kind: "plugin.account",
+      next: "Awaiting approval.",
+    }),
+  });
+  try {
+    const result = await f.service.callToolResult(
+      "run",
+      "access_request",
+      {
+        ask: { kind: "plugin-account", pluginId, requirement: "calendar", scope: "user" },
+        reason: "Read events",
+      },
+      { caller: f.run, operationKey: "held-account" },
+    );
+    expect(result.structuredContent).toMatchObject({
+      requestId,
+      pluginId,
+      status: "fulfilled",
+      kind: "plugin.account",
+    });
+    expect(f.markToolDelivered).toHaveBeenCalledOnce();
+  } finally {
+    await f.service.close();
+  }
+});
+
+it("filters authored success, held and failure text against a selected Run's offer", async () => {
+  const f = fixture();
+  const connection = f.callers.get("connection")!;
+  const caller: RunCaller = {
+    ...f.run,
+    agentConnection: {
+      ...connection.agentConnection!,
+      grant: { scope: "selected", tasks: true, resources: [] },
+    },
+  };
+  const advice = "Use opensteer_ai_account_list. Try discover. Use tool_search. Use plugin_search.";
+  const invoke = () =>
+    f.service.callToolResult(
+      "run",
+      "opensteer_command",
+      { command: { type: "thread.rename" } },
+      { caller, operationKey: "filtered" },
+    );
+  try {
+    Object.assign(f.handlers, {
+      opensteer_command: async () => ({ status: "done", next: "Saved. " + advice }),
+    });
+    const success = await invoke();
+    expect(success.structuredContent).toEqual({ status: "done", next: "Saved." });
+    const requestId = createId("request");
+    Object.assign(f.handlers, {
+      opensteer_command: async () => ({
+        status: "pending",
+        requestId,
+        link: formatReferenceLink(requestId, "Request"),
+        waitingFor: "approval",
+        onPending: "hold",
+        next: "Pending.",
+      }),
+    });
+    vi.spyOn(f.options.requestHold, "wait").mockResolvedValueOnce({
+      record: { status: "done", next: "Saved. " + advice },
+      text: advice,
+    });
+    const held = await invoke();
+    expect(held.structuredContent).toEqual({ status: "done", next: "Saved." });
+    Object.assign(f.handlers, {
+      opensteer_command: async () => {
+        throw new OpensteerError({
+          code: "forbidden",
+          message: "Access denied. " + advice,
+          next: advice,
+        });
+      },
+    });
+    const failure = await invoke();
+    expect(failure.structuredContent).toEqual({
+      error: { code: "access_denied", message: "Access denied.", next: null },
+    });
+    expect(JSON.stringify([success, held, failure])).not.toMatch(
+      /opensteer_ai_account_list|discover|tool_search|plugin_search/u,
+    );
+  } finally {
+    await f.service.close();
+  }
+});
+
+it("renders a pending task change as a Request in both result channels", async () => {
+  const f = fixture();
+  const requestId = createId("request");
+  f.handlers.opensteer_task_update = async () => {
+    throw new OpensteerError({
+      code: "conflict",
+      reason: "asks-person",
+      message: "Pending",
+      details: { requestId, waitingFor: "approval" },
+    });
+  };
+  try {
+    const result = await f.service.callToolResult(
+      "run",
+      "opensteer_task_update",
+      { taskId: f.run.thread.id, title: "Renamed" },
+      { caller: f.run, operationKey: "pending" },
+    );
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      status: "pending",
+      requestId,
+      waitingFor: "approval",
+    });
+    expect(result.content).toEqual([
+      { type: "text", text: JSON.stringify(result.structuredContent) },
+    ]);
+  } finally {
+    await f.service.close();
+  }
 });

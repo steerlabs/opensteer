@@ -390,7 +390,7 @@ it("keeps delegation within the live grant and runs supervised proposals on owne
     parentConnectionId: fullAgent.id,
   });
 
-  // 2. Agent attempting to delegate beyond its own grant: `not_found`, as today.
+  // 2. A tasks-only connection cannot publish a plugin, regardless of its proposed grant.
   const narrowAgent = await connectAgent(host, tasksOnly, "full-access");
   test.onTestFinished(() => narrowAgent.close());
   const beyondGrant = await narrowAgent.call("opensteer_command", {
@@ -403,7 +403,11 @@ it("keeps delegation within the live grant and runs supervised proposals on owne
     },
   });
   expect(beyondGrant.structuredContent).toEqual({
-    error: { code: "not_found", message: "That item is unavailable.", next: null },
+    error: {
+      code: "access_denied",
+      message: "This connection doesn't have access to that command.",
+      next: null,
+    },
   });
 
   // 3. Agent below Full access (`approval-required`): gets `pending` until the person approves.

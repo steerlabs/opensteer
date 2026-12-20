@@ -155,6 +155,7 @@ describe("computer_use asks for what a device needs", () => {
       ask,
       attempts,
       text,
+      receipt: result.structuredContent,
       isError: "isError" in result && result.isError === true,
     };
   }
@@ -204,13 +205,20 @@ describe("computer_use asks for what a device needs", () => {
     ["declined", true],
     ["ended", true],
   ] as const)("tells the agent the answer alone when it is %s", async (status, failed) => {
-    const { attempts, text, isError } = await use(
+    const { attempts, text, isError, receipt } = await use(
       openNotes,
       (operation) => {
         if (operation === "bind") throw accessibilityOff();
       },
       { status, text: `Request ${requestId} is ${status}.` },
     );
+    expect(receipt).toMatchObject({
+      status,
+      requestId,
+      performed: [],
+      mayHaveRun: false,
+      repeated: false,
+    });
     expect({ attempts, text, isError }).toEqual({
       attempts: 1,
       text: `Request ${requestId} is ${status}.`,

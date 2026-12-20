@@ -525,9 +525,8 @@ integration("iPhone screen routing on an authenticated Mac", () => {
       text: '["tap","navigate","launch","wait"]',
     });
     const phoneRow = async () => {
-      const result = await callMcpTool(host.origin, run.toolsToken, "computer_apps", {
-        query: "Phone display",
-      });
+      const result = await callMcpTool(host.origin, run.toolsToken, "computer_apps", {});
+      expect(result.isError).not.toBe(true);
       const data = computer_apps.output.parse(result.structuredContent);
       return data.phones!.find((row) => row.computerId === first.deviceId)!;
     };

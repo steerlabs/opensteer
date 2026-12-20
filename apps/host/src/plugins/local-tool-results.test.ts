@@ -1,3 +1,5 @@
+import { plugin_call, plugin_resume } from "@opensteer/agent-tools/tools";
+import { PluginExecutions } from "./plugin-executions.js";
 import { expect, it } from "vitest";
 import {
   directOutcomeUnknown,
@@ -25,7 +27,17 @@ it("reports a refused batch call as failed and retains its attachment", () => {
       ],
     },
   });
-  const response = presentPluginToolResult({ result });
+  const executions = new PluginExecutions({} as never);
+  const record = executions.result(
+    { id: "batch", state: "completed", result: { data: result } } as never,
+    true,
+  );
+  const response = presentPluginToolResult(plugin_call.output.parse(record));
+  expect(response.structuredContent).toMatchObject({
+    status: "completed",
+    next: "1 of 2 calls succeeded. Each failed entry has its error.",
+    result: { successCount: 1, failureCount: 1 },
+  });
   expect(response.structuredContent).toMatchObject({
     result: {
       execution: {
@@ -126,4 +138,19 @@ it("reads a lost answer only from the Host's own envelope, alone or in a batch",
   ).toBeUndefined();
   expect(directOutcomeUnknown(direct([read]))).toBeUndefined();
   expect(directOutcomeUnknown({ status: "approval-required" })).toBeUndefined();
+});
+
+it.each([
+  ["waiting", "input"],
+  ["answered", "answered"],
+  ["running", "running"],
+])("distinguishes pending execution state %s", (state, phase) => {
+  const executions = new PluginExecutions({} as never);
+  const record = executions.result({ id: "continuation", state } as never);
+  expect(plugin_resume.output.parse(record)).toMatchObject({
+    status: "pending",
+    phase,
+    executionId: "continuation",
+  });
+  if (state !== "waiting") expect(record.next).not.toContain("Waiting");
 });

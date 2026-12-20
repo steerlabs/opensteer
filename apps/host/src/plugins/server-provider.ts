@@ -1,4 +1,4 @@
-import { refused, type DeviceId } from "@opensteer/core";
+import { hiddenTarget, refused, type DeviceId } from "@opensteer/core";
 import {
   commandNotFoundMessage,
   type PluginInventoryItem,
@@ -12,7 +12,7 @@ export function serverInstallation(
   if (!deviceId && rows.length > 1)
     throw refused("bad_request", "Choose a device for this plugin server.");
   const row = deviceId ? rows.find((row) => row.deviceId === deviceId) : rows[0];
-  if (!row) throw refused("not_found", commandNotFoundMessage);
+  if (!row) throw hiddenTarget(commandNotFoundMessage, "not_found");
   return row;
 }
 

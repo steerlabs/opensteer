@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { pluginOwnerId } from "./engine-protocol.js";
 import {
+  hiddenTarget,
   OpensteerError,
   AppIdSchema,
   agentGrantAccess,
@@ -226,8 +227,7 @@ export interface PluginInvocationAuthority {
   readonly accessMode: ThreadAccessMode;
   readonly write: boolean;
 }
-const invocationMissing = () =>
-  new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+const invocationMissing = () => hiddenTarget(commandNotFoundMessage, "not_found");
 
 export class PluginAuthority {
   readonly #scope = new AsyncLocalStorage<CallerScope>();
@@ -923,7 +923,8 @@ export class PluginAuthority {
       if (input.plugin && input.operation !== "cancel") {
         const access = ceiling.access(input.plugin);
         if (access === null) return { allowed: false, reason: pluginTargetUnavailableReason };
-        if (input.write && access !== "read-write") return { allowed: false };
+        if (input.write && access !== "read-write")
+          return { allowed: false, reason: pluginTargetUnavailableReason };
       }
       grants = await ceiling.grants(grants as Record<string, "all" | "off">);
     }
@@ -974,7 +975,7 @@ export class PluginAuthority {
           (caller.kind === "run" && execution.runId !== caller.claims.runId) ||
           ["completed", "cancelled", "expired", "interrupted", "failed"].includes(execution.state))
       )
-        return { allowed: false };
+        return { allowed: false, reason: pluginTargetUnavailableReason };
       if (caller.kind === "run" && input.operation !== "cancel") {
         if (!execution?.handoff) {
           try {
@@ -1063,6 +1064,8 @@ export class PluginAuthority {
       ...(execution ? { execution } : {}),
     });
     if (result.reason === pluginComputerStoppedReason) throw stoppedComputer();
+    if (result.reason === pluginTargetUnavailableReason)
+      throw hiddenTarget("Plugin operation is unavailable to this caller.", "forbidden");
     if (!result.allowed)
       throw new OpensteerError({
         code: "forbidden",

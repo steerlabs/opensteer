@@ -1,5 +1,10 @@
 import { accessView } from "../../access/access-view.js";
-import { commandInputSchemas, commandInputSources, commandListed } from "../command-input.js";
+import {
+  commandInputSchemas,
+  commandInputSources,
+  commandListed,
+  directSendRefusal,
+} from "../command-input.js";
 import { agentRequest } from "../request-result.js";
 import type { RealtimeHub } from "@opensteer/orchestration";
 import { liveWorkspace } from "./workspace.js";
@@ -9,6 +14,7 @@ import {
   agentGrantAllows,
   commandAgentStatus,
   formatReferenceLink,
+  hiddenTarget,
   CommandRequestPartSchema,
   OpensteerError,
   raisedBeforeEffect,
@@ -16,15 +22,17 @@ import {
   type HarnessInstanceId,
   type Request,
   type RequestId,
-  type ThreadAccessMode,
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
 import {
   chatWaitingError,
   readConnectionRowStanding,
+  commandHolds,
   commandNotFoundMessage,
   commandRule,
+  commandUnavailable,
+  type CommandHolder,
   commandSubject,
   connectionRequests,
   connectionDirectoryScope,
@@ -54,7 +62,7 @@ import {
   type CommandRow,
   type CommandType,
 } from "@opensteer/protocol/command-table";
-import { commandTitles } from "@opensteer/protocol/command-words";
+import { commandAliases, commandTitles } from "@opensteer/protocol/command-words";
 import { sql, type Kysely } from "kysely";
 import { z } from "zod";
 import { agentCommandDoor } from "../../commands/agent-door.js";
@@ -62,6 +70,8 @@ import { homeOffersCommand } from "../../commands/owner-commands.js";
 import {
   agentCommandScope,
   dispatchCommand,
+  commandRefusal,
+  unknownCommandType,
   type AgentCommandDoor,
   type AgentCommandOutcome,
   type CommandAuthority,
@@ -83,7 +93,50 @@ import type { ToolCall } from "./types.js";
 import type { HarnessAuthenticationCoordinator } from "../../identity/harness-authentication-coordinator.js";
 
 type Answer = "now" | "ask" | "now or ask" | "person action";
-const notFound = () => new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+const notFound = () => hiddenTarget(commandNotFoundMessage, "not_found");
+/** A state area outside the caller's own access: said plainly, since every area name is public. */
+const areaRefusal = (area: string, connection: boolean) =>
+  new OpensteerError({
+    code: "forbidden",
+    reason: "selected-grant",
+    message: `${connection ? "This connection's" : "This task's"} access doesn't include the ${area} area.`,
+  });
+const unsupportedCommand = () =>
+  new OpensteerError({
+    code: "forbidden",
+    reason: "command-not-offered",
+    message: "This Home doesn't offer that command.",
+  });
+
+type ListedCommand = {
+  type: CommandType;
+  family: string;
+  title: string;
+  answer: Answer;
+};
+
+/** Rank only the current caller's visible catalog, before taking the first page. */
+function searchCommands(held: readonly ListedCommand[], query: string): ListedCommand[] {
+  const normalized = query.toLowerCase();
+  const terms = normalized.split(/[^a-z0-9]+/u).filter(Boolean);
+  if (!terms.length) return [];
+  return held
+    .flatMap((entry) => {
+      const type = entry.type.toLowerCase();
+      const title = entry.title.toLowerCase();
+      const fields = [type, title, entry.family, commandAliases[entry.type] ?? ""];
+      let score = type === normalized ? 1000 : 0;
+      for (const term of terms) {
+        const match = fields.findIndex((field) => field.includes(term));
+        if (match === -1) return [];
+        score += fields.length - match;
+      }
+      return [{ entry, score }];
+    })
+    .sort((a, b) => b.score - a.score || a.entry.type.localeCompare(b.entry.type))
+    .slice(0, 15)
+    .map(({ entry }) => entry);
+}
 
 /** The read side of the same resources the apps use. A caller is admitted by
  * agentCommandScope. These readers need the owner ID, never a session. */
@@ -147,38 +200,48 @@ export class CommandTools {
   }
 
   /** What this caller holds, and how the Home answers each: from the rule, cut to the caller. */
-  async #held(caller: AgentCaller) {
-    // The live grant, as the door reads it, and the one function the door asks (AD1).
-    const holder = await agentCommandScope(this.#database)(caller);
-    if (holder === "gone") return [];
-    // The live mode, as admission reads it, never the one cached at sign-in.
-    const { scope, mode } = holder;
+  #held(caller: AgentCaller, holder: CommandHolder): ListedCommand[] {
     const requests = this.#requests();
     return (Object.keys(commandTable) as CommandType[]).flatMap((type) => {
-      if (!homeOffersCommand(type, requests)) return [];
-      const row = commandRow(type) as CommandRow;
-      if (!commandListed(type, holder, caller.kind)) return [];
-      const { answer } = commandMark(type, { scope, mode });
-      return [{ type, family: row.family, title: commandTitles[type], answer, holder }];
+      if (!homeOffersCommand(type, requests) || !commandListed(type, holder, caller.kind))
+        return [];
+      const mark = commandMark(type, holder);
+      return mark
+        ? [{ type, family: commandRow(type).family, title: commandTitles[type], ...mark }]
+        : [];
     });
   }
 
   async opensteer_commands({ caller, input }: ToolCall<"opensteer_commands">) {
-    const held = await this.#held(caller);
+    const holder = await agentCommandScope(this.#database)(caller);
+    if (holder === "gone") throw notFound();
     if (input.type) {
-      const found = held.find((entry) => entry.type === input.type);
-      if (!found) throw notFound();
+      if (!Object.hasOwn(commandTable, input.type)) throw unknownCommandType();
+      const type = input.type as CommandType;
+      if (!homeOffersCommand(type, this.#requests())) throw unsupportedCommand();
+      // One type by name answers as sending it does. The list leaves out what only answers the
+      // person's own ask; asked for by name, that reads as the ask the send points back to.
+      const direct = directSendRefusal(type, holder);
+      const mark = commandHolds(type, holder) && !direct ? commandMark(type, holder) : undefined;
+      if (!mark) {
+        const unavailable = commandUnavailable(type, holder);
+        throw unavailable
+          ? commandRefusal(unavailable, caller)
+          : (direct ?? commandRefusal("not-held", caller));
+      }
+      const found = { type, title: commandTitles[type], ...mark };
       const row = commandRow(found.type) as CommandRow;
       let allowedSecretPaths: readonly string[] = [];
       // S2: only commands declaring `agentMaySet` can expose a secret field, and only when the
       // caller's live admission can run that face directly.
       if (row.agentMaySet?.length) {
-        const connection = found.holder.scope ? { grant: found.holder.scope } : null;
+        const connection = holder.scope ? { grant: holder.scope } : null;
         const setFaceIndex = found.type === "trigger.secrets.set" ? 1 : 0;
         const canRunInOwnLineage =
           commandRule(row, setFaceIndex, {
             connection,
-            mode: found.holder.mode,
+            mode: holder.mode,
+            subject: holder.execution?.subject,
             reach: true,
             ownWork: true,
             ownLineage: true,
@@ -188,9 +251,9 @@ export class CommandTools {
       const schemas = commandInputSchemas(
         found.type,
         allowedSecretPaths,
-        found.holder.scope === "selected",
+        holder.scope === "selected",
       );
-      const sources = commandInputSources(found.type, schemas, found.holder, caller.kind);
+      const sources = commandInputSources(found.type, schemas, holder, caller.kind);
       return {
         type: found.type,
         title: found.title,
@@ -199,9 +262,19 @@ export class CommandTools {
         input: (schemas.length === 1 ? schemas[0]! : { anyOf: schemas }) as Record<string, unknown>,
       };
     }
+    const held = this.#held(caller, holder);
+    // Family names are public: an unknown one is a mistake, a known one may hold nothing for you.
+    if (input.family && !(commandFamilies as readonly string[]).includes(input.family))
+      throw new OpensteerError({
+        code: "bad_request",
+        message: `No such family. Families: ${commandFamilies.join(", ")}.`,
+      });
+    if (input.query) {
+      const commands = input.family ? held.filter((entry) => entry.family === input.family) : held;
+      return { query: input.query, commands: searchCommands(commands, input.query) };
+    }
     if (input.family) {
       const commands = held.filter((entry) => entry.family === input.family);
-      if (!commands.length) throw notFound();
       return {
         family: input.family,
         commands: commands.map(({ type, title, answer }) => ({ type, title, answer })),
@@ -215,8 +288,12 @@ export class CommandTools {
               {
                 family,
                 title: family,
-                now: commands.filter((entry) => entry.answer.startsWith("now")).length,
-                ask: commands.filter((entry) => entry.answer !== "now").length,
+                now: commands.filter((entry) => entry.answer === "now").length,
+                ask: commands.filter(
+                  (entry) => entry.answer === "ask" || entry.answer === "person action",
+                ).length,
+                nowOrAsk: commands.filter((entry) => entry.answer === "now or ask").length,
+                samples: commands.slice(0, 3).map(({ title }) => title),
               },
             ]
           : [];
@@ -287,19 +364,40 @@ export class CommandTools {
       throw error;
     }
     if (outcome.status === "done" && ran) return ran.value;
-    // Put to the person: the tool says so, and where it waits; nothing ran.
+    // Not run here: the tool says what became of it instead, and where a Request stands.
+    if (outcome.status === "pending")
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "asks-person",
+        message: "This waits for the person in Opensteer.",
+        next: `${formatReferenceLink(outcome.requestId as RequestId, "Request")} is pending. opensteer_request_read with requestId ${outcome.requestId} shows its status.`,
+        details: {
+          requestId: outcome.requestId,
+          waitingFor: outcome.waitingFor ?? "person-action",
+        },
+      });
+    const settled = {
+      done: "This needs the person in Opensteer.",
+      ask: "This needs the person in Opensteer.",
+      declined: "The person declined this recently. Nothing ran.",
+      withdrawn: "Its Request was withdrawn. Nothing ran.",
+      closed: "Its Request closed without approval. Nothing ran.",
+      "person-says-done": "The person says they did this themselves. Check current state.",
+      "done-by-person": "The person did this themselves. Check current state.",
+      answered: "The person answered its Request. Check current state.",
+    } satisfies Record<Exclude<AgentCommandOutcome["status"], "pending">, string>;
     throw new OpensteerError({
       code: "conflict",
-      reason: "asks-person",
-      message:
-        outcome.status === "pending"
-          ? "This waits for the person in Opensteer."
-          : "This needs the person in Opensteer.",
-      ...(outcome.status === "pending"
-        ? {
-            next: "See it with opensteer_state, area requests.",
-            details: { requestId: outcome.requestId },
-          }
+      // Only a pending Request reads as waiting (`taskChangeReceipt`); a settled one says how it ended.
+      reason:
+        outcome.status === "declined"
+          ? "person-declined"
+          : outcome.status === "ask" || outcome.status === "done"
+            ? "asks-person"
+            : "request-settled",
+      message: settled[outcome.status],
+      ...("requestId" in outcome
+        ? { details: { requestId: outcome.requestId, status: outcome.status } }
         : {}),
     });
   }
@@ -335,7 +433,7 @@ export class CommandTools {
       ...input.command,
       idempotencyKey: operationId(caller, operationKey, "opensteer_command"),
     } as unknown as HostApiCommand;
-    if (!homeOffersCommand(command.type, requests)) throw notFound();
+    if (!homeOffersCommand(command.type, requests)) throw unsupportedCommand();
     const door =
       caller.kind === "connection"
         ? this.#connectionDoor(caller, input.reason)
@@ -344,6 +442,7 @@ export class CommandTools {
       ...door,
       observeEffect: observeCommandEffect,
       signal,
+      refuseDirect: (type, holder) => directSendRefusal(type, holder),
     });
     return tooled(outcome, command.type);
   }
@@ -377,12 +476,14 @@ export class CommandTools {
     const holder = await agentCommandScope(this.#database)(caller);
     if (holder === "gone") throw notFound();
     const { scope, grant, mode } = holder;
-    // Under a connection's grant only what its listing names, by the same function (rule 5).
-    if (grant && !connectionStateAreas(grant).includes(input.area)) throw notFound();
     const connectionId =
       caller.kind === "connection"
         ? caller.connectionId
         : caller.agentConnection?.agentConnectionId;
+    // Areas are public names: a refusal states the caller's own limit instead of hiding the area.
+    const refuseArea = () => areaRefusal(input.area, connectionId !== undefined);
+    // Under a connection's grant only what its listing names, by the same function (rule 5).
+    if (grant && !connectionStateAreas(grant).includes(input.area)) throw refuseArea();
     const reads = this.#reads();
     const read = async <T>(source: OwnerRead<T> | undefined) => {
       if (!source) throw notFound();
@@ -395,13 +496,13 @@ export class CommandTools {
         return { area: input.area, view: { status: result.status, ...result.view } };
       }
       case "ui":
-        if (scope === "selected") throw notFound();
+        if (scope === "selected") throw refuseArea();
         return { area: input.area, view: await read(reads?.ui) };
       case "settings":
-        if (scope === "selected") throw notFound();
+        if (scope === "selected") throw refuseArea();
         return { area: input.area, view: await this.#administration.settingsView(caller) };
       case "sessions": {
-        if (scope === "selected") throw notFound();
+        if (scope === "selected") throw refuseArea();
         const sessions =
           await this.#administration.service.dependencies.authenticator.identity.listUserSessions(
             caller.userId,
@@ -424,7 +525,7 @@ export class CommandTools {
         };
       }
       case "browser-sources": {
-        if (scope === "selected") throw notFound();
+        if (scope === "selected") throw refuseArea();
         const { sources, supportsReplaceSource } = await read(reads?.chrome);
         return {
           area: input.area,
@@ -444,7 +545,7 @@ export class CommandTools {
         };
       }
       case "remote-access": {
-        if (scope === "selected") throw notFound();
+        if (scope === "selected") throw refuseArea();
         const { access, executorConnected, operation, reach, revision } = await read(
           reads?.remoteAccess,
         );
@@ -471,12 +572,12 @@ export class CommandTools {
       }
       case "chats":
         // A chat account and its chats are other connections (X13).
-        if (connectionId) throw notFound();
+        if (connectionId) throw refuseArea();
         return { area: input.area, view: await read(reads?.chats) };
       case "access":
         return { area: input.area, view: await accessView(this.#database, caller.userId, grant) };
       case "device-apps":
-        if (scope === "selected") throw notFound();
+        if (scope === "selected") throw refuseArea();
         return { area: input.area, view: await read(reads?.deviceApps) };
       case "devices": {
         const { machines, browserExit } = await read(reads?.machines);
@@ -530,7 +631,7 @@ export class CommandTools {
         };
       }
       case "engines": {
-        if (scope === "selected") throw notFound();
+        if (scope === "selected") throw refuseArea();
         const accounts = await read(reads?.harnesses);
         const { store, runners } = this.#administration.service.dependencies;
         const environments = await store.listEnvironmentsForUser(caller.userId);
@@ -599,6 +700,11 @@ export class CommandTools {
                     version: driver.installation.version,
                     latestVersion: driver.installation.latestVersion,
                     scope: driver.installation.scope,
+                    // The computer's one automatic-updates preference, which
+                    // harness.automaticUpdates.set changes; absent where it doesn't apply.
+                    ...(driver.installation.automaticUpdates !== undefined
+                      ? { automaticUpdates: driver.installation.automaticUpdates }
+                      : {}),
                   }
                 : null,
               sources:
@@ -849,7 +955,7 @@ export class CommandTools {
       }
       case "problems": {
         // Home-wide, like settings: an everything grant or the person's own agents only.
-        if (scope === "selected") throw notFound();
+        if (scope === "selected") throw refuseArea();
         // The person's own read, its problems only: what this Home would send is not an
         // agent's to see or to shape, and nothing here sends it.
         return { area: input.area, view: { problems: await read(reads?.problems) } };
@@ -901,9 +1007,9 @@ export class CommandTools {
  */
 export function commandMark(
   type: CommandType,
-  caller: { readonly scope: "everything" | "selected" | null; readonly mode: ThreadAccessMode },
+  caller: Pick<CommandHolder, "scope" | "mode" | "execution">,
   face?: number,
-): { readonly answer: Answer } {
+): { readonly answer: Answer } | undefined {
   const row = commandRow(type) as CommandRow;
   const connection = caller.scope ? { grant: caller.scope } : null;
   const answers = new Set<"now" | "ask">();
@@ -913,6 +1019,7 @@ export function commandMark(
       const rule = commandRule(row, index, {
         connection,
         mode: caller.mode,
+        subject: caller.execution?.subject,
         reach: true,
         ownWork: own,
         // A Home-wide thing (an app) has no lineage to be in or out of: admission reads none, so
@@ -922,6 +1029,7 @@ export function commandMark(
       if (rule.answer !== "not_found") answers.add(rule.answer);
     }
   });
+  if (!answers.size) return undefined;
   if (row.personProposal) return { answer: "person action" };
   // A connectionless caller can still narrow/remove or publish without a connection, but giving or
   // widening a plugin's connection asks the person; a connected agent delegates within its grant.
@@ -938,8 +1046,10 @@ export function commandMark(
 /** What the door's answer reads as to the tool's caller. */
 function tooled(outcome: AgentCommandOutcome, type: CommandType) {
   switch (outcome.status) {
-    case "done":
-      return { status: "done" as const, result: outcome.output };
+    case "done": {
+      const next = commandRow(type).after?.(outcome.output);
+      return { status: "done" as const, result: outcome.output, ...(next ? { next } : {}) };
+    }
     case "pending":
       return {
         status: "pending" as const,
@@ -952,7 +1062,7 @@ function tooled(outcome: AgentCommandOutcome, type: CommandType) {
           (outcome.answers
             ? "This waits for the person in Opensteer."
             : "The person decides in Opensteer whether to approve this exact change or decline it.")
-        } Use opensteer_request_read with requestId to check or wait.`,
+        } opensteer_request_read with requestId shows the status or waits for a decision.`,
       };
     case "ask":
       throw new OpensteerError({

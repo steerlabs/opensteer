@@ -79,6 +79,7 @@ function scoreTool(
 export function searchDeferredTools(
   tools: readonly SearchableMcpTool[],
   query: string,
+  commands: readonly { type: string; title: string }[] = [],
 ): DeferredSearchResultTool[] | null {
   const terms = query
     .toLowerCase()
@@ -87,7 +88,19 @@ export function searchDeferredTools(
   if (terms.length === 0) return null;
   const found = tools
     .filter((tool) => tool.name !== TOOL_SEARCH && tool.name !== TOOL_CALL)
-    .map((tool) => ({ tool, score: scoreTool(tool, terms) }))
+    .map((tool) => {
+      if (tool.name !== "opensteer_commands" || !commands.length)
+        return { tool, score: scoreTool(tool, terms) };
+      // Keep matching commands together under their callable tool, inside the normal budget.
+      const matches = commands
+        .slice(0, 5)
+        .map(({ type, title }) => `${type} (${title})`)
+        .join(", ");
+      return {
+        tool: { ...tool, description: `Matching commands: ${matches}. ${tool.description}` },
+        score: 100 + scoreTool(tool, terms),
+      };
+    })
     .filter((match) => match.score > 0)
     .sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name))
     .slice(0, MAX_SEARCH_RESULTS)

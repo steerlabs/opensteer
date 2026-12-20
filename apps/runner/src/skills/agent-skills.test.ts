@@ -125,6 +125,13 @@ describe("Runner Agent Skills", () => {
     );
   });
 
+  it("tells a publisher how to ask the owner to switch interfaces", async () => {
+    const skill = await readFile(join(bundleDirectory, "skills/interface/SKILL.md"), "utf8");
+    // Staging never switches; the publisher may request the switch, which the owner confirms.
+    for (const term of ["activate: false", "ui.activate", "expectedActiveBuildId", "confirm"])
+      expect(skill).toContain(term);
+  });
+
   it("teaches automations to queue reminders for a task to deliver", async () => {
     const bundle = await loadAgentSkillBundle(bundleDirectory);
     const automations = await readFile(

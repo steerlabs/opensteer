@@ -1,3 +1,4 @@
+import { connectionStateAreas } from "@opensteer/agent-tools/tools";
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import { advertisedJsonSchema } from "@opensteer/shared/advertisedJsonSchema";
 import { createHash } from "node:crypto";
@@ -60,6 +61,8 @@ export function agentToolsPlanForRun(input: {
       : "");
   const skills = [
     ...opensteerAgentSkillsFor({
+      tools,
+      ui: !input.grant || connectionStateAreas(input.grant).includes("ui"),
       personalContext: input.personalContext !== false,
       capabilities: input.capabilities,
     }),

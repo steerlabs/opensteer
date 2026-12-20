@@ -543,7 +543,22 @@ it("hands every change to a plugin's parts to the publisher and the server part,
     identity: {},
   } as unknown as CommandAuthority;
   const remove = { type: "plugins.remove", idempotencyKey: "agent-remove", pluginId } as const;
-  await expect(api.agentCommand(remove, authority)).resolves.toEqual({ type: "plugins.remove" });
+  await expect(api.agentCommand(remove, authority)).resolves.toEqual({
+    type: "plugins.remove",
+    pluginId,
+    next: expect.stringContaining("Offline computers"),
+  });
+  await expect(
+    api.agentCommand(
+      { type: "plugins.server.stop", deviceId, pluginId, idempotencyKey: "stop-device" },
+      authority,
+    ),
+  ).resolves.toMatchObject({
+    pluginId,
+    deviceId,
+    desiredState: "stopped",
+    next: expect.stringContaining("installation"),
+  });
   expect(publisher.remove).toHaveBeenLastCalledWith(
     { ...person, authority, readmit: expect.any(Function) },
     remove,

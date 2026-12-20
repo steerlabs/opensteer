@@ -32,16 +32,14 @@ export function computerToolRefs(
   return refs;
 }
 
-export const noPhone =
-  "No phone display is set up for agents. The person adds one from Computers in Opensteer, with the phone plugged in.";
+export const noPhone = "No phone screens are visible to this caller.";
 
 /** A `computerId` that names none of this person's phones set up for agents. */
 export function unknownPhone(computerId: string): string {
   return `No phone display set up for agents has computerId ${computerId}. Call computer_apps to list your phones and their computerIds.`;
 }
 
-export const noComputerUseMac =
-  "No Mac is set up for computer use. The person sets it up on the Mac they want agents to use.";
+export const noComputerUseMac = "No desktop computers are visible for computer use.";
 
 /**
  * A `computerId` that names none of this person's Macs set up for computer
