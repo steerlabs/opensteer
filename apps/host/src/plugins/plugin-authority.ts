@@ -37,6 +37,7 @@ import {
   pluginListLimit,
   TriggerStore,
   type DatabaseSchema,
+  executePrepared,
   liveConnection,
   admitWorkflowStep,
   admitExecution,
@@ -986,13 +987,17 @@ export class PluginAuthority {
       if (management.has(input.operation) && (caller.kind !== "run" || mode !== "full-access"))
         return { allowed: false };
     } else {
-      const live = await store.database
-        .selectFrom("agentConnections")
-        .select("id")
-        .where("id", "=", caller.connectionId)
-        .where("userId", "=", owner)
-        .where(liveConnection())
-        .executeTakeFirst();
+      const {
+        rows: [live],
+      } = await executePrepared(
+        store.database,
+        store.database
+          .selectFrom("agentConnections")
+          .select("id")
+          .where("id", "=", caller.connectionId)
+          .where("userId", "=", owner)
+          .where(liveConnection()),
+      );
       if (!live || (!discovery.has(input.operation) && input.operation !== "resultAccess"))
         return { allowed: false };
     }
