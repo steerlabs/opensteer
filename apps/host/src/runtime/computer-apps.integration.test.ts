@@ -12,7 +12,6 @@ import { RunnerAuxiliaryStreamIdSchema } from "@opensteer/protocol";
 
 import { ComputerUseBridgeError } from "@opensteer/runner";
 import { testRpcData } from "../server/test-host-api-request.js";
-import { ownerSignedInMomentsAgo } from "./personal-machine.test-support.js";
 import {
   connectComputerAppMachine,
   integrationGateway,
@@ -186,7 +185,6 @@ integration("computer apps", () => {
     const otherOwnerSession = await additionalOwnerSession(host);
     expect(otherOwnerSession.cookie.length).toBeGreaterThan(0);
     expect(otherOwnerSession.cookie === host.ownerHeaders.cookie).toBe(false);
-    await ownerSignedInMomentsAgo(host);
     await respond(setup.id, otherOwnerSession);
     const enabled = {
       connection: await host.store.database
@@ -233,6 +231,61 @@ integration("computer apps", () => {
       "messages-read-write",
     );
     await setComputerApp(host, computer, writeSetup, writeSetup.id);
+    // The Mac allows sending but the Home grant still allows only reading. The owner's
+    // existing session can approve the Messages request in a single request.respond call.
+    const grant = await host.store.database
+      .updateTable("integrationGrants")
+      .set({ access: "read" })
+      .where("connectionId", "=", enabled.connection.id)
+      .where("status", "=", "active")
+      .returning(["id", "installationId"])
+      .executeTakeFirstOrThrow();
+    const { request } = await host.store.integrationRequests.createIntegrationAccessRequest({
+      access: "read-write",
+      callId: "messages-allow-sending",
+      installationId: grant.installationId,
+      originatingRunId: run.runId,
+      originatingThreadId: run.threadId,
+      reason: "Send a follow-up",
+      requestedBy: host.ownerId,
+      requestedConnectionId: enabled.connection.id,
+      requestedServerId: null,
+    });
+    expect(request.status).toBe("pending");
+    await host.store.database
+      .updateTable("authSessions")
+      .set({ signedInAt: null })
+      .where("userId", "=", host.ownerId)
+      .execute();
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "request.respond",
+        requestId: request.id,
+        expectedRevision: (await host.store.requests.revision(request.id))!,
+        idempotencyKey: "approve-messages-sending",
+        response: {
+          kind: "external",
+          value: {
+            decision: "fulfilled",
+            connectionId: enabled.connection.id,
+            alias: "Messages",
+            access: "read-write",
+            isDefault: true,
+          },
+        },
+      },
+      { headers: host.ownerHeaders },
+    );
+    expect((await host.store.requests.get(request.id))?.status).toBe("fulfilled");
+    expect(
+      await host.store.database
+        .selectFrom("integrationGrants")
+        .select("access")
+        .where("id", "=", grant.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ access: "read-write" });
     expect(
       (
         await pluginCall(gateway, sendMessage, {
@@ -257,7 +310,8 @@ integration("computer apps", () => {
         },
         type: "integration.computer.setup.set",
       },
-      { headers: host.ownerHeaders },
+      // A legacy client may still attach a proof. The Host ignores it.
+      { headers: { ...host.ownerHeaders, "x-opensteer-presence": "legacy-proof" } },
     );
     const narrowed = await pluginCall(gateway, sendMessage, {
       text: "again",

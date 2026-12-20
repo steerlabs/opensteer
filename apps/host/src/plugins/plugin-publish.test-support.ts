@@ -174,7 +174,6 @@ export class PagePlugins {
           subject: input.pluginBinding.subject,
           connection: input.pluginBinding.connection,
           widening: input.pluginBinding.widening,
-          widens: input.pluginBinding.widens,
         }
       : {
           originConnectionId: scope.originConnectionId ?? null,

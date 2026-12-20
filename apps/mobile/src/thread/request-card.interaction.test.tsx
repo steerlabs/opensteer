@@ -20,9 +20,6 @@ vi.mock("./agent-mark.js", () => ({
   AskerMark: () => null,
   threadEngine: () => null,
 }));
-vi.mock("./password-approval-auth.js", () => ({
-  authenticatePasswordApproval: vi.fn(async () => true),
-}));
 vi.mock(
   "../ui/action-line.js",
   async () => (await import("../../test-support/action-line-mocks.js")).actionLine,

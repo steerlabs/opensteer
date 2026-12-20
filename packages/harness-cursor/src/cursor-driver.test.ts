@@ -5,6 +5,7 @@ import type { InteractionUpdate, ModelListItem } from "@cursor/sdk";
 import {
   ModelIdSchema,
   ModelProviderIdSchema,
+  ModelSelectionSchema,
   createId,
   harnessUsageLimitFailureCode,
   type ModelSelection,
@@ -298,9 +299,29 @@ describe("model catalog & workspace MCP helpers", () => {
     expect(opus?.providerId).toBe("anthropic");
     expect(opus?.acceptsImages).toBe(true);
     expect(opus?.contextWindow).toBe(200_000);
-    // Priority order: effort (0) -> contextWindow (1) -> fastMode (2)
-    expect(opus?.options.map((o) => o.id)).toEqual(["effort", "contextWindow", "fastMode"]);
+    // Priority order: effort (0) -> context (1) -> fast (2)
+    expect(opus?.options.map((o) => o.id)).toEqual(["effort", "context", "fast"]);
     expect(grouped.subProviders.map((s) => s.id)).toContain("anthropic");
+
+    // Every emitted option id must satisfy Opensteer's ModelSelectionSchema contract.
+    for (const model of grouped.models) {
+      const options = Object.fromEntries(
+        model.options.map((option) => [
+          option.id,
+          option.type === "toggle"
+            ? option.defaultValue
+            : (option.defaultValue ?? option.values[0]!.value),
+        ]),
+      );
+      expect(() =>
+        ModelSelectionSchema.parse({
+          modelId: model.modelId,
+          nativeModelId: model.nativeModelId,
+          options,
+          providerId: model.providerId,
+        }),
+      ).not.toThrow();
+    }
 
     // Auto maps to "default"; maxMode is inferred when matching variants all require maxMode.
     expect(
@@ -308,7 +329,7 @@ describe("model catalog & workspace MCP helpers", () => {
     ).toEqual({ id: "default" });
 
     const maxSelection = cursorSdkModelSelection(
-      createSelection("claude-opus-4-6", { contextWindow: "1m", effort: "max" }, "claude-4.6-opus"),
+      createSelection("claude-opus-4-6", { context: "1m", effort: "max" }, "claude-4.6-opus"),
       grouped.models,
       sampleSdkModels,
     );
@@ -318,14 +339,147 @@ describe("model catalog & workspace MCP helpers", () => {
       params: [
         { id: "context", value: "1m" },
         { id: "effort", value: "max" },
+        { id: "fast", value: "false" },
       ],
     });
     expect(
       cursorContextWindowTokens(
-        createSelection("claude-opus-4-6", { contextWindow: "1m" }, "claude-4.6-opus"),
+        createSelection("claude-opus-4-6", { context: "1m" }, "claude-4.6-opus"),
         grouped.models,
       ),
     ).toBe(1_000_000);
+  });
+
+  it("keeps Fast off by default even when the SDK default variant enables it, and preserves maxMode on parameterless variants", () => {
+    const sdkModels: readonly ModelListItem[] = [
+      {
+        displayName: "Grok 4.7",
+        id: "grok-4.7",
+        parameters: [
+          {
+            displayName: "Fast",
+            id: "fast",
+            values: [
+              { displayName: "Off", value: "false" },
+              { displayName: "On", value: "true" },
+            ],
+          },
+        ],
+        variants: [
+          {
+            displayName: "Default",
+            isDefault: true,
+            params: [{ id: "fast", value: "true" }],
+          },
+        ],
+      },
+      {
+        displayName: "Kimi K2.7 Code",
+        id: "kimi-k2.7-code",
+        variants: [{ displayName: "Max", isDefault: true, isMaxMode: true, params: [] }],
+      },
+    ];
+    const grouped = cursorModelDescriptorsFromSdk(sdkModels, "cursor");
+    const grok = grouped.models.find((m) => m.nativeModelId === "grok-4.7")!;
+    expect(grok.options.find((o) => o.id === "fast")).toMatchObject({
+      defaultValue: false,
+      id: "fast",
+      type: "toggle",
+    });
+    expect(
+      cursorSdkModelSelection(
+        createSelection(grok.modelId, {}, grok.nativeModelId),
+        grouped.models,
+        sdkModels,
+      ),
+    ).toEqual({
+      id: "grok-4.7",
+      params: [{ id: "fast", value: "false" }],
+    });
+    expect(
+      cursorSdkModelSelection(
+        createSelection(grok.modelId, { fast: true }, grok.nativeModelId),
+        grouped.models,
+        sdkModels,
+      ),
+    ).toEqual({
+      id: "grok-4.7",
+      params: [{ id: "fast", value: "true" }],
+    });
+
+    const kimi = grouped.models.find((m) => m.nativeModelId === "kimi-k2.7-code")!;
+    expect(
+      cursorSdkModelSelection(
+        createSelection(kimi.modelId, {}, kimi.nativeModelId),
+        grouped.models,
+        sdkModels,
+      ),
+    ).toEqual({
+      id: "kimi-k2.7-code",
+      maxMode: true,
+    });
+  });
+
+  it("preserves reasoning_effort and normalizes future camelCase SDK parameter ids with round-trip mapping", () => {
+    const sdkModels: readonly ModelListItem[] = [
+      {
+        displayName: "Future Model",
+        id: "future-model",
+        parameters: [
+          {
+            displayName: "Custom Depth",
+            id: "reasoningDepth",
+            values: [
+              { displayName: "Normal", value: "normal" },
+              { displayName: "Deep", value: "deep" },
+            ],
+          },
+          {
+            displayName: "Reasoning Effort",
+            id: "reasoning_effort",
+            values: [{ value: "low" }, { value: "high" }],
+          },
+        ],
+        variants: [
+          {
+            displayName: "Default",
+            isDefault: true,
+            params: [
+              { id: "reasoning_effort", value: "high" },
+              { id: "reasoningDepth", value: "normal" },
+            ],
+          },
+        ],
+      },
+    ];
+    const grouped = cursorModelDescriptorsFromSdk(sdkModels, "cursor");
+    const model = grouped.models[0]!;
+    expect(model.options.map((o) => o.id)).toEqual(["reasoning_effort", "reasoning-depth"]);
+    expect(
+      ModelSelectionSchema.parse({
+        modelId: model.modelId,
+        nativeModelId: model.nativeModelId,
+        options: { reasoning_effort: "low", "reasoning-depth": "deep" },
+        providerId: model.providerId,
+      }),
+    ).toBeDefined();
+    expect(
+      cursorSdkModelSelection(
+        createSelection(
+          model.modelId,
+          { reasoning_effort: "low", "reasoning-depth": "deep" },
+          model.nativeModelId,
+        ),
+        grouped.models,
+        sdkModels,
+      ),
+    ).toEqual({
+      id: "future-model",
+      params: [
+        { id: "reasoning_effort", value: "low" },
+        { id: "reasoningDepth", value: "deep" },
+      ],
+    });
   });
 
   it("parses usage limits and sniffs image magic bytes", () => {

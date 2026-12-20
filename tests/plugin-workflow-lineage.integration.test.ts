@@ -755,14 +755,12 @@ test("a schedule and a workflow use only their starter's writable accounts", asy
     );
   const records = new PluginAgentStore(database);
   const preview = { output: { preview: JSON.stringify([personalAccount]), truncated: false } };
-  await records.setAccess(personal.userId, plugin, "all", undefined, [
+  await records.setAccess(personal.userId, plugin, "all", [
     { accountId: personalAccount, access: "read" },
   ]);
   expect(await history(native)).toMatchObject({ items: [preview, preview] });
   expect(JSON.stringify(await history(caller))).not.toContain(personalAccount);
-  await records.setAccess(personal.userId, plugin, "all", undefined, [
-    { accountId: work, access: "read" },
-  ]);
+  await records.setAccess(personal.userId, plugin, "all", [{ accountId: work, access: "read" }]);
   expect(JSON.stringify(await history(native))).not.toContain(personalAccount);
 
   // Losing permission to run a schedule must not break the owner's schedule list.

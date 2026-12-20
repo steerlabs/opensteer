@@ -2,7 +2,7 @@ import { createId, DeviceIdSchema, type DeviceId, type RunnerId } from "@openste
 import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
 import { machineAccessPolicyDefault, type RunnerDescriptor } from "@opensteer/protocol";
 import { randomUUID } from "node:crypto";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { createDatabase } from "./connection.js";
 import { prepareDeviceDefinition } from "./device-access-compiler.js";
 import { computerDefinitions } from "./device-access-lock.js";
@@ -181,7 +181,7 @@ async function iphoneApp() {
 function attachMac(
   mac: Awaited<ReturnType<typeof screenMac>>,
   phoneId: DeviceId,
-  options: { readonly access?: "read" | "read-write"; readonly widens?: () => Promise<void> } = {},
+  options: { readonly access?: "read" | "read-write" } = {},
 ) {
   return store.attachIphoneScreen({
     ...actor(),
@@ -189,7 +189,7 @@ function attachMac(
     driverConnectionGeneration: mac.connectionGeneration,
     negotiatedScreenDrivers: 1,
     identityHash: hash(7),
-    ...(options.access ? { screen: { access: options.access }, widens: options.widens } : {}),
+    ...(options.access ? { screen: { access: options.access } } : {}),
     target: { kind: "phone", deviceId: phoneId },
   });
 }
@@ -465,7 +465,6 @@ it("makes an older client's helper a screen-only phone, whose access is set afte
   });
   expect((await device(phoneId)).accessPolicy.apps).toBe(false);
   const definition = await installAndroidScreen();
-  const widens = vi.fn(async () => undefined);
   const platform = new IntegrationPlatformStore(db);
   const set = await platform.setComputerConnection({
     runnerId: helper,
@@ -477,9 +476,7 @@ it("makes an older client's helper a screen-only phone, whose access is set afte
     createIfMissing: true,
     requestId: randomUUID(),
     tools: () => [],
-    widens,
   });
-  expect(widens).toHaveBeenCalledTimes(1);
   expect(set.connection.computer).toMatchObject({ access: "read-write", runnerId: helper });
   expect((await device(phoneId)).accessPolicy.apps).toBe(true);
   expect(await screenApproval(phoneId)).toMatchObject({ status: "connected", runnerId: null });
@@ -494,9 +491,7 @@ it("makes an older client's helper a screen-only phone, whose access is set afte
     createIfMissing: true,
     requestId: randomUUID(),
     tools: () => [],
-    widens,
   });
-  expect(widens).toHaveBeenCalledTimes(1);
   expect((await device(phoneId)).accessPolicy.apps).toBe(true);
   // With the phone's apps turned off, raising its screen turns them back on with it; lowering it
   // leaves them off and asks nothing.
@@ -519,15 +514,12 @@ it("makes an older client's helper a screen-only phone, whose access is set afte
       createIfMissing: true,
       requestId: randomUUID(),
       tools: () => [],
-      widens,
     });
   await appsOff();
   await screenAccess("read-write");
-  expect(widens).toHaveBeenCalledTimes(2);
   expect((await device(phoneId)).accessPolicy.apps).toBe(true);
   await appsOff();
   await screenAccess("read");
-  expect(widens).toHaveBeenCalledTimes(2);
   expect((await device(phoneId)).accessPolicy.apps).toBe(false);
   expect(await screenApproval(phoneId)).toMatchObject({ computerAccess: "read", status: "paused" });
   // An older client names this phone by its helper.
@@ -576,7 +568,6 @@ it("folds a helper's own row into the phone its app is, with its grants and tab,
     })
     .execute();
   const app = await androidApp();
-  const widens = vi.fn(async () => undefined);
   const attach = (access: "read" | "read-write" | null) =>
     store.attachPhoneScreen({
       ...actor(),
@@ -585,7 +576,6 @@ it("folds a helper's own row into the phone its app is, with its grants and tab,
       access,
       identityHash: hash(6),
       proofDeviceId: app.deviceId,
-      widens,
     });
   const attached = await attach("read");
   expect(attached).toEqual({
@@ -622,9 +612,7 @@ it("folds a helper's own row into the phone its app is, with its grants and tab,
         .executeTakeFirstOrThrow()
     ).computerId,
   ).toBe(app.deviceId);
-  // The app's phone was off, so turning it on asked the person present.
-  expect(widens).toHaveBeenCalledTimes(1);
-  // Again, with nothing to change: no presence, nothing written.
+  // Again, with nothing to change: nothing written.
   const revision = (await device(app.deviceId)).accessPolicyRevision;
   expect(await attach("read")).toEqual({
     deviceId: app.deviceId,
@@ -636,7 +624,6 @@ it("folds a helper's own row into the phone its app is, with its grants and tab,
     mergedDeviceIds: [],
     removal: null,
   });
-  expect(widens).toHaveBeenCalledTimes(1);
   expect((await device(app.deviceId)).accessPolicyRevision).toBe(revision);
   // Set up again, the phone keeps what the person chose: a wider access changes nothing and asks
   // nothing, with its agents switched off too. Its access changes where the person chooses it.
@@ -649,19 +636,14 @@ it("folds a helper's own row into the phone its app is, with its grants and tab,
     policy: { ...chosen.accessPolicy, use: false },
   });
   const switchedOff = (await device(app.deviceId)).accessPolicyRevision;
-  const refuse = vi.fn(async () => {
-    throw new Error("Confirm it’s you to continue.");
-  });
   expect(
     await store.attachPhoneScreen({
       ...actor(),
       runnerId: helper,
       target: { kind: "phone", deviceId: app.deviceId },
       access: "read-write",
-      widens: refuse,
     }),
   ).toEqual({ deviceId: app.deviceId, mergedDeviceIds: [], removal: null });
-  expect(refuse).not.toHaveBeenCalled();
   expect(await screenApproval(app.deviceId)).toMatchObject({ computerAccess: "read" });
   expect(await device(app.deviceId)).toMatchObject({
     accessPolicyRevision: switchedOff,
@@ -678,7 +660,6 @@ it("keeps a helper that drives a phone beside its app on that phone, unless the 
     { role: "self", runnerId: pixel.runnerId },
   ];
   const phones = await store.phoneDeviceIds(fixture.userId, "android");
-  const widens = vi.fn(async () => undefined);
   const attach = (
     target: Parameters<OpensteerStore["attachPhoneScreen"]>[0]["target"],
     proofDeviceId?: DeviceId,
@@ -689,7 +670,6 @@ it("keeps a helper that drives a phone beside its app on that phone, unless the 
       target,
       access: "read",
       ...(proofDeviceId ? { proofDeviceId } : {}),
-      widens,
     });
   // Set up again as a new phone: the helper runs on the phone it drives, so that is the phone,
   // and its screen, set up but off, stays off.
@@ -701,7 +681,6 @@ it("keeps a helper that drives a phone beside its app on that phone, unless the 
   expect(await drivers(pixel.deviceId)).toEqual(both);
   expect(await store.phoneDeviceIds(fixture.userId, "android")).toEqual(phones);
   expect(await screenApproval(pixel.deviceId)).toBeUndefined();
-  expect(widens).not.toHaveBeenCalled();
   // Another phone, with nothing proving it is the one plugged in: refused, nothing moves.
   await expect(attach({ kind: "phone", deviceId: galaxy.deviceId })).rejects.toMatchObject({
     code: "conflict",
@@ -723,7 +702,6 @@ it("keeps a helper that drives a phone beside its app on that phone, unless the 
   expect(await drivers(pixel.deviceId)).toEqual([{ role: "self", runnerId: pixel.runnerId }]);
   // Galaxy had no screen, so setting it up turned it on.
   expect(await screenApproval(galaxy.deviceId)).toMatchObject({ computerAccess: "read" });
-  expect(widens).toHaveBeenCalledTimes(1);
 });
 
 it("turns screen control off on a phone whose app stays, and refuses it on a phone that is only its screen", async () => {
@@ -859,10 +837,7 @@ it("signing the iPhone app out keeps the iPhone its Mac drives", async () => {
   const macDriver = await screenMac();
   const mac = macDriver.runnerId;
   const { runnerId: iphone, deviceId: phoneId } = await iphoneApp();
-  const widens = vi.fn(async () => undefined);
-  await attachMac(macDriver, phoneId, { access: "read-write", widens });
-  // The screen was turned on with the attach, under one presence.
-  expect(widens).toHaveBeenCalledTimes(1);
+  await attachMac(macDriver, phoneId, { access: "read-write" });
   const approval = await db
     .selectFrom("integrationConnections")
     .select(["id", "runnerId", "status", "computerAccess"])
@@ -892,7 +867,7 @@ it("turns screen control off on an iPhone whose app stays: each Mac lets go of i
   const iphone = await iphoneApp();
   const studio = await screenMac("Studio");
   const laptop = await screenMac("Laptop");
-  await attachMac(studio, iphone.deviceId, { access: "read-write", widens: async () => {} });
+  await attachMac(studio, iphone.deviceId, { access: "read-write" });
   await attachMac(laptop, iphone.deviceId);
   const slots = () =>
     db

@@ -3,17 +3,10 @@ import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { decodeBase64Url, encodeBase64Url } from "@opensteer/shared/base64url";
 import { z } from "zod";
 
-/**
- * Presence: the person who owns this Opensteer just proved they are at one of their own devices.
- * A device signs the transcript below with its registered key after its own prompt (Touch ID,
- * Face ID, the device passcode) succeeds; the Home checks the signature. A session bound to no
- * device proves presence by a recent sign-in instead, which the Home reads from its own records.
- */
+/** Older Hosts may request a device proof before accepting a command. */
 export const presenceHeader = "x-opensteer-presence";
 /** How long a device's proof is good for, either side of its time. */
 export const presenceProofLifetimeMs = 2 * 60_000;
-/** How recent a sign-in counts as presence for a session bound to no device. */
-export const presenceRecentSignInMs = 5 * 60_000;
 /** The refusal reason a client answers by proving presence and sending the command once more. */
 export const presenceRequiredReason = "presence-required";
 /**

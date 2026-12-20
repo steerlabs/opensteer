@@ -16,6 +16,8 @@ import type { DesktopLocalPageOpen } from "@opensteer/protocol/desktop";
 export interface DesktopPageSource extends NativePresentationSource {
   retireLocalGuest?(): void;
   openLocalPage?(input: DesktopLocalPageOpen, current: () => boolean): Promise<LocalDesktopPage>;
+  readyLocalProfileIds?(): Promise<readonly string[]>;
+  onLocalProfilesChanged?(listener: () => void): () => void;
 }
 
 /**

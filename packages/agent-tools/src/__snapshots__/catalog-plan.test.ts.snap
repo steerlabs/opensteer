@@ -39,7 +39,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List families, pass family for offered commands, or type for inputs and where to find IDs. Now runs directly. Ask requires approval. Ask in person requires presence. Person action creates a request the person completes on their own screen. Use opensteer_state for current facts.",
+    "description": "List families, pass family for offered commands, or type for inputs and where to find IDs. Now runs directly. Ask requires approval. Person action creates a request the person completes on their own screen. Use opensteer_state for current facts.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

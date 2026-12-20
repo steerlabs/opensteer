@@ -44,7 +44,6 @@ import {
   configurePersonalRemoteAccess,
   createMachineAccessDatabase,
   nativeFsHelperBinary,
-  ownerSignedInMomentsAgo,
   startPersonalMachineHost,
 } from "../apps/host/src/runtime/personal-machine.test-support.js";
 import {
@@ -314,7 +313,6 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
       .selectAll()
       .where("id", "=", current.id)
       .executeTakeFirstOrThrow();
-    const clonedIds = new Map<object, string>();
     const cloneSession = async (signedInAt: Date | null = null) => {
       const token = randomUUID();
       const id = createId("authSession");
@@ -323,9 +321,7 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
         .values({ ...originalSession, id, token, deviceId: null, signedInAt })
         .execute();
       const cookie = `opensteer.session=${encodeURIComponent(`${token}.${createHmac("sha256", home.config.authSecret).update(token).digest("base64")}`)}`;
-      const headers = { ...home.ownerHeaders, cookie };
-      clonedIds.set(headers, id);
-      return headers;
+      return { ...home.ownerHeaders, cookie };
     };
     const otherHeaders = await cloneSession();
     const shortHeaders = await cloneSession();
@@ -506,20 +502,7 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
     console.info(
       "STEP 6a: empty membership + older empty catalog waits; restored catalog reconnects same key without resetting switches",
     );
-    // Another sign-in removing this Mac needs the person present; a sign-in moments ago is that.
-    await expect(
-      testRpcData(
-        home.origin,
-        "commands.dispatch",
-        { type: "machine.revoke", machineId: runnerId, idempotencyKey: "remove" },
-        { headers: otherHeaders },
-      ),
-    ).rejects.toThrow(/presence-required/u);
-    await home.runtime.store.database
-      .updateTable("authSessions")
-      .set({ signedInAt: new Date() })
-      .where("id", "=", clonedIds.get(otherHeaders)! as never)
-      .execute();
+    // Another authenticated owner session can remove this Mac directly without presence proofs.
     await testRpcData(
       home.origin,
       "commands.dispatch",
@@ -782,7 +765,6 @@ it.each(["before", "after"] as const)(
       await service.setUpDevice(input);
       const prepared = await service.prepareDeviceSetup(input);
       expect(prepared.runnerId).not.toBe(neverIssued.runnerId);
-      await ownerSignedInMomentsAgo(home);
       const command = {
         type: "runner.enrollment.createLocal" as const,
         name: "Prepared Mac",
@@ -1023,7 +1005,6 @@ it("keeps person and Guest placement while Browser is off and continues a pendin
       token: home.hostingRunnerEnrollmentToken,
     });
     closers.unshift(() => caller.close());
-    await ownerSignedInMomentsAgo(home);
     const minted = await testRpcData(
       home.origin,
       "commands.dispatch",

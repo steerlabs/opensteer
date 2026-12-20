@@ -70,6 +70,7 @@ import {
 } from "@opensteer/protocol/desktop";
 import { BrowserPresentationResultSchema } from "./bridge/browser-presentation-result.js";
 import {
+  DesktopBrowserLocalProfilesSchema,
   DesktopBrowserNavigationAvailableSchema,
   DesktopBrowserPresentationLocalInputSchema,
   DesktopBrowserPresentInputSchema,
@@ -296,6 +297,10 @@ const browserPresentation: DesktopBrowserPresentationBridge =
             DesktopBrowserPresentationLocalInputSchema.parse(input),
           ),
         ),
+    localProfiles: async () =>
+      DesktopBrowserLocalProfilesSchema.parse(
+        await invokePresentation(desktopBridgeChannels.browserLocalProfiles),
+      ),
     present: async (input) =>
       DesktopBrowserPresentResultSchema.parse(
         await invokePresentation(

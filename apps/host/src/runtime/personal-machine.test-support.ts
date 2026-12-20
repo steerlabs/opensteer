@@ -48,21 +48,6 @@ export async function configurePersonalRemoteAccess(
 }
 
 /**
- * A change that needs the person present (adding a device, turning on something agents may use)
- * is made by a person: the fixture's owner sessions are the machine's own unattended claim, which
- * never is, so the person signing in moments ago stands in for them.
- */
-export async function ownerSignedInMomentsAgo(
-  host: Pick<MachineAccessHost, "store" | "ownerId">,
-): Promise<void> {
-  await host.store.database
-    .updateTable("authSessions")
-    .set({ signedInAt: new Date() })
-    .where("userId", "=", host.ownerId)
-    .execute();
-}
-
-/**
  * A computer the person adds for their agents, as setup leaves it: "Let agents use" on, with
  * Browser, Apps, Files and tasks allowed (tasks run where all files are). A new device starts off;
  * setup is where the person turns it on.
@@ -70,7 +55,7 @@ export async function ownerSignedInMomentsAgo(
 const addedForAgents: DeviceInitialAccess = { use: true, browser: true, apps: true, files: true };
 
 export async function enrollmentToken(
-  host: Pick<MachineAccessHost, "api"> & Partial<Pick<MachineAccessHost, "store" | "ownerId">>,
+  host: Pick<MachineAccessHost, "api">,
   input: {
     readonly allowedModules: readonly RunnerModuleName[];
     readonly idempotencyKey: string;
@@ -79,8 +64,6 @@ export async function enrollmentToken(
     readonly access?: DeviceInitialAccess;
   },
 ) {
-  if (host.store && host.ownerId)
-    await ownerSignedInMomentsAgo({ ...host, store: host.store, ownerId: host.ownerId });
   const response = await host.api["commands.dispatch"]({
     type: "runner.enrollment.createLocal",
     ...input,
@@ -149,7 +132,6 @@ export async function startPersonalMachineHost(input: {
         }
       },
     };
-    await ownerSignedInMomentsAgo(host);
     if (input.remoteAccess)
       await configurePersonalRemoteAccess(host, {
         schemaVersion: 1,

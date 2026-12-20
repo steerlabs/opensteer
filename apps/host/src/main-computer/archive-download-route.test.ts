@@ -1,12 +1,6 @@
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
-import {
-  OpensteerError,
-  archiveDownloadPresenceAction,
-  presenceRequiredReason,
-  type UserId,
-} from "@opensteer/core";
-import type { PresenceAction } from "../commands/presence.js";
+import { OpensteerError, type UserId } from "@opensteer/core";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -21,12 +15,8 @@ afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()));
 });
 
-function server(
-  exports: { quiesced?: boolean }[] = [],
-  options: { readonly present?: boolean; readonly main?: boolean } = {},
-) {
+function server(exports: { quiesced?: boolean }[] = [], options: { readonly main?: boolean } = {}) {
   const app = Fastify();
-  const asked: PresenceAction[] = [];
   apps.push(app);
   const sessions: Record<string, UserId> = {
     "Bearer owner": owner,
@@ -48,17 +38,6 @@ function server(
         throw new OpensteerError({ code: "forbidden", message: "The personal owner is required." });
     },
     async () => options.main ?? true,
-    {
-      require: async (action) => {
-        asked.push(action);
-        if (options.present === false)
-          throw new OpensteerError({
-            code: "forbidden",
-            reason: presenceRequiredReason,
-            message: "Confirm it’s you to continue.",
-          });
-      },
-    },
     async (output) => {
       exports.push({ quiesced: false });
       await pipeline(Readable.from([Buffer.from("archive-bytes")]), output);
@@ -79,7 +58,7 @@ function server(
       )
       .send({ error: { code, reason: (error as OpensteerError).reason } });
   });
-  return { app, seen, asked };
+  return { app, seen };
 }
 
 describe("the Opensteer archive download", () => {
@@ -118,31 +97,9 @@ describe("the Opensteer archive download", () => {
     expect(exports).toEqual([]);
   });
 
-  it("needs the person present for exactly this download before a byte is written", async () => {
+  it("refuses on a Host Opensteer moved away from, before exporting", async () => {
     const exports: { quiesced?: boolean }[] = [];
-    const { app, asked } = server(exports, { present: false });
-    const response = await app.inject({
-      method: "POST",
-      url: archiveDownloadPath,
-      headers: { authorization: "Bearer owner", "x-opensteer-presence": "proof" },
-    });
-    expect(response.statusCode).toBe(403);
-    expect(response.json()).toMatchObject({ error: { reason: presenceRequiredReason } });
-    expect(exports).toEqual([]);
-    expect(asked).toEqual([
-      expect.objectContaining({
-        name: archiveDownloadPresenceAction,
-        input: {},
-        request: expect.objectContaining({
-          headers: expect.objectContaining({ "x-opensteer-presence": "proof" }),
-        }),
-      }),
-    ]);
-  });
-
-  it("refuses on a Host Opensteer moved away from, before asking or exporting", async () => {
-    const exports: { quiesced?: boolean }[] = [];
-    const { app, asked } = server(exports, { main: false });
+    const { app } = server(exports, { main: false });
     const response = await app.inject({
       method: "POST",
       url: archiveDownloadPath,
@@ -150,7 +107,6 @@ describe("the Opensteer archive download", () => {
     });
     expect(response.statusCode).toBe(409);
     expect(exports).toEqual([]);
-    expect(asked).toEqual([]);
   });
 
   it("names the file by the day it was written", () => {
@@ -185,7 +141,6 @@ describe("the Opensteer archive download", () => {
       },
       async () => undefined,
       async () => true,
-      { require: async () => undefined },
       async () => {
         throw new Error("pg_dump unavailable");
       },

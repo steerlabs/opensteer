@@ -210,3 +210,32 @@ it("recovers cleanly when an idle picked profile is deleted in Settings while th
     placement: { kind: "runner", runnerId: mainRunner },
   });
 });
+
+it("latches the saved local profile instead of Guest when offline local runtime registers after first keystroke", () => {
+  const { client } = createFakeClient({ connection: "connecting", loadedResources: [] });
+  let here: BrowserHere = {
+    runnerId: mainRunner,
+    local: false,
+  };
+  let latest!: UseBrowserChoiceResult;
+
+  function Probe() {
+    latest = useBrowserChoice(client, { here, active: true });
+    return null;
+  }
+
+  act(() => root.render(createElement(Probe)));
+  expect(latest.target).toBeNull();
+  // User starts typing before the local runtime finishes registering.
+  act(() => latest.hold());
+  expect(latest.target).toBeNull();
+
+  // Local runtime registers with the provisioned Personal profile -> latches Personal, not Guest.
+  here = {
+    runnerId: mainRunner,
+    local: true,
+    localProfileIds: new Set([personalId]),
+  };
+  act(() => root.render(createElement(Probe)));
+  expect(latest.target).toEqual({ identity: { kind: "profile", profileId: personalId } });
+});

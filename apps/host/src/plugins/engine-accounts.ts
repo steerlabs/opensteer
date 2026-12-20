@@ -6,7 +6,6 @@ import { createHash } from "node:crypto";
 import {
   OpensteerError,
   type PluginAccountAccess,
-  presenceRequiredReason,
   UserIdSchema,
   type UserId,
 } from "@opensteer/core";
@@ -888,7 +887,7 @@ export function engineAccounts(options: {
               if (!commit || !publisher || commit.ownerId !== userId || commit.pluginId !== app.id)
                 throw new StorageError();
               const widening: PluginBindingWidening =
-                commit.binding?.widening === "presence-confirmed" ||
+                commit.binding?.widening === "person" ||
                 commit.binding?.widening === "parent-delegation"
                   ? commit.binding.widening
                   : "none";
@@ -935,11 +934,7 @@ export function engineAccounts(options: {
                 ? Effect.die(
                     new PluginServiceError("forbidden", error.message, "PluginAuthorityChanged"),
                   )
-                : error instanceof OpensteerError && error.reason === presenceRequiredReason
-                  ? Effect.die(
-                      new PluginServiceError("forbidden", error.message, "PluginPresenceRequired"),
-                    )
-                  : Effect.fail(homeCommitFailed(error)),
+                : Effect.fail(homeCommitFailed(error)),
           ),
         );
       }),

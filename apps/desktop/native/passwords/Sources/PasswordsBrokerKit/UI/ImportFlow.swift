@@ -58,10 +58,7 @@ public enum ImportSource: String, CaseIterable, Identifiable, Sendable {
 /// source → how to export → file → (the worker reads it) → preview →
 /// import (one commit) → offer to move the file to the Trash.
 ///
-/// It runs inside the window's visit, whose authentication covers the
-/// preview and the commit. The broker owns the import itself: the sheet names
-/// it by its ID, and the broker ends it with the visit, whatever the sheet
-/// shows.
+/// The broker owns the import and ends it when the window closes.
 @MainActor
 public final class ImportFlow: ObservableObject {
   public enum Stage: Equatable {

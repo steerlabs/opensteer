@@ -1318,10 +1318,10 @@
           "when": "neither the saved nor the effective rule lets an agent do or ask for more",
           "class": "narrow",
           "answers": {
-            "a": "now",
+            "a": "ask",
             "b": "ask",
-            "c": "now",
-            "d": "now"
+            "c": "ask",
+            "d": "ask"
           }
         },
         {
@@ -1351,9 +1351,9 @@
           "when": "no switch goes up against the stored policy",
           "class": "narrow",
           "answers": {
-            "a": "now",
+            "a": "ask",
             "b": "ask",
-            "c": "now",
+            "c": "ask",
             "d": "not_found"
           }
         },
@@ -1407,9 +1407,9 @@
           "when": null,
           "class": "destroy",
           "answers": {
-            "a": "now",
+            "a": "ask",
             "b": "ask",
-            "c": "now",
+            "c": "ask",
             "d": "not_found"
           }
         }
@@ -1552,7 +1552,7 @@
           }
         }
       ],
-      "note": "the person sets up screen control by cable; raising the screen's access asks for presence",
+      "note": "the person sets up screen control by cable",
       "effect": {
         "where": "outside",
         "why": "administration-service.ts:567: the phone's screen driver",
@@ -2246,9 +2246,9 @@
           "when": null,
           "class": "narrow",
           "answers": {
-            "a": "now",
+            "a": "ask",
             "b": "ask",
-            "c": "now",
+            "c": "ask",
             "d": "not_found"
           }
         }
@@ -2348,10 +2348,10 @@
           "when": "grant ⊆ stored and mode ≤ stored (store's `narrowed`)",
           "class": "narrow",
           "answers": {
-            "a": "now",
+            "a": "ask",
             "b": "ask",
-            "c": "now",
-            "d": "now"
+            "c": "ask",
+            "d": "ask"
           }
         },
         {
@@ -2920,10 +2920,10 @@
           "when": "access lower than stored",
           "class": "narrow",
           "answers": {
-            "a": "now",
+            "a": "ask",
             "b": "ask",
-            "c": "now",
-            "d": "now"
+            "c": "ask",
+            "d": "ask"
           }
         },
         {
@@ -4581,7 +4581,7 @@
     "iphone.screen.attach target.kind": "same class (asks: needs the person's session)",
     "iphone.screen.attach identityHash": "same class (asks: needs the person's session)",
     "iphone.screen.attach screen": "same class (asks: needs the person's session); omitted: the attach leaves access as it is",
-    "iphone.screen.attach screen.access": "same class; raising access asks for presence in the handler, lowering never",
+    "iphone.screen.attach screen.access": "same class for raising and lowering access",
     "iphone.screen.detach driverRunnerId": "same class; omitted: detaches all attached screen drivers for the device",
     "thread.create accessMode": "ownWork: a mode above the caller's asks; omitted: the parent's or the caller's mode (apps/host/src/threads/thread-service.ts:94-120)",
     "thread.create modelSelection.nativeModelId": "same class; omitted: the engine's default model (schema only)",
@@ -4798,7 +4798,7 @@
     "runner.enrollment.createPhone screen.identityHash": "same class (widen-other + secret); a phone holding another is refused as a different phone",
     "runner.enrollment.createPhone screen.proof": "same class (widen-other + secret); a proof names the phone and must match the target",
     "runner.enrollment.createPhone screen.target.kind": "same class (widen-other + secret): a new phone or one this Home has",
-    "phone.screen.attach access": "same class (asks); turning on a phone's new screen asks for presence in the handler, and a screen set up already keeps its access",
+    "phone.screen.attach access": "same class (asks); a screen set up already keeps its access",
     "phone.screen.attach identityHash": "same class (asks); a phone holding another is refused as a different phone",
     "phone.screen.attach proof": "same class (asks); a proof names the phone and must match the target",
     "phone.screen.attach target.kind": "same class (asks): a new phone or one this Home has",

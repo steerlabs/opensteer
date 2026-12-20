@@ -253,11 +253,6 @@ export const quietTasksTitle = "Move quiet tasks to Done";
 export const quietTasksFooter =
   "Finished tasks you’ve read, with nothing waiting on you, move to Done after this long.";
 
-/**
- * Each Mac keeps its own Passwords in its Opensteer app. A phone is never one
- * of them, so the row only says where they are,
- * while approval uses the phone’s own device-owner authentication.
- */
 export interface PasswordsSettingsModel {
   readonly body: string;
   readonly detail: string;
@@ -272,7 +267,7 @@ export function passwordsSettingsModel(): PasswordsSettingsModel {
     facts: [
       passwordsHowItWorks[0],
       passwordsCardsFact,
-      "You can allow or decline a sign-in from this phone. Allowing first confirms it’s you on this device.",
+      "You can allow or decline requests to use saved logins and cards from this phone.",
       "In Opensteer’s browser on a Mac, tap a sign-in field to fill your own saved login. That Mac types it; it never comes to this phone.",
       "When you sign in by hand there, Opensteer offers to save that login on that Mac. The password stays there.",
     ],

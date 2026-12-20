@@ -23,6 +23,7 @@ import { useWorkspace } from "./workspace-context.js";
 const selectProfiles = (snapshot: HostSnapshot) => snapshot;
 function sameProfiles(left: HostSnapshot, right: HostSnapshot): boolean {
   return (
+    left.deploymentId === right.deploymentId &&
     left.browserProfiles === right.browserProfiles &&
     left.browserPlacements === right.browserPlacements &&
     left.connection === right.connection &&
@@ -59,7 +60,7 @@ export function useOpenPageIn(hostClient: HostClient) {
           const target = pageOpenTarget(
             openInputForIdentity(
               snapshot,
-              browserHere(snapshot.machines, hereId),
+              browserHere(snapshot.machines, hereId, snapshot.deploymentId),
               profile.identity,
             ),
             parsed.url,
@@ -84,7 +85,7 @@ export function useOpenInChoices(
   presentation: BrowserPresentation | null,
 ): readonly StartPageProfileChoice[] {
   const snapshot = useHostSelector(hostClient, selectProfiles, sameProfiles);
-  const here = useBrowserHere(snapshot.machines);
+  const here = useBrowserHere(snapshot.machines, snapshot.deploymentId);
   return useMemo(() => {
     const identity = presentation?.identity ?? null;
     return startPageIndex({ snapshot, places: [], here }).profiles.filter(

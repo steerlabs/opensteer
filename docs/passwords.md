@@ -5,15 +5,27 @@ backup. Choosing **Start fresh** to erase this Mac's Opensteer also erases its v
 
 A website in Opensteer uses the vault on the Mac running its browser. Cloud Computer
 and Linux browsers have no vault. Supported native app sign-ins use the main Mac's
-vault. Saved cards work only on websites in a Mac's browser and require approval
-each time.
+vault. Saved cards work only on websites in a Mac's browser.
 
 ## Filling for people
 
-Select a login for the active field and confirm on your device when prompted.
-The page receives the value as if you typed it. Filling a field gives an agent
-no additional access. A connected agent requesting a login or card needs your
-approval for that request.
+Select a saved login for the active field. The Mac fills it immediately, even
+when you choose the login from your phone. This gives agents no new permissions.
+
+## Approving requests from agents
+
+Review the site, the agent's reason and the account or card before you approve.
+Opensteer doesn't ask for Touch ID, Face ID, a device passcode or another
+sign-in to fill a login or approve a request.
+
+- For a login in an Opensteer task, choose **Only this time** or **Allow**.
+  **Allow** lets your agents use that account again for future tasks.
+- A connected agent needs your approval for each login request.
+- Every card request needs your approval. Allowing a card lets the agent fill
+  it on the named site until the time shown. It doesn't approve a charge.
+
+Opensteer Passwords fills the fields without returning the password or card
+details to the agent. An agent working on that page can read the filled fields.
 
 ## Saving for people
 

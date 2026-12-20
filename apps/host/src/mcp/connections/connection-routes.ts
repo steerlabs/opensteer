@@ -2,11 +2,6 @@ import { apiRead, protocolRoute, writeCookies } from "@opensteer/shared/browserC
 import type { AgentCommandActivity } from "@opensteer/core";
 import type { CommandActivityOf, CommandActivitySpan } from "../../commands/activity.js";
 import {
-  presenceFor,
-  type PresenceCheck,
-  type PresenceWidensCheck,
-} from "../../commands/presence.js";
-import {
   agentOperationCursor,
   latestAgentOperations,
   listAgentOperations,
@@ -618,16 +613,12 @@ export async function handleConnectionCommand(
   command: ConnectionCommand,
   context: HostApiServerContext,
   effects: ConnectionCommandEffects = {},
-  presence?: PresenceCheck,
 ) {
   const session = requireOwner(context);
-  // Letting an agent do more needs the person present for exactly this command (the door's one
-  // check); without a check to ask, it is refused, never let through.
-  const present = presenceFor(presence, session, command, context);
   return connectionCommand(
     oauth,
     command,
-    { userId: session.user.id, sessionId: session.id, present },
+    { userId: session.user.id, sessionId: session.id },
     effects,
   );
 }
@@ -642,12 +633,10 @@ export async function connectionCommand(
   owner: {
     readonly userId: UserId;
     readonly sessionId: AuthSessionId | null;
-    readonly present?: PresenceWidensCheck;
   },
   effects: ConnectionCommandEffects = {},
 ) {
   const session = { user: { id: owner.userId } };
-  const present = owner.present;
   switch (command.type) {
     case "connection.revoke":
       // Authority ends when this commits; a retry still finishes stopping the lineage.
@@ -664,7 +653,6 @@ export async function connectionCommand(
         ...(command.resetPluginAccounts
           ? { resetPluginAccounts: command.resetPluginAccounts }
           : {}),
-        ...(present ? { widens: present } : {}),
       });
       if (narrowed) await effects.stopLineage?.(session.user.id, command.connectionId, "narrowed");
       // The connection as the list draws it (a chat with its account, who is you, its tasks), so
@@ -685,9 +673,9 @@ export async function connectionCommand(
       await oauth.store.acknowledgeUncertain(session.user.id, command.connectionId);
       return { type: "connection.uncertain.acknowledge" as const };
     case "connection.authorize":
-      if (owner.sessionId === null || !present)
+      if (owner.sessionId === null)
         throw new OpensteerError({ code: "internal", message: "A consent is the person's answer" });
-      return oauth.decide(command, session.user.id, owner.sessionId, present);
+      return oauth.decide(command, session.user.id, owner.sessionId);
     case "connection.intent.create":
       return {
         type: "connection.intent.create" as const,

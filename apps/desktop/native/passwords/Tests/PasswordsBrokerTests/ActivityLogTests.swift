@@ -185,7 +185,7 @@ final class CopyParityTests: XCTestCase {
       Copy.setUpFacts[1], "You allow an account from any device signed in to this Opensteer.")
     XCTAssertEqual(
       Copy.startFreshConfirm,
-      "This permanently deletes the passwords saved on this Mac. Ones you added or changed here can’t be recovered unless you also keep them somewhere else."
+      "This permanently deletes the passwords and cards saved on this Mac. You can’t recover them unless you also keep them somewhere else."
     )
   }
 
@@ -193,8 +193,7 @@ final class CopyParityTests: XCTestCase {
   /// short sentence each, nothing internal.
   func testRefusalsArePlainSentences() {
     let refusals = [
-      Copy.notConfirmed, Copy.authenticationCancelled, Copy.cannotAuthenticate, Copy.accountChanged,
-      Copy.accountGone,
+      Copy.accountChanged, Copy.accountGone,
       Copy.notOffered, Copy.signInMovedOn, Copy.signInEnded, Copy.notReadyForSignIn,
       Copy.couldNotOpenForSignIn, Copy.notUnlockedSinceRestart,
     ]
@@ -210,10 +209,9 @@ final class CopyParityTests: XCTestCase {
   func testHouseStyle() {
     let sentences =
       [
-        Copy.agentSignIns, Copy.setUpLead, Copy.unsupported, Copy.confirming, Copy.locked,
+        Copy.agentSignIns, Copy.setUpLead, Copy.unsupported, Copy.reviewLogin,
         Copy.otherMac, Copy.damaged,
         Copy.olderVersion, Copy.startFreshConfirm, Copy.deleteExport, Copy.couldNotRead,
-        Copy.authenticationCancelled,
         Copy.accountChanged, Copy.allowedIn("Main", site: nil),
       ] + Copy.setUpFacts + ImportSource.allCases.map(\.exportStep)
       + ImportSource.allCases.compactMap(\.note)
@@ -225,19 +223,10 @@ final class CopyParityTests: XCTestCase {
       }
     }
     // Titles end without a period unless they ask.
-    for title in [Copy.addPasswords, Copy.locked] { XCTAssertFalse(title.hasSuffix("."), title) }
+    for title in [Copy.addPasswords, Copy.savedPasswords] { XCTAssertFalse(title.hasSuffix("."), title) }
     XCTAssertEqual(
       Copy.setUpFacts.last,
       "In the browser, each password goes only to its own website. In apps, the agent checks it’s the real app."
     )
-    // The system prompt reads "“Opensteer Passwords” is trying to <reason>."
-    for reason in [
-      Copy.setUpReason, Copy.startFreshReason, Copy.showReason,
-      Copy.repointReason(site: "a.com"),
-    ] {
-      XCTAssertFalse(reason.hasSuffix("."), reason)
-      XCTAssertEqual(
-        reason.first.map { String($0) }, reason.first.map { String($0).lowercased() }, reason)
-    }
   }
 }

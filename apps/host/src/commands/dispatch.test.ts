@@ -12,18 +12,15 @@ import { commandHolds, commandRule } from "@opensteer/database";
 import type { HostApiCommand, HostApiServerContext } from "@opensteer/protocol";
 import {
   commandFace,
-  commandRow,
   commandTable,
-  presenceStopsAgent,
   type CommandRow,
   type CommandType,
 } from "@opensteer/protocol/command-table";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { personActor, type PersonActor } from "./actor.js";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
-import { dispatchCommand, requirePresence, type AgentCommandOutcome } from "./dispatch.js";
+import { dispatchCommand, type AgentCommandOutcome } from "./dispatch.js";
 import type { CommandRegistry, PersonCommandHandler } from "./registry.js";
-import type { PresenceAction, PresenceCheck } from "./presence.js";
 import { sampleCommand } from "@opensteer/protocol/test-support/command-samples";
 import { proposedCommand } from "./requests.js";
 
@@ -156,154 +153,67 @@ const admitNothing = async (): Promise<never> => {
   throw new Error("admitted");
 };
 
-/** A presence check that finds the person present, recording what it was asked. */
-const presenceAsked: PresenceAction[] = [];
-const present: PresenceCheck = {
-  require: async (action) => {
-    presenceAsked.push(action);
-  },
-};
-
 describe("dispatchCommand", () => {
-  it("runs a command that needs the person present only past the one presence check", async () => {
-    presenceAsked.length = 0;
-    for (const type of types) {
-      const row = commandRow(type) as CommandRow;
-      const { registry, calls } = spyRegistry();
-      const command = sample(type);
-      const refuse: PresenceCheck = {
-        require: async () => {
-          throw new OpensteerError({
-            code: "forbidden",
-            reason: "presence-required",
-            message: "x",
-          });
-        },
-      };
-      const outcome = dispatchCommand(
-        personActor(context),
-        command,
-        { registry, presence: refuse },
-        context,
-      );
-      // A row whose handler decides, in its own transaction, asks nothing at the door.
-      if (
-        row.presence === undefined ||
-        row.presence === "if-the-change-needs-it" ||
-        row.presence === "person-if-the-change-needs-it"
-      ) {
-        await outcome;
-        expect(calls).toEqual([type]);
-        continue;
+  it("keeps every eligible face of the 20 human approvals out of agent execution", () => {
+    const approvals = types.filter(
+      (type) => (commandTable[type] as CommandRow).requiresHumanApproval,
+    );
+    expect(approvals.sort()).toEqual(
+      [
+        "access.set",
+        "machine.access.update",
+        "machine.revoke",
+        "iphone.screen.attach",
+        "phone.screen.attach",
+        "runner.enrollment.createLocal",
+        "runner.enrollment.createPhone",
+        "integration.computer.setup.respond",
+        "integration.computer.setup.set",
+        "integration.grant.create",
+        "mainComputer.change.start",
+        "session.revoke",
+        "connection.authorize",
+        "connection.token.create",
+        "connection.update",
+        "plugins.access.set",
+        "channel.chat.create",
+        "device.exit.enable",
+        "device.exit.disable",
+        "browser.exit.set",
+      ].sort(),
+    );
+    for (const type of approvals) {
+      const row = commandTable[type] as CommandRow;
+      for (const connection of [null, { grant: "everything" }, { grant: "selected" }] as const) {
+        for (const mode of ["approval-required", "auto", "full-access"] as const) {
+          const caller = {
+            connection,
+            mode,
+            reach: true,
+            ownWork: true,
+            ownLineage: true,
+            subject: { kind: "binding", bindingId: "run:agent" } as const,
+          };
+          for (const face of [undefined, ...row.faces.keys()]) {
+            const { requiresHumanApproval: _, ...base } = row;
+            const eligible = commandRule(base, face, caller);
+            const actual = commandRule(row, face, caller);
+            expect(actual, type).toEqual(
+              eligible.answer === "now" ? { answer: "ask", reason: "approval" } : eligible,
+            );
+            expect(actual.answer, type).not.toBe("now");
+          }
+        }
       }
-      await expect(outcome).rejects.toMatchObject({ reason: "presence-required" });
-      expect(calls).toEqual([]);
-      // A door without the check never runs it for the person either.
-      await expect(
-        dispatchCommand(personActor(context), command, { registry }, context),
-      ).rejects.toMatchObject({ reason: "presence-required" });
-      await dispatchCommand(
-        personActor(context),
-        command,
-        { registry, presence: present },
-        context,
-      );
-      expect(calls).toEqual([type]);
-    }
-    expect(presenceAsked.map((action) => action.name).sort()).toEqual([
-      "browser.exit.set",
-      "channel.chat.create",
-      "connection.token.create",
-      "device.exit.disable",
-      "device.exit.enable",
-      "machine.revoke",
-      "mainComputer.change.start",
-      "runner.enrollment.createLocal",
-      "runner.enrollment.createPhone",
-    ]);
-    const revoke = presenceAsked.find((action) => action.name === "machine.revoke")!;
-    expect(revoke.unlessOwnDevice).toBe(
-      (sample("machine.revoke") as { machineId: string }).machineId,
-    );
-    expect(
-      presenceAsked.find((action) => action.name === "connection.token.create"),
-    ).not.toHaveProperty("unlessOwnDevice");
-  });
-
-  it("tells the presence check the key a device sets itself up with, and approving always asks", async () => {
-    for (const type of [
-      "runner.enrollment.createLocal",
-      "runner.enrollment.createPhone",
-    ] as const) {
-      presenceAsked.length = 0;
-      const { registry } = spyRegistry();
-      const publicKeyPem = "-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----";
-      const own = {
-        ...sample(type),
-        preparedIdentity: { runnerId: "run_11111111-1111-4111-8111-111111111111", publicKeyPem },
-      } as HostApiCommand;
-      // The check itself decides whether that key is the device this session is bound to.
-      await dispatchCommand(personActor(context), own, { registry, presence: present }, context);
-      expect(presenceAsked).toEqual([expect.objectContaining({ unlessOwnKey: publicKeyPem })]);
-    }
-    // A phone set up with its screen turns the screen on: its own key never spares the person.
-    presenceAsked.length = 0;
-    const withScreen = {
-      ...sample("runner.enrollment.createPhone"),
-      preparedIdentity: {
-        runnerId: "run_11111111-1111-4111-8111-111111111111",
-        publicKeyPem: "-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----",
-      },
-      screen: { target: { kind: "new" }, access: "read-write" },
-    } as HostApiCommand;
-    await dispatchCommand(
-      personActor(context),
-      withScreen,
-      { registry: spyRegistry().registry, presence: present },
-      context,
-    );
-    expect(presenceAsked).toEqual([
-      expect.objectContaining({ name: "runner.enrollment.createPhone" }),
-    ]);
-    expect(presenceAsked[0]).not.toHaveProperty("unlessOwnKey");
-    // Approving an agent's proposal of a change whose handler decides needs the person present.
-    presenceAsked.length = 0;
-    const { registry } = spyRegistry();
-    const door = { registry, presence: present };
-    await requirePresence(door, personActor(context), sample("session.revoke"), context);
-    expect(presenceAsked).toEqual([]);
-    await requirePresence(door, personActor(context), sample("session.revoke"), context, true);
-    expect(presenceAsked.map((action) => action.name)).toEqual(["session.revoke"]);
-    // Approving a `person-if-the-change-needs-it` proposal asks only when it carries a non-null connection.
-    const binding = { grant: { scope: "everything" as const }, accessMode: "full-access" as const };
-    for (const command of [
-      { ...sample("plugins.publish"), connection: undefined } as HostApiCommand,
-      { ...sample("plugins.publish"), connection: null } as HostApiCommand,
-      { ...sample("plugins.connection.set"), connection: null } as HostApiCommand,
-    ]) {
-      presenceAsked.length = 0;
-      await requirePresence(door, personActor(context), command, context, true);
-      expect(presenceAsked).toEqual([]);
-    }
-    for (const command of [
-      { ...sample("plugins.publish"), connection: binding } as HostApiCommand,
-      { ...sample("plugins.connection.set"), connection: binding } as HostApiCommand,
-    ]) {
-      presenceAsked.length = 0;
-      await requirePresence(door, personActor(context), command, context, true);
-      expect(presenceAsked.map((action) => action.name)).toEqual([command.type]);
     }
   });
 
-  it("never runs a command whose presence stops agents; person-if-the-change-needs-it lets connected agents delegate and asks connectionless callers on create/widen", async () => {
-    const personOnlyPresence: CommandType[] = [];
+  it("allows parent delegation and asks for approval when an unparented plugin connection widens", async () => {
     const connectedExecution = {
       ...standInExecution,
       agentConnection: { agentConnectionId: "conn_1" },
     } as unknown as NonNullable<import("@opensteer/database").CommandAdmission["execution"]>;
-    for (const type of types) {
-      const row = commandRow(type) as CommandRow;
-      if (row.presence === undefined) continue;
+    for (const type of ["plugins.connection.set", "plugins.publish"] as const) {
       const { registry, calls } = spyRegistry();
       const door = {
         registry: { ...registry, [type]: { ...registry[type], accepts: "any" } } as CommandRegistry,
@@ -316,20 +226,10 @@ describe("dispatchCommand", () => {
         sample(type),
         door,
       ).catch((error: unknown) => error);
-      if (presenceStopsAgent(row.presence)) {
-        expect(calls, type).toEqual([]);
-        if (!(outcome instanceof Error))
-          expect(outcome, type).toMatchObject({ status: "ask", reason: "presence" });
-      } else {
-        personOnlyPresence.push(type);
-        expect(calls, type).toEqual([type]);
-        expect(outcome, type).toMatchObject({ status: "done" });
-      }
+      expect(calls, type).toEqual([type]);
+      expect(outcome, type).toMatchObject({ status: "done" });
     }
-    expect(personOnlyPresence.sort()).toEqual(["plugins.connection.set", "plugins.publish"]);
 
-    // For a connectionless caller, creating/widening asks presence; narrowing, removing, and
-    // publishing without a connection run now.
     const binding = { grant: { scope: "everything" as const }, accessMode: "full-access" as const };
     for (const [command, widens, expected] of [
       [{ ...sample("plugins.publish"), connection: undefined } as HostApiCommand, true, "done"],
@@ -360,7 +260,7 @@ describe("dispatchCommand", () => {
         expect(outcome).toMatchObject({ status: "done" });
       } else {
         expect(calls).toEqual([]);
-        expect(outcome).toMatchObject({ status: "ask", reason: "presence" });
+        expect(outcome).toMatchObject({ status: "ask", reason: "approval" });
       }
     }
   });
@@ -370,7 +270,7 @@ describe("dispatchCommand", () => {
       const { registry, calls } = spyRegistry();
       const command = sample(type);
       const actor = personActor(context);
-      await dispatchCommand(actor, command, { registry, presence: present }, context);
+      await dispatchCommand(actor, command, { registry }, context);
       expect(calls).toEqual([type]);
       expect(registry[type].run).toHaveBeenCalledWith(actor, command, context);
     }
@@ -531,13 +431,12 @@ describe("dispatchCommand", () => {
             scope: signedIn,
             secretDigestKey,
           });
-          const presenceAsks =
-            presenceStopsAgent((commandTable[type] as CommandRow).presence) ||
-            ((commandTable[type] as CommandRow).presence === "person-if-the-change-needs-it" &&
-              agent.kind !== "connection" &&
-              !agent.agentConnection &&
-              "connection" in command &&
-              command.connection != null);
+          const pluginAsks =
+            (type === "plugins.publish" || type === "plugins.connection.set") &&
+            agent.kind !== "connection" &&
+            !agent.agentConnection &&
+            "connection" in command &&
+            command.connection != null;
           if (held && !parses(type))
             await expect(outcome, type).rejects.toMatchObject({ code: "bad_request" });
           else if (answer === "not_found")
@@ -545,7 +444,7 @@ describe("dispatchCommand", () => {
               code: "not_found",
               message: "That item is unavailable.",
             });
-          else if (answer === "now" && !presenceAsks)
+          else if (answer === "now" && !pluginAsks)
             // Every type the rule runs has an agents' handler (`listing-truth.test.ts`); a
             // handler written for the person is never given the command: the door stops instead.
             await expect(outcome, type).rejects.toMatchObject({
@@ -555,7 +454,7 @@ describe("dispatchCommand", () => {
           else if (answer === "now")
             await expect(outcome, type).resolves.toMatchObject({
               status: "ask",
-              reason: "presence",
+              reason: "approval",
             });
           else {
             // An ask about an ask points at the Request the person already has; others wait.

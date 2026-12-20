@@ -1352,7 +1352,7 @@ export const DesktopMainComputerChoiceInputSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
 });
 export type DesktopMainComputerChoiceInput = z.infer<typeof DesktopMainComputerChoiceInputSchema>;
-/** `cancelled`: the person cancelled Touch ID, and nothing happened. */
+/** `cancelled`: kept in the schema for compatibility with older desktop builds. */
 export const DesktopStartNewHereResultSchema = z.discriminatedUnion("outcome", [
   z.strictObject({ outcome: z.literal("started") }),
   z.strictObject({ outcome: z.literal("cancelled") }),
@@ -2140,8 +2140,22 @@ export const DesktopBrowserPresentationEventSchema = z.discriminatedUnion("type"
     sceneRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
     type: z.literal("autofill-dismiss"),
   }),
+  /** Ready local profile IDs currently held on disk for the selected deployment's local runner. */
+  z.strictObject({
+    deploymentId: DeploymentIdSchema.nullable(),
+    profileIds: z.array(BrowserProfileIdSchema).max(1_024),
+    runnerId: RunnerIdSchema.nullable(),
+    type: z.literal("local-profiles"),
+  }),
 ]);
 export type DesktopBrowserPresentationEvent = z.infer<typeof DesktopBrowserPresentationEventSchema>;
+
+export const DesktopBrowserLocalProfilesSchema = z.strictObject({
+  deploymentId: DeploymentIdSchema.nullable(),
+  profileIds: z.array(BrowserProfileIdSchema).max(1_024),
+  runnerId: RunnerIdSchema.nullable(),
+});
+export type DesktopBrowserLocalProfiles = z.infer<typeof DesktopBrowserLocalProfilesSchema>;
 
 export const DesktopBrowserOverlayInputSchema = z.strictObject({
   overlayId: z.uuid(),
@@ -2343,6 +2357,8 @@ export interface DesktopBrowserPresentationBridge {
   ): Promise<void>;
   /** Whether this process's own runtime holds the session. Locality only, never authority. */
   isLocal(input: DesktopBrowserPresentationLocalInput): Promise<boolean>;
+  /** Ready local profile IDs currently held on disk for the selected deployment. */
+  localProfiles?(): Promise<DesktopBrowserLocalProfiles>;
   /** Mounts the page once this renderer's control socket for the session has its first snapshot. */
   present(input: DesktopBrowserPresentInput): Promise<DesktopBrowserPresentResult>;
   update(
@@ -2532,8 +2548,8 @@ export interface OpensteerDesktopBridge {
     /** Drops a planned Erase the person closed without carrying out. Absent from an older app. */
     cancelErase?(): Promise<void>;
     /**
-     * Carries it out. Erasing another account's Opensteer asks for Touch ID first: `cancelled`
-     * when the person cancelled it, and nothing was moved.
+     * Carries out a planned local data reset. `"cancelled"` is retained for compatibility with
+     * older desktop builds.
      */
     startFresh(): Promise<void | "cancelled">;
   };

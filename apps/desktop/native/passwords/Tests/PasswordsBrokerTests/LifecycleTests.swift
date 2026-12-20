@@ -122,12 +122,12 @@ final class LifecycleTests: BrokerTestCase {
     let model = PasswordsWindowModel(
       broker: broker, activityLog: harness.activity,
       runner: ImportRunner(worker: URL(fileURLWithPath: "/usr/bin/false")))
-    await model.showPasswords()
+    await model.loadPasswords()
     guard case .shown = model.logins else { return XCTFail("the list should be showing") }
 
     broker.screenLocked()
-    XCTAssertEqual(model.logins, .hidden, "the saved passwords hide")
-    XCTAssertFalse(broker.loginsShown)
+    XCTAssertEqual(model.logins, .loading, "the saved passwords hide")
+    XCTAssertNil(broker.windowSession)
     present(
       try await desktop.call("signin.release", Fixtures.release(releasedID, field: "totp")).result?[
         "value"], "the release carries on")

@@ -61,10 +61,8 @@ import {
   agentCommandAdmission,
   agentCommandScope,
   dispatchCommand,
-  requirePresence,
   type AgentCommandDoor,
 } from "./dispatch.js";
-import { createPresenceCheck } from "./presence.js";
 import type { CommandRegistry } from "./registry.js";
 import { CommandRequestService, proposerLineageKey, type ProposerLineageKey } from "./requests.js";
 import { commandActivity, reconcileCommandActivity } from "./activity.js";
@@ -145,26 +143,11 @@ describeStore("command Requests at the Home", (it) => {
       })
       .execute();
     const session = { id: sessionId, user: { id: f.userId } } as unknown as AuthenticatedSession;
-    // A request with no presence proof in its headers.
     const context = {
       session,
       headers: {},
       requestId: randomUUID(),
     } as HostApiServerContext;
-    const presence = createPresenceCheck(database);
-    const approveWithPresence = async (requestId: string) =>
-      service.approve(
-        personActor(context),
-        {
-          requestId: requestId as never,
-          expectedRevision: (await store.requests.revision(requestId as never))!,
-          idempotencyKey: randomUUID(),
-        },
-        (person, approved) => dispatchCommand(person, approved, { registry, presence }, context),
-        (proposal) => personActor(context, proposal),
-        (approved) =>
-          requirePresence({ registry, presence }, personActor(context), approved, context),
-      );
 
     const run = {
       kind: "run",
@@ -237,7 +220,6 @@ describeStore("command Requests at the Home", (it) => {
       door,
       rename,
       approve,
-      approveWithPresence,
       context,
       registry,
       later,
@@ -596,11 +578,11 @@ describeStore("command Requests at the Home", (it) => {
     expect(commandContinuation(settled)).toContain("it was made");
   });
 
-  it("approves a command that needs the person present only with them present, leaving the Request as it was otherwise", async ({
+  it("runs a proposed chat creation once when the owner approves it without a recent sign-in", async ({
     storeFixture,
   }) => {
     const fixture = await setup(storeFixture);
-    const { database, store, ran, run, door, context } = fixture;
+    const { store, ran, run, door } = fixture;
     const accountId = "cha_" + randomUUID();
     const proposed = await dispatchCommand(
       run,
@@ -618,16 +600,9 @@ describeStore("command Requests at the Home", (it) => {
     // Whatever the agent's access, it is put to the person.
     expect(proposed).toMatchObject({ status: "pending", existing: false });
     const requestId = (proposed as { requestId: string }).requestId;
-    const approve = () => fixture.approveWithPresence(requestId);
-    await expect(approve()).rejects.toMatchObject({ reason: "presence-required" });
+    const approve = () => fixture.approve(requestId, { accountId });
     expect(ran).toEqual([]);
     expect((await store.requests.get(requestId as never))!.status).toBe("pending");
-    // A sign-in moments ago: the person is present, and exactly what was proposed runs.
-    await database
-      .updateTable("authSessions")
-      .set({ signedInAt: new Date() })
-      .where("id", "=", context.session!.id)
-      .execute();
     expect(await approve()).toMatchObject({ status: "done" });
     expect(ran).toHaveLength(1);
     expect(ran[0]!.command).toMatchObject({
@@ -738,10 +713,9 @@ describeStore("command Requests at the Home", (it) => {
   it("keeps browser exit changes with the person even at Full access and honours the device use switch", async ({
     storeFixture,
   }) => {
-    const { database, f, run, door, ran, approveWithPresence, context, store } = await setup(
-      storeFixture,
-      { offersBrowserExits: () => true },
-    );
+    const { database, f, run, door, ran, approve, store } = await setup(storeFixture, {
+      offersBrowserExits: () => true,
+    });
     for (const [table, id] of [
       ["threads", f.threadId],
       ["runs", f.run.id],
@@ -783,16 +757,7 @@ describeStore("command Requests at the Home", (it) => {
     expect(requested).toMatchObject({ status: "pending" });
     expect(ran).toHaveLength(0);
     const requestId = (requested as { requestId: string }).requestId;
-    await expect(approveWithPresence(requestId)).rejects.toMatchObject({
-      reason: "presence-required",
-    });
-    expect(ran).toHaveLength(0);
-    await database
-      .updateTable("authSessions")
-      .set({ signedInAt: new Date() })
-      .where("id", "=", context.session!.id)
-      .execute();
-    expect(await approveWithPresence(requestId)).toMatchObject({ status: "done" });
+    expect(await approve(requestId, change)).toMatchObject({ status: "done" });
     expect(ran).toHaveLength(1);
     expect(ran[0]?.command).toMatchObject({
       type: change.type,

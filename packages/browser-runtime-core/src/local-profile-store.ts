@@ -44,6 +44,7 @@ function invalid(message = "The local browser profile storage is invalid."): Bro
 /** The one disk authority shared by Electron and Chromium; callers serialize each profile. */
 export class LocalProfileStore {
   private readonly knownBindings = new Map<string, LocalProfileBinding>();
+  private readonly listeners = new Set<() => void>();
   private closed = false;
   readonly root: string;
   readonly storageInstanceId: string;
@@ -105,6 +106,21 @@ export class LocalProfileStore {
     }
   }
 
+  onChanged(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  private notifyChanged(): void {
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch {
+        // Store listeners never disrupt profile publication or erasure.
+      }
+    }
+  }
   directory(binding: LocalProfileBinding): string {
     this.validate(binding);
     return path.join(this.root, "profiles", binding.profileId, "native");
@@ -168,9 +184,13 @@ export class LocalProfileStore {
         throw invalid("The native browser profile already exists.");
       signal.throwIfAborted();
       await rename(staging, this.profile(binding));
-      await syncDirectory(path.join(this.root, "profiles"));
-      // After publication: a crash before this write leaves a directory requireReady heals.
-      await this.recordCreated(binding);
+      try {
+        await syncDirectory(path.join(this.root, "profiles"));
+        // After publication: a crash before this write leaves a directory requireReady heals.
+        await this.recordCreated(binding);
+      } finally {
+        this.notifyChanged();
+      }
       return directory;
     } finally {
       await rm(staging, { recursive: true, force: true });
@@ -221,6 +241,7 @@ export class LocalProfileStore {
     });
     if (claim.phase !== "deleted") throw invalid();
     await replacePrivateFileAtomically(filename, JSON.stringify(claim));
+    this.notifyChanged();
     return claim;
   }
   async erase(binding: LocalProfileBinding, deletionId: string): Promise<void> {
@@ -241,6 +262,7 @@ export class LocalProfileStore {
       path.join(this.root, "tombstones", `${binding.profileId}.json`),
       JSON.stringify({ phase: "deleted", binding, deletionId, erasure: "deleted" }),
     );
+    this.notifyChanged();
   }
   async inventory(): Promise<HeldLocalProfile[]> {
     const claims = new Map<string, HeldLocalProfile>();
@@ -303,6 +325,7 @@ export class LocalProfileStore {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.listeners.clear();
     activeRoots.delete(this.root);
   }
 }

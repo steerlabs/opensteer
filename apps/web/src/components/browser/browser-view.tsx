@@ -791,16 +791,18 @@ export function PlaceBrowserView({
     if (size) send({ ...size, surfaceId: tabId, type: "viewport.set" });
   };
   const manageProfiles = () => void navigate("/settings/sign-ins/browsers");
-  const targetForLink = (url: string) =>
-    tabLinkTarget(
+  const targetForLink = (url: string) => {
+    const live = hostClient.getSnapshot();
+    return tabLinkTarget(
       hostClient,
-      browserHere(hostClient.getSnapshot().machines, workspace?.localMachine?.machineId ?? null),
+      browserHere(live.machines, workspace?.localMachine?.machineId ?? null, live.deploymentId),
       {
         profileId: listed?.profile?.profileId ?? profileId,
         computerId: listed?.computer.computerId,
       },
       url,
     );
+  };
   // Only saved profiles keep extensions, so the store and extension options open in this page's profile.
   const openInProfile = (url: string) => {
     if (!profileId) return;

@@ -15,7 +15,6 @@ import type {
   PhoneScreenEnrollment,
   PhoneScreenProof,
 } from "@opensteer/protocol";
-import { presenceRequired, type PresenceWidensCheck } from "../commands/presence.js";
 import { verifyPhoneScreenProof } from "./phone-screen-proof.js";
 
 export interface DeviceDriverManagementPort {
@@ -51,22 +50,16 @@ export class DeviceDriverService {
     this.port = port;
   }
 
-  /**
-   * `widens` is the door's presence check, asked in the transaction that turns a phone's screen
-   * on or raises it; without one such a change is refused.
-   */
   async execute<C extends DeviceDriverCommand>(
     actor: Actor,
     command: C,
-    widens?: PresenceWidensCheck,
   ): Promise<DeviceDriverResult<C["type"]>> {
     await requirePersonalOwner(this.store.database, actor.userId);
-    const presence = widens ?? (() => Promise.reject(presenceRequired()));
     const change = async (): Promise<DeviceDriverResult> => {
       const driver: DeviceDriverCommand = command;
       switch (driver.type) {
         case "iphone.screen.attach":
-          return { type: driver.type, ...(await this.#attach(actor, driver, presence)) };
+          return { type: driver.type, ...(await this.#attach(actor, driver)) };
         case "iphone.screen.detach":
           return {
             type: driver.type,
@@ -79,7 +72,7 @@ export class DeviceDriverService {
             })),
           };
         case "phone.screen.attach":
-          return { type: driver.type, ...(await this.#attachPhone(actor, driver, presence)) };
+          return { type: driver.type, ...(await this.#attachPhone(actor, driver)) };
         case "phone.screen.detach":
           return {
             type: driver.type,
@@ -119,7 +112,7 @@ export class DeviceDriverService {
     }
   }
 
-  #attach(actor: Actor, command: IphoneScreenAttachCommand, widens: PresenceWidensCheck) {
+  #attach(actor: Actor, command: IphoneScreenAttachCommand) {
     const driver = this.port.screenDriver(command.driverRunnerId);
     if (!driver)
       throw new OpensteerError({
@@ -134,12 +127,12 @@ export class DeviceDriverService {
       driverConnectionGeneration: driver.connectionGeneration,
       negotiatedScreenDrivers: driver.screenDrivers,
       ...(command.identityHash ? { identityHash: command.identityHash } : {}),
-      ...(command.screen ? { screen: command.screen, widens } : {}),
+      ...(command.screen ? { screen: command.screen } : {}),
       target: command.target,
     });
   }
 
-  async #attachPhone(actor: Actor, command: PhoneScreenAttachCommand, widens: PresenceWidensCheck) {
+  async #attachPhone(actor: Actor, command: PhoneScreenAttachCommand) {
     return this.store.attachPhoneScreen({
       ...actor,
       idempotencyKey: command.idempotencyKey,
@@ -149,7 +142,6 @@ export class DeviceDriverService {
       ...(command.identityHash ? { identityHash: command.identityHash } : {}),
       ...(command.proof ? { proof: command.proof } : {}),
       ...(await this.#proved(actor.userId, command.proof)),
-      widens,
     });
   }
 

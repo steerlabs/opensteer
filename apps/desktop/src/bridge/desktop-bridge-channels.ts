@@ -52,6 +52,7 @@ export const desktopBridgeChannels = {
   pointSettingsChanged: "opensteer.desktop.point.settings.changed",
   browserNavigationAvailable: "opensteer.desktop.browser.navigationAvailable",
   browserIsLocal: "opensteer.desktop.browser.browserIsLocal",
+  browserLocalProfiles: "opensteer.desktop.browser.localProfiles",
   browserPresent: "opensteer.desktop.browser.browserPresent",
   browserPresentationUpdate: "opensteer.desktop.browser.browserPresentationUpdate",
   browserPresentationRelease: "opensteer.desktop.browser.browserPresentationRelease",

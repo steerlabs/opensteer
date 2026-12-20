@@ -10,6 +10,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { claudeInstallGuidance } from "@opensteer/harness-claude";
+import { cursorModelDescriptorsFromSdk } from "@opensteer/harness-cursor";
+import { HarnessInstanceCatalogSchema } from "@opensteer/protocol";
+import { z } from "zod";
+import { errorCatalog } from "../runtime/runtime.js";
 import { createHarnessRegistry } from "./harness-registry.js";
 
 const harnessExecutables = harnessKindRecord((kind) => `/opt/fake/${kind}`);
@@ -272,4 +276,117 @@ describe("Runner harness registry with several copies of an installed engine", (
       await harnesses.close();
     },
   );
+});
+
+describe("Cursor catalog schema compatibility and error formatting", () => {
+  it("validates Cursor SDK model descriptors against HarnessInstanceCatalogSchema", () => {
+    const grouped = cursorModelDescriptorsFromSdk(
+      [
+        {
+          aliases: ["default"],
+          displayName: "Auto",
+          id: "auto",
+          variants: [{ displayName: "Default", isDefault: true, params: [] }],
+        },
+        {
+          displayName: "Grok 4.7",
+          id: "grok-4.7",
+          parameters: [
+            {
+              displayName: "Context",
+              id: "context",
+              values: [
+                { displayName: "200K", value: "200k" },
+                { displayName: "1M", value: "1m" },
+              ],
+            },
+            {
+              displayName: "Fast",
+              id: "fast",
+              values: [
+                { displayName: "Off", value: "false" },
+                { displayName: "On", value: "true" },
+              ],
+            },
+            {
+              displayName: "Reasoning Effort",
+              id: "reasoning_effort",
+              values: [{ value: "low" }, { value: "high" }],
+            },
+            {
+              displayName: "Max Mode",
+              id: "maxMode",
+              values: [{ value: "false" }, { value: "true" }],
+            },
+          ],
+          variants: [
+            {
+              displayName: "Default",
+              isDefault: true,
+              params: [
+                { id: "context", value: "200k" },
+                { id: "fast", value: "false" },
+                { id: "reasoning_effort", value: "high" },
+              ],
+            },
+          ],
+        },
+      ],
+      "cursor",
+    );
+    const continuationKey = `runner:v1:${"A".repeat(43)}`;
+    const parsed = HarnessInstanceCatalogSchema.parse({
+      completeness: "complete",
+      connections: [],
+      continuationIdentity: {
+        continuationKey,
+        driverKind: HarnessIdSchema.parse("cursor"),
+      },
+      driverKind: HarnessIdSchema.parse("cursor"),
+      harnessInstanceId: createId("harnessInstance"),
+      models: grouped.models,
+      setupMethods: [],
+      status: "ready",
+      subProviders: grouped.subProviders,
+    });
+    expect(parsed.status).toBe("ready");
+    expect(parsed.models[1]?.options.map((option) => option.id)).toEqual([
+      "reasoning_effort",
+      "context",
+      "fast",
+      "max-mode",
+    ]);
+  });
+
+  it("formats ZodError catalog failures into a concise single-line message instead of raw JSON", () => {
+    const invalid = HarnessInstanceCatalogSchema.safeParse({
+      connections: [],
+      continuationIdentity: {
+        continuationKey: `runner:v1:${"A".repeat(43)}`,
+        driverKind: HarnessIdSchema.parse("cursor"),
+      },
+      driverKind: HarnessIdSchema.parse("cursor"),
+      harnessInstanceId: createId("harnessInstance"),
+      models: [
+        {
+          displayName: "Broken",
+          isDefault: true,
+          modelId: "broken",
+          options: [{ defaultValue: false, id: "fastMode", label: "Fast", type: "toggle" }],
+          providerId: "cursor",
+        },
+      ],
+      setupMethods: [],
+      status: "ready",
+    });
+    expect(invalid.success).toBe(false);
+    const catalog = errorCatalog(
+      { driverKind: HarnessIdSchema.parse("cursor"), id: createId("harnessInstance") },
+      invalid.error as z.ZodError,
+    );
+    expect(catalog.status).toBe("error");
+    expect(catalog.detail).toContain("Invalid AI engine catalog");
+    expect(catalog.detail).toContain("models.0.options.0.id");
+    expect(catalog.detail).not.toMatch(/^\s*\[/u);
+  });
 });

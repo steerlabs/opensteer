@@ -195,7 +195,7 @@ export function MainComputerHeldNotice() {
 
 /**
  * Change main computer: where Opensteer can live, what moving it does, and Move Opensteer, which
- * asks for Touch ID or Face ID before the Home starts the move.
+ * starts the move on the Home.
  */
 export function ChangeMainComputerDialog({
   from,

@@ -38,8 +38,19 @@ function subscribe(listener: () => void) {
   };
 }
 
+const emptyProfileIds: ReadonlySet<string> = new Set();
+
 export function useLocalBrowserRunner(client: HostClient): string | null {
   const read = () => bindings.get(client)?.manager.runnerId ?? null;
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+export function localBrowserProfileIds(client: HostClient): ReadonlySet<string> {
+  return bindings.get(client)?.manager.readyLocalProfileIds?.() ?? emptyProfileIds;
+}
+
+export function useLocalBrowserProfiles(client: HostClient): ReadonlySet<string> {
+  const read = () => localBrowserProfileIds(client);
   return useSyncExternalStore(subscribe, read, read);
 }
 
@@ -246,6 +257,7 @@ export function openOnPhone(
       {
         platform: "phone",
         runnerId: manager.runnerId,
+        localProfileIds: manager.readyLocalProfileIds?.() ?? emptyProfileIds,
         get computerId() {
           return computer(client, manager).computerId;
         },
@@ -480,6 +492,10 @@ export function bindLocalTabs(
     if (connected) update();
   }
   const unsubscribe = manager.onLocalSyncNeeded(update);
+  const stopProfiles = manager.onLocalProfilesChanged?.(() => {
+    if (!current()) return;
+    for (const listener of listeners) listener();
+  });
   const stopEnded = manager.onLocalPageEnded((tabId) => {
     if (!current() || !keepPinnedTab(client, RunnerIdSchema.parse(manager.runnerId), tabId))
       return false;
@@ -502,6 +518,7 @@ export function bindLocalTabs(
     acknowledged.clear();
     binding.starting.clear();
     unsubscribe();
+    stopProfiles?.();
     stopEnded();
     for (const stop of watched.values()) stop();
     watched.clear();

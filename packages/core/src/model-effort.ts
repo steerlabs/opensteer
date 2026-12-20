@@ -18,13 +18,15 @@ export type ModelEffortTier = (typeof modelEffortTiers)[number];
 export const ModelEffortSchema = z.enum([...modelEffortTiers, "default"]);
 export type ModelEffort = z.infer<typeof ModelEffortSchema>;
 
+const effortOptionIds = new Set(["effort", "thinking", "reasoning", "reasoning_effort"]);
+
 /** The select that sets how hard the model reasons, as engines name it. */
 export function modelEffortOption<T extends SelectionModelDescriptor>(
   model: T,
 ): Extract<T["options"][number], { type: "select" }> | undefined {
   return model.options.find(
     (option): option is Extract<T["options"][number], { type: "select" }> =>
-      option.type === "select" && (option.id === "effort" || option.id === "thinking"),
+      option.type === "select" && effortOptionIds.has(option.id),
   );
 }
 

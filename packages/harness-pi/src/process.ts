@@ -8,6 +8,7 @@ import {
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { OpensteerError } from "@opensteer/core";
 import { finished } from "node:stream/promises";
+import { scheduler } from "node:timers/promises";
 import {
   collectStreamText,
   createStderrTailCollector,
@@ -367,16 +368,19 @@ export class PiRpcClient {
       const framer = new PiLineFramer(piProtocolLineBytes, isRunEcho);
       for await (const chunk of stdout) {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
-        for (const line of framer.push(buffer)) this.#processLine(line);
+        for (const line of framer.push(buffer)) {
+          const pending = this.#processLine(line);
+          if (pending) await pending;
+        }
       }
       const trailing = framer.finish();
-      if (trailing) this.#processLine(trailing);
+      if (trailing) await this.#processLine(trailing);
     } catch (error) {
       this.#fail(toPiProcessError(error, "Pi stdout failed"));
     }
   }
 
-  #processLine(line: Buffer): void {
+  #processLine(line: Buffer): Promise<void> | undefined {
     let message: PiMessage;
     try {
       message = parsePiMessage(line);
@@ -413,9 +417,12 @@ export class PiRpcClient {
       this.#pending.delete(id);
       if (pending.timeout) clearTimeout(pending.timeout);
       pending.resolve(message);
-      return;
+      // A single read can also contain the events caused by this command. Let
+      // the caller record its response before processing those events.
+      return scheduler.yield();
     }
     this.#deliverEvent(message);
+    return undefined;
   }
 
   #deliverEvent(message: PiMessage): void {

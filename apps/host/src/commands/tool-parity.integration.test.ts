@@ -174,7 +174,7 @@ const decided: Readonly<Record<string, string>> = {
   "machine.access.session.stop / everything":
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
   "machine.revoke / own-full":
-    "differs from the tool at f4d789f84: removing another device needs the person there (Touch ID, Face ID or a passkey), which no agent can give, so the door puts an agent's removal to the person",
+    "differs from the tool at f4d789f84: removing a device requires human approval even at Full access",
   "browser.profile.rename / everything":
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
   "browser.history.remove / everything":

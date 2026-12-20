@@ -1,6 +1,6 @@
 import { machineSelfRunnerId, type BrowserHere, type HostSnapshot } from "@opensteer/client/host";
 import { useMemo } from "react";
-import { desktopBridge } from "../../desktop/desktop-bridge.js";
+import { localDesktopRuntimeFor, useLocalDesktopRuntime } from "../../desktop/local-profiles.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 
 // The mock preview stands at a device by `?mock-here=<runner id>`, as a desktop would.
@@ -29,21 +29,42 @@ export function hereMachine(
   );
 }
 
-/** Where this window browses from: its own Runner, and whether the app around it has a browser. */
+/** Where this window browses from: its own Runner, and whether an admitted local browser runtime is live here. */
 export function browserHere(
   machines: HostSnapshot["machines"],
   hereId: string | null,
+  deploymentId: string | null = null,
 ): BrowserHere {
   const machine = hereMachine(machines, hereId);
   const runnerId = machine ? machineSelfRunnerId(machine) : null;
-  return {
-    runnerId,
-    local: runnerId !== null && Boolean(desktopBridge()?.browserPresentation),
-  };
+  const runtime = localDesktopRuntimeFor(deploymentId, runnerId);
+  return runtime.available
+    ? { runnerId, local: true, localProfileIds: runtime.profileIds }
+    : { runnerId, local: false };
+}
+
+/** Reactive `BrowserHere` for an explicit `hereId` (for shells mounted above WorkspaceContext). */
+export function useBrowserHereFor(
+  machines: HostSnapshot["machines"],
+  hereId: string | null,
+  deploymentId: string | null = null,
+): BrowserHere {
+  const machine = hereMachine(machines, hereId);
+  const runnerId = machine ? machineSelfRunnerId(machine) : null;
+  const runtime = useLocalDesktopRuntime(deploymentId, runnerId);
+  return useMemo(
+    () =>
+      runtime.available
+        ? { runnerId, local: true, localProfileIds: runtime.profileIds }
+        : { runnerId, local: false },
+    [runnerId, runtime],
+  );
 }
 
 /** The same, kept as one value while it says the same thing. */
-export function useBrowserHere(machines: HostSnapshot["machines"]): BrowserHere {
-  const { local, runnerId } = browserHere(machines, useHereId());
-  return useMemo(() => ({ local, runnerId }), [local, runnerId]);
+export function useBrowserHere(
+  machines: HostSnapshot["machines"],
+  deploymentId: string | null = null,
+): BrowserHere {
+  return useBrowserHereFor(machines, useHereId(), deploymentId);
 }

@@ -20,21 +20,18 @@ final class SignInTests: BrokerTestCase {
   }
 
   /// X1: one saved login is still offered, not released, until the person
-  /// allows it with an authentication.
+  /// allows it.
   func testNothingIsReleasedWithoutAGrantOrThePerson() async throws {
     try await harness.ready(items: [Fixtures.login(username: "alex@example.com")])
     let desktop = try await harness.client()
     let id = UUID().uuidString.lowercased()
-    let asked = presence.askCount
     let accounts = try choose(try await request(desktop, id))
     XCTAssertEqual(accounts.count, 1)
-    XCTAssertEqual(presence.askCount, asked, "offering accounts asks no one")
     same(
       try await desktop.call("signin.release", Fixtures.release(id)).result?["reason"],
       .string("ended"))
 
     let reply = try await desktop.allow(Fixtures.approve(id, accounts[0], remember: false))
-    XCTAssertEqual(presence.askCount, asked)
     let item = try XCTUnwrap(reply.result?["login"], "\(reply)")
     XCTAssertEqual(reply.result?["decision"], .string("authorized"))
     XCTAssertEqual(item["account"], .string("a•••@example.com"))
@@ -55,11 +52,6 @@ final class SignInTests: BrokerTestCase {
     XCTAssertEqual(entries.first?.automatic, false)
     XCTAssertEqual(entries.first?.deployment, "Personal")
   }
-
-  /// X2: a cancelled, failed or impossible authentication releases nothing,
-  /// says why in a sentence the card shows, and the sign-in still waits.
-
-  /// X3: every approval authenticates on its own; one showing blocks a second.
 
   func testReleaseIsScopedToTheSite() async throws {
     try await harness.ready(items: [
@@ -190,11 +182,8 @@ final class SignInTests: BrokerTestCase {
     }
   }
 
-  /// X26: an authentication that finishes after its sign-in ended releases
-  /// and grants nothing.
-
-  /// X27, M6: the approval is bound to the login's ID and
-  /// revision across the authentication. A login changed or deleted while
+  /// X27, M6: approval is bound to the login's ID and revision.
+  /// A login changed or deleted while
   /// the card waited is not released; the answer is the site's accounts as
   /// they are now, with a sentence, and Allow of what is offered now works.
   func testChangedLoginIsOfferedAgain() async throws {
@@ -210,13 +199,12 @@ final class SignInTests: BrokerTestCase {
     let annaID = try XCTUnwrap(anna["id"]?.string)
 
     // Changed while the card showed it.
-    _ = try await broker.showLogins()
+    try broker.windowOpened()
     _ = try await broker.updateLogin(
       LoginEdit(
-        id: alexID, origins: ["https://example.com"], loginURL: "https://example.com/login",
+        id: alexID, revision: 1, origins: ["https://example.com"], loginURL: "https://example.com/login",
         username: "alex@example.com",
         password: "synthetic-alex-new", totp: nil, label: nil))
-    let asked = presence.askCount
     let changed = try unwrap(
       try await desktop.allow(Fixtures.approve(id, alex, remember: true)).result)
     XCTAssertEqual(changed["message"], .string(Copy.accountChanged))
@@ -224,7 +212,6 @@ final class SignInTests: BrokerTestCase {
     XCTAssertEqual(
       fresh.map { $0["username"] }, [.string("alex@example.com"), .string("anna@example.com")])
     XCTAssertEqual(fresh.map { $0["revision"] }, [.integer(2), .integer(1)])
-    XCTAssertEqual(presence.askCount, asked, "checked again after the authentication")
     XCTAssertTrue(try harness.savedGrants().isEmpty, "nothing was granted")
 
     // The revision first shown is no longer on offer: answered with the offer, before asking.
@@ -234,7 +221,6 @@ final class SignInTests: BrokerTestCase {
         "accounts": .array(fresh), "decision": .string("approve"),
         "message": .string(Copy.accountChanged),
       ]))
-    XCTAssertEqual(presence.askCount, asked)
 
     // Deleted while the account chooser was visible.
     _ = try await broker.deleteLogin(id: annaID)
@@ -265,7 +251,7 @@ final class SignInTests: BrokerTestCase {
     let desktop = try await harness.client()
     let id = UUID().uuidString.lowercased()
     let account = try unwrap(try choose(try await request(desktop, id)).first)
-    _ = try await broker.showLogins()
+    try broker.windowOpened()
     _ = try await broker.deleteLogin(id: try unwrap(account["id"]?.string))
     same(
       try await desktop.allow(Fixtures.approve(id, account, remember: false))
@@ -283,7 +269,6 @@ final class SignInTests: BrokerTestCase {
     let desktop = try await harness.client()
     let id = UUID().uuidString.lowercased()
     let account = try unwrap(try choose(try await request(desktop, id)).first)
-    let asked = presence.askCount
     let stranger = JSONValue.object([
       "id": .string(UUID().uuidString.lowercased()), "revision": .integer(1),
     ])
@@ -295,7 +280,6 @@ final class SignInTests: BrokerTestCase {
         Fixtures.approve(UUID().uuidString.lowercased(), account, remember: false)
       ),
       .error(code: "invalid", message: Copy.signInEnded))
-    XCTAssertEqual(presence.askCount, asked)
     same(
       try await desktop.allow(Fixtures.approve(id, account, remember: false))
         .result?["decision"],
@@ -304,7 +288,6 @@ final class SignInTests: BrokerTestCase {
       try await desktop.allow(Fixtures.approve(id, account, remember: false)),
       .error(code: "invalid", message: Copy.signInMovedOn), "after a release")
 
-    XCTAssertEqual(presence.askCount, asked)
   }
 
   /// X29, P2: the probe says only whether Passwords could sign in, and never asks.
@@ -315,13 +298,11 @@ final class SignInTests: BrokerTestCase {
     }
     same(try await probe(), .object(["passwords": .string("not-set-up")]))
     try await harness.ready(items: [Fixtures.login()])
-    let asked = presence.askCount
     same(try await probe(), .object(["passwords": .string("has-login")]))
     same(try await probe("https://example.org"), .object(["passwords": .string("no-login")]))
     try await broker.setAgentSignIns(false)
     same(try await probe(), .object(["passwords": .string("off")]))
     try await broker.setAgentSignIns(true)
-    XCTAssertEqual(presence.askCount, asked)
     try harness.protected.delete(.ownerKeyPolicy)
     await broker.reload()
     same(

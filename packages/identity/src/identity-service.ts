@@ -1630,18 +1630,14 @@ export class IdentityService {
     if (!this.#options.localPasswordEnabled) {
       throw new OpensteerError({ code: "not_found", message: "Password login is disabled" });
     }
-    return this.#signInPassword(credentials, headers, { oauthQuery, present: true });
+    return this.#signInPassword(credentials, headers, { oauthQuery, recordSignIn: true });
   }
 
-  /**
-   * `present`: the person typed this password just now, so the session records the sign-in as
-   * moments ago (presence where no device can prompt). The machine's own unattended owner claim
-   * is not presence.
-   */
+  /** Record the sign-in time only when the person typed their password. */
   async #signInPassword(
     credentials: PasswordCredentials,
     headers: Headers,
-    options: { readonly oauthQuery?: string | undefined; readonly present: boolean },
+    options: { readonly oauthQuery?: string | undefined; readonly recordSignIn: boolean },
   ): Promise<
     TokenFreeAuthResponse<{
       readonly redirectUrl: string | null;
@@ -1675,7 +1671,7 @@ export class IdentityService {
       });
     }
     const session = await authenticateFromResponseCookie(this, headers, response.headers);
-    if (options.present)
+    if (options.recordSignIn)
       await this.#database
         .updateTable("authSessions")
         .set({ signedInAt: new Date() })
@@ -1826,10 +1822,10 @@ export class IdentityService {
   #claimInitialOwner(
     credentials: PasswordSignup,
     headers: Headers,
-    present: boolean,
+    recordSignIn: boolean,
   ): Promise<TokenFreeAuthResponse<{ readonly session: AuthenticatedSession }>> {
     return this.#serializeOwnerSetup(() =>
-      this.#claimInitialOwnerNow(credentials, headers, present),
+      this.#claimInitialOwnerNow(credentials, headers, recordSignIn),
     );
   }
 
@@ -1842,7 +1838,7 @@ export class IdentityService {
   async #claimInitialOwnerNow(
     credentials: PasswordSignup,
     headers: Headers,
-    present: boolean,
+    recordSignIn: boolean,
   ): Promise<TokenFreeAuthResponse<{ readonly session: AuthenticatedSession }>> {
     const admission = await this.#admissionFromHeaders(headers);
     if (!admission || admission.purpose !== "setup") {
@@ -1946,7 +1942,7 @@ export class IdentityService {
     const authenticated = await this.#signInPassword(
       { email, password: credentials.password },
       headers,
-      { present },
+      { recordSignIn },
     );
     const merged = new Headers();
     for (const cookie of authenticated.headers.getSetCookie()) writeCookies(merged, cookie);
@@ -2001,29 +1997,6 @@ export class IdentityService {
   async claimLocalMachineOwner(
     enrollmentToken: string,
     headers: Headers = new Headers(),
-    options: {
-      /**
-       * The Mac app saw the person sign in to their Opensteer account again just now (it holds
-       * the claim token, the Host's trust in that app): the session kept or made records a
-       * sign-in now, which "Confirm it's you" accepts for five minutes. An ordinary start or
-       * recovery claim records none.
-       */
-      readonly present?: boolean;
-    } = {},
-  ): Promise<TokenFreeAuthResponse<{ readonly session: AuthenticatedSession }>> {
-    const claimed = await this.#claimLocalMachineOwner(enrollmentToken, headers);
-    if (options.present)
-      await this.#database
-        .updateTable("authSessions")
-        .set({ signedInAt: new Date() })
-        .where("id", "=", claimed.data.session.id)
-        .execute();
-    return claimed;
-  }
-
-  async #claimLocalMachineOwner(
-    enrollmentToken: string,
-    headers: Headers,
   ): Promise<TokenFreeAuthResponse<{ readonly session: AuthenticatedSession }>> {
     const owner = this.#options.localMachineOwner;
     if (!owner || this.#options.exposure !== "loopback") {
@@ -2059,7 +2032,7 @@ export class IdentityService {
         return { data: { session: held }, headers: new Headers(), status: 200 };
       }
       const signedIn = await this.#signInPassword({ email, password }, headers, {
-        present: false,
+        recordSignIn: false,
       });
       return {
         data: { session: signedIn.data.session },
@@ -2304,8 +2277,7 @@ export class IdentityService {
         new Request(url, { headers: forwardedAuthHeaders(request.headers), method: "GET" }),
       ),
     );
-    // The session carries when the person authenticated to their account, as the verified ID
-    // token said, so a sign-in moments ago counts as presence here as it does after an exchange.
+    // Record the authentication time from the verified ID token.
     if (callback.sessionId && callback.authenticatedAt)
       await this.#database
         .updateTable("authSessions")
@@ -2754,7 +2726,7 @@ export class IdentityService {
 
 /**
  * One OIDC callback as it runs: the session it creates and when its verified ID token says the
- * person authenticated (`auth_time`), so the session can count that sign-in as presence.
+ * person authenticated (`auth_time`).
  */
 const oidcCallback = new AsyncLocalStorage<{ sessionId?: string; authenticatedAt?: Date }>();
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { presenceRequiredReason, type AgentGrant } from "@opensteer/core";
+import { type AgentGrant } from "@opensteer/core";
 import { sql } from "kysely";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
@@ -11,8 +11,6 @@ import { PluginStore } from "./plugin-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
 
-// What widens asks the person present (`widens`), decided under the row the change writes;
-// what narrows never calls it.
 let clone: TestDatabase;
 let db: ReturnType<typeof createDatabase>;
 let owner: Awaited<ReturnType<typeof seedPrivatePublisher>>["userId"];
@@ -91,8 +89,7 @@ const nothing: AgentGrant = { scope: "selected", tasks: false, resources: [] };
 it("keeps newer rules on a legacy round trip and compares revisions and inherited accounts before widening", async () => {
   const pluginId = await seedPlugin(db);
   const settings = new PluginAgentStore(db);
-  const widens = vi.fn(async () => undefined);
-  const writer = { ownerUserId: owner, widens };
+  const writer = { ownerUserId: owner };
   const source = { kind: "plugin" } as const;
   const save = (rule: "ask" | "allow", expectedRevision: string) =>
     setPluginRule(
@@ -127,16 +124,14 @@ it("keeps newer rules on a legacy round trip and compares revisions and inherite
   const read = async () =>
     (await settings.settings(owner)).find((row) => row.pluginId === pluginId)!;
   const old = await read();
-  await settings.setAccess(owner, pluginId, old.access, widens, old.accountAccess);
+  await settings.setAccess(owner, pluginId, old.access, old.accountAccess);
   expect(await read()).toMatchObject({
     decision: "ask",
     revision: 2,
     accountRules: [{ accountId, decision: "allow", tools }],
   });
-  expect(widens).not.toHaveBeenCalled();
   expect(await save("allow", "2")).toMatchObject({ decision: "allow", revision: "3" });
-  expect(widens).toHaveBeenCalledTimes(1);
-  await settings.setAccess(owner, pluginId, "all", widens, [
+  await settings.setAccess(owner, pluginId, "all", [
     { accountId, access: "read" },
     { accountId: "acc_other", access: "read" },
   ]);
@@ -144,15 +139,12 @@ it("keeps newer rules on a legacy round trip and compares revisions and inherite
 });
 
 it.each(["ask", "allow"] as const)(
-  "requires presence to set one account to %s while Off",
+  "allows the owner to set one account to %s while Off",
   async (rule) => {
     const pluginId = await seedPlugin(db);
     const settings = new PluginAgentStore(db);
-    await settings.setAccess(owner, pluginId, "all", undefined, [
-      { accountId: "acc_stored", access: "read" },
-    ]);
+    await settings.setAccess(owner, pluginId, "all", [{ accountId: "acc_stored", access: "read" }]);
     await settings.setAccess(owner, pluginId, "off");
-    const widens = vi.fn(async () => undefined);
     await setPluginRule(
       db,
       {
@@ -165,9 +157,8 @@ it.each(["ask", "allow"] as const)(
           rule,
         },
       },
-      { ownerUserId: owner, widens },
+      { ownerUserId: owner },
     );
-    expect(widens).toHaveBeenCalledTimes(1);
     expect((await settings.settings(owner)).find((row) => row.pluginId === pluginId)).toMatchObject(
       {
         decision: "ask",
@@ -186,99 +177,64 @@ it("compares the reviewed plugin accounts under the same lock as the write", asy
   const work = { accountId: "acc_work", access: "read-write" as const };
   const initial = [personal, work];
   const changed = [personal, { ...work, access: "read" as const }];
-  await settings.setAccess(owner, "mail", "all", undefined, initial, null);
-  await settings.setAccess(owner, "mail", "all", undefined, changed, initial);
-  await expect(
-    settings.setAccess(owner, "mail", "all", undefined, [], initial),
-  ).rejects.toMatchObject({ code: "conflict" });
+  await settings.setAccess(owner, "mail", "all", initial, null);
+  await settings.setAccess(owner, "mail", "all", changed, initial);
+  await expect(settings.setAccess(owner, "mail", "all", [], initial)).rejects.toMatchObject({
+    code: "conflict",
+  });
   expect(await settings.settings(owner)).toContainEqual(
     expect.objectContaining({ pluginId: "mail", accountAccess: changed }),
   );
   await settings.setAccess(owner, "mail", "off");
-  await expect(
-    settings.setAccess(owner, "mail", "all", undefined, [], changed),
-  ).rejects.toMatchObject({ code: "conflict" });
-});
-
-it("raising what agents may do with a plugin asks; lowering it never does", async () => {
-  const settings = new PluginAgentStore(db);
-  const widens = vi.fn(async () => undefined);
-  // No setting reads `all`: setting it again widens nothing.
-  await settings.setAccess(owner, "gmail", "all", widens);
-  expect(widens).not.toHaveBeenCalled();
-  await settings.setAccess(owner, "gmail", "off", widens);
-  expect(widens).not.toHaveBeenCalled();
-  await settings.setAccess(owner, "gmail", "all", widens);
-  expect(widens).toHaveBeenCalledTimes(1);
-  await settings.setAccess(owner, "gmail", "all", widens);
-  expect(widens).toHaveBeenCalledTimes(1);
-
-  // A refusal to confirm writes nothing.
-  await settings.setAccess(owner, "gmail", "off", widens);
-  const refuse = vi.fn(async () => {
-    throw new Error("Confirm it’s you to continue.");
+  await expect(settings.setAccess(owner, "mail", "all", [], changed)).rejects.toMatchObject({
+    code: "conflict",
   });
-  await expect(settings.setAccess(owner, "gmail", "all", refuse)).rejects.toThrow("Confirm");
-  expect(await settings.settings(owner)).toEqual([
-    expect.objectContaining({ pluginId: "gmail", access: "off" }),
-  ]);
 });
 
 it("creating or widening a plugin connection asks; narrowing, rebinding unchanged, and removing never do", async () => {
   const pluginId = await seedPlugin(db);
   const connections = new AgentConnectionStore(db);
-  const widens = vi.fn(async () => undefined);
-  const refuse = vi.fn(async () => {
-    throw new Error("Confirm it’s you to continue.");
-  });
   const bind = (
     connection: {
       grant: AgentGrant;
       accessMode: "approval-required" | "auto" | "full-access";
     } | null,
-    check = widens,
+    widening: "person" | "none" = "none",
   ) =>
     connections.bindPlugin({
       userId: owner,
       pluginId,
       subject: { kind: "person" },
       connection,
-      widens: check,
+      widening,
     });
 
   // Removing when no binding exists never asks.
   await bind(null);
-  expect(widens).not.toHaveBeenCalled();
 
   // Creating a binding asks; refusing writes nothing.
-  await expect(bind({ grant: tasksOnly, accessMode: "approval-required" }, refuse)).rejects.toThrow(
-    "Confirm",
+  await expect(bind({ grant: tasksOnly, accessMode: "approval-required" })).rejects.toThrow(
+    "requires approval",
   );
   expect(await connections.pluginBinding(owner, pluginId, 1)).toBeUndefined();
-  await bind({ grant: tasksOnly, accessMode: "approval-required" });
-  expect(widens).toHaveBeenCalledTimes(1);
+  await bind({ grant: tasksOnly, accessMode: "approval-required" }, "person");
 
   // Unchanged rebind never asks.
   await bind({ grant: tasksOnly, accessMode: "approval-required" });
-  expect(widens).toHaveBeenCalledTimes(1);
 
   // Raising access mode asks.
-  await bind({ grant: tasksOnly, accessMode: "full-access" });
-  expect(widens).toHaveBeenCalledTimes(2);
+  await bind({ grant: tasksOnly, accessMode: "full-access" }, "person");
 
   // Widening grant asks.
-  await bind({ grant: everything, accessMode: "full-access" });
-  expect(widens).toHaveBeenCalledTimes(3);
+  await bind({ grant: everything, accessMode: "full-access" }, "person");
 
   // Narrowing grant never asks; lowering mode never asks.
   await bind({ grant: tasksOnly, accessMode: "full-access" });
   await bind({ grant: tasksOnly, accessMode: "auto" });
   await bind({ grant: nothing, accessMode: "approval-required" });
-  expect(widens).toHaveBeenCalledTimes(3);
 
   // Removing an existing binding never asks.
   await bind(null);
-  expect(widens).toHaveBeenCalledTimes(3);
   expect(await connections.pluginBinding(owner, pluginId, 1)).toBeUndefined();
 });
 
@@ -290,7 +246,7 @@ it("decides a plugin connection widening under the binding lock against a concur
     pluginId,
     subject: { kind: "person" },
     connection: { grant: everything, accessMode: "full-access" },
-    widening: "presence-confirmed",
+    widening: "person",
   });
 
   // TX1 locks the binding and narrows it to `tasksOnly` / `approval-required`, pausing before commit.
@@ -316,15 +272,12 @@ it("decides a plugin connection widening under the binding lock against a concur
 
     // TX2 starts while TX1 holds the lock: against the old row (`everything` / `full-access`) this
     // would be a narrowing, but against TX1's committed row (`approval-required`) it raises mode.
-    const refuse = vi.fn(async () => {
-      throw new Error("Confirm it’s you to continue.");
-    });
     const racing = connections.bindPlugin({
       userId: owner,
       pluginId,
       subject: { kind: "person" },
       connection: { grant: tasksOnly, accessMode: "full-access" },
-      widens: refuse,
+      widening: "none",
     });
     // Wait until TX2 is blocked on TX1's lock before TX1 commits.
     await vi.waitFor(
@@ -343,8 +296,7 @@ it("decides a plugin connection widening under the binding lock against a concur
     );
     release.resolve();
     await narrowing;
-    await expect(racing).rejects.toThrow("Confirm");
-    expect(refuse).toHaveBeenCalledTimes(1);
+    await expect(racing).rejects.toThrow("requires approval");
 
     // TX1's narrowed binding stayed intact.
     const live = await db
@@ -365,17 +317,14 @@ it("counts effective authority through the parent chain and losing a parent as w
   const wideParent = await createConnectedAgent(connections, "Wide agent", everything);
   const narrowParent = await createConnectedAgent(connections, "Narrow agent", tasksOnly);
   const pluginId = await seedPlugin(db, "Parented binding", wideParent.id);
-  const widens = vi.fn(async () => undefined);
 
-  // Initial binding under `wideParent` creates a binding (asks if `widens` is passed).
   await connections.bindPlugin({
     userId: owner,
     pluginId,
     subject: { kind: "connection", agentConnectionId: wideParent.id },
     connection: { grant: everything, accessMode: "full-access" },
-    widens,
+    widening: "parent-delegation",
   });
-  expect(widens).toHaveBeenCalledTimes(1);
 
   // Same parent, unchanged stored values: not asked.
   await connections.bindPlugin({
@@ -383,9 +332,7 @@ it("counts effective authority through the parent chain and losing a parent as w
     pluginId,
     subject: { kind: "connection", agentConnectionId: wideParent.id },
     connection: { grant: everything, accessMode: "full-access" },
-    widens,
   });
-  expect(widens).toHaveBeenCalledTimes(1);
 
   // Parent to another connected agent whose grant is narrower: not asked.
   await db
@@ -398,9 +345,7 @@ it("counts effective authority through the parent chain and losing a parent as w
     pluginId,
     subject: { kind: "connection", agentConnectionId: narrowParent.id },
     connection: { grant: tasksOnly, accessMode: "full-access" },
-    widens,
   });
-  expect(widens).toHaveBeenCalledTimes(1);
 
   // Parent to a wider connected agent (effective grant grows `tasksOnly` -> `everything`): asked.
   await db
@@ -413,9 +358,8 @@ it("counts effective authority through the parent chain and losing a parent as w
     pluginId,
     subject: { kind: "connection", agentConnectionId: wideParent.id },
     connection: { grant: everything, accessMode: "full-access" },
-    widens,
+    widening: "parent-delegation",
   });
-  expect(widens).toHaveBeenCalledTimes(2);
 
   // Narrow `wideParent` to `tasksOnly` while binding still stores `everything`; moving to a wider
   // parent with the same stored grant widens effective authority (`tasksOnly` -> `everything`): asked.
@@ -435,23 +379,23 @@ it("counts effective authority through the parent chain and losing a parent as w
     pluginId,
     subject: { kind: "connection", agentConnectionId: secondWide.id },
     connection: { grant: everything, accessMode: "full-access" },
-    widens,
+    widening: "parent-delegation",
   });
-  expect(widens).toHaveBeenCalledTimes(3);
 
   // Parent to none (even with a narrower grant `tasksOnly` than `secondWide`'s `everything`):
-  // losing the parent means Disconnect no longer ends it, so it asks.
-  await connections.bindPlugin({
-    userId: owner,
-    pluginId,
-    subject: { kind: "person" },
-    connection: { grant: tasksOnly, accessMode: "full-access" },
-    widens,
-  });
-  expect(widens).toHaveBeenCalledTimes(4);
+  // Losing the parent means Disconnect no longer ends it.
+  await expect(
+    connections.bindPlugin({
+      userId: owner,
+      pluginId,
+      subject: { kind: "person" },
+      connection: { grant: tasksOnly, accessMode: "full-access" },
+      widening: "none",
+    }),
+  ).rejects.toMatchObject({ code: "forbidden" });
 });
 
-it("fails closed when a create or widening commits with neither widens nor explicit authorization", async () => {
+it("fails closed when a create or widening commits without explicit authorization", async () => {
   const pluginId = await seedPlugin(db, "Fail closed binding");
   const connections = new AgentConnectionStore(db);
 
@@ -463,7 +407,7 @@ it("fails closed when a create or widening commits with neither widens nor expli
       subject: { kind: "person" },
       connection: { grant: tasksOnly, accessMode: "approval-required" },
     }),
-  ).rejects.toMatchObject({ code: "forbidden", reason: presenceRequiredReason });
+  ).rejects.toMatchObject({ code: "forbidden", reason: "authority-changed" });
   expect(await connections.pluginBinding(owner, pluginId, 1)).toBeUndefined();
 
   // `parent-delegation` with no parent connection (`originConnectionId: null`) is also refused.
@@ -475,7 +419,7 @@ it("fails closed when a create or widening commits with neither widens nor expli
       connection: { grant: tasksOnly, accessMode: "approval-required" },
       widening: "parent-delegation",
     }),
-  ).rejects.toMatchObject({ code: "forbidden", reason: presenceRequiredReason });
+  ).rejects.toMatchObject({ code: "forbidden", reason: "authority-changed" });
   expect(await connections.pluginBinding(owner, pluginId, 1)).toBeUndefined();
 
   // Confirm creation explicitly; then narrowing with `widening: "none"` succeeds.
@@ -484,7 +428,7 @@ it("fails closed when a create or widening commits with neither widens nor expli
     pluginId,
     subject: { kind: "person" },
     connection: { grant: tasksOnly, accessMode: "auto" },
-    widening: "presence-confirmed",
+    widening: "person",
   });
   await connections.bindPlugin({
     userId: owner,
@@ -506,7 +450,7 @@ it("fails closed when a create or widening commits with neither widens nor expli
       });
       await commit?.(pluginId, 1);
     }),
-  ).rejects.toMatchObject({ code: "forbidden", reason: presenceRequiredReason });
+  ).rejects.toMatchObject({ code: "forbidden", reason: "authority-changed" });
 
   const live = await db
     .selectFrom("agentConnections")

@@ -129,18 +129,11 @@ export async function revokeDeviceSession(
   input: {
     readonly sessionId: AuthSessionId;
     readonly userId: UserId;
-    /**
-     * Signing out a session bound to a device removes that device: called with that device,
-     * as this transaction reads it, before anything is removed. It throws to refuse (the
-     * presence rule, which lets the device in your hand remove itself).
-     */
-    readonly removesDevice?: (deviceId: DeviceId, tx: Kysely<DatabaseSchema>) => Promise<void>;
   },
 ) {
   return commitPersonalMutation(database, async (transaction) => {
     const removes = await deviceSignedOutWith(transaction, input.sessionId, input.userId);
     if (removes) {
-      await input.removesDevice?.(removes.deviceId, transaction);
       const removed = await revokeRunner(transaction, links, removes.runnerId, input.userId);
       return { runnerId: removes.runnerId, removed, endedSessionIds: removed.endedSessionIds };
     }

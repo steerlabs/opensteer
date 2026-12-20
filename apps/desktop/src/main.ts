@@ -1048,15 +1048,32 @@ async function runDesktop(
         active: (webContentsId) => downloads.active(webContentsId),
       },
       pagePolicyPreloadPath: browserPagePolicyPreloadPath,
-      registerPresentationSource: (source) =>
-        browserPresentation.registerSource(source, {
+      registerPresentationSource: (source) => {
+        const readRunnerId = async () => {
+          if (input.mediaPortSink) return localRunner.runnerIdFor(input.deploymentId);
+          const manifest = await personalFiles.load();
+          return manifest?.deploymentId === input.deploymentId ? manifest.runnerId : null;
+        };
+        return browserPresentation.registerSource(source, {
           deploymentId: input.deploymentId,
-          runnerId: async () => {
-            if (input.mediaPortSink) return localRunner.runnerIdFor(input.deploymentId);
-            const manifest = await personalFiles.load();
-            return manifest?.deploymentId === input.deploymentId ? manifest.runnerId : null;
+          runnerId: readRunnerId,
+          onRunnerIdChanged: (listener) => {
+            let last: string | null | undefined;
+            let seq = 0;
+            const check = () => {
+              const currentSeq = ++seq;
+              void readRunnerId()
+                .catch(() => null)
+                .then((next) => {
+                  if (currentSeq !== seq || next === last) return;
+                  last = next;
+                  listener();
+                });
+            };
+            return input.mediaPortSink ? localRunner.subscribe(check) : personal.subscribe(check);
           },
-        }),
+        });
+      },
       agentGate: agentBrowserGate,
       tabCapture,
       ...(passwordsLoginAuthority ? { loginAuthority: passwordsLoginAuthority } : {}),
@@ -2390,7 +2407,7 @@ async function runDesktop(
     log: reportEvent,
   });
   let noteBadgeCount: (count: number, deploymentId?: string) => void = () => undefined;
-  /** Touch ID for an action that needs the person present (`presence-prompt.ts`). */
+  /** Only older Hosts ask the desktop for Home presence proofs. */
   const touchId = platformTouchId(systemPreferences, process.platform);
   const presencePrompt = macPresencePrompt(touchId);
   /**
@@ -2440,7 +2457,6 @@ async function runDesktop(
       app.relaunch();
       shutdown.request("start-fresh");
     },
-    confirmErase: () => presencePrompt("remove another account’s Opensteer from this computer"),
   });
   const detachEraseIdentity = access.subscribe(() => personalDataReset.identityChanged());
   const cloudComputersBase = new AccountCloudComputerClient({
@@ -2533,8 +2549,6 @@ async function runDesktop(
     presenceWindow,
     mainComputerMoves: {
       startNewHere: async (deploymentId) => {
-        if ((await presencePrompt("start a new Opensteer on this computer")) === "cancelled")
-          return { outcome: "cancelled" };
         const answer = await withRecentSignIn(deploymentId, () =>
           mainComputerMove.startNew(deploymentId),
         );

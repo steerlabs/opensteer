@@ -870,8 +870,7 @@ integration("IdentityService", () => {
       // The bound subject is the owner, even under an Account email the Home never saw.
       const owner = await signIn();
       expect(owner).toMatchObject({ user: { email: "pat@example.test" } });
-      // The session carries when the Account says the person authenticated, so signing in again
-      // counts as presence on this Home.
+      // The session carries when the Account says the person authenticated.
       expect(
         (
           await database
@@ -2322,7 +2321,7 @@ integration("IdentityService", () => {
       email: "owner@personal.opensteer.invalid",
     });
     await expect(identity.configuration()).resolves.toMatchObject({ setupState: "complete" });
-    // The machine claiming its own owner is no person signing in: it is never presence.
+    // Automatic machine-owner claims leave the sign-in timestamp empty.
     await expect(
       database
         .selectFrom("authSessions")
@@ -2355,21 +2354,6 @@ integration("IdentityService", () => {
         .where("id", "=", first.data.session.id)
         .executeTakeFirstOrThrow(),
     ).resolves.toEqual({ signedInAt: null });
-    // The Mac saw the person sign in to their account again: the session it holds, and only it,
-    // reads as signed in just now ("Confirm it's you" on a Mac without Touch ID).
-    const before = Date.now();
-    const reverified = await identity.claimLocalMachineOwner(
-      token,
-      new Headers({ cookie: cookieHeader(first.headers), origin }),
-      { present: true },
-    );
-    expect(reverified.data.session.id).toBe(first.data.session.id);
-    const { signedInAt } = await database
-      .selectFrom("authSessions")
-      .select("signedInAt")
-      .where("id", "=", first.data.session.id)
-      .executeTakeFirstOrThrow();
-    expect(signedInAt?.getTime()).toBeGreaterThanOrEqual(before - 1_000);
     await expect(database.selectFrom("authSessions").select("id").execute()).resolves.toEqual([
       { id: first.data.session.id },
     ]);
@@ -2731,8 +2715,7 @@ integration("IdentityService", () => {
     await expect(database.selectFrom("users").select("id").execute()).resolves.toEqual([
       { id: claimed.data.session.user.id },
     ]);
-    // The person typed their password moments ago: that counts as presence, here and on the
-    // next password sign-in, where no device can prompt.
+    // Setup and the next password sign-in both record when the person authenticated.
     const signedIn = await identity.signInPassword(
       { email: "owner@example.com", password: "correct horse battery staple" },
       new Headers({ origin }),

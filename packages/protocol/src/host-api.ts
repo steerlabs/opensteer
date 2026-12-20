@@ -534,8 +534,7 @@ export const IphoneScreenAttachProposalSchema = z.strictObject({
 });
 /**
  * What agents may do with a phone's screen once it is set up: `read-write` (view and control),
- * `read` (view only), or null (set up but off). Setup turns it on in the same step that attaches
- * it, under the one presence proof that setup asks for.
+ * `read` (view only), or null (set up but off). Setup turns it on in the same step that attaches it.
  */
 export const PhoneScreenAccessSchema = z.enum(["read", "read-write"]).nullable();
 export type PhoneScreenAccess = z.infer<typeof PhoneScreenAccessSchema>;
@@ -626,8 +625,7 @@ export const IphoneScreenAttachCommandSchema = z.strictObject({
   ...IphoneScreenAttachProposalSchema.shape,
   identityHash: PhoneScreenIdentityHashSchema.optional(),
   /**
-   * Agents' access to the screen, set with the attach in one step (the Home asks for presence
-   * when it widens). Omitted: the attach leaves access as it is.
+   * Agents' access to the screen, set with the attach in one step. Omitted: the attach leaves access as it is.
    */
   screen: z.strictObject({ access: PhoneScreenAccessSchema }).optional(),
   target: z.discriminatedUnion("kind", [
@@ -2261,11 +2259,7 @@ const hostApiGroup2 = defineRpc({
       z.strictObject({
         kind: z.literal("local-machine-owner"),
         token: z.string().trim().min(16).max(4_096),
-        /**
-         * The Mac app saw the person sign in to their Opensteer account again just now: the
-         * session this claim keeps or makes reads as signed in moments ago, so "Confirm it's
-         * you" passes on a Mac that cannot prompt with Touch ID.
-         */
+        /** Accepted for compatibility with older Mac clients. The Host ignores it. */
         present: z.literal(true).optional(),
       }),
     ]),

@@ -80,7 +80,7 @@ async function enrolled() {
   return { ...keys, runnerId };
 }
 
-it("asks for the person present to turn on what agents may use on a device, and never to narrow it", async () => {
+it("allows the signed-in owner to turn apps on and off without signing in again", async () => {
   const { runnerId } = await enrolled();
   const deviceId = DeviceIdSchema.parse(runnerId);
   const signedIn = (at: Date) =>
@@ -104,18 +104,10 @@ it("asks for the person present to turn on what agents may use on a device, and 
       policy: withDeviceSwitch(current.policy, "apps", apps),
     });
   };
-  await set("apps-start-refused", false);
+  await set("apps-initially-off", false);
   // A sign-in from long ago, on a session no device can prompt for.
   await signedIn(new Date(Date.now() - 60 * 60_000));
-  expect(await set("apps-on-absent", true)).toMatchObject({
-    ok: false,
-    error: { reason: "presence-required" },
-  });
-  expect((await access()).policy.apps).toBe(false);
-  await signedIn(new Date());
-  expect(await set("apps-on-present", true)).toMatchObject({ ok: true });
-  await signedIn(new Date(Date.now() - 60 * 60_000));
-  // Turning it off again only narrows: nothing to confirm.
+  expect(await set("apps-on", true)).toMatchObject({ ok: true });
   expect(await set("apps-off", false)).toMatchObject({ ok: true, data: { outcome: "updated" } });
   expect((await access()).policy.apps).toBe(false);
 });
@@ -326,11 +318,6 @@ it("reads the saved rule and admits each access change once under the current se
       .where("userId", "=", host.ownerId)
       .execute();
   await signedIn(new Date(Date.now() - 3600000));
-  await expect(host.api["commands.dispatch"](command)).resolves.toMatchObject({
-    ok: false,
-    error: { reason: "presence-required" },
-  });
-  await signedIn(new Date());
   const saved = await host.api["commands.dispatch"](command);
   expect(saved).toMatchObject({ ok: true, data: { outcome: "saved", decision: "ask" } });
   expect(await read()).toMatchObject({

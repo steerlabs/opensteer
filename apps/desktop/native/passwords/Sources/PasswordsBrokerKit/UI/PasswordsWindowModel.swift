@@ -1,9 +1,7 @@
 import Foundation
 import PasswordsCore
 
-/// The Passwords window's state and actions. The views only draw it. What
-/// needs authentication, and when the saved logins hide again, is the
-/// broker's: this model shows what the broker allows and follows its visit.
+/// The Passwords window's state and actions.
 @MainActor
 public final class PasswordsWindowModel: ObservableObject {
   public enum Screen: Equatable {
@@ -20,8 +18,8 @@ public final class PasswordsWindowModel: ObservableObject {
   }
 
   public enum Logins: Equatable {
-    case hidden
-    case showing
+    case loading
+    case failed
     case shown([LoginSummary])
   }
 
@@ -49,7 +47,7 @@ public final class PasswordsWindowModel: ObservableObject {
   @Published public private(set) var personSave = false
   /// Newest first.
   @Published public private(set) var activity: [RecentSignIn] = []
-  @Published public private(set) var logins: Logins = .hidden
+  @Published public private(set) var logins: Logins = .loading
   @Published public private(set) var cards: [Wire.CardChoice] = []
   @Published public var search = ""
   @Published public var sheet: Sheet?
@@ -57,7 +55,7 @@ public final class PasswordsWindowModel: ObservableObject {
   /// One sentence about the last action that did not work.
   @Published public var message: String?
   @Published public private(set) var working = false
-  /// This visit saved the first passwords: the person's errand here is done.
+  /// This window saved the first passwords: the person's errand here is done.
   @Published public private(set) var filled = false
 
   public let development: Bool
@@ -67,6 +65,9 @@ public final class PasswordsWindowModel: ObservableObject {
   private let activityLog: ActivityLog
   private let runner: ImportRunner
   private var observation: UUID?
+  private var generation = 0
+  private var passwordRead: Task<Void, Error>?
+  private var passwordRevision = 0
 
   public init(broker: Broker, activityLog: ActivityLog, runner: ImportRunner) {
     self.broker = broker
@@ -75,6 +76,11 @@ public final class PasswordsWindowModel: ObservableObject {
     development = broker.development
     observation = broker.observe { [weak self] event in self?.brokerChanged(event) }
     refresh()
+  }
+
+  var hasLoadedPasswords: Bool {
+    if case .shown = logins { return true }
+    return false
   }
 
   public var visibleLogins: [LoginSummary] {
@@ -94,8 +100,12 @@ public final class PasswordsWindowModel: ObservableObject {
   // MARK: Following the broker
 
   private func brokerChanged(_ event: BrokerEvent) {
-    if case .windowLocked = event { relock() }
+    if case .windowClosed = event { clearWindow() }
     refresh()
+    if case .changed = event, broker.condition == .ready, hasLoadedPasswords || passwordRead != nil {
+      // A failed background read leaves the last successful list visible.
+      _ = reloadPasswords()
+    }
   }
 
   private func refresh() {
@@ -123,22 +133,22 @@ public final class PasswordsWindowModel: ObservableObject {
     activity = Array(RecentSignIn.merge(entries, people, saves).prefix(20))
   }
 
-  /// The broker ended the visit: nothing it showed stays, and the forms
-  /// and the import that needed it close.
-  func relock() {
-    logins = .hidden
+  private func clearWindow() {
+    generation += 1
+    passwordRead = nil
+    logins = .loading
     cards = []
     search = ""
     sheet = nil
     importFlow = nil
-  }
-
-  /// Ends the visit in the broker, which ends whatever import is open.
-  public func windowClosed() {
-    broker.windowClosed()
-    relock()
     message = nil
     filled = false
+    working = false
+  }
+
+  public func windowClosed() {
+    if broker.windowSession == nil { clearWindow() }
+    else { broker.windowClosed() }
   }
 
   // MARK: Setup and state
@@ -148,13 +158,7 @@ public final class PasswordsWindowModel: ObservableObject {
     screen = .settingUp
     do {
       try await broker.setUp()
-      logins = .shown([])
       refresh()
-    } catch PresenceError.cancelled {
-      screen = .setUp
-    } catch is PresenceError {
-      screen = .setUp
-      message = Copy.notConfirmed
     } catch {
       screen = .setUp
       message = Copy.couldNotSave
@@ -189,10 +193,6 @@ public final class PasswordsWindowModel: ObservableObject {
     do {
       try await broker.startFresh()
       message = nil
-    } catch PresenceError.cancelled {
-      message = nil
-    } catch is PresenceError {
-      message = Copy.notConfirmed
     } catch {
       message = Copy.couldNotSave
     }
@@ -205,36 +205,49 @@ public final class PasswordsWindowModel: ObservableObject {
 
   // MARK: Saved passwords
 
-  public func showPasswords() async {
-    guard logins == .hidden else { return }
+  /// Called when the open window first has a ready vault, including after setup.
+  public func loadPasswords() async {
+    guard !Task.isCancelled, broker.condition == .ready, !hasLoadedPasswords else { return }
+    let generation = self.generation
     message = nil
-    logins = .showing
+    logins = .loading
     do {
-      let list = try await broker.showLogins()
-      // A lock while Touch ID was showing already set the list back to hidden.
-      if logins == .showing {
-        let choices = try await broker.listCards()
-        if logins == .showing { cards = choices; logins = .shown(list) }
-      }
-    } catch PresenceError.cancelled {
-      logins = .hidden
+      try broker.windowOpened()
+      try await reloadPasswords().value
     } catch {
-      logins = .hidden
+      guard generation == self.generation else { return }
+      logins = .failed
       message = Self.sentence(for: error)
     }
   }
 
-  /// Hide ends the visit: showing them again authenticates again.
-  public func hidePasswords() {
-    broker.windowClosed()
-    relock()
+  /// One reader per window. A change during either read invalidates the pair,
+  /// including while the window is first opening.
+  private func reloadPasswords() -> Task<Void, Error> {
+    passwordRevision += 1
+    if let passwordRead { return passwordRead }
+    let generation = self.generation
+    let read = Task {
+      defer { if generation == self.generation { passwordRead = nil } }
+      while generation == self.generation {
+        let revision = passwordRevision
+        let list = try await broker.listLogins()
+        let choices = try await broker.listCards()
+        guard generation == self.generation else { return }
+        guard revision == passwordRevision else { continue }
+        cards = choices
+        logins = .shown(list)
+        return
+      }
+    }
+    passwordRead = read
+    return read
   }
 
-  /// What a form does after Save: close, or stay with a sentence (none
-  /// when the person cancelled Touch ID themselves).
   public enum FormOutcome: Equatable {
     case saved
     case stays(String?)
+    case review(LoginEdit)
   }
 
   public func add(website: String, username: String, password: String, twoFactor: String, label: String) async
@@ -283,14 +296,21 @@ public final class PasswordsWindowModel: ObservableObject {
       }
     }
     let edit = LoginEdit(
-      id: login.id, origins: origins, loginURL: loginURL, username: username,
+      id: login.id, revision: login.revision, origins: origins, loginURL: loginURL, username: username,
       password: newPassword.isEmpty ? nil : newPassword, totp: totp, label: Self.optional(label))
     do {
       try edit.draftForValidation.validate()
     } catch {
       return .stays(Copy.tooLong)
     }
-    return await perform { try await self.broker.updateLogin(edit) }
+    if login.repoints(origins: origins, loginURL: loginURL, username: username) {
+      return .review(edit)
+    }
+    return await saveEdit(edit)
+  }
+
+  func saveEdit(_ edit: LoginEdit) async -> FormOutcome {
+    await perform { try await self.broker.updateLogin(edit) }
   }
 
   public func delete(_ login: LoginSummary) async {
@@ -306,21 +326,24 @@ public final class PasswordsWindowModel: ObservableObject {
     }
   }
 
-  /// Runs one change in the broker's visit. The list on screen is replaced
-  /// by the one read in the same unlock, so it never shows what was before;
-  /// none comes back once the visit ended, and the list hides.
-  private func perform(_ change: @escaping () async throws -> [LoginSummary]?) async -> FormOutcome {
+  /// A late result must not replace the list or dismiss a form in a new window.
+  private func perform(_ change: () async throws -> [LoginSummary]?) async -> FormOutcome {
+    let generation = self.generation
     working = true
-    defer { working = false }
+    defer { if generation == self.generation { working = false } }
     do {
-      let list = try await change()
+      let revision = passwordRevision
+      guard let list = try await change(), generation == self.generation else { return .stays(nil) }
       sheet = nil
-      if let list { logins = .shown(list) } else { relock() }
+      if revision == passwordRevision {
+        passwordRevision += 1
+        logins = .shown(list)
+      } else {
+        // The returned list may predate a change made while the write was finishing.
+        await showUpdatedList()
+      }
       return .saved
-    } catch PresenceError.cancelled {
-      return .stays(nil)
-    } catch VaultServiceError.windowLocked {
-      relock()
+    } catch VaultServiceError.windowClosed {
       return .stays(nil)
     } catch {
       return .stays(Self.sentence(for: error))
@@ -331,70 +354,82 @@ public final class PasswordsWindowModel: ObservableObject {
     try await broker.cardForEditing(id: id)
   }
 
-  public func saveCard(_ draft: CardDraft, id: String?) async -> Bool {
+  public func saveCard(_ draft: CardDraft, editing card: Wire.CardChoice?) async -> Bool {
+    let generation = self.generation
     working = true
-    defer { working = false }
+    defer { if generation == self.generation { working = false } }
     do {
-      try await broker.saveCard(draft, id: id)
+      try await broker.saveCard(draft, editing: card)
       let choices = try await broker.listCards()
-      guard case .shown = logins else { return false }
+      guard generation == self.generation, case .shown = logins else { return false }
+      passwordRevision += 1
       cards = choices
       sheet = nil
       return true
-    } catch PresenceError.cancelled { return false }
-    catch VaultError.invalidItem {
-      message = "Check the card details and try again."
+    } catch {
+      guard generation == self.generation else { return false }
+      if case VaultError.invalidItem = error {
+        message = "Check the card details and try again."
+      } else {
+        message = Self.sentence(for: error)
+      }
       return false
-    } catch { message = Self.sentence(for: error); return false }
+    }
   }
 
   public func deleteCard(id: String) async {
+    let generation = self.generation
     do {
       try await broker.deleteCard(id: id)
       let choices = try await broker.listCards()
-      if case .shown = logins { cards = choices }
-    } catch { message = Self.sentence(for: error) }
+      if generation == self.generation, case .shown = logins {
+        passwordRevision += 1
+        cards = choices
+      }
+    } catch {
+      if generation == self.generation { message = Self.sentence(for: error) }
+    }
   }
 
   // MARK: Import
 
   public func startImport(from source: ImportSource? = nil) {
+    let generation = self.generation
     importFlow = ImportFlow(
       broker: broker, runner: runner, from: source,
-      committed: { [weak self] in await self?.showUpdatedList() },
+      committed: { [weak self] in
+        guard self?.generation == generation else { return }
+        await self?.showUpdatedList()
+      },
       finished: { [weak self] in
+        guard self?.generation == generation else { return }
         self?.importFlow = nil
         self?.sheet = nil
       })
     sheet = .importing
   }
 
-  /// From the first step, which a later visit reaches without a live visit.
-  public func importPasswords(from source: ImportSource) async {
-    if await visitIsLive() { startImport(from: source) }
+  public func importPasswords(from source: ImportSource) {
+    if case .shown = logins { startImport(from: source) }
   }
 
-  public func addPassword() async {
-    if await visitIsLive() { sheet = .add }
+  public func addPassword() {
+    if case .shown = logins { sheet = .add }
   }
 
-  public func addCard() async {
-    if await visitIsLive() { sheet = .addCard }
+  public func addCard() {
+    if case .shown = logins { sheet = .addCard }
   }
 
-  private func visitIsLive() async -> Bool {
-    if case .hidden = logins { await showPasswords() }
-    if case .shown = logins { return true }
-    return false
-  }
-
-  /// After an import, the list as it is now, read in the same visit.
   private func showUpdatedList() async {
     guard case .shown = logins else { return }
+    let generation = self.generation
     do {
-      logins = .shown(try await broker.listLogins())
+      try await reloadPasswords().value
     } catch {
-      relock()
+      guard generation == self.generation else { return }
+      logins = .failed
+      message = Self.sentence(for: error)
     }
   }
 
@@ -402,8 +437,6 @@ public final class PasswordsWindowModel: ObservableObject {
 
   static func sentence(for error: Error) -> String {
     switch error {
-    case PresenceError.failed: return Copy.notConfirmed
-    case PresenceError.unavailable: return Copy.cannotAuthenticate
     case VaultError.headMoved: return Copy.changedElsewhere
     case VaultError.invalidPasskeyOrigins: return "Keep a website on each saved passkey’s site."
     case VaultError.invalidItem, VaultError.tooManyItems: return Copy.tooLong

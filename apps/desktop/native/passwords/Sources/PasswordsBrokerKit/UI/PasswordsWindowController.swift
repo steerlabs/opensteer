@@ -6,11 +6,10 @@ import SwiftUI
 @MainActor
 public protocol PasswordsWindowPresenter: AnyObject {
   func openPasswordsWindow()
+  func closePasswordsWindow()
 }
 
-/// The one Passwords window. Closing it ends the visit, which hides the
-/// saved logins again; it is created again lazily, never destroyed while the
-/// broker runs.
+/// Each new window gets fresh SwiftUI state, including forms and confirmations.
 @MainActor
 public final class PasswordsWindowController: NSObject, PasswordsWindowPresenter, NSWindowDelegate {
   private let model: PasswordsWindowModel
@@ -28,7 +27,7 @@ public final class PasswordsWindowController: NSObject, PasswordsWindowPresenter
     let window = self.window ?? makeWindow()
     self.window = window
     // A real app while its window is open: the Dock and Command-Tab are how the
-    // person gets back from exporting, and macOS returns here after Touch ID.
+    // person gets back from exporting.
     NSApplication.shared.setActivationPolicy(.regular)
     if !window.isVisible {
       window.center()
@@ -46,6 +45,10 @@ public final class PasswordsWindowController: NSObject, PasswordsWindowPresenter
       NSApplication.shared.yieldActivation(to: cameFrom)
       cameFrom.activate(from: .current)
     }
+    closePasswordsWindow()
+  }
+
+  public func closePasswordsWindow() {
     window?.close()
   }
 
@@ -66,6 +69,8 @@ public final class PasswordsWindowController: NSObject, PasswordsWindowPresenter
 
   public func windowWillClose(_ notification: Notification) {
     model.windowClosed()
+    window = nil
+    cameFrom = nil
     NSApplication.shared.setActivationPolicy(.accessory)
   }
 }

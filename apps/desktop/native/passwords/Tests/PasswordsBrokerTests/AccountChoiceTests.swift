@@ -19,7 +19,6 @@ final class AccountChoiceTests: BrokerTestCase {
     let saved = try await harness.savedItems()
     let newest = try XCTUnwrap(saved.first { $0.label == "Shopping" })
     let desktop = try await harness.client()
-    let asked = presence.askCount
     let reply = try await desktop.call(
       "signin.request", Fixtures.request(site: "https://amazon.com"))
     let accounts = try XCTUnwrap(reply.result?["accounts"], "\(reply)")
@@ -35,7 +34,6 @@ final class AccountChoiceTests: BrokerTestCase {
     let selected = try XCTUnwrap(rows.first { $0["id"] == .string(newest.id) })
     XCTAssertEqual(selected["label"], .string("Shopping"))
     XCTAssertNotNil(selected["updatedAt"]?.string.flatMap(WireRules.isoDate))
-    XCTAssertEqual(presence.askCount, asked)
   }
 
   func testOneHundredChoices() async throws {

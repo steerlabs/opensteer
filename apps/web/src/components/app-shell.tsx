@@ -32,6 +32,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
   type RefObject,
@@ -94,6 +95,7 @@ import {
   useActionReview,
   useClientConnection,
   useHostSelector,
+  useHostSelectorWhen,
 } from "@opensteer/client/react";
 import {
   sendMessageCommand,
@@ -167,7 +169,7 @@ import {
 import { useToast } from "./toast.js";
 import { presentFailure } from "./use-action.js";
 import { openAppLink } from "./apps/app-links.js";
-import { browserHere } from "./computers/here.js";
+import { browserHere, useBrowserHereFor } from "./computers/here.js";
 import { thisComputerRunnerId } from "./this-computer.js";
 import { addThisMacWish, forgetAddThisMac } from "./places/add-this-mac.js";
 
@@ -505,14 +507,22 @@ export function AppShell({
               machineSelfRunnerId(machine) === localWorker.runnerId) &&
             machine.status === "online",
         )));
-  const webLinkReady =
-    webLinkHereKnown &&
-    desktopWebLinksReady(
-      true,
-      snapshot,
-      browserHere(snapshot.machines, thisMachineId),
-      hostClient.browserPreferences.browserChoice,
-    );
+  const browserPreference = useSyncExternalStore(
+    hostClient.browserPreferences.subscribe,
+    () => hostClient.browserPreferences.browserChoice,
+    () => hostClient.browserPreferences.browserChoice,
+  );
+  const appHere = useBrowserHereFor(snapshot.machines, thisMachineId, snapshot.deploymentId);
+  const selectWebLinkReady = useCallback(
+    (live: HostSnapshot) => desktopWebLinksReady(true, live, appHere, browserPreference),
+    [appHere, browserPreference],
+  );
+  const webLinkReady = useHostSelectorWhen(
+    hostClient,
+    Boolean(suppliedDesktopBridge?.webLinkDelivery) && webLinkHereKnown,
+    selectWebLinkReady,
+    false,
+  );
   useEffect(() => {
     if (
       !webLinkReady ||
@@ -537,7 +547,7 @@ export function AppShell({
           const current = hostClient.getSnapshot();
           return resolveBrowserChoice({
             snapshot: current,
-            here: browserHere(current.machines, webLinkHere.current),
+            here: browserHere(current.machines, webLinkHere.current, current.deploymentId),
             preference: hostClient.browserPreferences.browserChoice,
           });
         },

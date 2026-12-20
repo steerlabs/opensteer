@@ -603,11 +603,6 @@ export class CommandRequestService {
     },
     run: (person: PersonActor, command: HostApiCommand) => Promise<HostApiCommandOutput>,
     person: (proposal: NonNullable<PersonActor["proposal"]>) => PersonActor,
-    /**
-     * The door's presence check for the command as it will run, before anything is approved: an
-     * approval without the person present is refused and the Request stays as it was.
-     */
-    present?: (command: HostApiCommand) => Promise<void>,
   ): Promise<CommandRequestOutcome> {
     let pending = await this.#requests.get(input.requestId);
     if (!pending?.command || pending.requestedBy !== actor.userId)
@@ -640,10 +635,6 @@ export class CommandRequestService {
         message:
           "This request no longer reads as a change Opensteer can make, so it can’t be approved.",
       });
-    await present?.({
-      ...command,
-      idempotencyKey: `command-request:${input.requestId}`,
-    } as HostApiCommand);
     const row = commandRow(command.type) as CommandRow;
     const stored = pending as Request & { readonly command: CommandRequestPart };
     const askedFace = Math.max(

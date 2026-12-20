@@ -12,9 +12,12 @@ import {
   bindLocalTabs,
   closeOnPhone,
   deviceOwnsTab,
+  localBrowserProfileIds,
   localTabStarting,
   openOnPhone,
 } from "./local-tabs.js";
+import { opensHere } from "./browser-here.js";
+import { PhoneBrowserError } from "../phone-browser/native-port.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -66,7 +69,7 @@ async function fixture(online = false) {
     guest: true as const,
     url: "https://example.test/",
   };
-  return { ...f, sync, tabs, connect, host, guest, detach, layout };
+  return { ...f, relayConnect: f.connect, sync, tabs, connect, host, guest, detach, layout };
 }
 
 it("projects a phone profile synchronously while remote profiles and Home Guest links stay remote", async () => {
@@ -380,6 +383,268 @@ it.each([
         ? [{ tabId, profileId: f.binding.profileId, title: expect.any(String), url: f.guest.url }]
         : [],
     );
+  } finally {
+    f.detach();
+  }
+});
+
+it("routes a newly created unprovisioned phone profile through Host until attached, then opens locally and stops again on delete", async () => {
+  const f = await fixture(true);
+  try {
+    const freshProfileId = createId("browserProfile");
+    const snapshot = f.host.getSnapshot();
+    snapshot.browserProfiles.push({
+      id: freshProfileId,
+      name: "Tim's iPhone",
+      homeRunnerId: f.manager.runnerId,
+    });
+    const target = { kind: "page" as const, profileId: freshProfileId, url: "https://google.com/" };
+    const hereBefore = {
+      runnerId: f.manager.runnerId,
+      local: true,
+      localProfileIds: localBrowserProfileIds(f.host),
+    };
+
+    // Before first Host attach: native store does not hold this profile yet.
+    expect(localBrowserProfileIds(f.host).has(freshProfileId)).toBe(false);
+    expect(
+      opensHere(
+        { identity: { kind: "profile", profileId: freshProfileId } },
+        hereBefore,
+        snapshot.browserProfiles,
+      ),
+    ).toBe(false);
+    expect(openOnPhone(f.host, target)).toBeNull();
+
+    // Host binds the profile and sends browser.attach -> native store is provisioned and ready.
+    const freshBinding = {
+      ...f.binding,
+      profileId: freshProfileId,
+      bindingId: crypto.randomUUID(),
+    };
+    const onChanged = vi.fn();
+    const stop = f.manager.onLocalProfilesChanged(onChanged);
+    await f.relayConnect();
+    await f.attach({
+      sessionId: `bsn_${crypto.randomUUID()}`,
+      initialSurfaceId: createLocalTabId(),
+      identity: {
+        kind: "profile-local",
+        binding: freshBinding,
+        initialized: false,
+        readyUrl: "https://host.test/ready",
+      },
+    });
+    expect(onChanged).toHaveBeenCalled();
+    expect(localBrowserProfileIds(f.host).has(freshProfileId)).toBe(true);
+    expect(
+      opensHere(
+        { identity: { kind: "profile", profileId: freshProfileId } },
+        {
+          runnerId: f.manager.runnerId,
+          local: true,
+          localProfileIds: localBrowserProfileIds(f.host),
+        },
+        snapshot.browserProfiles,
+      ),
+    ).toBe(true);
+
+    // Tab #2 opens synchronously on-device!
+    const local = openOnPhone(f.host, target)!;
+    expect(local).not.toBeNull();
+    await local.opened;
+    expect(f.manager.getTabPresentation(local.tabId)).toMatchObject({
+      profileId: freshProfileId,
+      isGuest: false,
+    });
+
+    // Deleting the profile immediately revokes local readiness.
+    const changesBeforeDelete = onChanged.mock.calls.length;
+    const { channelId: _channelId, ...deleteEnvelope } = f.currentEnvelope();
+    await f.relay({
+      ...deleteEnvelope,
+      type: "browser.profile.delete",
+      requestId: crypto.randomUUID(),
+      binding: freshBinding,
+      deletionId: crypto.randomUUID(),
+    });
+    expect(onChanged.mock.calls.length).toBeGreaterThan(changesBeforeDelete);
+    expect(localBrowserProfileIds(f.host).has(freshProfileId)).toBe(false);
+    expect(openOnPhone(f.host, target)).toBeNull();
+    stop();
+  } finally {
+    f.detach();
+  }
+});
+
+it("does not advertise readiness when initial attach tab creation fails, and restores readiness on navigationCommitted after an early inventory refresh", async () => {
+  const f = await fixture(true);
+  try {
+    const failedProfileId = createId("browserProfile");
+    const failedBinding = {
+      ...f.binding,
+      profileId: failedProfileId,
+      bindingId: crypto.randomUUID(),
+    };
+    const snapshot = f.host.getSnapshot();
+    snapshot.browserProfiles.push({
+      id: failedProfileId,
+      name: "Failed Attach",
+      homeRunnerId: f.manager.runnerId,
+    });
+
+    // 1. Failed tab creation during initial attach must NOT mark the profile ready.
+    await f.relayConnect();
+    const createTabSpy = vi
+      .spyOn(f.native, "createTab")
+      .mockRejectedValueOnce(new Error("native tab create failed"));
+    await f.attach({
+      sessionId: `bsn_${crypto.randomUUID()}`,
+      initialSurfaceId: createLocalTabId(),
+      identity: {
+        kind: "profile-local",
+        binding: failedBinding,
+        initialized: false,
+        readyUrl: "https://host.test/ready",
+      },
+    });
+    createTabSpy.mockRestore();
+    expect(localBrowserProfileIds(f.host).has(failedProfileId)).toBe(false);
+    expect(
+      openOnPhone(f.host, {
+        kind: "page",
+        profileId: failedProfileId,
+        url: "https://example.com/",
+      }),
+    ).toBeNull();
+
+    // 2. Reconnect before first commit omits uninitialized profile in native inventory;
+    //    subsequent navigationCommitted restores readiness so offline local opens work.
+    const commitProfileId = createId("browserProfile");
+    const commitBinding = {
+      ...f.binding,
+      profileId: commitProfileId,
+      bindingId: crypto.randomUUID(),
+    };
+    const commitSessionId = `bsn_${crypto.randomUUID()}`;
+    const commitSurfaceId = createLocalTabId();
+    snapshot.browserProfiles.push({
+      id: commitProfileId,
+      name: "Committed iOS",
+      homeRunnerId: f.manager.runnerId,
+    });
+    await f.attach({
+      sessionId: commitSessionId,
+      initialSurfaceId: commitSurfaceId,
+      identity: {
+        kind: "profile-local",
+        binding: commitBinding,
+        initialized: false,
+        readyUrl: "https://host.test/ready",
+      },
+    });
+    expect(localBrowserProfileIds(f.host).has(commitProfileId)).toBe(true);
+
+    // Simulate iOS reconnect before didCommit: native listProfiles omits the uninitialized profile.
+    const listSpy = vi
+      .spyOn(f.native, "listProfiles")
+      .mockResolvedValueOnce([{ phase: "ready", binding: f.binding }]);
+    await f.disconnect();
+    await f.relayConnect();
+    listSpy.mockRestore();
+    expect(localBrowserProfileIds(f.host).has(commitProfileId)).toBe(false);
+
+    // Native WebView commits first navigation -> marks store initialized and emits navigationCommitted.
+    const tabRecord = f.native.tabs.get(commitSurfaceId)!;
+    await f.native.emit({
+      type: "navigationCommitted",
+      epoch: f.native.epoch,
+      sessionId: commitSessionId,
+      tabId: commitSurfaceId,
+      generation: tabRecord.metadata.generation,
+      navigationId: "nav-1",
+      metadata: {
+        ...tabRecord.metadata,
+        revision: tabRecord.metadata.revision + 1,
+        url: "https://example.com/",
+        title: "Example",
+        loading: false,
+        documentId: "doc-committed-1",
+      },
+    });
+    expect(localBrowserProfileIds(f.host).has(commitProfileId)).toBe(true);
+    const local = openOnPhone(f.host, {
+      kind: "page",
+      profileId: commitProfileId,
+      url: "https://example.com/second",
+    })!;
+    expect(local).not.toBeNull();
+    await local.opened;
+    expect(f.manager.getTabPresentation(local.tabId)).toMatchObject({
+      profileId: commitProfileId,
+      isGuest: false,
+    });
+
+    // 3. A generic forbidden refusal (no storage-unavailable reason) preserves readiness.
+    const genericSpy = vi
+      .spyOn(f.native, "createLocalTab")
+      .mockRejectedValueOnce(new PhoneBrowserError("forbidden", "Not permitted right now."));
+    const genericFailed = openOnPhone(f.host, {
+      kind: "page",
+      profileId: commitProfileId,
+      url: "https://example.com/generic",
+    })!;
+    await expect(genericFailed.opened).rejects.toMatchObject({ code: "forbidden" });
+    genericSpy.mockRestore();
+    expect(localBrowserProfileIds(f.host).has(commitProfileId)).toBe(true);
+
+    // 4. A confirmed missing-storage refusal invalidates readiness immediately, and a later
+    //    navigationCommitted on an existing tab cannot resurrect the invalidated profile.
+    const missingSpy = vi
+      .spyOn(f.native, "createLocalTab")
+      .mockRejectedValueOnce(
+        new PhoneBrowserError(
+          "forbidden",
+          "The browser profile is missing from this phone.",
+          "profile-missing",
+        ),
+      );
+    const failedOpen = openOnPhone(f.host, {
+      kind: "page",
+      profileId: commitProfileId,
+      url: "https://example.com/third",
+    })!;
+    expect(failedOpen).not.toBeNull();
+    await expect(failedOpen.opened).rejects.toMatchObject({
+      code: "forbidden",
+      reason: "profile-missing",
+    });
+    missingSpy.mockRestore();
+    expect(localBrowserProfileIds(f.host).has(commitProfileId)).toBe(false);
+    await f.native.emit({
+      type: "navigationCommitted",
+      epoch: f.native.epoch,
+      sessionId: commitSessionId,
+      tabId: commitSurfaceId,
+      generation: tabRecord.metadata.generation,
+      navigationId: "nav-2",
+      metadata: {
+        ...tabRecord.metadata,
+        revision: tabRecord.metadata.revision + 2,
+        url: "https://example.com/later",
+        title: "Later",
+        loading: false,
+        documentId: "doc-committed-2",
+      },
+    });
+    expect(localBrowserProfileIds(f.host).has(commitProfileId)).toBe(false);
+    expect(
+      openOnPhone(f.host, {
+        kind: "page",
+        profileId: commitProfileId,
+        url: "https://example.com/fourth",
+      }),
+    ).toBeNull();
   } finally {
     f.detach();
   }

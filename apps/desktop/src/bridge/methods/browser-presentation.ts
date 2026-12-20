@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  DesktopBrowserLocalProfilesSchema,
   DesktopBrowserNavigationAvailableSchema,
   DesktopBrowserPresentationLocalInputSchema,
   DesktopBrowserPresentInputSchema,
@@ -61,6 +62,12 @@ export function browserPresentationHandlers(
       desktopBridgeChannels.browserIsLocal,
       handler(DesktopBrowserPresentationLocalInputSchema, (manager, _sender, input) =>
         manager.isLocal(input.sessionId),
+      ),
+    ],
+    [
+      desktopBridgeChannels.browserLocalProfiles,
+      handler(z.undefined(), async (manager) =>
+        DesktopBrowserLocalProfilesSchema.parse(await manager.localProfiles()),
       ),
     ],
     [

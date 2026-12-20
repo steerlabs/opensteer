@@ -109,15 +109,25 @@ import WebKit
     return held.store
   }
 
-  func inventory(_ deployment: String) -> [[String: Any]] {
-    manifest.inventory(deploymentId: deployment, runnerId: runnerId).map { entry in
-      var result: [String: Any] = ["binding": bindingDictionary(entry.binding), "phase": entry.deletionId == nil ? "ready" : "deleted"]
+  func inventory(_ deployment: String, identifiers: Set<UUID>) -> [[String: Any]] {
+    manifest.inventory(deploymentId: deployment, runnerId: runnerId).compactMap { entry in
       if let deletion = entry.deletionId {
-        result["deletionId"] = deletion.uuidString.lowercased()
-        result["erasure"] = entry.erased ? "deleted" : "pending-restart"
+        return [
+          "binding": bindingDictionary(entry.binding),
+          "phase": "deleted",
+          "deletionId": deletion.uuidString.lowercased(),
+          "erasure": entry.erased ? "deleted" : "pending-restart",
+        ]
       }
-      return result
+      guard entry.initialized && identifiers.contains(entry.identifier) else { return nil }
+      return ["binding": bindingDictionary(entry.binding), "phase": "ready"]
     }
+  }
+
+  func verifiedInventory(_ deployment: String, epoch: Int, gate: EpochGate) async throws -> [[String: Any]] {
+    try gate.check(epoch)
+    let identifiers = Set(await WKWebsiteDataStore.allDataStoreIdentifiers)
+    return try gate.perform(epoch) { inventory(deployment, identifiers: identifiers) }
   }
 
   func bindings(_ deployment: String) -> [ProfileBinding] { manifest.entries.filter { $0.binding.deploymentId == deployment }.map(\.binding) }

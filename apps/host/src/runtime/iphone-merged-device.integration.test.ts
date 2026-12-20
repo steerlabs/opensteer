@@ -172,12 +172,6 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
       manualRunner: true,
     });
     closers.unshift(() => host.close());
-    // Presence checks require a recent sign-in on sessions without a device key; test claim omits it.
-    await host.store.database
-      .updateTable("authSessions")
-      .set({ signedInAt: new Date() })
-      .where("userId", "=", host.ownerId)
-      .execute();
     const caller = await connectCallerMachine(host, {
       name: "Caller",
       token: host.hostingRunnerEnrollmentToken,

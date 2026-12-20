@@ -40,16 +40,12 @@ describeStore("connected agent authentication lifecycle", (it) => {
       grant: prior,
     });
     await connections.connect(created.id, { accessHash: `hash-${created.id}` });
-    let confirmed = 0;
     const update = (expectedRevision: number, grant: AgentGrant, resetPluginAccounts?: string[]) =>
       connections.update(userId, {
         connectionId: created.id,
         expectedRevision,
         grant,
         ...(resetPluginAccounts ? { resetPluginAccounts } : {}),
-        widens: async () => {
-          confirmed++;
-        },
       });
     const legacy = { ...prior, tasks: false, resources: [plugin] };
     const edited = await update(1, legacy);
@@ -59,10 +55,9 @@ describeStore("connected agent authentication lifecycle", (it) => {
     expect(lowered.connection.grant).toMatchObject({
       resources: [{ accounts: [{ accountId: "acc_private", access: "read" }] }],
     });
-    expect(confirmed).toBe(0);
+
     const reset = await update(lowered.connection.grantRevision!, read, ["calendar"]);
     expect(reset.connection.grant).toEqual(read);
-    expect(confirmed).toBe(1);
   });
   it("cancels a blocked last-used update and returns its database checkout", async ({
     storeFixture,
