@@ -1257,44 +1257,127 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     storeFixture,
   }) => {
     const f = await storeFixture.startRunFixture("listing-liveness");
-    const grant: AgentGrant = {
-      scope: "selected",
-      tasks: false,
-      resources: [
-        { kind: "plugin", target: { kind: "installed", pluginId: "shown" }, access: "read" },
-      ],
-    };
-    const agent = await connection(storeFixture.store, await serveMcp(storeFixture), {
-      userId: f.userId,
-      accessMode: "full-access",
-      grant,
-    });
-    const authority = new PluginAuthority({
-      store: storeFixture.store as OpensteerStore,
-      settings: new PluginAgentStore(storeFixture.database),
-      owner: async () => f.userId,
-    });
-    const caller = selectedCaller(f.userId, agent.id, grant);
-    await authority.scoped(caller, async () => {
-      const list = () => authority.authorize({ ...authority.admit(caller), operation: "listApps" });
-      const sent = vi.spyOn(Client.prototype, "query");
-      try {
-        for (let ask = 0; ask < 3; ask++) expect(await list()).toMatchObject({ allowed: true });
-        const asked = (sent.mock.calls as unknown[][])
-          .map(([query]) => (typeof query === "string" ? { text: query } : query))
-          .filter((query) =>
-            (query as { text: string }).text.startsWith('select "id" from "agent_connections"'),
-          );
-        expect(asked).toEqual(
-          Array.from({ length: 3 }, () =>
-            expect.objectContaining({ name: expect.stringMatching(/^prepared_/) }),
-          ),
-        );
-      } finally {
-        sent.mockRestore();
-      }
+    const { list, asked } = await livenessFixture(storeFixture, f.userId);
+    const sent = vi.spyOn(Client.prototype, "query");
+    try {
+      for (let ask = 0; ask < 3; ask++) expect(await list()).toMatchObject({ allowed: true });
+      expect(sent.mock.calls.map(([query]) => asked(query)).filter(Boolean)).toEqual(
+        Array.from({ length: 3 }, () =>
+          expect.objectContaining({ name: expect.stringMatching(/^prepared_/) }),
+        ),
+      );
+    } finally {
+      sent.mockRestore();
+    }
+  });
+
+  it("reads a revoked connection as not live through the plan its session already reuses", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture("listing-liveness-reused");
+    const { agent, list, asked } = await livenessFixture(storeFixture, f.userId);
+    const sent = vi.spyOn(Client.prototype, "query");
+    const read = await list()
+      .then(() => {
+        const index = sent.mock.calls.findIndex(([query]) => asked(query));
+        return {
+          session: sent.mock.contexts[index] as unknown as Client,
+          statement: { ...asked(sent.mock.calls[index]?.[0])! },
+        };
+      })
+      .finally(() => sent.mockRestore());
+    const live = async () => (await read.session.query(read.statement)).rows;
+    const reused = async () =>
+      Number(
+        (
+          await read.session.query<{ generic_plans: string }>(
+            "select generic_plans from pg_prepared_statements where name = $1",
+            [read.statement.name],
+          )
+        ).rows[0]?.generic_plans,
+      );
+    // PostgreSQL plans a statement for its values five times before it reuses one plan.
+    for (let ask = 0; ask < 8; ask++) expect(await live()).toEqual([{ id: agent.id }]);
+    const before = await reused();
+    expect(before).toBeGreaterThan(0);
+    await new AgentConnectionStore(storeFixture.database).revoke(f.userId, agent.id);
+    expect(await live()).toEqual([]);
+    expect(await reused()).toBe(before + 1);
+  });
+
+  it("refuses a listing whose connection is revoked between its admission and the liveness read", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture("listing-liveness-between");
+    const { agent, list, asked } = await livenessFixture(storeFixture, f.userId);
+    expect(await list()).toMatchObject({ allowed: true });
+    const query = Client.prototype.query as (...args: unknown[]) => Promise<{ rows: unknown[] }>;
+    const answers: unknown[][] = [];
+    const reading = Promise.withResolvers<void>();
+    const revoked = Promise.withResolvers<void>();
+    const sent = vi.spyOn(Client.prototype, "query").mockImplementation(function (
+      this: Client,
+      ...args: unknown[]
+    ) {
+      if (!asked(args[0])) return query.apply(this, args);
+      reading.resolve();
+      return revoked.promise
+        .then(() => query.apply(this, args))
+        .then((result) => {
+          answers.push(result.rows);
+          return result;
+        });
+    } as never);
+    try {
+      const listed = list();
+      // This read is asked only once the admission before it has found the connection live.
+      await Promise.race([reading.promise, listed]);
       await new AgentConnectionStore(storeFixture.database).revoke(f.userId, agent.id);
-      expect(await list()).toEqual({ allowed: false });
-    });
+      revoked.resolve();
+      expect(await listed).toEqual({ allowed: false });
+    } finally {
+      revoked.resolve();
+      sent.mockRestore();
+    }
+    expect(answers).toEqual([[]]);
   });
 });
+
+/** A connected agent that lists plugins, and the statement that asks whether it is still live. */
+async function livenessFixture(storeFixture: Parameters<typeof serveMcp>[0], userId: UserId) {
+  const grant: AgentGrant = {
+    scope: "selected",
+    tasks: false,
+    resources: [
+      { kind: "plugin", target: { kind: "installed", pluginId: "shown" }, access: "read" },
+    ],
+  };
+  const agent = await connection(storeFixture.store, await serveMcp(storeFixture), {
+    userId,
+    accessMode: "full-access",
+    grant,
+  });
+  const authority = new PluginAuthority({
+    store: storeFixture.store as OpensteerStore,
+    settings: new PluginAgentStore(storeFixture.database),
+    owner: async () => userId,
+  });
+  const caller = selectedCaller(userId, agent.id, grant);
+  return {
+    agent,
+    list: () =>
+      authority.scoped(caller, () =>
+        authority.authorize({ ...authority.admit(caller), operation: "listApps" }),
+      ),
+    asked: (query: unknown) => {
+      const statement = (typeof query === "string" ? { text: query } : query) as {
+        name?: string;
+        text: string;
+        values?: unknown[];
+      };
+      return statement.text.startsWith('select "id" from "agent_connections"')
+        ? statement
+        : undefined;
+    },
+  };
+}
