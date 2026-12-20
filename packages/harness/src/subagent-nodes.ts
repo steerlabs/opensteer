@@ -68,6 +68,12 @@ interface LiveNode {
 
 const defaultTitle = "Subagent";
 
+/** A finished invocation can still receive its answer, even after its key is reused. */
+export interface CompletedSubagent {
+  readonly nodeId: ExecutionNodeId;
+  hasResult: boolean;
+}
+
 /**
  * The subagents one engine turn started, keyed by the engine's own name for
  * each child: its thread, its session, or the call that spawned it. Whatever
@@ -212,17 +218,21 @@ export class SubagentNodes {
 
   /**
    * Something the subagent said, whole. It joins the subagent's own
-   * transcript, and the last thing it says becomes its result when it ends.
+   * transcript. Its last answer becomes its result, even if it arrives late.
    */
-  message(key: string, text: string): void {
-    const node = this.#live.get(key);
-    if (!node || !text.trim()) return;
-    node.result = text;
+  message(
+    key: string | CompletedSubagent,
+    text: string,
+    phase: "answer" | "commentary" = "answer",
+  ): void {
+    const nodeId = typeof key === "string" ? this.nodeId(key) : key.nodeId;
+    if (!nodeId || !text.trim()) return;
     this.#publish({
-      data: { nodeId: node.nodeId, text: boundedLength(text, executionNodeMessageMaxLength) },
+      data: { nodeId, text: boundedLength(text, executionNodeMessageMaxLength) },
       type: "node.message",
     });
-    this.progress(key, text);
+    if (phase === "answer") this.noteResult(key, text, "message");
+    if (typeof key === "string") this.progress(key, text);
   }
 
   /** A block of the subagent's own reasoning, whole. */
@@ -274,29 +284,45 @@ export class SubagentNodes {
    * A result the engine reports apart from anything the subagent said, such as
    * a summary its parent was handed. `message` is for what it said itself.
    */
-  noteResult(key: string, text: string): void {
-    const node = this.#live.get(key);
-    if (node && text.trim()) node.result = text;
+  noteResult(
+    key: string | CompletedSubagent,
+    text: string,
+    source: "report" | "message" = "report",
+  ): void {
+    if (!text.trim()) return;
+    if (typeof key === "string") {
+      const node = this.#live.get(key);
+      if (node) node.result = text;
+      return;
+    }
+    // A repeated parent snapshot cannot replace a finished child's own answer.
+    if (source === "report" && key.hasResult) return;
+    const result = boundedText(text, executionNodeResultMaxBytes);
+    if (!result) return;
+    key.hasResult = true;
+    this.#publish({ data: { nodeId: key.nodeId, result }, type: "node.updated" });
   }
 
   complete(
     key: string,
     status: ExecutionNodeOutcome,
     options: { readonly result?: string | null; readonly usage?: RunUsage | null } = {},
-  ): void {
+  ): CompletedSubagent | undefined {
     const node = this.#live.get(key);
     if (!node) return;
     this.#live.delete(key);
     clearTimeout(node.progressTimer);
+    const result = boundedText(options.result ?? node.result, executionNodeResultMaxBytes);
     this.#publish({
       data: {
         nodeId: node.nodeId,
-        result: boundedText(options.result ?? node.result, executionNodeResultMaxBytes),
+        result,
         status,
         usage: options.usage ?? null,
       },
       type: "node.completed",
     });
+    return { nodeId: node.nodeId, hasResult: result !== null };
   }
 
   keyForNode(nodeId: ExecutionNodeId): string | undefined {

@@ -3203,7 +3203,53 @@ describe("Codex app-server harness", () => {
     }
   });
 
-  it.each(["subagents-wait-resumed", "subagents-wait-both-ended", "subagents-wait-stale"])(
+  it.each(["parent", "child", "commentary"])(
+    "saves a late answer on the finished invocation exactly once (%s)",
+    async (source) => {
+      const fixture = await setup(`subagents-wait-late-${source}`);
+      const session = await fixture.adapter.startSession(fixture.context);
+      const observer = observe(session.events);
+      try {
+        await session.execute(fixture.turn("Read late result"));
+        await session.stop();
+        const events = observer.events;
+        const nodes = events.filter((event) => event.type === "node.started");
+        const ended = events.filter((event) => event.type === "node.completed");
+        expect(nodes).toHaveLength(source === "child" ? 2 : 1);
+        expect(ended.map((e) => e.data.nodeId)).toEqual(nodes.map((e) => e.data.nodeId));
+        expect(ended[0]!.data).toMatchObject({ status: "completed", result: null });
+        const updates = events.filter((e) => e.type === "node.updated" && e.data.result);
+        expect(updates.map((e) => e.data)).toEqual([
+          { nodeId: nodes[0]!.data.nodeId, result: "first result" },
+        ]);
+        expect(events.indexOf(updates[0]!)).toBeGreaterThan(events.indexOf(ended[0]!));
+        if (source === "commentary") {
+          expect(events.filter((e) => e.type === "node.message").map((e) => e.data.text)).toEqual([
+            "Checking…",
+            "Reading…",
+          ]);
+        }
+        if (source === "child") {
+          expect(ended[1]!.data.result).toBe("second result");
+          expect(events.filter((e) => e.type === "node.message").map((e) => e.data)).toEqual([
+            { nodeId: nodes[0]!.data.nodeId, text: "first result" },
+            { nodeId: nodes[1]!.data.nodeId, text: "second result" },
+          ]);
+        }
+      } finally {
+        await session.stop();
+        await fixture.adapter.close();
+      }
+    },
+  );
+
+  it.each([
+    "subagents-wait-resumed",
+    "subagents-wait-both-ended",
+    "subagents-wait-stale",
+    "subagents-wait-fast",
+    "subagents-wait-inherited",
+  ])(
     "binds parent-only reports to native turn headers across a follow-up (%s)",
     async (scenario) => {
       const fixture = await setup(scenario);

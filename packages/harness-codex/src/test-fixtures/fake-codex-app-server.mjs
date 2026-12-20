@@ -1338,7 +1338,11 @@ function handleClientMethod(message) {
       break;
     case "thread/turns/list": {
       const turnList = current().turnList ?? [];
-      const data = turnList.shift() ?? [];
+      const turns = turnList.shift() ?? [];
+      const data = (message.params.sortDirection === "asc" ? turns.toReversed() : turns).slice(
+        0,
+        message.params.limit,
+      );
       // Another wait can complete while the previous turn is still being identified.
       const afterHeader = current().afterHeader;
       delete current().afterHeader;
@@ -3143,8 +3147,14 @@ function handleTurnStart(message) {
     const first = childTurn("first", "completed");
     const second = childTurn("second", "completed");
     const stale = scenario === "subagents-wait-stale";
+    const inherited =
+      scenario === "subagents-wait-inherited"
+        ? [childTurn(turnId, "interrupted"), childTurn("older-parent-turn", "completed")]
+        : [];
     current().turnList = [
-      scenario === "subagents-wait-both-ended" ? [second, first] : [first],
+      scenario === "subagents-wait-both-ended" || scenario === "subagents-wait-fast"
+        ? [second, first]
+        : [first, ...inherited],
       ...(stale ? [[childTurn("second", "inProgress"), first]] : []),
       [second, first],
     ];
@@ -3166,8 +3176,61 @@ function handleTurnStart(message) {
       });
     sendSubagentActivity("spawn-1", "started");
     report("missing", "notFound");
+    if (scenario.startsWith("subagents-wait-late-")) {
+      send({
+        method: "turn/started",
+        params: { threadId: child, turn: childTurn("first", "inProgress") },
+      });
+      if (scenario === "subagents-wait-late-commentary")
+        sendChildItem(
+          "item/completed",
+          { id: "progress", type: "agentMessage", text: "Checking…", phase: "commentary" },
+          "first",
+        );
+      sendSubagentActivity("subagent-completed-first", "completed");
+      if (scenario !== "subagents-wait-late-child") {
+        threads.get(child).inFlightTurn = false;
+        report("first result", "completed");
+        report("first result", "completed");
+        if (scenario === "subagents-wait-late-commentary")
+          sendChildItem(
+            "item/completed",
+            { id: "progress-2", type: "agentMessage", text: "Reading…", phase: "commentary" },
+            "first",
+          );
+      } else {
+        // The first reply arrives after a new invocation on the same child.
+        send({
+          method: "turn/started",
+          params: { threadId: child, turn: childTurn("second", "inProgress") },
+        });
+        const reply = { id: "late", type: "agentMessage", text: "first result" };
+        sendChildItem("item/completed", reply, "first");
+        sendChildItem("item/completed", reply, "first");
+        sendChildTurnCompleted(child, "first", "completed");
+        sendChildItem("item/completed", { ...reply, text: "second result" }, "second");
+        sendChildTurnCompleted(child, "second", "completed");
+      }
+      sendTurnCompleted("completed");
+      return;
+    }
     report("first result", "completed");
     sendSubagentActivity("follow-up", "interacted");
+    if (scenario === "subagents-wait-fast") {
+      // Only the follow-up reaches the child stream, entirely before the list response.
+      send({
+        method: "turn/started",
+        params: { threadId: child, turn: childTurn("second", "inProgress") },
+      });
+      sendChildItem(
+        "item/completed",
+        { id: "reply", type: "agentMessage", text: "second result" },
+        "second",
+      );
+      sendChildTurnCompleted(child, "second", "completed");
+      sendTurnCompleted("completed");
+      return;
+    }
     send({
       method: "turn/started",
       params: { threadId: child, turn: childTurn("first", "inProgress") },

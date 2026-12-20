@@ -462,6 +462,8 @@ const eventDataSchemas = {
     /** A workflow's phases, in order, by title. */
     phases: z.array(executionNodePhase).max(executionNodePhasesMax).optional(),
     prompt: boundedUtf8Text(executionNodePromptMaxBytes).optional(),
+    /** An answer delivered after the engine already reported completion. */
+    result: boundedUtf8Text(executionNodeResultMaxBytes).optional(),
     title: executionNodeTitle.optional(),
   }),
   /** Something a subagent said, whole. Its last one is also its result. */

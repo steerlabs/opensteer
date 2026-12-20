@@ -1322,10 +1322,24 @@ describeStore("PostgreSQL store", (it) => {
       data: {
         nodeId,
         status: "completed",
-        result: "Answer",
+        result: null,
         usage: null,
       },
     });
+    const ended = await database
+      .selectFrom("executionNodes")
+      .select("endedAt")
+      .where("id", "=", nodeId)
+      .executeTakeFirstOrThrow();
+    expect(ended.endedAt).not.toBeNull();
+    await emit({ type: "node.updated", data: { nodeId, result: "Answer" } });
+    expect(
+      await database
+        .selectFrom("executionNodes")
+        .select(["status", "result", "endedAt"])
+        .where("id", "=", nodeId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "completed", result: "Answer", endedAt: ended.endedAt });
     const rootScope = { kind: "thread" as const, threadId: fixture.thread.id };
     const scope = { kind: "node" as const, threadId: fixture.thread.id, nodeId };
     const viewerId = fixture.userId;
@@ -1366,6 +1380,7 @@ describeStore("PostgreSQL store", (it) => {
       runId: fixture.run.id,
     }))!.nodes;
     expect(nodes.find((node) => node.id === nodeId)).toMatchObject({
+      result: "Answer",
       effort: "high",
       phaseIndex: 0,
       phases: [],

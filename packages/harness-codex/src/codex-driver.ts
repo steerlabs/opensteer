@@ -106,6 +106,7 @@ import {
   HarnessSteerDeliveryUnknownError,
   HarnessStopUnprovenError,
   HarnessSessionRegistry,
+  type CompletedSubagent,
   SubagentNodes,
   TurnPublisher,
   assertFreshProviderSessionContext,
@@ -259,7 +260,9 @@ interface CodexChildContext {
     { method: string; params: JsonObject } | { method: "parentEnd"; report: () => void }
   )[];
   readonly seen: Set<string>;
-  readonly completedTurns: Set<string>;
+  readonly completedTurns: Map<string, CompletedSubagent | undefined>;
+  /** The most recently closed invocation, also before its native id is known. */
+  lastEnd?: CompletedSubagent;
   /** Parent observed completion before we received a native turn id. */
   unboundEnd?: boolean;
 }
@@ -267,9 +270,7 @@ interface CodexChildContext {
 function hasChildWork(active: ActiveTurn): boolean {
   return (
     active.childTurns.size > 0 ||
-    Array.from(active.children.values()).some(
-      (child) => child.finishing && child.pending.some((frame) => frame.method === "turn/started"),
-    )
+    Array.from(active.children.values()).some((child) => child.finishing)
   );
 }
 
@@ -3166,7 +3167,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         title: null,
         pending: [],
         seen: new Set(),
-        completedTurns: new Set(),
+        completedTurns: new Map(),
         ...this.#childParents.get(threadId),
       };
       active.children.set(threadId, context);
@@ -3236,7 +3237,14 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       });
       return;
     }
-    if (!active.nodes.nodeId(childThreadId)) return;
+    if (
+      !active.nodes.nodeId(childThreadId) ||
+      (reportedTurn && context.completedTurns.has(reportedTurn))
+    ) {
+      const ended = reportedTurn ? context.completedTurns.get(reportedTurn) : context.lastEnd;
+      if (ended && result) active.nodes.noteResult(ended, result);
+      return;
+    }
     const current = active.childTurns.get(childThreadId);
     if (reportedTurn && current && current !== reportedTurn) return;
     // After a resumption a wait snapshot may still describe the previous turn.
@@ -3245,7 +3253,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       // Two successive waits can straddle completion. Each snapshot needs
       // its own check, even when the first check is still in flight.
       void this.#childTurnHeaders(childThreadId).then((headers) => {
-        if (this.#activeTurn !== active || active.childTurns.get(childThreadId) !== current) return;
+        if (this.#activeTurn !== active || active.terminal) return;
         const turn = headers.find((t) => t.id === current);
         if (turn) this.#reportedChildEnd(childThreadId, turn.status, current, result);
       });
@@ -3266,15 +3274,14 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       // The parent finished a spawn before its child stream was attached.
       // Bind that completion before replaying any delayed starts or follow-ups.
       context.finishing = true;
-      void this.#childTurnHeaders(childThreadId).then((headers) => {
+      const parentTurns = active.turns.get(context.parentKey ?? this.#requireCodexThreadId());
+      void this.#childTurnHeaders(childThreadId, parentTurns).then((headers) => {
         if (this.#activeTurn !== active || active.terminal) return;
-        // The newest header can already belong to a follow-up. A terminal
-        // frame received during the lookup identifies the earlier turn directly.
-        const completion = context.pending.find((frame) => frame.method === "turn/completed");
-        const turn = completion && "params" in completion ? completion.params.turn : undefined;
-        const ended = (isRecord(turn) ? optionalString(turn.id) : undefined) ?? headers[0]?.id;
+        // Only the first invocation can be missing its start here. Even the
+        // earliest queued frame may already belong to a finished follow-up.
+        const ended = headers.at(-1)?.id;
         if (ended) {
-          context.completedTurns.add(ended);
+          context.completedTurns.set(ended, context.lastEnd);
           delete context.unboundEnd;
           if (this.#openTurns.get(childThreadId) === ended) this.#openTurns.delete(childThreadId);
         }
@@ -3287,15 +3294,26 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
 
   async #childTurnHeaders(
     threadId: string,
+    parentTurns?: ReadonlySet<string>,
   ): Promise<{ id: string; status: "completed" | "interrupted" | "failed" }[]> {
     try {
       const response = await this.#requireClient().request(
         "thread/turns/list",
-        { threadId, limit: 2, itemsView: "notLoaded" },
+        {
+          threadId,
+          sortDirection: "desc",
+          limit: parentTurns ? childFramesHeldMax : 2,
+          itemsView: "notLoaded",
+        },
         2_000,
       );
       if (!isRecord(response) || !Array.isArray(response.data)) return [];
-      return response.data.flatMap((turn) => {
+      // A fork may include the spawner's own turns before the child's first one.
+      const data = response.data;
+      const inherited = parentTurns
+        ? data.findIndex((t) => isRecord(t) && typeof t.id === "string" && parentTurns.has(t.id))
+        : -1;
+      return (inherited < 0 ? data : data.slice(0, inherited)).flatMap((turn) => {
         if (!isRecord(turn) || typeof turn.id !== "string") return [];
         const status = turn.status;
         return status === "completed" || status === "failed" || status === "interrupted"
@@ -3377,8 +3395,9 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   }
 
   #replayChild(context: CodexChildContext, replayed = true): void {
-    if (context.finishing) return;
-    for (const frame of context.pending.splice(0)) {
+    // Keep the remaining frames visible to settlement until all have been processed.
+    while (!context.finishing && context.pending.length > 0) {
+      const frame = context.pending.shift()!;
       if ("report" in frame) frame.report();
       else this.#handleChildNotification(frame.method, frame.params, replayed);
     }
@@ -3440,19 +3459,25 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       return;
     }
     if (context.unboundEnd && method === "turn/completed" && nativeTurn) {
-      context.completedTurns.add(nativeTurn);
+      context.completedTurns.set(nativeTurn, context.lastEnd);
       delete context.unboundEnd;
       return;
     }
+    const ended = context.unboundEnd
+      ? context.lastEnd
+      : turnId
+        ? context.completedTurns.get(turnId)
+        : undefined;
     if (
       ((turnId && context.completedTurns.has(turnId)) ||
         (context.unboundEnd && method !== "turn/completed")) &&
       !(
         method === "item/completed" &&
         isRecord(params.item) &&
-        params.item.type === "imageGeneration" &&
-        typeof params.item.id === "string" &&
-        active.imageGenerations.has(params.item.id)
+        ((params.item.type === "imageGeneration" &&
+          typeof params.item.id === "string" &&
+          active.imageGenerations.has(params.item.id)) ||
+          (params.item.type === "agentMessage" && ended))
       )
     )
       return;
@@ -3576,8 +3601,10 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         // A spawn followed by a terminal child frame is sufficient even
         // when Codex never delivered its first turn/started.
         const first = !current && context.originCallId && context.completedTurns.size === 0;
-        if (nativeTurn) context.completedTurns.add(nativeTurn);
-        if (!first && (!current || current !== nativeTurn)) return;
+        if (!first && (!current || current !== nativeTurn)) {
+          if (nativeTurn) context.completedTurns.set(nativeTurn, undefined);
+          return;
+        }
         active.retry.recover(childThreadId);
         active.childTurns.delete(childThreadId);
         context.stopDeferred?.resolve();
@@ -3585,11 +3612,13 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         delete context.stopRequested;
         if (this.#openTurns.get(childThreadId) === nativeTurn)
           this.#openTurns.delete(childThreadId);
-        active.nodes.complete(
+        const closed = active.nodes.complete(
           childThreadId,
           status === "failed" ? "failed" : status === "interrupted" ? "interrupted" : "completed",
           { usage: this.#takeNodeUsage(active, childThreadId) },
         );
+        if (closed) context.lastEnd = closed;
+        if (nativeTurn) context.completedTurns.set(nativeTurn, closed);
         if (context.pending.length === 0) this.#settleIfDone(active);
         break;
       }
@@ -3605,10 +3634,14 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
           return;
         }
         if (type === "agentMessage") {
-          if (!replayed) active.retry.recover(childThreadId);
+          if (!ended && !replayed) active.retry.recover(childThreadId);
           if (method === "item/completed" && typeof item.text === "string") {
-            ensure(invocation);
-            active.nodes.message(childThreadId, item.text);
+            if (!ended) ensure(invocation);
+            active.nodes.message(
+              ended ?? childThreadId,
+              item.text,
+              item.phase === "commentary" ? "commentary" : "answer",
+            );
           }
           return;
         }
