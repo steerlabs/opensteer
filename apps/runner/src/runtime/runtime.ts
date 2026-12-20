@@ -16,6 +16,7 @@ import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table
 import { RunFileError, type RunFileAccess } from "../attachments/run-files.js";
 import { AppServerManager } from "../apps/app-server-manager.js";
 import { VoiceCalls } from "../voice/voice-calls.js";
+import { z } from "zod";
 import { AmbientCredentialWatcher } from "../harness/credential-watcher.js";
 import type { ProviderModels } from "../harness/provider-models.js";
 
@@ -6871,6 +6872,21 @@ export function harnessProcessEnvironment(
   );
 }
 
+function catalogErrorDetail(error: unknown, messageOptions = safeMessageOptions): string {
+  if (error instanceof z.ZodError) {
+    const first = error.issues[0];
+    const path = first?.path.length ? first.path.join(".") : "";
+    const detail = first?.message
+      ? `${path ? `${path}: ` : ""}${first.message}`
+      : "Unexpected catalog format";
+    return safeMessage(new Error(`Invalid AI engine catalog (${detail})`), {
+      ...messageOptions,
+      singleLine: true,
+    }).slice(0, 500);
+  }
+  return safeMessage(error, messageOptions).slice(0, 500);
+}
+
 /**
  * Represents one profile's inspection failure as data. Reporting it keeps the
  * Host's authoritative inspection alive for every other profile.
@@ -6882,7 +6898,7 @@ export function errorCatalog(
 ): HarnessInstanceCatalog {
   return HarnessInstanceCatalogSchema.parse({
     connections: [],
-    detail: safeMessage(error, messageOptions).slice(0, 500),
+    detail: catalogErrorDetail(error, messageOptions),
     driverKind: definition.driverKind,
     harnessInstanceId: definition.id,
     models: [],

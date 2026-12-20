@@ -139,28 +139,46 @@ export interface CursorSdkCatalogClient {
   }): Promise<HarnessObservedUsage | undefined>;
 }
 
-const providerOptionIdBySdkParam: Readonly<Record<string, string>> = {
-  context: "contextWindow",
-  fast: "fastMode",
-};
+const cursorOptionIdPattern = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/u;
+const maxCursorOptions = 16;
+const maxCursorOptionValues = 32;
 
-const sdkParamIdByProviderOption: Readonly<Record<string, string>> = {
-  contextWindow: "context",
-  fastMode: "fast",
-};
-
-export function cursorSdkProviderOptionId(sdkParamId: string): string {
-  return providerOptionIdBySdkParam[sdkParamId] ?? sdkParamId;
+/**
+ * Maps a Cursor SDK parameter id to an Opensteer protocol option id.
+ * Valid lowercase ids (`context`, `fast`, `effort`, `reasoning`,
+ * `reasoning_effort`, `thinking`, ...) are kept verbatim; any non-conforming
+ * future id (e.g. camelCase) is normalized to lowercase kebab-case.
+ */
+export function cursorSdkProviderOptionId(sdkParamId: string): string | undefined {
+  const trimmed = sdkParamId.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length <= 100 && cursorOptionIdPattern.test(trimmed)) return trimmed;
+  const normalized = trimmed
+    .replace(/([a-z0-9])([A-Z])/gu, "$1-$2")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/gu, "-")
+    .replace(/[._-]{2,}/gu, "-")
+    .replace(/^[._-]+|[._-]+$/gu, "")
+    .slice(0, 100)
+    .replace(/[._-]+$/gu, "");
+  return normalized.length > 0 && cursorOptionIdPattern.test(normalized) ? normalized : undefined;
 }
 
-export function cursorSdkParameterId(optionId: string): string {
-  return sdkParamIdByProviderOption[optionId] ?? optionId;
+export function cursorSdkParameterId(
+  optionId: string,
+  sdkModel?: Pick<ModelListItem, "parameters">,
+): string {
+  const native = sdkModel?.parameters?.find(
+    (parameter) => cursorSdkProviderOptionId(parameter.id) === optionId,
+  );
+  return native ? native.id.trim() : optionId;
 }
 
 function cursorSdkParameterPriority(sdkParamId: string): number {
   switch (sdkParamId) {
     case "effort":
     case "reasoning":
+    case "reasoning_effort":
       return 0;
     case "context":
       return 1;
@@ -229,25 +247,33 @@ function cursorOptionsFromSdkModel(model: ModelListItem): HarnessModelDescriptor
           cursorSdkParameterPriority(right.parameter.id) || left.index - right.index,
     );
   for (const { parameter } of sortedParams) {
+    if (options.length >= maxCursorOptions) break;
     const rawId = parameter.id.trim();
     const optionId = cursorSdkProviderOptionId(rawId);
     if (!rawId || !optionId || seen.has(optionId)) continue;
     seen.add(optionId);
-    const values = parameter.values.flatMap((entry) => {
-      const value = entry.value.trim();
-      if (!value) return [];
-      const label =
-        entry.displayName?.trim() ||
-        (rawId === "effort" || rawId === "reasoning" ? reasoningEffortLabel(value) : value);
-      return [{ label, value }];
-    });
+    const values = parameter.values
+      .flatMap((entry) => {
+        const value = entry.value.trim();
+        if (!value || value.length > 255) return [];
+        const rawLabel =
+          entry.displayName?.trim() ||
+          (rawId === "effort" || rawId === "reasoning" || rawId === "reasoning_effort"
+            ? reasoningEffortLabel(value)
+            : value);
+        const label = rawLabel.slice(0, 120);
+        if (!label) return [];
+        return [{ label, value }];
+      })
+      .slice(0, maxCursorOptionValues);
     if (values.length === 0) continue;
-    const label = parameter.displayName?.trim() || toTitleCaseWords(optionId);
+    const label = (parameter.displayName?.trim() || toTitleCaseWords(optionId)).slice(0, 120);
     const defaultValue = defaultSdkParameterValue(model, rawId);
     const lowered = new Set(values.map((entry) => entry.value.toLowerCase()));
     if (values.length === 2 && lowered.has("true") && lowered.has("false")) {
       options.push({
-        defaultValue: defaultValue === "true",
+        // Keep Fast mode off unless explicitly selected, matching T3 Code's default policy.
+        defaultValue: optionId === "fast" ? false : defaultValue === "true",
         id: optionId,
         label,
         type: "toggle",
@@ -289,7 +315,7 @@ export function cursorModelDescriptorsFromSdk(
     const providerId = ModelProviderIdSchema.safeParse(reference.providerId);
     if (!modelId.success || !providerId.success) continue;
     const options = cursorOptionsFromSdkModel(sdkModel);
-    const contextOption = options.find((opt) => opt.id === "contextWindow");
+    const contextOption = options.find((opt) => opt.id === "context");
     const defaultContextTokens =
       contextOption?.type === "select" ? parseContextTokens(contextOption.defaultValue) : undefined;
     const aliases = sdkModel.aliases?.map((alias) => alias.trim()).filter(Boolean) ?? [];
@@ -324,8 +350,13 @@ function cursorSdkMaxMode(
   sdkModel: ModelListItem | undefined,
   params: readonly ModelParameterValue[],
 ): boolean {
-  if (params.length === 0) return false;
-  const matchingVariants = (sdkModel?.variants ?? []).filter((variant) =>
+  const variants = sdkModel?.variants ?? [];
+  if (variants.length === 0) return false;
+  if (params.length === 0) {
+    const emptyVariants = variants.filter((variant) => variant.params.length === 0);
+    return emptyVariants.length > 0 && emptyVariants.every((variant) => variant.isMaxMode === true);
+  }
+  const matchingVariants = variants.filter((variant) =>
     params.every((param) =>
       variant.params.some(
         (candidate) =>
@@ -354,20 +385,21 @@ export function cursorSdkModelSelection(
   const explicitEntries = Object.entries(selection.options).filter(
     ([, value]) => value !== undefined && value !== null,
   );
+  const sdkModel = sdkModels.find(
+    (item) => item.id === requestedId || item.aliases?.includes(requestedId),
+  );
+  // Some Cursor plans reject runs that leave a catalog parameter unset; keep Fast off until picked.
   const defaultEntries: Array<[string, string | boolean]> = [];
   for (const opt of descriptor?.options ?? []) {
     if (explicitEntries.some(([id]) => id === opt.id)) continue;
-    if (opt.id === "fastMode") continue;
-    if (opt.defaultValue !== undefined) defaultEntries.push([opt.id, opt.defaultValue]);
+    const value = opt.id === "fast" ? false : opt.defaultValue;
+    if (value !== undefined) defaultEntries.push([opt.id, value]);
   }
   const params: ModelParameterValue[] = [...explicitEntries, ...defaultEntries].map(
     ([id, value]) => ({
-      id: cursorSdkParameterId(id),
+      id: cursorSdkParameterId(id, sdkModel),
       value: String(value),
     }),
-  );
-  const sdkModel = sdkModels.find(
-    (item) => item.id === requestedId || item.aliases?.includes(requestedId),
   );
   return {
     id: requestedId === "auto" ? "default" : requestedId,
@@ -380,7 +412,7 @@ export function cursorContextWindowTokens(
   selection: Pick<ModelSelection, "modelId" | "nativeModelId" | "options">,
   descriptors: readonly HarnessModelDescriptor[],
 ): number | undefined {
-  const explicit = parseContextTokens(selection.options.contextWindow);
+  const explicit = parseContextTokens(selection.options.context);
   if (explicit !== undefined) return explicit;
   const requestedId = selection.nativeModelId ?? selection.modelId;
   const descriptor = descriptors.find(
