@@ -155,15 +155,119 @@ describe("text Opensteer wrote for its own agents, as a connection reads it", ()
     expect(shown.items[0]!.blocked).toEqual({
       code: "access_required",
       message: "Phone needs access for this task.",
-      next: "Continue with what is shared with you, or tell the person what you need.",
+      next: blocked.message,
     });
     expect(shown.result.execution.value[1]).toEqual({
       path: "tools.calendar.list",
       ok: true,
       value: { error: value },
     });
-    expect(shown.next).toBe(
-      "Continue with what is shared with you, or tell the person what you need.",
-    );
+    expect(shown.next).toBeUndefined();
   });
+});
+
+it("drops all target details and receipts when a lookup is concealed", () => {
+  const outside = agentToolFailureResult(
+    {
+      code: "forbidden",
+      reason: "target-unavailable",
+      message: "Secret name",
+      next: "Check this device.",
+      computerId: "hidden",
+      capability: "files",
+      access: { private: true },
+      device: { id: "hidden", name: "Secret Mac" },
+    },
+    connection,
+    { operationId: "private" as never, status: "refused" },
+  );
+  const missing = agentToolFailureResult({ code: "not_found", message: "Unknown" }, connection);
+  expect(JSON.stringify(outside)).toBe(JSON.stringify(missing));
+  expect(outside.structuredContent).toEqual({
+    error: {
+      code: "not_found",
+      message: "That item doesn't exist or isn't shared with you.",
+      next: null,
+    },
+  });
+});
+
+it("recognizes connection and deferred names and keeps independent facts", () => {
+  const text = "Saved v1.2. Try discover. Try tool_call or tool_search. Still pending.";
+  expect(withoutUnofferedTools(text, new Set())).toBe("Saved v1.2. Still pending.");
+  expect(withoutUnofferedTools(text, new Set(["discover", "tool_call", "tool_search"]))).toBe(text);
+});
+
+it("filters computer guidance but leaves command and plugin values opaque", () => {
+  const offered = new Set<string>();
+  const blocked = { code: "access_required", message: "No access.", next: "Try access_request." };
+  const data = {
+    next: "Use plugin_search.",
+    execution: { value: { path: "other", ok: false, error: blocked } },
+  };
+  for (const tool of ["opensteer_command", "plugin_execute"]) {
+    expect(withoutUnofferedGuidance({ result: data }, offered, tool)).toEqual({ result: data });
+  }
+  const outcome = {
+    status: "failed",
+    code: "conflict",
+    message: "No change. Try plugin_search.",
+    result: data,
+  };
+  expect(
+    withoutUnofferedGuidance({ request: { outcome } }, offered, "opensteer_request_read"),
+  ).toEqual({
+    request: { outcome: { ...outcome, message: "No change." } },
+  });
+  expect(
+    withoutUnofferedGuidance(
+      {
+        outcome: {
+          status: "unknown",
+          progress: { kind: "partial", message: "Partly applied. Try plugin_search." },
+        },
+      },
+      offered,
+      "opensteer_command",
+    ),
+  ).toEqual({
+    outcome: { status: "unknown", progress: { kind: "partial", message: "Partly applied." } },
+  });
+  const rendered = withoutUnofferedGuidance(
+    {
+      guidance: { phones: "Try computer_use." },
+      computers: [{ apps: [{ blocked }] }],
+      phones: [{ blocked }],
+    },
+    offered,
+    "computer_apps",
+  );
+  expect(JSON.stringify(rendered)).not.toMatch(/computer_use|access_request/u);
+});
+
+it("drops command input hints that name tools the caller was not offered", () => {
+  const input = {
+    type: "object",
+    properties: {
+      tabIds: {
+        type: "array",
+        description: "Tab ID(s) from tab_list, tab_open, or a bound computer_use handle.",
+      },
+      // A field named description is a schema, not text.
+      description: { type: "string", description: "Shown to the person." },
+    },
+  };
+  const lookup = { type: "tab.close", sources: { tabIds: "discover → tab id" }, input };
+  expect(withoutUnofferedGuidance(lookup, new Set(["discover"]), "opensteer_commands")).toEqual({
+    ...lookup,
+    input: {
+      type: "object",
+      properties: {
+        tabIds: { type: "array" },
+        description: { type: "string", description: "Shown to the person." },
+      },
+    },
+  });
+  const all = new Set(["tab_list", "tab_open", "computer_use"]);
+  expect(withoutUnofferedGuidance(lookup, all, "opensteer_commands")).toEqual(lookup);
 });

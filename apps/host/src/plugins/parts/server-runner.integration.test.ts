@@ -1453,7 +1453,7 @@ it("reads a server write whose answer was lost as unknown from a batch, a progra
   const offline = (await beforeWrite).structuredContent;
   expect(offline, JSON.stringify(offline, null, 2)).toMatchObject({
     status: "completed",
-    next: "Read the result before continuing.",
+    next: "1 of 2 calls succeeded. Each failed entry has its error.",
     result: {
       execution: {
         value: [

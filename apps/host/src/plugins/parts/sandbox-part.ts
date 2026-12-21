@@ -1,4 +1,4 @@
-import { OpensteerError, raisedBeforeEffect } from "@opensteer/core";
+import { hiddenTarget, OpensteerError, raisedBeforeEffect } from "@opensteer/core";
 import { z } from "zod";
 import { confirmedCommandFailure } from "../../commands/command-effect.js";
 import {
@@ -103,9 +103,7 @@ const engineRefusals = new Map<
 export function hostError(error: unknown): never {
   if (error instanceof PluginServiceError) {
     if (error.tag === "PluginBindingUnavailable")
-      throw raisedBeforeEffect(
-        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
-      );
+      throw raisedBeforeEffect(hiddenTarget("That item is unavailable.", "not_found"));
     if (error.tag === "PluginAuthorityChanged")
       throw raisedBeforeEffect(
         new OpensteerError({

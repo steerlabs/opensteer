@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { grantOffersTool } from "@opensteer/agent-tools";
 import {
+  hiddenTarget,
   agentGrantAllows,
   agentGrantAllowsTasks,
   AppKvKeySchema,
@@ -531,5 +532,5 @@ export class AppBridgeService {
 }
 
 function unavailable() {
-  return new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+  return hiddenTarget("That item is unavailable.", "not_found");
 }

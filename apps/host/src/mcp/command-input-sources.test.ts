@@ -47,6 +47,34 @@ function requiredIds(input: unknown, prefix = "", ids = new Set<string>()) {
 }
 
 describe("the input sources offered with a command", () => {
+  it("limits publishing to staging and binds review to the selection, without changing app inputs", () => {
+    const publish = { type: "ui.publish", platform: "web", path: "build", idempotencyKey: "stage" };
+    const review = {
+      type: "ui.activate",
+      platform: "web",
+      buildId: null,
+      idempotencyKey: "review",
+    };
+    const app = (command: { type: string } & Record<string, unknown>) =>
+      parseCommandArguments(command, { variants: appCommandVariants(command.type) }).success;
+    expect(app({ ...publish, activate: true })).toBe(true);
+    expect(app(review)).toBe(true);
+    expect(parseCommandArguments(publish).success).toBe(true);
+    expect(parseCommandArguments({ ...publish, activate: false }).success).toBe(true);
+    expect(parseCommandArguments({ ...publish, activate: true }).success).toBe(false);
+    expect(commandInputSchemas("ui.publish")[0]).toMatchObject({
+      properties: { activate: { const: false } },
+    });
+    expect(parseCommandArguments(review).success).toBe(false);
+    const exact = { ...review, expectedActiveBuildId: "uib_00000000-0000-4000-8000-000000000001" };
+    expect(parseCommandArguments(exact).success).toBe(true);
+    expect(parseCommandArguments({ ...exact, confirmation: true }).success).toBe(false);
+    expect(commandInputSchemas("ui.activate")[0]).toMatchObject({
+      required: expect.arrayContaining(["buildId", "platform", "expectedActiveBuildId"]),
+      additionalProperties: false,
+    });
+  });
+
   it("only accepts text on a direct agent send and retains the person's attachment schema", () => {
     const message = {
       type: "thread.sendMessage",
@@ -137,28 +165,25 @@ describe("the input sources offered with a command", () => {
             scope: grant?.scope ?? null,
             grant,
             mode,
-            ...(kind === "run" && !grant
-              ? {
-                  execution: {
-                    actor: "native" as const,
-                    ownerUserId: createId("user"),
-                    threadId: createId("thread"),
-                    runId,
-                    subject: { kind: "binding" as const, bindingId: `run:${runId}` },
-                    agentConnection: null,
-                    mode,
-                    taskMode: mode,
-                    runMode: mode,
-                  },
-                }
-              : {}),
+            execution: {
+              subject:
+                kind === "connection"
+                  ? { kind: "connection", agentConnectionId: "conn_1" }
+                  : {
+                      kind: "binding",
+                      bindingId: kind === "program" ? "trigger:t1" : `run:${runId}`,
+                    },
+            } as import("@opensteer/database").ExecutionAuthority,
           };
           const offered = new Set<string>(
             toolsFor({ kind, accessMode: mode, ...(grant ? { grant } : {}) }).map((t) => t.name),
           );
           if (!offered.has("opensteer_commands")) continue;
-          if (kind === "run" && !grant)
-            expect(commandListed("ui.activate", holder, kind)).toBe(true);
+          expect(commandListed("ui.activate", holder, kind)).toBe(
+            kind !== "program" && grant?.scope !== "selected",
+          );
+          if (offered.has("opensteer_command"))
+            expect(offered.has("opensteer_request_read")).toBe(true);
           const areas: readonly string[] = grant ? connectionStateAreas(grant) : stateAreas;
           for (const type of types) {
             if (!commandListed(type, holder, kind)) continue;

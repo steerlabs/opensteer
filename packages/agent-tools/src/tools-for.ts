@@ -6,7 +6,15 @@ import {
   type ThreadAccessMode,
 } from "@opensteer/core";
 import type { AgentCallerKind, RunToolCapabilities } from "./registry.js";
+import { withoutUnofferedTools } from "./results.js";
+import {
+  connectionStateAreas,
+  connectionStateDescription,
+  stateInputFor,
+} from "./tools/commands.js";
+import { z } from "zod";
 import { discover } from "./tools/discover.js";
+import { opensteer_task_delegate } from "./tools/threads.js";
 import { agentTools, type AgentToolName } from "./tools/index.js";
 
 /**
@@ -174,7 +182,7 @@ export function toolsFor(caller: {
    */
   readonly personalContext?: boolean;
 }) {
-  return (caller.kind === "connection" ? connectedTools : agentTools).filter(
+  const offered = (caller.kind === "connection" ? connectedTools : agentTools).filter(
     (tool) =>
       tool.callers.some((kind) => kind === caller.kind) &&
       (tool.name !== "browser_use" ||
@@ -200,7 +208,35 @@ export function toolsFor(caller: {
           )
         : grantOffersTool(caller.grant, tool.name, caller.accessMode, caller.coveredPluginAccess)),
   );
+  if (caller.kind === "connection") return offered;
+  const names = new Set<string>(offered.map(({ name }) => name));
+  return offered.map((tool) => {
+    if (tool.name === "opensteer_state" && caller.grant) {
+      const areas = connectionStateAreas(caller.grant);
+      const key = areas.join(",");
+      let advertisedInputSchema = stateSchemas.get(key);
+      if (!advertisedInputSchema) {
+        advertisedInputSchema = z.toJSONSchema(stateInputFor(areas), { io: "input" });
+        stateSchemas.set(key, advertisedInputSchema);
+      }
+      return Object.freeze({
+        ...tool,
+        advertisedInputSchema,
+        description: connectionStateDescription(areas, caller.grant.scope === "everything"),
+      });
+    }
+    const description = withoutUnofferedTools(tool.description, names) || tool.title;
+    if (caller.kind === "program" && tool.name === "opensteer_task_delegate")
+      return Object.freeze({ ...tool, description, advertisedInputSchema: programDelegateSchema });
+    return description === tool.description ? tool : Object.freeze({ ...tool, description });
+  });
 }
+
+const stateSchemas = new Map<string, Readonly<Record<string, unknown>>>();
+const programDelegateSchema = z.toJSONSchema(
+  z.strictObject(opensteer_task_delegate.input.shape).omit({ places: true }),
+  { io: "input" },
+);
 
 function offersConnectionTool(
   grant: AgentGrant | undefined,

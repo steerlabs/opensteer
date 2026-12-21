@@ -1,7 +1,7 @@
 import type { AgentPersonTools } from "./agent-person.js";
 import { refused } from "@opensteer/core";
 import { discoverHandler } from "./discover.js";
-import { TabToolHandlers } from "./tabs.js";
+import { TabToolHandlers, tabOpenResult } from "./tabs.js";
 import type { BrowserToolHandlers } from "./browser.js";
 import { administrationToolHandlers, type AdministrationToolHandlers } from "./administration.js";
 
@@ -64,12 +64,12 @@ export function agentToolHandlers(options: {
     opensteer_plugin_start: (c) =>
       door().opensteer_command({
         ...c,
-        input: { command: { type: "plugins.server.start", pluginId: c.input.pluginId } },
+        input: { command: { type: "plugins.server.start", ...c.input } },
       }),
     opensteer_plugin_stop: (c) =>
       door().opensteer_command({
         ...c,
-        input: { command: { type: "plugins.server.stop", pluginId: c.input.pluginId } },
+        input: { command: { type: "plugins.server.stop", ...c.input } },
       }),
     // Every backing's numbered version and its removal: the person's own commands, as this agent.
     opensteer_plugin_activate: (c) =>
@@ -95,28 +95,7 @@ export function agentToolHandlers(options: {
         ...c,
         input: { command: { type: "tab.open", target: c.input.target } },
       });
-      const result =
-        outcome.status === "done"
-          ? outcome.result
-          : outcome.status === "answered" && outcome.outcome.status === "done"
-            ? outcome.outcome.result
-            : undefined;
-      const tab = (result as { readonly tab?: unknown } | undefined)?.tab;
-      if (tab) return { tab } as Awaited<ReturnType<AgentToolHandlers["tab_open"]>>;
-      if (outcome.status === "pending")
-        return {
-          status: "pending",
-          requestId: outcome.requestId,
-          ...("next" in outcome ? { next: outcome.next } : {}),
-        };
-      // The person's answer to the same call again: what it came to, never a tab it did not open.
-      return {
-        status:
-          outcome.status === "answered" && outcome.outcome.status === "unknown"
-            ? "unknown"
-            : "failed",
-        ...("requestId" in outcome ? { requestId: outcome.requestId } : {}),
-      };
+      return tabOpenResult(outcome);
     },
     tab_close: (c) => options.tabs.tab_close(c),
     tab_organize: (c) => options.tabs.tab_organize(c),

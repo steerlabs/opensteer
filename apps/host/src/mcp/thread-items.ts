@@ -25,7 +25,12 @@ export function itemText(text: string | null, maxChars: number, offset = 0) {
   const value = window.join("");
   const next = offset + window.length;
   const textTruncated = next < points.length;
-  return { text: value, textTruncated, nextTextOffset: textTruncated ? next : null };
+  return {
+    text: value,
+    textState: textTruncated ? ("cut" as const) : ("complete" as const),
+    textTruncated,
+    nextTextOffset: textTruncated ? next : null,
+  };
 }
 export function messageItem(message: Message, maxChars: number, offset = 0): ThreadItem {
   const text = message.content
@@ -105,6 +110,16 @@ export function activityItem(
     runId: item.runId,
     title,
     ...rendered,
+    textState:
+      "questionOversized" in item && item.questionOversized
+        ? "oversized"
+        : tool && (!title || withheldTool(title))
+          ? "withheld"
+          : text === null
+            ? "absent"
+            : rendered.textTruncated || (isQuestion && item.question!.truncated)
+              ? "cut"
+              : "complete",
     ...((isQuestion && item.question!.truncated) ||
     ("questionOversized" in item && item.questionOversized)
       ? { textTruncated: true }
@@ -124,6 +139,13 @@ export function taskItem(summary: AssignmentSummary, result: string | null) {
     title: summary.workerThread.title,
     objective: summary.objectivePreview,
     result,
+    ...(summary.status === "open"
+      ? { delivery: "pending" as const }
+      : result !== null
+        ? { delivery: "returned-here" as const }
+        : summary.returnStatus === "delivered" && summary.resultPreview !== null
+          ? { delivery: "inbox-claimed" as const }
+          : {}),
     pendingRequests: summary.workerThread.pendingRequests,
     parentThreadId: summary.parentThreadId,
     environmentId: summary.workerThread.environmentId,

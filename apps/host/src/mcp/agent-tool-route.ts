@@ -32,7 +32,11 @@ export function registerAgentToolRoute(
     readonly callers: Pick<AgentCallerResolver, "authenticate">;
     readonly service: Pick<
       OpensteerMcpService,
-      "callToolResult" | "validateToolInput" | "assertToolOffered" | "authorizeReplay"
+      | "callToolResult"
+      | "validateToolInput"
+      | "assertToolOffered"
+      | "authorizeReplay"
+      | "presentationContext"
     >;
     readonly activity: Pick<AgentToolActivityStore, "start" | "complete">;
     readonly realtime: Pick<RealtimeHub, "observeScopes">;
@@ -95,11 +99,15 @@ export function registerAgentToolRoute(
           },
         });
       }
+      const failure = async (error: unknown) => {
+        const context = await options.service.presentationContext(caller);
+        return agentToolFailureResult(
+          agentToolFailure(error, "write", () => false, context.underGrant),
+          context,
+        );
+      };
       const parsed = AgentToolRelayRequestSchema.safeParse(request.body);
-      if (!parsed.success)
-        return reply
-          .code(400)
-          .send(agentToolFailureResult(agentToolFailure(parsed.error, "write")));
+      if (!parsed.success) return reply.code(400).send(await failure(parsed.error));
       const { callId: uuid, name, input } = parsed.data;
       const context: Context = caller.claims;
       const callId = `harness:${context.runId}:${context.bindingGeneration}:${uuid}`;
@@ -122,10 +130,7 @@ export function registerAgentToolRoute(
               "This agent's access changed after the call ran, so its earlier result is not returned. Check the current state.",
             next: null,
           });
-        return options.service.authorizeReplay(caller, name, input).then(
-          () => null,
-          (error: unknown) => agentToolFailureResult(agentToolFailure(error, "write")),
-        );
+        return options.service.authorizeReplay(caller, name, input).then(() => null, failure);
       };
       const requestFingerprint = fingerprint({ name, input });
       const pending = active.get(callId);
@@ -215,7 +220,7 @@ export function registerAgentToolRoute(
           );
           return response;
         } catch (error) {
-          const response = agentToolFailureResult(agentToolFailure(error, "write"));
+          const response = await failure(error);
           if (started) {
             await options.activity.complete(started, activityOutput(response), true);
           }

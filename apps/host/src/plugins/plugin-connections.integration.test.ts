@@ -66,7 +66,10 @@ describeStore("plugin connections", (test) => {
         connection: { grant: grant(tools), accessMode: "auto" },
         widening: "parent-delegation",
       });
-    await expect(bind(["read", "other"])).rejects.toMatchObject({ code: "not_found" });
+    await expect(bind(["read", "other"])).rejects.toMatchObject({
+      code: "forbidden",
+      reason: "wider-delegation",
+    });
     await bind(["read", "list"]);
     const child = await connections.pluginBinding(userId, app.appId, app.version);
     await connections.update(userId, {
@@ -117,9 +120,15 @@ describeStore("plugin connections", (test) => {
           widening: "parent-delegation",
         });
 
-      await expect(bind(tasksOnly, "full-access")).rejects.toMatchObject({ code: "not_found" });
+      await expect(bind(tasksOnly, "full-access")).rejects.toMatchObject({
+        code: "forbidden",
+        reason: "wider-delegation",
+      });
       if (version === 2)
-        await expect(bind(everything, "auto")).rejects.toMatchObject({ code: "not_found" });
+        await expect(bind(everything, "auto")).rejects.toMatchObject({
+          code: "forbidden",
+          reason: "wider-delegation",
+        });
       await bind(version === 1 ? everything : tasksOnly, "auto");
       const child = await connections.pluginBinding(f.userId, app.appId, 1);
       expect(child).toBeDefined();
@@ -186,7 +195,11 @@ describeStore("plugin connections", (test) => {
           subject: pluginSubject,
           connection: { grant: tasksOnly, accessMode: "approval-required" },
         }),
-      ).rejects.toMatchObject({ code: "not_found" });
+      ).rejects.toMatchObject({
+        code: "forbidden",
+        reason: "caller-kind",
+        message: "A plugin can't create or change a plugin connection.",
+      });
 
       await connections.revoke(f.userId, parent.id);
       expect(

@@ -3,6 +3,7 @@ import type { ComputerInventoryAuthority } from "../computer-use/computer-use-se
 import type { RemovedComputerApp as RemovedDeviceComputerApp } from "@opensteer/database";
 import type { AdministrationCommandIdentity } from "@opensteer/database";
 import {
+  hiddenTarget,
   OpensteerError,
   RequestResponseSchema,
   type Request,
@@ -663,7 +664,7 @@ export class ComputerAppApprovalService {
   }): Promise<{ readonly notice: null; readonly revokedUpstream: false }> {
     const connection = await this.#store.getDeviceComputerConnectionForCall(input);
     if (!connection) {
-      throw new OpensteerError({ code: "not_found", message: "Computer app not found" });
+      throw hiddenTarget("Computer app not found", "not_found");
     }
     await this.#computerApps.withAdmission(connection.deviceId, async () => {
       const revoked = await this.#store.revokeComputerConnection(input);
@@ -681,7 +682,7 @@ export class ComputerAppApprovalService {
       ({ id }) => id === input.connectionId,
     );
     if (!connection?.computer || connection.definitionId !== computerUseDefinitionId)
-      throw new OpensteerError({ code: "not_found", message: "Computer app not found" });
+      throw hiddenTarget("Computer app not found", "not_found");
     await this.#computerApps.withAdmission(connection.computer.deviceId, async () => {
       const mutation = await this.#store.blockComputerApp(input);
       await endComputerUseSessions(this.#computerUse, this.#definitions, mutation.removedApps);

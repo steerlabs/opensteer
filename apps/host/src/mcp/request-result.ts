@@ -1,6 +1,10 @@
 import { toolRequestAnswerer } from "@opensteer/agent-tools/outputs";
 import {
   answeredQuestionPreviewBytes,
+  BrowserRequestOutcomeSchema,
+  OpensteerError,
+  RequestIdSchema,
+  requestIsAgentAnswerable,
   personQuestionRecord,
   personQuestionRecordWithin,
   requestTitleText,
@@ -78,11 +82,13 @@ export function agentRequest(request: Request, detail: "full" | "list" = "full")
     // The one value-free status every agent surface reads, and nothing of who answered or on
     // which of the person's devices.
     const title = `Proposal: ${request.command.type}`;
+    const status = request.status === "withdrawn" ? request.status : commandAgentStatus(request);
     return {
       id: request.id,
       link: formatReferenceLink(request.id, title),
       kind: request.kind,
-      status: request.status === "withdrawn" ? request.status : commandAgentStatus(request),
+      status,
+      ...(status === "approved-running" ? { waitingFor: "execution" as const } : {}),
       type: request.command.type,
       ...(request.status === "pending" ? { waitingFor: commandWaitingFor(request.command) } : {}),
       ...(request.cancellationReason ? { cancellationReason: request.cancellationReason } : {}),
@@ -95,18 +101,20 @@ export function agentRequest(request: Request, detail: "full" | "list" = "full")
   }
   // Direct-work approvals share the storage kind of ask_person. Their display
   // detail includes the complete call for review, including its arguments.
-  const rawQuestion = request.agentOperation ? null : personQuestionRecord(request);
-  const question = rawQuestion
-    ? personQuestionRecordWithin(
-        rawQuestion,
-        detail === "full" ? requestQuestionFullBytes : answeredQuestionPreviewBytes,
-      )
-    : null;
+  const question = requestQuestion(request, detail);
   return {
     id: request.id,
     link: formatReferenceLink(request.id, requestTitleText(request.presentation)),
     kind: request.kind,
     status: request.status,
+    ...(request.status === "pending"
+      ? {
+          waitingFor: requestIsAgentAnswerable(request)
+            ? ("answer" as const)
+            : ("person-action" as const),
+        }
+      : {}),
+    ...(detail === "full" && request.kind === "browser.access" ? approvedProfile(request) : {}),
     ...(request.cancellationReason ? { cancellationReason: request.cancellationReason } : {}),
     title: requestTitleText(request.presentation),
     reason:
@@ -124,4 +132,97 @@ export function agentRequest(request: Request, detail: "full" | "list" = "full")
         )
       : request.settlementProvenance,
   };
+}
+
+/** A held question and a replay carry the same non-secret answer, once. */
+export function questionResult(request: Request, replayed: boolean, program = false) {
+  const question = request.status === "pending" ? null : requestQuestion(request);
+  const next =
+    request.status === "pending"
+      ? requestPendingGuidance +
+        (program
+          ? " This program does not resume automatically."
+          : " Files arrive as separate task input.")
+      : question?.outcome === "answered"
+        ? "The person answered."
+        : request.status === "declined"
+          ? "Dismissed without an answer."
+          : "The question closed without an available answer.";
+  return { ...requestResult(request, next, replayed), ...(question ? { question } : {}) };
+}
+
+function requestQuestion(request: Request, detail: "full" | "list" = "full") {
+  const rawQuestion = request.agentOperation ? null : personQuestionRecord(request);
+  const question = rawQuestion
+    ? personQuestionRecordWithin(
+        rawQuestion,
+        detail === "full" ? requestQuestionFullBytes : answeredQuestionPreviewBytes,
+      )
+    : null;
+  return question;
+}
+
+/** The actual choice recorded by the Host, never the profile the caller suggested. */
+export function approvedProfile(request: Request) {
+  const choice =
+    request.kind === "browser.access" &&
+    request.status === "fulfilled" &&
+    request.response?.kind === "external"
+      ? BrowserRequestOutcomeSchema.safeParse(request.response.value).data
+      : undefined;
+  return choice ? { profile: choice.profile } : {};
+}
+
+/** A task command can stop at a person decision before it has a normal tool result. */
+export function taskChangeReceipt(error: unknown) {
+  if (!(error instanceof OpensteerError) || error.reason !== "asks-person") return;
+  const requestId = RequestIdSchema.safeParse(error.details?.requestId).data;
+  if (!requestId) return;
+  return {
+    status: "pending" as const,
+    requestId,
+    link: formatReferenceLink(requestId, "Request"),
+    waitingFor:
+      error.details?.waitingFor === "person-action"
+        ? ("person-action" as const)
+        : ("approval" as const),
+    next: "The person must decide in Opensteer. Check this Request with opensteer_request_read and requestId.",
+  };
+}
+
+/** Fill from reachable rows only. The cursor always follows a returned row. A raw database
+ * count may include proposals whose targets have since left the grant. */
+export async function reachableRequestPage(
+  read: (
+    before: string | undefined,
+    limit: number,
+  ) => Promise<{
+    requests: readonly Request[];
+    window: { nextBefore: string | null; totalItems: number };
+  }>,
+  reaches: ((request: Request) => Promise<boolean>) | undefined,
+  cursor: string | undefined,
+  limit: number,
+) {
+  const requests: Request[] = [];
+  let before = cursor;
+  let nextBefore: string | null = null;
+  for (;;) {
+    const page = await read(before, requests.length === limit ? limit : limit - requests.length);
+    if (!reaches)
+      return {
+        requests: page.requests,
+        nextBefore: page.window.nextBefore,
+        totalItems: page.window.totalItems,
+      };
+    for (const request of page.requests) {
+      if (!(await reaches(request))) continue;
+      if (requests.length === limit) return { requests, nextBefore };
+      requests.push(request);
+    }
+    if (!page.window.nextBefore)
+      return { requests, nextBefore: null, ...(!cursor ? { totalItems: requests.length } : {}) };
+    before = page.window.nextBefore;
+    if (requests.length === limit && !nextBefore) nextBefore = before;
+  }
 }

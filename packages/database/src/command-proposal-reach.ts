@@ -64,6 +64,22 @@ export function standingSubject(row: {
   return null;
 }
 
+/** Remove local fields by the same dotted paths when saving and reloading a proposal. */
+export function withoutProposalFields(
+  command: Readonly<Record<string, unknown>>,
+  paths: readonly string[],
+) {
+  const copy = structuredClone(command);
+  for (const path of paths) {
+    const keys = path.split(".");
+    let at: unknown = copy;
+    for (const key of keys.slice(0, -1))
+      at = typeof at === "object" && at !== null ? (at as Record<string, unknown>)[key] : undefined;
+    if (typeof at === "object" && at !== null) delete (at as Record<string, unknown>)[keys.at(-1)!];
+  }
+  return copy;
+}
+
 /**
  * The stored proposal as the command it is, or null when it no longer reads as one. Read by the
  * door's own argument rules: a value only the person types was never stored, and its absence is
@@ -72,9 +88,11 @@ export function standingSubject(row: {
 export function storedProposal(part: { readonly type: string; readonly command: unknown }) {
   // Earlier Homes also stored inputs now chosen on the person's screen.
   // Read the stable goal only. Never replay the old choice as an approval.
-  const fields = { ...(part.command as Record<string, unknown>) };
   const row = commandTable[part.type as CommandType] as CommandRow | undefined;
-  for (const field of row?.personProposal?.localFields ?? []) delete fields[field];
+  const command = part.command as Record<string, unknown>;
+  const fields = row?.personProposal
+    ? withoutProposalFields(command, row.personProposal.localFields)
+    : command;
   const parsed = parseCommandArguments({
     ...fields,
     type: part.type,

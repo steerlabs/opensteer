@@ -10427,7 +10427,7 @@ describe("a connected agent's selected grant admits the exact profile before any
     };
     return { ownerId, kept, withdrawn, service, runtime, create, nothingStarted, repository };
   }
-  const refusal = { code: "forbidden", message: expect.stringContaining("connected agent") };
+  const refusal = { code: "forbidden", reason: "target-unavailable" };
 
   it("refuses direct browser connections to a runtime without page lineage", async () => {
     const { ownerId, kept, service } = await setup();

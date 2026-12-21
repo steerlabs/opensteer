@@ -1,4 +1,5 @@
 import {
+  hiddenTarget,
   OpensteerError,
   formatReferenceLink,
   TriggerIdSchema,
@@ -294,8 +295,7 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
         idempotencyKey: "read",
         triggerId: input.automationId,
       });
-      if (admission.answer === "not_found")
-        throw new OpensteerError({ code: "not_found", message: "Automation not found" });
+      if (admission.answer === "not_found") throw hiddenTarget("Automation not found", "not_found");
     }
     const output = automationOutput(
       await this.triggers.manage(
@@ -384,7 +384,10 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
         ...output,
         trigger: redactWebhook(output.trigger),
         ...("webhook" in output && output.webhook && !allowed
-          ? { webhook: redactWebhookField(output.webhook) }
+          ? {
+              webhook: redactWebhookField(output.webhook),
+              next: "The webhook address is withheld for this caller.",
+            }
           : {}),
       };
     }
@@ -428,9 +431,8 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
       };
       const door = this.#door(caller, this.#registry(writeKey));
       const admission = await door.admit(caller, admitCmd);
-      if (admission.answer === "not_found")
-        throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
-      if (admission.answer === "ask") throw askAsForbidden(admission.reason);
+      if (admission.answer === "not_found") throw hiddenTarget(commandNotFoundMessage, "not_found");
+      if (admission.answer === "ask") throw askAsForbidden(admission.reason, "reschedule");
       const updated = await this.triggers.manage(
         caller.userId,
         {
@@ -450,7 +452,11 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
           ...(lineage ? { agentConnectionId: lineage.agentConnectionId } : {}),
         },
       );
-      return automationOutput({ trigger: updated });
+      return {
+        ...automationOutput({ trigger: updated }),
+        action: "reschedule",
+        next: "Next firing rescheduled. Its occurrences in opensteer_automation_read show each run.",
+      };
     }
 
     let command: HostApiCommand;
@@ -531,51 +537,88 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
       command,
       this.#door(caller, this.#registry(writeKey, ownTask)),
     );
-    const result = toToolWriteResult(outcome);
-    // The interpreter can select a tool or account from data it reads at run time.
-    // Saving a script never runs it to discover those dependencies.
-    if (outcome.status === "done" && "script" in input && input.script)
-      return {
-        ...result,
-        accessNote:
-          "Opensteer checks access when this automation runs. If it needs something on Ask first, the person will get a request in Needs you.",
-      };
-    return result;
+    const action = !("automationId" in input)
+      ? "create"
+      : "action" in input
+        ? input.action
+        : "update";
+    const scriptOrSource =
+      ("script" in input && !!input.script) || ("source" in input && !!input.source);
+    return toToolWriteResult(outcome, action, scriptOrSource);
   }
 }
 
-function askAsForbidden(reason: string | undefined): OpensteerError {
+function askAsForbidden(
+  reason: string | undefined,
+  action: string,
+  scriptOrSource = false,
+): OpensteerError {
+  const operation =
+    action === "update"
+      ? scriptOrSource
+        ? "Changing the script or source"
+        : "Renaming this automation"
+      : action === "create"
+        ? "Creating this automation"
+        : action === "run_now"
+          ? "Running this automation now"
+          : action === "reschedule"
+            ? "Rescheduling the next firing"
+            : "Changing this automation";
+  const requirement =
+    reason === "lineage"
+      ? "an agent in the same lineage as the automation’s task"
+      : reason === "mode"
+        ? scriptOrSource || action === "run_now"
+          ? "Full access"
+          : "access at least as high as the automation’s task"
+        : "the person’s approval";
   return new OpensteerError({
     code: "forbidden",
     reason: "asks-person",
-    message:
-      reason === "lineage"
-        ? "Only the person or an agent in this automation's own lineage can change or run it."
-        : "Full access is required to change or run an automation; pause, archive, resume, reschedule, and cancel stay available.",
+    message: operation + " directly requires " + requirement + ".",
   });
 }
 
-function toToolWriteResult(outcome: AgentCommandOutcome) {
-  switch (outcome.status) {
-    case "done":
-      return automationOutput(outcome.output);
-    case "pending":
-      return {
-        status: "pending" as const,
-        requestId: outcome.requestId as RequestId,
-        next: "The person decides in Opensteer. Read it with opensteer_request_read; it may be changed before it is approved.",
-      };
-    case "answered":
-      return {
-        status: "answered" as const,
-        requestId: outcome.requestId as RequestId,
-        outcome: outcome.outcome,
-      };
-    case "ask":
-      throw askAsForbidden(outcome.reason);
-    default:
-      return { status: outcome.status, requestId: outcome.requestId as RequestId };
-  }
+function toToolWriteResult(outcome: AgentCommandOutcome, action: string, scriptOrSource: boolean) {
+  if (outcome.status === "ask") throw askAsForbidden(outcome.reason, action, scriptOrSource);
+  if (outcome.status === "pending")
+    return {
+      status: outcome.status,
+      action,
+      requestId: outcome.requestId as RequestId,
+      link: formatReferenceLink(outcome.requestId as RequestId, "Request"),
+      waitingFor: outcome.waitingFor ?? "approval",
+      onPending: outcome.onPending ?? "return",
+      next: "The person decides in Opensteer and can edit it before approving. opensteer_request_read shows the decision.",
+    };
+  const applied =
+    outcome.status === "done" ||
+    (outcome.status === "answered" && outcome.outcome.status === "done");
+  const receipt =
+    outcome.status === "done"
+      ? automationOutput(outcome.output)
+      : { ...outcome, requestId: outcome.requestId as RequestId };
+  if (!applied) return { ...receipt, action };
+  const saved = action === "create" || action === "update";
+  const next = saved
+    ? "Automation saved. Its occurrences in opensteer_automation_read show each run and how it ended."
+    : action === "run_now"
+      ? "Run requested. Its occurrence in opensteer_automation_read shows when it completes."
+      : action === "cancel_pending"
+        ? "Cancellation processed. canceledOccurrenceIds lists the affected occurrences."
+        : "opensteer_automation_read shows its status and recent occurrences.";
+  return {
+    ...receipt,
+    action,
+    next,
+    ...(saved
+      ? {
+          accessNote:
+            "Opensteer checks access at run time. For access set to Ask first, the person receives a request in Needs you.",
+        }
+      : {}),
+  };
 }
 
 async function triggerProposer(
@@ -640,7 +683,11 @@ async function triggerProposer(
   };
 }
 
-const automation = z.looseObject({ id: TriggerIdSchema, name: z.string() });
+const automation = z.looseObject({
+  id: TriggerIdSchema,
+  name: z.string(),
+  currentRevisionId: z.string().optional(),
+});
 const automationResult = z.looseObject({
   trigger: automation.optional(),
   triggers: z.array(automation).optional(),

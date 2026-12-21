@@ -1,22 +1,20 @@
-import { OpensteerError, type EnvironmentId, type RunnerId, type UserId } from "@opensteer/core";
+import { type EnvironmentId, type RunnerId, type UserId } from "@opensteer/core";
 import type { OpensteerStore } from "@opensteer/database";
 
-/** Agent tools name a computer by its RunnerId; a Runner has at most one execution environment. */
+/** Runner IDs are internal. Agent tools take the active self device of that Runner. */
 export async function computerIds(
-  store: Pick<OpensteerStore, "listEnvironmentsForUser">,
+  store: Pick<OpensteerStore, "listEnvironmentsForUser" | "getSelfDeviceId">,
   userId: UserId,
 ) {
   const environments = await store.listEnvironmentsForUser(userId);
   return {
     environments,
-    computerId(environmentId: EnvironmentId): RunnerId {
+    async computerId(environmentId: EnvironmentId) {
       const runnerId = environments.find(({ id }) => id === environmentId)?.runnerId;
-      if (!runnerId)
-        throw new OpensteerError({ code: "not_found", message: "That computer is not available" });
-      return runnerId;
+      return runnerId ? store.getSelfDeviceId(runnerId) : null;
     },
-    environmentId(computerId: RunnerId): EnvironmentId | undefined {
-      return environments.find(({ runnerId }) => runnerId === computerId)?.id;
+    environmentId(runner: RunnerId): EnvironmentId | undefined {
+      return environments.find(({ runnerId }) => runnerId === runner)?.id;
     },
   };
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { AgentGrant } from "../packages/core/src/index.js";
+import { hiddenTargetMessage, type AgentGrant } from "../packages/core/src/index.js";
 
 import { connectAgent } from "../apps/host/src/runtime/connected-agent.test-support.js";
 import { integrationGateway } from "../apps/host/src/runtime/computer-apps.test-support.js";
@@ -322,14 +322,13 @@ integration("what a connection is shown", () => {
     const absentPath = pathForms(namespaceOf(invented), "create_event")[0]!;
     // An app that never existed is refused before anyone is asked.
     const absent = await agent.call("plugin_call", { calls: { path: absentPath, input: dentist } });
-    // Its error is the one an app that never existed gets; the reply also carries the receipt of
-    // the operation the person was asked about, which failed with nothing sent.
-    const error = (value: unknown) =>
-      (value as { structuredContent?: { error?: unknown } }).structuredContent?.error;
-    expect(error(reply)).toEqual(error(absent));
-    expect((reply as { structuredContent?: { status?: string } }).structuredContent?.status).toBe(
-      "failed",
-    );
+    expect(reply).toEqual(absent);
+    expect(reply).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "not_found", message: hiddenTargetMessage, next: null } },
+    });
+    for (const key of ["status", "operationId", "receipt"])
+      expect(reply).not.toHaveProperty("structuredContent." + key);
     expect(JSON.stringify(reply)).not.toContain("Active self Runner");
     expect(w.helper.invocations).toEqual([]);
   });
@@ -360,7 +359,7 @@ integration("what a connection is shown", () => {
     const off = {
       code: "access_denied",
       message: "This plugin is Off for agents.",
-      next: "The person can change this plugin’s access in Plugins. Continue with the tools you can use.",
+      next: "The person can change this plugin’s access in Plugins.",
     };
     // The plugin list leaves an Off plugin out, so a connection's discover, built on it, reads it
     // as not there; its call says Off.
@@ -770,7 +769,7 @@ integration("what a connection is shown", () => {
       });
       expect(callError(await other.call("plugin_call", { calls }))).toEqual({
         code: "not_found",
-        message: "That item is unavailable.",
+        message: hiddenTargetMessage,
         next: null,
       });
     }

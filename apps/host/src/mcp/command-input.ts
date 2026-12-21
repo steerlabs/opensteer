@@ -1,4 +1,5 @@
 import { grantOffersTool } from "@opensteer/agent-tools";
+import { OpensteerError } from "@opensteer/core";
 import { connectionStateAreas } from "@opensteer/agent-tools/tools";
 import { commandHolds, type CommandHolder } from "@opensteer/database";
 import { commandSchemaVariants } from "@opensteer/protocol";
@@ -38,6 +39,25 @@ export function commandInputSchemas(
   });
 }
 
+/**
+ * A command the rule lets this caller reach only through a dedicated tool: never listed, and
+ * refused alike when looked up or sent with opensteer_command (the dedicated tools pass the door
+ * without this check).
+ */
+export function directSendRefusal(
+  type: CommandType,
+  holder: CommandHolder,
+): OpensteerError | undefined {
+  if (holder.scope === "selected" && type === "thread.create")
+    return new OpensteerError({
+      code: "forbidden",
+      reason: "selected-grant",
+      message: "With selected access, a new task uses the Home's default AI account.",
+      next: "Start it with opensteer_task_create.",
+    });
+  return undefined;
+}
+
 /** List only actions a caller can initiate. A command that merely points back
  * to the person's existing decision remains readable through its Request. */
 export function commandListed(
@@ -45,9 +65,8 @@ export function commandListed(
   holder: CommandHolder,
   kind: AgentCaller["kind"],
 ): boolean {
-  if (!commandHolds(type, holder)) return false;
-  // A selected grant uses opensteer_task_create with the Home's default account.
-  if (holder.scope === "selected" && type === "thread.create") return false;
+  if (!commandHolds(type, holder) || directSendRefusal(type, holder)) return false;
+  // A connection's answer only points at the person's own Request: readable there, not initiated.
   if (kind === "connection" && type === "request.respond") return false;
   const { answersAsk, faces } = commandRow(type) as CommandRow;
   return !answersAsk || faces.some((_, index) => !answersAsk.faces.includes(index));

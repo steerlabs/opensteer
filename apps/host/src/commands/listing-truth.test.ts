@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentGrant, ThreadAccessMode, UserId } from "@opensteer/core";
-import { commandHolds, commandRule } from "@opensteer/database";
+import { commandHolds, commandRule, commandSubject, type CommandHolder } from "@opensteer/database";
 import type { HostApiCommand } from "@opensteer/protocol";
 import {
   commandFace,
@@ -11,6 +11,7 @@ import {
 import { sampleCommand } from "@opensteer/protocol/test-support/command-samples";
 import type { AdministrationService } from "../administration/administration-service.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
+import { commandListed, directSendRefusal } from "../mcp/command-input.js";
 import { commandMark } from "../mcp/handlers/commands.js";
 import { agentCommandRegistry } from "./agent-door.js";
 import { dispatchCommand, type AgentCommandDoor } from "./dispatch.js";
@@ -62,6 +63,19 @@ const agents: readonly (readonly [string, AgentCaller])[] = [
   ["your own agent, Full access", run("full-access")],
   ["your own agent, Auto", run("auto")],
   ["your own agent, Approval required", run("approval-required")],
+  ["a standing task", { ...run("full-access"), key: "thread:thr_1" } as AgentCaller],
+  [
+    "a trigger program",
+    { ...run("full-access"), kind: "program", key: "trigger:t1" } as AgentCaller,
+  ],
+  ["a watch program", { ...run("auto"), kind: "program", key: "watch:w1" } as AgentCaller],
+  [
+    "a connection's open work",
+    {
+      ...connection("full-access", everything),
+      key: "agent:mcn_00000000-0000-4000-8000-000000000001:1",
+    } as AgentCaller,
+  ],
   ["a Run for a connection with everything", run("full-access", everything)],
   ["a Run for a connection with a selected grant", run("full-access", selected)],
   ["a connection with everything", connection("full-access", everything)],
@@ -71,6 +85,20 @@ const agents: readonly (readonly [string, AgentCaller])[] = [
 ];
 const grantOf = (agent: AgentCaller) =>
   agent.kind === "connection" ? agent.grant : agent.agentConnection?.grant;
+
+function holderFor(agent: AgentCaller): CommandHolder {
+  const grant = grantOf(agent);
+  return {
+    scope: grant?.scope ?? null,
+    grant: grant ?? null,
+    mode: agent.accessMode,
+    execution: {
+      ...standInExecution,
+      subject: commandSubject(agent.key),
+      agentConnection: grant ? { agentConnectionId: "conn_1", grant } : null,
+    } as NonNullable<CommandHolder["execution"]>,
+  };
+}
 
 /** Every family stands in by saying it ran: what is checked here is the door, not the family. */
 const ran = async (...args: readonly unknown[]) => {
@@ -112,17 +140,15 @@ function door(agent: AgentCaller, own: boolean): AgentCommandDoor {
   const grant = grantOf(agent);
   return {
     registry,
-    scope: async () => ({
-      scope: grant?.scope ?? null,
-      grant: grant ?? null,
-      mode: agent.accessMode,
-    }),
+    refuseDirect: directSendRefusal,
+    scope: async () => holderFor(agent),
     admit: async (_actor, command) => {
       const row = commandTable[command.type as CommandType] as CommandRow;
       const face = commandFace(command as never);
       const rule = commandRule(row, face, {
         connection: grant ? { grant: grant.scope } : null,
         mode: agent.accessMode,
+        subject: commandSubject(agent.key),
         reach: true,
         ownWork: own,
         // As admission reaches it: a Home-wide thing reports no lineage (commandReach).
@@ -131,10 +157,7 @@ function door(agent: AgentCaller, own: boolean): AgentCommandDoor {
       return {
         ...rule,
         face,
-        execution: {
-          ...standInExecution,
-          agentConnection: grant ? { agentConnectionId: "conn_1", grant } : null,
-        },
+        execution: holderFor(agent).execution,
       } as never;
     },
     // For connectionless callers, `own = true` stands for narrowing/unchanged and `own = false` for creating/widening.
@@ -153,6 +176,56 @@ async function did(agent: AgentCaller, command: HostApiCommand, own: boolean) {
 }
 
 describe("the listing tells the truth about dispatch (ruling 2)", () => {
+  it("matches admission over every face, including commands without a valid generated sample", () => {
+    const wrong: string[] = [];
+    for (const [name, agent] of agents) {
+      const holder = holderFor(agent);
+      for (const type of types) {
+        const row = commandTable[type] as CommandRow;
+        const marks = new Set<string>();
+        for (const face of row.faces.keys()) {
+          for (const own of [true, false]) {
+            const decision = commandRule(row, face, {
+              subject: commandSubject(agent.key),
+              mode: agent.accessMode,
+              connection: holder.scope ? { grant: holder.scope } : null,
+              ownWork: own,
+              reach: true,
+              ...(row.scope === "home" ? {} : { ownLineage: own }),
+            });
+            if (decision.answer === "not_found") continue;
+            marks.add(decision.answer);
+            if (
+              !holder.scope &&
+              (type === "plugins.connection.set" || type === "plugins.publish") &&
+              row.faces[face]?.class !== "narrow"
+            )
+              marks.add("ask");
+          }
+        }
+        const expected = !marks.size
+          ? undefined
+          : row.personProposal
+            ? "person action"
+            : marks.size === 2
+              ? "now or ask"
+              : [...marks][0];
+        const answersOnly =
+          row.faces.every((_, index) => row.answersAsk?.faces.includes(index)) ||
+          (agent.kind === "connection" && type === "request.respond");
+        const dedicated = holder.scope === "selected" && type === "thread.create";
+        const listed = commandHolds(type, holder) && !dedicated && !answersOnly;
+        if (
+          commandMark(type, holder)?.answer !== expected ||
+          commandListed(type, holder, agent.kind) !== listed ||
+          (listed && !expected)
+        )
+          wrong.push(name + " " + type);
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
   it("marks every command, for every kind of caller, as dispatch then answers it", async () => {
     const wrong: string[] = [];
     for (const type of types) {
@@ -165,27 +238,20 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
       } as unknown as HostApiCommand;
       const face = commandFace(command as never);
       for (const [name, agent] of agents) {
-        const grant = grantOf(agent);
-        const held = commandHolds(type, {
-          scope: grant?.scope ?? null,
-          grant: grant ?? null,
-          mode: agent.accessMode,
-        });
+        const holder = holderFor(agent);
+        const direct =
+          commandHolds(type, holder) && !(holder.scope === "selected" && type === "thread.create");
         const outcomes = new Set([
           await did(agent, command, true),
           await did(agent, command, false),
         ]);
-        if (!held) {
-          if (!outcomes.has("not_found") || outcomes.size !== 1)
-            wrong.push(`${name} ${type}: not listed, dispatch ${[...outcomes]}`);
+        if (!direct) {
+          if (!outcomes.has("forbidden") || outcomes.size !== 1)
+            wrong.push(`${name} ${type}: direct send refused, dispatch ${[...outcomes]}`);
           continue;
         }
         // The mark for the face this command is on (all faces where only the store can tell).
-        const { answer } = commandMark(
-          type,
-          { scope: grant?.scope ?? null, mode: agent.accessMode },
-          face,
-        );
+        const answer = commandMark(type, holder, face)!.answer;
         const marked = new Set(
           answer === "now or ask"
             ? ["now", "ask"]
@@ -209,12 +275,13 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     // handler that takes the agent (the step column is gone); what still asks is the rule's own
     // ask (secrets, account sign-in, identity, raising a mode, answering a Request) or commands
     // that require human approval.
-    const mark = (type: CommandType) =>
-      commandMark(type, { scope: "everything", mode: "full-access" }).answer;
-    const waiting = types.filter(
+    const holder = holderFor(connection("full-access", everything));
+    const mark = (type: CommandType) => commandMark(type, holder)!.answer;
+    const listed = types.filter((type) => commandListed(type, holder, "connection"));
+    const waiting = listed.filter(
       (type) => mark(type).startsWith("now") && registry[type].accepts !== "any",
     );
-    const byRule = types.filter((type) => mark(type) !== "now");
+    const byRule = listed.filter((type) => mark(type) !== "now");
     expect(waiting).toEqual([]);
     expect(mark("plugins.hosted.exec")).toBe("now or ask");
     expect(mark("plugins.hosted.inspect")).toBe("now or ask");
@@ -230,7 +297,11 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
       for (const scope of [null, "everything", "selected"] as const) {
         for (const mode of ["approval-required", "auto", "full-access"] as const) {
           for (const face of [undefined, ...row.faces.keys()]) {
-            expect(commandMark(type, { scope, mode }, face).answer, type).toBe(
+            const holder = holderFor(
+              scope ? connection(mode, scope === "everything" ? everything : selected) : run(mode),
+            );
+            if (!commandHolds(type, holder)) continue;
+            expect(commandMark(type, holder, face)?.answer, type).toBe(
               type === "iphone.screen.attach" ? "person action" : "ask",
             );
           }
@@ -243,33 +314,34 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     for (const type of ["plugins.publish", "plugins.connection.set"] as const) {
       // Connectionless caller: can narrow/remove or publish without a connection, while giving or
       // widening a plugin's connection asks the person.
-      expect(commandMark(type, { scope: null, mode: "full-access" }).answer).toBe("now or ask");
-      expect(commandMark(type, { scope: null, mode: "auto" }).answer).toBe("ask");
+      expect(commandMark(type, { scope: null, mode: "full-access" })?.answer).toBe("now or ask");
+      expect(commandMark(type, { scope: null, mode: "auto" })?.answer).toBe("ask");
       // Connected agent: delegates within its own grant on its own plugins.
-      expect(commandMark(type, { scope: "everything", mode: "full-access" }).answer).toBe(
+      expect(commandMark(type, { scope: "everything", mode: "full-access" })?.answer).toBe(
         "now or ask",
       );
-      expect(commandMark(type, { scope: "selected", mode: "full-access" }).answer).toBe(
+      expect(commandMark(type, { scope: "selected", mode: "full-access" })?.answer).toBe(
         "now or ask",
       );
-      expect(commandMark(type, { scope: "everything", mode: "auto" }).answer).toBe("ask");
+      expect(commandMark(type, { scope: "everything", mode: "auto" })?.answer).toBe("ask");
     }
     // Removing a binding (`face = 0`, `connection: null`) runs now for both caller kinds at Full access,
     // while setting a binding (`face = 1`) is "now or ask" (narrowing runs; creating/widening asks).
     expect(
-      commandMark("plugins.connection.set", { scope: null, mode: "full-access" }, 0).answer,
+      commandMark("plugins.connection.set", { scope: null, mode: "full-access" }, 0)?.answer,
     ).toBe("now");
     expect(
-      commandMark("plugins.connection.set", { scope: null, mode: "full-access" }, 1).answer,
+      commandMark("plugins.connection.set", { scope: null, mode: "full-access" }, 1)?.answer,
     ).toBe("now or ask");
     expect(
-      commandMark("plugins.connection.set", { scope: "everything", mode: "full-access" }, 0).answer,
+      commandMark("plugins.connection.set", { scope: "everything", mode: "full-access" }, 0)
+        ?.answer,
     ).toBe("now");
     expect(
-      commandMark("connection.update", { scope: "everything", mode: "full-access" }).answer,
+      commandMark("connection.update", { scope: "everything", mode: "full-access" })?.answer,
     ).toBe("ask");
     expect(
-      commandMark("plugins.access.set", { scope: "everything", mode: "full-access" }).answer,
+      commandMark("plugins.access.set", { scope: "everything", mode: "full-access" })?.answer,
     ).toBe("ask");
   });
 });

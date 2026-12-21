@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
+  hiddenTarget,
   AgentOperationIdSchema,
   agentOperationHoldMs,
   OpensteerError,
@@ -186,8 +187,7 @@ export class PluginExecutions {
     invocation?: Parameters<PluginAuthority["invocation"]>[2],
   ): Promise<{ readonly version: number; readonly result: PluginCallResult }> {
     const { database } = this.options.store;
-    const missing = () =>
-      new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    const missing = () => hiddenTarget("That item is unavailable.", "not_found");
     const digest = (version: number) =>
       createHash("sha256")
         .update(canonicalJson([input.pluginId, version, input.tool, input.input]))
@@ -1049,22 +1049,27 @@ export class PluginExecutions {
   async #owned(caller: AgentCaller, id: string) {
     const row = await this.options.records.execution(id);
     const context = pluginCaller(caller);
-    if (
-      !row ||
-      row.ownerUserId !== caller.userId ||
-      pluginCallerSubject(row.caller) !== context.caller
-    )
-      throw new OpensteerError({
-        code: caller.kind === "connection" ? "not_found" : "forbidden",
-        message: "Plugin execution is unavailable to this caller.",
-        ...(caller.kind === "connection"
-          ? {}
-          : { next: "Use only an executionId returned to this task or program." }),
-      });
+    // Missing and another person's read alike; the person's own, started by other work, is
+    // refused by rule (and still reads as missing under a grant).
+    if (!row || row.ownerUserId !== caller.userId)
+      throw hiddenTarget("Plugin execution is unavailable to this caller.");
+    if (pluginCallerSubject(row.caller) !== context.caller)
+      throw hiddenTarget("Plugin execution is unavailable to this caller.", "forbidden");
     return row;
   }
   result(row: PluginExecutionRecord, includeData = false) {
     const data = includeData && row.state === "completed" ? row.result?.data : undefined;
+    const batch = z
+      .object({ successCount: z.number(), failureCount: z.number() })
+      .safeParse(data).data;
+    const phase =
+      row.state === "waiting"
+        ? pendingWrite(row)
+          ? "approval"
+          : "input"
+        : row.state === "answered" || row.state === "running"
+          ? row.state
+          : undefined;
 
     return {
       executionId: row.id,
@@ -1074,16 +1079,25 @@ export class PluginExecutions {
           : row.state,
       ...(row.requestId ? { requestId: row.requestId } : {}),
       ...(data === undefined ? {} : { result: data }),
+      ...(phase ? { phase } : {}),
       ...(row.reason ? { reason: row.reason } : {}),
       next:
         row.state === "completed"
           ? data === undefined
             ? "The result is unavailable. Check the current state before continuing."
-            : "Read the result before continuing."
+            : batch
+              ? `${batch.successCount} of ${batch.successCount + batch.failureCount} calls succeeded.${
+                  batch.failureCount ? " Each failed entry has its error." : ""
+                }`
+              : "Execution completed. The result contains the outcome."
           : terminal.has(row.state)
             ? (row.reason ?? "Plugin execution ended.") +
               " Earlier calls may have taken effect. Check current state before starting new work; never rerun blindly."
-            : `Waiting on the person in Needs you. Do not repeat or poll. After the person answers, call plugin_resume({executionId:${JSON.stringify(row.id)}}).`,
+            : phase === "running"
+              ? "The execution is running. No answer is needed."
+              : phase === "answered"
+                ? "The answer was received. Continue with plugin_resume and this executionId."
+                : "Waiting for the person in Needs you. After the answer, plugin_resume accepts this executionId.",
     };
   }
   #savedResult(row: PluginExecutionRecord) {
@@ -1162,17 +1176,16 @@ export class PluginExecutions {
     )
       return;
     const result = await this.terminalResult(caller, row, signal);
-    return result.status === "pending" ? { ...result, next: pluginInputNext(row.id) } : result;
+    return result.status === "pending" && result.phase === "input"
+      ? { ...result, next: pluginInputNext(row.id) }
+      : result;
   }
   /** A run of the calling agent's own direct work; any other reads as absent. */
   async agentExecution(caller: ConnectionCaller, id: string) {
     const row = await this.#owned(caller, id);
     const connectionId = row.originatingConnectionId;
     if (connectionId !== caller.connectionId)
-      throw new OpensteerError({
-        code: "not_found",
-        message: "Plugin execution is unavailable to this caller.",
-      });
+      throw hiddenTarget("Plugin execution is unavailable to this caller.", "not_found");
     return { ...row, originatingConnectionId: connectionId };
   }
   /**

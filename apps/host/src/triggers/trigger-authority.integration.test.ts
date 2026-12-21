@@ -336,10 +336,15 @@ integration.sequential("Trigger authority through real Host services and Postgre
         nextFireAt: nextHour,
       },
       async () => {
-        await agentTrigger(f.childToken, {
-          operation: "set_next_fire",
-          triggerId: created.trigger.id,
-          nextFireAt: plusThirty,
+        expect(
+          await agentTrigger(f.childToken, {
+            operation: "set_next_fire",
+            triggerId: created.trigger.id,
+            nextFireAt: plusThirty,
+          }),
+        ).toMatchObject({
+          action: "reschedule",
+          next: "Next firing rescheduled. Its occurrences in opensteer_automation_read show each run.",
         });
         expect((await personDetail(f, created.trigger.id)).trigger.nextFireAt).toBe(plusThirty);
         expect(
@@ -376,6 +381,8 @@ integration.sequential("Trigger authority through real Host services and Postgre
         expect(detail.occurrences).toHaveLength(1);
         expect(detail.occurrences[0]?.status).toBe("canceled");
         expect(result).toEqual({
+          action: "cancel_pending",
+          next: expect.stringContaining("Cancellation processed"),
           canceledOccurrenceIds: [detail.occurrences[0]!.id],
         });
         return {
@@ -423,7 +430,10 @@ integration.sequential("Trigger authority through real Host services and Postgre
         () => agentTrigger(f.childToken, input),
       );
       expect(failure.message).toMatch(/full.access/i);
-      expect(failure.message).toMatch(/(pause|control|reschedul|resume)/i);
+      expect(failure.message).toMatch(
+        input.operation === "update" ? /script or source/i : /running this automation now/i,
+      );
+      expect(failure.message).not.toMatch(/archive/i);
       const detail = await personDetail(f, created.trigger.id);
       expect(detail.trigger).toMatchObject({
         status: "active",
@@ -1471,10 +1481,15 @@ integration.sequential("Trigger authority through real Host services and Postgre
       "same pending occurrence; deferred enqueue suppressed",
       async () => {
         const pending = first.occurrences[0]!;
-        await agentTrigger(f.childToken, {
-          operation: "set_next_fire",
-          triggerId: created.trigger.id,
-          nextFireAt: plusThirty,
+        expect(
+          await agentTrigger(f.childToken, {
+            operation: "set_next_fire",
+            triggerId: created.trigger.id,
+            nextFireAt: plusThirty,
+          }),
+        ).toMatchObject({
+          action: "reschedule",
+          next: "Next firing rescheduled. Its occurrences in opensteer_automation_read show each run.",
         });
         const beforeClaim = await personDetail(f, created.trigger.id);
         expect(beforeClaim.occurrences).toEqual([pending]);

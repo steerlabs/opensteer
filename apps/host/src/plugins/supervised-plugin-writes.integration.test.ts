@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { callPluginTool } from "@opensteer/client/plugins";
-import { RequestIdSchema, type AgentGrant } from "@opensteer/core";
+import { hiddenTargetMessage, RequestIdSchema, type AgentGrant } from "@opensteer/core";
 import { AgentConnectionStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { personalWebBuildId } from "@opensteer/protocol";
@@ -702,7 +702,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       operationKey: "read-grant-tick",
     });
     expect(refused.structuredContent).toMatchObject({
-      error: { code: "not_found", message: "That item is unavailable." },
+      error: { code: "not_found", message: hiddenTargetMessage },
     });
     expect(await waitingRequests()).toEqual([]);
     expect(await ticks()).toBe(before);
@@ -814,7 +814,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
     const absent = (await tick(callLightPage, "plugin_that_does_not_exist")).json().result
       .structuredContent;
     expect(known).toMatchObject({
-      error: { code: "not_found", message: "That item is unavailable." },
+      error: { code: "not_found", message: hiddenTargetMessage },
     });
     expect(absent.error).toEqual(known.error);
     expect(await waitingRequests()).toEqual([]);

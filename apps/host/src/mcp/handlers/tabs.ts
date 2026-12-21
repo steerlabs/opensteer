@@ -1,3 +1,4 @@
+import type { CommandTools } from "./commands.js";
 import type { Tab } from "@opensteer/core";
 import { parseAgentWorkBinding, type AuthoritySubject } from "@opensteer/database";
 import type { TabCommand } from "@opensteer/protocol";
@@ -40,6 +41,42 @@ function agentActor(context: DirectOperationContext): TabActor {
 function tabForCaller(visible: (deviceId: string) => boolean, tab: Tab) {
   const { computer, ...rest } = tab;
   return visible(computer.computerId) ? tab : rest;
+}
+
+/** The command already projected its receipt for this caller. Never infer failure from omitted details. */
+export function tabOpenResult(outcome: Awaited<ReturnType<CommandTools["opensteer_command"]>>) {
+  const receipt = outcome.status === "answered" ? outcome.outcome : outcome;
+  const request = "requestId" in outcome ? { requestId: outcome.requestId } : {};
+  switch (receipt.status) {
+    case "done": {
+      const tab = (receipt.result as { tab?: unknown } | undefined)?.tab;
+      return tab
+        ? { ...request, tab }
+        : {
+            ...request,
+            status: receipt.status,
+            message: "The open command completed without returning tab details.",
+            next: "Check tab_list before opening again.",
+          };
+    }
+    case "unknown":
+      return {
+        ...request,
+        status: receipt.status,
+        message: receipt.progress?.message ?? "Opensteer could not confirm whether the tab opened.",
+        next: "Check tab_list before opening again.",
+      };
+    case "failed":
+      return { ...request, status: receipt.status, code: receipt.code, message: receipt.message };
+    case "running":
+      return {
+        ...request,
+        status: receipt.status,
+        next: "The approved command is running. Check opensteer_request_read for the outcome.",
+      };
+    default:
+      return receipt;
+  }
 }
 
 export class TabToolHandlers {
@@ -113,11 +150,22 @@ export class TabToolHandlers {
       : result;
   }
   async tab_close({ caller, input, operationKey }: ToolCall<"tab_close">) {
-    return this.#tabs.close(
+    const result = await this.#tabs.close(
       actor(caller),
       input.tabIds,
       operationId(caller, operationKey, "tab_close"),
     );
+    const { closed, failed } = result;
+    return {
+      ...result,
+      status: failed.length ? (closed.length ? "partial" : "failed") : "completed",
+      next:
+        "Closed " +
+        closed.length +
+        " tabs. " +
+        failed.length +
+        " failed. Closing a tab leaves its program running.",
+    };
   }
   async tab_organize({ caller, input, operationKey }: ToolCall<"tab_organize">) {
     return this.#tabs.organize(

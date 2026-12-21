@@ -10,7 +10,7 @@ export function pinnedTabRefusal(act: "close" | "move"): OpensteerError {
   return refused(
     "forbidden",
     `The person pinned this tab, so only they can ${act} it.`,
-    "Leave it as it is and go on. You can still work in it.",
+    "You can still work in it.",
   );
 }
 

@@ -1,3 +1,4 @@
+import type { AgentToolName } from "./tools/index.js";
 import type { RunToolCapabilities } from "./registry.js";
 import { z } from "zod";
 
@@ -20,19 +21,47 @@ export const opensteerAgentSkillNames: readonly OpensteerAgentSkillName[] = Obje
   ...OpensteerAgentSkillNameSchema.options,
 ]);
 
+type SkillNeeds = {
+  readonly anyOf?: readonly AgentToolName[];
+  readonly capability?: "pages" | "ui" | "personalContext";
+};
+
+const skillNeeds: Record<OpensteerAgentSkillName, SkillNeeds> = {
+  "opensteer:plugins": { anyOf: ["plugin_search", "plugin_call", "opensteer_plugin_publish"] },
+  "opensteer:computer-use": { anyOf: ["computer_use"] },
+  "opensteer:interface": { anyOf: ["opensteer_command"], capability: "ui" },
+  "opensteer:automations": { anyOf: ["opensteer_automation_create"] },
+  "opensteer:browser": { capability: "pages" },
+  "opensteer:computers": { anyOf: ["computer_list", "computer_use"] },
+  // Network devices are controlled through plugins the agent publishes as local servers.
+  "opensteer:devices": { anyOf: ["opensteer_plugin_publish"] },
+  "opensteer:skills": {},
+  "opensteer:memory": { capability: "personalContext" },
+  "opensteer:home-setup": { capability: "personalContext" },
+};
+
 export function isOpensteerPersonalContextSkill(name: string): boolean {
-  return name === "opensteer:memory" || name === "opensteer:home-setup";
+  const skill = OpensteerAgentSkillNameSchema.safeParse(name);
+  return skill.success && skillNeeds[skill.data].capability === "personalContext";
 }
 
-/** Offer skills with the context and driver capabilities they need. */
+/** Skills consume the Run's actual offer. They never interpret a grant. */
 export function opensteerAgentSkillsFor(options: {
   readonly personalContext?: boolean;
   readonly capabilities: RunToolCapabilities;
+  readonly tools: readonly string[];
+  readonly ui: boolean;
 }): readonly OpensteerAgentSkillName[] {
+  const available = {
+    personalContext: options.personalContext !== false,
+    pages: options.capabilities.pages,
+    ui: options.ui && options.tools.includes("opensteer_state"),
+  };
   return opensteerAgentSkillNames.filter((name) => {
-    if (isOpensteerPersonalContextSkill(name)) return options.personalContext !== false;
-    if (name === "opensteer:browser") return options.capabilities.pages;
-    if (name === "opensteer:computer-use") return options.capabilities.computerUse;
-    return true;
+    const { anyOf, capability } = skillNeeds[name];
+    return (
+      (!capability || available[capability]) &&
+      (!anyOf || anyOf.some((tool) => options.tools.includes(tool)))
+    );
   });
 }

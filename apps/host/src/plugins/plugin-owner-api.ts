@@ -5,6 +5,7 @@ import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
 import { ownerManagementResults, EngineWorkflowRunSchema } from "./engine-feature-schemas.js";
 import {
+  hiddenTarget,
   OpensteerError,
   type AgentGrant,
   type PluginAccountAccess,
@@ -81,8 +82,7 @@ type ConnectionCommand = Extract<PluginCommand, { type: "plugins.connection.set"
 const owner: PluginCaller = { caller: "personal", mode: "automatic" };
 /** The plugin's record and its served page changed: its open tabs and views reload. */
 const pageChange = (pluginId: string) => ({ pluginIds: [pluginId], viewPluginIds: [pluginId] });
-const notFound = () =>
-  new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+const notFound = () => hiddenTarget("That item is unavailable.", "not_found");
 
 type Service = Pick<
   PluginService,
@@ -429,7 +429,10 @@ export class PluginOwnerApi {
         : `${session.user.id}:${command.type}:${command.idempotencyKey}`;
     const existing = this.#recent.get(key);
     if (existing) return existing;
-    const run = () => this.#run(command, session.user.id, session.id, proposal);
+    const run = async () => {
+      const result = await this.#run(command, session.user.id, session.id, proposal);
+      return proposal ? pluginAgentReceipt(command, result) : result;
+    };
     // One change at a time per plugin; a new plugin's publish is alone under its own key.
     const queueKey =
       queuedForPerson.has(command.type) &&
@@ -448,7 +451,10 @@ export class PluginOwnerApi {
    * on; any other acts as the owner, its attempt recorded by the door under that admission.
    */
   async agentCommand(command: PluginCommand, authority: CommandAuthority) {
-    const run = () => this.#run(command, authority.caller.userId, null, undefined, authority);
+    const run = async () => {
+      const result = await this.#run(command, authority.caller.userId, null, undefined, authority);
+      return pluginAgentReceipt(command, result);
+    };
     const queueKey =
       ("pluginId" in command && command.pluginId) ||
       (command.type === "plugins.publish" &&
@@ -484,8 +490,7 @@ export class PluginOwnerApi {
     identity: CommandIdentity,
     widening: PluginBindingWidening,
   ) {
-    if (!this.#options.connections)
-      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    if (!this.#options.connections) throw hiddenTarget("That item is unavailable.", "not_found");
     await this.#options.connections.bindPlugin({
       userId,
       pluginId: command.pluginId,
@@ -979,3 +984,77 @@ const queuedForPerson: ReadonlySet<string> = new Set([
   "plugins.server.secrets.set",
   "plugins.remove",
 ]);
+
+/** Include only public selectors from the admitted command. Never copy a source, webhook URL or workflow input. */
+function pluginAgentReceipt(
+  command: PluginCommand,
+  result: PluginCommandResult,
+): PluginCommandResult {
+  const details = () => {
+    switch (command.type) {
+      case "plugins.install":
+        return result.type === command.type && result.result.status === "installed"
+          ? {
+              next: "Plugin installed. The person approves new account links separately. Check tool readiness in plugin_search.",
+            }
+          : {};
+      case "plugins.publish":
+        return {
+          next: "Version published. Check the active version and server state in opensteer_plugin_list. Publication does not open the page.",
+        };
+      case "plugins.version.activate":
+        return {
+          pluginId: command.pluginId,
+          version: command.version,
+          next: "Version activated. Check installation readiness in opensteer_plugin_list.",
+        };
+      case "plugins.remove":
+        return {
+          pluginId: command.pluginId,
+          next: "Removed from Home. Offline computers may retain data until they reconnect.",
+        };
+      case "plugins.server.start":
+      case "plugins.server.stop":
+        return {
+          pluginId: command.pluginId,
+          ...(command.deviceId ? { deviceId: command.deviceId } : {}),
+          desiredState: command.type === "plugins.server.start" ? "running" : "stopped",
+          next: "Check this installation’s state and lastError in opensteer_plugin_list.",
+        };
+      case "plugins.schedule.configure":
+        return {
+          pluginId: command.pluginId,
+          schedule: command.schedule,
+          enabled: command.enabled,
+          next: "Schedule updated. Check its next firing in plugin_resources.",
+        };
+      case "plugins.schedule.run":
+        return {
+          pluginId: command.pluginId,
+          scheduleId: command.scheduleId,
+          next: "Schedule run requested. Check run history in plugin_resources for completion.",
+        };
+      case "plugins.workflow.start":
+        return {
+          pluginId: command.pluginId,
+          workflow: command.workflow,
+          next: "Workflow start recorded. Check the runId in plugin_resources for completion.",
+        };
+      case "plugins.workflow.stop":
+        return {
+          pluginId: command.pluginId,
+          runId: command.runId,
+          next: "Stop requested. Check the run status in plugin_resources.",
+        };
+      case "plugins.webhook.remove":
+        return {
+          pluginId: command.pluginId,
+          webhookId: command.webhookId,
+          next: "Removal requested. Check plugin_resources for any remaining provider cleanup.",
+        };
+      default:
+        return {};
+    }
+  };
+  return { ...result, ...details() };
+}

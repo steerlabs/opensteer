@@ -193,9 +193,13 @@ export async function agentJourney(
     expect(refused.code).not.toBe(0);
     expect(refused.stderr).toContain("Tab not found");
   }
-  expect(report.accessAlreadyAvailable.error).toContain(
-    "This browser profile is already available. Open a page with tab_open and its profileId.",
-  );
+  expect(JSON.parse(report.accessAlreadyAvailable.error!)).toEqual({
+    error: {
+      code: "conflict",
+      message: "This browser profile is already available.",
+      next: "Open a page with tab_open and its profileId.",
+    },
+  });
   expect(report.signedIn).toMatchObject({
     stdout: expect.stringContaining("marketplace_session=signed-in"),
   });

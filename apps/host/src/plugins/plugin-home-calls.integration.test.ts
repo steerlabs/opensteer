@@ -5,7 +5,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AgentConnectionIdSchema, type AgentGrant } from "@opensteer/core";
+import { hiddenTargetMessage, AgentConnectionIdSchema, type AgentGrant } from "@opensteer/core";
 import { AgentConnectionStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { hostApiVersion, interfaceEpoch } from "@opensteer/deployment-authority";
@@ -57,7 +57,8 @@ const answer = async (call) => {
   try {
     return JSON.stringify({ value: await call() });
   } catch (error) {
-    return JSON.stringify({ failed: { tag: error._tag, code: error.code, message: error.message } });
+    return JSON.stringify({ failed: { tag: error._tag, code: error.code, message: error.message,
+      status: error.status, operationId: error.operationId, receipt: error.receipt } });
   }
 };
 const callHome = (ctx, { name, args, key }) =>
@@ -164,7 +165,11 @@ const stepFlow = workflow({ input: object({ title: string() }) }, async (ctx, { 
 const ownFlow = workflow({ input: object({ title: string() }) }, async (ctx) =>
   ctx.step.do("read", { retries: { limit: 0, delay: "1 second" } }, async (step) => {
     const result = await step.opensteer.tools.call("nestedWrite", {});
-    if (!JSON.stringify(result).includes("That item is unavailable.")) {
+    const nested = JSON.parse(result.value).value;
+    const refusal = JSON.parse(nested.value);
+    if (result.status !== "completed" || nested.status !== "completed" ||
+        refusal.failed?.code !== "not_found" || refusal.failed.message !== ${JSON.stringify(hiddenTargetMessage)} ||
+        ["status", "receipt", "operationId"].some(key => key in refusal || key in refusal.failed)) {
       throw new Error("Expected the workflow's nested query to refuse the mutation");
     }
     return "refused";
@@ -411,7 +416,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
       failed: {
         tag: "OpensteerCallFailed",
         code: "not_found",
-        message: "That item is unavailable.",
+        message: hiddenTargetMessage,
       },
     });
   });
@@ -577,7 +582,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
       failed: {
         tag: "OpensteerCallFailed",
         code: "not_found",
-        message: "That item is unavailable.",
+        message: hiddenTargetMessage,
       },
     });
     expect(await run("tools", {})).toEqual({ value: [] });
@@ -623,7 +628,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
       failed: {
         tag: "OpensteerCallFailed",
         code: "not_found",
-        message: "That item is unavailable.",
+        message: hiddenTargetMessage,
       },
     });
     expect(await tasksTitled("After plugin disconnect")).toEqual([]);
@@ -1023,17 +1028,22 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
 
   it("admits an agent's own-tool call from sandbox code by the called tool's effect", async () => {
     // A read grant reaches the plugin's read tool and not its write tool, which reads as absent.
-    const write = await callAs("read", "ownWrite");
-    expect(write).toContain('\\"code\\":\\"not_found\\"');
-    expect(write).toContain("That item is unavailable.");
-    // Under a read-write grant a write tool's call may write; a read tool's call still may not.
-    expect(await callAs("read-write", "ownWriteFromWrite")).not.toContain("failed");
+    const refusal = {
+      failed: { tag: "OpensteerCallFailed", code: "not_found", message: hiddenTargetMessage },
+    };
+    const readAs = async (access: "read" | "read-write", tool: string) => {
+      const reply = JSON.parse(await callAs(access, tool)) as { result: unknown };
+      return answered(reply.result);
+    };
     for (const access of ["read", "read-write"] as const) {
-      const nested = await callAs(access, "nestedWrite");
-      expect.soft(nested).toContain("not_found");
-      expect.soft(nested).toContain("That item is unavailable.");
+      expect(await readAs(access, "ownWrite")).toEqual(refusal);
+      const nested = (await readAs(access, "nestedWrite")) as {
+        value: { status: string; value: string };
+      };
+      expect(nested.value.status).toBe("completed");
+      expect(JSON.parse(nested.value.value)).toEqual(refusal);
     }
-    expect(await callAs("read-write", "ownWrite")).toContain('\\"code\\":\\"not_found\\"');
+    expect(await callAs("read-write", "ownWriteFromWrite")).not.toContain("failed");
   });
 
   it("keeps an agent's authority on own-tool calls from its schedules and workflow steps", async () => {

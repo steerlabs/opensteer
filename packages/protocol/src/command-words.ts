@@ -195,6 +195,16 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "trigger.secrets.set": "Change an automation's secrets",
 };
 
+/** Product words people use that are missing from the command names and titles. */
+export const commandAliases: Partial<Record<CommandType, string>> = {
+  "ui.activate": "apply preview review switch theme custom interface restore standard",
+  "ui.publish": "apply preview switch theme custom interface stage draft",
+  "settings.usageLimitRecovery.set": "auto-resume usage limit recovery reset",
+  "thread.limitRecovery.set": "auto-resume usage limit recovery reset",
+  "execution.preferences.remember": "default model default access mode",
+  "notification.preview.register": "notifications alerts",
+};
+
 /** The screen of each family that performs its commands, on the web, the Mac app and the phone. */
 const familyEditors: { readonly [F in CommandFamily]: CommandEditor } = {
   tasks: { screen: "task-settings" },

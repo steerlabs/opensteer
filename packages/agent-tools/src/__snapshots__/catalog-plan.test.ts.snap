@@ -49,6 +49,11 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "minLength": 1,
           "type": "string",
         },
+        "query": {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string",
+        },
         "type": {
           "maxLength": 100,
           "minLength": 1,
@@ -99,11 +104,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "minLength": 1,
           "type": "string",
         },
-        "taskId": {
-          "description": "Ignored. Kept so older prompts still work.",
-          "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
-        },
         "withdraw": {
           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
@@ -120,7 +120,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "See what is set up in Opensteer now, limited to what you may see. view: the foreground app during a live call. settings: owner name, model and access defaults, quietTaskDays, idleCompactionPolicy and taskGroups. ui: Home source revision and interface builds. connections: connected agents (other AI apps the person connected) and what each may use. devices: devices and what each allows. access: devices, apps, folders and plugin rules you may see. device-apps: app connections, grants, pending setup requests and enablement settings for plugins, apps and skills. chats: chat accounts/chats. engines: AI accounts, connections, sign-in methods and each connected computer’s drivers, sources, install and update status. Pass modelPage with harnessInstanceId and optional offset for native model IDs. sessions: signed-in devices and session IDs. browser-sources: paired Chrome sources and connectivity. remote-access: mode, reachability and current operation. requests: what waits for the person and the results of recent approvals and declines. activity: agent actions. problems: what is going wrong with this Home. Use connectionId for its activity and before for the next page. During a live call, view includes visible IDs, atSpeech and the current actions for show_to_person.",
+    "description": "See what is set up in Opensteer now, limited to what you may see. view: the foreground app during a live call. settings: owner name, model and access defaults, quietTaskDays, idleCompactionPolicy, usageLimitRecovery.autoResume and taskGroups[].id (task-list sections). ui: Home source revision and interface builds. connections: connected agents (other AI apps the person connected) and what each may use. devices: devices and what each allows. access: devices, apps, folders and plugin rules you may see. device-apps: app connections, grants, pending setup requests and enablement settings for plugins, apps and skills. chats: chat accounts/chats. engines: AI accounts, connections, sign-in methods and each connected computer’s drivers, sources, install and update status. Pass modelPage with harnessInstanceId and optional offset for native model IDs. sessions: signed-in devices and session IDs. browser-sources: paired Chrome sources and connectivity. remote-access: mode, reachability and current operation. requests: what waits for the person and the results of recent approvals and declines. activity: agent actions. problems: what is going wrong with this Home. Use connectionId for its activity and before for the next page. During a live call, view includes visible IDs, atSpeech and the current actions for show_to_person.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -513,31 +513,9 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           ],
           "type": "string",
         },
-        "operationId": {
-          "description": "Connected agents only.",
-          "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
-        },
-        "operationKey": {
-          "description": "Connected agents only.",
-          "maxLength": 200,
-          "minLength": 1,
-          "type": "string",
-        },
         "query": {
           "maxLength": 200,
           "minLength": 1,
-          "type": "string",
-        },
-        "reason": {
-          "description": "Connected agents only; shown if approval is asked.",
-          "maxLength": 2000,
-          "minLength": 1,
-          "type": "string",
-        },
-        "taskId": {
-          "description": "Ignored. Kept so older prompts still work.",
-          "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
       },
@@ -556,20 +534,9 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
-        "operationId": {
-          "description": "Connected agents only.",
-          "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
-        },
         "operationKey": {
-          "description": "Connected agents only.",
+          "description": "Identifies a repeated open command.",
           "maxLength": 200,
-          "minLength": 1,
-          "type": "string",
-        },
-        "reason": {
-          "description": "Connected agents only; shown if approval is asked.",
-          "maxLength": 2000,
           "minLength": 1,
           "type": "string",
         },
@@ -793,11 +760,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
             },
           ],
         },
-        "taskId": {
-          "description": "Ignored. Kept so older prompts still work.",
-          "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
-        },
       },
       "required": [
         "target",
@@ -817,20 +779,9 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
-        "operationId": {
-          "description": "Connected agents only.",
-          "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
-        },
         "operationKey": {
-          "description": "Connected agents only.",
+          "description": "Identifies a repeated close command.",
           "maxLength": 200,
-          "minLength": 1,
-          "type": "string",
-        },
-        "reason": {
-          "description": "Connected agents only; shown if approval is asked.",
-          "maxLength": 2000,
           "minLength": 1,
           "type": "string",
         },
@@ -844,11 +795,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "maxItems": 500,
           "minItems": 1,
           "type": "array",
-        },
-        "taskId": {
-          "description": "Ignored. Kept so older prompts still work.",
-          "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
         },
       },
       "required": [
@@ -1026,33 +972,9 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
-        "app": {
-          "description": "Connected agents only: the app's name or id (a Mac bundleId); omit for a phone screen.",
-          "maxLength": 240,
-          "minLength": 1,
-          "type": "string",
-        },
         "code": {
           "maxLength": 65536,
           "minLength": 1,
-          "type": "string",
-        },
-        "computerId": {
-          "anyOf": [
-            {
-              "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-              "type": "string",
-            },
-            {
-              "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-              "type": "string",
-            },
-          ],
-          "description": "Connected agents only: the computer or phone from computer_apps.",
-        },
-        "operationId": {
-          "description": "Connected agents only.",
-          "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "operationKey": {
@@ -1061,19 +983,10 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "minLength": 1,
           "type": "string",
         },
-        "readOnly": {
-          "description": "Allow observation, with no input or other changes.",
-          "type": "boolean",
-        },
         "reason": {
           "description": "Why this change is needed. Shown to the person during review.",
           "maxLength": 2000,
           "minLength": 1,
-          "type": "string",
-        },
-        "taskId": {
-          "description": "Ignored. Kept so older prompts still work.",
-          "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
       },
@@ -1107,7 +1020,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "computerId from this listing or computer_list; omit to list Macs and phone screens.",
+          "description": "Omit for an overview. Required for query, limit and cursor.",
         },
         "cursor": {
           "description": "nextCursor from the previous page.",
@@ -1115,13 +1028,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "limit": {
-          "default": 20,
+          "description": "Defaults to 20.",
           "maximum": 50,
           "minimum": 1,
           "type": "integer",
         },
         "query": {
-          "default": "",
           "description": "Filters a computer's installed apps.",
           "maxLength": 240,
           "type": "string",
@@ -1144,13 +1056,8 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "additionalProperties": false,
       "properties": {
         "code": {
-          "maxLength": 65536,
+          "maxLength": 18956,
           "minLength": 1,
-          "type": "string",
-        },
-        "operationId": {
-          "description": "Connected agents only.",
-          "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
         "operationKey": {
@@ -1174,11 +1081,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "minLength": 1,
           "type": "string",
         },
-        "taskId": {
-          "description": "Ignored. Kept so older prompts still work.",
-          "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
-        },
       },
       "required": [
         "code",
@@ -1197,11 +1099,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
-        "operationId": {
-          "description": "Connected agents only.",
-          "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
-        },
         "operationKey": {
           "description": "Connected agents only.",
           "maxLength": 200,
@@ -1221,11 +1118,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         "tabId": {
           "maxLength": 512,
           "minLength": 1,
-          "type": "string",
-        },
-        "taskId": {
-          "description": "Ignored. Kept so older prompts still work.",
-          "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
       },
@@ -1260,11 +1152,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
-        "operationId": {
-          "description": "Connected agents only.",
-          "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
-        },
         "operationKey": {
           "description": "Retry key; usually omit.",
           "maxLength": 128,
@@ -1286,11 +1173,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "description": "Tab showing the sign-in form; omit for a genuine app.",
           "maxLength": 512,
           "minLength": 1,
-          "type": "string",
-        },
-        "taskId": {
-          "description": "Ignored. Kept so older prompts still work.",
-          "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
       },
@@ -1355,11 +1237,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
-        "operationId": {
-          "description": "Connected agents only.",
-          "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
-        },
         "operationKey": {
           "description": "Retry key; usually omit.",
           "maxLength": 128,
@@ -1380,11 +1257,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         "tabId": {
           "maxLength": 512,
           "minLength": 1,
-          "type": "string",
-        },
-        "taskId": {
-          "description": "Ignored. Kept so older prompts still work.",
-          "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
       },
@@ -1842,26 +1714,16 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
             },
           ],
         },
-        "operationId": {
-          "description": "Connected agents only.",
-          "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
-        },
         "operationKey": {
-          "description": "Connected agents only.",
+          "description": "Identifies a repeated call or access request.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string",
         },
         "reason": {
-          "description": "Connected agents only; shown if approval is asked.",
+          "description": "Shown to the person if access is requested.",
           "maxLength": 2000,
           "minLength": 1,
-          "type": "string",
-        },
-        "taskId": {
-          "description": "Ignored. Kept so older prompts still work.",
-          "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
       },
@@ -1889,33 +1751,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "minLength": 1,
           "type": "string",
         },
-        "namespace": {
-          "maxLength": 256,
-          "minLength": 1,
-          "type": "string",
-        },
-        "operationId": {
-          "description": "Connected agents only.",
-          "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
-        },
-        "operationKey": {
-          "description": "Connected agents only.",
-          "maxLength": 200,
-          "minLength": 1,
-          "type": "string",
-        },
-        "reason": {
-          "description": "Connected agents only; shown if approval is asked.",
-          "maxLength": 2000,
-          "minLength": 1,
-          "type": "string",
-        },
-        "taskId": {
-          "description": "Ignored. Kept so older prompts still work.",
-          "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
-        },
       },
       "required": [
         "code",
@@ -1939,28 +1774,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         "executionId": {
           "maxLength": 256,
           "minLength": 1,
-          "type": "string",
-        },
-        "operationId": {
-          "description": "Connected agents only.",
-          "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
-        },
-        "operationKey": {
-          "description": "Connected agents only.",
-          "maxLength": 200,
-          "minLength": 1,
-          "type": "string",
-        },
-        "reason": {
-          "description": "Connected agents only; shown if approval is asked.",
-          "maxLength": 2000,
-          "minLength": 1,
-          "type": "string",
-        },
-        "taskId": {
-          "description": "Ignored. Kept so older prompts still work.",
-          "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
       },
@@ -2761,6 +2574,18 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
+        "deviceId": {
+          "anyOf": [
+            {
+              "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string",
+            },
+            {
+              "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string",
+            },
+          ],
+        },
         "pluginId": {
           "maxLength": 256,
           "minLength": 1,
@@ -2785,6 +2610,18 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
+        "deviceId": {
+          "anyOf": [
+            {
+              "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string",
+            },
+            {
+              "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string",
+            },
+          ],
+        },
         "pluginId": {
           "maxLength": 256,
           "minLength": 1,
@@ -3314,12 +3151,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         "maxCharsPerItem": {
           "default": 20000,
           "maximum": 50000,
-          "minimum": 1,
-          "type": "integer",
-        },
-        "runLimit": {
-          "default": 10,
-          "maximum": 50,
           "minimum": 1,
           "type": "integer",
         },
@@ -3866,11 +3697,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "minLength": 1,
           "type": "string",
         },
-        "operationId": {
-          "description": "Connected agents only.",
-          "pattern": "^aop_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
-        },
         "operationKey": {
           "description": "Retry key; usually omit.",
           "maxLength": 128,
@@ -3927,11 +3753,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "maxItems": 4,
           "minItems": 1,
           "type": "array",
-        },
-        "taskId": {
-          "description": "Ignored. Kept so older prompts still work.",
-          "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "type": "string",
         },
         "title": {
           "description": "The decision in one short line, as Needs you and the notification show it.",

@@ -22,7 +22,7 @@ class CliExitError extends Error {
   }
 }
 
-const PROVABLY_NO_EFFECT_CODES = new Set([
+const REFUSAL_CODES = new Set([
   "access_denied",
   "bad_request",
   "declined_by_person",
@@ -73,10 +73,9 @@ function isOutcomeUnknownText(text) {
 }
 
 /**
- * Exit 2 means provably nothing happened (AA4). Every other tool failure exits 3 so scripts
- * never blindly retry a partial or uncertain write.
+ * Exit 2 classifies the refusal. A program or batch may already have performed earlier actions.
  */
-function isProvablyNoEffectToolError(result, serialized) {
+function isRefusal(result, serialized) {
   if (
     isOutcomeUnknownPayload(result?.structuredContent) ||
     isOutcomeUnknownPayload(result) ||
@@ -92,7 +91,7 @@ function isProvablyNoEffectToolError(result, serialized) {
       code = null;
     }
   }
-  return code !== null && PROVABLY_NO_EFFECT_CODES.has(code);
+  return code !== null && REFUSAL_CODES.has(code);
 }
 
 function usage() {
@@ -104,11 +103,12 @@ function usage() {
       "",
       "Calls Opensteer tools through OPENSTEER_MCP_URL and OPENSTEER_MCP_TOKEN.",
       "",
+      "Check status, error, performed and individual results before retrying.",
       "Exit codes:",
-      "  0  Done",
+      "  0  Result returned, including pending or partial results",
       "  1  Usage or local error (nothing was sent)",
-      "  2  Refused before running (provably nothing happened)",
-      "  3  Outcome unknown (effect may have happened; check before retrying)",
+      "  2  Request refused. Earlier actions may have run.",
+      "  3  Failed or outcome unknown. Check effects before retrying.",
     ].join("\n") + "\n",
   );
 }
@@ -321,15 +321,15 @@ async function main() {
       if (response.body?.error) {
         const rpcCode = response.body.error.code;
         const payloadCode = errorCodeFromPayload(response.body.error);
-        const provablyNoEffect =
+        const refused =
           !isOutcomeUnknownPayload(response.body.error) &&
           !isOutcomeUnknownText(response.body.error.message) &&
           (rpcCode === -32601 ||
             rpcCode === -32602 ||
-            (payloadCode !== null && PROVABLY_NO_EFFECT_CODES.has(payloadCode)));
+            (payloadCode !== null && REFUSAL_CODES.has(payloadCode)));
         throw new CliExitError(
           response.body.error.message || `Tool ${name} failed`,
-          provablyNoEffect ? EXIT_REFUSED : EXIT_UNKNOWN,
+          refused ? EXIT_REFUSED : EXIT_UNKNOWN,
         );
       }
       return response.body?.result ?? {};
@@ -346,7 +346,7 @@ async function main() {
     const serialized = typeof output === "string" ? output : JSON.stringify(output, null, 2);
     if (result.isError) {
       process.stderr.write(`${serialized}\n`);
-      process.exit(isProvablyNoEffectToolError(result, serialized) ? EXIT_REFUSED : EXIT_UNKNOWN);
+      process.exit(isRefusal(result, serialized) ? EXIT_REFUSED : EXIT_UNKNOWN);
     }
     process.stdout.write(`${serialized}\n`);
     return;

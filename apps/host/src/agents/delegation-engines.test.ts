@@ -2,7 +2,7 @@ import { AiAccountListInputSchema } from "@opensteer/agent-tools/tools";
 import { createId, HarnessIdSchema } from "@opensteer/core";
 import { HarnessInstanceCatalogSchema } from "@opensteer/protocol";
 import { agentTools } from "@opensteer/agent-tools";
-import type { HarnessInstanceRecord } from "@opensteer/database";
+import type { HarnessInstanceRecord, PersonalEnvironmentRecord } from "@opensteer/database";
 import { describe, expect, it, vi } from "vitest";
 import { aiAccountDiscovery } from "../mcp/ai-accounts.js";
 import { delegationEngines } from "./delegation-placement.js";
@@ -60,6 +60,32 @@ describe("AI account model discovery", () => {
     }));
     return { accounts, catalogs, store: { listHarnessCatalogs: vi.fn(async () => catalogs) } };
   }
+  it("names the active self device, never the Runner, and identifies a model cursor", async () => {
+    const f = fixture();
+    const runnerId = createId("runner");
+    const deviceId = createId("device");
+    const discover = (active: typeof deviceId | null) =>
+      aiAccountDiscovery({
+        store: {
+          ...f.store,
+          listAgentHarnessInstancesForUser: async () => f.accounts,
+          listEnvironmentsForUser: async () => [
+            { id: environmentId, runnerId } as PersonalEnvironmentRecord,
+          ],
+          getSelfDeviceId: async (id) => (id === runnerId ? active : null),
+        },
+        userId: createId("user"),
+        input: { aiAccountId: f.accounts[0]!.id },
+        connected: () => true,
+        canRun: () => true,
+      });
+    expect(await discover(deviceId)).toMatchObject({
+      accounts: [{ computerId: deviceId }],
+      nextCursor: expect.any(String),
+      cursorKind: "models",
+    });
+    expect((await discover(null)).accounts[0]).not.toHaveProperty("computerId");
+  });
   it("does not recommend a locally ready account that the provider refused", async () => {
     const f = fixture();
     const discovery = await delegationEngines(
@@ -94,7 +120,7 @@ describe("AI account model discovery", () => {
           {
             ...account,
             aiAccountId: id,
-            computerId: createId("runner"),
+            computerId: createId("device"),
             engine: driverKind,
             isDefault: false,
           },
@@ -169,6 +195,7 @@ describe("AI account model discovery", () => {
           listAgentHarnessInstancesForUser: unread,
           listHarnessCatalogs: unread,
           listEnvironmentsForUser: unread,
+          getSelfDeviceId: unread,
         },
         userId: createId("user"),
         input: AiAccountListInputSchema.parse({ cursor: firstPages[0]!.modelsNextCursor }),

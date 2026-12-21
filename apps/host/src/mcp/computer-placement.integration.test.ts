@@ -74,11 +74,15 @@ const homeHeartbeat: RunnerMachineFacts = {
   power: { source: "ac" },
 };
 const homeLive: LiveMachineFacts = { ...homeHeartbeat, runningTasks: 1 };
-/** A connection's one not-found answer from a task tool: a missing task's (rule 5). */
+/** A connection and its Runs get the same answer for every concealed target. */
 const connectionNotFound = {
-  error: { code: "not_found", message: "Task is unavailable", next: null },
+  error: {
+    code: "not_found",
+    message: "That item doesn't exist or isn't shared with you.",
+    next: null,
+  },
 };
-/** A Run's answer for any computer its lineage may not start work on. */
+/** A personal Run's answer for a computer it may not use. */
 const computerUnavailable = {
   error: { code: "not_found", message: "That computer is not available", next: null },
 };
@@ -729,13 +733,11 @@ describeStore("computerId placement and live facts", (it) => {
       name: "opensteer_task_create",
       arguments: { computerId: unknown, message: "Nowhere" },
     });
-    expect(runUnknown.structuredContent).toEqual(computerUnavailable);
+    expect(runUnknown.structuredContent).toEqual(connectionNotFound);
     expect(connectionUnknown.structuredContent).toEqual(connectionNotFound);
     for (const [label, result] of Object.entries(refusals)) {
       expect(result.isError, label).toBe(true);
-      expect(result.structuredContent, label).toEqual(
-        label.startsWith("run") ? computerUnavailable : connectionNotFound,
-      );
+      expect(result.structuredContent, label).toEqual(connectionNotFound);
     }
     // The Home computer still needs only Tasks.
     connected = true;
@@ -957,15 +959,21 @@ describeStore("computerId placement and live facts", (it) => {
         .where("id", "=", laptop.deviceId)
         .execute();
     await laptopSwitch(true);
-    expect(await laptopRow()).toMatchObject({ live: laptopLive, access: { apps: "enabled" } });
+    expect(await laptopRow()).toMatchObject({
+      live: laptopLive,
+      visibility: "limited",
+      agentsMayUse: true,
+    });
     await laptopSwitch(false);
     const off = await laptopRow();
     expect(off).toMatchObject({
       name: "Laptop",
       canRunTasks: false,
-      access: { apps: "disabled" },
+      visibility: "limited",
+      agentsMayUse: false,
     });
     expect(off).not.toHaveProperty("live");
+    expect(off).not.toHaveProperty("access");
     machinesListPayload.machines[1]!.access = { policy: { apps: true, use: false } as never };
     const offState = await commandTools.opensteer_state({
       caller: laptopGrant,

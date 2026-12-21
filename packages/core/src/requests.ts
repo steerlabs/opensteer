@@ -893,14 +893,32 @@ export function commandAgentStatus(request: {
 }
 export type CommandRequestOutcome = z.infer<typeof commandRequestOutcomeSchema>;
 
-// A grant-bound agent can name the plugin it just installed in a grant
-// request, and distinguish an engine installation starting from finishing.
-// Project only those facts, never the computer's instructions or diagnostics.
+// A publish receipt can identify the build without disclosing review, task or author details.
+const sharedBuild = z.object({
+  buildId: z
+    .string()
+    .regex(/^uib_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u),
+  platform: z.enum(["web", "mobile"]),
+});
+
+// Share only the facts the proposer needs, never instructions or diagnostics.
 const sharedCommandResults = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("ui.publish"),
+    build: z.union([sharedBuild.extend({ draft: z.boolean() }), sharedBuild]),
+  }),
   z.object({
     type: z.literal("plugins.install"),
     result: z.object({ status: z.literal("installed"), pluginId: z.string().min(1).max(200) }),
   }),
+  // The version an approved publish or server install made, so the proposer can verify it.
+  z.object({
+    type: z.literal("plugins.publish"),
+    pluginId: z.string().min(1).max(200),
+    version: z.number().int().positive(),
+  }),
+  z.object({ type: z.literal("plugins.server.install"), version: z.number().int().positive() }),
+  z.object({ type: z.literal("plugins.share.revoke"), revoked: z.number().int().min(0) }),
   z.object({
     type: z.literal("harness.install"),
     install: z.object({ status: z.literal("installing") }),

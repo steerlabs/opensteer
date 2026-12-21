@@ -103,7 +103,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
 
   /** The phone's row in the catalog's `phones` block, as a model reads it. */
   async function phoneRow(gateway: Gateway) {
-    const search = json(await gateway.call("computer_apps", { query: "Android phone" }));
+    const search = json(await gateway.call("computer_apps", {}));
     return search as {
       readonly phones: readonly Record<string, unknown>[];
     };
@@ -559,7 +559,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     // The inventory's one read of each device's policy, with its switches (deviceComputerUseFacts
     // since the Mac-app listing took its Apps switch from it).
     const policy = vi.spyOn(world.persistence, "deviceComputerUseFacts");
-    await gateway.call("computer_apps", { query: "Computer use" });
+    await gateway.call("computer_apps", {});
     expect(inventory).toHaveBeenCalledTimes(1);
     expect(policy).toHaveBeenCalledTimes(1);
     expect(policy).toHaveBeenCalledWith({
@@ -624,7 +624,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
         fakePhone.state = state;
         await fakePhone.attach();
       }
-      json(await gateway.call("computer_apps", { query: "Android phone" }));
+      json(await gateway.call("computer_apps", {}));
       expect((await phoneRow(gateway)).phones[0]).toMatchObject({
         blocked: {
           code:
@@ -1118,7 +1118,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     release();
     fakePhone.gate = null;
 
-    const offline = json(await gateway.call("computer_apps", { query: "Android phone" }));
+    const offline = json(await gateway.call("computer_apps", {}));
     const blocked = offline.phones[0].blocked;
     expect(await phoneCode(gateway, "await p.observe()")).toMatchObject({
       isError: true,

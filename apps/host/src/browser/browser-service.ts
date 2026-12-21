@@ -143,6 +143,8 @@ import type { AdministrationCommandIdentity } from "@opensteer/database";
 import { RunPlaceRecorder } from "../agents/run-place-recorder.js";
 import { type BrowserCookie } from "@opensteer/browser-profile/cookies";
 import {
+  hiddenTarget,
+  BrowserRequestOutcomeSchema,
   isExtensionUrl,
   normalizePageOpenUrl,
   OpensteerError,
@@ -2820,7 +2822,7 @@ export class BrowserService {
   ): Promise<BrowserSessionRecord> {
     const record = await this.#repository.getBrowserSessionForOwner(sessionId, ownerId);
     if (!record || this.#ended(record))
-      throw new OpensteerError({ code: "not_found", message: "Browser session not found." });
+      throw hiddenTarget("Browser session not found.", "not_found");
     return record;
   }
 
@@ -2860,7 +2862,7 @@ export class BrowserService {
     }
     if ("tabId" in input) return { favicon: null };
     if (!(await this.#repository.getBrowserSessionForOwner(input.sessionId, ownerId)))
-      throw new OpensteerError({ code: "not_found", message: "Browser session not found." });
+      throw hiddenTarget("Browser session not found.", "not_found");
     const broker = this.#brokers.get(input.sessionId);
     return {
       favicon: (broker?.live ? broker.icon(input.iconRef) : null) ?? null,
@@ -3073,7 +3075,7 @@ export class BrowserService {
         : null;
     if (profileId && !profile)
       throw grant
-        ? new OpensteerError({ code: "not_found", message: "Browser profile not found." })
+        ? hiddenTarget("Browser profile not found.", "not_found")
         : this.#tabOpenRefusal(
             "browser-profile-unavailable",
             "That browser profile is unavailable. Choose a profile.",
@@ -3420,7 +3422,7 @@ export class BrowserService {
     },
   ) {
     if (!(await this.#repository.getBrowserProfile(input.profileId, ownerId)))
-      throw new OpensteerError({ code: "not_found", message: "Browser profile not found" });
+      throw hiddenTarget("Browser profile not found", "not_found");
     if (!this.#history) throw new Error("Browser history store unavailable");
     const changed = await this.#historyOperation(input.profileId, () =>
       input.url === undefined
@@ -5384,7 +5386,7 @@ export class BrowserService {
         : profiles.filter((profile) => profile.name.toLowerCase() === name.toLowerCase());
       if (matches.length !== 1)
         throw grant && !matches.length
-          ? new OpensteerError({ code: "not_found", message: "Browser profile not found." })
+          ? hiddenTarget("Browser profile not found.", "not_found")
           : new OpensteerError({
               code: "bad_request",
               message: matches.length
@@ -5776,7 +5778,7 @@ export class BrowserService {
           : await this.#repository.getBrowserProfile(target.profileId, ownerId)
         : null;
     if ("profileId" in target && !profile)
-      throw new OpensteerError({ code: "not_found", message: "Browser profile not found." });
+      throw hiddenTarget("Browser profile not found.", "not_found");
     if (actor.kind === "browser-binding") actor.signal?.throwIfAborted();
     try {
       const opened = await this.openTab(
@@ -6647,14 +6649,11 @@ export class BrowserService {
         input.ownerId,
       );
       if (!record || this.#ended(record)) {
-        throw new OpensteerError({ code: "not_found", message: "Browser tab unavailable." });
+        throw hiddenTarget("Browser tab unavailable.", "not_found");
       }
       const accessGeneration = this.#runnerAccessGeneration.get(record.runnerId) ?? 0;
       if (!(await this.agentMayAccessSession(input, record))) {
-        throw new OpensteerError({
-          code: "forbidden",
-          message: "That tab is not available to this task.",
-        });
+        throw hiddenTarget("That tab is not available to this task.", "forbidden");
       }
       const pool = this.#pool(record.runnerId);
       if (pool) await this.#requireAgentAccess(record.runnerId, this.#repository.database);
@@ -6784,10 +6783,7 @@ export class BrowserService {
     const record = await this.#repository.getBrowserSessionForOwner(input.sessionId, input.ownerId);
     if (!record || this.#ended(record)) return null;
     if (!(await this.agentMayAccessSession(input, record))) {
-      throw new OpensteerError({
-        code: "forbidden",
-        message: "That tab is not available to this task.",
-      });
+      throw hiddenTarget("That tab is not available to this task.", "forbidden");
     }
     if (this.hosted?.catalog.sessionId === record.id) {
       // This attachment ends without stopping the Run, its paired computer,
@@ -9125,10 +9121,7 @@ export class BrowserService {
                               await tabReadAuthority(actor, tx)
                             )(row, "read-write"))
                           )
-                            throw new OpensteerError({
-                              code: "not_found",
-                              message: "Tab not found.",
-                            });
+                            throw hiddenTarget("Tab not found.", "not_found");
                           if (row.profileId === null) closedGuest = true;
                         },
                         (row) =>
@@ -9195,7 +9188,12 @@ export class BrowserService {
     originatingWatchActivationId?: import("@opensteer/core").TriggerWatchActivationId;
     suggestion: BrowserAccessSuggestion;
     threadId: ThreadId;
-  }): Promise<RequestCreationResult & { kind: "browser.access" }> {
+  }): Promise<
+    RequestCreationResult & {
+      kind: "browser.access";
+      profile?: { id: BrowserProfileId; name: string };
+    }
+  > {
     const origin =
       input.runId !== undefined
         ? ({ originatingRunId: input.runId } as const)
@@ -9212,8 +9210,8 @@ export class BrowserService {
     )
       throw new OpensteerError({
         code: "conflict",
-        message:
-          "This browser profile is already available. Open a page with tab_open and its profileId.",
+        message: "This browser profile is already available.",
+        next: "Open a page with tab_open and its profileId.",
       });
     const created = await this.#repository.requests.create({
       callId: input.callId,
@@ -9231,8 +9229,14 @@ export class BrowserService {
       requestedBy: input.ownerId,
       requiredActor: "requester",
     });
+    const response = created.request.response;
+    const approved =
+      created.request.status === "fulfilled" && response?.kind === "external"
+        ? BrowserRequestOutcomeSchema.safeParse(response.value).data
+        : undefined;
     return {
       kind: "browser.access",
+      ...approved,
       replayed: created.replayed,
       requestId: created.request.id,
       status: created.request.status,
@@ -9287,10 +9291,7 @@ export class BrowserService {
         record,
       ))
     ) {
-      throw new OpensteerError({
-        code: "forbidden",
-        message: "That tab is not available to this task.",
-      });
+      throw hiddenTarget("That tab is not available to this task.", "forbidden");
     }
     const profile =
       record.profileId === null
@@ -9880,7 +9881,7 @@ export class BrowserService {
     try {
       let persisted = await this.#repository.getBrowserSessionForOwner(sessionId, ownerId);
       if (!persisted) {
-        throw new OpensteerError({ code: "not_found", message: "Browser session not found." });
+        throw hiddenTarget("Browser session not found.", "not_found");
       }
       const pool = this.#pool(persisted.runnerId);
       if (pool && !this.#ended(persisted)) {
@@ -9893,7 +9894,7 @@ export class BrowserService {
         );
         persisted = await this.#repository.getBrowserSessionForOwner(sessionId, ownerId);
         if (!persisted || !peer.isOpen())
-          throw new OpensteerError({ code: "not_found", message: "Browser session not found." });
+          throw hiddenTarget("Browser session not found.", "not_found");
       }
       const broker = this.#brokers.get(sessionId);
       if (!broker || this.#ended(persisted)) {
@@ -10151,7 +10152,7 @@ export class BrowserService {
     return this.#serialize(async () => {
       const persisted = await this.#repository.getBrowserSessionForOwner(sessionId, ownerId);
       if (!persisted) {
-        throw new OpensteerError({ code: "not_found", message: "Browser session not found." });
+        throw hiddenTarget("Browser session not found.", "not_found");
       }
       for (const waiter of this.#poolWaiters.get(sessionId) ?? [])
         waiter.abort(
@@ -10277,7 +10278,7 @@ export class BrowserService {
    */
   async dismissUnconfirmedSession(ownerId: UserId, sessionId: BrowserSessionId): Promise<void> {
     if (!(this.#repository instanceof OpensteerStore))
-      throw new OpensteerError({ code: "not_found", message: "Browser session not found." });
+      throw hiddenTarget("Browser session not found.", "not_found");
     await dismissBrowserPoolUnconfirmedSession(this.#repository.database, {
       ownerId,
       sessionId,
@@ -10460,7 +10461,7 @@ export class BrowserService {
       ? await this.#repository.getStoredBrowserProfile(input.profileId, input.ownerId)
       : null;
     if (input.profileId && !profile) {
-      throw new OpensteerError({ code: "not_found", message: "Browser profile not found." });
+      throw hiddenTarget("Browser profile not found.", "not_found");
     }
     if (profile && !this.#localProfiles)
       throw unavailable("Native browser profile storage is unavailable.");
@@ -11340,12 +11341,11 @@ export class BrowserService {
             );
       if (grant && (!target || !agentGrantAllows(grant, target, "read-write"))) {
         if (isAgentWorkBinding(input.agentBindingId))
-          throw new OpensteerError({ code: "not_found", message: "Tab not found." });
-        throw new OpensteerError({
-          code: "forbidden",
-          message:
-            "This browser profile is not one this connected agent may use. The person can change what it may use under Connected agents.",
-        });
+          throw hiddenTarget("Tab not found.", "not_found");
+        throw hiddenTarget(
+          "That browser profile is unavailable to this connected agent.",
+          "forbidden",
+        );
       }
       if (authority.execution.agentConnection && record.profileId === null)
         throw new OpensteerError({
@@ -11490,12 +11490,17 @@ export class BrowserService {
           : // It may read the grant itself: browser profiles, no device and no approval.
             !grant.resources.some((resource) => resource.kind === "browser-profile"))
       ) {
-        if (isAgentWorkBinding(input.agentBindingId) && profiles.length)
-          throw new OpensteerError({ code: "not_found", message: "Tab not found." });
+        if (profiles.length) {
+          if (isAgentWorkBinding(input.agentBindingId))
+            throw hiddenTarget("Tab not found.", "not_found");
+          throw hiddenTarget(
+            "That browser profile is unavailable to this connected agent.",
+            "forbidden",
+          );
+        }
         throw new OpensteerError({
           code: "forbidden",
-          message:
-            "This browser profile is not one this connected agent may use. The person can change what it may use under Connected agents.",
+          message: "No browser profile is shared with this connected agent.",
         });
       }
       if (authority.execution.agentConnection && profiles.includes(null))
@@ -11516,12 +11521,7 @@ export class BrowserService {
         ).map((record) => record.id),
       );
       if (records.some((record) => !owned.has(record.id)))
-        throw new OpensteerError({
-          code: "forbidden",
-          message: isAgentWorkBinding(input.agentBindingId)
-            ? "This tab is unavailable to this task. Use discover to find an open tab and pass its tabId."
-            : "This tab is unavailable to this task. Use tab_list to find an open page tab.",
-        });
+        throw hiddenTarget("This tab is unavailable to this task.", "forbidden");
       await Promise.all(
         [...new Set(records.map((record) => record.runnerId))].map((runnerId) =>
           this.#requireAgentAccess(runnerId, repository.database),
@@ -12004,7 +12004,7 @@ export class BrowserService {
         ? null
         : await this.#repository.getBrowserProfile(record.profileId, input.ownerId);
     if (record.profileId !== null && !profile) {
-      throw new OpensteerError({ code: "not_found", message: "Browser profile not found." });
+      throw hiddenTarget("Browser profile not found.", "not_found");
     }
     return {
       ...publicSession(record),

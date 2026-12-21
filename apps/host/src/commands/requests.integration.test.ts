@@ -446,14 +446,15 @@ describeStore("command Requests at the Home", (it) => {
       const refusal = (target: Parameters<AccessAsk["ask"]>[1]) =>
         access.ask(selected, target, { callKey: randomUUID() }).then(
           () => null,
-          (error: { blocked?: unknown }) => error.blocked,
+          (error: OpensteerError) => ({ ...error, message: error.message }),
         );
       for (const [absent, ungiven] of [
         [missing[0], [other, unseen]],
         [missing[1], [contacts]],
       ] as const) {
         const answer = await refusal(absent);
-        expect(answer).toMatchObject({ code: "not_found" });
+        expect(answer).toMatchObject({ code: "not_found", reason: "target-unavailable" });
+        expect(answer?.details).toBeUndefined();
         expect(answer).not.toHaveProperty("access");
         for (const target of ungiven)
           expect(await refusal(target), JSON.stringify({ rule, target })).toEqual(answer);
@@ -1636,7 +1637,7 @@ describeStore("command Requests at the Home", (it) => {
     expect(ran).toEqual([]);
   });
 
-  it("is never an agent's to approve: to any agent the approval reads as a command that does not exist", async ({
+  it("reserves approval for the person and explains that policy to every agent", async ({
     storeFixture,
   }) => {
     const { f, store, ran, run, door, rename } = await setup(storeFixture);
@@ -1663,8 +1664,11 @@ describeStore("command Requests at the Home", (it) => {
       { type: "no.such.command", idempotencyKey: randomUUID() } as unknown as HostApiCommand,
       door(run),
     ).catch(said);
-    expect(approving).toBe(nothing);
-    expect(JSON.parse(approving as string)).toMatchObject({ code: "not_found" });
+    expect(approving).not.toBe(nothing);
+    expect(JSON.parse(approving as string)).toMatchObject({
+      code: "forbidden",
+      reason: "person-only",
+    });
     // The same for a connected agent with everything, one with a selected grant, and an
     // automation; each is live, as a command it does hold shows.
     const connections = new AgentConnectionStore(storeFixture.database);
@@ -1762,8 +1766,11 @@ describeStore("command Requests at the Home", (it) => {
         { type: "no.such.command", idempotencyKey: randomUUID() } as unknown as HostApiCommand,
         door(caller),
       ).catch(said);
-      expect(sent, name).toBe(unknown);
-      expect(JSON.parse(sent as string), name).toMatchObject({ code: "not_found" });
+      expect(sent, name).not.toBe(unknown);
+      expect(JSON.parse(sent as string), name).toMatchObject({
+        code: "forbidden",
+        reason: "person-only",
+      });
       // It is live: a command it holds is not read as missing.
       const holds = await dispatchCommand(caller, held, door(caller)).catch(said);
       expect(typeof holds === "string" ? JSON.parse(holds) : holds, name).not.toMatchObject({
@@ -2193,7 +2200,8 @@ describeStore("command Requests at the Home", (it) => {
       });
       const entry = door(run);
       await expect(dispatchCommand(run, command, entry)).rejects.toMatchObject({
-        code: "not_found",
+        code: "forbidden",
+        reason: "person-only",
       });
       // Start at the proposal writer to simulate a request saved under the
       // older admission rule. The current rule must be checked again on tap.
@@ -2649,13 +2657,17 @@ describeStore("command Requests at the Home", (it) => {
     if (first.status !== "pending") throw new Error("Expected interface review");
     const id = RequestIdSchema.parse(first.requestId);
     expect(await store.requests.get(id)).toMatchObject({
+      presentation: { kind: "form", fields: [{ prompt: "Continue in Opensteer, or decline." }] },
       command: {
         secretPaths: ["confirmation"],
         editor: { screen: "general-settings" },
         gives: expect.stringContaining("your Opensteer session"),
       },
     });
-    await expect(approve(id, {})).rejects.toMatchObject({ reason: "command-needs-person-screen" });
+    await expect(approve(id, {})).rejects.toMatchObject({
+      reason: "command-needs-person-screen",
+      message: "Complete this on its own screen in Opensteer.",
+    });
     await service.actions.observeInterfaces();
     expect((await store.requests.get(id))?.status).toBe("pending");
     web.active = two;
@@ -3158,6 +3170,10 @@ describeStore("command Requests at the Home", (it) => {
       identityHash,
       target: { ...target, expectedGeneration: phone.generation },
     };
+    const legacy = storedProposal({ type, command: attach });
+    expect(legacy).toMatchObject({ type, target });
+    expect(legacy).not.toHaveProperty("target.expectedGeneration");
+    expect(attach.target.expectedGeneration).toBe(phone.generation);
     const personDoor = {
       registry: {
         ...registry,

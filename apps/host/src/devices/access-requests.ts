@@ -13,6 +13,7 @@ import type {
   PreparedIntegrationInstallFulfillment,
 } from "@opensteer/database";
 import {
+  hiddenTarget,
   OpensteerError,
   refused,
   RequestResponseSchema,
@@ -137,7 +138,7 @@ export class AccessRequests {
       (await this.#store.getConnectionKind({ connectionId, ownerUserId: input.resolvedBy })) !==
         "computer"
     )
-      throw new OpensteerError({ code: "forbidden", message: "That computer is unavailable" });
+      throw hiddenTarget("That computer is unavailable");
     const resolved = connectionId
       ? await this.#devices.withConnectionAdmission(connectionId, input.resolvedBy, resolve)
       : await resolve();
@@ -160,7 +161,7 @@ export class AccessRequests {
       ({ id }) => id === approvalManifest.definition.id,
     );
     if (!definition || !isComputerAppDefinition(definition))
-      throw new OpensteerError({ code: "not_found", message: "That device app is not available" });
+      throw hiddenTarget("That device app is not available", "not_found");
     if (integrationDefinitionDigest(definition) !== approvalManifest.digest)
       throw new OpensteerError({
         code: "conflict",

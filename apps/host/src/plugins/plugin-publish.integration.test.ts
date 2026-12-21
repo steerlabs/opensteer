@@ -1,3 +1,4 @@
+import { hiddenTargetMessage } from "@opensteer/core";
 import { randomUUID } from "node:crypto";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -417,7 +418,7 @@ it("makes a new plugin for a name another plugin has, and never refuses by a plu
   const taken = await publishAs(agent, "Notes", { sandbox: "plain" }, "taken");
   const free = await publishAs(agent, "A name nothing has", { sandbox: "plain" }, "free");
   expect(taken.structuredContent).toEqual({
-    error: { code: "not_found", message: "That item is unavailable.", next: null },
+    error: { code: "not_found", message: hiddenTargetMessage, next: null },
   });
   expect(free).toEqual(taken);
 
@@ -554,7 +555,7 @@ it("keeps the earlier version when the sandbox does not build after the server s
 
 it.for([
   // The refusal anything outside a grant gets.
-  ["lost its grant", { code: "not_found", message: "That item is unavailable.", next: null }],
+  ["lost its grant", { code: "not_found", message: hiddenTargetMessage, next: null }],
   // What an agent is told when its own access changed under a change it asked for.
   [
     "was moved off full access",
@@ -977,7 +978,7 @@ it("lets a connection granted only the computer use a plugin's server tools, and
     result: { execution: { ok: true, value: { ok: true, value } } },
   });
   const notFound = {
-    error: { code: "not_found", message: "That item is unavailable.", next: null },
+    error: { code: "not_found", message: hiddenTargetMessage, next: null },
   };
 
   // The whole Home: the sandbox's tool and its document beside the server's tools.
@@ -999,18 +1000,26 @@ it("lets a connection granted only the computer use a plugin's server tools, and
   expect(await call(onDevice, "ping")).toMatchObject(answered("from the real Runner"));
   expect(await call(onDevice, "count")).toEqual(notFound);
   expect(await call(onDevice, "a-tool-it-never-had")).toEqual(notFound);
-  expect(
-    (
-      await onDevice.call("opensteer_command", {
-        command: {
-          type: "plugins.rename",
-          pluginId,
-          name: "Renamed from the computer",
-          idempotencyKey: randomUUID(),
-        },
-      })
-    ).structuredContent,
-  ).toEqual(notFound);
+  // This caller has no plugin grant. The rename command is unavailable for every plugin ID.
+  for (const id of [pluginId, `app_${randomUUID()}`])
+    expect(
+      (
+        await onDevice.call("opensteer_command", {
+          command: {
+            type: "plugins.rename",
+            pluginId: id,
+            name: "Renamed from the computer",
+            idempotencyKey: randomUUID(),
+          },
+        })
+      ).structuredContent,
+    ).toEqual({
+      error: {
+        code: "access_denied",
+        message: "This connection doesn't have access to that command.",
+        next: null,
+      },
+    });
   expect(await home.rows("Composite")).toEqual([{ id: pluginId, activeVersion: 1 }]);
 }, 240_000);
 

@@ -168,6 +168,33 @@ describe("tool-exposure helpers", () => {
     expect(searchDeferredTools([], "***")).toBeNull();
   });
 
+  it("keeps matching commands under their offered tool within both limits", () => {
+    const tools = Array.from({ length: 20 }, (_, i) => ({
+      name: `preview_${i}`,
+      description: "Preview",
+      inputSchema: { type: "object" as const },
+    }));
+    const commands = [{ type: "ui.activate", title: "Switch the active interface" }];
+    const catalog = {
+      name: "opensteer_commands",
+      description: "Find changes",
+      inputSchema: { type: "object" as const },
+    };
+    const results = searchDeferredTools([...tools, catalog], "preview", commands);
+    expect(results).toHaveLength(10);
+    expect(results?.[0]).toMatchObject({
+      name: catalog.name,
+      description: expect.stringContaining("ui.activate (Switch the active interface)"),
+    });
+    expect(Buffer.byteLength(JSON.stringify({ tools: results }))).toBeLessThanOrEqual(
+      MAX_PROXY_SCHEMA_BYTES,
+    );
+    expect(JSON.stringify(searchDeferredTools(tools, "preview", commands))).not.toContain(
+      "ui.activate",
+    );
+    expect(searchDeferredTools([catalog], "preview", [])).toEqual([]);
+  });
+
   it("strips Antigravity toolSummary only when present on plain objects", () => {
     expect(stripAntigravityToolSummary({ limit: 5, toolSummary: "List" })).toEqual({ limit: 5 });
     const clean = { limit: 5 };
@@ -212,6 +239,48 @@ describe("tool-exposure helpers", () => {
 });
 
 describe("OpensteerMcpService deferred-proxy exposure", () => {
+  it("queries the caller's command catalog again on every deferred search", async () => {
+    const caller = makeRunCaller({ toolExposure: "deferred-proxy" });
+    const query = "apply preview";
+    const commands = vi
+      .fn()
+      .mockResolvedValueOnce({
+        query,
+        commands: [
+          {
+            type: "ui.activate",
+            title: "Switch the active interface",
+            family: "home",
+            answer: "person action",
+          },
+        ],
+      })
+      .mockResolvedValue({ query, commands: [] });
+    const service = new OpensteerMcpService({
+      callers: { authenticate: async () => caller },
+      handlers: { opensteer_commands: commands },
+      store: {} as never,
+    });
+    const { client, close } = await connectClient(service, caller);
+    try {
+      const search = async () =>
+        (await client.callTool({ name: TOOL_SEARCH, arguments: { query } })).structuredContent;
+      expect(await search()).toMatchObject({
+        tools: expect.arrayContaining([
+          expect.objectContaining({
+            name: "opensteer_commands",
+            description: expect.stringContaining("ui.activate (Switch the active interface)"),
+          }),
+        ]),
+      });
+      expect(JSON.stringify(await search())).not.toContain("ui.activate");
+      expect(commands).toHaveBeenCalledTimes(2);
+      expect(commands).toHaveBeenCalledWith(expect.objectContaining({ caller, input: { query } }));
+    } finally {
+      await close();
+    }
+  });
+
   it("lists core direct tools plus tool_search/tool_call, proxies cleanly, strips toolSummary on both direct and proxy calls, and attaches schema hints only on parse failure", async () => {
     const listAutomations = vi.fn(async () => ({ automations: [], nextCursor: null }));
     const listAiAccounts = vi.fn(async () => ({

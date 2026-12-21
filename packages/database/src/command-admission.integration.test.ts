@@ -43,7 +43,7 @@ import {
 /** The types an agent sends today through the administration service, which admits at commit. */
 const otherConnection = (type: CommandType) => commandTable[type].scope === "other-connection";
 const administrationTypes = [
-  "viewer.timeZone.update",
+  "settings.usageLimitRecovery.set",
   "viewer.quietTasks.update",
   "viewer.name.update",
   "settings.idleCompaction.set",

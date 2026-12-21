@@ -128,8 +128,8 @@ export async function delegationPlacement(
   if (candidates.length === 0) {
     throw badRequest(
       request.harnessInstanceId
-        ? `${request.harnessInstanceId} is not an enabled AI account on ${environment.name}. opensteer_ai_account_list lists the accounts a task there can run.`
-        : `${environment.name} has no enabled ${parentHarness.driverKind} AI account on ${parentHarness.sourceId}. Name another with aiAccountId; opensteer_ai_account_list lists the accounts a task there can run.`,
+        ? `${request.harnessInstanceId} is not an enabled AI account on ${environment.name}. Choose another eligible account or ask the person to enable one.`
+        : `${environment.name} has no enabled ${parentHarness.driverKind} AI account on ${parentHarness.sourceId}. Choose another eligible account or ask the person to enable one.`,
     );
   }
   const inspected = await Promise.all(

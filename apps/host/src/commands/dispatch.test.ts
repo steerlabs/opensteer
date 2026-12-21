@@ -8,7 +8,7 @@ import {
   type ThreadAccessMode,
   type UserId,
 } from "@opensteer/core";
-import { commandHolds, commandRule } from "@opensteer/database";
+import { commandHolds, commandRule, commandSubject } from "@opensteer/database";
 import type { HostApiCommand, HostApiServerContext } from "@opensteer/protocol";
 import {
   commandFace,
@@ -17,6 +17,7 @@ import {
   type CommandType,
 } from "@opensteer/protocol/command-table";
 import type { AgentCaller } from "../mcp/agent-caller.js";
+import { commandListed, directSendRefusal } from "../mcp/command-input.js";
 import { personActor, type PersonActor } from "./actor.js";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { dispatchCommand, type AgentCommandOutcome } from "./dispatch.js";
@@ -45,20 +46,26 @@ function sample(type: CommandType): HostApiCommand {
 }
 const parses = (type: CommandType) => sampleCommand(type).valid;
 
-/** Whether the door holds a type for this agent, from its grant: the listing's own answer. */
+/** Whether the door holds a type for this agent, before checking the direct-send restriction. */
 const holds = (agent: AgentCaller, type: CommandType) => {
   const grant = agent.kind === "connection" ? agent.grant : agent.agentConnection?.grant;
   return commandHolds(type, {
     scope: grant?.scope ?? null,
     grant: grant ?? null,
     mode: agent.accessMode,
+    execution: { ...standInExecution, subject: commandSubject(agent.key) },
   });
 };
 
 /** The grant as the Home has it now: in these doors, the one the caller signed in with. */
 const signedIn = async (agent: AgentCaller) => {
   const grant = agent.kind === "connection" ? agent.grant : agent.agentConnection?.grant;
-  return { scope: grant?.scope ?? null, grant: grant ?? null, mode: agent.accessMode };
+  return {
+    scope: grant?.scope ?? null,
+    grant: grant ?? null,
+    mode: agent.accessMode,
+    execution: { ...standInExecution, subject: commandSubject(agent.key) },
+  };
 };
 
 function spyRegistry() {
@@ -116,7 +123,10 @@ const agents: readonly (readonly [string, AgentCaller])[] = [
   ["your own agent, Full access", run("full-access")],
   ["your own agent, Auto", run("auto")],
   ["your own agent, Approval required", run("approval-required")],
-  ["a program", { ...run("full-access"), kind: "program", anchor: {}, program: {} } as never],
+  [
+    "a program",
+    { ...run("full-access"), kind: "program", key: "trigger:t1", anchor: {}, program: {} } as never,
+  ],
   ["a Run for a connection with everything", run("full-access", everything)],
   ["a Run for a connection with a selected grant", run("full-access", selected)],
   ["a connection with everything", connection("full-access", everything)],
@@ -398,6 +408,7 @@ describe("dispatchCommand", () => {
               ? { grant: caller.agentConnection.grant.scope }
               : null,
         mode: caller.accessMode,
+        subject: commandSubject(caller.key),
         reach: true,
         ownWork: true,
       });
@@ -437,7 +448,8 @@ describe("dispatchCommand", () => {
             !agent.agentConnection &&
             "connection" in command &&
             command.connection != null;
-          if (held && !parses(type))
+          if (!held) await expect(outcome, type).rejects.toMatchObject({ code: "forbidden" });
+          else if (!parses(type))
             await expect(outcome, type).rejects.toMatchObject({ code: "bad_request" });
           else if (answer === "not_found")
             await expect(outcome, type).rejects.toMatchObject({
@@ -474,7 +486,7 @@ describe("dispatchCommand", () => {
       },
     );
 
-    it("reads every command the person's own screen holds as not found", async () => {
+    it("identifies every command reserved for the person’s own screen", async () => {
       const { registry } = spyRegistry();
       for (const type of types)
         if ((commandTable[type] as CommandRow).faces.every((f) => f.class === "person-view"))
@@ -486,7 +498,7 @@ describe("dispatchCommand", () => {
               secretDigestKey,
             }),
             type,
-          ).rejects.toThrow("That item is unavailable.");
+          ).rejects.toMatchObject({ code: "forbidden", reason: "person-only" });
     });
   });
 
@@ -591,7 +603,7 @@ describe("dispatchCommand", () => {
           }),
           `${type}.${path}`,
         ).rejects.toMatchObject({
-          code: row.faces.every((face) => face.personOnly) ? "not_found" : "bad_request",
+          code: row.faces.every((face) => face.personOnly) ? "forbidden" : "bad_request",
         });
     }
     // Only those paths: a custom sign-in app proposed without its client secret is fine.
@@ -692,8 +704,15 @@ describe("dispatchCommand", () => {
         const [left, right] = await Promise.all([malformed, wellFormed]);
         expect(left, `${name} ${type}`).toBe(right);
         expect(JSON.parse(left as string)).toMatchObject({
-          code: "not_found",
-          message: "That item is unavailable.",
+          code: "forbidden",
+          reason:
+            type === "backup.run" || type === "connection.authorize"
+              ? "person-only"
+              : type === "harness.rename"
+                ? "selected-grant"
+                : expect.stringMatching(
+                    /^(person-only|selected-grant|other-connection|caller-kind|not-held)$/u,
+                  ),
         });
       }
     expect(calls).toEqual([]);
@@ -708,6 +727,37 @@ describe("dispatchCommand", () => {
     ).rejects.toMatchObject({ code: "bad_request" });
   });
 
+  it("refuses a type reached only through a dedicated tool when sent directly, as lookup does", async () => {
+    const grant = { scope: "selected", tasks: true, resources: [] } as unknown as AgentGrant;
+    const holder = { scope: "selected" as const, grant, mode: "full-access" as const };
+    const agent = connection("full-access", grant);
+    const admit = vi.fn(async () => ({
+      answer: "now" as const,
+      face: 0,
+      execution: standInExecution,
+    }));
+    const door = {
+      registry: spyRegistry().registry,
+      admit,
+      scope: async () => holder,
+      secretDigestKey,
+    };
+    const create = { type: "thread.create", idempotencyKey: "k" } as unknown as HostApiCommand;
+    // The rule holds it: opensteer_task_create reaches it through the same door.
+    expect(commandHolds("thread.create", holder)).toBe(true);
+    const direct = directSendRefusal("thread.create", holder)!;
+    expect(direct).toMatchObject({ code: "forbidden", reason: "selected-grant" });
+    // Sent directly, it is refused before its input is read or anything is admitted.
+    await expect(
+      dispatchCommand(agent, create, {
+        ...door,
+        refuseDirect: (type, held) => directSendRefusal(type, held),
+      }),
+    ).rejects.toMatchObject({ code: "forbidden", message: direct.message, next: direct.next });
+    expect(admit).not.toHaveBeenCalled();
+    expect(commandListed("thread.create", holder, "connection")).toBe(false);
+  });
+
   it("names what replaced a type 0.1.808 had to an agent that holds it, touching nothing (kept for 0.1.808)", async () => {
     const { registry, calls } = spyRegistry();
     const door = {
@@ -718,7 +768,7 @@ describe("dispatchCommand", () => {
       scope: signedIn,
       secretDigestKey,
     };
-    const unavailable = { code: "not_found", message: "That item is unavailable." };
+    const unavailable = { code: "bad_request", reason: "unknown-command-type" };
     let told = 0;
     let notTold = 0;
     for (const [name, agent] of agents) {
@@ -763,15 +813,15 @@ describe("dispatchCommand", () => {
       execution: standInExecution,
     });
     const fixed = { code: "not_found", message: "That item is unavailable." };
-    // An unknown type reads like something that does not exist, never a crash.
+    // An unknown type differs from a concealed target.
     await expect(
       dispatchCommand(
         connection("full-access", selected),
         { type: "no.such.command", idempotencyKey: "k" } as unknown as HostApiCommand,
         { registry, admit: outside, scope: signedIn, secretDigestKey },
       ),
-    ).rejects.toMatchObject(fixed);
-    // Outside the grant with a secret in it: the same not found, not "leave it out".
+    ).rejects.toMatchObject({ code: "bad_request", reason: "unknown-command-type" });
+    // The type gate precedes parsing. Only held commands reach the target check.
     for (const type of types)
       for (const path of parses(type)
         ? ((commandTable[type] as CommandRow).secretFields ?? [])
@@ -783,7 +833,9 @@ describe("dispatchCommand", () => {
             { registry, admit: outside, scope: signedIn, secretDigestKey },
           ),
           `${type}.${path}`,
-        ).rejects.toMatchObject(fixed);
+        ).rejects.toMatchObject(
+          holds(connection("full-access", selected), type) ? fixed : { code: "forbidden" },
+        );
     expect(calls).toEqual([]);
   });
 
@@ -890,11 +942,13 @@ describe("dispatchCommand", () => {
           secretDigestKey,
         }),
         String(now),
-      ).rejects.toMatchObject({ code: "not_found", message: "That item is unavailable." });
+      ).rejects.toMatchObject(
+        now === "gone" ? { code: "not_found" } : { code: "forbidden", reason: "selected-grant" },
+      );
     expect(calls).toEqual([]);
   });
 
-  it("lists a type exactly where the door holds it, and parses nothing it does not (AD1)", async () => {
+  it("parses a command only when the caller holds its type (AD1)", async () => {
     const shapes: Record<string, AgentGrant> = {
       empty: { scope: "selected", tasks: false, resources: [] },
       tasks: { scope: "selected", tasks: true, resources: [] },
@@ -927,7 +981,7 @@ describe("dispatchCommand", () => {
         secretDigestKey,
       };
       for (const type of types) {
-        const listed = commandHolds(type, { scope: grant.scope, grant, mode: "full-access" });
+        const held = commandHolds(type, { scope: grant.scope, grant, mode: "full-access" });
         // Not even valid: only a type it holds may say what is wrong with its input.
         const answer = await dispatchCommand(
           agent,
@@ -937,7 +991,7 @@ describe("dispatchCommand", () => {
           () => "ran",
           (error: OpensteerError) => error.code,
         );
-        expect(answer === "not_found", `${type} for ${name}`).toBe(!listed);
+        expect(answer === "forbidden", `${type} for ${name}`).toBe(!held);
       }
     }
     // The reader's case: a grant with no plugin, removing one, is told nothing of its input.

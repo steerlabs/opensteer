@@ -90,7 +90,7 @@ export const discover = defineAgentTool({
     replayed: z.literal(true).optional(),
     error: z
       .object({
-        code: z.enum(["not_found", "bad_request"]),
+        code: z.enum(["not_found", "invalid_input"]),
         message: z.string(),
         next: z.null(),
       })

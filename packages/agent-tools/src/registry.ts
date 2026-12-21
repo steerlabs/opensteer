@@ -55,6 +55,22 @@ export function defineAgentTool<
   Output extends z.ZodType,
 >(spec: AgentToolSpec<Name, Input, Output>): AgentToolSpec<Name, Input, Output> {
   if (spec.callers.length === 0) throw new Error(`${spec.name} has no callers`);
+  // Direct work and Home commands still parse legacy taskId. Only a connection can
+  // continue a direct call by operationId. Neither field belongs in the hosted offer.
+  const { shape } = spec.input;
+  if (
+    !spec.advertisedInputSchema &&
+    ("operationId" in shape ||
+      spec.name === "opensteer_command" ||
+      spec.name === "opensteer_subagent_read")
+  ) {
+    const { operationId: _operationId, taskId: _taskId, ...fields } = shape;
+    if (spec.name === "opensteer_subagent_read") delete fields.runLimit;
+    return Object.freeze({
+      ...spec,
+      advertisedInputSchema: z.toJSONSchema(z.strictObject(fields), { io: "input" }),
+    });
+  }
   return Object.freeze(spec);
 }
 

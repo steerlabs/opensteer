@@ -2,7 +2,7 @@ import { answerPhonePlugins } from "./swift-plugin-responder.test-support.js";
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createId, DeviceIdSchema, type DeviceId } from "@opensteer/core";
+import { createId, DeviceIdSchema, hiddenTargetMessage, type DeviceId } from "@opensteer/core";
 import { IntegrationPlatformStore } from "@opensteer/database";
 import {
   computerAppIntegrations,
@@ -513,7 +513,7 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
     const unknownDiscover = await agent.call("discover", { id: unknownDeviceId });
     expect(mergedDiscover).toMatchObject({
       isError: true,
-      structuredContent: { error: { code: "not_found", message: "That item is unavailable." } },
+      structuredContent: { error: { code: "not_found", message: hiddenTargetMessage } },
     });
     expect(mergedDiscover.structuredContent).toEqual(unknownDiscover.structuredContent);
 
@@ -617,7 +617,7 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
     const discoverAfterRemoval = await agent.call("discover", { id: phoneId });
     expect(discoverAfterRemoval).toMatchObject({
       isError: true,
-      structuredContent: { error: { code: "not_found", message: "That item is unavailable." } },
+      structuredContent: { error: { code: "not_found", message: hiddenTargetMessage } },
     });
     const useAfterRemoval = await agent.call("computer_use", {
       computerId: phoneId,

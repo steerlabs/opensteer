@@ -205,7 +205,7 @@ describe("ContinuationService", () => {
     expect(input.content[0].text).toContain(first.id);
     expect(input.content[0].text).toContain(second.id);
     expect(input.content[0].text).toContain(broken.id);
-    expect(input.content[0].text).toContain("opensteer_request_answer");
+    expect(input.content[0].text).not.toMatch(/opensteer_request_answer|browser_profile_list/u);
     expect(fixture.recordContinuationAttempt).toHaveBeenCalledTimes(3);
   });
 
@@ -591,7 +591,7 @@ describe("continuationMessage", () => {
       });
       expect(await continuationMessage(request, inventory())).toBe(
         kind === "browser.access"
-          ? String.raw`Request ${request.id} was fulfilled. The person chose browser profile "Owner \"renamed\" work" (${profile.id}); use it for this task even if you suggested another. Open a tab with Browser Harness newTab(url, { profile: "${profile.id}" }), then continue the task.`
+          ? String.raw`Request ${request.id} was fulfilled. The person chose browser profile "Owner \"renamed\" work" (${profile.id}). Open a page with tab_open({target:{kind:"page",url,profileId:"${profile.id}"}}).`
           : `Request ${request.id} is historical. Open a named browser profile before signing in, or ask for one with access_request; Guest sign-ins cannot be saved.`,
       );
     },
@@ -602,7 +602,7 @@ describe("continuationMessage", () => {
       const request = fulfilledRequest(kind);
       expect(await continuationMessage(request, inventory())).toBe(
         kind === "browser.access"
-          ? `Request ${request.id} was fulfilled. Browser profile access is now available; browser_profile_list shows the profiles your Opensteer can use. Continue the task.`
+          ? `Request ${request.id} was fulfilled. Profile access is approved. Check available profiles with browser_profile_list.`
           : `Request ${request.id} is historical. Open a named browser profile before signing in, or ask for one with access_request; Guest sign-ins cannot be saved.`,
       );
     },
@@ -620,7 +620,7 @@ describe("continuationMessage", () => {
     });
     expect(await continuationMessage(request, inventory())).toBe(
       kind === "browser.access"
-        ? `Request ${request.id} was declined by the user. Browser profiles your Opensteer could already use are unchanged: browser_profile_list shows them. Do not request this access again unless the user asks.`
+        ? `Request ${request.id} was declined by the user. Existing profile access is unchanged. Check available profiles with browser_profile_list.`
         : `Request ${request.id} is historical. Open a named browser profile before signing in, or ask for one with access_request; Guest sign-ins cannot be saved.`,
     );
   });

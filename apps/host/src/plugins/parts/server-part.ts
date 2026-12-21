@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  hiddenTarget,
   AppIdSchema,
   OpensteerError,
   raisedBeforeEffect,
@@ -133,7 +134,7 @@ type ServerCleanup = "prepared" | "data";
 const stoppedMessage = "The computer did not confirm the plugin server stopped.";
 /** Ports one start tries before the computer's last refusal of a port in use stands. */
 const startPorts = 4;
-const notFound = () => refused("not_found", commandNotFoundMessage);
+const notFound = () => hiddenTarget(commandNotFoundMessage, "not_found");
 const offline = () =>
   refused(
     "runner_offline",

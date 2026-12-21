@@ -21,14 +21,9 @@ import { PagePlugins, seedServerPlugin } from "../plugins/plugin-publish.test-su
 import { agentCommandAdmission, agentCommandScope, dispatchCommand } from "./dispatch.js";
 import type { CommandRegistry } from "./registry.js";
 
-/**
- * What a caller is shown is what it can send, by construction (G2): for every row of the table
- * and every kind of caller, a type it is listed has some well-formed input the door does not
- * answer not found, and a type it is not listed is not found for every input, well-formed or
- * not, in the same bytes, and never says what is wrong with it.
- */
-describeStore("what a caller is shown is what it can send (G2)", (test) => {
-  test("listed means some input is not not found; not listed means the same not found for every input", async ({
+/** Test admission before the separate direct-send and listing rules. */
+describeStore("command reach (G2)", (test) => {
+  test("held types have a reachable input and unheld types refuse every input identically", async ({
     storeFixture: f,
   }) => {
     const database = f.database;
@@ -558,8 +553,8 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
       const holder = (await agentCommandScope(database)(caller)) as CommandHolder | "gone";
       expect(holder, name).not.toBe("gone");
       for (const type of types) {
-        const listed = commandHolds(type, holder as CommandHolder);
-        if (listed) {
+        const held = commandHolds(type, holder as CommandHolder);
+        if (held) {
           // Some well-formed input: its sample on the caller's own thing, or in its profile.
           let answer = { code: "not_found", message: "" };
           for (const input of [retargeted(type, things), inProfile[type]]) {
@@ -568,17 +563,17 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
             if (answer.code !== "not_found") break;
           }
           if (answer.code === "not_found")
-            wrong.push(`${name} / ${type}: listed, and its own input is not found`);
+            wrong.push(`${name} / ${type}: held, and its own input is not found`);
         } else {
           const wellFormed = await outcome(caller, samples.get(type)!.command);
           const malformed = await outcome(caller, { type });
           if (
-            wellFormed.code !== "not_found" ||
-            malformed.code !== "not_found" ||
+            wellFormed.code !== "forbidden" ||
+            malformed.code !== "forbidden" ||
             wellFormed.message !== malformed.message
           )
             wrong.push(
-              `${name} / ${type}: not listed, yet ${wellFormed.code} (${wellFormed.message.slice(0, 80)}) and ${malformed.code}`,
+              `${name} / ${type}: not held, yet ${wellFormed.code} (${wellFormed.message.slice(0, 80)}) and ${malformed.code}`,
             );
         }
       }
@@ -586,7 +581,7 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
     expect(wrong).toEqual([]);
 
     // A chat anyone may speak in holds no automation command (K3): a stranger's message never ends
-    // in a standing automation. Not shown, not found when sent, and refused where it is admitted
+    // in a standing automation. Not shown, refused when sent, and refused where it is admitted
     // (the readmission at the effect asks the same admission).
     const [, anyoneCaller, anyoneThings] = callers.find(([name]) => name.includes("anyone"))!;
     const anyoneHolder = (await agentCommandScope(database)(anyoneCaller)) as CommandHolder;
@@ -609,7 +604,7 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
       } as HostApiCommand;
       if (commandHolds(type, anyoneHolder)) anyoneWrong.push(`${type}: shown`);
       const sent = await outcome(anyoneCaller, command);
-      if (sent.code !== "not_found") anyoneWrong.push(`${type}: sent, ${sent.code}`);
+      if (sent.code !== "forbidden") anyoneWrong.push(`${type}: sent, ${sent.code}`);
       const admitted = await door.admit(anyoneCaller, command);
       if (admitted.answer !== "not_found")
         anyoneWrong.push(`${type}: admitted, ${admitted.answer}`);

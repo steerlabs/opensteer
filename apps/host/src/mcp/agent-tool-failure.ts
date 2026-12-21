@@ -1,6 +1,6 @@
 import { DeviceRefusalContextSchema } from "@opensteer/protocol";
 import type { AgentToolAccess, AgentToolFailure } from "@opensteer/agent-tools";
-import { ToolBlockedError, OpensteerError } from "@opensteer/core";
+import { ToolBlockedError, OpensteerError, hiddenTargetMessage } from "@opensteer/core";
 import { formatIssues } from "@opensteer/shared/validationIssues";
 import { z } from "zod";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
@@ -12,19 +12,6 @@ import { pluginTargetUnavailableReason } from "../plugins/engine-protocol.js";
 import { PluginServiceError } from "../plugins/plugin-service.js";
 
 export const internalToolFailureCode = "internal";
-export const hiddenTargetRefusals: ReadonlySet<string> = new Set([
-  "Task is unavailable",
-  "Parent task is unavailable",
-  "Item is unavailable in this task",
-  "Item is unavailable in this subagent",
-  "Plugin execution is unavailable to this caller.",
-  "Plugin tool is unavailable to this caller.",
-  "This tab is unavailable to this connected agent.",
-  "This resource is not shared with this connected agent.",
-  "That browser profile is not shared with this connected agent.",
-  "A connected agent works only in a browser profile shared with it, never in a Guest tab.",
-]);
-
 /**
  * Only text written for the caller reaches it. Anything else could carry a
  * query, a path or a provider's response, so it is logged instead. Whether a
@@ -53,14 +40,15 @@ export function agentToolFailure(
   if (
     connection &&
     ((error instanceof OpensteerError &&
-      error.code === "forbidden" &&
-      error.reason === pluginTargetUnavailableReason) ||
+      (error.reason === "target-unavailable" ||
+        error.reason === pluginTargetUnavailableReason ||
+        error.code === "not_found")) ||
       (error instanceof PluginServiceError &&
         (error.code === "forbidden" ||
           (error.code === "engine" &&
             (error.tag === "AppNotFound" || error.tag === "SkillAppNotFound")))))
   )
-    return { code: "not_found", message: "That item is unavailable.", retryable: false };
+    return { code: "not_found", message: hiddenTargetMessage, retryable: false };
   if (error instanceof PluginServiceError)
     return {
       code:
@@ -81,8 +69,10 @@ export function agentToolFailure(
               : "Plugin operation could not complete.",
       next:
         error.code === "forbidden"
-          ? "Continue with the access currently available; the person controls plugin access."
-          : "Earlier calls may have taken effect. Check current state with a safe read before starting new work; never repeat a write or program blindly.",
+          ? "The person controls plugin access."
+          : access === "read"
+            ? "No result was returned. You can retry this read."
+            : "Earlier calls may have taken effect. Check current state before repeating a change.",
       retryable: false,
     };
   if (error instanceof Error && error.name === "AbortError")
@@ -98,15 +88,6 @@ export function agentToolFailure(
       retryable: false,
     };
   }
-  // Outside the grant reads exactly like something that does not exist, for every caller under a
-  // connection's grant: the same code, the same words, no reason and no advice (AD11).
-  if (
-    connection &&
-    error instanceof OpensteerError &&
-    (error.code === "forbidden" || error.code === "not_found") &&
-    hiddenTargetRefusals.has(error.message)
-  )
-    return { code: "not_found", message: error.message, retryable: false };
   if (error instanceof OpensteerError && error.code !== "internal") {
     const device =
       error.reason === "device-access-off" ||
@@ -128,10 +109,7 @@ export function agentToolFailure(
       code: error.code,
       message: error.message,
       next: error.next,
-      reason:
-        connection && error.code === "forbidden" && hiddenTargetRefusals.has(error.message)
-          ? "target-unavailable"
-          : error.reason,
+      reason: error.reason,
       retryable: error.retryable,
     };
   }
@@ -165,8 +143,8 @@ export function agentToolFailure(
     message: "Opensteer hit an internal error.",
     next:
       access === "read"
-        ? "Try once more, and if it fails again, tell the person."
-        : "It may have taken effect, so check before retrying.",
+        ? null
+        : "The change may have taken effect. Check the current state before retrying.",
     retryable: false,
   };
 }

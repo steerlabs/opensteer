@@ -7,6 +7,7 @@ import {
 } from "@opensteer/agent-tools";
 import { discover } from "@opensteer/agent-tools/discover";
 import {
+  hiddenTargetMessage,
   agentGrantAccess,
   createId,
   OpensteerError,
@@ -209,7 +210,8 @@ function fixture(
         if (!visible || input.taskId !== taskId)
           throw new OpensteerError({
             code: "forbidden",
-            message: "task is unavailable to this user",
+            message: "private task lookup",
+            reason: "target-unavailable",
             next: "Do not show this",
           });
         return { thread: { title: "Latest task", status: "idle" } };
@@ -243,7 +245,9 @@ describe("discover before registration", () => {
       "phone",
       "task",
     ]);
-    expect(result.next).toBe("Installed plugins are currently unavailable.");
+    expect(result.next).toBe(
+      "Results are incomplete. Installed plugins are currently unavailable.",
+    );
     const browserOnly = await read(
       {},
       {
@@ -290,7 +294,7 @@ describe("discover before registration", () => {
     expect(empty).toEqual({
       items: [],
       nextCursor: null,
-      next: "Nothing shared with you is here yet. What else you can use is the person's to decide.",
+      next: "Nothing shared with you is here yet. The person decides what to share.",
     });
   });
 
@@ -502,7 +506,7 @@ describe("discover before registration", () => {
       for (const cursor of [nextCursor!, "", "x".repeat(4097)]) {
         await expect(read({ id, cursor })).rejects.toMatchObject({
           code: "not_found",
-          message: "That item is unavailable.",
+          message: hiddenTargetMessage,
         });
       }
     }
@@ -611,7 +615,7 @@ describe("discover before registration", () => {
     expect(await read({ id })).toMatchObject({
       status: "completed",
       operationId,
-      error: { code: "not_found", message: "That item is unavailable.", next: null },
+      error: { code: "not_found", message: hiddenTargetMessage, next: null },
     });
   });
 
@@ -712,7 +716,7 @@ describe("discover before registration", () => {
     expect(missing).toMatchObject({
       isError: true,
       structuredContent: {
-        error: { code: "not_found", message: "That item is unavailable.", next: null },
+        error: { code: "not_found", message: hiddenTargetMessage, next: null },
       },
     });
     for (const id of [

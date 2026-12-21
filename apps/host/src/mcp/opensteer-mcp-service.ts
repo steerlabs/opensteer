@@ -28,12 +28,15 @@ import {
   agentToolFailureResult,
   agentToolRecordResult,
   withoutUnofferedGuidance,
+  withoutUnofferedTools,
   requestToolNames,
   type AgentTool,
 } from "@opensteer/agent-tools";
 import {
   AgentOperationIdSchema,
   OpensteerError,
+  hiddenTarget,
+  formatReferenceLink,
   ToolBlockedError,
   ThreadIdSchema,
   agentAccessChangeWords,
@@ -82,6 +85,7 @@ import { safeMessage } from "@opensteer/shared/safeMessage";
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import { taskChangeReceipt } from "./request-result.js";
 import type { RequestHold } from "./request-hold.js";
 import type { SavedLoginService } from "../browser/saved-logins.js";
 import type { PluginExecutions } from "../plugins/plugin-executions.js";
@@ -154,7 +158,7 @@ function withoutRequestCounts(value: unknown): unknown {
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(
     Object.entries(value)
-      .filter(([key]) => key !== "pendingRequests")
+      .filter(([key]) => key !== "pendingRequests" && key !== "pendingRequestsTruncated")
       .map(([key, entry]) => [key, withoutRequestCounts(entry)]),
   );
 }
@@ -790,6 +794,7 @@ export class OpensteerMcpService {
       let compiled = this.#connectionToolCache.get(cacheKey);
       if (!compiled) {
         const offered = await this.#toolsFor(caller);
+        const offeredNames = new Set<string>(offered.map(({ name }) => name));
         const advertisedTools: Tool[] = [];
         const registrations: {
           readonly name: string;
@@ -805,7 +810,8 @@ export class OpensteerMcpService {
           const registration = {
             annotations,
             description:
-              connectionToolDescription(tool, caller.grant) +
+              (withoutUnofferedTools(connectionToolDescription(tool, caller.grant), offeredNames) ||
+                tool.title) +
               (this.options.wakesManagedMain && tool.name === "opensteer_task_create"
                 ? " Creating a task on the personal Linux computer wakes it if asleep and can use paid compute. Supply an operationKey and reuse it on retry."
                 : ""),
@@ -903,8 +909,34 @@ export class OpensteerMcpService {
           const result =
             query.length === 0 || query.length > 500
               ? invalidQuery("query must be a non-empty string up to 500 characters.")
-              : (() => {
-                  const tools = searchDeferredTools(searchable, query);
+              : await (async () => {
+                  // Ask the same live, caller-filtered catalog as an ordinary commands query.
+                  const catalog =
+                    advertisedByName.has("opensteer_commands") &&
+                    this.options.handlers.opensteer_commands
+                      ? await this.callToolResult(
+                          extra.authInfo?.token ?? "",
+                          "opensteer_commands",
+                          { query },
+                          {
+                            caller:
+                              (extra.authInfo?.extra?.caller as AgentCaller | undefined) ?? caller,
+                            operationKey: mcpToolCallId(
+                              caller.key,
+                              detachedSessionId ?? extra.sessionId,
+                              extra.requestId,
+                              TOOL_SEARCH,
+                            ),
+                            signal: extra.signal,
+                          },
+                        )
+                      : undefined;
+                  const matches = z
+                    .object({
+                      commands: z.array(z.object({ type: z.string(), title: z.string() })),
+                    })
+                    .safeParse(catalog?.structuredContent).data?.commands;
+                  const tools = searchDeferredTools(searchable, query, matches);
                   if (tools === null) {
                     return invalidQuery(
                       "query must include letters or digits; try a tool name or keyword.",
@@ -1158,14 +1190,10 @@ export class OpensteerMcpService {
         ),
         signal,
       );
-      // What Opensteer wrote for its own agents never names a tool this connection lacks.
+      const context = await this.presentationContext(currentCaller, pluginHome);
+      const { tools } = context;
       const result =
-        currentCaller.kind === "connection" && typeof answered !== "string"
-          ? withoutUnofferedGuidance(
-              answered,
-              new Set((await this.#toolsFor(currentCaller)).map(({ name }) => name)),
-            )
-          : answered;
+        typeof answered === "string" ? answered : withoutUnofferedGuidance(answered, tools, name);
       // A text result is the whole answer, sent once as written.
       // Each result goes out once, in the shape a model reads best: text as
       // written, a provider's content (text, images, its error) as it came,
@@ -1206,7 +1234,7 @@ export class OpensteerMcpService {
               ? requestHoldLimitMs
               : shortRequestHoldMs,
         });
-        return present(held);
+        return present(withoutUnofferedGuidance(held, tools, name));
       }
       if (
         hold &&
@@ -1218,6 +1246,7 @@ export class OpensteerMcpService {
           caller: hold.caller,
           result,
           tool: name,
+          tools,
           admittedAt,
           steersAtAdmission: hold.steersAtAdmission,
           signal,
@@ -1226,15 +1255,19 @@ export class OpensteerMcpService {
               ? requestHoldLimitMs
               : shortRequestHoldMs,
         });
-        if (held) return present(held.record);
+        if (held) return present(withoutUnofferedGuidance(held.record, tools, name));
       }
-      const presented = present(result);
-      return name === "discover" && "error" in result
-        ? { ...presented, isError: true as const }
-        : presented;
+      if (name === "discover" && "error" in result) {
+        // A completed inventory read can return a missing item. Its receipt would reveal
+        // which lookups reached a device, so conceal it exactly like a refused lookup.
+        const error = discover.output.shape.error.parse(result.error);
+        if (error?.code === "not_found") return agentToolFailureResult(error, context);
+        return { ...present(result), isError: true as const };
+      }
+      return present(result);
     } catch (error) {
       const parsed =
-        error instanceof OpensteerError && error.message === unknownToolMessage
+        error instanceof OpensteerError && error.reason === "unknown-tool"
           ? undefined
           : tool?.input.safeParse(args);
       const access =
@@ -1253,16 +1286,9 @@ export class OpensteerMcpService {
       );
       if (failure.code === internalToolFailureCode && !signal.aborted)
         this.options.onToolError?.(error, name);
-      const connection =
-        failureCaller?.kind === "connection"
-          ? {
-              tools: new Set((await this.#toolsFor(failureCaller)).map(({ name }) => name)),
-              notFoundMessage: connectionNotFoundMessage(name, failure.message),
-            }
-          : undefined;
       return agentToolFailureResult(
         failure,
-        connection,
+        failureCaller ? await this.presentationContext(failureCaller, pluginHome) : undefined,
         error instanceof AgentOperationFailure || error instanceof ToolBlockedError
           ? error.receipt
           : undefined,
@@ -1342,21 +1368,20 @@ export class OpensteerMcpService {
         message: "operationId is for connected agents only.",
       });
     if (operationId && (!connectionDirectTools.has(name) || !database))
-      throw new OpensteerError({ code: "not_found", message: "Operation is unavailable." });
+      throw hiddenTarget("Operation is unavailable.", "not_found");
     if (caller.kind === "connection" && connectionDirectTools.has(name) && database) {
       let row = await findAgentOperation(database, {
         userId: caller.userId,
         agentConnectionId: caller.connectionId,
         identity: operationId ? { id: operationId } : { key },
       });
-      if (operationId && !row)
-        throw new OpensteerError({ code: "not_found", message: "Operation is unavailable." });
+      if (operationId && !row) throw hiddenTarget("Operation is unavailable.", "not_found");
       // A replay is a call: nothing of its row is returned unless the connection may still reach
       // its target under the grant it holds now. Outside it, any replay (by operationId or by
       // operationKey alone) reads exactly as an unknown operation and never reuses the key to run
       // a new effect.
       if (row && !(await this.#reachable(caller, row)))
-        throw new OpensteerError({ code: "not_found", message: "Operation is unavailable." });
+        throw hiddenTarget("Operation is unavailable.", "not_found");
       if (row) {
         assertOperationArguments(row, operationArgumentDigest(name, input));
         key = row.operationKey;
@@ -1438,13 +1463,25 @@ export class OpensteerMcpService {
             ...(answer !== undefined ? { answer } : {}),
             ...(status === "completed"
               ? {
-                  summary: row.resultSummary,
+                  summary:
+                    name === "ask_person"
+                      ? { answers: answer === undefined ? 0 : 1 }
+                      : row.resultSummary,
+                  ...(name === "ask_person" && row.requestId
+                    ? {
+                        requestId: row.requestId,
+                        link: formatReferenceLink(row.requestId, "Request"),
+                        ...(answer === undefined
+                          ? { next: "The question closed without an answer." }
+                          : {}),
+                      }
+                    : {}),
                   ...(name === "browser_connect" ? { next: browserConnectCompletedNext } : {}),
                 }
               : {
                   next:
                     status !== "unknown"
-                      ? "It failed. Check the current state."
+                      ? "The operation failed. Check the target before repeating a change."
                       : name === "computer_use" && row.effect === "read" && !row.ending
                         ? "Opensteer lost the result of this read, which could not send input to the device."
                         : unknownOperationNext(row.ending, storedUnknownWords(row)),
@@ -1523,8 +1560,14 @@ export class OpensteerMcpService {
         call: ToolCall<typeof tool.name>,
       ) => Promise<unknown>;
       identity.signal?.throwIfAborted();
-      const handled = await handler(call);
-      const raw = handled;
+      const raw = await handler(call).catch((error: unknown) => {
+        // The chat bridge accepts only a completed handoff and handles failures itself.
+        if (caller.kind === "connection" && caller.chat) throw error;
+        const decision = taskChangeReceipt(error);
+        if (decision && (name.startsWith("opensteer_task_") || name === "opensteer_request_answer"))
+          return decision;
+        throw error;
+      });
       identity.signal?.throwIfAborted();
       const outputSchema =
         caller.kind === "connection" && name === "plugin_resume"
@@ -1619,6 +1662,18 @@ export class OpensteerMcpService {
     return callerLineage(caller)?.grant.scope === "selected" ? () => false : () => true;
   }
 
+  /** The catalog used for the call, including the extra reads on the plugin bridge. */
+  async presentationContext(caller: AgentCaller, pluginHome = false) {
+    const tools = new Set<string>((await this.#toolsFor(caller)).map(({ name }) => name));
+    if (pluginHome)
+      for (const { name } of agentTools) if (pluginHomeReadOffered(caller, name)) tools.add(name);
+    if (caller.kind === "run" && caller.claims?.toolExposure === "deferred-proxy") {
+      tools.add(TOOL_SEARCH);
+      tools.add(TOOL_CALL);
+    }
+    return { tools, underGrant: callerLineage(caller) !== null };
+  }
+
   async #toolsFor(caller: AgentCaller) {
     const grant =
       callerLineage(caller)?.grant ?? (caller.kind === "connection" ? caller.grant : undefined);
@@ -1680,8 +1735,7 @@ export class OpensteerMcpService {
           ...(writableBy === undefined ? {} : { writableBy }),
         });
         // One refusal; agentToolFailure says it as not_found to every caller under a grant.
-        if (!thread)
-          throw new OpensteerError({ code: "forbidden", message: "Task is unavailable" });
+        if (!thread) throw hiddenTarget("Task is unavailable");
         return thread;
       }),
     );
@@ -1902,17 +1956,11 @@ export class OpensteerMcpService {
 const unknownToolMessage = "Unknown Opensteer tool";
 
 function unknownTool() {
-  return new OpensteerError({ code: "not_found", message: unknownToolMessage });
-}
-
-function connectionNotFoundMessage(tool: string, message: string): string {
-  if (message === unknownToolMessage) return "That item is unavailable.";
-  if (message === "Operation is unavailable.") return message;
-  if (tool.startsWith("opensteer_automation_")) return "Automation not found";
-  if (/^opensteer_(task|subagent|delegation)_/u.test(tool)) return "Task is unavailable";
-  if (tool === "browser_use" || tool === "browser_connect")
-    return "This browser target is unavailable or not shared with this connected agent.";
-  return "That item is unavailable.";
+  return new OpensteerError({
+    code: "not_found",
+    reason: "unknown-tool",
+    message: unknownToolMessage,
+  });
 }
 
 /**
@@ -1936,7 +1984,6 @@ function unavailableTool(caller: AgentCaller, name: string): OpensteerError {
       code: "forbidden",
       message:
         "A connected agent cannot ask for more access. The person widens what this agent may use under Connected agents.",
-      next: "Continue with what is shared with you, or tell the person what you need.",
     });
   return new OpensteerError({
     code: "forbidden",

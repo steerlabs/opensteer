@@ -1,3 +1,4 @@
+import { withoutUnofferedTools } from "@opensteer/agent-tools";
 import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
 import { dataAppName } from "../devices/access-requests.js";
 import { localTargetBlocked } from "../devices/target-blocked.js";
@@ -102,7 +103,11 @@ export class ContinuationService {
     this.#closed = true;
     await this.#drains.close();
   }
-  async outcome(request: Request): Promise<{
+  // Durable continuations can start a different Run. Only a held call has a known tool offer.
+  async outcome(
+    request: Request,
+    tools: ReadonlySet<string> = new Set(),
+  ): Promise<{
     readonly request: Request;
     readonly text: string;
     readonly loginRef?: string;
@@ -139,9 +144,15 @@ export class ContinuationService {
         request.cancellationReason !== "authority-revoked")
         ? `Request ${request.id} ended as ${request.status}.`
         : await continuationMessage(request, this.#integrations, loginRef);
+    // The person's answers are content, never instructions authored by Opensteer.
+    const authored =
+      request.kind !== "person.question" || request.presentation.kind !== "form" || request.command;
     return {
       request,
-      text,
+      text: authored
+        ? withoutUnofferedTools(text, tools) ||
+          `Request ${request.id} settled as ${request.status}.`
+        : text,
       ...(loginRef
         ? {
             loginRef,
@@ -226,7 +237,7 @@ export class ContinuationService {
           this.#onError(error);
           outcomes.push({
             request,
-            text: `Request ${request.id} settled as ${request.status}. opensteer_request_answer shows status, not the answer.`,
+            text: `Request ${request.id} settled as ${request.status}. Its details could not be included.`,
             files: [],
           });
         }
@@ -357,11 +368,11 @@ export async function continuationMessage(
     const execution = request.payload.executionId;
     if (request.status === "cancelled")
       return `Plugin execution ${execution} was ${request.cancellationReason === "plugin-expired" ? "expired" : "interrupted"}. Earlier calls may have taken effect. Check current state with a safe read; never rerun the program blindly.`;
-    return `The person ${request.status === "fulfilled" ? "answered" : "declined"} plugin Request ${request.id}. Call plugin_resume({executionId:${JSON.stringify(execution)}}) to collect the execution's result. Do not repeat the call or program; earlier effects are not rolled back.`;
+    return `The person ${request.status === "fulfilled" ? "answered" : "declined"} plugin Request ${request.id} for execution ${execution}. Call plugin_resume with this executionId to collect its result. Earlier effects are not rolled back.`;
   }
   if (request.command) return commandContinuation(request);
   if (request.mode === "durable" && request.status === "cancelled") {
-    return `Request ${request.id} was cancelled (${request.cancellationReason}). The requested resource or authority is no longer available. Continue without it; opensteer_request_answer shows status, not the answer.`;
+    return `Request ${request.id} was cancelled (${request.cancellationReason}). Check its current status with opensteer_request_read.`;
   }
   if (
     request.mode !== "durable" ||
@@ -379,7 +390,7 @@ export async function continuationMessage(
   switch (request.kind) {
     case "plugin.account":
       return request.status === "fulfilled"
-        ? `Plugin account Request ${request.id} was fulfilled. Discover the plugin's current tools with plugin_search and continue.`
+        ? `Plugin account Request ${request.id} was fulfilled. Account access depends on this task. Check available tools with plugin_search.`
         : `The person declined plugin account Request ${request.id}. Continue without this account; do not request it again unless asked.`;
     case "plugin.approval":
     case "plugin.input":
@@ -398,14 +409,14 @@ export async function continuationMessage(
       return personQuestionContinuation(request);
     case "browser.access": {
       if (request.status === "declined")
-        return `Request ${request.id} was declined by the user. Browser profiles your Opensteer could already use are unchanged: browser_profile_list shows them. Do not request this access again unless the user asks.`;
+        return `Request ${request.id} was declined by the user. Existing profile access is unchanged. Check available profiles with browser_profile_list.`;
       const outcome = BrowserRequestOutcomeSchema.safeParse(
         request.response.kind === "external" ? request.response.value : undefined,
       );
       if (!outcome.success)
-        return `Request ${request.id} was fulfilled. Browser profile access is now available; browser_profile_list shows the profiles your Opensteer can use. Continue the task.`;
+        return `Request ${request.id} was fulfilled. Profile access is approved. Check available profiles with browser_profile_list.`;
       const { id: profileId, name } = outcome.data.profile;
-      return `Request ${request.id} was fulfilled. The person chose browser profile ${JSON.stringify(name)} (${profileId}); use it for this task even if you suggested another. Open a tab with Browser Harness newTab(url, { profile: "${profileId}" }), then continue the task.`;
+      return `Request ${request.id} was fulfilled. The person chose browser profile ${JSON.stringify(name)} (${profileId}). Open a page with tab_open({target:{kind:"page",url,profileId:"${profileId}"}}).`;
     }
     case "browser.sign-in": {
       if (request.payload.kind !== "browser.sign-in")
@@ -777,12 +788,12 @@ export function commandContinuation(request: Request): string {
       return `The person says they did this themselves (${asked}). Nothing here shows that it happened, and your proposal did not run. Read the current state before relying on it.`;
     case "done-by-person":
       if (command.type === "plugins.account.link")
-        return `The person linked the requested plugin account (${asked}). Use plugin_search to check which tools are available to you.`;
+        return `The person linked the requested plugin account (${asked}). Check available tools with plugin_search.`;
       return `Opensteer verified the requested change (${asked}). Check current state before relying on it.`;
     case "approved-done": {
       const started = commandStartedWork(command.type);
       if (started)
-        return `The person approved ${asked}. ${started} Check opensteer_state engines for the current result.`;
+        return `The person approved ${asked}. ${started} The result is not confirmed yet.`;
       return `The person approved ${asked}, and it was made.${!command.proposer.connectionId && command.outcome?.status === "done" && command.outcome.result !== undefined ? ` Result: ${JSON.stringify(command.outcome.result).slice(0, command.type === "plugins.install" ? 8_000 : 4_000)}` : ""}`;
     }
     case "approved-failed":
@@ -830,7 +841,7 @@ export function personQuestionContinuation(request: Request): string {
   }
   const title = JSON.stringify(presentation.title);
   if (request.status === "declined")
-    return `The person dismissed your question ${title} without answering (Request ${request.id}). Take that as no; do not ask it again unless something changed.`;
+    return `The person dismissed your question ${title} without answering (Request ${request.id}). There is no answer to act on.`;
   if (presentation.kind !== "form" || response?.kind !== "form")
     throw new Error("A person question is answered with its form");
   const answers = presentation.fields.map((field) => {

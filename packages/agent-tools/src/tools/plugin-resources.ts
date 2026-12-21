@@ -11,11 +11,16 @@ export const plugin_resources = defineAgentTool({
   callers: ["run", "program", "connection"],
   description:
     "Read a sandbox plugin's schedules, workflows, runs or webhook subscriptions. Use its plugin ID and pass the cursor for older runs. The first page includes current declarations when available.",
-  input: z.strictObject({
-    pluginId: id,
-    resource: z.enum(["schedules", "workflows", "webhooks"]),
-    cursor: z.string().max(512).optional(),
-  }),
+  input: z
+    .strictObject({
+      pluginId: id,
+      resource: z.enum(["schedules", "workflows", "webhooks"]),
+      cursor: z.string().max(512).optional(),
+    })
+    .refine(
+      ({ resource, cursor }) => resource !== "webhooks" || cursor === undefined,
+      "Webhook subscriptions are unpaged.",
+    ),
   output: json,
 });
 export const opensteer_plugin_resource_update = defineAgentTool({

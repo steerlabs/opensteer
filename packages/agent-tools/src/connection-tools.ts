@@ -147,7 +147,7 @@ export function connectionToolInput(tool: AgentTool, grant: AgentGrant): z.ZodOb
   let input: z.ZodObject = connectionCallInput(tool);
   switch (tool.name) {
     case "opensteer_command":
-      input = tool.input.omit({ onPending: true });
+      input = tool.input.omit({ onPending: true, taskId: true });
       break;
     case "opensteer_state":
       input = stateInputFor(connectionStateAreas(grant));

@@ -55,14 +55,6 @@ export class McpServer {
       if (!callback)
         return { isError: true, content: [{ type: "text", text: "Tool is unavailable" }] };
       const result = await callback(request.params.arguments ?? {}, extra);
-      if (
-        ["computer_use"].includes(request.params.name) &&
-        result &&
-        typeof result === "object" &&
-        "structuredContent" in result &&
-        !("isError" in result && result.isError)
-      )
-        return result.structuredContent as ToolResult;
       return result as ToolResult;
     };
   }

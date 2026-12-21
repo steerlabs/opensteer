@@ -158,7 +158,7 @@ integration("a connected agent's first use of a fresh Home", () => {
       const discovered = (await agent.call("discover", {})).structuredContent;
       expect(discovered).toMatchObject({ items: [] });
       expect((discovered as { next?: string }).next).toBe(
-        'This Home has nothing set up yet. To browse, create a browser profile with opensteer_command {"command":{"type":"browser.profile.create","input":{"name":"<a name>"}}}; opensteer_commands lists what else you can set up.',
+        'This Home has nothing set up yet. opensteer_command {"command":{"type":"browser.profile.create","input":{"name":"<a name>"}}} creates a browser profile. opensteer_commands lists what else can be set up.',
       );
       for (const tool of ["browser_use", "browser_connect"] as const) {
         const answer = await agent.call(tool, tool === "browser_use" ? { code: "return 1" } : {});
@@ -393,14 +393,14 @@ integration("a connected agent's first use of a fresh Home", () => {
     const discovered = (await agent.call("discover", {})).structuredContent;
     expect(discovered).toMatchObject({ items: [] });
     expect((discovered as { next?: string }).next).toBe(
-      "Nothing shared with you is here yet. What else you can use is the person's to decide.",
+      "Nothing shared with you is here yet. The person decides what to share.",
     );
     expect(JSON.stringify(discovered)).not.toContain("browser.profile.create");
     for (const tool of ["browser_use", "browser_connect"] as const) {
       const answer = await agent.call(tool, tool === "browser_use" ? { code: "return 1" } : {});
       expect(errorOf(answer)).toMatchObject({
         message: "No browser profile is shared with this connected agent.",
-        next: "Ask the person to share one from Connected agents.",
+        next: "The person can share one in Connected agents.",
       });
     }
   });

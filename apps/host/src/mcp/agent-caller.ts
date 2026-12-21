@@ -309,7 +309,11 @@ export function taskTargetId(
   }
   throw new OpensteerError({
     code: "bad_request",
-    message: "There is no current task. You must name taskId. Find it with opensteer_task_list.",
+    message: "There is no current task. You must name taskId.",
+    next:
+      caller.kind === "connection"
+        ? "Find task IDs with discover."
+        : "Find task IDs with opensteer_task_list.",
   });
 }
 function unavailable() {

@@ -264,9 +264,11 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("computer_list paginat
         input: {},
         operationKey: "first",
       });
+      const selfRunner = (computer: (typeof first.computers)[number]) =>
+        "selfRunnerId" in computer ? computer.selfRunnerId : undefined;
       expect(first.computers).toHaveLength(100);
       expect(first.nextCursor).not.toBeNull();
-      expect(first.computers.some((computer) => computer.selfRunnerId === driverId)).toBe(false);
+      expect(first.computers.some((computer) => selfRunner(computer) === driverId)).toBe(false);
       expect(first.computers.find((computer) => computer.computerId === phoneId)).toMatchObject({
         drivers: [{ role: "screen", runnerId: driverId, runnerName: `Computer ${driverId}` }],
         phoneDisplay: {
@@ -281,11 +283,11 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("computer_list paginat
       expect(second.nextCursor).toBeNull();
       expect(second.computers).toHaveLength(3);
       const remaining = ids.filter(
-        (id) => !first.computers.some((computer) => computer.selfRunnerId === id),
+        (id) => !first.computers.some((computer) => selfRunner(computer) === id),
       );
       expect(remaining.length).toBeGreaterThan(0);
       for (const id of remaining)
-        expect(second.computers.find((computer) => computer.selfRunnerId === id)).toMatchObject({
+        expect(second.computers.find((computer) => selfRunner(computer) === id)).toMatchObject({
           computerId: id,
           online: true,
           capabilities: ["filesystem"],

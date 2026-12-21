@@ -1,5 +1,5 @@
 import type { AdministrationCommandIdentity } from "@opensteer/database";
-import { OpensteerError, type UserId } from "@opensteer/core";
+import { hiddenTarget, type UserId } from "@opensteer/core";
 import type { HostApiCommand, HostApiCommandOutput } from "@opensteer/protocol";
 import type { DeviceService } from "./device-service.js";
 
@@ -49,7 +49,7 @@ export async function executeDeviceAdministration(
         requestId,
       };
       if ((await store.getConnectionKind(input)) !== "computer")
-        throw new OpensteerError({ code: "not_found", message: "That device app was not found" });
+        throw hiddenTarget("That device app was not found", "not_found");
       return {
         ...(await options.devices.computerAppApprovals.disconnectComputerConnection(input)),
         type: command.type,

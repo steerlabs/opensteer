@@ -5707,6 +5707,7 @@ it("delivers distinct full names for two plugins and a loose review skill", asyn
   await session.stop();
   const capture = await fixture.capture();
   const payload = JSON.stringify(capture);
+  expect(payload.match(/Available Agent Skills/gu)).toHaveLength(1);
   for (const skill of skills.skills) {
     expect(payload).toContain(`${skill.fullName} workflow`);
     expect(payload).toContain(skill.path);

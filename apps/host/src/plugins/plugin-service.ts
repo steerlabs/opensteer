@@ -1,3 +1,4 @@
+import { hiddenTargetMessage } from "@opensteer/core";
 import { deviceDispatch } from "./device-dispatch.js";
 import type { PersonalCommit } from "@opensteer/database/personal-mutation";
 import {
@@ -923,7 +924,7 @@ export class PluginService {
         const input = callbackOperations.homeCall.input.parse(message.input);
         result = this.#options.homeCall
           ? await this.#options.homeCall(input, controller.signal)
-          : { ok: false, code: "not_found", message: "That item is unavailable." };
+          : { ok: false, code: "not_found", message: hiddenTargetMessage };
       } else if (message.operation === "changed") {
         const { plugin } = callbackOperations.changed.input.parse(message.input);
         await this.#options.dataChanged?.(plugin);

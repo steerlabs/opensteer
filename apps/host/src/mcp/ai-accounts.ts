@@ -1,6 +1,7 @@
 import {
   HarnessInstanceIdSchema,
   OpensteerError,
+  hiddenTarget,
   type EnvironmentId,
   type HarnessId,
   type Thread,
@@ -18,7 +19,10 @@ const accountPage = 64;
 export async function aiAccountDiscovery(options: {
   readonly store: Pick<
     OpensteerStore,
-    "listAgentHarnessInstancesForUser" | "listHarnessCatalogs" | "listEnvironmentsForUser"
+    | "listAgentHarnessInstancesForUser"
+    | "listHarnessCatalogs"
+    | "listEnvironmentsForUser"
+    | "getSelfDeviceId"
   >;
   readonly userId: UserId;
   readonly parent?: Thread;
@@ -26,7 +30,9 @@ export async function aiAccountDiscovery(options: {
   readonly input: AiAccountListInput;
   readonly connected: (id: EnvironmentId) => boolean;
   readonly canRun: (id: EnvironmentId, driverKind: HarnessId) => boolean;
-}): Promise<Pick<AiAccountListOutput, "accounts" | "nextCursor" | "delegationDefault">> {
+}): Promise<
+  Pick<AiAccountListOutput, "accounts" | "cursorKind" | "nextCursor" | "delegationDefault">
+> {
   const { store, userId, parent, input } = options;
   const after = input.aiAccountId ? undefined : input.cursor;
   const afterId = after === undefined ? undefined : HarnessInstanceIdSchema.safeParse(after).data;
@@ -42,8 +48,7 @@ export async function aiAccountDiscovery(options: {
     ...(input.aiAccountId ? { id: input.aiAccountId, limit: 1 } : { limit: accountPage + 1 }),
     ...(afterId ? { afterId } : {}),
   });
-  if (input.aiAccountId && !rows.length)
-    throw new OpensteerError({ code: "forbidden", message: "That AI account is unavailable" });
+  if (input.aiAccountId && !rows.length) throw hiddenTarget("That AI account is unavailable");
   const harnesses = rows.slice(0, accountPage);
   const [engines, computers] = await Promise.all([
     delegationEngines(store, harnesses, {
@@ -53,6 +58,13 @@ export async function aiAccountDiscovery(options: {
     }),
     computerIds(store, userId),
   ]);
+  const deviceIds = new Map(
+    await Promise.all(
+      [...new Set(engines.map(({ environmentId }) => environmentId))].map(
+        async (id) => [id, await computers.computerId(id)] as const,
+      ),
+    ),
+  );
   const nextCursor = input.aiAccountId
     ? engines[0]?.modelsNextCursor
     : rows.length > accountPage
@@ -61,10 +73,11 @@ export async function aiAccountDiscovery(options: {
   return {
     accounts: engines.map(({ environmentId, id, driverKind, modelsNextCursor: _, ...engine }) => {
       const record = harnesses.find((harness) => harness.id === id)!;
+      const computerId = deviceIds.get(environmentId);
       const { modelSettings } = harnessView(record);
       return {
         aiAccountId: id,
-        computerId: computers.computerId(environmentId),
+        ...(computerId ? { computerId } : {}),
         engine: driverKind,
         isDefault: record.isDefault,
         ...engine,
@@ -72,7 +85,7 @@ export async function aiAccountDiscovery(options: {
         ...(modelSettings ? { modelLimits: modelSettings } : {}),
       };
     }),
-    ...(nextCursor ? { nextCursor } : {}),
+    ...(nextCursor ? { nextCursor, cursorKind: input.aiAccountId ? "models" : "accounts" } : {}),
     ...(parent && (!options.environmentId || options.environmentId === parent.environmentId)
       ? {
           delegationDefault: {

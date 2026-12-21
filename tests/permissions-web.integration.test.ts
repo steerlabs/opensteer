@@ -8,7 +8,7 @@ import { chromium, type Page } from "playwright-core";
 import { afterAll, beforeAll, expect, it, type TestContext } from "vitest";
 import { createDatabase } from "../packages/database/src/connection.js";
 import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
-import { createId, AgentGrantSchema } from "../packages/core/src/index.js";
+import { hiddenTargetMessage, createId, AgentGrantSchema } from "../packages/core/src/index.js";
 import {
   RunnerDescriptorSchema,
   ComputerUseInstalledAppsParamsSchema,
@@ -759,7 +759,7 @@ it("keeps connected agents inside their selection and asks separately about chan
   const range = { start: "2026-10-01", end: "2026-10-02" };
   const outside = await selected.call("plugin_call", { calls: { path: list, input: range } });
   expect(outside.structuredContent).toEqual({
-    error: { code: "not_found", message: "That item is unavailable.", next: null },
+    error: { code: "not_found", message: hiddenTargetMessage, next: null },
   });
   expect(JSON.stringify(outside)).not.toMatch(/calendar|studio mac|ask first/i);
   expect(

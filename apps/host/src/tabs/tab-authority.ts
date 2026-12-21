@@ -1,4 +1,5 @@
 import {
+  hiddenTarget,
   OpensteerError,
   agentGrantAllows,
   isAllowedConnectionPageUrl,
@@ -110,7 +111,7 @@ function scope(actor: TabActor) {
       : { kind: "person" as const };
 }
 function deny(): never {
-  throw new OpensteerError({ code: "not_found", message: "Tab not found." });
+  throw hiddenTarget("Tab not found.", "not_found");
 }
 function requireAccess(access: ResourceAccessLevel | null, required: ResourceAccessLevel) {
   if (!access) deny();

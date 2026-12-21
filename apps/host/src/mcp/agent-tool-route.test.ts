@@ -21,6 +21,7 @@ type ToolCallRow = Awaited<ReturnType<AgentToolActivityStore["complete"]>>["call
   readonly provisional: boolean;
   readonly output: ToolOutput | null;
 };
+const computerId = createId("device");
 const apps: ReturnType<typeof Fastify>[] = [];
 afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()));
@@ -187,7 +188,7 @@ function fixture(grant?: AgentGrant) {
 it("derives the Run from its token and matches MCP success, input, unknown-tool and tool-failure results", async () => {
   const f = fixture();
   const cases = [
-    ["computer_apps", { query: "mail", cursor: "2" }],
+    ["computer_apps", { computerId, query: "mail", cursor: "2", limit: 20 }],
     ["computer_apps", { unexpected: true }],
     ["missing", {}],
   ] as const;
@@ -211,7 +212,7 @@ it("derives the Run from its token and matches MCP success, input, unknown-tool 
       await f.call({
         callId: crypto.randomUUID(),
         name: "computer_apps",
-        input: { query: "mail" },
+        input: { computerId, query: "mail" },
         caller: { kind: "connection" },
       })
     ).statusCode,
@@ -219,7 +220,11 @@ it("derives the Run from its token and matches MCP success, input, unknown-tool 
   expect(
     (
       await f.call(
-        { callId: crypto.randomUUID(), name: "computer_apps", input: { query: "mail" } },
+        {
+          callId: crypto.randomUUID(),
+          name: "computer_apps",
+          input: { computerId, query: "mail" },
+        },
         "foreign-token",
       )
     ).statusCode,
@@ -231,7 +236,7 @@ it("derives the Run from its token and matches MCP success, input, unknown-tool 
     await f.call({
       callId: crypto.randomUUID(),
       name: "computer_apps",
-      input: { query: "mail" },
+      input: { computerId, query: "mail" },
     })
   ).json();
   expect(refused).toMatchObject({
@@ -253,7 +258,7 @@ it("joins in-flight retries, persists a single pair and replays without another 
   const request = {
     callId: crypto.randomUUID(),
     name: "computer_apps",
-    input: { query: "mail" },
+    input: { computerId, query: "mail" },
   };
   const first = f.call(request);
   await withTimeout(entered.promise, 1000, {
@@ -270,7 +275,7 @@ it("joins in-flight retries, persists a single pair and replays without another 
   ]);
   expect([...f.saved.values()][0]).toMatchObject({
     callId: `harness:${f.caller.claims.runId}:1:${request.callId}`,
-    arguments: { query: "mail", limit: 20 },
+    arguments: { computerId, query: "mail" },
   });
 });
 
@@ -297,7 +302,7 @@ it.each(["Stop", "deadline"])(
       {
         callId: crypto.randomUUID(),
         name: "computer_apps",
-        input: { query: "mail" },
+        input: { computerId, query: "mail" },
       },
       "run-token",
       reason === "deadline" ? { "x-opensteer-deadline": String(Date.now() + 250) } : {},

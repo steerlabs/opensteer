@@ -10,6 +10,7 @@ import {
   type LocalServerPackageRegistration,
 } from "@opensteer/agent-plugins";
 import {
+  hiddenTarget,
   AppIdSchema,
   appFolderSegments,
   refused,
@@ -340,7 +341,7 @@ export class ServerSources {
     } catch {
       // Unavailable packages and invalid sync credentials have the same response.
     }
-    throw refused("not_found", "That item is unavailable.");
+    throw hiddenTarget("That item is unavailable.", "not_found");
   }
 
   async stream(token: string, digest: string, computer = false) {

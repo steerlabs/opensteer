@@ -353,14 +353,14 @@
     "own-full": "refused:conflict",
     "own-supervised": "asked",
     "everything": "asked",
-    "selected-covering": "not_found",
+    "selected-covering": "refused:access_denied",
     "selected-not": "refused:not_offered"
   },
   "plugins.share.revoke": {
     "own-full": "allowed",
     "own-supervised": "asked",
     "everything": "allowed",
-    "selected-covering": "not_found",
+    "selected-covering": "refused:access_denied",
     "selected-not": "refused:not_offered"
   },
   "thread.icon.set (opensteer_command)": {
@@ -381,14 +381,14 @@
     "own-full": "allowed",
     "own-supervised": "asked",
     "everything": "allowed",
-    "selected-covering": "not_found",
+    "selected-covering": "refused:access_denied",
     "selected-not": "refused:not_offered"
   },
   "tab.group.delete (opensteer_command)": {
     "own-full": "allowed",
     "own-supervised": "asked",
     "everything": "allowed",
-    "selected-covering": "not_found",
+    "selected-covering": "refused:access_denied",
     "selected-not": "refused:not_offered"
   }
 }

@@ -835,11 +835,11 @@
       "faces": [
         {
           "when": null,
-          "class": "preference",
+          "class": "person-view",
           "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
             "d": "not_found"
           }
         }
@@ -2004,12 +2004,12 @@
           "answers": {
             "a": "ask",
             "b": "ask",
-            "c": "not_found",
+            "c": "ask",
             "d": "not_found"
           }
         }
       ],
-      "note": "Only the owner can switch interfaces. Their own task may request review of an exact replacement.",
+      "note": "Only the owner can switch interfaces. Any agent eligible to publish may request review of an exact replacement.",
       "effect": {
         "where": "database",
         "why": "ui-build-service.ts:369 makes the retained build active in one database transaction",
@@ -4423,7 +4423,7 @@
   "inputs": {
     "ui.activate platform": "Selects the interface to switch.",
     "ui.update platform": "Names the web interface, the only one with updates.",
-    "ui.publish activate": "Selects whether the build also becomes active.",
+    "ui.publish activate": "Only a direct owner action can activate. Agents may omit this field or send false.",
     "ui.publish platform": "Selects the interface: a web build, or a phone interface folder.",
     "channel.chat.create grant.files": "same class (widen-other): what the chat's work may reach",
     "channel.chat.create grant.resources.[].accounts.[].tools": "same class (widen-other): what the chat's work may reach",

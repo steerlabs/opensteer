@@ -10,6 +10,7 @@ import {
 } from "@opensteer/database";
 import { computer_use as computerUseTool } from "@opensteer/agent-tools/tools";
 import {
+  hiddenTargetMessage,
   AgentConnectionIdSchema,
   AgentGrantSchema,
   OpensteerError,
@@ -2102,12 +2103,16 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
       const [held, missing] = await Promise.allSettled([notes, nothing]);
       expect(held.status).toBe("rejected");
       expect(missing.status).toBe("rejected");
-      const message = (outcome: PromiseSettledResult<unknown>) =>
-        outcome.status === "rejected" ? String((outcome.reason as Error).message) : "";
-      expect(message(held)).toBe(message(missing));
-      expect(message(held)).toContain("That item is unavailable.");
-      if (held.status === "rejected")
-        expect(agentToolFailure(held.reason, "read")).not.toHaveProperty("access");
+      const refusal = (outcome: PromiseSettledResult<unknown>) =>
+        outcome.status === "rejected"
+          ? agentToolFailure(outcome.reason, "write", undefined, true)
+          : undefined;
+      expect(refusal(held)).toEqual(refusal(missing));
+      expect(refusal(held)).toEqual({
+        code: "not_found",
+        message: hiddenTargetMessage,
+        retryable: false,
+      });
       // No operation was even recorded for either.
       expect(await database.selectFrom("agentOperations").select("id").execute()).toEqual([]);
       const listing = await s.apps();

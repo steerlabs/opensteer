@@ -504,7 +504,7 @@ export const toolRuntime = (
               record.context.mode !== context.mode
             )
               return yield* Effect.fail(
-                new PluginServiceError("invalid", "Execution is unavailable to this caller"),
+                new PluginServiceError("forbidden", "Execution is unavailable to this caller"),
               );
             if (operation === "cancel") {
               record.controller.abort();

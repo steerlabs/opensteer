@@ -78,6 +78,14 @@ function hasPath(schema: unknown, path: readonly string[], root: unknown = schem
 }
 
 describe("the command table", () => {
+  it("keeps private faces separate from agent proposals and Home session access", () => {
+    for (const [type, row] of Object.entries(commandTable))
+      if (row.faces.some((face) => face.personOnly)) {
+        expect(row.personProposal, type).toBeUndefined();
+        expect(row.personOnHome, type).toBeUndefined();
+      }
+  });
+
   it("uses install for both adding and moving a server", () => {
     expect(unionMembers().has("plugins.server.place")).toBe(false);
     expect(unionMembers().has("plugins.server.install")).toBe(true);
@@ -227,6 +235,23 @@ describe("the command table", () => {
     expect(faceOf("trigger.update", { input: { script: {} } }).fullAccess).toBe(true);
     // A rename registers no code: the mode decides it, as any other change of the agent's own.
     expect(faceOf("trigger.update", { input: { name: "New" } }).fullAccess).toBeUndefined();
+  });
+
+  it("shares only the published build identity and draft flag across a grant", () => {
+    const type = "ui.publish";
+    const build = {
+      buildId: "uib_00000000-0000-4000-8000-000000000001",
+      platform: "mobile",
+      draft: true,
+    };
+    const output = {
+      type,
+      build: { ...build, author: { label: "private" }, review: { taskId: "private" } },
+      diagnostics: "private",
+    };
+    expect(commandAgentOutput({ type } as never, output, true)).toEqual({ type, build });
+    expect(commandAgentOutput({ type } as never, { type }, true)).toEqual({ type });
+    expect(commandTable[type].after?.({ type })).toBeUndefined();
   });
 
   it("returns an agent nothing a secret or identity command hands out, and names changes in the Home's words", () => {

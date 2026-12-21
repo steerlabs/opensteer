@@ -12,10 +12,12 @@ import {
 test("an agent reads a stale run as a plain sentence that says what to do", () => {
   expect(agentWorkflowRun({ status: "errored", error: "stale" })).toEqual({
     status: "errored",
+    outputIncluded: false,
     error: pluginStaleRunText.workflow,
   });
   expect(agentWorkflowRun({ status: "errored", error: "execution" })).toEqual({
     status: "errored",
+    outputIncluded: false,
     error: "execution",
   });
   expect(agentScheduledRun({ status: "failed", failure: "stale" })).toEqual({

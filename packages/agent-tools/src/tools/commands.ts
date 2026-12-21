@@ -20,6 +20,7 @@ export const opensteer_commands = defineAgentTool({
   description:
     "List families, pass family for offered commands, or type for inputs and where to find IDs. Now runs directly. Ask requires approval. Person action creates a request the person completes on their own screen. Use opensteer_state for current facts.",
   input: z.strictObject({
+    query: z.string().trim().min(1).max(500).optional(),
     family: z.string().min(1).max(40).optional(),
     type: z.string().min(1).max(100).optional(),
   }),
@@ -31,8 +32,23 @@ export const opensteer_commands = defineAgentTool({
           title: z.string(),
           now: z.number().int(),
           ask: z.number().int(),
+          nowOrAsk: z.number().int(),
+          samples: z.array(z.string()),
         }),
       ),
+    }),
+    z.object({
+      query: z.string(),
+      commands: z
+        .array(
+          z.object({
+            type: z.string(),
+            title: z.string(),
+            family: z.string(),
+            answer: CommandAnswerSchema,
+          }),
+        )
+        .max(15),
     }),
     z.object({
       family: z.string(),
@@ -73,7 +89,11 @@ export const opensteer_command = defineAgentTool({
     taskId: ThreadIdSchema.optional().describe("Ignored. Kept so older prompts still work."),
   }),
   output: z.union([
-    z.object({ status: z.literal("done"), result: z.unknown().optional() }),
+    z.object({
+      status: z.literal("done"),
+      result: z.unknown().optional(),
+      next: z.string().optional(),
+    }),
     z.object({
       status: z.literal("pending"),
       requestId: RequestIdSchema,
@@ -157,7 +177,7 @@ export function connectionStateAreas(
 const stateAreaWords: Readonly<Record<StateArea, string>> = {
   view: "view: the foreground app during a live call.",
   settings:
-    "settings: owner name, model and access defaults, quietTaskDays, idleCompactionPolicy and taskGroups.",
+    "settings: owner name, model and access defaults, quietTaskDays, idleCompactionPolicy, usageLimitRecovery.autoResume and taskGroups[].id (task-list sections).",
   ui: "ui: Home source revision and interface builds.",
   connections:
     "connections: connected agents (other AI apps the person connected) and what each may use.",

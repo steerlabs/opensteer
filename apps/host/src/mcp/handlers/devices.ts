@@ -15,7 +15,11 @@ import { immediateRequestResult, requestResult as domainRequestResult } from "..
 import { connectionComputerKinds } from "@opensteer/agent-tools";
 import type { AccessAskOf } from "@opensteer/agent-tools/tools";
 import type { IntegrationRequester } from "@opensteer/database";
-import { isPhoneDisplayDefinitionId, type PhoneDisplayDefinitionId } from "@opensteer/core";
+import {
+  hiddenTarget,
+  isPhoneDisplayDefinitionId,
+  type PhoneDisplayDefinitionId,
+} from "@opensteer/core";
 import {
   OpensteerError,
   refused,
@@ -157,11 +161,22 @@ export class DeviceToolHandlers {
     call: ToolCall<"computer_use">,
     result: Awaited<ReturnType<DeviceToolDevices["runComputerCode"]>>,
     retry?: () => Promise<Awaited<ReturnType<DeviceToolDevices["runComputerCode"]>>>,
-  ): Promise<Awaited<ReturnType<DeviceToolDevices["runComputerCode"]>> | null> {
+  ): Promise<{
+    content: Awaited<ReturnType<DeviceToolDevices["runComputerCode"]>>["content"];
+    isError?: true;
+    structuredContent?: Record<string, unknown>;
+  } | null> {
     if (!result.isError || call.caller.kind === "connection") return null;
     const error = result.structuredContent?.error;
     if (!error || typeof error.code !== "string") return null;
     const context = replFailureContextOf(error);
+    const receipt = (answer?: { status: string; requestId: string; replayed: boolean } | null) => ({
+      status: answer?.status ?? "ready",
+      ...(answer ? { requestId: answer.requestId, replayed: answer.replayed } : {}),
+      performed: error.performed,
+      mayHaveRun: Boolean(context?.hadEffect || error.performed.length),
+      repeated: false,
+    });
     if (context?.accessLookup) {
       const target = await this.#computerTarget(call.caller, context.accessLookup);
       const asked = await this.#admit(call, target);
@@ -192,6 +207,7 @@ export class DeviceToolHandlers {
                 : ""),
           },
         ],
+        structuredContent: receipt(asked),
         ...(asked && asked.status !== "pending" ? { isError: true as const } : {}),
       };
     }
@@ -208,13 +224,24 @@ export class DeviceToolHandlers {
     if (answer.status !== "ready")
       return {
         ...(answer.status === "pending" ? {} : { isError: true as const }),
-        content: [{ type: "text" as const, text: answer.text }],
+        structuredContent: receipt(answer),
+        content: [
+          {
+            type: "text" as const,
+            text:
+              answer.text +
+              (receipt(answer).mayHaveRun
+                ? " Earlier actions may have run. The script was not repeated."
+                : ""),
+          },
+        ],
       };
     if (retry && !context.hadEffect && error.performed.length === 0) {
       await call.checkLive?.();
       return retry();
     }
     return {
+      structuredContent: receipt(answer),
       content: [
         ...result.content,
         {
@@ -334,7 +361,7 @@ export class DeviceToolHandlers {
           }
         : { ownerUserId: caller.userId, agentBindingId: caller.key, ...lentRequester(lent) };
     const run = caller.kind === "run" ? caller.claims : null;
-    const { computerId, query, limit } = call.input;
+    const { computerId, query = "", limit = 20 } = call.input;
     const offset = call.input.cursor ?? 0;
     return computerId
       ? this.#installedApps(requester, run, computerId, query, limit, offset, call)
@@ -373,7 +400,7 @@ export class DeviceToolHandlers {
         if (grant?.scope === "selected" && deviceId)
           throw accessUnavailable({ kind: "screen", deviceId });
         const mac = machines.find((m) => m.deviceId === deviceId);
-        if (deviceId && !mac) throw refused("not_found", unknownPhone(deviceId));
+        if (deviceId && !mac) throw hiddenTarget(unknownPhone(deviceId), "not_found");
         throw refused(
           "bad_request",
           mac ? mac.name + " is a Mac. Name one app on this computer." : noPhone,
@@ -406,8 +433,8 @@ export class DeviceToolHandlers {
         : undefined;
     const machine = visible.length === 1 ? visible[0] : visible.find((m) => m.deviceId === local);
     if (!machine && grant?.scope === "selected")
-      throw refused("not_found", "That item is unavailable.");
-    if (!machine && deviceId) throw refused("not_found", unknownComputerUseMac(deviceId));
+      throw hiddenTarget("That item is unavailable.", "not_found");
+    if (!machine && deviceId) throw hiddenTarget(unknownComputerUseMac(deviceId), "not_found");
     if (!machine)
       throw refused(
         "bad_request",
@@ -524,7 +551,8 @@ export class DeviceToolHandlers {
           .where("removedAt", "is", null)
           .where((eb) => eb.or([eb("ownerUserId", "=", caller.userId), eb("kind", "=", "home")]))
           .execute();
-        const choices = devices.flatMap((d) =>
+        const grant = callerLineage(caller)?.grant ?? null;
+        const candidates = devices.flatMap((d) =>
           devicePlugins(d.platform)
             .filter(
               (p) =>
@@ -539,6 +567,19 @@ export class DeviceToolHandlers {
               },
             })),
         );
+        const choices = [];
+        for (const candidate of candidates) {
+          if (grant?.scope === "selected") {
+            const subject = await accessSubject(
+              this.#access.database,
+              caller.userId,
+              candidate.target,
+            );
+            if (!subject || !reachesAccessTarget(grant, candidate.target, subject.rows)) continue;
+          }
+          choices.push(candidate);
+        }
+        if (!choices.length) throw hiddenTarget("That device plugin is unavailable.", "not_found");
         if (choices.length !== 1)
           throw refused("bad_request", "Name one device that offers this plugin with computerId.");
         const choice = choices[0]!;
@@ -566,21 +607,31 @@ export class DeviceToolHandlers {
       }
     }
     const result = await this.#admit(call, target, operation);
-    return result
+    const receipt = result
       ? domainRequestResult(
           { id: result.requestId, kind: "person.question", status: result.status },
           result.next,
           result.replayed,
         )
-      : {
-          ...immediateRequestResult(
-            "person.question",
-            "fulfilled",
-            "Access is allowed. Use the tool to check readiness.",
-          ),
-          ...(target.kind === "plugin" ? {} : { computerId: target.deviceId }),
-          ...(target.kind === "app" && "bundleId" in target.app ? { app: target.app } : {}),
-        };
+      : immediateRequestResult(
+          "person.question",
+          "fulfilled",
+          target.kind === "plugin"
+            ? "Device plugin access is allowed. Check tool readiness in plugin_search."
+            : target.kind === "app" || target.kind === "screen"
+              ? "Access is allowed. Check app or phone readiness in computer_apps."
+              : "Access is allowed. Check device availability in computer_list.",
+        );
+    return {
+      ...receipt,
+      ...(target.kind === "plugin"
+        ? {
+            pluginId: target.pluginId,
+            ...(target.source.kind === "device" ? { computerId: target.source.deviceId } : {}),
+          }
+        : { computerId: target.deviceId }),
+      ...(target.kind === "app" && "bundleId" in target.app ? { app: target.app } : {}),
+    };
   }
 
   async #installedApps(
@@ -621,11 +672,11 @@ export class DeviceToolHandlers {
     }
     const machine = access.machines.find((candidate) => candidate.deviceId === deviceId);
     if (!machine)
-      throw refused(
-        "not_found",
+      throw hiddenTarget(
         access.grantScoped
           ? "That computer is unavailable to this connected agent."
           : unknownComputerUseMac(deviceId),
+        "not_found",
       );
     if (access.grantScoped) {
       // A selected grant learns nothing else installed on the Mac: only its own apps, paged.

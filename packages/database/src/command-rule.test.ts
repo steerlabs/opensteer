@@ -131,6 +131,66 @@ describe("the interface commands act as the person on the Home", () => {
     ["no subject", null, undefined, "full-access", "not_found"],
   ];
 
+  it("allows exactly the publishers to propose a switch in every mode, never to execute it", () => {
+    for (const [label, connection, subject, , publication] of cases) {
+      for (const mode of ThreadAccessModeSchema.options) {
+        const caller = { connection, subject, mode, reach: true, ownWork: true };
+        const publish = commandRule(row("ui.publish"), 0, caller);
+        const review = commandRule(row("ui.activate"), 0, caller);
+        expect(publish.answer !== "not_found", label).toBe(publication !== "not_found");
+        expect(review, label).toEqual(
+          publish.answer === "not_found" ? publish : { answer: "ask", reason: "approval" },
+        );
+      }
+    }
+  });
+
+  it("preserves the six other personal actions' grant, program and reach boundaries", () => {
+    const actions = [
+      "harness.authentication.begin",
+      "iphone.screen.attach",
+      "browser.source.pair",
+      "channel.me.link",
+      "plugins.account.link",
+      "plugins.webhook.setup.complete",
+    ];
+    expect(
+      Object.keys(commandTable)
+        .filter((type) => row(type).personProposal)
+        .sort(),
+    ).toEqual(["ui.activate", ...actions].sort());
+    for (const type of actions) {
+      for (const mode of ThreadAccessModeSchema.options) {
+        for (const [label, connection, subject] of cases) {
+          const caller = { connection, subject, mode, reach: true, ownWork: true };
+          const eligible =
+            !connection ||
+            (type !== "channel.me.link" &&
+              (connection.grant === "everything" || type.startsWith("plugins.")));
+          const result = commandRule(row(type), 0, caller);
+          expect(result.answer, type + " " + label).toBe(eligible ? "ask" : "not_found");
+          if (eligible) expect(result.reason).toBe("approval");
+          if (row(type).scope !== "home")
+            expect(commandRule(row(type), 0, { ...caller, reach: false })).toEqual({
+              answer: "not_found",
+            });
+        }
+      }
+    }
+  });
+
+  it("classifies only restrictions known before looking up a target", () => {
+    for (const [type, caller, unavailable] of [
+      ["viewer.timeZone.update", callers.a(), "person-only"],
+      ["ui.update", callers.c(), "person-only"],
+      ["ui.activate", callers.d(), "selected-grant"],
+      ["channel.me.link", callers.c(), "other-connection"],
+      ["ui.publish", { ...callers.a(), subject: binding("trigger:t1") }, "caller-kind"],
+    ] as const) {
+      expect(commandRule(row(type), 0, caller)).toEqual({ answer: "not_found", unavailable });
+    }
+  });
+
   for (const type of ["ui.publish", "ui.activate", "ui.update"] as const) {
     it(`${type}: the person is admitted now`, async () => {
       const command = (
@@ -153,10 +213,7 @@ describe("the interface commands act as the person on the Home", () => {
       const want =
         type === "ui.publish"
           ? publication
-          : type === "ui.activate" &&
-              !connection &&
-              subject?.kind === "binding" &&
-              (subject.bindingId.startsWith("run:") || subject.bindingId.startsWith("thread:"))
+          : type === "ui.activate" && publication !== "not_found"
             ? "ask"
             : "not_found";
       const caller = { connection, mode, subject, reach: true, ownWork: true };
@@ -231,7 +288,11 @@ describe("the command rule, generated from the table", () => {
               expect(outside, label).toBe(
                 answer(type, index, { connection, mode, reach: true, ownWork: true }),
               );
-            else expect(outside, label).toBe("not_found");
+            else
+              expect(
+                commandRule(table, index, { connection, mode, reach: false, ownWork: true }),
+                label,
+              ).toEqual({ answer: "not_found" });
           }
         }
       });

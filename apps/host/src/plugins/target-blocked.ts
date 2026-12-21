@@ -39,7 +39,7 @@ export function pluginTargetBlocked(input: {
     : {
         code: "unavailable",
         message: input.reason.slice(0, 2000),
-        next: "Continue without this plugin and tell the person what the message says. The person can check its setup in Plugins.",
+        next: "The person can check this plugin’s setup in Plugins.",
       };
 }
 
@@ -52,7 +52,7 @@ export function pluginAccessBlocked(
     code: "access_denied",
     message:
       access === "off" ? "This plugin is Off for agents." : "This plugin is set to Read-only.",
-    next: "The person can change this plugin’s access in Plugins. Continue with the tools you can use.",
+    next: "The person can change this plugin’s access in Plugins.",
   };
 }
 

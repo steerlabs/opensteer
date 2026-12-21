@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { z } from "zod";
 import {
+  hiddenTargetMessage,
   createId,
   RequestIdSchema,
   AgentOperationIdSchema,
@@ -1043,7 +1044,7 @@ test("a Run reads hidden and missing plugins alike", async () => {
   const missing = await read(uninstalled);
   expect(await read(plugin)).toEqual(missing);
   expect(await read("app_never_granted")).toEqual(missing);
-  const error = { code: "not_found", message: "That item is unavailable.", next: null };
+  const error = { code: "not_found", message: hiddenTargetMessage, next: null };
   expect(missing).toEqual({
     isError: true,
     structuredContent: { error },
@@ -1181,7 +1182,7 @@ test("connected plugin discovery and calls enforce the selected installation and
   await expect(call(unshared, "plugin_call", readCall)).rejects.toMatchObject({
     message: "Plugin tool is unavailable to this caller.",
   });
-  const absent = { error: { code: "not_found", message: "That item is unavailable.", next: null } };
+  const absent = { error: { code: "not_found", message: hiddenTargetMessage, next: null } };
   for (const namespace of ["tools.fixture", "tools.missing"]) {
     expect(
       await call(
@@ -1444,7 +1445,7 @@ test("a connected plugin input Request continues the reviewed execution", async 
   expect(hidden).toMatchObject({
     isError: true,
     structuredContent: {
-      error: { code: "not_found", message: "That item is unavailable.", next: null },
+      error: { code: "not_found", message: hiddenTargetMessage, next: null },
     },
   });
 
@@ -2485,9 +2486,19 @@ test("hold handoff wakes the task; a later Run can resume and another task canno
   continuations.notify();
   await continuations.close();
   expect(queued).toHaveLength(1);
-  expect(JSON.stringify(queued)).toContain("plugin_resume");
+  expect(JSON.stringify(queued)).toContain(
+    `The person answered plugin Request ${request.id} for execution ${id}.`,
+  );
+  expect(JSON.stringify(queued)).not.toContain("plugin_resume");
   const other = await run();
-  await expect(call(other, "plugin_resume", { executionId: id })).rejects.toThrow("unavailable");
+  await expect(call(other, "plugin_resume", { executionId: id })).rejects.toMatchObject({
+    code: "forbidden",
+    message: "Plugin execution is unavailable to this caller.",
+  });
+  await expect(call(caller, "plugin_resume", { executionId: randomUUID() })).rejects.toMatchObject({
+    code: "not_found",
+    message: "Plugin execution is unavailable to this caller.",
+  });
   const continued = z.object({ run: z.object({ id: z.string() }) }).parse(queued[0]);
   const resumedRun = await startPersonalQueuedRunFixture(
     store,
@@ -3850,7 +3861,12 @@ test("account selections reach discovery, direct calls and programs before plugi
       true,
     );
   const missingAccount = await editLabel("acc_missing");
-  expect(missingAccount).toMatchObject({ error: { code: "not_found" } });
+  expect(missingAccount).toMatchObject({
+    error: {
+      code: "access_denied",
+      message: "This connection has selected access. That command needs whole-Home access.",
+    },
+  });
   expect(await editLabel(personalId)).toEqual(missingAccount);
   expect(await editLabel(work)).toEqual(missingAccount);
   const listing = await call(caller, "discover", { id: `tools.${slug}` });

@@ -1,5 +1,5 @@
 export const requestPendingGuidance =
-  "The person was asked. Nothing is granted until they answer. Voice and background calls return pending immediately; the answer continues the originating task.";
+  "The person has a pending Request in Opensteer. Check its status with opensteer_request_read and requestId. Pass waitMs to wait.";
 
 export const requestStillOpenGuidance =
-  "The person was asked and the request is still open. Nothing is granted until they answer; you will be told when they answer.";
+  "The Request still awaits the person in Opensteer. The answer will continue this task. Check its status with opensteer_request_read and requestId.";

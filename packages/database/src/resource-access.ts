@@ -2150,17 +2150,30 @@ export function directOperationsAllowed(connection: AgentConnectionAuthority): b
  * the person's reach); creating or widening an unparented plugin connection is governed by
  * human approval at dispatch and under the binding's row lock.
  */
-function canDelegatePlugin(
+function pluginDelegationRefusal(
   execution: ExecutionAuthority,
   grant: AgentGrant,
   mode: ThreadAccessMode,
-): boolean {
+): OpensteerError | undefined {
   const connection = execution.agentConnection;
-  return (
-    (!connection ||
-      (connection.principalKind === "mcp" && !agentGrantNarrowed(grant, connection.grant))) &&
-    threadAccessModeAtMost(mode, execution.mode)
-  );
+  // A plugin acting through its own connection never gives one: what it asks for doesn't matter.
+  if (connection && connection.principalKind !== "mcp")
+    return new OpensteerError({
+      code: "forbidden",
+      reason: "caller-kind",
+      message: "A plugin can't create or change a plugin connection.",
+    });
+  if (
+    (connection && agentGrantNarrowed(grant, connection.grant)) ||
+    !threadAccessModeAtMost(mode, execution.mode)
+  )
+    return new OpensteerError({
+      code: "forbidden",
+      reason: "wider-delegation",
+      message:
+        "A plugin connection can't get more access or a higher access mode than this agent has.",
+    });
+  return undefined;
 }
 
 export function assertPluginDelegation(
@@ -2168,8 +2181,8 @@ export function assertPluginDelegation(
   grant: AgentGrant,
   mode: ThreadAccessMode,
 ): void {
-  if (!canDelegatePlugin(execution, grant, mode))
-    throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+  const refusal = pluginDelegationRefusal(execution, grant, mode);
+  if (refusal) throw refusal;
 }
 
 /** Whether an admitted execution reaches only what its connection's grant names. */
@@ -2332,7 +2345,12 @@ export interface CommandRuleCaller {
   readonly ownStop?: true;
 }
 
+/** A type-level restriction provable without looking up a target. */
+export type CommandUnavailable =
+  "person-only" | "selected-grant" | "other-connection" | "caller-kind" | "not-held";
+
 export interface CommandRuleAnswer {
+  readonly unavailable?: CommandUnavailable;
   readonly answer: CommandAnswer;
   readonly reason?: CommandAskReason;
 }
@@ -2359,6 +2377,9 @@ export function commandRule(
     face === undefined
       ? row.faces.map((_, index) => commandFaceRule(row, index, caller)).reduce(stricter)
       : commandFaceRule(row, face, caller);
+  // A proposal has the same reach as its underlying action, but never executes as an agent.
+  if (row.personProposal && answer.answer !== "not_found")
+    return { answer: "ask", reason: "approval" };
   return answer.answer === "now" && row.requiresHumanApproval
     ? { answer: "ask", reason: "approval" }
     : answer;
@@ -2370,17 +2391,10 @@ function commandFaceRule(
   caller: CommandRuleCaller,
 ): CommandRuleAnswer {
   const shape = row.faces[face];
-  if (!shape) return { answer: "not_found" };
-  // A task of the owner's can ask for review of a personal action. The
-  // proposal is not authority to perform or approve it, even at Full access.
-  if (
-    shape.personOnly &&
-    row.personProposal &&
-    !caller.connection &&
-    caller.subject?.kind === "binding" &&
-    /^(run|thread):/.test(caller.subject.bindingId)
-  )
-    return { answer: "ask", reason: "approval" };
+  if (!caller.reach && row.scope !== "home") return { answer: "not_found" };
+  if (!shape) return { answer: "not_found", unavailable: "not-held" };
+  if (shape.personOnly || shape.class === "person-view")
+    return { answer: "not_found", unavailable: "person-only" };
   if (row.personOnHome) return actsAsPersonOnHome(caller);
   const classes = shape.also ? [shape.class, shape.also] : [shape.class];
   const answer = classes
@@ -2401,12 +2415,15 @@ function actsAsPersonOnHome(
   caller: Pick<CommandRuleCaller, "connection" | "mode" | "subject">,
 ): CommandRuleAnswer {
   const subject = caller.subject;
-  if (!subject || caller.connection?.grant === "selected") return { answer: "not_found" };
+  if (caller.connection?.grant === "selected")
+    return { answer: "not_found", unavailable: "selected-grant" };
+  if (!subject) return { answer: "not_found", unavailable: "caller-kind" };
   if (subject.kind === "person") return { answer: "now" };
   if (subject.kind === "binding") {
     const kind = subject.bindingId.slice(0, subject.bindingId.indexOf(":") + 1);
     if (kind === "thread:") return { answer: "ask", reason: "mode" };
-    if (kind !== "run:" && !isAgentWorkBinding(subject.bindingId)) return { answer: "not_found" };
+    if (kind !== "run:" && !isAgentWorkBinding(subject.bindingId))
+      return { answer: "not_found", unavailable: "caller-kind" };
   }
   return caller.mode === "full-access" ? { answer: "now" } : { answer: "ask", reason: "mode" };
 }
@@ -2417,18 +2434,13 @@ function classRule(
   face: CommandFace,
   caller: CommandRuleCaller,
 ): CommandRuleAnswer {
-  const notFound = { answer: "not_found" } as const;
-  // The person's own screen and device state, and what only the person runs: never an agent's,
-  // not even to ask about.
-  if (effect === "person-view" || face.personOnly) return notFound;
-  // Outside reach, or not there at all, reads the same: a Home-wide thing has no reach to miss.
-  if (!caller.reach && scope !== "home") return notFound;
   const connection = caller.connection;
   if (connection) {
     // Another connection is another principal's, `everything` included.
-    if (scope === "other-connection") return notFound;
+    if (scope === "other-connection")
+      return { answer: "not_found", unavailable: "other-connection" };
     if (connection.grant === "selected" && (scope === "home" || effect === "identity"))
-      return notFound;
+      return { answer: "not_found", unavailable: "selected-grant" };
   }
   if (effect === "narrow" && caller.ownStop) return { answer: "now" };
   switch (effect) {
@@ -2598,17 +2610,22 @@ export async function admitCommand(
     const resolved = face ?? (input.stored ? undefined : reach.face);
     if (!reused && binding && !binding.live && !isNarrowFace(row, resolved))
       throw forbidden("Task authority is no longer available");
-    if (
+    // A plugin connection this agent can't give: its own limit, said once the target is one it
+    // reaches; a target out of reach reads as missing whatever the input asks.
+    const delegation =
       (input.command.type === "plugins.publish" ||
         input.command.type === "plugins.connection.set") &&
-      input.command.connection &&
-      !canDelegatePlugin(
-        execution,
-        input.command.connection.grant,
-        input.command.connection.accessMode,
-      )
-    )
-      return { execution, reach: outOfReach, unavailable: true };
+      input.command.connection
+        ? pluginDelegationRefusal(
+            execution,
+            input.command.connection.grant,
+            input.command.connection.accessMode,
+          )
+        : undefined;
+    if (delegation) {
+      if (!reach.reach) return { execution, reach: outOfReach, unavailable: true };
+      throw delegation;
+    }
     // A plugin the person turned Off refuses agent commands about it, except deciding the switch
     // itself or stopping the caller's own work.
     if (
@@ -2795,34 +2812,44 @@ export function connectionDirectoryScope(
  * type only if it holds the kind of thing the type governs, as admission reaches it per thing.
  */
 export function commandHolds(type: CommandType, holder: CommandHolder): boolean {
-  if (!principalHoldsCommand(holder.execution, type)) return false;
+  return commandUnavailable(type, holder) === undefined;
+}
+
+export function commandUnavailable(
+  type: CommandType,
+  holder: CommandHolder,
+): CommandUnavailable | undefined {
   const row = commandRow(type) as CommandRow;
-  if (holder.anyoneChat && anyoneChatHoldsNo(row)) return false;
+  const rule = commandTypeRule(row, {
+    connection: holder.scope ? { grant: holder.scope } : null,
+    mode: holder.mode,
+    subject: holder.execution?.subject,
+  });
+  if (rule.answer === "not_found") return rule.unavailable ?? "not-held";
   if (
-    !commandHeld(row, {
-      connection: holder.scope ? { grant: holder.scope } : null,
-      mode: holder.mode,
-      subject: holder.execution?.subject,
-    })
+    !principalHoldsCommand(holder.execution, type) ||
+    (holder.anyoneChat && anyoneChatHoldsNo(row))
   )
-    return false;
+    return "not-held";
   const grant = holder.grant;
-  if (holder.scope !== "selected" || grant?.scope !== "selected") return true;
+  if (holder.scope !== "selected" || grant?.scope !== "selected") return undefined;
   if (
     type === "plugins.publish" ||
     type === "plugins.server.start" ||
     type === "plugins.server.install"
   )
-    return grant.resources.some((entry) => entry.kind === "device");
+    return grant.resources.some((entry) => entry.kind === "device") ? undefined : "not-held";
   if (
     (type === "plugins.server.stop" || type === "plugins.server.uninstall") &&
     grant.resources.some((entry) => entry.kind === "device")
   )
-    return true;
+    return undefined;
   // A new thing has nothing to be outside of: admission reaches it, and a selected grant asks.
-  if (row.scope === "new") return true;
+  if (row.scope === "new") return undefined;
   // Otherwise what it governs must be a kind this grant reaches some thing of.
-  return commandGovernedKinds(type).some((kind) => selectedHoldsKind(kind, grant));
+  return commandGovernedKinds(type).some((kind) => selectedHoldsKind(kind, grant))
+    ? undefined
+    : "not-held";
 }
 
 function principalHoldsCommand(
@@ -3772,19 +3799,21 @@ function answerFace(
   return 1;
 }
 
-/**
- * Whether a caller holds a command type at all, from the caller and the row alone: some face of
- * it could be anything but not found for such a caller. A type it does not hold reads as not
- * found before its input is looked at; the same answer builds the caller's list of commands.
- */
+/** A type is held if any one face is available, before looking up its target. */
+function commandTypeRule(
+  row: CommandRow,
+  caller: Pick<CommandRuleCaller, "connection" | "mode" | "subject">,
+): CommandRuleAnswer {
+  return row.faces
+    .map((_, face) => commandRule(row, face, { ...caller, reach: true, ownWork: true }))
+    .reduce(looser);
+}
+
 export function commandHeld(
   row: CommandRow,
   caller: Pick<CommandRuleCaller, "connection" | "mode" | "subject">,
 ): boolean {
-  return row.faces.some(
-    (_, face) =>
-      commandRule(row, face, { ...caller, reach: true, ownWork: true }).answer !== "not_found",
-  );
+  return commandTypeRule(row, caller).answer !== "not_found";
 }
 
 /**

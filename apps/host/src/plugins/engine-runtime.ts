@@ -1761,10 +1761,12 @@ export async function startEngine(
               input.cursor
                 ? Effect.succeed({})
                 : permission.connected
-                  ? Effect.succeed({ definitions: null })
+                  ? Effect.succeed({ definitions: null, definitionsStatus: "withheld" })
                   : manage({ operation, input: { app }, accountAccess }).pipe(
                       Effect.map((value) => ({ definitions: agentDefinitions(value) })),
-                      Effect.catch(() => Effect.succeed({ definitions: null })),
+                      Effect.catch(() =>
+                        Effect.succeed({ definitions: null, definitionsStatus: "unavailable" }),
+                      ),
                     );
             const cursor = input.cursor ? { cursor: input.cursor } : {};
             if (input.resource === "workflows") {

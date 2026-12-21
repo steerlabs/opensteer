@@ -12,6 +12,7 @@ import {
   type HostedAppSummary,
 } from "@opensteer/control-plane-protocol";
 import {
+  hiddenTarget,
   AppHostedDeploymentIdSchema,
   AppIdSchema,
   OpensteerError,
@@ -1903,13 +1904,10 @@ function publishInProgress(): OpensteerError {
 }
 
 function notFound(): OpensteerError {
-  return raisedBeforeEffect(
-    new OpensteerError({ code: "not_found", message: commandNotFoundMessage }),
-  );
+  return raisedBeforeEffect(hiddenTarget(commandNotFoundMessage, "not_found"));
 }
 
-const unavailable = () =>
-  new OpensteerError({ code: "not_found", message: "App content is unavailable" });
+const unavailable = () => hiddenTarget("App content is unavailable", "not_found");
 
 function outcomeUnknown(message: string): OpensteerError {
   return new OpensteerError({ code: "conflict", reason: "outcome_unknown", message });

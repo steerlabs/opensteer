@@ -1,6 +1,6 @@
 import { serverProvider } from "./server-provider.js";
 import { createHash } from "node:crypto";
-import { OpensteerError, type UserId } from "@opensteer/core";
+import { hiddenTarget, OpensteerError, type UserId } from "@opensteer/core";
 import type {
   PluginAgentStore,
   PluginInventoryItem,
@@ -376,8 +376,7 @@ export interface PluginScreenSources {
 }
 
 const personal: PluginCaller = { caller: "personal", mode: "automatic" };
-const notFound = () =>
-  new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+const notFound = () => hiddenTarget("That item is unavailable.", "not_found");
 
 /** One page of installed plugins, with the engine's account status for this page's rows. */
 export async function installedPage(

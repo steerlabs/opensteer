@@ -1877,10 +1877,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         .filter(Boolean)
         .join("\n\n"),
     };
-    for (const skill of this.#context.skills?.skills ?? []) {
-      const id = createHash("sha256").update(skill.fullName).digest("hex");
-      families[`opensteer_skills_${id}`] = (await renderHarnessSkillCatalog({ skills: [skill] }))!;
-    }
+    const catalog = await renderHarnessSkillCatalog(this.#context.skills);
+    if (catalog) families.opensteer_skills = catalog;
     this.#additionalContextBuilder ??= CodexAdditionalContext.open(
       join(this.#context.threadStateDirectory, "codex-context-keys.json"),
       this.#resumedConversation ? legacyCodexContextKeys : [],

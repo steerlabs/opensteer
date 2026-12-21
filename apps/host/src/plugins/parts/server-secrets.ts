@@ -1,5 +1,12 @@
 import { createCredentialResponseRedactor, type AesGcmSecretVault } from "@opensteer/access/host";
-import { OpensteerError, refused, type DeviceId, type RunId, type UserId } from "@opensteer/core";
+import {
+  hiddenTarget,
+  OpensteerError,
+  refused,
+  type DeviceId,
+  type RunId,
+  type UserId,
+} from "@opensteer/core";
 import {
   admitPluginServerCommand,
   commandNotFoundMessage,
@@ -40,7 +47,7 @@ export class ServerSecrets {
       await this.#store.installations(owner, pluginId),
       deviceId,
     );
-    if (!placement?.descriptor) throw refused("not_found", commandNotFoundMessage);
+    if (!placement?.descriptor) throw hiddenTarget(commandNotFoundMessage, "not_found");
     if (placement.descriptor.kind !== "launch") return [];
     const id = placement.descriptor.transportId ?? pluginId;
     const sealed = await this.#store.readSecrets(
@@ -65,7 +72,7 @@ export class ServerSecrets {
     const { owner, pluginId, secrets } = input;
     const placement = await this.#store.get(owner, input.installationId ?? pluginId);
     if (!placement?.descriptor || placement.retired || placement.pluginId !== pluginId)
-      throw refused("not_found", commandNotFoundMessage);
+      throw hiddenTarget(commandNotFoundMessage, "not_found");
     const transportId = placement.descriptor.transportId ?? pluginId;
     const fields =
       placement.descriptor.kind === "launch"

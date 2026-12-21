@@ -1,4 +1,11 @@
-import { refused, OpensteerError, type Blocked, type TabId, type UserId } from "@opensteer/core";
+import {
+  hiddenTarget,
+  refused,
+  OpensteerError,
+  type Blocked,
+  type TabId,
+  type UserId,
+} from "@opensteer/core";
 import { computerConnectionDeviceId, type DeviceComputerConnection } from "../device-drivers.js";
 import type { DeviceId, RunnerId } from "@opensteer/core";
 import { isPhoneDisplayDefinitionId } from "@opensteer/core";
@@ -62,7 +69,7 @@ export async function bindNativeTab(
   const target = await options.lookup(claims.requestedBy, tabId);
   expected = target;
   if (target.kind !== tab.kind || target.computerId !== tab.computer.computerId)
-    throw refused("not_found", "This tab is unavailable.");
+    throw hiddenTarget("This tab is unavailable.", "not_found");
   const connection = (await options.connections()).find(
     (entry) =>
       entry.computer !== null &&
@@ -79,7 +86,7 @@ export async function bindNativeTab(
       message: blocked.message,
       next: blocked.next,
     });
-  if (!connection) throw refused("not_found", "This tab is unavailable.");
+  if (!connection) throw hiddenTarget("This tab is unavailable.", "not_found");
   await authorize();
   const reply = await options.bind(connection, target, { tabId, authorize });
   await authorize();

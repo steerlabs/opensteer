@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { request, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { unwrapRpcResult } from "@opensteer/client/host";
+import { RequestIdSchema } from "@opensteer/core";
 import { apiVersionHeaders, minimumHostApiVersion } from "@opensteer/deployment-authority";
 import {
   hostApi,
@@ -761,7 +762,7 @@ it("lets no narrowly granted agent publish or choose an interface, on either pla
       ]) {
         const result = await agent.call("opensteer_command", { command });
         expect(result.structuredContent, JSON.stringify(command)).toMatchObject({
-          error: { code: "not_found" },
+          error: { code: "access_denied", message: expect.stringContaining("whole-Home") },
         });
       }
     } finally {
@@ -1025,7 +1026,30 @@ it("puts the stock interface back on web and the phone when the connection behin
       command: Record<string, unknown>,
     ) => {
       const result = await agent.call("opensteer_command", { command });
-      expect(result.structuredContent, JSON.stringify(result)).toMatchObject({ status: "done" });
+      expect(result.structuredContent, JSON.stringify(result)).toMatchObject({
+        status: "done",
+        next: expect.stringContaining("Settings → General → Interface"),
+      });
+      const { build } = result.structuredContent!.result as {
+        build: { buildId: string; platform: string };
+      };
+      const review = {
+        type: "ui.activate",
+        platform: build.platform,
+        buildId: build.buildId,
+        expectedActiveBuildId: null,
+      };
+      expect(result.structuredContent?.next).toContain(JSON.stringify(review));
+      const pending = await agent.call("opensteer_command", { command: review });
+      expect(pending.structuredContent).toMatchObject({
+        status: "pending",
+        waitingFor: "person-action",
+        next: expect.stringContaining("opensteer_state ui"),
+      });
+      expect(
+        (await agent.call("opensteer_command", { command: { ...review, confirmation: true } }))
+          .structuredContent,
+      ).toMatchObject({ error: { code: "invalid_input" } });
     };
     const disconnect = async (connectionId: string) => {
       unwrapRpcResult(
@@ -1137,27 +1161,31 @@ it("puts the stock interface back when the connection whose approved ask publish
         command: { type: "ui.publish", platform: "web", path: "theirs" },
       });
       expect(asked.structuredContent, JSON.stringify(asked)).toMatchObject({ status: "pending" });
+      const requestId = RequestIdSchema.parse(asked.structuredContent?.requestId);
+      unwrapRpcResult(
+        await host.api["commands.dispatch"]({
+          type: "request.command.approve",
+          requestId,
+          idempotencyKey: randomUUID(),
+          expectedRevision: (await host.host.store.requests.revision(requestId))!,
+        }),
+      );
+      const staged = unwrapRpcResult(await host.api["ui.get"]({})).platforms.web;
+      expect(staged.active).toBeNull();
+      const buildId = staged.builds[0]!.buildId;
+      const receipt = await agent.call("opensteer_request_read", { requestId });
+      expect(receipt.structuredContent?.request).toMatchObject({
+        status: "approved-done",
+        outcome: {
+          status: "done",
+          result: { type: "ui.publish", build: { buildId, platform: "web", draft: true } },
+        },
+      });
+      expect(JSON.stringify(receipt.structuredContent)).not.toContain('"author"');
+      await activate(host, buildId);
     } finally {
       await agent.close();
     }
-    const request = await database
-      .selectFrom("requests")
-      .select("id")
-      .where("status", "=", "pending")
-      .where("command", "is not", null)
-      .executeTakeFirstOrThrow();
-    const approved = unwrapRpcResult(
-      await host.api["commands.dispatch"]({
-        type: "request.command.approve",
-        requestId: request.id,
-        idempotencyKey: randomUUID(),
-        expectedRevision: (await host.host.store.requests.revision(request.id))!,
-      }),
-    );
-    expect(approved).toMatchObject({ outcome: { status: "done", result: { type: "ui.publish" } } });
-    const staged = unwrapRpcResult(await host.api["ui.get"]({})).platforms.web;
-    expect(staged.active).toBeNull();
-    await activate(host, staged.builds[0]!.buildId);
     const active = unwrapRpcResult(await host.api["ui.get"]({})).platforms.web.active;
     expect(active).toMatchObject({ author: { kind: "connection" } });
     expect(await (await page(host)).text()).toContain("Theirs");
