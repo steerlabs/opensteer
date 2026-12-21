@@ -353,6 +353,7 @@
     "apps/host/src/browser-use/browser-repl-service.ts",
     "apps/host/src/browser-use/browser-script-service.ts",
     "apps/host/src/browser-use/browser-use-port.ts",
+    "apps/host/src/browser-use/reads-browser-command.ts",
     "apps/host/src/browser/agent-request-results.ts",
     "apps/host/src/browser/browser-exit.ts",
     "apps/host/src/browser/browser-local-profiles.ts",
