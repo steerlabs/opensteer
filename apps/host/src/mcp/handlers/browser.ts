@@ -533,16 +533,15 @@ export class BrowserToolHandlers {
       caller.kind === "connection"
         ? caller.grant
         : (caller.agentConnection?.grant ?? { scope: "everything" as const });
+    const granted = (profileId: string) =>
+      agentGrantAccess(grant, { kind: "browser-profile", profileId }) === "read-write";
+    if (place.profileId !== undefined && !granted(place.profileId)) throw notShared();
     if (
       grant.scope === "selected" &&
       !grant.resources.some((item) => item.kind === "browser-profile")
     )
       throw noneShared();
-    const profiles = (await this.#ports.profiles(caller.userId)).filter(
-      (profile) =>
-        agentGrantAccess(grant, { kind: "browser-profile", profileId: profile.id }) ===
-        "read-write",
-    );
+    const profiles = (await this.#ports.profiles(caller.userId)).filter(({ id }) => granted(id));
     let tabId: TabId | null = null;
     let generation: number | null = null;
     let profile: BrowserToolProfile | undefined;
