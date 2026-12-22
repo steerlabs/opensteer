@@ -2,6 +2,7 @@ import {
   createPersonalStreamCache,
   personalCacheFormat,
   type HostClient,
+  type SavedDeviceTabs,
 } from "@opensteer/client/host";
 import { MockPersonalHost } from "@opensteer/client/mock";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
@@ -29,6 +30,7 @@ export async function offlineAttachment(
   difference?: "viewer" | "session",
   account?: NonNullable<ReturnType<MobileClient["oauth"]["accountIdentity"]>>,
   files = new MemoryPrivateFilesystem(),
+  tabs?: SavedDeviceTabs,
 ) {
   const home = new MockPersonalHost();
   const original = home.client.scopedShell();
@@ -88,6 +90,16 @@ export async function offlineAttachment(
       () => true,
       0,
     );
+    if (tabs)
+      await cache.commit(
+        {
+          kind: "tabs",
+          scope: { ...identity, scopeKey: "tabs", format: personalCacheFormat },
+          state: tabs,
+        },
+        () => true,
+        0,
+      );
   }
   const latest = cache.latestShell.bind(cache);
   const reads = vi.spyOn(cache, "latestShell").mockImplementation(async (id) => {
@@ -102,6 +114,7 @@ export async function offlineAttachment(
     fetch,
     openWebSocket,
     streamCache: () => cache,
+    localRunnerId: () => null,
     now: () => new Date(),
     origin: { app: "ios", device: "phone" },
     lifecycle: {
@@ -183,6 +196,7 @@ export async function offlineAttachment(
   await client.select(deploymentId);
   const selection = () => client.getSnapshot().selection;
   return {
+    home,
     client,
     records,
     files,

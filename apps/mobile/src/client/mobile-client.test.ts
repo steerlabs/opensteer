@@ -6517,6 +6517,113 @@ describe("mobile offline attachment", () => {
     await vi.waitFor(async () => expect(await next.cache.latestShell(deploymentId)).not.toBeNull());
   });
 
+  /** A phone that listed its tabs from the Home, then was killed; and its files. */
+  async function usedPhone() {
+    const first = await fixture();
+    first.verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    first.selection().session!.connection.retry();
+    const host = () => first.selection().hostClient as HttpHostClient;
+    await vi.waitFor(() => expect(host()?.getSnapshot().tabs.complete).toBe(true));
+    const { rows, strip } = host().getSnapshot().tabs;
+    const ordered = strip.ordered.filter((id) => rows.get(id)!.profile !== null);
+    const { user } = host().getSnapshot();
+    host().flushSavedState();
+    await vi.waitFor(async () => expect(await savedTabs(first.files)).toHaveLength(1));
+    first.client.dispose();
+    return { files: first.files, ordered, userId: user!.id };
+  }
+  type Files = Awaited<ReturnType<typeof fixture>>["files"];
+  /** The header of each saved list of tabs, which names whose it is. */
+  const savedTabs = async (files: Files) =>
+    (await files.listFiles("/checkpoints"))
+      .map((name) => files.text(`/checkpoints/${name}`)!.split("\n")[0]!)
+      .filter((header) => header.includes('\\"tabs\\"'));
+  const restarted = (files: Files) => fixture(false, true, undefined, undefined, undefined, files);
+
+  it("lists this phone's tabs after a restart that reaches no Home", async () => {
+    const { files, ordered } = await usedPhone();
+    const next = await restarted(files);
+    await next.client.waitForInitialShell();
+    const { tabs, user } = next.selection().hostClient!.getSnapshot();
+    expect(user).not.toBeNull();
+    expect(tabs.strip.ordered).toEqual(ordered);
+    expect(next.fetch).not.toHaveBeenCalled();
+    expect(next.openWebSocket).not.toHaveBeenCalled();
+    // Kept under the checkpoint root, outside backups, and nowhere among the phone's documents.
+    for (const name of await files.listFiles(files.root))
+      expect(files.text(`${files.root}/${name}`)).not.toContain(ordered[0]);
+  });
+
+  it.each(["signs out", "removes the Home"] as const)(
+    "erases its tabs when the person %s, though one was closed as they did",
+    async (how) => {
+      const { files, ordered } = await usedPhone();
+      const next = await restarted(files);
+      await next.client.waitForInitialShell();
+      const host = next.selection().hostClient as HttpHostClient;
+      const write = files.writeFileAtomic.bind(files);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      vi.spyOn(files, "writeFileAtomic").mockImplementation(async (path, content) => {
+        if (path.startsWith("/checkpoints/") && !path.endsWith("fences.json")) {
+          entered.resolve();
+          await release.promise;
+        }
+        return write(path, content);
+      });
+      host.markLocalClosed(ordered[0]!);
+      host.flushSavedState();
+      await entered.promise;
+      const leaving =
+        how === "signs out"
+          ? next.client.signOut(next.deploymentId)
+          : next.client.remove(next.deploymentId);
+      // The phone can't reach the Home to end the session there; here it ends all the same.
+      host.markLocalClosed(ordered[1]!);
+      host.flushSavedState();
+      release.resolve();
+      await leaving.catch(() => undefined);
+      await vi.waitFor(async () => expect(await savedTabs(files)).toEqual([]));
+      next.client.dispose();
+      const after = await restarted(files);
+      await after.client.waitForInitialShell();
+      expect(await savedTabs(files)).toEqual([]);
+      expect(after.attached.at(-1)?.getSnapshot().tabs.rows.size ?? 0).toBe(0);
+    },
+  );
+
+  it("shows nobody the tabs of the person before them", async () => {
+    const { files, userId } = await usedPhone();
+    const next = await restarted(files);
+    await next.client.waitForInitialShell();
+    const host = next.selection().hostClient!;
+    expect(host.getSnapshot().tabs.rows.size).toBeGreaterThan(0);
+    const other = createId("user");
+    const shell = next.home.client.scopedShell.bind(next.home.client);
+    vi.spyOn(next.home.client, "scopedShell").mockImplementation((through) => {
+      const cut = shell(through)!;
+      return {
+        ...cut,
+        viewerId: other,
+        session: { ...cut.session!, user: { ...cut.session!.user, id: other } },
+      };
+    });
+    next.home.publish("999999");
+    const seen: { user: string | undefined; tabs: number }[] = [];
+    host.subscribe(() => {
+      const { tabs, user } = host.getSnapshot();
+      seen.push({ user: user?.id, tabs: tabs.rows.size });
+    });
+    next.verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    host.connection.retry();
+    await vi.waitFor(() => expect(host.getSnapshot().user?.id).toBe(other));
+    const arrived = seen.find(({ user }) => user === other);
+    expect(arrived?.tabs).toBe(0);
+    await vi.waitFor(async () =>
+      expect((await savedTabs(files)).some((header) => header.includes(userId))).toBe(false),
+    );
+  });
+
   it("keeps an offline client hidden during a slow sign-out even on reconnect", async () => {
     const { client, selection, verifyEpoch, fetch, openWebSocket, threadId, deploymentId } =
       await fixture();

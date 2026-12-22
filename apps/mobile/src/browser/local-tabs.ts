@@ -4,13 +4,16 @@ import {
   keepPinnedTab,
   machineSelfRunnerId,
   type HostClient,
+  type HostSnapshot,
 } from "@opensteer/client/host";
+import { useHostSelector } from "@opensteer/client/react";
 import type { LocalTabDescriptor } from "@opensteer/protocol/tabs";
 import {
   BrowserProfileIdSchema,
   createLocalTabId,
   deriveBrowserSecurityState,
   DeviceIdSchema,
+  PageOpenUrlSchema,
   RunnerIdSchema,
   tabsMaxPerMutation,
   type Tab,
@@ -47,6 +50,14 @@ const emptyProfileIds: ReadonlySet<string> = new Set();
 export function useLocalBrowserRunner(client: HostClient): string | null {
   const read = () => bindings.get(client)?.manager.runnerId ?? null;
   return useSyncExternalStore(subscribe, read, read);
+}
+
+const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
+
+/** Whether a page can open: in a browser the Home reaches, or in this phone's own without it. */
+export function useBrowsing(client: HostClient): boolean {
+  const own = useLocalBrowserRunner(client) !== null;
+  return useHostSelector(client, selectBrowsing) || own;
 }
 
 export function localBrowserProfileIds(client: HostClient): ReadonlySet<string> {
@@ -241,17 +252,22 @@ export function localTabStarting(client: HostClient, tabId: TabId): boolean {
 }
 
 /** Whether this phone keeps a listed tab's page and nothing of it runs, as after a relaunch. */
-function opensOwnPage(client: HostClient, tab: Tab): boolean {
+function keepsPageAtRest(client: HostClient, tab: Tab): boolean {
   const binding = bindings.get(client);
   if (!binding || tab.kind !== "page") return false;
-  const { leftToHome, manager, starting } = binding;
+  const { manager, starting } = binding;
+  const { computerId } = tab.computer;
   return (
-    tab.computer.computerId === computer(client, manager).computerId &&
+    // A tab opened without the Home names this phone's Runner, for want of its device.
+    (computerId === manager.runnerId || computerId === computer(client, manager).computerId) &&
     (tab.profile ? manager.readyLocalProfileIds().has(tab.profile.profileId) : opened(tab)) &&
-    !leftToHome.has(tab.tabId) &&
     !starting.has(tab.tabId) &&
     !manager.getTabPresentation(tab.tabId)
   );
+}
+
+function opensOwnPage(client: HostClient, tab: Tab): boolean {
+  return !bindings.get(client)?.leftToHome.has(tab.tabId) && keepsPageAtRest(client, tab);
 }
 
 /** A Guest page an agent opened is that agent's own, and never joins the person's. */
@@ -296,10 +312,15 @@ function reopenOnPhone(client: HostClient, tab: Tab): void {
   });
 }
 
+/** Whether a listed tab's page opens on this phone, with a Home or without one. */
+export function useOpensHere(client: HostClient, tab: Tab | undefined): boolean {
+  useLocalBrowserProfiles(client);
+  return tab !== undefined && opensOwnPage(client, tab);
+}
+
 /** Keeps a shown tab of this phone on this phone. Answers while its page is about to open here. */
 export function useOwnPage(client: HostClient, tab: Tab, shown: boolean): boolean {
-  useLocalBrowserProfiles(client);
-  const own = shown && opensOwnPage(client, tab);
+  const own = useOpensHere(client, tab) && shown;
   useLayoutEffect(() => {
     if (own) reopenOnPhone(client, tab);
   }, [client, own, tab]);
@@ -388,9 +409,11 @@ export function closeOnPhone(client: HostClient, tabId: TabId): Promise<void> | 
   const binding = bindings.get(client);
   if (!binding) return null;
   const { manager, deploymentId, reopened, starting } = binding;
+  const tab = client.getSnapshot().tabs.get(tabId);
+  const atRest = tab !== undefined && keepsPageAtRest(client, tab);
   const opening = starting.delete(tabId);
-  if (!opening && !manager.localPresentation(deploymentId, tabId)) return null;
-  const listed = reopened.delete(tabId);
+  if (!atRest && !opening && !manager.localPresentation(deploymentId, tabId)) return null;
+  const listed = reopened.delete(tabId) || atRest;
   const unregistered = opening && !listed && !manager.getTabPresentation(tabId);
   const closed = manager.closeLocalTab(tabId, listed);
   if (unregistered) client.getSnapshot().tabs.discardUnregisteredTab(tabId);
@@ -429,6 +452,7 @@ export function bindLocalTabs(
   bindings.set(client, binding);
   for (const listener of listeners) listener();
   const current = () => bindings.get(client) === binding;
+  const store = client.getSnapshot().tabs;
   let connected = false;
   let dirty = false;
   let sending = false;
@@ -449,6 +473,34 @@ export function bindLocalTabs(
     closing.set(tabId, closed);
     return closed;
   }
+  /**
+   * What was done here in an earlier run that the Home never heard: only ever this phone's own
+   * tabs, whose pages would tell it if they ran. It waits for the Home's list, which may say it
+   * already, or that the tab was opened again since.
+   */
+  function earlier(): { readonly tabs: LocalTabDescriptor[]; readonly closedTabIds: TabId[] } {
+    const { closed, tabs: unsent } = store.unsent;
+    // Reading the list through the snapshot asks the Home for it, only when there is something.
+    if ((!closed.length && !unsent.length) || !client.getSnapshot().tabs.complete)
+      return { tabs: [], closedTabIds: [] };
+    const atRest: LocalTabDescriptor[] = [];
+    for (const { tab, afterTabId } of unsent) {
+      const { profile, tabId } = tab;
+      if (!profile || binding.starting.has(tabId) || manager.getTabPresentation(tabId)) continue;
+      if (manager.readyLocalProfileIds().has(profile.profileId))
+        atRest.push({
+          tabId,
+          profileId: profile.profileId,
+          url: PageOpenUrlSchema.safeParse(tab.url).data ?? "about:blank",
+          title: tab.title,
+          ...(afterTabId ? { openerTabId: afterTabId } : {}),
+          ...(tab.generation ? { generation: tab.generation } : {}),
+        });
+      // Its profile was erased, and a tab the Home does not list can open nowhere else.
+      else store.discardUnregisteredTab(tabId);
+    }
+    return { tabs: atRest, closedTabIds: closed.map(({ tabId }) => tabId) };
+  }
   function schedule() {
     if (!current() || !connected || sending || !dirty || timer !== undefined) return;
     timer = setTimeout(() => {
@@ -458,7 +510,12 @@ export function bindLocalTabs(
   }
   async function sync() {
     if (!current() || !connected) return;
-    const snapshot = manager.getLocalSyncSnapshot();
+    const running = manager.getLocalSyncSnapshot();
+    const atRest = earlier();
+    const snapshot = {
+      tabs: [...running.tabs, ...atRest.tabs],
+      closedTabIds: [...new Set([...running.closedTabIds, ...atRest.closedTabIds])],
+    };
     const ackedClosedTabIds = [...acknowledged];
     dirty = false;
     if (!snapshot.tabs.length && !snapshot.closedTabIds.length && !ackedClosedTabIds.length) return;
@@ -518,6 +575,8 @@ export function bindLocalTabs(
         }
         partial = { key: tabsKey, tabsSent: Math.min(start + end, snapshot.tabs.length) };
       }
+      // The Home has them, or a newer page of them: its rows speak for them again.
+      for (const { tabId } of atRest.tabs) store.releaseLocalTab(tabId);
       partial = undefined;
       retryMs = 0;
       if (!acknowledged.size) lastAckedTabsKey = tabsKey;
@@ -591,6 +650,13 @@ export function bindLocalTabs(
     leftToHome.add(tabId);
     return true;
   });
+  const stopEarlier = store.subscribe(() => {
+    if (!current() || !connected) return;
+    const atRest = earlier();
+    if (!atRest.tabs.length && !atRest.closedTabIds.length) return;
+    dirty = true;
+    schedule();
+  });
   const detach = client.subscribe(connection);
   connected = client.getSnapshot().connection === "connected";
   update();
@@ -608,6 +674,7 @@ export function bindLocalTabs(
     unsubscribe();
     stopProfiles?.();
     stopEnded();
+    stopEarlier();
     for (const stop of watched.values()) stop();
     watched.clear();
     closeReceipts.clear();

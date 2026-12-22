@@ -380,6 +380,10 @@ function mobileClient(): MobileRoot {
           new File(`${root}${storeName}/browsing-choices.json`),
         ),
         ...(personalStreamCache ? { streamCache: () => personalStreamCache } : {}),
+        localRunnerId: (deploymentId) => {
+          const enrollment = phoneBrowserPlatform?.getEnrollment();
+          return enrollment?.deploymentId === deploymentId ? enrollment.runnerId : null;
+        },
         presence: (deploymentId) =>
           phonePresenceProver({ deploymentId, bridge: androidPhoneBridge ?? iphoneApps }),
         fetch: mobileHostFetch,
