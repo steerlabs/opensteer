@@ -57,9 +57,19 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
   "apps/desktop/src/app/background-mode.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/apple-data/apple-data-helper.ts": { count: 3, reason: reasons.desktop },
   "apps/desktop/src/apple-data/earlier-helper.ts": { count: 3, reason: reasons.desktop },
+  "apps/desktop/src/app/electron-update-transfer.ts": {
+    count: 2,
+    reason:
+      "Tells a lost network from a missing file by electron-updater's own words, never drawn.",
+  },
   "apps/desktop/src/app/local-stop.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/app/menu-bar.ts": { count: 4, reason: reasons.desktop },
   "apps/desktop/src/app/quit-routing.ts": { count: 1, reason: reasons.desktop },
+  "apps/desktop/src/app/update-transfer.ts": {
+    count: 1,
+    reason:
+      "Carries the network failure to `updateFailureCode`, which logs its code alone, never drawn.",
+  },
   "apps/desktop/src/bridge/methods/passwords.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/browser/browser-page-preload.ts": {
     count: 2,
