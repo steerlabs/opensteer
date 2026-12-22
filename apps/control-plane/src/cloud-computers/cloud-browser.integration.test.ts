@@ -2,7 +2,8 @@ import { legacyGrantName } from "../auth/auth.js";
 import { opensteerAccountNativeOAuthClients, opensteerDesktopOAuthClientId } from "@opensteer/core";
 import { ControlPlaneStore } from "../database/store.js";
 import { recordBrowserGrant } from "./cloud-browser-grant.js";
-import { sql } from "kysely";
+import { sql, type Transaction } from "kysely";
+import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { insertMacDeployment } from "../main-computer/main-computer.test-support.js";
 import { runCloudComputerOperator } from "./operator.js";
 import { randomUUID } from "node:crypto";
@@ -1044,32 +1045,32 @@ integration("Cloud browser lifetime", () => {
       expect(await service.open(deploymentId, again)).toHaveProperty("url");
     },
   );
-  /** Runs `first`, then `second`, each until it waits for a row that is held; then lets both go on. */
-  async function crossing(
-    hold: string,
-    first: () => Promise<unknown>,
-    second: () => Promise<unknown>,
-  ) {
+  const lockWaits = async (tx: Transaction<ControlPlaneDatabaseSchema>) => {
+    await sql`select pg_stat_clear_snapshot()`.execute(tx);
+    const { rows } = await sql<{ waiting: string }>`select count(*) as waiting
+      from pg_stat_activity where datname=current_database() and wait_event_type='Lock'`.execute(
+      tx,
+    );
+    return Number(rows[0]!.waiting);
+  };
+  /** Starts each in turn while a sign-in is held, once the one before waits or is done. */
+  async function crossing(hold: string, first: () => Promise<unknown>, second: typeof first) {
     // Started outside the transaction that holds the row, as any other request is.
-    const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const;
+    let done = 0;
     const settled = Promise.allSettled(
-      [first, second].map((run, index) => gates[index]!.promise.then(run)),
+      [gates[0].promise.then(first), gates[1].promise.then(second)].map((run) =>
+        run.finally(() => done++),
+      ),
     );
     await db.transaction().execute(async (tx) => {
       await sql`select from cloud_browser_sign_ins where who=${hold} for no key update`.execute(tx);
-      for (const [index, gate] of gates.entries()) {
-        gate.resolve();
-        // One that skips the held row never waits.
-        for (let n = 0; n < 40; n++) {
-          await sql`select pg_stat_clear_snapshot()`.execute(tx);
-          const { rows } = await sql<{ waiting: string }>`select count(*) as waiting
-            from pg_stat_activity where datname=current_database() and wait_event_type='Lock'`.execute(
-            tx,
-          );
-          if (Number(rows[0]!.waiting) > index) break;
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        }
-      }
+      const started = (count: number) =>
+        vi.waitFor(async () => expect(done + (await lockWaits(tx))).toBe(count), { interval: 5 });
+      gates[0].resolve();
+      await started(1);
+      gates[1].resolve();
+      await started(2);
     });
     return settled;
   }
@@ -1133,12 +1134,7 @@ integration("Cloud browser lifetime", () => {
         .forNoKeyUpdate()
         .executeTakeFirstOrThrow();
       gate.resolve();
-      await new Promise((resolve) => setTimeout(resolve, 120));
-      const { rows } = await sql<{ waiting: string }>`select count(*) as waiting
-        from pg_stat_activity where datname=current_database() and wait_event_type='Lock'`.execute(
-        tx,
-      );
-      expect(Number(rows[0]!.waiting)).toBe(2);
+      await vi.waitFor(async () => expect(await lockWaits(tx)).toBe(2), { interval: 5 });
     });
     const answers = await opening;
     for (const answer of answers)
