@@ -1013,14 +1013,16 @@ it("asks for its browser once it is claimed, when its own Runner was there first
   const mainToken = randomBytes(32).toString("base64url");
   const config = managedConfig(database.url, directory, port, mainToken);
   let main: PrimaryConnection | undefined;
+  const claiming = claimingAccount();
   try {
     const { host } = await ownTestDatabaseProducer(database.url, async () => {
       const runtime = await createHostRuntime(config, {
         personalAccountGrantFetch: accountFetch,
-        accountControlFetch: async (url) =>
+        accountControlFetch: claiming.fetch(async (url) =>
           String(url) === accountOrigin + "/v1/cloud-computers/browser/placement"
             ? Response.json({ hosted: { browserId: "first" } })
             : new Response(null, { status: 404 }),
+        ),
         accountDirectoryFetch: async () => new Response(null, { status: 404 }),
       });
       if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
@@ -1044,7 +1046,8 @@ it("asks for its browser once it is claimed, when its own Runner was there first
     );
     expect(host.browser.hosted).toBeUndefined();
     const { identity } = await discoverHome(host);
-    expect((await claim(host, await assertion(identity))).statusCode).toBe(200);
+    expect(await claiming.claim(await assertion(identity))).toBeDefined();
+    claiming.done();
     // Nobody signs in and the Runner stays connected.
     await expect
       .poll(() => host.browser.hosted?.catalog.browserId, { timeout: 10_000 })

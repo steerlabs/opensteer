@@ -310,6 +310,24 @@ export async function completeDeploymentAdoption(
   });
 }
 
+/** A main computer row with nothing left of the computer, or the time, its database came from. */
+const clearedMainComputer = {
+  leaseUntil: null,
+  leaseRenewedAt: null,
+  pausedAt: null,
+  leaseTakenAt: null,
+  sealedTransferId: null,
+  sealedAt: null,
+  supersededEpoch: null,
+  supersededAt: null,
+  backupStartedAt: null,
+  // Left by earlier releases, which kept backups: they were of the source's database.
+  pendingBackups: sql<Record<string, unknown>>`'{}'::jsonb`,
+  change: null,
+  pendingCompletionTransferId: null,
+  pendingCompletionToken: null,
+};
+
 /**
  * Clears the source computer's lease, seal, supersession, backup marks and move state from an
  * adopted database. When `completion` is given, records the durable
@@ -321,18 +339,7 @@ async function resetAdoptedMainComputer(
   now: Date,
 ): Promise<void> {
   const cleared = {
-    leaseUntil: null,
-    leaseRenewedAt: null,
-    pausedAt: null,
-    leaseTakenAt: null,
-    sealedTransferId: null,
-    sealedAt: null,
-    supersededEpoch: null,
-    supersededAt: null,
-    backupStartedAt: null,
-    // Left by earlier releases, which kept backups: they were of the source's database.
-    pendingBackups: sql<Record<string, unknown>>`'{}'::jsonb`,
-    change: null,
+    ...clearedMainComputer,
     pendingCompletionTransferId: completion?.transferId ?? null,
     pendingCompletionToken: completion?.completionToken ?? null,
     updatedAt: now,
@@ -425,6 +432,71 @@ export async function settleRestoredWork(
       .where("status", "in", ["pending", "retryable-failed"])
       .execute();
   });
+}
+
+/** What the Account gave a Home that comes back from a snapshot, and gave to no other machine. */
+export interface RestoreFence {
+  readonly epoch: number;
+  readonly hostCredential: string;
+}
+
+/**
+ * The first step of a fenced restore, on its own because `main_computer` is locked before all the
+ * rest: the marks of a move or of being superseded are the snapshot's, or this machine's from a
+ * start without its fence. The Account fences only a Home with no move open.
+ */
+export async function clearRestoredMainComputer(
+  database: Kysely<DatabaseSchema>,
+  now: Date,
+): Promise<void> {
+  await settlementStep(database)(async (transaction) => {
+    const cleared = { ...clearedMainComputer, restoreStandalone: false, updatedAt: now };
+    await transaction
+      .insertInto("mainComputer")
+      .values({ singletonKey: "primary", ...cleared })
+      .onConflict((conflict) => conflict.column("singletonKey").doUpdateSet(cleared))
+      .execute();
+  });
+}
+
+/**
+ * Puts the Account's fence in place, inside `holdAfterRestore`: from here on this Home, and no
+ * other copy of it, can take the lease. The same fence again changes nothing; an older one, or
+ * another credential for the same epoch, is refused.
+ */
+export async function installRestoreFence(
+  tx: Transaction<DatabaseSchema>,
+  fence: RestoreFence,
+  now: Date,
+): Promise<void> {
+  const { epoch } = await tx
+    .selectFrom("deployments")
+    .select("epoch")
+    .where("singletonKey", "=", "primary")
+    .forNoKeyUpdate()
+    .executeTakeFirstOrThrow();
+  const link = await tx
+    .selectFrom("personalRemoteAccountLink")
+    .select("hostCredential")
+    .where("singletonKey", "=", "opensteer-account")
+    .where("state", "=", "active")
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (!link) throw new Error("This Home is not linked to an Opensteer account.");
+  const installed = link.hostCredential === fence.hostCredential;
+  if (fence.epoch < epoch || (fence.epoch === epoch) !== installed)
+    throw new Error("This is not the newest fence the Opensteer account gave this Home.");
+  if (installed) return;
+  await tx
+    .updateTable("deployments")
+    .set({ epoch: fence.epoch })
+    .where("singletonKey", "=", "primary")
+    .executeTakeFirstOrThrow();
+  await tx
+    .updateTable("personalRemoteAccountLink")
+    .set({ hostCredential: fence.hostCredential, updatedAt: now })
+    .where("singletonKey", "=", "opensteer-account")
+    .executeTakeFirstOrThrow();
 }
 
 /**

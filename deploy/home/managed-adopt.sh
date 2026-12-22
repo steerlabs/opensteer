@@ -113,6 +113,28 @@ case "$action" in
     esac
     ;;
 
+  restored)
+    [[ $# == 2 ]] || fail "Usage: managed-adopt.sh restored EPOCH CREDENTIAL_FILE"
+    epoch=$1
+    credential_file=$2
+    [[ $epoch =~ ^[1-9][0-9]{0,8}$ ]] || fail "Invalid epoch."
+    [[ -s $credential_file && ! -L $credential_file ]] || fail "Missing Host credential file."
+    [[ -z $(compose ps -q host) ]] || fail "Stop this Home before it is readied after a restore."
+    # A copy only the Host container's user can read, as `adopt` makes of its secrets.
+    stage="$(dirname -- "$credential_file")/run"
+    rm -rf -- "$stage"
+    trap 'rm -rf -- "$stage"' EXIT
+    install -d -m 0700 "$stage"
+    install -o 10001 -g 10001 -m 0600 "$credential_file" "$stage/host.credential"
+    compose up -d --wait --wait-timeout 240 --pull never postgres
+    # No network: this Home reaches nobody until it holds the fence that sets it apart from the
+    # machine its disk came from. It may start only once this has succeeded.
+    compose_adopt=true compose run --rm -T --no-deps \
+      -v "$stage/host.credential:/run/adopt/host.credential:ro" \
+      host node dist/deployment-transfer.js restored \
+        --epoch "$epoch" --host-credential-file /run/adopt/host.credential
+    ;;
+
   reset-attempt)
     [[ $# == 0 ]] || fail "Usage: managed-adopt.sh reset-attempt"
     # Dropping every volume is safe here, unlike on a Mac: a Cloud Computer's volumes are its own,
@@ -124,6 +146,6 @@ case "$action" in
     ;;
 
   *)
-    fail "Usage: managed-adopt.sh {adopt|start|host-status|reset-attempt}"
+    fail "Usage: managed-adopt.sh {adopt|start|host-status|restored|reset-attempt}"
     ;;
 esac
