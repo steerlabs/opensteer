@@ -92,7 +92,7 @@ export function threadStopTarget(input: ThreadStopTargetInput): RunQueueEntry | 
 
 /** Why the next Run has not started, in the order a person needs it: what is true now first. */
 export type ThreadStartWaitKind =
-  "stop-unconfirmed" | "computer-offline" | "agents-stopped" | "account-preparing";
+  "stop-unconfirmed" | "computer-offline" | "agents-stopped" | "tasks-off" | "account-preparing";
 
 /**
  * Why a task's next Run waits, for the web and the phone alike. What holds it now comes before
@@ -128,6 +128,20 @@ export function threadStartWait(
     return {
       kind: "agents-stopped",
       label: `Waiting: agents are stopped on ${environment.name}. This starts when they’re resumed there.`,
+    };
+  // Connected, and its "Run tasks here" is off. A computer that lost its tools can't run any
+  // either, and says so on each of its engines.
+  if (
+    environment &&
+    !environment.can.executeTasks &&
+    !(
+      environment.harnessDrivers.length > 0 &&
+      environment.harnessDrivers.every((driver) => driver.readiness === "unavailable")
+    )
+  )
+    return {
+      kind: "tasks-off",
+      label: `Waiting: tasks are turned off on ${environment.name}. Turn them on for it in Devices.`,
     };
   return threadAccountPreparing(input.environments, input.thread)
     ? { kind: "account-preparing", label: accountGettingReady(input.thread.harnessLabel) }

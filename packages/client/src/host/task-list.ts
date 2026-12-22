@@ -895,7 +895,8 @@ export type TaskWaitingReasonKind =
   | "account-preparing"
   | "computer-offline"
   | "open-helper"
-  | "stop-unconfirmed";
+  | "stop-unconfirmed"
+  | "tasks-off";
 export interface TaskWaitingReason {
   readonly kind: TaskWaitingReasonKind;
   readonly label: string;
