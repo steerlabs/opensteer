@@ -47,8 +47,11 @@ export async function rewriteUpdateArchive(archive: string): Promise<void> {
       }
       if (!keepsBuildTime.test(name)) {
         const seconds = contentTime(crc);
-        setEntryTime(local, 10, 30 + local.readUInt16LE(26), seconds);
-        setEntryTime(central, 12, 46 + central.readUInt16LE(28), seconds);
+        setEntryTime(local.subarray(10), local.subarray(30 + local.readUInt16LE(26)), seconds);
+        // A comment may follow this one's extra fields, and its bytes can look like another.
+        const extraAt = 46 + central.readUInt16LE(28);
+        const extra = central.subarray(extraAt, extraAt + central.readUInt16LE(30));
+        setEntryTime(central.subarray(12), extra, seconds);
       }
       central.writeUInt32LE(position, 42);
       directory.push(central);
@@ -142,21 +145,24 @@ function contentTime(crc: number): number {
   return Date.UTC(2024, 0, 1) / 1000 + (crc % 2 ** 24) * 2;
 }
 
-/** Sets a header's DOS time and the Unix times in ditto's `UX` field, which extraction uses. */
-function setEntryTime(header: Buffer, dosAt: number, extraAt: number, seconds: number): void {
+/** Sets a header's DOS time and the Unix times in ditto's `UX` extra field, which extraction uses. */
+function setEntryTime(dos: Buffer, extra: Buffer, seconds: number): void {
   const date = new Date(seconds * 1000);
-  header.writeUInt16LE(
+  dos.writeUInt16LE(
     (date.getUTCHours() << 11) | (date.getUTCMinutes() << 5) | (date.getUTCSeconds() >> 1),
-    dosAt,
+    0,
   );
-  header.writeUInt16LE(
+  dos.writeUInt16LE(
     ((date.getUTCFullYear() - 1980) << 9) | ((date.getUTCMonth() + 1) << 5) | date.getUTCDate(),
-    dosAt + 2,
+    2,
   );
-  for (let at = extraAt; at + 4 <= header.length; at += 4 + header.readUInt16LE(at + 2)) {
-    if (header.readUInt16LE(at) !== 0x5855 || at + 12 > header.length) continue;
-    header.writeUInt32LE(seconds, at + 4);
-    header.writeUInt32LE(seconds, at + 8);
+  for (let at = 0; at + 4 <= extra.length;) {
+    const field = extra.subarray(at + 4, at + 4 + extra.readUInt16LE(at + 2));
+    if (extra.readUInt16LE(at) === 0x5855 && field.length >= 8) {
+      field.writeUInt32LE(seconds, 0);
+      field.writeUInt32LE(seconds, 4);
+    }
+    at += 4 + extra.readUInt16LE(at + 2);
   }
 }
 

@@ -130,6 +130,23 @@ describe.skipIf(process.platform !== "darwin")("rewriteUpdateArchive", () => {
     expect(await modified("Resources/docs/1.md")).not.toBe(await modified("Resources/docs/2.md"));
   });
 
+  it("leaves an entry's comment alone, even one that looks like a time", async () => {
+    const zip = await release("commented", { bundle, builtAt: new Date() });
+    const bytes = await readFile(zip);
+    const comment = Buffer.from("UX\x08\0 remark.");
+    const endAt = bytes.length - 22;
+    const commented = Buffer.concat([bytes.subarray(0, endAt), comment, bytes.subarray(endAt)]);
+    commented.writeUInt16LE(comment.length, bytes.lastIndexOf("PK\x01\x02") + 32);
+    commented.writeUInt32LE(
+      bytes.readUInt32LE(endAt + 12) + comment.length,
+      endAt + comment.length + 12,
+    );
+    await writeFile(zip, commented);
+    await rewriteUpdateArchive(zip);
+    await exec("unzip", ["-tqq", zip]);
+    expect((await readFile(zip)).includes(comment)).toBe(true);
+  });
+
   it("refuses an archive it does not fully understand, and leaves it alone", async () => {
     const zip = await release("odd", { bundle, builtAt: new Date() });
     const bytes = await readFile(zip);

@@ -7,6 +7,7 @@ import {
   UpdateChecksumError,
   UpdateConnectionLostError,
   UpdateServerRefusedError,
+  fetchUpdateMap,
   planUpdateTransfer,
   subtractRanges,
   transferUpdate,
@@ -30,7 +31,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const kib = 1024;
 const release = "https://github.test/releases/download/v2/Opensteer.zip";
 const asset = "https://assets.test/signed?token=1";
-type OpenRequest = Parameters<UpdateConnection["open"]>[0];
+interface OpenRequest {
+  readonly url: string;
+  readonly start: number;
+  readonly end: number;
+  readonly signal: AbortSignal;
+}
 type Reply = Awaited<ReturnType<UpdateConnection["open"]>>;
 
 let directory: string;
@@ -72,11 +78,12 @@ function connection(open: (request: OpenRequest) => Promise<Reply> | Reply) {
   return {
     requests,
     reset: vi.fn(),
-    open: async (request: OpenRequest) => {
+    open: async ({ url, range, signal }) => {
+      const request = { url, start: range?.start ?? 0, end: range?.end ?? Infinity, signal };
       requests.push(request);
       return open(request);
     },
-  };
+  } satisfies UpdateConnection & Record<string, unknown>;
 }
 
 /** Three changed pieces between two that moved, as a real update interleaves them. */
@@ -237,6 +244,29 @@ describe("transferUpdate", () => {
     expect(server.requests.map(({ start }) => start)).toEqual([0, 0, 20 * kib]);
   });
 
+  it("leaves a server alone for as long as it asks, with every worker", async () => {
+    const archive = randomBytes(256 * kib);
+    const { options, newFile } = await setup({ archive });
+    let askedToWaitAt = 0;
+    const during: number[] = [];
+    const server = connection((request) => {
+      if (request.start > 0 && askedToWaitAt === 0) {
+        askedToWaitAt = Date.now();
+        return refused(429, { "retry-after": "0.4" });
+      }
+      if (askedToWaitAt > 0 && Date.now() - askedToWaitAt < 350) during.push(request.start);
+      return served(archive, request);
+    });
+    await transferUpdate({
+      ...options,
+      connections: [server],
+      tuning: { ...options.tuning, concurrency: 2, maxRequestBytes: 32 * kib },
+    });
+    expect(await readFile(newFile)).toEqual(archive);
+    // The other worker's request may already have been on its way.
+    expect(during.length).toBeLessThanOrEqual(1);
+  });
+
   it("asks the release again once its signed asset address expires", async () => {
     const archive = randomBytes(96 * kib);
     const { options, newFile } = await setup({ archive });
@@ -265,7 +295,7 @@ describe("transferUpdate", () => {
       ({ signal }) =>
         new Promise<Reply>((_resolve, reject) => {
           signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
-          void vi.advanceTimersByTimeAsync(31_000);
+          void vi.advanceTimersByTimeAsync(6_000);
         }),
     );
     const steady = connection((request) => served(archive, request));
@@ -273,6 +303,30 @@ describe("transferUpdate", () => {
     expect(await readFile(newFile)).toEqual(archive);
     expect(silent.reset).toHaveBeenCalledOnce();
     expect(steady.reset).not.toHaveBeenCalled();
+  });
+
+  it("waits longer each time for a link that is only slow", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const archive = randomBytes(64 * kib);
+    const { options, newFile } = await setup({ archive });
+    const waits: number[] = [];
+    // Its first byte takes 25 seconds, every time.
+    const slow = connection(
+      (request) =>
+        new Promise<Reply>((resolve, reject) => {
+          const openedAt = Date.now();
+          const { signal } = request;
+          signal.addEventListener("abort", () => {
+            waits.push(Math.round((Date.now() - openedAt) / 5_000) * 5);
+            reject(signal.reason as Error);
+          });
+          void vi.advanceTimersByTimeAsync(25_000).then(() => resolve(served(archive, request)));
+        }),
+    );
+    await transferUpdate({ ...options, connections: [slow] });
+    expect(await readFile(newFile)).toEqual(archive);
+    expect(slow.reset).toHaveBeenCalledTimes(3);
+    expect(waits.slice(0, 3)).toEqual([5, 10, 20]);
   });
 
   it("keeps what arrived when the network is gone, and fetches only the rest next time", async () => {
@@ -422,6 +476,106 @@ describe("transferUpdate", () => {
     await transferUpdate({ ...options, connections: [server] });
     expect(renaming.archive).toHaveBeenCalledTimes(3);
     expect(await readFile(newFile)).toEqual(archive);
+  });
+
+  it("can be cancelled while antivirus holds the finished archive", async () => {
+    const archive = randomBytes(64 * kib);
+    const { options, newFile, partialFile } = await setup({ archive });
+    const server = connection((request) => served(archive, request));
+    const stop = new AbortController();
+    renaming.archive.mockImplementation(() => {
+      stop.abort(new Error("cancelled"));
+      return Promise.reject(Object.assign(new Error("busy"), { code: "EBUSY" }));
+    });
+    await expect(
+      transferUpdate({ ...options, connections: [server], signal: stop.signal }),
+    ).rejects.toThrow("cancelled");
+    expect(renaming.archive).toHaveBeenCalledOnce();
+    expect(await exists(newFile)).toBe(false);
+    expect(await exists(partialFile)).toBe(true);
+  });
+});
+
+describe("fetchUpdateMap", () => {
+  const map = randomBytes(40 * kib);
+  const whole = (): Reply => ({ ...refused(200), body: chunks(map) });
+  const tuning = { retryBaseMs: 0 };
+  const { signal } = new AbortController();
+
+  it("asks again on another connection, for a whole file or part of one", async () => {
+    const flaky = connection(() => {
+      throw new Error("net::ERR_CONNECTION_RESET");
+    });
+    const steady = connection(whole);
+    const connections = [flaky, steady];
+    expect(await fetchUpdateMap({ url: release, connections, signal, tuning })).toEqual(map);
+
+    const replies = [
+      (request: OpenRequest) => served(map, request, chunks(map.subarray(10, 15))),
+      (request: OpenRequest) => served(map, request),
+    ];
+    const server = connection((request) => replies.shift()!(request));
+    expect(
+      await fetchUpdateMap({
+        url: release,
+        range: { start: 10, end: 20 },
+        connections: [server],
+        signal,
+        tuning,
+      }),
+    ).toEqual(map.subarray(10, 20));
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it("does not ask again for one the release does not have", async () => {
+    const server = connection(() => refused(404));
+    await expect(
+      fetchUpdateMap({ url: release, connections: [server], signal, tuning }),
+    ).rejects.toBeInstanceOf(UpdateServerRefusedError);
+    expect(server.requests).toHaveLength(1);
+  });
+
+  it("gives up as a lost connection, which an attempt later may find again", async () => {
+    const server = connection(() => refused(503));
+    await expect(
+      fetchUpdateMap({ url: release, connections: [server], signal, tuning }),
+    ).rejects.toBeInstanceOf(UpdateConnectionLostError);
+    expect(server.requests).toHaveLength(6);
+  });
+
+  it("ends a request that goes silent before it opens another", async () => {
+    const silent = connection(
+      (request) =>
+        new Promise<Reply>((_resolve, reject) => {
+          request.signal.addEventListener("abort", () => reject(request.signal.reason as Error));
+        }),
+    );
+    const steady = connection((request) => {
+      expect(silent.requests[0]!.signal.aborted).toBe(true);
+      expect(request.signal.aborted).toBe(false);
+      return whole();
+    });
+    expect(
+      await fetchUpdateMap({
+        url: release,
+        connections: [silent, steady],
+        signal,
+        tuning: { ...tuning, silentMs: 20 },
+      }),
+    ).toEqual(map);
+    expect(silent.reset).toHaveBeenCalledOnce();
+  });
+
+  it("stops waiting to ask again when cancelled", async () => {
+    const stop = new AbortController();
+    const server = connection(() => {
+      setTimeout(() => stop.abort(new Error("cancelled")), 5);
+      return refused(503, { "retry-after": "60" });
+    });
+    await expect(
+      fetchUpdateMap({ url: release, connections: [server], signal: stop.signal, tuning }),
+    ).rejects.toThrow("cancelled");
+    expect(server.requests).toHaveLength(1);
   });
 });
 

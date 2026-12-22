@@ -1,37 +1,44 @@
 import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { deflateRawSync } from "node:zlib";
-import type { AppUpdater } from "electron-updater";
-import { FileWithEmbeddedBlockMapDifferentialDownloader } from "electron-updater/out/differentialDownloader/FileWithEmbeddedBlockMapDifferentialDownloader.js";
-import { GenericDifferentialDownloader } from "electron-updater/out/differentialDownloader/GenericDifferentialDownloader.js";
+import { Readable } from "node:stream";
+import { deflateRawSync, gzipSync } from "node:zlib";
+import { AppImageUpdater, NsisUpdater, type AppUpdater } from "electron-updater";
+import { ElectronHttpExecutor } from "electron-updater/out/electronHttpExecutor.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-vi.mock("electron", () => ({ net: {}, session: {} }));
+const profile = vi.hoisted(() => ({ path: "" }));
+vi.mock("electron", () => ({ app: { getPath: () => profile.path }, net: {}, session: {} }));
 
 import { installUpdateTransfer } from "./electron-update-transfer.js";
 import type { UpdateConnection } from "./update-transfer.js";
 
-const { CancellationToken, HttpExecutor } = createRequire(
+const { CancellationToken } = createRequire(
   createRequire(import.meta.url).resolve("electron-updater"),
 )("builder-util-runtime") as {
   CancellationToken: new () => { readonly cancelled: boolean; cancel(): void };
-  HttpExecutor: { readonly prototype: object };
 };
 
-const url = new URL("https://github.test/releases/download/v2/Opensteer.zip");
-const sha512 = (bytes: Uint8Array) => createHash("sha512").update(bytes).digest("base64");
-const quiet = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-
+let directory: string;
 let cache: string;
 beforeEach(async () => {
-  cache = await mkdtemp(path.join(tmpdir(), "opensteer-update-cache-"));
-  await mkdir(path.join(cache, "pending"));
+  profile.path = "/profiles/main";
+  directory = await mkdtemp(path.join(tmpdir(), "opensteer-update-cache-"));
+  cache = path.join(directory, "opensteer-updater");
+  await mkdir(cache);
 });
-afterEach(() => rm(cache, { recursive: true, force: true }));
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await rm(directory, { recursive: true, force: true });
+});
+
+const sha512 = (bytes: Uint8Array) => createHash("sha512").update(bytes).digest("base64");
+const failure = (message: string, code?: string) => Object.assign(new Error(message), { code });
+const offline = failure("net::ERR_INTERNET_DISCONNECTED");
 
 /** Two releases sharing all but their middle block, with the block maps electron-builder writes. */
 function releases() {
@@ -39,7 +46,7 @@ function releases() {
     randomBytes(size),
   ) as [Buffer, Buffer, Buffer, Buffer];
   const blockMap = (blocks: readonly Buffer[]) => ({
-    version: "2" as const,
+    version: "2",
     files: [
       {
         name: "file",
@@ -58,213 +65,385 @@ function releases() {
   };
 }
 
-function harness(
-  archive: Buffer,
-  serve: (start: number, end: number) => Buffer | Error | number,
-  feedFiles: readonly { sha512: string; size?: number }[] = [
-    { sha512: sha512(archive), size: archive.length },
-  ],
-) {
-  const requests: { start: number; end: number; headers: unknown }[] = [];
-  const connection: UpdateConnection = {
-    async open({ start, end, headers }) {
-      requests.push({ start, end, headers });
-      const answer = serve(start, end);
-      if (answer instanceof Error) throw answer;
-      return {
-        status: typeof answer === "number" ? answer : 206,
-        header: () => `bytes ${start}-${end - 1}/${archive.length}`,
-        url: url.href,
-        body: (async function* () {
-          if (typeof answer !== "number") yield answer;
-        })(),
-      };
-    },
-    reset: () => undefined,
-  };
-  const libraryMap = vi.fn<(...parameters: unknown[]) => Promise<Buffer>>(async () =>
-    Buffer.from("map"),
-  );
-  const libraryDownload = vi.fn(async (_url: URL, destination: string) => destination);
-  const updater = {
-    httpExecutor: { download: libraryDownload, downloadToBuffer: libraryMap },
-    updateInfoAndProvider: { info: { files: feedFiles } },
-  };
-  const log = vi.fn();
-  installUpdateTransfer(updater as unknown as AppUpdater, {
-    log,
-    connections: () => [connection],
-    tuning: { retryBaseMs: 0 },
-  });
-  const newFile = path.join(cache, "pending", "temp-Opensteer.zip");
-  const token = new CancellationToken();
-  const onProgress = vi.fn();
-  return {
-    requests,
-    libraryDownload,
-    libraryMap,
-    log,
-    newFile,
-    token,
-    onProgress,
-    /** As electron-updater's `differentialDownloadInstaller` runs it. */
-    async changes({
-      old,
-      oldMap,
-      newMap,
-    }: Pick<ReturnType<typeof releases>, "old" | "oldMap" | "newMap">) {
-      const oldFile = path.join(cache, "update.zip");
-      await writeFile(oldFile, old);
-      const downloader = new GenericDifferentialDownloader(
-        { size: archive.length, sha512: sha512(archive) } as never,
-        {} as never,
-        {
-          oldFile,
-          newFile,
-          newUrl: url,
-          logger: quiet,
-          requestHeaders: { "x-user-staging-id": "fixture" },
-          cancellationToken: token as never,
-          onProgress,
-        },
-      );
-      await downloader.download(oldMap as never, newMap as never);
-    },
-    map: () =>
-      (
-        updater.httpExecutor.downloadToBuffer as unknown as (
-          url: URL,
-          options: object,
-        ) => Promise<Buffer>
-      )(new URL(`${url.href}.blockmap`), { cancellationToken: token }),
-    full: () =>
-      (
-        updater.httpExecutor.download as unknown as (
-          url: URL,
-          destination: string,
-          options: object,
-        ) => Promise<string>
-      )(url, newFile, { sha512: sha512(archive), cancellationToken: token, onProgress }),
+/** A network that delivers 10,000 bytes of the archive, and then nothing. */
+function dying(archive: Buffer): ReleaseHost["fault"] {
+  let alive = true;
+  return ({ range }) => {
+    if (!range) return undefined;
+    if (!alive) return offline;
+    alive = false;
+    return archive.subarray(range[0], range[0] + 10_000);
   };
 }
 
-it("moves the bytes of electron-updater's own differential plan", async () => {
-  const release = releases();
-  const { archive } = release;
-  const run = harness(archive, (start, end) => archive.subarray(start, end));
-  await run.changes(release);
-  expect(await readFile(run.newFile)).toEqual(archive);
-  expect(run.requests).toEqual([
-    { start: 40_000, end: 75_000, headers: { "x-user-staging-id": "fixture" } },
+interface Asked {
+  /** electron-updater's own request, or one of this transfer's connections. */
+  readonly via: "library" | "transfer";
+  readonly file: string;
+  readonly range?: readonly [start: number, end: number];
+}
+
+/** A release host in memory; `fault` replaces one reply by a status, a body or a lost network. */
+class ReleaseHost {
+  readonly asked: Asked[] = [];
+  fault: (request: Asked) => number | Buffer | Error | undefined = () => undefined;
+
+  readonly files: Readonly<Record<string, Buffer | undefined>>;
+  constructor(files: Readonly<Record<string, Buffer | undefined>>) {
+    this.files = files;
+  }
+
+  /** What was asked for the archive, or for a map, this way. */
+  count(via: Asked["via"], extension: string): number {
+    return this.asked.filter((request) => request.via === via && request.file.endsWith(extension))
+      .length;
+  }
+
+  answer(request: Asked): { status: number; body: Buffer; headers: Record<string, string> } {
+    this.asked.push(request);
+    const file = this.files[request.file];
+    const fault = this.fault(request) ?? (file ? undefined : 404);
+    if (fault instanceof Error) throw fault;
+    if (typeof fault === "number") return { status: fault, body: Buffer.alloc(0), headers: {} };
+    if (!request.range) return { status: 200, body: fault ?? file!, headers: {} };
+    const [start, end] = request.range;
+    return {
+      status: 206,
+      body: fault ?? file!.subarray(start, end),
+      headers: { "content-range": `bytes ${start}-${end - 1}/${file!.length}` },
+    };
+  }
+}
+
+/** electron-updater's executor, down to the socket. */
+class LibraryExecutor extends ElectronHttpExecutor {
+  readonly #host: ReleaseHost;
+  constructor(host: ReleaseHost) {
+    super();
+    this.#host = host;
+  }
+  override createRequest(options: { path?: string }, callback: (response: never) => void): never {
+    const request = new EventEmitter();
+    return Object.assign(request, {
+      abort: () => undefined,
+      end: () => {
+        const { pathname } = new URL(options.path!, "https://github.test");
+        try {
+          const { status, body, headers } = this.#host.answer({
+            via: "library",
+            file: path.basename(pathname),
+          });
+          callback(
+            Object.assign(Readable.from([body]), {
+              statusCode: status,
+              statusMessage: "Fixture",
+              headers,
+            }) as never,
+          );
+        } catch (error) {
+          request.emit("error", error);
+        }
+      },
+    }) as never;
+  }
+}
+
+const versions = { old: "1.0.0", new: "2.0.0" };
+
+/** The feed and files of a release, as electron-builder publishes them. */
+function published(
+  extension: "exe" | "AppImage",
+  archive: Buffer,
+  options: {
+    readonly newMap?: object | undefined;
+    readonly oldMap?: object | undefined;
+    readonly size?: number | null;
+    readonly blockMapSize?: number;
+  } = {},
+) {
+  const name = (version: string) => `Opensteer-${version}.${extension}`;
+  const { size = archive.length, newMap, oldMap, blockMapSize } = options;
+  const feed = Buffer.from(
+    JSON.stringify({
+      version: versions.new,
+      files: [
+        {
+          url: name(versions.new),
+          sha512: sha512(archive),
+          ...(size === null ? {} : { size }),
+          ...(blockMapSize ? { blockMapSize } : {}),
+        },
+      ],
+      releaseDate: "2026-01-01T00:00:00.000Z",
+    }),
+  );
+  const map = (value?: object) => value && gzipSync(JSON.stringify(value));
+  return new ReleaseHost({
+    "latest.yml": feed,
+    "latest-mac.yml": feed,
+    "latest-linux.yml": feed,
+    "latest-linux-arm64.yml": feed,
+    [name(versions.new)]: archive,
+    [`${name(versions.new)}.blockmap`]: map(newMap),
+    [`${name(versions.old)}.blockmap`]: map(oldMap),
+  });
+}
+
+/** Starts the app, with electron-updater's real updater for its platform, on this cache. */
+async function launch(
+  host: ReleaseHost,
+  Updater: new (options: null, app: never) => AppUpdater = NsisUpdater,
+) {
+  const appUpdateConfigPath = path.join(directory, "app-update.yml");
+  await writeFile(
+    appUpdateConfigPath,
+    "provider: generic\nurl: https://github.test/v2/\nupdaterCacheDirName: opensteer-updater\n",
+  );
+  const updater = new Updater(null, {
+    version: versions.old,
+    name: "opensteer",
+    isPackaged: true,
+    appUpdateConfigPath,
+    userDataPath: path.join(directory, "user"),
+    baseCachePath: directory,
+    whenReady: () => Promise.resolve(),
+    onQuit: () => undefined,
+  } as never);
+  Object.assign(updater, { httpExecutor: new LibraryExecutor(host) });
+  updater.logger = null;
+  updater.autoDownload = false;
+  updater.autoInstallOnAppQuit = false;
+  updater.requestHeaders = { "x-fixture": "1" };
+  updater.on("error", () => undefined);
+  const progress = vi.fn();
+  updater.on("download-progress", progress);
+  const log = vi.fn();
+  const connections = vi.fn((): readonly UpdateConnection[] => [
+    {
+      async open({ url, range }) {
+        const { status, body, headers } = host.answer({
+          via: "transfer",
+          file: path.basename(new URL(url).pathname),
+          ...(range ? { range: [range.start, range.end] as const } : {}),
+        });
+        return {
+          status,
+          header: (name) => headers[name],
+          url,
+          body: Readable.from([body]) as AsyncIterable<Uint8Array>,
+        };
+      },
+      reset: () => undefined,
+    },
   ]);
-  expect(run.onProgress).toHaveBeenLastCalledWith(expect.objectContaining({ percent: 100 }));
-  expect(run.log).toHaveBeenCalledExactlyOnceWith(
+  installUpdateTransfer(updater, { log, connections, tuning: { retryBaseMs: 0 } });
+  const token = new CancellationToken();
+  return {
+    log,
+    token,
+    progress,
+    connections,
+    /** Checks, downloads as the app does, and reads what would be installed. */
+    async update(): Promise<Buffer> {
+      await updater.checkForUpdates();
+      const [file] = await updater.downloadUpdate(token as never);
+      return readFile(file!);
+    },
+  };
+}
+
+/** Leaves the previous release where its own update left it. */
+const keepOld = (old: Buffer) => writeFile(path.join(cache, "installer.exe"), old);
+const partials = async () =>
+  (await readdir(cache)).filter((name) => name.startsWith(".opensteer-partial"));
+
+it("fetches only what changed", async () => {
+  const release = releases();
+  await keepOld(release.old);
+  const host = published("exe", release.archive, release);
+  const app = await launch(host);
+  expect(await app.update()).toEqual(release.archive);
+  expect(host.asked.filter(({ via }) => via === "transfer")).toEqual([
+    { via: "transfer", file: "Opensteer-2.0.0.exe.blockmap" },
+    { via: "transfer", file: "Opensteer-1.0.0.exe.blockmap" },
+    { via: "transfer", file: "Opensteer-2.0.0.exe", range: [40_000, 75_000] },
+  ]);
+  // Its own requests are the feed's alone: a version that goes around this transfer fails here.
+  expect(host.count("library", ".yml")).toBe(host.count("library", ""));
+  expect(app.connections).toHaveBeenLastCalledWith(expect.objectContaining({ "x-fixture": "1" }));
+  expect(app.progress).toHaveBeenLastCalledWith(expect.objectContaining({ percent: 100 }));
+  expect(app.log).toHaveBeenCalledExactlyOnceWith(
     "desktop.update.transferred",
     expect.objectContaining({ kind: "changes", receivedBytes: release.changed, resumedBytes: 0 }),
   );
+  expect(await partials()).toEqual([]);
 });
 
-it("downloads a whole archive through the same transfer", async () => {
-  const { archive } = releases();
-  const run = harness(archive, (start, end) => archive.subarray(start, end));
-  await expect(run.full()).resolves.toBe(run.newFile);
-  expect(await readFile(run.newFile)).toEqual(archive);
-  expect(run.libraryDownload).not.toHaveBeenCalled();
+it.each([
+  ["there is no previous archive", undefined, {}],
+  ["the previous archive is not what its map says", randomBytes(90_000), {}],
+  ["the release has no map", undefined, { newMap: undefined }],
+])("fetches the whole archive the same way when %s", async (_name, old, maps) => {
+  const release = releases();
+  if (old) await keepOld(old);
+  const host = published("exe", release.archive, { ...release, ...maps });
+  const app = await launch(host);
+  expect(await app.update()).toEqual(release.archive);
+  expect(host.count("library", ".exe")).toBe(0);
+  expect(app.log).toHaveBeenLastCalledWith(
+    "desktop.update.transferred",
+    expect.objectContaining({ kind: "full", receivedBytes: release.archive.length }),
+  );
 });
 
-it("leaves a server without range requests to electron-updater's own download", async () => {
-  const { archive } = releases();
-  const run = harness(archive, () => 200);
-  await expect(run.full()).resolves.toBe(run.newFile);
-  expect(run.requests).toHaveLength(1);
-  expect(run.libraryDownload).toHaveBeenCalledOnce();
+it.each([
+  ["answers a range with the whole file", () => 200],
+  // Its headers are right and its bytes are not, on every attempt.
+  [
+    "answers a range with other bytes",
+    ([start, end]: readonly number[]) => randomBytes(end! - start!),
+  ],
+  ["is busy whenever a range is asked for", () => 502],
+])("leaves a network that %s to electron-updater's own download", async (_name, fault) => {
+  const release = releases();
+  const host = published("exe", release.archive, { ...release, newMap: undefined });
+  host.fault = ({ range }) => range && fault(range);
+  const app = await launch(host);
+  expect(await app.update()).toEqual(release.archive);
+  expect(host.count("library", ".exe")).toBe(1);
+  expect(await partials()).toEqual([]);
+});
+
+it("recovers when a proxy corrupts what changed, and then the whole archive", async () => {
+  const release = releases();
+  await keepOld(release.old);
+  const host = published("exe", release.archive, release);
+  host.fault = ({ range }) => range && randomBytes(range[1] - range[0]);
+  const app = await launch(host);
+  expect(await app.update()).toEqual(release.archive);
+  expect(host.count("library", ".exe")).toBe(1);
 });
 
 it("leaves a file the feed gives no size for to electron-updater's own download", async () => {
-  const { archive } = releases();
-  const run = harness(archive, (start, end) => archive.subarray(start, end), [
-    { sha512: sha512(archive) },
-  ]);
-  await expect(run.full()).resolves.toBe(run.newFile);
-  expect(run.requests).toHaveLength(0);
-  expect(run.libraryDownload).toHaveBeenCalledOnce();
+  const release = releases();
+  const host = published("exe", release.archive, { ...release, size: null });
+  expect(await (await launch(host)).update()).toEqual(release.archive);
+  expect(host.count("library", ".exe")).toBe(1);
 });
 
 it("never answers a lost network with the whole archive, and continues the small one", async () => {
   const release = releases();
-  const { archive } = release;
-  let online = false;
-  const run = harness(archive, (start, end) =>
-    online ? archive.subarray(start, end) : new Error("net::ERR_INTERNET_DISCONNECTED"),
-  );
-  await expect(run.changes(release)).rejects.toThrow("net::ERR_INTERNET_DISCONNECTED");
-  const asked = run.requests.length;
-  // What electron-updater does next, whatever the failure was.
-  await expect(run.full()).rejects.toThrow("net::ERR_INTERNET_DISCONNECTED");
-  expect(run.requests).toHaveLength(asked);
-  expect(run.libraryDownload).not.toHaveBeenCalled();
+  await keepOld(release.old);
+  const host = published("exe", release.archive, release);
+  host.fault = dying(release.archive);
+  const first = await launch(host);
+  await expect(first.update()).rejects.toThrow(offline.message);
+  // One attempt that gets nothing, after one that did, does not make ranges look blocked.
+  await expect(first.update()).rejects.toThrow(offline.message);
+  expect(host.count("library", ".exe")).toBe(0);
 
-  online = true;
-  await run.changes(release);
-  expect(await readFile(run.newFile)).toEqual(archive);
+  host.fault = () => undefined;
+  host.asked.length = 0;
+  // Also after a restart.
+  const app = await launch(host);
+  expect(await app.update()).toEqual(release.archive);
+  expect(host.asked.find(({ range }) => range)?.range).toEqual([50_000, 75_000]);
+  expect(app.log).toHaveBeenCalledExactlyOnceWith(
+    "desktop.update.transferred",
+    expect.objectContaining({ kind: "changes", receivedBytes: 25_000, resumedBytes: 10_000 }),
+  );
 });
 
-it("retries the map of what changed, and never answers its loss with the whole archive", async () => {
-  const { archive } = releases();
-  const run = harness(archive, (start, end) => archive.subarray(start, end));
-  const reset = () => Promise.reject(new Error("net::ERR_CONNECTION_RESET"));
-  run.libraryMap.mockImplementationOnce(reset).mockImplementationOnce(reset);
-  await expect(run.map()).resolves.toEqual(Buffer.from("map"));
-
-  run.libraryMap.mockImplementation(reset);
-  await expect(run.map()).rejects.toThrow("net::ERR_CONNECTION_RESET");
-  await expect(run.full()).rejects.toThrow("net::ERR_CONNECTION_RESET");
-  expect(run.requests).toHaveLength(0);
-});
-
-it.each([
-  { status: 404, tries: 1 },
-  { status: 503, tries: 6 },
-])("answers HTTP $status for a map as electron-updater words it", async ({ status, tries }) => {
-  const { archive } = releases();
-  const run = harness(archive, (start, end) => archive.subarray(start, end));
-  // The library's own request handling, over a server that answers with this status.
-  const library = Object.assign(Object.create(HttpExecutor.prototype) as object, {
-    createRequest: (_options: object, answer: (response: object) => void) => ({
-      on: () => undefined,
-      end: () => answer({ statusCode: status, statusMessage: "Refused" }),
-    }),
-  }) as unknown as { downloadToBuffer(...parameters: unknown[]): Promise<Buffer> };
-  run.libraryMap.mockImplementation((...parameters: unknown[]) =>
-    library.downloadToBuffer(...parameters),
+it("insists on the map of what changed, and never answers its loss with the whole archive", async () => {
+  const release = releases();
+  await keepOld(release.old);
+  const host = published("exe", release.archive, release);
+  let losses = 2;
+  host.fault = ({ file }) =>
+    file.endsWith(".blockmap") && losses-- > 0 ? failure("net::ERR_CONNECTION_RESET") : undefined;
+  const app = await launch(host);
+  expect(await app.update()).toEqual(release.archive);
+  expect(app.log).toHaveBeenLastCalledWith(
+    "desktop.update.transferred",
+    expect.objectContaining({ kind: "changes" }),
   );
-  await expect(run.map()).rejects.toThrow(`status ${status}`);
-  expect(run.libraryMap).toHaveBeenCalledTimes(tries);
-  // A release without a map has only its whole archive; a busy server is worth another try.
-  if (status === 404) await expect(run.full()).resolves.toBe(run.newFile);
-  else await expect(run.full()).rejects.toThrow("status 503");
+
+  await rm(path.join(cache, "pending"), { recursive: true });
+  await keepOld(release.old);
+  host.asked.length = 0;
+  host.fault = ({ file }) => (file.endsWith(".blockmap") ? 503 : undefined);
+  await expect((await launch(host)).update()).rejects.toThrow("HTTP 503");
+  expect(host.count("transfer", ".blockmap")).toBe(6);
+  expect(host.count("transfer", ".exe") + host.count("library", ".exe")).toBe(0);
 });
 
 it("goes the plain way when a network keeps refusing what a small update needs", async () => {
   const release = releases();
-  const run = harness(release.archive, () => new Error("net::ERR_CONNECTION_RESET"));
-  const partial = path.join(cache, ".opensteer-partial");
-  await expect(run.changes(release)).rejects.toThrow("net::ERR_CONNECTION_RESET");
-  await expect(run.full()).rejects.toThrow("net::ERR_CONNECTION_RESET");
-  await expect(access(partial)).resolves.toBeUndefined();
+  await keepOld(release.old);
+  const host = published("exe", release.archive, release);
+  host.fault = ({ range }) => range && failure("net::ERR_CONNECTION_RESET");
+  const app = await launch(host);
+  await expect(app.update()).rejects.toThrow("net::ERR_CONNECTION_RESET");
+  expect(host.count("library", ".exe")).toBe(0);
+  expect(await partials()).toHaveLength(2);
 
   // The next attempt gets nothing either: only then is the whole archive worth its bytes.
-  await expect(run.changes(release)).rejects.toThrow("net::ERR_CONNECTION_RESET");
-  await expect(run.full()).resolves.toBe(run.newFile);
-  expect(run.libraryDownload).toHaveBeenCalledOnce();
-  await expect(access(partial)).rejects.toThrow("ENOENT");
+  expect(await app.update()).toEqual(release.archive);
+  expect(host.count("library", ".exe")).toBe(1);
+  expect(app.log).toHaveBeenLastCalledWith(
+    "desktop.update.transferred",
+    expect.objectContaining({ kind: "plain" }),
+  );
+  expect(await partials()).toEqual([]);
 });
 
-it("goes the plain way at once when there is nothing yet to continue", async () => {
-  const { archive } = releases();
-  const run = harness(archive, () => 502);
-  await expect(run.full()).resolves.toBe(run.newFile);
-  expect(run.libraryDownload).toHaveBeenCalledOnce();
+it("gives the plain download the space an unfinished one takes", async () => {
+  const release = releases();
+  const host = published("exe", release.archive, { ...release, newMap: undefined });
+  host.fault = dying(release.archive);
+  await expect((await launch(host)).update()).rejects.toThrow(offline.message);
+  expect(await partials()).toHaveLength(2);
+
+  // On another network, whose proxy knows no ranges, the disk holds one archive and not two.
+  const [partial] = await partials();
+  host.fault = ({ via, range, file }) => {
+    if (range) return 200;
+    const full =
+      via === "library" && file.endsWith(".exe") && existsSync(path.join(cache, partial!));
+    return full ? failure("ENOSPC: no space left on device", "ENOSPC") : undefined;
+  };
+  expect(await (await launch(host)).update()).toEqual(release.archive);
+  expect(host.count("library", ".exe")).toBe(2);
+});
+
+it("does not download twice to a disk with nothing to give back", async () => {
+  const release = releases();
+  const host = published("exe", release.archive, { ...release, size: null });
+  host.fault = ({ via, file }) =>
+    via === "library" && file.endsWith(".exe")
+      ? failure("ENOSPC: no space left on device", "ENOSPC")
+      : undefined;
+  await expect((await launch(host)).update()).rejects.toMatchObject({ code: "ENOSPC" });
+  expect(host.count("library", ".exe")).toBe(1);
+});
+
+it("never shares an unfinished download between profiles, which can run at once", async () => {
+  const release = releases();
+  const host = published("exe", release.archive, { ...release, newMap: undefined });
+  host.fault = dying(release.archive);
+  await expect((await launch(host)).update()).rejects.toThrow(offline.message);
+  const kept = await partials();
+  expect(kept).toHaveLength(2);
+
+  host.fault = () => undefined;
+  profile.path = "/profiles/other";
+  const other = await launch(host);
+  expect(await other.update()).toEqual(release.archive);
+  expect(other.log).toHaveBeenLastCalledWith(
+    "desktop.update.transferred",
+    expect.objectContaining({ resumedBytes: 0 }),
+  );
+  expect(await partials()).toEqual(kept);
 });
 
 it("updates an AppImage, whose map is inside it, through a failed read of the map", async () => {
@@ -275,69 +454,41 @@ it("updates an AppImage, whose map is inside it, through a failed read of the ma
     size.writeUInt32BE(compressed.length);
     return Buffer.concat([archive, compressed, size]);
   };
-  const oldFile = path.join(cache, "old.AppImage");
+  const oldFile = path.join(directory, "old.AppImage");
   await writeFile(oldFile, embedded(release.old, release.oldMap));
+  vi.stubEnv("APPIMAGE", oldFile);
   const archive = embedded(release.archive, release.newMap);
-  const run = harness(archive, (start, end) => archive.subarray(start, end));
+  const mapAt = release.archive.length;
+  const host = published("AppImage", archive, { blockMapSize: archive.length - mapAt - 4 });
   let mapReads = 0;
-  const executor = {
-    createRequest: (options: { headers: { range: string } }, answer: (reply: object) => void) => {
-      const request = new EventEmitter();
-      return Object.assign(request, {
-        end: () => {
-          mapReads += 1;
-          if (mapReads === 1) return request.emit("error", new Error("net::ERR_NETWORK_CHANGED"));
-          const [, start, last] = /^bytes=(\d+)-(\d+)$/u.exec(options.headers.range)!;
-          const reply = Object.assign(new EventEmitter(), { statusCode: 206, headers: {} });
-          answer(reply);
-          reply.emit("data", archive.subarray(Number(start), Number(last) + 1));
-          return reply.emit("end");
-        },
-      });
-    },
-    addErrorAndTimeoutHandlers: (request: EventEmitter, reject: (error: Error) => void) =>
-      request.on("error", reject),
+  host.fault = ({ range }) =>
+    range?.[0] === mapAt && ++mapReads === 1 ? failure("net::ERR_NETWORK_CHANGED") : undefined;
+  const app = await launch(host, AppImageUpdater as never);
+  expect(await app.update()).toEqual(archive);
+  expect(host.asked.flatMap(({ range }) => (range ? [range] : []))).toEqual([
+    [mapAt, archive.length],
+    [mapAt, archive.length],
+    [40_000, 75_000],
+  ]);
+  expect(host.count("library", ".AppImage")).toBe(0);
+});
+
+it.each([
+  ["what changed", true],
+  ["the whole archive", false],
+])("cancels %s with electron-updater's own cancellation error", async (_name, small) => {
+  const release = releases();
+  await keepOld(release.old);
+  const host = published(
+    "exe",
+    release.archive,
+    small ? release : { size: release.archive.length },
+  );
+  const app = await launch(host);
+  host.fault = ({ range }) => {
+    if (range) app.token.cancel();
+    return undefined;
   };
-  await new FileWithEmbeddedBlockMapDifferentialDownloader(
-    {
-      size: archive.length,
-      sha512: sha512(archive),
-      blockMapSize: archive.length - release.archive.length - 4,
-    } as never,
-    executor as never,
-    {
-      oldFile,
-      newFile: run.newFile,
-      newUrl: url,
-      logger: quiet,
-      requestHeaders: null,
-      cancellationToken: run.token as never,
-    },
-  ).download();
-  expect(mapReads).toBe(2);
-  expect(run.requests).toEqual([{ start: 40_000, end: 75_000, headers: undefined }]);
-  expect(await readFile(run.newFile)).toEqual(archive);
-});
-
-it("falls back to the whole archive when the previous one is not what its map says", async () => {
-  const release = releases();
-  const { archive } = release;
-  const run = harness(archive, (start, end) => archive.subarray(start, end));
-  await expect(
-    run.changes({ ...release, old: randomBytes(release.old.length) }),
-  ).rejects.toMatchObject({ code: "ERR_CHECKSUM_MISMATCH" });
-  await run.full();
-  expect(await readFile(run.newFile)).toEqual(archive);
-});
-
-it("cancels with electron-updater's own cancellation error", async () => {
-  const release = releases();
-  const { archive } = release;
-  const run = harness(archive, (start, end) => {
-    run.token.cancel();
-    return archive.subarray(start, end);
-  });
-  await expect(run.changes(release)).rejects.toMatchObject({ message: "cancelled" });
-  await expect(run.full()).rejects.toMatchObject({ message: "cancelled" });
-  expect(run.libraryDownload).not.toHaveBeenCalled();
+  await expect(app.update()).rejects.toMatchObject({ message: "cancelled" });
+  expect(host.count("library", ".exe")).toBe(0);
 });

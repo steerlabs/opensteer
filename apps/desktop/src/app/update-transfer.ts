@@ -12,7 +12,13 @@ export interface UpdatePart {
   readonly end: number;
 }
 
-export interface UpdateRangeReply {
+interface Range {
+  readonly start: number;
+  /** Exclusive. */
+  readonly end: number;
+}
+
+export interface UpdateReply {
   readonly status: number;
   header(name: string): string | undefined;
   /** The address that answered, after redirects. */
@@ -24,12 +30,10 @@ export interface UpdateRangeReply {
 export interface UpdateConnection {
   open(request: {
     readonly url: string;
-    readonly start: number;
-    /** Exclusive. */
-    readonly end: number;
-    readonly headers?: Readonly<Record<string, number | string | readonly string[] | undefined>>;
+    /** Left out, the whole file. */
+    readonly range?: Range | undefined;
     readonly signal: AbortSignal;
-  }): Promise<UpdateRangeReply>;
+  }): Promise<UpdateReply>;
   /** Drops sockets that went silent, so the next request opens a new one. */
   reset(): void;
 }
@@ -59,7 +63,7 @@ export interface UpdateTransferOptions {
   readonly connections: readonly UpdateConnection[];
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: UpdateTransferProgress) => void;
-  readonly tuning?: Partial<UpdateTransferTuning>;
+  readonly tuning?: Partial<UpdateTransferTuning> | undefined;
 }
 
 export interface UpdateTransferTuning {
@@ -67,10 +71,17 @@ export interface UpdateTransferTuning {
   readonly concurrency: number;
   /** Small enough that no connection is left finishing a long request alone. */
   readonly maxRequestBytes: number;
-  /** A connection that delivers nothing for this long is replaced. */
+  /**
+   * A connection that delivers nothing for this long is replaced: after a burst of lost packets it
+   * can stay quiet for many times what a new one takes. Its successor gets twice as long, up to
+   * `maxSilentMs`, so a link that is only slow is left to finish.
+   */
   readonly silentMs: number;
+  readonly maxSilentMs: number;
   /** Failures in a row, with no byte arriving anywhere, before the transfer stops. */
   readonly maxFailures: number;
+  /** Tries at a map, over about 15 seconds: far cheaper than the whole archive it saves. */
+  readonly mapAttempts: number;
   readonly retryBaseMs: number;
   readonly retryMaxMs: number;
 }
@@ -78,8 +89,10 @@ export interface UpdateTransferTuning {
 export const updateTransferTuning: UpdateTransferTuning = {
   concurrency: 18,
   maxRequestBytes: 2 * 1024 * 1024,
-  silentMs: 30_000,
+  silentMs: 5_000,
+  maxSilentMs: 30_000,
   maxFailures: 14,
+  mapAttempts: 6,
   retryBaseMs: 250,
   retryMaxMs: 15_000,
 };
@@ -117,11 +130,6 @@ export class UpdateConnectionLostError extends Error {
     this.receivedBytes = bytes.received;
     this.heldBytes = bytes.held;
   }
-}
-
-interface Range {
-  readonly start: number;
-  readonly end: number;
 }
 
 interface Copy extends Range {
@@ -289,16 +297,26 @@ async function writeAll(file: FileHandle, bytes: Uint8Array, position: number): 
 }
 
 /** Antivirus and indexers on Windows hold a file for a moment after it closes. */
-async function renameWhenFree(from: string, to: string, retryMs: number): Promise<void> {
+async function renameWhenFree(
+  from: string,
+  to: string,
+  retryMs: number,
+  signal: AbortSignal,
+): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await rename(from, to);
     } catch (error) {
       const { code = "" } = error as NodeJS.ErrnoException;
       if (attempt === 60 || !["EACCES", "EBUSY", "EPERM"].includes(code)) throw error;
-      await delay(retryMs);
+      await pause(retryMs, signal);
     }
   }
+}
+
+/** Waits, or throws the reason `signal` is aborted with. */
+async function pause(ms: number, signal: AbortSignal): Promise<void> {
+  await delay(ms, undefined, { signal }).catch(() => signal.throwIfAborted());
 }
 
 async function sha512Of(file: FileHandle, size: number, signal: AbortSignal): Promise<string> {
@@ -353,7 +371,6 @@ async function attemptTransfer(
   if (options.signal?.aborted) cancel();
   options.signal?.addEventListener("abort", cancel, { once: true });
   const tuning = { ...updateTransferTuning, ...options.tuning };
-  const { retryBaseMs } = tuning;
   try {
     stop.signal.throwIfAborted();
     const { file, held } = await openPartial(options);
@@ -382,7 +399,7 @@ async function attemptTransfer(
       await file.close();
     }
     if (verified) {
-      await renameWhenFree(options.partialFile, options.newFile, retryBaseMs);
+      await renameWhenFree(options.partialFile, options.newFile, tuning.retryBaseMs, stop.signal);
       // Without the archive it describes, a journal left behind is never trusted.
       await rm(partialJournal(options.partialFile), { force: true }).catch(() => undefined);
     } else {
@@ -414,6 +431,8 @@ interface ConnectionState {
   readonly connection: UpdateConnection;
   readonly requests: Set<AbortController>;
   lastByteAt: number;
+  /** How long it may stay silent. */
+  patienceMs: number;
 }
 
 const journalIntervalMs = 1_000;
@@ -427,6 +446,75 @@ class RetryableError extends Error {
     super(message);
     this.name = "RetryableError";
     this.retryAfterMs = retryAfterMs;
+  }
+}
+
+/**
+ * Why a reply is not the bytes asked for, if it is not. A busy server is worth asking again; one
+ * that answers with the whole file, or no file, will not change its mind.
+ */
+function refusal(reply: UpdateReply, range?: Range, size?: number): Error | null {
+  const { status } = reply;
+  if (!range && status === 200) return null;
+  if (range && status === 206) {
+    const sent = /^bytes (\d+)-\d+\/(\d+|\*)$/u.exec(reply.header("content-range") ?? "");
+    const sameFile = size === undefined || sent?.[2] === "*" || Number(sent?.[2]) === size;
+    if (sent && Number(sent[1]) === range.start && sameFile) return null;
+  }
+  const busy = status === 408 || status === 425 || status === 429 || status >= 500;
+  if (!busy || status === 501) return new UpdateServerRefusedError(status);
+  return new RetryableError(
+    `The update server is busy (HTTP ${status}).`,
+    retryAfterMs(reply.header("retry-after")),
+  );
+}
+
+/** Fetches the small map that says which ranges changed: a whole file, or a range of the archive. */
+export async function fetchUpdateMap(options: {
+  readonly url: string;
+  readonly range?: Range | undefined;
+  readonly connections: readonly UpdateConnection[];
+  readonly signal: AbortSignal;
+  readonly tuning?: Partial<UpdateTransferTuning> | undefined;
+}): Promise<Buffer> {
+  const { url, range, connections, signal } = options;
+  const tuning = { ...updateTransferTuning, ...options.tuning };
+  for (let attempt = 1; ; attempt += 1) {
+    signal.throwIfAborted();
+    const connection = connections[(attempt - 1) % connections.length]!;
+    const request = new AbortController();
+    const patienceMs = Math.min(tuning.maxSilentMs, tuning.silentMs * 2 ** (attempt - 1));
+    const silence = setTimeout(() => {
+      request.abort(new RetryableError("The update server stopped responding."));
+      connection.reset();
+    }, patienceMs);
+    try {
+      const reply = await connection.open({
+        url,
+        range,
+        signal: AbortSignal.any([signal, request.signal]),
+      });
+      const refused = refusal(reply, range);
+      if (refused) throw refused;
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of reply.body) {
+        silence.refresh();
+        chunks.push(chunk);
+      }
+      const map = Buffer.concat(chunks);
+      if (range && map.length !== range.end - range.start)
+        throw new RetryableError("The update server ended a range early.");
+      return map;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof UpdateServerRefusedError) throw error;
+      if (attempt >= tuning.mapAttempts) throw new UpdateConnectionLostError(error);
+      const asked = error instanceof RetryableError ? error.retryAfterMs : 0;
+      await pause(Math.max(asked, tuning.retryBaseMs * 2 ** attempt), signal);
+    } finally {
+      clearTimeout(silence);
+      request.abort();
+    }
   }
 }
 
@@ -444,9 +532,10 @@ class RangeFetcher {
   readonly #total: number;
   /** The signed address the server redirected to; it can expire, so `url` stays the authority. */
   #resolvedUrl: string | null = null;
-  #transferred: number;
+  /** When the server, having said how long to leave it alone, may be asked again. */
+  #restUntil = 0;
+  /** Bytes earlier attempts left, and those this one received, which its speed is measured over. */
   readonly resumed: number;
-  /** Bytes this attempt received, which is what its speed is measured over. */
   #received = 0;
   #reported = 0;
   #reportedAt = 0;
@@ -460,13 +549,12 @@ class RangeFetcher {
       connection,
       requests: new Set(),
       lastByteAt: 0,
+      patienceMs: options.tuning.silentMs,
     }));
     this.#total = fetches.reduce((sum, range) => sum + range.end - range.start, 0);
     const missing = subtractRanges(fetches, options.held.list());
-    this.#transferred =
-      this.#total - missing.reduce((sum, range) => sum + range.end - range.start, 0);
-    this.resumed = this.#transferred;
-    this.#reported = this.#transferred;
+    this.resumed = this.#total - missing.reduce((sum, range) => sum + range.end - range.start, 0);
+    this.#reported = this.resumed;
     for (const range of missing)
       for (let start = range.start; start < range.end; start += options.tuning.maxRequestBytes)
         this.#queue.push({
@@ -479,6 +567,10 @@ class RangeFetcher {
 
   get received(): number {
     return this.#received;
+  }
+
+  get #transferred(): number {
+    return this.resumed + this.#received;
   }
 
   async run(): Promise<void> {
@@ -513,12 +605,14 @@ class RangeFetcher {
   }
 
   async #work(index: number, onAnswer?: () => void): Promise<void> {
+    const { maxFailures, retryBaseMs, retryMaxMs } = this.#options.tuning;
     let failures = 0;
     let receivedAtFailure = -1;
+    let readyAt = 0;
     // A worker that fails moves to the next connection, so one bad path cannot hold a range.
     let lane = index;
-    for (;;) {
-      this.#options.stop.signal.throwIfAborted();
+    while (this.#queue.length > 0) {
+      await this.#rest(readyAt);
       const segment = this.#queue.shift();
       if (!segment) return;
       try {
@@ -533,7 +627,7 @@ class RangeFetcher {
         if (segment.position < segment.end) this.#queue.unshift(segment);
         failures = this.#received === receivedAtFailure ? failures + 1 : 1;
         receivedAtFailure = this.#received;
-        if (failures >= this.#options.tuning.maxFailures) {
+        if (failures >= maxFailures) {
           const lost = new UpdateConnectionLostError(error, {
             received: this.#received,
             held: this.#transferred,
@@ -542,7 +636,13 @@ class RangeFetcher {
           throw lost;
         }
         lane += 1;
-        await this.#pause(failures, error instanceof RetryableError ? error.retryAfterMs : 0);
+        const now = Date.now();
+        // Jitter keeps the workers of a dropped connection from all returning at once.
+        const backoff = Math.min(retryMaxMs, retryBaseMs * 2 ** (failures - 1));
+        readyAt = now + backoff * (0.5 + Math.random() / 2);
+        // The server asked all of them to wait, not the one that happened to hear it.
+        if (error instanceof RetryableError)
+          this.#restUntil = Math.max(this.#restUntil, now + error.retryAfterMs);
       }
     }
   }
@@ -554,16 +654,15 @@ class RangeFetcher {
     if (lane.requests.size === 0) lane.lastByteAt = Date.now();
     lane.requests.add(request);
     const requestedUrl = this.#resolvedUrl ?? this.#options.url;
-    const { position: start, end } = segment;
     try {
+      const range = { start: segment.position, end: segment.end };
       const reply = await lane.connection.open({
         url: requestedUrl,
-        start,
-        end,
+        range,
         signal: request.signal,
       });
       lane.lastByteAt = Date.now();
-      this.#accept(reply, requestedUrl, start);
+      this.#accept(reply, requestedUrl, range);
       onAnswer?.();
       for await (const chunk of reply.body) {
         request.signal.throwIfAborted();
@@ -580,7 +679,6 @@ class RangeFetcher {
           segment.position += wanted;
           this.#options.held.add(position, position + wanted);
           this.#received += wanted;
-          this.#transferred += wanted;
           this.#report(false);
           this.#journalSoon();
         }
@@ -595,62 +693,46 @@ class RangeFetcher {
     }
   }
 
-  #accept(reply: UpdateRangeReply, requestedUrl: string, start: number): void {
-    const { status } = reply;
-    if (status === 206) {
-      const range = /^bytes (\d+)-\d+\/(\d+|\*)$/u.exec(reply.header("content-range") ?? "");
-      if (
-        !range ||
-        Number(range[1]) !== start ||
-        (range[2] !== "*" && Number(range[2]) !== this.#options.size)
-      )
-        throw new UpdateServerRefusedError(status);
+  #accept(reply: UpdateReply, requestedUrl: string, range: Range): void {
+    const refused = refusal(reply, range, this.#options.size);
+    if (!refused) {
       this.#resolvedUrl = reply.url;
       return;
     }
-    if (status === 408 || status === 425 || status === 429 || status >= 500) {
-      if (status === 501) throw new UpdateServerRefusedError(status);
-      throw new RetryableError(
-        `The update server is busy (HTTP ${status}).`,
-        retryAfterMs(reply.header("retry-after")),
-      );
-    }
     // A signed address that expired: ask the release for a new one.
-    if (status >= 400 && requestedUrl !== this.#options.url) {
+    if (
+      refused instanceof UpdateServerRefusedError &&
+      reply.status >= 400 &&
+      requestedUrl !== this.#options.url
+    ) {
       if (this.#resolvedUrl === requestedUrl) this.#resolvedUrl = null;
-      throw new RetryableError(`The update's address expired (HTTP ${status}).`);
+      throw new RetryableError(`The update's address expired (HTTP ${reply.status}).`);
     }
-    throw new UpdateServerRefusedError(status);
+    throw refused;
   }
 
   #replaceSilentConnections(): void {
     const now = Date.now();
     for (const lane of this.#connections) {
       // Judged per connection: one request may rightly wait while its neighbors fill the link.
-      if (lane.requests.size === 0 || now - lane.lastByteAt < this.#options.tuning.silentMs)
-        continue;
+      if (lane.requests.size === 0 || now - lane.lastByteAt < lane.patienceMs) continue;
       lane.lastByteAt = now;
+      lane.patienceMs = Math.min(this.#options.tuning.maxSilentMs, lane.patienceMs * 2);
       const silent = new RetryableError("The update server stopped responding.");
       for (const request of lane.requests) request.abort(silent);
       lane.connection.reset();
     }
   }
 
-  async #pause(failures: number, serverMs: number): Promise<void> {
-    const { retryBaseMs, retryMaxMs } = this.#options.tuning;
-    const backoff = Math.min(retryMaxMs, retryBaseMs * 2 ** (failures - 1));
-    // Jitter keeps the workers of a dropped connection from all returning at once.
-    const delay = Math.max(serverMs, backoff * (0.5 + Math.random() / 2));
+  /** Until `readyAt`, and through any rest the server asks another worker for meanwhile. */
+  async #rest(readyAt: number): Promise<void> {
     const { signal } = this.#options.stop;
-    await new Promise<void>((resolve) => {
-      const done = () => {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", done);
-        resolve();
-      };
-      const timer = setTimeout(done, delay);
-      signal.addEventListener("abort", done, { once: true });
-    });
+    for (;;) {
+      signal.throwIfAborted();
+      const left = Math.max(readyAt, this.#restUntil) - Date.now();
+      if (left <= 0) return;
+      await pause(left, signal);
+    }
   }
 
   #report(force: boolean): void {
