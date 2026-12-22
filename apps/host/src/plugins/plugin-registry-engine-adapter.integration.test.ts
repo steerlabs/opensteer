@@ -58,6 +58,7 @@ import {
   providerCatalogV2MigrationName,
   devicePermissionRequestsMigrationName,
   mainComputerStatusFeedMigrationName,
+  restorePauseMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -393,6 +394,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: providerCatalogV2MigrationName, direction: "Up", status: "Success" },
     { migrationName: devicePermissionRequestsMigrationName, direction: "Up", status: "Success" },
     { migrationName: mainComputerStatusFeedMigrationName, direction: "Up", status: "Success" },
+    { migrationName: restorePauseMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   const store = new PluginAgentStore(database);
