@@ -106,6 +106,8 @@ overrides:
   "glob@>=13.0.5 <=14.0.5": 14.0.7
   "fast-xml-parser@<=5.12.0": 5.12.1
   "plist@<5.0.1": 5.0.1
+  # css-select 5 needs domutils 3, which has no patched release.
+  "react-native-svg>css-select": 7.0.0
   "terser@>=5.0.0 <5.51.3": 5.51.4
   "@vitest/mocker@<4.1.12": 4.1.12
   "vitest@>=2.1.0 <4.1.11": 4.1.12
