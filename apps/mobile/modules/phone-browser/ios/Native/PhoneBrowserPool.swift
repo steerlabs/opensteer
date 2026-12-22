@@ -764,8 +764,7 @@ import WebKit
     tab.savedState = nil
     if let saved {
       view.interactionState = saved
-      // WebKit loads the page it was on by itself.
-      if let url, view.backForwardList.currentItem?.url == url {
+      if tab.failedURL == nil, view.backForwardList.currentItem != nil {
         submitted(tab, nil, url: url, id: UUID().uuidString)
         return
       }
@@ -773,9 +772,10 @@ import WebKit
     startLoad(tab, view: view, url: url, id: UUID().uuidString)
   }
 
-  /// Loads a page again whose process ended. A reload keeps its place in Back and Forward.
-  func revive(_ tab: PhoneBrowserTab, id: String = UUID().uuidString, ignoreCache: Bool = false) {
-    guard tab.processGone, foreground, let view = tab.webView else { return }
+  /// Loads a page again whose process ended. A reload keeps its place in Back and Forward. One that
+  /// shows an error waits to be `asked`.
+  func revive(_ tab: PhoneBrowserTab, asked: Bool = false, id: String = UUID().uuidString, ignoreCache: Bool = false) {
+    guard tab.processGone, foreground, asked || tab.navigationError == nil, let view = tab.webView else { return }
     let url = returnURL(tab)
     tab.pendingRecoveryAnchor = tab.anchor
     tab.recoveryNavigationId = id
@@ -818,7 +818,10 @@ import WebKit
     tab.pendingRecoveryAnchor = nil
     if let title = tab.webView?.title, !title.isEmpty { tab.lastTitle = title }
     tab.url = tab.pendingURL.flatMap(URL.init(string:)) ?? (tab.processGone ? nil : tab.webView?.url) ?? tab.url
-    if tab.webView?.backForwardList.currentItem != nil { tab.savedState = tab.webView?.interactionState }
+    // WebKit takes up again by itself what the view was doing, unless its process ended on the way.
+    if let view = tab.webView, let item = view.backForwardList.currentItem, !tab.processGone || item.url == tab.url {
+      tab.savedState = view.interactionState
+    }
     tab.processGone = false
     tab.revival.reset()
     retireDocument(tab)

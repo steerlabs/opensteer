@@ -48,6 +48,7 @@ import {
   type NativeDocumentRef,
   type NativeQualification,
   type NativeTabMetadata,
+  type NativeTabRef,
   type PhoneBrowserNativeEvent,
   type PhoneBrowserNativePort,
   type PhoneLifecyclePhase,
@@ -489,10 +490,14 @@ export class PhoneBrowserManager {
     }
   }
 
-  async closeLocalTab(surfaceId: string): Promise<void> {
+  /** Closes a tab, or one still opening. The Home is told of one it already `listed`. */
+  async closeLocalTab(surfaceId: string, listed = false): Promise<void> {
     const tab = this.#tabs.get(surfaceId);
-    if (tab) await this.#closeTab(this.#requireSession(tab.sessionId), tab, false, true);
-    else this.#cancelLocalOpening(surfaceId);
+    if (tab) return this.#closeTab(this.#requireSession(tab.sessionId), tab, false, true);
+    this.#cancelLocalOpening(surfaceId);
+    if (!listed) return;
+    this.#local.closed.add(BrowserSurfaceIdSchema.parse(surfaceId));
+    this.#local.scheduleSync();
   }
 
   #markSessionClosed(session: PhoneSession, tabId: string): void {
@@ -661,8 +666,8 @@ export class PhoneBrowserManager {
 
   /**
    * Shows the person's page in a view, and keeps at it while the connection comes and goes: the page
-   * is this phone's own. It ends quietly once the view or the app is no longer in front, since each
-   * says so again on its return.
+   * is this phone's own, and showing it again changes nothing if it is already there. It ends
+   * quietly once the view or the app is no longer in front, since each says so again on its return.
    */
   async presentTab(admission: PhonePresentationAdmission, hostId: string): Promise<void> {
     this.#wantedHostId = hostId;
@@ -700,7 +705,8 @@ export class PhoneBrowserManager {
       if (!canMount())
         throw new PhoneBrowserError("target-suspended", "The browser tab cannot be mounted now.");
       const previous = this.#visible ? this.#tabs.get(this.#visible) : undefined;
-      if (previous && previous !== tab) await this.#retain(previous);
+      // Native puts the last page away as it shows this one.
+      if (previous && previous !== tab) await this.#retain(previous, true);
       this.#assertEpoch(epoch);
       if (!canMount())
         throw new PhoneBrowserError("target-suspended", "The browser tab cannot be mounted now.");
@@ -717,6 +723,7 @@ export class PhoneBrowserManager {
           }),
         );
         await this.#publish(session);
+        if (previous && previous !== tab) await this.#trimRetained();
       } catch (error) {
         if (epoch === this.#epoch && !isLive(tab)) {
           this.#visible = null;
@@ -2646,7 +2653,8 @@ export class PhoneBrowserManager {
     this.#publishTab(tab);
   }
 
-  async #retain(tab: PhoneTab): Promise<void> {
+  /** Ends a live page's turn once its work is done. One `replaced` is put away by the next. */
+  async #retain(tab: PhoneTab, replaced = false): Promise<void> {
     if (!isLive(tab)) return;
     const reference = this.#ref(tab);
     this.#retaining.add(tab.id);
@@ -2655,16 +2663,8 @@ export class PhoneBrowserManager {
       await this.#bounded(reference.epoch, () =>
         Promise.allSettled(this.#tabWork.get(tab.id) ?? []),
       );
-      await this.#native.unmountTab({
-        ...reference,
-        presentationGeneration: tab.presentationGeneration,
-      });
-      this.#assertEpoch(reference.epoch);
-      const interrupted = this.#lifecyclePhase === "interrupted";
-      if (!interrupted) {
-        await this.#native.suspendTab({ ...reference, state: "retained" });
-        this.#assertEpoch(reference.epoch);
-      }
+      const interrupted = !replaced && this.#lifecyclePhase === "interrupted";
+      if (!replaced) await this.#putAway(tab, reference, interrupted);
       if (this.#sessions.get(tab.sessionId)?.closed.has(tab.id)) return;
       if (this.#visible === tab.id) {
         this.#visible = null;
@@ -2678,15 +2678,30 @@ export class PhoneBrowserManager {
       if (interrupted) {
         // A native fence parks the now-unmounted view even while foreground-only APIs are paused.
         await this.#invalidate("local-presentation-parked");
-      } else {
+      } else if (!replaced) {
         await this.#trimRetained();
       }
     } catch (error) {
-      if (!this.#movedOn(reference.epoch))
+      if (!replaced && !this.#movedOn(reference.epoch))
         await this.#invalidate("retain-failed", { cause: error });
       throw error;
     } finally {
       this.#retaining.delete(tab.id);
+    }
+  }
+
+  async #putAway(tab: PhoneTab, reference: NativeTabRef, interrupted: boolean): Promise<void> {
+    const { presentationGeneration } = tab;
+    try {
+      await this.#native.unmountTab({ ...reference, presentationGeneration });
+      this.#assertEpoch(reference.epoch);
+      if (interrupted) return;
+      await this.#native.suspendTab({ ...reference, state: "retained" });
+      this.#assertEpoch(reference.epoch);
+    } catch (error) {
+      // A fence already put it away.
+      const away = error instanceof PhoneBrowserError && error.code === "target-suspended";
+      if (!away || error.reason !== undefined) throw error;
     }
   }
 

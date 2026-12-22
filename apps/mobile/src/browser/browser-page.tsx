@@ -620,11 +620,7 @@ export function BrowserPage(props: {
   // A page on this phone answers its own controls while its browser holds it live, and until a
   // long time offline pauses it: the Host is not asked, and need not be there.
   const localReady =
-    local &&
-    localManager !== null &&
-    localPresentation !== null &&
-    localPresentation.live &&
-    localPresentation.offlineStanding !== "offline-expired";
+    local && localManager !== null && localPresentation !== null && localPresentation.mount;
   const ready = props.hosted
     ? interactive && !!hostedTab && props.hosted.state.phase === "live"
     : local
@@ -863,10 +859,13 @@ export function BrowserPage(props: {
   }, []);
   // A page that failed offline loads again once the connection returns, which may precede the
   // page's own readiness. It never loops on a repeated offline error.
-  const link = useRef({ connected: props.connected, network });
+  const failedUrl = navigationError?.failedUrl ?? null;
+  const link = useRef({ connected: props.connected, failedUrl, network });
   useEffect(() => {
     const previous = link.current;
-    link.current = { connected: props.connected, network };
+    link.current = { connected: props.connected, failedUrl, network };
+    // What was asked of one failure is never sent to the next.
+    if (previous.failedUrl !== failedUrl) asked.current = null;
     if (!failed) {
       asked.current = null;
       return;
@@ -879,7 +878,17 @@ export function BrowserPage(props: {
     )
       asked.current ??= { type: "navigation.go", url: navigationError.failedUrl };
     if (asked.current && interactive && ready && network !== "offline") askPage(asked.current);
-  }, [askPage, crashed, failed, interactive, navigationError, network, props.connected, ready]);
+  }, [
+    askPage,
+    crashed,
+    failed,
+    failedUrl,
+    interactive,
+    navigationError,
+    network,
+    props.connected,
+    ready,
+  ]);
   // The address is editable during activation. Only an explicit submission
   // can navigate, and a later edit, cancel or tab switch supersedes it.
   const submitted = useRef<string | null>(null);

@@ -5601,6 +5601,22 @@ describe("a page this phone draws itself", () => {
     expect(manager.reload).toHaveBeenCalledOnce();
   });
 
+  it("holds what one failure was asked while an agent has the page, and never sends it to the next", async () => {
+    const { container, manager, update } = await openLocal();
+    const failure = (host: string) => ({
+      navigationError: { kind: "dns", code: "-1003", failedUrl: `https://${host}.example/` },
+    });
+    // Live for an agent, and not yet shown to the person: the phone's browser would refuse this.
+    update({ ...failure("first"), live: true, mount: false });
+    press(container, "Try again");
+    expect(manager.go).not.toHaveBeenCalled();
+    update(failure("second"));
+    update({ mount: true });
+    expect(manager.go).not.toHaveBeenCalled();
+    press(container, "Try again");
+    expect(manager.go).toHaveBeenCalledExactlyOnceWith("page-1", "https://second.example/");
+  });
+
   it("reads its bar from its own browser and answers Back, Forward and Reload there at once", async () => {
     const { container, manager } = await openLocal();
     expect(text(container)).toContain("Local page chosen");
@@ -5683,14 +5699,19 @@ describe("a page this phone draws itself", () => {
     // The page stays live and touchable under the pill.
     expect(text(container)).toContain("Local page chosen");
     expect(menu().querySelector<HTMLButtonElement>("button:not([disabled])")).not.toBeNull();
-    update({ offlineStanding: "offline-expired", offlineStandingUntil: null, live: false });
+    update({
+      offlineStanding: "offline-expired",
+      offlineStandingUntil: null,
+      live: false,
+      mount: false,
+    });
     expect(text(container)).toContain("Browsing paused while offline");
     expect(container.querySelector('[data-testid="offline-pill"]')).toBeNull();
     const back = [...menu().querySelectorAll("button")].find(
       (button) => button.textContent === "Back",
     );
     expect(back?.disabled).toBe(true);
-    update({ offlineStanding: "online", live: true });
+    update({ offlineStanding: "online", live: true, mount: true });
     state.snapshot = snapshot([session("chosen", "ready", [listedPage])]);
     await render();
     expect(container.querySelector('[data-testid="offline-pill"]')).toBeNull();

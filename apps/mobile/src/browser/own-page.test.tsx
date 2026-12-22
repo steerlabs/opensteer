@@ -25,6 +25,7 @@ async function relaunched(patch: Partial<Tab> = {}) {
     openedBy: "person",
     usedBy: [],
     profile: { profileId: f.binding.profileId, name: "Saved" },
+    generation: 7,
     createdAt: now,
     updatedAt: now,
     ...patch,
@@ -68,9 +69,9 @@ it("opens a kept page again on this phone from its row, with no Home and no conn
     await vi.advanceTimersByTimeAsync(100);
     const [sent, ...rest] = f.sync.mock.calls[0]![0].tabs;
     expect(rest).toEqual([]);
-    expect(sent).toMatchObject({ tabId: f.row.tabId, url: f.row.url });
-    // A count of this launch's pages never stands against the Home's count of the tab's own past.
-    expect(sent).not.toHaveProperty("generation");
+    // The generation is the one its row had: the Home takes the tab's new addresses, and still
+    // refuses them once the tab was closed and opened again elsewhere.
+    expect(sent).toMatchObject({ tabId: f.row.tabId, url: f.row.url, generation: 7 });
     await f.show();
     expect(create).toHaveBeenCalledOnce();
   } finally {
@@ -110,6 +111,30 @@ it("hands a page this phone cannot open to the Home, once, as its row was", asyn
     expect(create).toHaveBeenCalledOnce();
     expect(f.seen.at(-1)).toBe(false);
     expect(f.tabs.get(f.row.tabId)).toMatchObject({ state: "unavailable", title: "Saved page" });
+  } finally {
+    f.end();
+  }
+});
+
+it("closes a tab for good while its page is still opening again", async () => {
+  const f = await relaunched();
+  try {
+    const gate = Promise.withResolvers<void>();
+    const create = f.native.createLocalTab.bind(f.native);
+    vi.spyOn(f.native, "createLocalTab").mockImplementation(async (input) => {
+      await gate.promise;
+      return create(input);
+    });
+    await f.show();
+    const closing = closeOnPhone(f.host, f.row.tabId);
+    expect(f.tabs.get(f.row.tabId)).toBeUndefined();
+    gate.resolve();
+    await closing;
+    await f.show();
+    expect(f.native.tabs.has(f.row.tabId)).toBe(false);
+    f.connect(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.sync.mock.calls[0]![0].closedTabIds).toEqual([f.row.tabId]);
   } finally {
     f.end();
   }

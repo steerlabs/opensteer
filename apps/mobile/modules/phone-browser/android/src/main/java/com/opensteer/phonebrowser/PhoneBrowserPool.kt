@@ -587,6 +587,8 @@ internal class PhoneBrowserPool(
     val tab = ui(epoch) {
       val tab = tabs[tabId] ?: throw BrowserFailure("target-closed")
       if (generation < tab.presentationGeneration) throw BrowserFailure("stale-presentation")
+      // One page is shown at a time. The person is showing this one, so the last one gives way.
+      tabs.values.filter { it !== tab && it.hostId != null && it.interactive && ledger.state(it.id) == TabState.LIVE }.forEach(::putAway)
       tab
     }
     revive(epoch, tabId) {
@@ -627,13 +629,19 @@ internal class PhoneBrowserPool(
 
   fun retain(epoch: Int, tabId: String) {
     val tab = live(tabId)
-    ui(epoch) { onSuspended?.invoke(tab) }
-    ui(epoch) { tab.anchor = scrolled(tab.view!!) }
-    ui(epoch) {
-      detachView(tab.view!!)
-      tab.hostId = null; tab.live = false
-      retainAllocated(tab)
+    ui(epoch) { putAway(tab) }
+  }
+
+  /** Puts a live page away, still loaded. */
+  private fun putAway(tab: NativeTab) {
+    onSuspended?.invoke(tab)
+    tab.view?.let { browser ->
+      tab.anchor = scrolled(browser)
+      detachView(browser)
     }
+    tab.hostId = null; tab.live = false
+    retainAllocated(tab)
+    changed(tab)
   }
 
   fun resume(epoch: Int, tabId: String) {

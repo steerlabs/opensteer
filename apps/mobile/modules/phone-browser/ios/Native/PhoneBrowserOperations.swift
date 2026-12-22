@@ -166,7 +166,7 @@ import WebKit
         let id = input.navigationId ?? UUID().uuidString
         tab.revival.reset()
         if input.kind == "reload", tab.processGone {
-          self.revive(tab, id: id, ignoreCache: input.ignoreCache)
+          self.revive(tab, asked: true, id: id, ignoreCache: input.ignoreCache)
           return ["submitted": true, "navigationId": id]
         }
         let submitted: WKNavigation?

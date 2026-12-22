@@ -1829,6 +1829,41 @@ describe("phone browser manager", () => {
     expect(fixture.presentation().mount).toBe(true);
   });
 
+  test("switches pages however often the connection drops on the way, and never spins", async () => {
+    const fixture = await setup();
+    await fixture.open("second");
+    await fixture.present();
+    const mount = fixture.native.mountTab.bind(fixture.native);
+    let drops = 3;
+    const mounts = vi.spyOn(fixture.native, "mountTab").mockImplementation(async (input) => {
+      if (drops > 0) {
+        drops--;
+        await fixture.disconnect(fixture.native.fence("network-lost"));
+      }
+      return mount(input);
+    });
+    const unmounts = vi.spyOn(fixture.native, "unmountTab");
+    await fixture.present("second");
+    expect(fixture.presentation("second")).toMatchObject({ state: "live-visible", mount: true });
+    expect(fixture.presentation()).toMatchObject({ state: "retained", mount: false });
+    expect(mounts).toHaveBeenCalledTimes(4);
+    // Native puts the last page away as it shows the next: nothing is left to go wrong between.
+    expect(unmounts).not.toHaveBeenCalled();
+  });
+
+  test("hides a page a fence already put away without cutting the connection", async () => {
+    const fixture = await setup();
+    await fixture.present();
+    vi.spyOn(fixture.native, "unmountTab").mockRejectedValue(
+      new PhoneBrowserError("target-suspended", "The browser tab is suspended."),
+    );
+    const fences = () => fixture.native.calls.filter(({ method }) => method === "fence").length;
+    const before = fences();
+    await fixture.manager.hideTab(fixture.surfaceId, "native-host-1");
+    expect(fixture.presentation()).toMatchObject({ state: "retained", mount: false });
+    expect(fences()).toBe(before);
+  });
+
   test("a page left while the connection was changing is not shown again", async () => {
     const fixture = await setup();
     const started = Promise.withResolvers<void>();

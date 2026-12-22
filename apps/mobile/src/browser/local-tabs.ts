@@ -25,8 +25,8 @@ const bindings = new WeakMap<
     readonly deploymentId: string;
     readonly manager: PhoneBrowserManager;
     readonly starting: Set<TabId>;
-    /** Tabs opened again from the Home's row, whose generations are the Home's to count. */
-    readonly reopened: Set<TabId>;
+    /** Tabs opened again from the Home's row, by the generation that row had. */
+    readonly reopened: Map<TabId, number | undefined>;
     /** Tabs of this phone the Home opens: ones the phone refused, or whose page closed itself. */
     readonly leftToHome: Set<TabId>;
     readonly watched: Map<TabId, () => void>;
@@ -267,7 +267,7 @@ function reopenOnPhone(client: HostClient, tab: Tab): void {
   const url = tab.url ?? "about:blank";
   const settle = () => starting.delete(tabId) && bindings.get(client) === binding;
   starting.add(tabId);
-  reopened.add(tabId);
+  reopened.set(tabId, tab.generation);
   void manager
     .openLocalTab({
       tabId,
@@ -387,11 +387,12 @@ export function openOnPhone(
 export function closeOnPhone(client: HostClient, tabId: TabId): Promise<void> | null {
   const binding = bindings.get(client);
   if (!binding) return null;
-  const { manager, deploymentId, starting } = binding;
+  const { manager, deploymentId, reopened, starting } = binding;
   const opening = starting.delete(tabId);
   if (!opening && !manager.localPresentation(deploymentId, tabId)) return null;
-  const unregistered = opening && !manager.getTabPresentation(tabId);
-  const closed = manager.closeLocalTab(tabId);
+  const listed = reopened.delete(tabId);
+  const unregistered = opening && !listed && !manager.getTabPresentation(tabId);
+  const closed = manager.closeLocalTab(tabId, listed);
   if (unregistered) client.getSnapshot().tabs.discardUnregisteredTab(tabId);
   else client.markLocalClosed(tabId);
   return closed;
@@ -415,7 +416,7 @@ export function bindLocalTabs(
   const watched = new Map<TabId, () => void>();
   const closeReceipts = new Map<TabId, () => void>();
   const leftToHome = new Set<TabId>();
-  const reopened = new Set<TabId>();
+  const reopened = new Map<TabId, number | undefined>();
   const binding = {
     deploymentId,
     manager,
@@ -486,11 +487,13 @@ export function bindLocalTabs(
       );
       for (let offset = 0; offset < count; offset += tabsMaxPerMutation) {
         const end = offset + tabsMaxPerMutation;
-        const tabs = snapshot.tabs
-          .slice(start + offset, start + end)
-          .map(({ generation, ...tab }) =>
-            generation === undefined || reopened.has(tab.tabId) ? tab : { ...tab, generation },
-          );
+        const tabs = snapshot.tabs.slice(start + offset, start + end).map((tab) => {
+          // The Home counts that tab's closings, and this launch counts only its own pages.
+          if (!reopened.has(tab.tabId)) return tab;
+          const { generation: _launch, ...descriptor } = tab;
+          const generation = reopened.get(tab.tabId);
+          return generation === undefined ? descriptor : { ...descriptor, generation };
+        });
         const closedTabIds = snapshot.closedTabIds.slice(offset, end);
         const receipts = ackedClosedTabIds.slice(offset, end);
         const result = await client.syncLocalTabs({
