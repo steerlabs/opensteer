@@ -323,14 +323,20 @@ import WebKit
     let person = opener.interactionOrigin.isPersonOwned(
       mountedInteractive: opener.mountedInteractive && state.visible == opener.id,
       hasActiveRemoteAttachment: !opener.agentOperations.isEmpty, now: ProcessInfo.processInfo.systemUptime)
+    return openTab(from: opener, url: action.request.url, person: person) { try self.makeView($0, configuration: configuration) }
+  }
+
+  /// A tab opened from a page: by the page itself, or from the menu of one of its links.
+  private func openTab(from opener: PhoneBrowserTab, url: URL?, person: Bool,
+    view make: (PhoneBrowserTab) throws -> WKWebView) -> WKWebView? {
     let id = "bsf_" + UUID().uuidString.lowercased()
-    let tab = PhoneBrowserTab(id: id, sessionId: opener.sessionId, url: action.request.url, storeHandle: opener.storeHandle, storeSessionId: opener.storeSessionId)
+    let tab = PhoneBrowserTab(id: id, sessionId: opener.sessionId, url: url, storeHandle: opener.storeHandle, storeSessionId: opener.storeSessionId)
     nextGeneration += 1
     tab.generation = nextGeneration
     tab.allocationEpoch = gate.current
     do {
       // Build first so a configuration failure cannot evict any existing view.
-      let view = try makeView(tab, configuration: configuration)
+      let view = try make(tab)
       tabs[id] = tab
       for released in try state.createPopup(id) { releaseView(released) }
       emit?("popup", ["openerId": opener.id, "tabId": id, "isPersonOwned": person])
@@ -339,6 +345,28 @@ import WebKit
       destroy(id)
       return nil
     }
+  }
+
+  /// A held link opens here. The system's own Open would hand it to the default browser.
+  func webView(_ webView: WKWebView, contextMenuConfigurationForElement element: WKContextMenuElementInfo,
+    completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) {
+    completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self, weak webView] suggested in
+      guard let self, let webView, let link = element.linkURL, let url = try? self.webURL(link.absoluteString),
+        let tab = self.tabs.values.first(where: { $0.webView === webView }) else { return UIMenu(children: suggested) }
+      let open = UIAction(title: "Open", image: UIImage(systemName: "arrow.up.right")) { _ in
+        let input = BrowserNavigationInput()
+        input.epoch = self.gate.current; input.tabId = tab.id; input.kind = "go"; input.url = url.absoluteString
+        _ = try? self.navigate(input)
+      }
+      let newTab = UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.square.on.square")) { _ in
+        guard self.state.tabs[tab.id] == .live, let view = self.openTab(from: tab, url: url, person: true, view: { try self.makeView($0) }),
+          let opened = self.tabs.values.first(where: { $0.webView === view }) else { return }
+        self.startLoad(opened, view: view, url: url, id: UUID().uuidString)
+        self.changed(opened)
+      }
+      let rest = suggested.filter { ($0 as? UIAction)?.identifier.rawValue != "WKElementActionTypeOpen" }
+      return UIMenu(children: [open, newTab] + rest)
+    })
   }
 
   func webViewDidClose(_ webView: WKWebView) {
