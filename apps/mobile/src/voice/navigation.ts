@@ -1,7 +1,7 @@
 import type { TabId } from "@opensteer/core";
 import { CommonActions, StackActions } from "@react-navigation/native";
 import { navigationRef } from "../navigation-ref.js";
-import { paramsTabId, tabRoute } from "../browser/surface-route.js";
+import { paramsTabId, shownTabParams, tabRoute } from "../browser/surface-route.js";
 
 /** What a Run's show or the voice call brings into view: a task, or exactly one tab. */
 export type ShowTarget =
@@ -27,7 +27,7 @@ export function show(deploymentId: string | null, target: ShowTarget): boolean {
     if (paramsTabId(current) === target.tabId) return false;
     // The tab in front changes in place; where it was opened from stays.
     navigationRef.dispatch({
-      ...CommonActions.setParams({ editAddress: false, popup: false, tabId: target.tabId }),
+      ...CommonActions.setParams(shownTabParams(target.tabId)),
       source: route.key,
     });
     return true;

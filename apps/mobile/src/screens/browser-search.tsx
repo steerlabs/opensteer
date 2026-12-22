@@ -1,0 +1,310 @@
+import type { BrowserIdentityChoice, HostClient } from "@opensteer/client/host";
+import type { TabId } from "@opensteer/core";
+import {
+  CommonActions,
+  StackActions,
+  useNavigation,
+  type NavigationAction,
+  type StaticScreenProps,
+} from "@react-navigation/native";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+  type TextInputInstance,
+} from "react-native";
+import Animated, { useAnimatedStyle } from "react-native-reanimated";
+import { useOpeningViewport } from "../browser/opening-viewport.js";
+import { selectedTabParams, shownTabParams, tabRoute } from "../browser/surface-route.js";
+import { BrowseWith } from "../omnibox/browse-with.js";
+import { OmniboxField } from "../omnibox/omnibox-field.js";
+import { GuestComputers, SearchResults } from "../omnibox/search-results.js";
+import { searchSections } from "../omnibox/search-sections.js";
+import { SearchStartPage } from "../omnibox/search-start-page.js";
+import { useOmnibox } from "../omnibox/use-omnibox.js";
+import { bottomBarHeight, bottomBarRim } from "../shell/bottom-bar-metrics.js";
+import { color, space } from "../theme.js";
+import { ActionLine } from "../ui/action-line.js";
+import { GlassSurface } from "../ui/glass.js";
+import { dockOffset, useKeyboardLift } from "../ui/keyboard-lift.js";
+import { deriveComposerBottomInset, useDuoBottomBarInset } from "../ui/native-layout.js";
+import { useContentInsets } from "../ui/pane.js";
+import { useCenteredContentInsets } from "../ui/screen.js";
+import { Symbol } from "../ui/symbol.js";
+import { useVerticalBar } from "../ui/vertical-bar.js";
+import { useAttachedHost } from "./deployment-gate.js";
+
+/** Where search was opened from, which decides where a choice goes. */
+export type BrowserSearchRoute = {
+  readonly deploymentId: string;
+  /** A tab's own address: a site goes there in that tab. */
+  readonly address?: { readonly tabId: TabId; readonly url: string };
+  /** The new tab browses as Guest, whatever the person browses with. */
+  readonly guest?: true;
+  /** From the Tabs field: open tabs come before what else is suggested. */
+  readonly tabs?: true;
+  /** The conversation of the page it was opened from. */
+  readonly threadId?: string;
+};
+
+export type BrowserSearchScreenProps = StaticScreenProps<BrowserSearchRoute>;
+
+/**
+ * Search, wherever a person types an address or a search: a new tab, Tabs, and a page's own
+ * address. It is presented over the whole window, so what is under it stays as it was and closing
+ * returns there. A new tab exists only once it has somewhere to go.
+ */
+export function BrowserSearchScreen(props: BrowserSearchScreenProps): ReactNode {
+  const hostClient = useAttachedHost(props.route.params.deploymentId);
+  const navigation = useNavigation();
+  // With no Home to search, the screen under this one says why.
+  useEffect(() => {
+    if (hostClient === null && navigation.isFocused()) navigation.goBack();
+  }, [hostClient, navigation]);
+  return hostClient === null ? null : (
+    <BrowserSearch {...props.route.params} hostClient={hostClient} />
+  );
+}
+
+/** The room between the field and the keyboard, and between results and either side. */
+const gap = space[12];
+const guest: BrowserIdentityChoice = { kind: "guest" };
+
+function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostClient }): ReactNode {
+  const { deploymentId, hostClient, threadId } = props;
+  const address = props.address ?? null;
+  const navigation = useNavigation();
+  const input = useRef<TextInputInstance>(null);
+  // Null until the person types: a page's address stands in the field, and nothing is searched.
+  const [typed, setTyped] = useState<string | null>(null);
+  const query = typed ?? "";
+  const typing = query.trim() !== "";
+
+  /**
+   * The page or grid under search, and what closes to reach it: the Tabs sheet goes too. Null once
+   * search is no longer in front, when nothing it finds may move the screen.
+   */
+  const under = useCallback(() => {
+    if (!navigation.isFocused()) return null;
+    const { index, routes } = navigation.getState()!;
+    const sheet = routes[index - 1]?.name === "BrowserTabs";
+    const closing = sheet ? 2 : 1;
+    return { closing, key: routes[index - closing]!.key, sheet };
+  }, [navigation]);
+  const show = useCallback(
+    (tabId: TabId, created: boolean) => {
+      const below = under();
+      if (below === null) return;
+      if (below.sheet || (address !== null && !created)) {
+        navigation.dispatch({
+          ...CommonActions.setParams((below.sheet ? selectedTabParams : shownTabParams)(tabId)),
+          source: below.key,
+        });
+        navigation.dispatch(StackActions.pop(below.closing));
+      } else
+        navigation.dispatch(
+          StackActions.replace("WorkspaceBrowser", {
+            ...tabRoute(deploymentId, tabId, threadId),
+            arrival: "card",
+          }),
+        );
+    },
+    [address, deploymentId, navigation, threadId, under],
+  );
+  const edited = useMemo(
+    () =>
+      address === null
+        ? null
+        : {
+            tabId: address.tabId,
+            // The page goes there itself as search closes, once it can.
+            go: (url: string, typed: boolean) => {
+              const below = under();
+              if (below === null) return;
+              navigation.dispatch({
+                ...CommonActions.setParams({ goTo: { typed, url } }),
+                source: below.key,
+              });
+              navigation.goBack();
+            },
+          },
+    [address, navigation, under],
+  );
+  const only = useMemo((): BrowserIdentityChoice | null => {
+    if (address === null) return props.guest === true ? guest : null;
+    const profileId = hostClient.getSnapshot().tabs.get(address.tabId)?.profile?.profileId;
+    return profileId === undefined ? guest : { kind: "profile", profileId };
+  }, [address, hostClient, props.guest]);
+  const window = useWindowDimensions();
+  const insets = useContentInsets();
+  const omnibox = useOmnibox({
+    address: edited,
+    deploymentId,
+    hostClient,
+    onShow: show,
+    only,
+    query,
+    viewport: useOpeningViewport(window, insets),
+  });
+  const { browsing, dismiss, line, localProfile, openingKey, profiles } = omnibox;
+  const edit = (text: string) => {
+    dismiss();
+    setTyped(text);
+  };
+  const fill = (text: string) => {
+    edit(text);
+    input.current?.focus();
+  };
+  const submit = () => {
+    if (typed !== null) omnibox.submit();
+    // Return on an address left as it was goes there again.
+    else if (address !== null && address.url !== "") omnibox.go(address.url, false);
+  };
+  /** A computer's page, or every app, opens once search has closed: Back returns under it. */
+  const leaveFor = (action: NavigationAction) => {
+    const below = under();
+    if (below === null) return;
+    navigation.dispatch(StackActions.pop(below.closing));
+    navigation.dispatch(action);
+  };
+
+  // Beside iPhone Duo's vertical bar the field spans the whole window, under the time and battery;
+  // the results keep clear of them.
+  const verticalBar = useVerticalBar();
+  const list = useCenteredContentInsets({ left: gap, right: gap });
+  const row = verticalBar
+    ? { left: space[24], right: space[24] }
+    : { left: list.paddingLeft + space[4], right: list.paddingRight + space[4] };
+  const rest = deriveComposerBottomInset(insets.bottom, useDuoBottomBarInset());
+  const lift = useKeyboardLift({ follow: true, settle: rest - gap });
+  // The last row scrolls clear of the field, and of the keyboard while it is up.
+  const foot = useAnimatedStyle(() => ({
+    height:
+      rest +
+      bottomBarHeight +
+      space[24] -
+      dockOffset(true, lift.height.value, lift.progress.value, lift.settle),
+  }));
+
+  const browseWith =
+    browsing && address === null && (profiles.length > 1 || localProfile.create !== null) ? (
+      <BrowseWith
+        localProfile={localProfile}
+        onPick={omnibox.pick}
+        profiles={profiles}
+        selected={omnibox.selected}
+      />
+    ) : null;
+  const sections = searchSections(omnibox.results, {
+    suggests: omnibox.suggests,
+    tabsFirst: props.tabs === true,
+  });
+  return (
+    <View style={styles.screen} testID="browser-search">
+      <ScrollView
+        contentContainerStyle={list}
+        keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        style={{ marginTop: insets.top }}
+        testID="search-list"
+      >
+        {omnibox.guestComputers !== null ? (
+          <GuestComputers
+            computers={omnibox.guestComputers}
+            onChoose={omnibox.chooseGuestComputer}
+            trailing={browseWith}
+          />
+        ) : typing ? (
+          <SearchResults
+            choice={omnibox.choice}
+            hostClient={hostClient}
+            index={omnibox.sources.index}
+            onChoose={omnibox.choose}
+            onFill={fill}
+            openingKey={openingKey}
+            query={query}
+            sections={sections}
+            trailing={browseWith}
+          />
+        ) : (
+          <View style={styles.startPage}>
+            <SearchStartPage
+              edge={gap + space[4]}
+              hostClient={hostClient}
+              launches={address === null}
+              omnibox={omnibox}
+              onAllApps={() => leaveFor(StackActions.push("Apps", { deploymentId }))}
+              onComputer={(machineId) =>
+                leaveFor(StackActions.push("SettingsDeviceDetail", { deploymentId, machineId }))
+              }
+              trailing={browseWith}
+              width={window.width - list.paddingLeft - list.paddingRight - 2 * space[4]}
+            />
+          </View>
+        )}
+        <Animated.View style={foot} />
+      </ScrollView>
+      <Animated.View
+        pointerEvents="box-none"
+        style={[styles.foot, { bottom: rest }, row, lift.style]}
+      >
+        {line === null ? null : (
+          <GlassSurface style={styles.line} tint={color.fieldTint}>
+            <ActionLine line={line} onDismiss={dismiss} />
+          </GlassSurface>
+        )}
+        <View style={styles.row}>
+          <OmniboxField
+            accessibilityHint={
+              address === null ? "Return opens the first result" : "Goes there in this tab"
+            }
+            accessibilityLabel={
+              address !== null ? "Address" : browsing ? "Search or enter website" : "Search"
+            }
+            onChangeText={edit}
+            // An address is selected as it opens, so the first key replaces it.
+            onFocus={() => {
+              if (typed === null && address !== null)
+                input.current?.setSelection(0, address.url.length);
+            }}
+            onSubmitEditing={submit}
+            placeholder={browsing ? "Search or enter website" : "Search"}
+            ref={input}
+            value={typed ?? address?.url ?? ""}
+          />
+          <GlassSurface interactive shape="capsule" style={styles.close} tint={color.fieldTint}>
+            <Pressable
+              accessibilityLabel="Close search"
+              accessibilityRole="button"
+              onPress={() => navigation.goBack()}
+              style={styles.closePress}
+              testID="search-close"
+            >
+              <Symbol name="xmark" size={19} tint={color.text} weight="medium" />
+            </Pressable>
+          </GlassSurface>
+        </View>
+      </Animated.View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  close: {
+    borderColor: color.lineStrong,
+    borderWidth: bottomBarRim,
+    height: bottomBarHeight,
+    width: bottomBarHeight,
+  },
+  closePress: { alignItems: "center", flex: 1, justifyContent: "center" },
+  foot: { gap: space[8], position: "absolute" },
+  line: { paddingHorizontal: space[16], paddingVertical: space[10] },
+  row: { alignItems: "center", flexDirection: "row", gap: space[8] },
+  // Opaque: the page or grid it stands over never reads through its results.
+  screen: { backgroundColor: color.background, flex: 1 },
+  startPage: { paddingHorizontal: space[4], paddingTop: space[14] },
+});

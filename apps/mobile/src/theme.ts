@@ -21,6 +21,8 @@ export const color = {
   surfaceElevated,
   /** A floor beneath native glass that would otherwise sample only the page. */
   floatTint: alpha(surfaceElevated, 0.6),
+  /** Lighter glass for a field that results scroll under and still show through. */
+  fieldTint: alpha(surfacePressed, 0.5),
   surfaceRaised,
   surfacePressed,
   surfaceCode: "#0d0d0d",
@@ -84,11 +86,9 @@ export const color = {
   blueWash: "rgba(132, 181, 224, 0.09)",
   blueLine: "rgba(132, 181, 224, 0.32)",
 
-  /** Grounds that must read over any photo: a remove badge, an upload's veil, a results scrim. */
+  /** Grounds that must read over any photo: a remove badge, an upload's veil. */
   scrimBadge: "rgba(8, 8, 8, 0.72)",
   scrimMedia: "rgba(8, 8, 8, 0.46)",
-  // Keep the muted profile label legible even over a white tab preview.
-  scrimOverlay: "rgba(8, 8, 8, 0.92)",
 } as const;
 
 /** The web's even 2px rhythm through 24px, then 4px steps. */
@@ -432,7 +432,8 @@ export const controlFontScaleLimit = 1.6;
 /**
  * How far a display heading may grow. iOS grows its own large titles far less than body text
  * at the largest sizes; uncapped, a 28-point heading at the largest size runs past the
- * composer at the foot of the screen. Body text carries no cap at all.
+ * composer at the foot of the screen. A search result stops here too, where a few still stand over
+ * the keyboard. Body text carries no cap at all.
  */
 export const displayFontScaleLimit = 2;
 

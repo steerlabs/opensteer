@@ -98,7 +98,7 @@ describe("the phone workspace", () => {
     ).toBe(true);
     expect(navigation.dispatch).toHaveBeenCalledWith({
       source: tab.key,
-      params: { editAddress: false, popup: false, tabId: "tab_other" },
+      params: { goTo: undefined, popup: false, tabId: "tab_other" },
     });
     const requestId = createId("request");
     const request = workspace(task, tab, route("RequestSheet", { requestId }));

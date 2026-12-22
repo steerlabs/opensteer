@@ -31,7 +31,8 @@ export type TabRoute = {
   readonly threadId?: string;
   /** Choosing from Tabs in place leaves no grid in the stack to identify this as browsing. */
   readonly selectedFromTabs?: true;
-  readonly editAddress?: boolean;
+  /** Where the page's own search sends this tab, handed back as search closes; let go once sent. */
+  readonly goTo?: { readonly typed: boolean; readonly url: string } | undefined;
   /** A popup the person's input opened: when it ends they return to the page under it. */
   readonly popup?: boolean;
   /**
@@ -40,9 +41,9 @@ export type TabRoute = {
    */
   readonly chosen?: PlaceChoice | undefined;
   /**
-   * How it arrives when that is not a push: chosen in New tab, it fades in where New tab stood;
-   * opened from its card in the grid, it is put under that card once the card has grown to fill
-   * the screen (`tab-zoom.tsx`). Let go once it has arrived, so it leaves as any tab does.
+   * How it arrives when that is not a push: a pin's tab fades in over the grid; one opened from
+   * its card, or from search, is put under what fills the screen then, the card grown to its size
+   * (`tab-zoom.tsx`) or search as it fades. Let go once it has arrived, so it leaves as any tab does.
    */
   readonly arrival?: "new-tab" | "card" | undefined;
 };
@@ -57,14 +58,14 @@ export function tabRoute(deploymentId: string, tabId: TabId, threadId?: string):
   return { deploymentId, tabId, ...(threadId === undefined ? {} : { threadId }) };
 }
 
-/** The tab sheet and its New tab picker both change the page under them in place. */
+/** Another tab in a page's place, with nothing left over from the one before it. */
+export function shownTabParams(tabId: TabId) {
+  return { goTo: undefined, popup: false, tabId } satisfies Partial<TabRoute>;
+}
+
+/** The tab sheet, and a search over it, change the page under them in place. */
 export function selectedTabParams(tabId: TabId) {
-  return {
-    editAddress: false,
-    popup: false,
-    selectedFromTabs: true,
-    tabId,
-  } satisfies Partial<TabRoute>;
+  return { ...shownTabParams(tabId), selectedFromTabs: true } satisfies Partial<TabRoute>;
 }
 
 /**

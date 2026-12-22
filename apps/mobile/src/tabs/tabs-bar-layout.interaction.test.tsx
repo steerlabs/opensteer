@@ -15,16 +15,12 @@ import {
 } from "../../test-support/yoga-frames.js";
 
 /*
- * Tabs' bottom omnibox laid out together with the TabDock by React Native's own Yoga engine
+ * Tabs' bottom bar laid out together with the TabDock by React Native's own Yoga engine
  * across every pane in `layoutPanes` × text sizes [1, 3.571].
  *
  * Verifies:
  * - Resting row height (48±1) level with the dock, `+` at leading gutter, field ending 8pt before
  *   the dock / vertical rail / column end, placeholder fitting without truncation;
- * - Focused state: dock hidden, Cancel flush at trailing gutter, field ending 8pt before Cancel,
- *   `+` holding its x position everywhere except 320pt at large text, field keeping >= 7 chars;
- * - Typing state: results list bottom 8pt above Browse with (or bar row), aligned to column
- *   gutters, top >= 8pt below the head, best row bottom-most, every row >= 44pt tall;
  * - Keyboard up vs down leaves the tab grid FlatList's frame untouched.
  */
 
@@ -38,11 +34,6 @@ const geometry = vi.hoisted(() => ({
   keyboardDismisses: 0,
   metrics: null as NativeLayoutMetrics | null,
   plusLongPress: null as (() => void) | null,
-  inputHandlers: null as {
-    readonly onBlur?: (() => void) | undefined;
-    readonly onChangeText?: ((text: string) => void) | undefined;
-    readonly onFocus?: (() => void) | undefined;
-  } | null,
 }));
 
 vi.mock("react-native", async () => {
@@ -61,14 +52,6 @@ vi.mock("react-native", async () => {
         geometry.plusLongPress = (props["onLongPress"] as (() => void) | undefined) ?? null;
       }
       return base.Pressable(props);
-    },
-    TextInput: (props: Record<string, unknown>) => {
-      geometry.inputHandlers = {
-        onBlur: props["onBlur"] as (() => void) | undefined,
-        onChangeText: props["onChangeText"] as ((text: string) => void) | undefined,
-        onFocus: props["onFocus"] as (() => void) | undefined,
-      };
-      return base.TextInput(props);
     },
   };
 });
@@ -255,7 +238,6 @@ afterEach(() => {
   geometry.keyboardDismisses = 0;
   geometry.metrics = null;
   geometry.plusLongPress = null;
-  geometry.inputHandlers = null;
 });
 
 const { deriveCenteredColumnMargin, deriveLayout } = await import("../layout.js");
@@ -309,7 +291,6 @@ async function mountTabs(
   const host = new MockHostClient({ automations: "absent", latencyMs: 0 });
   hosts.push(host);
   await host.load();
-  const deploymentId = host.getSnapshot().deploymentId!;
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -326,12 +307,12 @@ async function mountTabs(
         >
           <View style={{ flex: 1, paddingTop: verticalBar ? 0 : pane.header }}>
             <TabList
-              deploymentId={deploymentId}
               hostClient={host}
               onNewGuestTab={() => undefined}
               onNewTab={() => undefined}
               onOpen={() => undefined}
               onOpenAgent={() => undefined}
+              onSearch={() => undefined}
               shown
               tabDock
               onHeaderChange={verticalBar ? undefined : () => {}}
@@ -432,7 +413,10 @@ describe("Tabs at the largest text size", () => {
   );
 });
 
-describe("Tabs bottom omnibox layout across panes and text sizes", () => {
+/** The glass `+` stands in. */
+const plusOf = (container: HTMLElement) => byTestId(container, "tabs-new-tab").parentElement!;
+
+describe("Tabs bottom bar layout across panes and text sizes", () => {
   for (const pane of layoutPanes) {
     const verticalBar = pane.insets.left !== pane.insets.right;
     const sidebar = pane.window.width >= 860;
@@ -449,11 +433,11 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
     const colEnd = pane.window.width - margin - pane.insets.right - gutter;
 
     for (const fontScale of [1, 3.571]) {
-      it(`lays out rest, focused and typing states cleanly on ${pane.name} at text size ${fontScale}`, async () => {
+      it(`lays out its row cleanly on ${pane.name} at text size ${fontScale}`, async () => {
         const { container, frames } = await mountTabs(pane, { fontScale });
         expect(frames.settled, "initial layout never settled").toBe(true);
 
-        const plusSlot = frames.frame(byTestId(container, "tabs-plus-slot"));
+        const plusSlot = frames.frame(plusOf(container));
         const searchSlot = frames.frame(byTestId(container, "tabs-search-slot"));
         const gridRest = frames.frame(byTestId(container, "tabs-grid"));
 
@@ -477,11 +461,10 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
         }
 
         // Placeholder fits inside the field's text room (or falls back to "Search").
-        const fieldNode = byTestId(container, "tabs-omnibox-field");
         const fieldWidth = searchSlot.width;
         const textRoom = Math.max(0, fieldWidth - 49);
         const scale = Math.min(fontScale, 1.6);
-        const placeholderText = fieldNode.getAttribute("data-placeholder") ?? "";
+        const placeholderText = byTestId(container, "tabs-search").textContent ?? "";
         expect(placeholderText.length).toBeGreaterThan(0);
         if (placeholderText !== "Search") {
           expect(placeholderText.length * 15 * 0.56 * scale).toBeLessThanOrEqual(textRoom + 1);
@@ -500,50 +483,7 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
           );
         }
 
-        // 2. Focused state: dock steps aside, Cancel flush at trailing gutter, field keeps >= 7 chars.
-        await act(async () => geometry.inputHandlers?.onFocus?.());
-        const focusedFrames = await layout(container, pane.window);
-        const plusFocused = focusedFrames.frame(byTestId(container, "tabs-plus-slot"));
-        const searchFocused = focusedFrames.frame(byTestId(container, "tabs-search-slot"));
-        const cancelSlot = focusedFrames.frame(byTestId(container, "tabs-cancel-slot"));
-        expect(right(cancelSlot)).toBeCloseTo(colEnd, 1);
-        expect(cancelSlot.x - right(searchFocused)).toBeCloseTo(gutter, 1);
-
-        const collapsesPlus = pane.window.width <= 320 && fontScale > 1.3;
-        if (collapsesPlus) {
-          expect(plusFocused.width).toBeCloseTo(0, 1);
-        } else {
-          expect(plusFocused.x).toBeCloseTo(plusSlot.x, 1);
-          expect(plusFocused.width).toBeCloseTo(plusSlot.width, 1);
-        }
-        // Focused field keeps >= 7 characters even alongside the 24pt editing clear affordance.
-        expect(searchFocused.width - 73).toBeGreaterThanOrEqual(7 * 15 * 0.56 * scale - 0.5);
-
-        // 3. Typing state: results list aligns to column gutters, sits 8pt above Browse with,
-        //    keeps top >= 8pt below the head, has best row at the bottom, rows >= 44pt tall.
-        await act(async () => geometry.inputHandlers?.onChangeText?.("launch"));
-        const typingFrames = await layout(container, pane.window);
-        const resultsCard = typingFrames.frame(byTestId(container, "tabs-omnibox-results"));
-        const browseWith = typingFrames.frame(byTestId(container, "tabs-browse-with"));
-        expect(resultsCard.x).toBeCloseTo(colStart, 1);
-        expect(right(resultsCard)).toBeCloseTo(colEnd, 1);
-        expect(browseWith.y - bottom(resultsCard)).toBeCloseTo(gutter, 1);
-        const headTopBound = verticalBar ? pane.insets.top : pane.header;
-        expect(resultsCard.y).toBeGreaterThanOrEqual(headTopBound + gutter - 1);
-
-        const rows = [...container.querySelectorAll('[data-testid^="omnibox-row:"]')];
-        expect(rows.length).toBeGreaterThanOrEqual(2);
-        for (const row of rows) {
-          expect(typingFrames.frame(row).height).toBeGreaterThanOrEqual(44);
-        }
-        // Best row (data index 0 -> Launch plan) is bottom-most in the inverted list.
-        const bestRow = rows.find((row) =>
-          row.getAttribute("aria-label")?.startsWith("Launch plan"),
-        )!;
-        const otherRow = rows.find((row) => row !== bestRow)!;
-        expect(typingFrames.frame(bestRow).y).toBeGreaterThan(typingFrames.frame(otherRow).y);
-
-        // 4. Keyboard up leaves the tab grid FlatList's frame untouched (transform-only lift).
+        // 2. Keyboard up leaves the tab grid FlatList's frame untouched (transform-only lift).
         geometry.keyboard = true;
         geometry.keyboardHeight = -240;
         geometry.keyboardProgress = 1;
@@ -558,7 +498,7 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
 
         const gridRest = frames.frame(byTestId(container, "tabs-grid"));
         const barRest = frames.frame(byTestId(container, "tabs-bar"));
-        const plusRest = frames.frame(byTestId(container, "tabs-plus-slot"));
+        const plusRest = frames.frame(plusOf(container));
         const searchRest = frames.frame(byTestId(container, "tabs-search-slot"));
         const dockRest =
           container.querySelector('[data-testid="tab-dock"]') === null
@@ -583,7 +523,7 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
         // Showing the toast never pushes the grid, bottom bar, or dock.
         expect(toastFrames.frame(byTestId(container, "tabs-grid"))).toEqual(gridRest);
         expect(toastFrames.frame(byTestId(container, "tabs-bar"))).toEqual(barRest);
-        expect(toastFrames.frame(byTestId(container, "tabs-plus-slot"))).toEqual(plusRest);
+        expect(toastFrames.frame(plusOf(container))).toEqual(plusRest);
         expect(toastFrames.frame(byTestId(container, "tabs-search-slot"))).toEqual(searchRest);
         if (dockRest !== null) {
           expect(toastFrames.frame(byTestId(container, "tab-dock"))).toEqual(dockRest);
@@ -622,7 +562,7 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
     await act(async () => geometry.plusLongPress?.());
     const frames = await layout(container, cover.window);
     const menu = frames.frame(byTestId(container, "tabs-plus-menu"));
-    const plus = frames.frame(byTestId(container, "tabs-plus-slot"));
+    const plus = frames.frame(plusOf(container));
     const guest = frames.frame(container.querySelector('[aria-label="New Guest tab"]')!);
     expect(inside(guest, menu)).toBe(true);
     expect(guest.height).toBeGreaterThanOrEqual(44);
@@ -630,7 +570,7 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
     expect(menu.height).toBeLessThanOrEqual(2 * guest.height + 12);
   });
 
-  it("keeps TabsBar, results, Cancel and PlusMenu clear of the physical right rail and TabDock in RTL on iPhone Duo cover", async () => {
+  it("keeps TabsBar and PlusMenu clear of the physical right rail and TabDock in RTL on iPhone Duo cover", async () => {
     const duoCover = layoutPanes.find(
       (pane) => pane.name === "iPhone Duo beside its vertical bar",
     )!;
@@ -641,7 +581,7 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
     expect(frames.settled).toBe(true);
 
     const dock = frames.frame(byTestId(container, "tab-dock"));
-    const plusSlot = frames.frame(byTestId(container, "tabs-plus-slot"));
+    const plusSlot = frames.frame(plusOf(container));
     const searchSlot = frames.frame(byTestId(container, "tabs-search-slot"));
 
     // TabDock sits inside the physical right rail; `+` and search stay strictly left of the rail.
@@ -664,20 +604,6 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
     expect(right(toast)).toBeLessThanOrEqual(railLeft - 8 + 0.5);
     expect(toast.x).toBeGreaterThanOrEqual(8 - 0.5);
 
-    // Focused + typing: results card, Browse with and Cancel also stay strictly clear of the rail.
-    await act(async () => {
-      geometry.inputHandlers?.onFocus?.();
-      geometry.inputHandlers?.onChangeText?.("launch");
-    });
-    const typingFrames = await layout(container, duoCover.window);
-    const resultsCard = typingFrames.frame(byTestId(container, "tabs-omnibox-results"));
-    const browseWith = typingFrames.frame(byTestId(container, "tabs-browse-with"));
-    const cancelSlot = typingFrames.frame(byTestId(container, "tabs-cancel-slot"));
-    expect(right(resultsCard)).toBeLessThanOrEqual(railLeft - 8 + 0.5);
-    expect(right(browseWith)).toBeLessThanOrEqual(railLeft - 8 + 0.5);
-    expect(cancelSlot.x).toBeGreaterThanOrEqual(8 - 0.5);
-    expect(right(cancelSlot)).toBeLessThanOrEqual(railLeft - 8 + 0.5);
-
     // Long-pressing `+` opens PlusMenu strictly clear of the physical right rail.
     await act(async () => geometry.plusLongPress?.());
     const menuFrames = await layout(container, duoCover.window);
@@ -699,9 +625,6 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
     geometry.keyboard = true;
     geometry.keyboardHeight = -293;
     geometry.keyboardProgress = 1;
-    await act(async () => {
-      geometry.inputHandlers?.onFocus?.();
-    });
     await act(async () => {
       geometry.plusLongPress?.();
     });

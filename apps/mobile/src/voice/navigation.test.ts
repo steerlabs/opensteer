@@ -66,7 +66,13 @@ it("changes A to B to C in place, preserving the Thread below and clearing trans
   const browser: { key: string; name: "WorkspaceBrowser"; params: TabRoute } = {
     key: "browser",
     name: "WorkspaceBrowser",
-    params: { deploymentId: "d", editAddress: true, popup: true, tabId: tabId("A"), threadId: "t" },
+    params: {
+      deploymentId: "d",
+      goTo: { typed: true, url: "https://example.org/" },
+      popup: true,
+      tabId: tabId("A"),
+      threadId: "t",
+    },
   };
   const routes = [below, browser];
   vi.mocked(navigationRef.getCurrentRoute).mockImplementation(() => browser);
@@ -83,7 +89,7 @@ it("changes A to B to C in place, preserving the Thread below and clearing trans
     expect(show("d", tab(name))).toBe(true);
     expect(browser.params).toMatchObject({ deploymentId: "d", tabId: tabId(name), threadId: "t" });
     expect(browser.params.popup).toBeFalsy();
-    expect(browser.params.editAddress).toBeFalsy();
+    expect(browser.params.goTo).toBeUndefined();
   }
   expect(routes).toEqual([below, browser]);
   expect(show("d", tab("C"))).toBe(false);

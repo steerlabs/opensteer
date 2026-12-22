@@ -140,7 +140,7 @@ import {
   tabKindNoun,
   tabTitle,
 } from "./tab-entries.js";
-import { TabsBar, type TabsBarOverlayState } from "./tabs-bar.js";
+import { TabsBar } from "./tabs-bar.js";
 import { useHeldMenu } from "../ui/use-held-menu.js";
 import { useTabListSpans } from "./use-tabs.js";
 
@@ -192,12 +192,11 @@ interface Said {
 /** How long it stays, and its Undo is offered. */
 const undoMs = 5_000;
 
-/** How the person chose a tab: tapping a card (zooming from its picture) or through the omnibox bar. */
+/** How the person chose a tab: tapping a card (zooming from its picture) or a pin over the bar. */
 export type TabOpenVia =
   { readonly kind: "card"; readonly from?: ZoomOrigin } | { readonly kind: "bar" };
 
 export interface TabListProps {
-  readonly deploymentId: string;
   readonly hostClient: HostClient;
   /** The tabs the screen lists (a task's, say); the scope narrows within them. Null keeps all. */
   readonly matches?: ReadonlySet<string> | null;
@@ -218,14 +217,16 @@ export interface TabListProps {
   readonly empty?: ReactElement | null;
   /** This device's id, so the computers' menu leads with it. */
   readonly hereId?: string | null;
-  /** Opens the tab, either out of a card or through the bottom omnibox bar. */
+  /** Opens the tab, either out of a card or from a pin over the bar. */
   readonly onOpen: (tabId: TabId, via: TabOpenVia) => void;
   /** A task's conversation or a connected agent's view, from its mark on a card. */
   readonly onOpenAgent: (owner: WorkOwner) => void;
-  /** The new-tab page, from `+`; null where nothing can be opened. */
+  /** Search for a new tab, from `+`; null where nothing can be opened. */
   readonly onNewTab: (() => void) | null;
-  /** The new-tab page browsing as Guest, from holding `+`; null where no browser can. */
+  /** The same browsing as Guest, from holding `+`; null where no browser can. */
   readonly onNewGuestTab?: (() => void) | null;
+  /** Search with open tabs first, from the bar's field. */
+  readonly onSearch: () => void;
   /**
    * Done, where the grid was opened over something to return to;
    * absent on the Tabs root, which has nothing to be done with.
@@ -295,12 +296,13 @@ export function TabList(props: TabListProps): ReactNode {
     },
     [publishTabs],
   );
-  const { deploymentId, hostClient } = props;
+  const { hostClient } = props;
   const client = hostClient;
   const strip = useTabStrip(hostClient);
   const layout = useTabLayout(hostClient);
   const spans = useTabListSpans(hostClient);
   const signIns = useHostSelector(hostClient, selectSignIns);
+  const browsing = useHostSelector(hostClient, selectBrowsing);
   const tabDock = props.tabDock === true;
   const reduceMotion = useReducedMotion();
   // What the scope now keeps arrives with a short fade, so a switch reads as one change.
@@ -337,18 +339,16 @@ export function TabList(props: TabListProps): ReactNode {
     setSaid({ id: ++saySeq.current, message, undo });
   }, []);
   const bottomBar = useBottomBar();
-  const [overlayTyping, setOverlayTyping] = useState(false);
   const [containerHeight, setContainerHeight] = useState(0);
   const [headHeight, setHeadHeight] = useState(0);
-  const handleOverlay = useCallback((next: TabsBarOverlayState) => {
-    if (next.engaged) {
-      setMoving(null);
-      setSaid(null);
-      // Returning from search restores any unsaved rename draft without reclaiming keyboard focus.
-      setNaming((current) => (current && current.focus ? { ...current, focus: false } : current));
-    }
-    setOverlayTyping(next.typing);
-  }, []);
+  const { onSearch } = props;
+  const search = useCallback(() => {
+    setMoving(null);
+    setSaid(null);
+    // Returning from search restores any unsaved rename draft without reclaiming keyboard focus.
+    setNaming((current) => (current && current.focus ? { ...current, focus: false } : current));
+    onSearch();
+  }, [onSearch]);
   const measureRoot = useCallback((event: LayoutChangeEvent) => {
     const next = Math.round(event.nativeEvent.layout.height);
     setContainerHeight((current) => (current === next ? current : next));
@@ -768,7 +768,6 @@ export function TabList(props: TabListProps): ReactNode {
     },
     [onOpen, revealTab],
   );
-  const preferredPlaceKeys = task?.only === true ? scope : null;
 
   // The chrome under the grid: what is said there, and the bar. Its height is the grid's foot.
   const [chromeHeight, setChromeHeight] = useState(touchTarget + space[24]);
@@ -1123,7 +1122,7 @@ export function TabList(props: TabListProps): ReactNode {
   );
   const toast = useMemo<ToastNotice | null>(
     () =>
-      said === null || overlayTyping || moving !== null || naming !== null || reopen.line !== null
+      said === null || moving !== null || naming !== null || reopen.line !== null
         ? null
         : {
             action:
@@ -1140,7 +1139,7 @@ export function TabList(props: TabListProps): ReactNode {
             key: String(said.id),
             message: said.message,
           },
-    [moving, naming, overlayTyping, reopen.line, said],
+    [moving, naming, reopen.line, said],
   );
   const toastBottom =
     bottomBar.bottom +
@@ -1149,11 +1148,7 @@ export function TabList(props: TabListProps): ReactNode {
     (pinsShown ? pinPlate(strip.pinned.length, bottomBar.width).height + space[8] : 0);
   return (
     <View onLayout={measureRoot} style={styles.switcher}>
-      <View
-        accessibilityElementsHidden={overlayTyping}
-        importantForAccessibility={overlayTyping ? "no-hide-descendants" : "auto"}
-        style={styles.flex}
-      >
+      <View style={styles.flex}>
         {hasHead ? (
           <View
             onLayout={measureHead}
@@ -1203,18 +1198,15 @@ export function TabList(props: TabListProps): ReactNode {
       />
       <TabsBar
         aboveBar={aboveBar}
+        browsing={browsing}
         containerHeight={containerHeight}
-        deploymentId={deploymentId}
         headHeight={hasHead ? headHeight : 0}
-        hostClient={hostClient}
         onChromeLayout={measureChrome}
         onDone={props.onDone ?? null}
         onNewGuestTab={onNewGuestTab ?? null}
         onNewTab={props.onNewTab}
-        onOpen={openFromBar}
-        onOverlay={handleOverlay}
         onReopenLast={reopenLast}
-        preferredPlaceKeys={preferredPlaceKeys}
+        onSearch={search}
         sheet={props.sheet === true}
         shown={shown}
         tabDock={tabDock}
@@ -1268,6 +1260,8 @@ function intersect(sets: readonly (ReadonlySet<string> | null)[]): ReadonlySet<s
   const [first, ...rest] = active;
   return new Set([...first!].filter((key) => rest.every((set) => set.has(key))));
 }
+
+const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
 
 /** Only membership matters to the filter. Changes to a title or an agent's activity need no new menu. */
 function selectHasAgents(snapshot: HostSnapshot): boolean {
