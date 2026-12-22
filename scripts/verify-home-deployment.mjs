@@ -1359,7 +1359,7 @@ async function managedProof(directory, shipped, managed) {
           assert.equal(input.hostname, managedHostname);
           assert.ok(snapshotId);
           assert.deepEqual(input.identity, identity);
-          for (const service of ["postgres", ...components])
+          for (const service of ["postgres", ...deployed])
             assert.equal(health(service, "replacement"), "running/healthy");
           replacementCompleted = true;
           return;
