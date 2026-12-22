@@ -254,14 +254,14 @@ await test("the Account fixture's public-looking address is local on Linux and f
   assert.match(route.add, /getent ahostsv4 host\.lima\.internal/u);
 });
 
-await test("the managed proof claims through the Account and never signs in with a password", () => {
+await test("the managed proof waits for each Home to ask its Account and never signs in with a password", () => {
   const verifier = readFileSync(resolve(import.meta.dirname, "verify-home-deployment.mjs"), "utf8");
   const managed = verifier.slice(verifier.indexOf("async function managedProof("));
   const body = managed.slice(0, managed.indexOf("\nfunction prepareBuilder("));
   assert.doesNotMatch(body, /auth\.password\.signIn|auth\.setup\.(exchange|claim)/u);
   assert.match(body, /managedHome: \{ cloudComputerId/u);
-  assert.match(body, /accountClaim\(api, generations\[0\]/u);
-  assert.match(body, /accountClaim\(restoredApi, generations\[1\]/u);
+  assert.match(body, /await claimed\(generations\[0\]\)/u);
+  assert.match(body, /await claimed\(generations\[1\]\)/u);
 });
 
 await test("Colima test input keeps whitespace, quotes and shell metacharacters literal", () => {
