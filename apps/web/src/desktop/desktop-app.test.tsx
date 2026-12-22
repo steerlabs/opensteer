@@ -702,7 +702,7 @@ describe("the front door", () => {
   });
 
   it.each([
-    ["waiting", "The move starts automatically when work finishes."],
+    ["waiting", "the move starts by itself when work finishes."],
     ["attention", "The computer didn’t start in time."],
     ["suspended", "Suspended by you."],
   ] as const)("explains a %s Cloud Computer on a new Mac", async (scene, reason) => {

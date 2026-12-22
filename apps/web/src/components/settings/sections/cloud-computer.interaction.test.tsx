@@ -699,7 +699,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     const page = await mount(bridge, { deploymentId: "other" });
     expect(page.textContent).not.toContain("Open Devices");
     expect(page.textContent).toContain("Keep the computer Opensteer runs on awake");
-    expect(page.textContent).toContain("Moving now can stop running tasks.");
+    expect(page.textContent).toContain("Moving stops running tasks.");
     vi.spyOn(account, "read").mockResolvedValue(await scene("preparing").read());
     await act(async () => button(page, "Check status").click());
     expect(page.textContent).toContain("Setting up your computer");

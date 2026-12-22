@@ -1106,7 +1106,8 @@ integration("main computer wire agreement: real Host client against real Account
         stripePriceId: cloudConfig.stripePriceId,
         billingCurrency: cloudConfig.plan.currency,
         billingStatus: "active",
-        createdAt: now(),
+        // Bought by somebody whose Opensteer was there already: only then may it start a move.
+        createdAt: new Date(),
         updatedAt: now(),
       })
       .execute();

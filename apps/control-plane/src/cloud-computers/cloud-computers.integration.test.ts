@@ -2707,6 +2707,12 @@ integration("Cloud Computer Account service", () => {
         database,
         account.id,
       );
+      // It was there when its owner went to checkout.
+      await database
+        .updateTable("deployments")
+        .set({ createdAt: new Date(0) })
+        .where("id", "=", macHost.deploymentId)
+        .execute();
       const leaseBody = {
         deploymentId: macHost.deploymentId,
         hostInstanceId: macHost.hostInstanceId,
@@ -3355,8 +3361,8 @@ integration("Cloud Computer Account service", () => {
         ).json() as { waitingCloudComputer?: { computerId: string; name: string } };
       expect((await renew()).waitingCloudComputer).toBeUndefined();
 
-      // Once generation 2 boots via /boot, it receives adoptsDeploymentId, waitingToAdopt flips
-      // true, and the Mac sees the waiting Cloud Computer hint.
+      // Once generation 2 boots via /boot, it receives adoptsDeploymentId and waitingToAdopt flips
+      // true. Its buyer had no Opensteer then, so the Mac is not told to move to it by itself.
       const gen2Boot = await bootable(nextGen);
       expect(gen2Boot.adoptsDeploymentId).toBe(mac);
       expect((await getDesired(id))?.waitingToAdopt).toBe(true);
@@ -3364,10 +3370,7 @@ integration("Cloud Computer Account service", () => {
         status: "waiting-for-opensteer",
         adoptsDeploymentId: mac,
       });
-      expect((await renew()).waitingCloudComputer).toEqual({
-        computerId: id,
-        name: "Cloud Computer",
-      });
+      expect((await renew()).waitingCloudComputer).toBeUndefined();
       // Generation 1's old OIDC credentials can no longer poll transfer/claim, while gen 2's can.
       const gen1Auth = `Basic ${Buffer.from(
         `${booted.managedHome!.oidc.clientId}:${booted.managedHome!.oidc.clientSecret}`,

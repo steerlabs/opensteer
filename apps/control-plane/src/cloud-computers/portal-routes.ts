@@ -343,6 +343,7 @@ export function registerCloudComputerPortal(
         account: pageAccount(session),
         plan,
         ...(current ? { renew: current.id } : {}),
+        ...(current?.left ? { returns: true } : {}),
         ...(nonce ? { nonce } : {}),
         requestId: randomUUID(),
         refusal,

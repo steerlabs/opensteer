@@ -75,6 +75,8 @@ export const cloudComputerCopy = {
   "cloud.plan.restart": "Restart subscription",
   "cloud.plan.restartDetail":
     "Restart billing for your existing Cloud Computer. Your computer and saved files stay in place.",
+  "cloud.plan.restartReturns":
+    "Restart billing for your existing Cloud Computer, and Opensteer moves back to it with your tasks and automations. Keep the computer Opensteer runs on now awake. The move starts by itself when work finishes there.",
   "cloud.personal.awake.ssh":
     "An SSH connection is keeping your computer awake. Close any SSH sessions you’re done using.",
   "cloud.personal.awake.program":
@@ -151,7 +153,7 @@ export const cloudComputerCopy = {
   "cloud.setup.opensteerCancelled":
     "Moving Opensteer to this Cloud Computer was cancelled, so it isn’t holding Opensteer. Delete this Cloud Computer, or contact support.",
   "cloud.move.waiting":
-    "Keep the computer Opensteer runs on awake. The move starts automatically when work finishes. To move now, open Devices on that computer, choose Change… next to Your agents run on, then choose Cloud Computer and Move Opensteer. Moving now can stop running tasks.",
+    "Keep the computer Opensteer runs on awake. If it ran Opensteer when you bought this, the move starts by itself when work finishes. To move yourself, open Devices on that computer, choose Change… next to Your agents run on, then choose Cloud Computer and Move Opensteer. Moving stops running tasks.",
   "cloud.ready.title": "Cloud Computer is ready",
   "cloud.ready.open": "Open it",
   "cloud.ready.start": "Start",
