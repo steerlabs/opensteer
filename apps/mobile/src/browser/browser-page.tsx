@@ -846,6 +846,9 @@ export function BrowserPage(props: {
   const navigateForward = useCallback(() => {
     void latestSend.current({ type: "navigation.forward" });
   }, []);
+  const stopPage = useCallback(() => {
+    void latestSend.current({ type: "navigation.stop" });
+  }, []);
   const searchErrorHost = useCallback(
     (host: string) => askPage({ type: "navigation.go", url: webSearchUrl(host) }),
     [askPage],
@@ -1332,13 +1335,15 @@ export function BrowserPage(props: {
               onPress: device.onOpen,
             } satisfies NativeMenuOption,
           ]),
-      {
-        disabled: !ready,
-        icon: "arrow.clockwise",
-        id: "reload",
-        label: "Reload",
-        onPress: retryPage,
-      },
+      ready && loading
+        ? { icon: "xmark", id: "stop", label: "Stop", onPress: stopPage }
+        : {
+            disabled: !ready,
+            icon: "arrow.clockwise",
+            id: "reload",
+            label: "Reload",
+            onPress: retryPage,
+          },
       ...(canGoForward && !forwardShown
         ? [
             {
