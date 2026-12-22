@@ -1799,7 +1799,7 @@ async function sealedLinkCompletion() {
   };
 }
 
-const accountUnreachable = /Couldn't reach Opensteer/u;
+const accountUnreachable = /Couldn't reach your Opensteer account/u;
 
 /** The Account answered with this status; its technical line stays out of the message. */
 function accountAnswered(status: number) {

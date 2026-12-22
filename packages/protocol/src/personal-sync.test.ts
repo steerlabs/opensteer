@@ -1,7 +1,9 @@
 import { createId } from "@opensteer/core";
 import { expect, test } from "vitest";
 import {
+  PersonalShellSnapshotSchema,
   scopedPersonalApiVersion,
+  type personalShellEntityKinds,
   TaskWorkViewSchema,
   ScopedClientMessageSchema,
   ScopedHostMessageSchema,
@@ -128,4 +130,36 @@ test("reads a task work phase a later Home adds as none, keeping its counts", ()
     commands: 1,
     tasks: { working: 1, needsYou: 0, stalled: 0 },
   });
+});
+
+test("everything an app keeps of the shell is told to it when it changes", () => {
+  // An app reads the snapshot once, then keeps it and resumes from it. A field that changes with
+  // nothing to tell the app stays wrong on its screen, so a new one needs a kind of row too.
+  const toldBy = {
+    deploymentId: "never changes",
+    viewerId: "never changes",
+    epoch: "a new snapshot",
+    session: "a new connection",
+    tasks: "task",
+    activeTaskIds: "task",
+    activeNextBefore: "task",
+    recentTaskIds: "task",
+    nextBefore: "task",
+    taskCounts: "task",
+    visits: "visit",
+    attention: "attention",
+    attentionHasMore: "attention",
+    counts: "shellProgress",
+    mainComputer: "main-computer",
+  } satisfies Record<
+    keyof typeof PersonalShellSnapshotSchema.shape,
+    | (typeof personalShellEntityKinds)[number]
+    | "shellProgress"
+    | "a new connection"
+    | "a new snapshot"
+    | "never changes"
+  >;
+  expect(Object.keys(toldBy).toSorted()).toEqual(
+    Object.keys(PersonalShellSnapshotSchema.shape).toSorted(),
+  );
 });

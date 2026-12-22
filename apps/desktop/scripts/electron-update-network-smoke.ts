@@ -11,16 +11,27 @@
  * 1. The default session (the shipped bug) is refused, and the window policy reports it.
  * 2. The update feed's transport (`updateFeedFetch`) resolves the newest release whose platform
  *    feed exists, following the cross-origin asset redirect.
+ * 3. electron-updater's own `downloadUpdate()` moves a small update over several connections that
+ *    share no socket, through a dropped connection and a silent one: Chromium must resume, close
+ *    and reopen them as unit tests assume. A host without range requests still serves it whole.
  *
  * Runs on macOS and headless Linux (`xvfb-run -a`).
  */
 
 import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { gzipSync } from "node:zlib";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { app, net, session } from "electron";
+import { NsisUpdater } from "electron-updater";
+import { ElectronHttpExecutor } from "electron-updater/out/electronHttpExecutor.js";
 import { updateFeedFetch } from "../src/app/electron-update-network.js";
+import { installUpdateTransfer } from "../src/app/electron-update-transfer.js";
 import { configureDesktopSession } from "../src/app/electron-window.js";
 import { resolvePlatformInsiderVersion, type InsiderFetch } from "../src/app/insider-release.js";
 import { DesktopAppOriginPolicy } from "../src/app/navigation-policy.js";
@@ -47,6 +58,134 @@ function listen(server: Server): Promise<number> {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => resolve((server.address() as AddressInfo).port));
   });
+}
+
+/** electron-updater's Windows updater, whose download code is every platform's, on a cache here. */
+async function download(directory: string, feedUrl: string) {
+  const appUpdateConfigPath = path.join(directory, "app-update.yml");
+  await writeFile(
+    appUpdateConfigPath,
+    `provider: generic\nurl: ${feedUrl}\nupdaterCacheDirName: cache\n`,
+  );
+  const updater = new NsisUpdater(null, {
+    version: "1.0.0",
+    name: "opensteer",
+    isPackaged: true,
+    appUpdateConfigPath,
+    userDataPath: directory,
+    baseCachePath: directory,
+    whenReady: () => app.whenReady(),
+    relaunch: () => undefined,
+    quit: () => undefined,
+    onQuit: () => undefined,
+  });
+  Object.assign(updater, { httpExecutor: new ElectronHttpExecutor() });
+  updater.logger = null;
+  updater.autoDownload = false;
+  updater.autoInstallOnAppQuit = false;
+  const transfers: object[] = [];
+  installUpdateTransfer(updater, {
+    log: (_event, fields) => transfers.push(fields ?? {}),
+    tuning: { maxRequestBytes: 512 * 1024, silentMs: 1_000 },
+  });
+  await updater.checkForUpdates();
+  const [file] = await updater.downloadUpdate();
+  return { archive: await readFile(file!), transfers };
+}
+
+/** An update that loses one connection halfway and has another fall silent, then one sent whole. */
+async function updateOverRealConnections(): Promise<void> {
+  const kept = randomBytes(3 * 1024 * 1024);
+  const [before, after] = [randomBytes(1024 * 1024), randomBytes(8 * 1024 * 1024)];
+  const archive = Buffer.concat([kept, after]);
+  const map = (blocks: readonly Buffer[]) => ({
+    version: "2",
+    files: [
+      {
+        name: "file",
+        offset: 0,
+        checksums: blocks.map((block) => createHash("sha256").update(block).digest("base64")),
+        sizes: blocks.map(({ length }) => length),
+      },
+    ],
+  });
+  const sockets = new Set<Socket>();
+  const faults = ["drop", "silence"];
+  let ranges = true;
+  let releaseRequests = 0;
+  const assets = createServer((request, response) => {
+    const file = request.url?.startsWith("/map")
+      ? gzipSync(JSON.stringify(map([kept, after])))
+      : archive;
+    const [, first, last] = /^bytes=(\d+)-(\d+)$/u.exec(request.headers.range ?? "") ?? [];
+    if (!first || !ranges) {
+      response.writeHead(200, { "content-length": file.length });
+      response.end(file);
+      return;
+    }
+    sockets.add(request.socket);
+    const body = file.subarray(Number(first), Number(last) + 1);
+    response.writeHead(206, {
+      "content-length": body.length,
+      "content-range": `bytes ${first}-${last}/${file.length}`,
+    });
+    // The first reply is whole, so the others are under way when the faults come.
+    const fault = Number(first) === kept.length ? undefined : faults.shift();
+    if (!fault) response.end(body);
+    else
+      response.write(body.subarray(0, body.length / 2), () => {
+        if (fault === "drop") response.destroy();
+      });
+  });
+  const assetPort = await listen(assets);
+  const release = createServer((request, response) => {
+    const file = path.basename(new URL(request.url ?? "", "http://127.0.0.1").pathname);
+    if (file.endsWith(".yml")) {
+      const sha512 = createHash("sha512").update(archive).digest("base64");
+      const files = [{ url: "Opensteer-2.0.0.exe", sha512, size: archive.length }];
+      response.end(JSON.stringify({ version: "2.0.0", files }));
+      return;
+    }
+    const isMap = file.endsWith(".blockmap");
+    if (!isMap) releaseRequests += 1;
+    const asset = isMap ? "map" : "archive";
+    response.writeHead(302, { location: `http://localhost:${assetPort}/${asset}?sig=fixture` });
+    response.end();
+  });
+  const feedUrl = `http://127.0.0.1:${await listen(release)}/`;
+  const directory = await mkdtemp(path.join(tmpdir(), "opensteer-update-transfer-"));
+  try {
+    const cache = path.join(directory, "changes", "cache");
+    await mkdir(cache, { recursive: true });
+    await writeFile(path.join(cache, "installer.exe"), Buffer.concat([before, kept]));
+    await writeFile(
+      path.join(cache, "current.blockmap"),
+      gzipSync(JSON.stringify(map([before, kept]))),
+    );
+    const changes = await download(path.dirname(cache), feedUrl);
+    assert.ok(changes.archive.equals(archive));
+    assert.deepEqual(faults, [], "both faults were met");
+    assert.partialDeepStrictEqual(
+      changes.transfers,
+      [{ kind: "changes", receivedBytes: after.length, resumedBytes: 0 }],
+      "only what changed arrived, and nothing twice",
+    );
+    assert.equal(releaseRequests, 1, "later requests go straight to the asset host");
+    assert.ok(sockets.size >= 6, `expected separate connections, got ${sockets.size}`);
+
+    ranges = false;
+    const whole = path.join(directory, "whole");
+    await mkdir(whole);
+    const plain = await download(whole, feedUrl);
+    assert.ok(plain.archive.equals(archive));
+    assert.partialDeepStrictEqual(plain.transfers, [{ kind: "plain" }]);
+  } finally {
+    for (const server of [assets, release]) {
+      server.closeAllConnections();
+      server.close();
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
 async function run(): Promise<void> {
@@ -129,6 +268,11 @@ async function run(): Promise<void> {
     });
     assert.deepEqual(assetRequests, ["/release-asset/insider-mac.yml?sig=fixture"]);
     assert.deepEqual(refusals, [`http://127.0.0.1:${feedPort}`], "the feed stayed off the window");
+    process.stdout.write("[smoke] electron-update-network: feed resolved\n");
+
+    // 3. The archive itself.
+    await updateOverRealConnections();
+    assert.equal(refusals.length, 1, "the download stayed off the window");
     process.stdout.write("[smoke] electron-update-network: passed\n");
   } finally {
     await Promise.all(
