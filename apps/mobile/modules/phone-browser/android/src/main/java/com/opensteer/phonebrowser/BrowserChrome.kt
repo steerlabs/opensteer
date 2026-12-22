@@ -146,9 +146,10 @@ internal class BrowserChrome(
   fun leave(tab: NativeTab, link: String): Boolean {
     if (!BrowserUrlPolicy.opensOtherApp(link)) return false
     fun inFront() = pool.isForeground && tab.hostId != null && tab.interactive
-    val owner = activity()?.takeIf { !it.isFinishing && !it.isDestroyed } ?: return true
+    val owner = activity()?.takeIf { !it.isFinishing && !it.isDestroyed && it.window?.decorView?.windowToken != null } ?: return true
     if (link.length > 8192 || !tab.interactionOrigin.isPersonOwned(inFront(), SystemClock.uptimeMillis()) || !tab.interactionOrigin.spendTouch()) return true
     cancelDialog(tab)
+    leaving?.second?.dismiss()
     val document = tab.documentId
     val question = AlertDialog.Builder(owner).setTitle("Open another app?").setMessage(link.take(200)).setNegativeButton("Cancel", null).setPositiveButton("Open") { _, _ ->
       val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link)).addCategory(Intent.CATEGORY_BROWSABLE)
@@ -183,7 +184,7 @@ internal class BrowserChrome(
     dialogs.remove(tab.id)
     emit(pool.documentRef(tab) + mapOf("type" to "dialog", "dialog" to null, "dialogId" to pending.id))
   }
-  fun hasDialog(tab: NativeTab) = dialogs.containsKey(tab.id)
+  fun hasDialog(tab: NativeTab) = dialogs.containsKey(tab.id) || leaving?.first === tab
   fun hasChooser(tab: NativeTab) = choosers.containsKey(tab.id)
   fun respond(input: DialogRecord) {
     pool.gate.execute(input.epoch) {
@@ -237,7 +238,7 @@ internal class BrowserChrome(
   fun retire(tab: NativeTab) { cancelDialog(tab); cancelChooser(tab) }
   fun suspend(tab: NativeTab) { cancelDialog(tab); if (choosers[tab.id]?.page?.survivesFence() != true) cancelChooser(tab) }
   fun fence(fullSuspend: Boolean = false, cancelPersonChooser: Boolean = false) {
-    if (fullSuspend) leaving?.second?.dismiss()
+    leaving?.second?.dismiss()
     dialogs.values.filter { it.page.shouldCancelOnFence(fullSuspend) }.map { it.tab }.toList().forEach(::cancelDialog)
     choosers.values.filter { it.page.shouldCancelOnFence(fullSuspend, cancelPersonChooser) }.map { it.tab }.toList().forEach(::cancelChooser)
   }

@@ -78,6 +78,8 @@ internal class CdpOwner(private val pool: PhoneBrowserPool, private val emit: (M
   @Synchronized fun mapTarget(epoch: Int, tab: NativeTab): String {
     val words = ConcurrentHashMap<String, String>()
     val heard = CompletableFuture<String>()
+    // Another agent can have asked for the same page in the meantime.
+    pool.ui(epoch) { tab.targetPath }?.let { return it }
     val (view, address) = pool.ui(epoch) {
       val view = tab.view ?: throw BrowserFailure("target-suspended")
       tab.hears = { word -> words[word]?.let(heard::complete) == true }
@@ -87,10 +89,11 @@ internal class CdpOwner(private val pool: PhoneBrowserPool, private val emit: (M
       val candidates = JSONArray(awaitNativeDiscovery(name))
       val taken = pool.ui(epoch) { pool.tabs.values.filter { it !== tab }.mapNotNull { it.targetPath } }
       for (index in 0 until candidates.length()) {
+        if (heard.isDone) break
         val target = candidates.getJSONObject(index)
         if (target.optString("type") != "page" || target.optString("url") != address) continue
-        val path = URI(target.getString("webSocketDebuggerUrl")).rawPath
-        if (path in taken) continue
+        val path = URI(target.optString("webSocketDebuggerUrl")).rawPath
+        if (path.isNullOrEmpty() || path in taken) continue
         val word = UUID.randomUUID().toString()
         words[word] = path
         // Another page can close while it is asked. It is not the one this waits for.
@@ -141,9 +144,9 @@ internal class CdpOwner(private val pool: PhoneBrowserPool, private val emit: (M
   /** Attaches an agent to a page, once that page is there. */
   fun open(input: OpenPipeRecord): String {
     pool.await(pool.ui(input.epoch) { admitted(input).document })
-    val (tab, view) = pool.ui(input.epoch) { admitted(input).let { it to it.view } }
+    val (tab, view, known) = pool.ui(input.epoch) { admitted(input).let { Triple(it, it.view, it.targetPath) } }
     val handle = UUID.randomUUID().toString()
-    val path = tab.targetPath ?: mapTarget(input.epoch, tab)
+    val path = known ?: mapTarget(input.epoch, tab)
     val socket = NativeCdpSocket(name, path) { event ->
       val pipe = pipes[handle] ?: return@NativeCdpSocket
       val method = event.optString("method")

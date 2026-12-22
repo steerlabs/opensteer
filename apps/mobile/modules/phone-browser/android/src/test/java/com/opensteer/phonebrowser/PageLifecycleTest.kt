@@ -73,11 +73,15 @@ class PageLifecycleTest {
   @Test fun aTouchLetsAPageAskOnlyOnce() {
     val origin = TabInteractionOrigin()
     assertFalse("nobody has touched the page", origin.spendTouch())
-    origin.recordPersonTouch(1_000L)
+    origin.recordPersonTouch(1_000L, onPage = true)
     assertTrue(origin.spendTouch())
     assertFalse("a timer in the page asks again", origin.spendTouch())
-    origin.recordPersonTouch(2_000L)
-    assertTrue(origin.spendTouch())
+    origin.recordPersonTouch(1_500L)
+    assertFalse("Stop is not a touch on the page", origin.spendTouch())
+    origin.recordPersonTouch(2_000L, onPage = true)
+    origin.beginRemoteAction(2_100L); origin.endRemoteAction(2_200L)
+    assertFalse("an agent has acted since", origin.spendTouch())
+    origin.recordPersonTouch(3_000L, onPage = true)
     origin.reset()
     assertFalse("a new view has no touch", origin.spendTouch())
   }

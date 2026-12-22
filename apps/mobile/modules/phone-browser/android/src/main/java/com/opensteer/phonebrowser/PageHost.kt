@@ -121,7 +121,7 @@ class PhoneBrowserPoolHost(context: Context, appContext: AppContext) : ExpoView(
     if (page != null) when (event.actionMasked) {
       MotionEvent.ACTION_DOWN -> {
         person.touched(true, event.eventTime)
-        page?.interactionOrigin?.recordPersonTouch(SystemClock.uptimeMillis())
+        page?.interactionOrigin?.recordPersonTouch(SystemClock.uptimeMillis(), onPage = true)
       }
       MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> person.touched(false, event.eventTime)
     }
