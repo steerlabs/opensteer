@@ -517,12 +517,13 @@ internal class PhoneBrowserPool(
     } catch (error: Throwable) { destroyNow(tabId); throw error }
   }
 
+  /** Loads an address and waits until the page is painted. Chromium drops every touch before that. */
   fun navigate(epoch: Int, tabId: String, url: String) {
     val tab = live(tabId)
     await(tab.document)
     ui(epoch) { load(tab, url) }
     await(tab.document)
-    gate.check(epoch)
+    visual(epoch, tab)
   }
 
   fun canTakeFocus(browser: WebView): Boolean {

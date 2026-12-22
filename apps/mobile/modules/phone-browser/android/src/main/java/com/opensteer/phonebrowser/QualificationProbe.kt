@@ -22,7 +22,7 @@ internal class QualificationProbe(private val context: Context, private val pool
       entry = pool.await(pool.ui(epoch) {
         profiles.ensure(ProfileBinding(deployment, runner, profiles.manifest.storageInstanceId, UUID.randomUUID().toString(), UUID.randomUUID().toString()), false, true, pool.gate, epoch)
       })
-      pool.fixture = { url -> if (url == address) """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Native qualification</title><input id="text"><script>window.trusted=[];document.addEventListener('input',e=>trusted.push(e.isTrusted));</script>""" else null }
+      pool.fixture = { url -> if (url == address) """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Native qualification</title><label>Message<input id="text"></label><script>window.trusted=[];document.addEventListener('input',e=>trusted.push(e.isTrusted));</script>""" else null }
       val current = pool.create(epoch, "native-probe-$nonce", entry.name, 720, 960)
       tab = current
       pool.navigate(epoch, current.id, address)
@@ -184,17 +184,11 @@ internal class QualificationProbe(private val context: Context, private val pool
           command(page, "Emulation.setFocusEmulationEnabled", JSONObject().put("enabled", true))
           command(page, "Emulation.clearDeviceMetricsOverride")
           command(page, "Emulation.setFocusEmulationEnabled", JSONObject().put("enabled", false))
-          val before = current.document
-          command(page, "Page.navigate", JSONObject().put("url", "$base/next"))
-          pool.ui(epoch) { if (current.document === before) pool.retireDocument(current) }
-          pool.await(current.document)
+          lands(epoch, current) { command(page, "Page.navigate", JSONObject().put("url", "$base/next")) }
           check(evaluate(page, "({marker:window.__qualification})").getInt("marker") == 123)
           command(page, "Page.removeScriptToEvaluateOnNewDocument", JSONObject().put("identifier", script))
           command(page, "Page.getNavigationHistory")
-          val reload = current.document
-          command(page, "Page.reload")
-          pool.ui(epoch) { if (current.document === reload) pool.retireDocument(current) }
-          pool.await(current.document)
+          lands(epoch, current) { command(page, "Page.reload") }
           command(page, "Runtime.evaluate", JSONObject().put("expression", "new Promise(r=>document.readyState==='complete'?r(true):addEventListener('load',()=>r(true),{once:true}))").put("awaitPromise", true))
           command(page, "Page.stopLoading")
           val frames = command(page, "Page.getFrameTree").getJSONObject("frameTree")
@@ -231,6 +225,16 @@ internal class QualificationProbe(private val context: Context, private val pool
         entry?.let { profiles.endGuest(it.handle) { name -> pool.tabs.values.filter { it.profileName == name }.map { it.id }.forEach(pool::destroyNow) } }
       }
     }
+  }
+  /** Runs a command that loads a page and waits for its document. The command answers before the page commits. */
+  private fun lands(epoch: Int, tab: NativeTab, command: () -> Unit) {
+    val before = tab.documentId
+    val landed = CompletableFuture<Unit>()
+    val previous = pool.onChanged
+    pool.ui(epoch) {
+      pool.onChanged = { changed -> previous?.invoke(changed); if (changed === tab && tab.documentId != before) landed.complete(Unit) }
+    }
+    try { command(); pool.await(landed) } finally { pool.ui(pool.gate.epoch) { pool.onChanged = previous } }
   }
   private fun command(socket: NativeCdpSocket, method: String, params: JSONObject = JSONObject(), session: String? = null): JSONObject {
     val response = socket.call(method, params, session)
