@@ -91,6 +91,7 @@ function sendRawUpgrade(
 ): Promise<RawReply> {
   return new Promise((resolve, reject) => {
     const socket = connect({ allowHalfOpen: true, host: "127.0.0.1", port });
+    closers.push(async () => socket.destroy());
     const ended = new Promise<void>((done) => socket.once("end", () => done()));
     const closed = new Promise<void>((done) => socket.once("close", () => done()));
     socket.on("error", () => undefined);
