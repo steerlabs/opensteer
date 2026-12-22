@@ -205,34 +205,6 @@ export function normalizeMetadata(metadata: NativeTabMetadata): NativeTabMetadat
   };
 }
 
-export function rendererMetadata(
-  metadata: NativeTabMetadata,
-  reloading: boolean,
-  platform?: "ios" | "android",
-): NativeTabMetadata {
-  if (reloading)
-    return {
-      ...metadata,
-      loading: true,
-      navigationFailed: false,
-      navigationError: null,
-      failedUrl: null,
-      residency: "live",
-    };
-  return normalizeMetadata({
-    ...metadata,
-    residency: "crashed",
-    navigationError:
-      metadata.navigationError?.kind === "crashed"
-        ? metadata.navigationError
-        : {
-            kind: "crashed",
-            code: platform === "ios" ? "WEBCONTENT_TERMINATED" : "RENDER_PROCESS_GONE",
-            failedUrl: (metadata.pendingUrl ?? metadata.url).slice(0, 16384),
-          },
-  });
-}
-
 function navigationState(tab: PhoneTab) {
   const { navigationError = null, pendingUrl = null, progress = null } = tab.metadata;
   const native = tab.metadata.residency;

@@ -162,14 +162,6 @@ struct BrowserWireInput: Record, BrowserReference {
       return [["type": name, "epoch": gate.current, "attachmentId": attachment, "event": payload]]
     }
     if name == "memoryPressure" { return [["type": name, "epoch": gate.current, "level": body["level"] ?? "critical"]] }
-    if name == "rendererGone" {
-      let affected = (body["tabIds"] as? [String] ?? []).compactMap { tabs[$0] }.map(reference)
-      var event: [String: Any] = ["type": name, "epoch": gate.current, "tabs": affected]
-      if let reloading = body["reloading"] as? Bool, reloading {
-        event["reloading"] = true
-      }
-      return [event]
-    }
     guard let id = body["tabId"] as? String, let tab = tabs[id] else { return [] }
     var event = reference(tab)
     event["type"] = name

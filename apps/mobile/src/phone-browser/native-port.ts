@@ -188,11 +188,6 @@ export type PhoneBrowserNativeEvent =
       readonly params: Readonly<Record<string, unknown>>;
     })
   | (Epoch & { readonly type: "memoryPressure"; readonly level: "warning" | "critical" })
-  | (Epoch & {
-      readonly type: "rendererGone";
-      readonly tabs: readonly NativeTabRef[];
-      readonly reloading?: boolean;
-    })
   | {
       readonly type: "lifecycle";
       readonly phase: PhoneLifecyclePhase;

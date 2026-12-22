@@ -829,46 +829,57 @@ export function BrowserPage(props: {
   };
   latestSend.current = send;
   const retryFailedUrl = !crashed ? (navigationError?.failedUrl ?? null) : null;
-  const retryPage = useCallback(() => {
-    if (retryFailedUrl) latestSend.current({ type: "navigation.go", url: retryFailedUrl });
-    else latestSend.current({ type: "navigation.reload" });
-  }, [retryFailedUrl]);
+  // What a failed page's own buttons asked for, kept until the page can take it: a page still
+  // coming back never leaves its button dead.
+  const asked = useRef<BrowserCommand | null>(null);
+  const askPage = useCallback((command: BrowserCommand) => {
+    asked.current = latestSend.current(command) ? null : command;
+  }, []);
+  const retryPage = useCallback(
+    () =>
+      askPage(
+        retryFailedUrl
+          ? { type: "navigation.go", url: retryFailedUrl }
+          : { type: "navigation.reload" },
+      ),
+    [askPage, retryFailedUrl],
+  );
+  const leaveFailedPage = useCallback(() => askPage({ type: "navigation.back" }), [askPage]);
   const navigateBack = useCallback(() => {
     void latestSend.current({ type: "navigation.back" });
   }, []);
   const navigateForward = useCallback(() => {
     void latestSend.current({ type: "navigation.forward" });
   }, []);
-  const searchErrorHost = useCallback((host: string) => {
-    void latestSend.current({ type: "navigation.go", url: webSearchUrl(host) });
-  }, []);
+  const searchErrorHost = useCallback(
+    (host: string) => askPage({ type: "navigation.go", url: webSearchUrl(host) }),
+    [askPage],
+  );
   const openAddressEditor = useCallback(() => setAddressOpen(true), []);
   const showBackHistory = useCallback(() => setShowHistory("back"), []);
   const showForwardHistory = useCallback(() => setShowHistory("forward"), []);
   const onPageLayout = useCallback((event: LayoutChangeEvent) => {
     setWidth(event.nativeEvent.layout.width);
   }, []);
-  // A return to service may precede admission of the remote control channel. Keep the retry
-  // until the page can actually take it, and never loop on a repeated offline error.
+  // A page that failed offline loads again once the connection returns, which may precede the
+  // page's own readiness. It never loops on a repeated offline error.
   const link = useRef({ connected: props.connected, network });
-  const retryWhenReady = useRef(false);
   useEffect(() => {
     const previous = link.current;
     link.current = { connected: props.connected, network };
-    if (navigationError?.kind !== "offline" || crashed) {
-      retryWhenReady.current = false;
+    if (!failed) {
+      asked.current = null;
       return;
     }
     if (
-      (!previous.connected && props.connected) ||
-      (previous.network !== "online" && network === "online")
+      navigationError?.kind === "offline" &&
+      !crashed &&
+      ((!previous.connected && props.connected) ||
+        (previous.network !== "online" && network === "online"))
     )
-      retryWhenReady.current = true;
-    if (retryWhenReady.current && interactive && ready && network !== "offline") {
-      retryWhenReady.current = false;
-      latestSend.current({ type: "navigation.go", url: navigationError.failedUrl });
-    }
-  }, [crashed, interactive, navigationError, network, props.connected, ready]);
+      asked.current ??= { type: "navigation.go", url: navigationError.failedUrl };
+    if (asked.current && interactive && ready && network !== "offline") askPage(asked.current);
+  }, [askPage, crashed, failed, interactive, navigationError, network, props.connected, ready]);
   // The address is editable during activation. Only an explicit submission
   // can navigate, and a later edit, cancel or tab switch supersedes it.
   const submitted = useRef<string | null>(null);
@@ -1630,10 +1641,9 @@ export function BrowserPage(props: {
     <BrowserErrorPage
       error={navigationError}
       crashed={crashed}
-      ready={ready}
       top={chrome?.barInsets?.top ?? pageHead}
       bottom={chrome?.barInsets?.bottom ?? (floats ? pageFoot : 0)}
-      onBack={canGoBack ? navigateBack : null}
+      onBack={canGoBack ? leaveFailedPage : null}
       onRetry={retryPage}
       onSearch={searchErrorHost}
     />

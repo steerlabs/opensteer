@@ -5568,6 +5568,25 @@ describe("a page this phone draws itself", () => {
     expect(manager.reload).toHaveBeenCalledExactlyOnceWith("page-1");
   });
 
+  it("keeps a failed page's button working while the page is still coming back", async () => {
+    const { container, manager, update } = await openLocal();
+    update({ navigationError: null, residency: "crashed", live: false, mount: false });
+    expect(
+      [...container.querySelectorAll("button")].find((b) => b.textContent === "Reload page")
+        ?.disabled,
+    ).toBe(false);
+    press(container, "Reload page");
+    expect(manager.reload).not.toHaveBeenCalled();
+    update({ live: true, mount: true });
+    expect(manager.reload).toHaveBeenCalledExactlyOnceWith("page-1");
+    // A page that came back by itself takes nothing asked of its error.
+    update({ live: false, mount: false });
+    press(container, "Reload page");
+    update({ residency: "live" });
+    update({ live: true, mount: true });
+    expect(manager.reload).toHaveBeenCalledOnce();
+  });
+
   it("reads its bar from its own browser and answers Back, Forward and Reload there at once", async () => {
     const { container, manager } = await openLocal();
     expect(text(container)).toContain("Local page chosen");

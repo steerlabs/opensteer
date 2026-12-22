@@ -176,7 +176,8 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
     return this.epoch;
   }
   #check(input: Epoch, method: string): void {
-    if (input.epoch !== this.epoch) throw new PhoneBrowserError("forbidden", "Stale native epoch.");
+    if (input.epoch !== this.epoch)
+      throw new PhoneBrowserError("target-suspended", "Stale native epoch.", "stale-epoch");
     this.calls.push({ method, input });
   }
   #tab(input: NativeTabRef, method: string): FakeTab {
@@ -419,6 +420,12 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
     if (input.presentationGeneration < tab.presentationGeneration)
       throw new PhoneBrowserError("not-actionable", "The presentation was superseded.");
     tab.presentationGeneration = input.presentationGeneration;
+    // One page is shown at a time: the last one gives way.
+    for (const other of this.tabs.values())
+      if (input.interactive && other !== tab && other.mounted) {
+        other.mounted = false;
+        other.state = "retained";
+      }
     tab.mounted = input.interactive;
     if (this.#covered === input.tabId) this.#covered = null;
     return this.#activate(tab);

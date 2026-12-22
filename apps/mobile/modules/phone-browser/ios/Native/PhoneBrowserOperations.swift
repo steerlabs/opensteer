@@ -164,6 +164,11 @@ import WebKit
         self.cancelDialog(tab)
         self.cancelChooser(tab)
         let id = input.navigationId ?? UUID().uuidString
+        tab.revival.reset()
+        if input.kind == "reload", tab.processGone {
+          self.revive(tab, id: id, ignoreCache: input.ignoreCache)
+          return ["submitted": true, "navigationId": id]
+        }
         let submitted: WKNavigation?
         let destination: URL?
         switch input.kind {
@@ -208,12 +213,7 @@ import WebKit
         default: throw BrowserRefusal.invalidArgument
         }
         if let submitted {
-          resetProgress(tab)
-          tab.readiness.provisional()
-          tab.navigationError = nil
-          tab.pendingURL = destination?.absoluteString ?? "about:blank"
-          tab.navigations.submit(ObjectIdentifier(submitted), id: id)
-          tab.navigatingId = id
+          self.submitted(tab, submitted, url: destination, id: id)
           self.changed(tab)
         }
         return ["submitted": submitted != nil, "navigationId": id]
@@ -237,16 +237,11 @@ import WebKit
     resetProgress(tab)
     tab.readiness.failed()
     let failure = error as NSError
-    let recovering = id == tab.recoveryNavigationId
     let address = failure.userInfo[NSURLErrorFailingURLStringErrorKey] as? String ??
       (failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.absoluteString ??
       tab.pendingURL ?? view.url?.absoluteString ?? tab.url?.absoluteString ?? "about:blank"
     tab.pendingURL = nil
-    tab.navigationError = BrowserNavigation.failure(
-      failure,
-      address: recovering ? (tab.url?.absoluteString ?? address) : address,
-      recovering: recovering
-    )
+    tab.navigationError = BrowserNavigation.failure(failure, address: address)
     tab.recoveryNavigationId = nil
     tab.pendingRecoveryAnchor = nil
     let waiters = tab.readyWaiters.values

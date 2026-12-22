@@ -10,13 +10,8 @@ public enum BrowserNavigation {
     ["kind": "crashed", "code": "WEBCONTENT_TERMINATED", "failedUrl": String(address.prefix(16384))]
   }
 
-  public static func failure(_ error: NSError, address: String, recovering: Bool) -> [String: String]? {
-    // A crash-recovery reload interrupted by a policy change has no committed page to fall back to.
-    if recovering, error.domain == "WebKitErrorDomain", error.code == 102 {
-      return crash(address)
-    }
+  public static func failure(_ error: NSError, address: String) -> [String: String]? {
     guard let kind = failureKind(error) else { return nil }
-    if recovering { return crash(address) }
     return ["kind": kind, "code": String(error.code), "failedUrl": String(address.prefix(16384)),
       "detail": String(error.localizedDescription.prefix(1000))]
   }
@@ -33,7 +28,8 @@ public enum BrowserNavigation {
       default: return "unknown"
       }
     }
-    if error.domain == "WKErrorDomain" && error.code == 2 { return "crashed" }
+    // The page's process ended: `webViewWebContentProcessDidTerminate` alone decides what follows.
+    if error.domain == "WKErrorDomain" && error.code == 2 { return nil }
     if error.domain == "WebKitErrorDomain" {
       switch error.code {
       // 102 (frame load interrupted by policy change: Universal Link handoff, download, redirect

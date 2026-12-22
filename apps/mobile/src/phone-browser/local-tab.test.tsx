@@ -290,11 +290,11 @@ test("offline and covered by this phone, the page is drawn without waiting on th
   }
 });
 
-test("a tab this phone no longer holds says so as a fact about the tab", () => {
+test("a tab whose page just ended here leaves the words to the screen around it", () => {
   const f = fixture({ held: null });
   try {
     f.render(front);
-    expect(f.container.textContent).toBe("This tab could not open.");
+    expect(f.container.textContent).toBe("");
     expect(f.activateTab).not.toHaveBeenCalled();
   } finally {
     act(() => f.root.unmount());

@@ -108,7 +108,12 @@ import {
 import { CompanionCapsule } from "../browser/pair-chrome.js";
 import { PlaceBarProvider, ToolbarLeave } from "../browser/place-bar.js";
 import { ToolbarButton } from "../browser/toolbar.js";
-import { localTabStarting, publishLocalTab, useTabChrome } from "../browser/local-tabs.js";
+import {
+  localTabStarting,
+  publishLocalTab,
+  useOwnPage,
+  useTabChrome,
+} from "../browser/local-tabs.js";
 import { useOpeningViewport } from "../browser/opening-viewport.js";
 import { openMobileTab, type OpeningTabRoute } from "../browser/open-tab.js";
 import { resumableProfile, tabRoute, type TabRoute } from "../browser/surface-route.js";
@@ -576,7 +581,8 @@ function ViewedTab(
   const { intent, localSessionId, ...rest } = props;
   const { tab, hostClient } = props;
   const phoneManager = usePhoneBrowserManager();
-  const starting = localTabStarting(hostClient, tab.tabId);
+  const own = useOwnPage(hostClient, tab, props.presence.shown);
+  const starting = own || localTabStarting(hostClient, tab.tabId);
   const local = localSessionId !== undefined || starting || !!hostedIdentity(tab.tabId);
   const available = local || tab.state !== "unavailable";
   const { state, retry, reconnect } = useTabViewer(

@@ -1746,23 +1746,30 @@ describe("phone browser manager", () => {
     expect(fixture.presentation("second").mount).toBe(true);
   });
 
-  test("renderer loss marks only the exact generation crashed and keeps Reload available", async () => {
+  test("a crash is only what native reports, and Reload stays available", async () => {
     const fixture = await setup();
     await fixture.present();
-    const before = fixture.reference();
+    const tab = fixture.native.tabs.get(fixture.surfaceId)!;
+    tab.metadata = {
+      ...tab.metadata,
+      revision: tab.metadata.revision + 1,
+      navigationFailed: true,
+      navigationError: {
+        kind: "crashed",
+        code: "WEBCONTENT_TERMINATED",
+        failedUrl: tab.metadata.url,
+      },
+    };
     await fixture.native.emit({
-      type: "rendererGone",
-      epoch: before.epoch,
-      tabs: [{ ...before, generation: before.generation + 1 }],
+      ...fixture.reference(),
+      type: "tabChanged",
+      metadata: tab.metadata,
     });
-    expect(fixture.presentation().residency).toBe("live");
-    await fixture.native.emit({ type: "rendererGone", epoch: before.epoch, tabs: [before] });
     expect(fixture.presentation()).toMatchObject({
       state: "live-visible",
       mount: true,
       residency: "crashed",
-      navigationFailed: true,
-      navigationError: { kind: "crashed", code: "WEBCONTENT_TERMINATED" },
+      navigationError: { kind: "crashed" },
     });
     await fixture.manager.reload(fixture.surfaceId);
     expect(fixture.native.calls.at(-1)).toMatchObject({
@@ -1771,39 +1778,74 @@ describe("phone browser manager", () => {
     });
   });
 
-  test("keeps the iOS tab visible under offline cover while its renderer reloads", async () => {
-    const fixture = await setup("ios");
-    await fixture.present();
+  test("shows a page through a connection lost while it was being shown", async () => {
+    const fixture = await setup();
+    const mount = fixture.native.mountTab.bind(fixture.native);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(fixture.native, "mountTab").mockImplementationOnce(async (input) => {
+      started.resolve();
+      await release.promise;
+      return mount(input);
+    });
+    const shown = fixture.present();
+    await started.promise;
     await fixture.disconnect();
-    const before = fixture.presentation();
-    await fixture.native.emit({
-      type: "rendererGone",
-      epoch: fixture.native.epoch,
-      tabs: [fixture.reference()],
-      reloading: true,
+    release.resolve();
+    await shown;
+    expect(fixture.presentation()).toMatchObject({ state: "live-visible", mount: true });
+  });
+
+  test("shows a page when native knows of a new connection before its event arrives", async () => {
+    const fixture = await setup();
+    fixture.native.fence("stream-replaced");
+    await fixture.present();
+    expect(fixture.presentation()).toMatchObject({ state: "live-visible", mount: true });
+    // Showing a page never costs the new connection its own fence.
+    expect(fixture.native.calls.filter(({ method }) => method === "fence").at(-1)?.input).toBe(
+      "stream-replaced",
+    );
+    fixture.native.fence("stream-replaced");
+    await fixture.manager.reload(fixture.surfaceId);
+    expect(fixture.native.calls.at(-1)).toMatchObject({
+      method: "navigate",
+      input: { epoch: fixture.native.epoch, kind: "reload" },
     });
-    expect(fixture.presentation()).toMatchObject({
-      state: "live-visible",
-      mount: true,
-      loading: true,
-      documentId: before.documentId,
-      offlineStanding: "offline-covered",
-      offlineStandingUntil: before.offlineStandingUntil,
+  });
+
+  test("ends quietly when the view left, and says so when the page truly cannot be shown", async () => {
+    const fixture = await setup();
+    fixture.native.mountError = new PhoneBrowserError(
+      "not-actionable",
+      "The browser view is not ready to display.",
+      "host-not-ready",
+    );
+    await fixture.present();
+    expect(fixture.presentation().mount).toBe(false);
+    fixture.native.mountError = new PhoneBrowserError("forbidden", "The storage is missing.");
+    await expect(fixture.present()).rejects.toThrow("The storage is missing.");
+    fixture.native.mountError = null;
+    await fixture.present();
+    expect(fixture.presentation().mount).toBe(true);
+  });
+
+  test("a page left while the connection was changing is not shown again", async () => {
+    const fixture = await setup();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const mounts = vi.spyOn(fixture.native, "mountTab").mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      throw new PhoneBrowserError("target-suspended", "Stale native epoch.", "stale-epoch");
     });
-    const tab = fixture.native.tabs.get(fixture.surfaceId)!;
-    tab.metadata = { ...tab.metadata, revision: tab.metadata.revision + 1, documentId: "reloaded" };
-    await fixture.native.emit({
-      ...fixture.reference(),
-      type: "documentChanged",
-      metadata: tab.metadata,
-    });
-    expect(fixture.presentation()).toMatchObject({
-      state: "live-visible",
-      mount: true,
-      loading: false,
-      documentId: "reloaded",
-      offlineStanding: "offline-covered",
-    });
+    const shown = fixture.present();
+    await started.promise;
+    const hidden = fixture.manager.hideTab(fixture.surfaceId, "native-host-1");
+    await fixture.disconnect();
+    release.resolve();
+    await Promise.allSettled([shown, hidden]);
+    expect(mounts).toHaveBeenCalledOnce();
+    expect(fixture.presentation().mount).toBe(false);
   });
 
   test("fences remote navigation and dialog answers at native submission", async () => {
@@ -1911,7 +1953,7 @@ describe("phone browser manager", () => {
     const old = fixture.reference();
     await fixture.native.transition("background");
     await expect(fixture.native.navigate({ ...old, kind: "reload" })).rejects.toMatchObject({
-      code: "forbidden",
+      reason: "stale-epoch",
     });
     expect(fixture.native.submitted).toEqual([]);
   });
@@ -3231,6 +3273,22 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
     expect(view.sessionId).toBe(previous);
   });
 
+  test("opens and closes a tab while the connection changes or a system sheet is over the app", async () => {
+    const f = await setup(platform);
+    const create = vi.spyOn(f.native, "createLocalTab");
+    f.native.fence("stream-replaced");
+    const url = "https://page.example/";
+    const { surfaceId } = await f.manager.openLocalTab({ identity: { kind: "guest" }, url });
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(f.native.requests.filter((request) => request === url)).toHaveLength(1);
+    f.native.fence("stream-replaced");
+    await f.manager.closeLocalTab(surfaceId);
+    expect(f.native.tabs.has(surfaceId)).toBe(false);
+    await f.native.transition("interrupted");
+    const over = await f.manager.openLocalTab({ identity: { kind: "guest" }, url });
+    expect(f.native.tabs.has(over.surfaceId)).toBe(true);
+  });
+
   test("an immediate new Guest after closing the last tab gets a fresh session", async () => {
     const f = await setup(platform);
     const identity = { kind: "guest" } as const;
@@ -3294,18 +3352,22 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
       progress: 0.1,
     };
     await f.native.emit({ ...ref, type: "tabChanged", metadata: native.metadata });
-    await f.native.emit({ epoch: f.native.epoch, type: "rendererGone", tabs: [ref] });
+    native.metadata = {
+      ...native.metadata,
+      revision: native.metadata.revision + 1,
+      loading: false,
+      pendingUrl: null,
+      navigationFailed: true,
+      navigationError: { kind: "crashed", code: "GONE", failedUrl: pendingUrl },
+    };
+    await f.native.emit({ ...ref, type: "tabChanged", metadata: native.metadata });
     expect(f.manager.getTabPresentation(tabId)).toMatchObject({
       url: pendingUrl,
       progress: null,
       pendingUrl: null,
       residency: "crashed",
       navigationFailed: true,
-      navigationError: {
-        kind: "crashed",
-        failedUrl: pendingUrl,
-        code: platform === "ios" ? "WEBCONTENT_TERMINATED" : "RENDER_PROCESS_GONE",
-      },
+      navigationError: { kind: "crashed", failedUrl: pendingUrl },
     });
   });
 
