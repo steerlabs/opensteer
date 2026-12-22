@@ -49,7 +49,7 @@ import WebKit
   var inputEpoch = -1
   var secureInput = false
   var navigatingId = UUID().uuidString
-  var navigations = NavigationLedger<ObjectIdentifier>()
+  var navigations = NavigationLedger<WKNavigation>()
   var pendingURL: String?
   var navigationError: [String: String]?
   var failedURL: String? { navigationError?["failedUrl"] }
@@ -460,7 +460,7 @@ import WebKit
     tab.navigationError = nil
     tab.readiness.provisional()
     guard let navigation else { return }
-    tab.navigations.submit(ObjectIdentifier(navigation), id: id)
+    tab.navigations.submit(navigation, id: id)
     tab.navigatingId = id
   }
 
@@ -507,9 +507,8 @@ import WebKit
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     guard let tab = tabs.values.first(where: { $0.webView === webView }) else { return }
     guard let navigation else { return }
-    let key = ObjectIdentifier(navigation)
-    guard tab.navigations.current(key) != nil else { tab.navigations.finish(key); return }
-    tab.navigations.finish(key)
+    guard tab.navigations.current(navigation) != nil else { tab.navigations.finish(navigation); return }
+    tab.navigations.finish(navigation)
     resetProgress(tab)
     tab.pendingURL = nil
     if let title = webView.title, !title.isEmpty { tab.lastTitle = title }
@@ -1004,7 +1003,7 @@ import WebKit
 
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
     guard let tab = tabs.values.first(where: { $0.webView === webView }) else { return }
-    guard let navigation, let navigationId = tab.navigations.current(ObjectIdentifier(navigation)) else { return }
+    guard let navigation, let navigationId = tab.navigations.current(navigation) else { return }
     do { try stores.markInitialized(tab.storeHandle) }
     catch { try? state.discard(tab.id); releaseView(tab.id); return }
     cancelDialog(tab)
@@ -1034,7 +1033,7 @@ import WebKit
 
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
     if let tab = tabs.values.first(where: { $0.webView === webView }) {
-      guard let navigation, let id = tab.navigations.started(ObjectIdentifier(navigation), id: UUID().uuidString) else { return }
+      guard let navigation, let id = tab.navigations.started(navigation, id: UUID().uuidString) else { return }
       // Only the navigation that brings the page back returns it to where it was scrolled.
       if tab.pendingRecoveryAnchor != nil {
         if tab.recoveryNavigationId == nil { tab.recoveryNavigationId = id }
