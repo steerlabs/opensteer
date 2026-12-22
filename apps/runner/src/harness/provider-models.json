@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-12T06:30:43Z",
+  "updatedAt": "2026-12-21T19:30:00Z",
   "providers": {
     "codex": [
       {
@@ -10,11 +10,22 @@
         "aliases": ["astra", "astra-6.3"],
         "minVersion": "0.177.3"
       },
+      { "id": "gpt-6.2-sol", "name": "GPT-6.2 Sol" },
+      { "id": "gpt-6.1-terra", "name": "GPT-6.1 Terra" },
+      {
+        "id": "gpt-6-luna",
+        "name": "GPT-6 Luna",
+        "shortName": "Luna 6",
+        "aliases": ["luna", "luna-6"],
+        "minVersion": "0.155.0"
+      },
+      { "id": "gpt-6.2-astra", "name": "GPT-6.2 Astra", "legacy": true },
       {
         "id": "gpt-6.1-sol",
         "name": "GPT-6.1 Sol",
         "shortName": "Sol 6.1",
         "aliases": ["sol", "sol-6.1"],
+        "legacy": true,
         "minVersion": "0.153.0"
       },
       {
@@ -22,14 +33,8 @@
         "name": "GPT-6 Astra",
         "shortName": "Astra 6",
         "aliases": ["astra-6"],
+        "legacy": true,
         "minVersion": "0.153.0"
-      },
-      {
-        "id": "gpt-6-luna",
-        "name": "GPT-6 Luna",
-        "shortName": "Luna 6",
-        "aliases": ["luna", "luna-6"],
-        "minVersion": "0.155.0"
       },
       { "id": "gpt-6-sol", "name": "GPT-6 Sol", "shortName": "Sol 6", "legacy": true },
       { "id": "gpt-5.6-sol", "name": "GPT-5.6 Sol", "shortName": "GPT-5.6 Sol", "legacy": true },
@@ -52,17 +57,27 @@
     ],
     "claude": [
       {
+        "id": "claude-opus-5-6",
+        "name": "Claude Opus 5.6",
+        "aliases": ["opus", "opus-5.6", "claude-opus-5.6"]
+      },
+      {
+        "id": "claude-sonnet-5-6",
+        "name": "Claude Sonnet 5.6",
+        "aliases": ["sonnet", "sonnet-5.6", "claude-sonnet-5.6"]
+      },
+      {
         "id": "claude-opus-5-5",
         "name": "Claude Opus 5.5",
         "shortName": "Opus 5.5",
-        "aliases": ["opus", "opus-5.5", "claude-opus-5.5"],
+        "aliases": ["opus-5.5", "claude-opus-5.5", "opus"],
         "minVersion": "2.1.280"
       },
       {
         "id": "claude-sonnet-5-5",
         "name": "Claude Sonnet 5.5",
         "shortName": "Sonnet 5.5",
-        "aliases": ["sonnet", "sonnet-5.5", "claude-sonnet-5.5"],
+        "aliases": ["sonnet-5.5", "claude-sonnet-5.5", "sonnet"],
         "minVersion": "2.1.284"
       },
       {
@@ -155,7 +170,6 @@
       }
     ],
     "antigravity": [
-      { "id": "gemini-4-neon", "name": "Gemini 4 Neon", "shortName": "Neon", "aliases": ["neon"] },
       {
         "id": "gemini-4-carbon",
         "name": "Gemini 4 Carbon",
