@@ -43,7 +43,6 @@ vi.mock("react-native-gesture-handler", () => ({
 vi.mock("react-native-worklets", () => ({ scheduleOnRN: () => undefined }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
-vi.mock("../ui/favicon-image.js", () => ({ FaviconImage: () => null }));
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaProvider: (props: { children?: ReactNode }) => props.children,
@@ -93,7 +92,7 @@ vi.mock("./place-bar.js", () => ({
 const { useTabSwipe } = await import("./tab-swipe.js");
 const { AddressCapsule } = await import("./address-bar.js");
 const { headBarGap } = await import("./toolbar-model.js");
-const { Toolbar, ToolbarButton } = await import("./toolbar.js");
+const { Toolbar, ToolbarButton, ToolbarGroup } = await import("./toolbar.js");
 const { TopBandRow, useTopBand } = await import("../ui/pane.js");
 const { AppText } = await import("../ui/primitives.js");
 const { color, space, touchTarget } = await import("../theme.js");
@@ -136,22 +135,22 @@ function StreamedDuoPage(): ReactNode {
     <View style={{ flex: 1 }}>
       <TopBandRow band={band} gap={headBarGap} testID="page-head">
         <Toolbar edge="top" testID="page-toolbar">
-          <ToolbarButton label="Back" onPress={noop} symbol="chevron.left" />
+          <ToolbarGroup accessibilityLabel="Page history" axis="horizontal">
+            <ToolbarButton label="Back" onPress={noop} symbol="chevron.left" />
+            <ToolbarButton label="Forward" onPress={noop} symbol="chevron.right" />
+          </ToolbarGroup>
           <AddressCapsule
             acting={false}
-            back={{ enabled: true, onPress: noop }}
-            favicon={null}
-            forward={{ enabled: false, onPress: noop }}
             loading={false}
+            menu={<ToolbarButton label="More" onPress={noop} symbol="ellipsis" />}
             onEdit={noop}
+            pill="words"
             swipe={swipe}
             place={place}
-            secure
             site="x.com"
             wide
           />
           <ToolbarButton count={3} label="Tabs" onPress={noop} />
-          <ToolbarButton label="More" onPress={noop} symbol="ellipsis" />
         </Toolbar>
       </TopBandRow>
       <View style={{ flex: 1 }} testID="page-stage" />

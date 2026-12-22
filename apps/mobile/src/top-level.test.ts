@@ -14,7 +14,9 @@ import { describe, expect, it, vi } from "vitest";
  * - choosing a row piles screens up, rebuilds Home and loses its draft, or
  *   leaves drill-ins behind the new screen;
  * - choosing the task already open remounts it, or a question in it, even
- *   one shown before, is not brought forward.
+ *   one shown before, is not brought forward;
+ * - a tab's way out returns to its grid or an app list rather than the conversation, takes more
+ *   than one step, or skips over the settings page or sign-in that opened the tab.
  */
 
 vi.mock("@react-navigation/native", () => ({
@@ -27,8 +29,16 @@ vi.mock("@react-navigation/native", () => ({
   },
 }));
 
-const { enterTopLevel, homePlace, isTopLevel, openTopLevel, placeTarget, topLevelIndex } =
-  await import("./top-level.js");
+const {
+  browserExit,
+  enterTopLevel,
+  homePlace,
+  isTopLevel,
+  leaveBrowser,
+  openTopLevel,
+  placeTarget,
+  topLevelIndex,
+} = await import("./top-level.js");
 
 type Route = {
   readonly key: string;
@@ -273,5 +283,48 @@ describe("entering a root over the mounted Home", () => {
     expect(enterTopLevel({ dispatch, getState: () => stack(home, taskA) }, taskA)).toBe(false);
     expect(enterTopLevel({ dispatch, getState: () => undefined }, taskA)).toBe(false);
     expect(dispatch).not.toHaveBeenCalled();
+  });
+});
+
+describe("a tab's way out", () => {
+  const tab = { key: "tab", name: "WorkspaceBrowser", params: { deploymentId: "d", tabId: "t" } };
+  const grid = { key: "grid", name: "ThreadTabs", params: { originThreadId: "a" } };
+  const apps = { key: "apps", name: "Apps" };
+  const pop = (count: number) => ({ payload: { count }, type: "POP" });
+
+  it.each([
+    ["a task", stack(home, taskA, tab), 1],
+    ["a task's own grid", stack(home, taskA, grid, tab), 2],
+    ["a subagent", stack(home, taskA, subagent, tab), 1],
+    ["a connected agent", stack(home, { key: "agent", name: "AgentView" }, tab), 1],
+    ["a task opened from Tabs", stack(onTabs, taskA, tab), 1],
+    ["All apps, from a page a task opened", stack(home, taskA, { ...tab, key: "x" }, apps, tab), 3],
+  ])("returns to the conversation it was opened from: %s", (_, state, count) => {
+    expect(browserExit(state, "tab")).toBe("conversation");
+    expect(leaveBrowser(state, "tab", "d")).toEqual(pop(count));
+  });
+
+  it("goes to a new task from Home, its Tabs, and All apps over either", () => {
+    for (const state of [stack(home, tab), stack(onTabs, tab), stack(onTabs, apps, tab)])
+      expect(browserExit(state, "tab")).toBe("new-task");
+    expect(leaveBrowser(stack(home, tab), "tab", "d")).toEqual({ type: "POP_TO_TOP" });
+    expect(leaveBrowser(stack(onTabs, tab), "tab", "d")).toEqual({
+      type: "RESET",
+      payload: { index: 0, routes: [showing(onTabs, 0)] },
+    });
+  });
+
+  it.each(["SettingsAI", "SettingsDeviceDetail", "SetupAi", "Schedule"])(
+    "is Done back to %s, which goes on from there",
+    (name) => {
+      const state = stack(home, { key: "caller", name }, tab);
+      expect(browserExit(state, "tab")).toBe("done");
+      expect(leaveBrowser(state, "tab", "d")).toEqual(pop(1));
+    },
+  );
+
+  it("is read for the tab's own screen while a sheet stands over it", () => {
+    const sheet = { key: "sheet", name: "BrowserTabs" };
+    expect(browserExit(stack(home, taskA, tab, sheet), "tab")).toBe("conversation");
   });
 });
