@@ -1177,6 +1177,16 @@ integration("Cloud browser lifetime", () => {
       expect(await service.open(deploymentId, again)).toHaveProperty("url");
     },
   );
+  it("deletes the account of a person who had signed out everywhere", async () => {
+    const { account, open } = await prepare();
+    const store = new ControlPlaneStore(db, f.publicOrigin, { portalOrigin: f.portalOrigin });
+    await open();
+    await store.revokeAccountSessions(account.id);
+    const signOuts = () => db.selectFrom("accountSignOuts").select("accountId").execute();
+    expect(await signOuts()).toEqual([{ accountId: account.id }]);
+    await store.deleteAccount(account.id, await store.beginAccountDeletion(account.id));
+    expect(await signOuts()).toEqual([]);
+  });
   const lockWaits = async (tx: Transaction<ControlPlaneDatabaseSchema>) => {
     await sql`select pg_stat_clear_snapshot()`.execute(tx);
     const { rows } = await sql<{ waiting: string }>`select count(*) as waiting

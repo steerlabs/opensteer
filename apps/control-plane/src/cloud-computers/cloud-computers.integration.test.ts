@@ -2151,6 +2151,58 @@ integration("Cloud Computer Account service", () => {
     ]);
   });
 
+  it("reissues nothing when the Home is claimed at that moment", async () => {
+    const { id, account } = await buy();
+    const computer = (await getDesired(id))!;
+    await bootable(computer);
+    expect((await complete(computer)).statusCode).toBe(200);
+    // What the claim lists: this Opensteer, with this computer's own client.
+    const { host } = await insertMacDeployment(database, account.id);
+    const { oidcClientId } = await database
+      .updateTable("cloudComputers")
+      .set({ deploymentId: host.deploymentId })
+      .where("id", "=", id)
+      .returning("oidcClientId")
+      .executeTakeFirstOrThrow();
+    await database
+      .updateTable("deployments")
+      .set({ oidcClientId })
+      .where("id", "=", host.deploymentId)
+      .execute();
+    const listed = () =>
+      database.selectFrom("deployments").select("id").where("id", "=", host.deploymentId).execute();
+    // The reissue has read the computer and waits for its row. The claim commits before it.
+    const gate = Promise.withResolvers<void>();
+    const reissued = Promise.allSettled([gate.promise.then(() => cloud.mutate(id, "reissue"))]);
+    await database.transaction().execute(async (tx) => {
+      await tx
+        .updateTable("cloudComputers")
+        .set({ bootstrapReceiptAt: fixture.now })
+        .where("id", "=", id)
+        .execute();
+      gate.resolve();
+      await vi.waitFor(
+        async () => {
+          await sql`select pg_stat_clear_snapshot()`.execute(tx);
+          const { rows } = await sql`select from pg_stat_activity
+            where datname=current_database() and wait_event_type='Lock'`.execute(tx);
+          expect(rows).toHaveLength(1);
+        },
+        { interval: 5 },
+      );
+    });
+    expect(await reissued).toEqual([
+      {
+        status: "rejected",
+        reason: expect.objectContaining({ message: "This Cloud Computer changed; try again" }),
+      },
+    ]);
+    expect(await listed()).toHaveLength(1);
+    // Asked again, it knows what it replaces.
+    await cloud.mutate(id, "reissue");
+    expect(await listed()).toEqual([]);
+  });
+
   it("returns a retryable failure and logs a redacted error for a malformed paid subscription Checkout", async () => {
     const paid = await webhook("checkout.session.completed", {
       id: "cs_malformed",
