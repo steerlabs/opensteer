@@ -110,12 +110,7 @@ import {
 } from "../browser/local-tabs.js";
 import { useOpeningViewport } from "../browser/opening-viewport.js";
 import { openMobileTab, type OpeningTabRoute } from "../browser/open-tab.js";
-import {
-  resumableProfile,
-  shownTabParams,
-  tabRoute,
-  type TabRoute,
-} from "../browser/surface-route.js";
+import { resumableProfile, shownTabParams, type TabRoute } from "../browser/surface-route.js";
 import { newTaskDraftKey } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
 import { usePhoneBrowserManager, usePhoneBrowserStarting } from "../phone-browser/runtime.js";
@@ -371,8 +366,8 @@ interface TabSurfaceProps {
 /**
  * The tab the route names, found by its tabId in the Host's one list. A tab
  * that leaves the list while it is in front takes this device's selection to
- * the entry beside it, or back when there is none; a popup goes back to the
- * page that opened it. Arriving at a tab that is already closed says so, with
+ * the entry beside it, or back when there is none; a popup, to the page that
+ * opened it. Arriving at a tab that is already closed says so, with
  * Reopen: nothing else is ever shown in its place.
  */
 function TabSurface(props: TabSurfaceProps): ReactNode {
@@ -429,18 +424,22 @@ function TabSurface(props: TabSurfaceProps): ReactNode {
     if (!left || !shown || !navigation.isFocused()) return;
     const from = held.current;
     held.current = null;
-    // Whatever left with it, as when a group closes, is no neighbour to land on.
+    const { tabs } = hostClient.getSnapshot();
+    // A popup returns to the page that opened it. Whatever left with a tab, as when a group
+    // closes, is no neighbour to land on.
+    const openers = (route.popupOf ?? []).filter((id) => tabs.get(id) !== undefined);
     const next =
-      route.popup === true || from === null
-        ? null
-        : tabSuccessor(from.strip, hostClient.getSnapshot().tabs.strip, from.tabId);
+      openers.pop() ?? (from === null ? null : tabSuccessor(from.strip, tabs.strip, from.tabId));
     if (next === null) {
       if (navigation.canGoBack()) navigation.goBack();
       return;
     }
     succeeded.current = next;
-    navigation.setParams(shownTabParams(next));
-  }, [hostClient, left, navigation, route.popup, shown]);
+    navigation.setParams({
+      ...shownTabParams(next),
+      popupOf: openers.length === 0 ? undefined : openers,
+    });
+  }, [hostClient, left, navigation, route.popupOf, shown]);
   const ready = useConnectionReady(hostClient.connection);
   if (tab === undefined)
     return (
@@ -840,7 +839,6 @@ function Focused(
           localMachineId: here.runnerId,
           target,
           address: url,
-          ...(route.threadId === undefined ? {} : { threadId: route.threadId }),
           failed: (error) => {
             throw error;
           },
@@ -849,17 +847,7 @@ function Focused(
         void open().catch(() => Alert.alert("Couldn’t open this page. Try again."));
       } else void opening.run(open);
     },
-    [
-      deploymentId,
-      hostClient,
-      here,
-      navigation,
-      opening,
-      route.threadId,
-      tab,
-      phoneManager,
-      viewport,
-    ],
+    [deploymentId, hostClient, here, navigation, opening, tab, phoneManager, viewport],
   );
   // The page's address, and a new tab from its menu, are typed in search over the page.
   const onSearch = useCallback(
@@ -868,29 +856,26 @@ function Focused(
         StackActions.push("BrowserSearch", {
           deploymentId,
           ...(address === null ? {} : { address: { tabId: tab.tabId, url: address } }),
-          ...(route.threadId === undefined ? {} : { threadId: route.threadId }),
         }),
       ),
-    [deploymentId, navigation, route.threadId, tab.tabId],
+    [deploymentId, navigation, tab.tabId],
   );
   const onWent = useCallback(() => navigation.setParams({ goTo: undefined }), [navigation]);
   // Another tab of the same browser takes this one's place in the route, as
-  // Safari's tab swipe does; Back still returns where the page came from.
+  // Safari's tab swipe does; the way out still returns where the page came from.
   const onSwitchTab = useCallback(
     (tabId: string) => navigation.setParams(shownTabParams(TabIdSchema.parse(tabId))),
     [navigation],
   );
-  // Over the page that opened it, so Back and its ending both return there.
+  // A popup takes the place of the page that opened it, and its ending returns there.
+  const { popupOf } = route;
   const onPopup = useCallback(
-    (tabId: string) => {
-      navigation.dispatch(
-        StackActions.push("WorkspaceBrowser", {
-          ...tabRoute(deploymentId, TabIdSchema.parse(tabId), route.threadId),
-          popup: true,
-        }),
-      );
-    },
-    [deploymentId, navigation, route.threadId],
+    (tabId: string) =>
+      navigation.setParams({
+        ...shownTabParams(TabIdSchema.parse(tabId)),
+        popupOf: [...(popupOf ?? []), tab.tabId],
+      }),
+    [navigation, popupOf, tab.tabId],
   );
   // This phone's browser comes back to the tab it showed last: the grid rings it and opens there.
   const inFront = props.presence.shown;

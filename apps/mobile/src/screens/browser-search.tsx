@@ -18,13 +18,7 @@ import {
 } from "react-native";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { useOpeningViewport } from "../browser/opening-viewport.js";
-import {
-  paramsTabId,
-  selectedTabParams,
-  shownTabParams,
-  tabRoute,
-  type TabRoute,
-} from "../browser/surface-route.js";
+import { paramsTabId, tabRoute } from "../browser/surface-route.js";
 import { BrowseWith } from "../omnibox/browse-with.js";
 import { OmniboxField } from "../omnibox/omnibox-field.js";
 import { GuestComputers, SearchResults } from "../omnibox/search-results.js";
@@ -52,8 +46,6 @@ export type BrowserSearchRoute = {
   readonly guest?: true;
   /** From the Tabs field: open tabs come before what else is suggested. */
   readonly tabs?: true;
-  /** The conversation of the page it was opened from. */
-  readonly threadId?: string;
 };
 
 export type BrowserSearchScreenProps = StaticScreenProps<BrowserSearchRoute>;
@@ -80,7 +72,7 @@ const gap = space[12];
 const guest: BrowserIdentityChoice = { kind: "guest" };
 
 function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostClient }): ReactNode {
-  const { deploymentId, hostClient, threadId } = props;
+  const { deploymentId, hostClient } = props;
   const address = props.address ?? null;
   const navigation = useNavigation();
   const input = useRef<TextInputInstance>(null);
@@ -99,29 +91,22 @@ function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostCl
     const sheet = routes[index - 1]?.name === "BrowserTabs";
     const closing = sheet ? 2 : 1;
     const { key, params } = routes[index - closing]!;
-    const change = (next: Partial<TabRoute>) => {
-      // A page whose address was edited may show another tab by now, which stays as it is.
-      if (address === null || paramsTabId(params) === address.tabId)
-        navigation.dispatch({ ...CommonActions.setParams(next), source: key });
-    };
-    return { change, closing, sheet };
-  }, [address, navigation]);
+    return { closing, key, sheet, tabId: paramsTabId(params) };
+  }, [navigation]);
+  // Over a page, or the Tabs sheet on one, the tab takes that page's place (`oneBrowser`).
   const show = useCallback(
-    (tabId: TabId, created: boolean) => {
+    (tabId: TabId) => {
       const below = under();
       if (below === null) return;
-      if (below.sheet || (address !== null && !created)) {
-        below.change((below.sheet ? selectedTabParams : shownTabParams)(tabId));
-        navigation.dispatch(StackActions.pop(below.closing));
-      } else
-        navigation.dispatch(
-          StackActions.replace("WorkspaceBrowser", {
-            ...tabRoute(deploymentId, tabId, threadId),
-            arrival: "card",
-          }),
-        );
+      navigation.dispatch(
+        StackActions.replace("WorkspaceBrowser", {
+          ...tabRoute(deploymentId, tabId),
+          arrival: "card",
+          ...(below.sheet ? { selectedFromTabs: true } : {}),
+        }),
+      );
     },
-    [address, deploymentId, navigation, threadId, under],
+    [deploymentId, navigation, under],
   );
   const edited = useMemo(
     () =>
@@ -133,7 +118,12 @@ function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostCl
             go: (url: string, typed: boolean) => {
               const below = under();
               if (below === null) return;
-              below.change({ goTo: { typed, url } });
+              // The page may show another tab by now, which stays as it is.
+              if (below.tabId === address.tabId)
+                navigation.dispatch({
+                  ...CommonActions.setParams({ goTo: { typed, url } }),
+                  source: below.key,
+                });
               navigation.goBack();
             },
           },

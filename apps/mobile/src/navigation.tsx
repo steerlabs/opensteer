@@ -21,6 +21,7 @@ import type { TabRoute } from "./browser/surface-route.js";
 import { thisPhoneNoun } from "./computers/phone-noun.js";
 import { PersonalReferenceProvider } from "./markdown/reference-navigation.js";
 import { headerActions, rootScreenOptions, TopLevelMenu } from "./navigation-header.js";
+import { oneBrowser } from "./navigation-places.js";
 import { screenPresentations } from "./navigation-presentations.js";
 import type { AccessPageParams } from "./screens/access-page.js";
 import type { BrowserHistoryDestination } from "./screens/browser-history.js";
@@ -305,6 +306,12 @@ const RootStack = createNativeStackNavigator({
     </ScreenLayout>
   ),
   screenOptions: rootScreenOptions,
+  UNSTABLE_router: (router) => ({
+    getStateForAction: (state, action, options) => {
+      const next = router.getStateForAction(state, action as never, options);
+      return next && oneBrowser(next as typeof state);
+    },
+  }),
   screens: {
     // The person's Homes: Settings leads the bar at the stack's root, Back where it was pushed.
     Deployments: {
