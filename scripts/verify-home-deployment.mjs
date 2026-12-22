@@ -1089,7 +1089,7 @@ async function browserJourney(
     if (!expectedFailure) {
       await receiveBrowserPicture(`${baseUrl}/v1/media`, socketOptions, sessionId, surfaceId, url);
     }
-    const listing = docker(["top", container("browser-runtime", managed), "-eo", "pid,args"]);
+    const listing = docker(["top", container("browser-runtime"), "-eo", "pid,args"]);
     assert.match(listing, /\/ms-playwright\/.*(chrome|chromium)/u);
     assert.doesNotMatch(listing, /(?:^|\s)--no-sandbox(?:\s|$)/u);
   } finally {
@@ -1346,7 +1346,7 @@ async function managedProof(directory, shipped, managed) {
           assert.equal(input.hostname, managedHostname);
           assert.ok(snapshotId);
           assert.deepEqual(input.identity, identity);
-          for (const service of ["postgres", ...components])
+          for (const service of ["postgres", ...deployed])
             assert.equal(health(service, "replacement"), "running/healthy");
           replacementCompleted = true;
           return;
