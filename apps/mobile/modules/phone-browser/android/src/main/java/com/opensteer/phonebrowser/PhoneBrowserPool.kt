@@ -194,7 +194,7 @@ internal class PhoneBrowserPool(
     sessionId: String = "", storeHandle: String = "", retained: Boolean = false, navigationId: String? = null,
     profileValidated: Boolean = false): NativeTab = ui(epoch) {
     if (retained) ledger.reserve(tabId) else ledger.create(tabId)
-    val tab = NativeTab(tabId, profile, "about:blank", width, height)
+    val tab = NativeTab(tabId, profile, url ?: "about:blank", width, height)
     tab.live = !retained
     tab.sessionId = sessionId
     tab.storeHandle = storeHandle
@@ -203,7 +203,7 @@ internal class PhoneBrowserPool(
     try {
       construct(tab, coveredPlace = !retained, profileValidated = profileValidated)
       if (retained) retainAllocated(tab)
-      load(tab, url ?: "about:blank", navigationId)
+      load(tab, tab.url, navigationId)
       tab
     } catch (error: Throwable) {
       destroyNow(tabId)
@@ -956,8 +956,8 @@ internal class PhoneBrowserPool(
   /** The page's history, without the blank document every tab starts from. */
   fun reload(tab: NativeTab, id: String? = null) {
     tab.revival.reset()
-    val failed = tab.navigation.failedUrl
-    if (failed != null) load(tab, failed, id) else {
+    val missing = tab.navigation.failedUrl ?: tab.url.takeIf { tab.documentId == null }
+    if (missing != null) load(tab, missing, id) else {
       beginNavigation(tab, tab.url, id)
       tab.view!!.reload()
     }
