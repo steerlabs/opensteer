@@ -135,6 +135,7 @@ internal class PhoneBrowserPool(
   var onSuspended: ((NativeTab) -> Unit)? = null
   var onTabRemoved: ((NativeTab) -> CompletableFuture<*>?)? = null
   var onViewDestroyed: ((NativeTab) -> Unit)? = null
+  var onOpenTab: ((NativeTab, String) -> Unit)? = null
   var fixture: ((String) -> String?)? = null
 
   fun register(host: PhoneBrowserPoolHost) {
@@ -502,17 +503,16 @@ internal class PhoneBrowserPool(
     return BrowserAnchor(null, 0.0, browser.scrollX / scale, browser.scrollY / scale, browser.width / scale, browser.height / scale)
   }
 
-  fun popup(epoch: Int, tabId: String, opener: NativeTab, message: Message): NativeTab = ui(epoch) {
+  /** A tab opened from a page, beside it and in its profile. */
+  fun openTab(epoch: Int, tabId: String, opener: NativeTab, url: String, begin: (NativeTab) -> Unit): NativeTab = ui(epoch) {
     ledger.reserve(tabId)
-    val tab = NativeTab(tabId, opener.profileName, "about:blank", opener.view?.width ?: opener.width, opener.view?.height ?: opener.height)
+    val tab = NativeTab(tabId, opener.profileName, url, opener.view?.width ?: opener.width, opener.view?.height ?: opener.height)
     tab.live = false; tab.sessionId = opener.sessionId; tab.storeHandle = opener.storeHandle; tab.allocationEpoch = epoch
     tabs[tabId] = tab
     try {
       construct(tab, false)
-      val transport = message.obj as? WebView.WebViewTransport ?: throw BrowserFailure("unsupported-operation")
-      transport.webView = tab.view
-      message.sendToTarget()
       retainAllocated(tab)
+      begin(tab)
       tab
     } catch (error: Throwable) { destroyNow(tabId); throw error }
   }
@@ -963,14 +963,15 @@ internal class PhoneBrowserPool(
     }
   }
 
-  /** The person's pull on the page they are looking at: the same native steps the manager's Reload takes. */
-  fun personReload(tab: NativeTab): Boolean {
+  /** The person's pull or menu on the page they are looking at: the same native steps the manager's controls take. */
+  fun asPerson(tab: NativeTab, step: () -> Unit): Boolean {
     if (tab.view == null) return false
     if (tabs[tab.id] !== tab || ledger.state(tab.id) != TabState.LIVE || tab.creating) return false
     if (tab.interactionOrigin.activeRemoteActions == 0) {
       tab.interactionOrigin.recordPersonTouch(SystemClock.uptimeMillis())
     }
-    reload(tab)
+    tab.restoreAnchor = null
+    step()
     return true
   }
 

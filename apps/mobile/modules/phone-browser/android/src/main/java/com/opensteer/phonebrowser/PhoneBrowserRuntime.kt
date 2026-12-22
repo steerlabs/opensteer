@@ -136,6 +136,7 @@ internal class PhoneBrowserRuntime(
     pool.onChanged = media::changed
     pool.onViewDestroyed = { tab -> chrome.retire(tab); cdp.retire(tab); input.retire(tab) }
     pool.onEditingContextChanged = { tab -> input.changed(tab) }
+    pool.onOpenTab = { opener, url -> openTab(opener, person = true, url) { pool.load(it, url) } }
   }
 
   private fun publish(event: Map<String, Any?>) {
@@ -409,17 +410,20 @@ internal class PhoneBrowserRuntime(
     if (!foreground || pool.ledger.state(opener.id) != TabState.LIVE) return false
     val person = userGesture && opener.interactionOrigin.isPersonOwned(
       mountedInteractive = opener.hostId != null && opener.interactive, nowMs = SystemClock.uptimeMillis())
-    val childId = "bsf_" + UUID.randomUUID().toString()
-    val child = try { pool.popup(gate.epoch, childId, opener, message) } catch (_: Exception) { return false }
     // WebViewTransport has no request URL. For tapped links, expose the hit-tested
     // destination until the first main-frame callback supplies the actual URL.
-    if (person) {
-      val hit = opener.view?.hitTestResult
-      if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE || hit?.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
-        hit.extra?.let { url -> runCatching { BrowserUrlPolicy.validateHttpUrl(url) }.getOrNull() }
-          ?.let { url -> pool.beginNavigation(child, url) }
-      }
+    val link = if (person) opener.view?.touchedLink() else null
+    return openTab(opener, person, link ?: "about:blank") { child ->
+      val transport = message.obj as? WebView.WebViewTransport ?: throw BrowserFailure("unsupported-operation")
+      transport.webView = child.view
+      message.sendToTarget()
+      if (link != null) pool.beginNavigation(child, link)
     }
+  }
+  /** Tells the manager of a tab opened from a page. The person's own comes in front, and Back returns. */
+  private fun openTab(opener: NativeTab, person: Boolean, url: String, begin: (NativeTab) -> Unit): Boolean {
+    val childId = "bsf_" + UUID.randomUUID().toString()
+    val child = try { pool.openTab(gate.epoch, childId, opener, url, begin) } catch (_: Exception) { return false }
     child.creating = false
     child.published = true
     child.pendingEvents.clear()

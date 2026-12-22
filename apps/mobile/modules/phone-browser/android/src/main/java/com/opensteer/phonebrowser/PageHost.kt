@@ -7,6 +7,8 @@ import android.content.Intent
 import android.net.Uri
 import android.view.ContextMenu
 import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
@@ -187,7 +189,7 @@ class PhoneBrowserPoolHost(context: Context, appContext: AppContext) : ExpoView(
     val browser = tab.view ?: return
     release(browser)
     if (pageScroll) browser.setOnScrollChangeListener { view, _, y, _, _ -> scrolled(view as WebView, y) }
-    browser.setOnCreateContextMenuListener { menu, _, _ -> held(menu, browser) }
+    browser.setOnCreateContextMenuListener { menu, _, _ -> held(menu, tab, browser) }
     frame.isEnabled = pageGestures
     changed(tab)
   }
@@ -212,21 +214,20 @@ class PhoneBrowserPoolHost(context: Context, appContext: AppContext) : ExpoView(
    * The platform's own menu for a held link or image, with what needs nothing of the Host. Text
    * keeps WebView's selection, since no item is added for it.
    */
-  private fun held(menu: ContextMenu, browser: WebView) {
-    val hit = browser.hitTestResult
-    val url = hit.extra?.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: return
-    val image = hit.type == WebView.HitTestResult.IMAGE_TYPE
-    if (image || hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE || hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
-      menu.setHeaderTitle(url.take(200))
-      menu.add(if (image) "Copy image link" else "Copy link").setOnMenuItemClickListener {
-        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newRawUri(null, Uri.parse(url))); true
-      }
-      menu.add("Share…").setOnMenuItemClickListener {
-        launch(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null)); true
-      }
-      menu.add(if (image) "Open image in browser" else "Open in browser").setOnMenuItemClickListener {
-        launch(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)); true
-      }
+  private fun held(menu: ContextMenu, tab: NativeTab, browser: WebView) {
+    val pool = PhoneBrowserPool.current ?: return
+    val link = browser.touchedLink()
+    val url = link ?: browser.hitTestResult.takeIf { it.type == WebView.HitTestResult.IMAGE_TYPE }?.extra?.takeIf(::isWeb) ?: return
+    menu.setHeaderTitle(url.take(200))
+    if (link != null) menu.add("Open").setOnMenuItemClickListener { pool.asPerson(tab) { pool.load(tab, url) } }
+    menu.add(if (link != null) "Open in new tab" else "Open image in new tab").setOnMenuItemClickListener {
+      pool.asPerson(tab) { pool.onOpenTab?.invoke(tab, url) }
+    }
+    menu.add(if (link != null) "Copy link" else "Copy image link").setOnMenuItemClickListener {
+      (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newRawUri(null, Uri.parse(url))); true
+    }
+    menu.add("Share…").setOnMenuItemClickListener {
+      launch(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null)); true
     }
   }
 
@@ -238,10 +239,19 @@ class PhoneBrowserPoolHost(context: Context, appContext: AppContext) : ExpoView(
   private fun pulled() {
     val tab = page ?: run { frame.isRefreshing = false; return }
     refresh = Refresh(tab.documentId)
-    if (PhoneBrowserPool.current?.personReload(tab) != true) { refresh = null; frame.isRefreshing = false }
+    if (PhoneBrowserPool.current?.let { pool -> pool.asPerson(tab) { pool.reload(tab) } } != true) { refresh = null; frame.isRefreshing = false }
   }
 
   private val density get() = resources.displayMetrics.density
+}
+
+private fun isWeb(url: String) = url.startsWith("https://") || url.startsWith("http://")
+
+/** Where the link under the last touch goes. For an image in a link, the hit itself names the image. */
+internal fun WebView.touchedLink(): String? {
+  val message = Handler(Looper.getMainLooper()).obtainMessage()
+  requestFocusNodeHref(message)
+  return message.data.getString("url")?.takeIf(::isWeb)
 }
 
 /**
