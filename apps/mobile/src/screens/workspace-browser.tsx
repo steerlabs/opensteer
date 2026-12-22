@@ -52,6 +52,8 @@ import {
   StackActions,
   useIsFocused,
   useNavigation,
+  useNavigationState,
+  useRoute,
   type StaticScreenProps,
 } from "@react-navigation/native";
 import {
@@ -156,7 +158,8 @@ import { refusal, useScreenAction } from "../ui/client-feedback.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
 import { ConnectionRouteGate } from "../ui/route-gate.js";
 import { closeTabs, tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
-import { isTabsGrid } from "../navigation-places.js";
+import { browserOrigin, isTabsGrid } from "../navigation-places.js";
+import { browserExit, leaveBrowser } from "../top-level.js";
 import { DeploymentGate } from "./deployment-gate.js";
 import { Screen } from "../ui/screen.js";
 import { useScreenPresence, type PagePresence } from "../ui/page-presence.js";
@@ -184,8 +187,8 @@ export function OpeningTabScreen({ route }: StaticScreenProps<OpeningTabRoute>):
  * so nothing here chooses or swaps what is shown.
  *
  * How the page was reached — from a conversation, from Tabs, from the sidebar
- * — changes only where Back goes, which is the stack's own business, what a
- * new tab or popup carries on, and which tabs its Tabs list starts with. Who is
+ * — changes only where the way out goes, which is read from the stack
+ * (`browserExit`), and which tabs its Tabs list starts with. Who is
  * in the page comes from its occupants alone: its bar speaks for the tab's own
  * agents, never for the conversation it was opened from. Where the room fits
  * two panes, the agent's own Thread sits beside the page; on a phone, opening
@@ -716,24 +719,34 @@ function Focused(
   const latest = useRef({ appThreadId, shownPage });
   latest.current = { appThreadId, shownPage };
 
-  /** Reuse the conversation that opened this page, directly or through its Tabs grid. */
+  const { key } = useRoute();
+  /** Reuse the conversation this page was opened from, directly or through its Tabs grid. */
   const openThread = useCallback(
     (threadId: string) => {
       const state = navigation.getState();
-      const depth = state?.routes[state.index - 1]?.name === "ThreadTabs" ? 2 : 1;
-      const origin = state?.routes[state.index - depth];
-      if (
-        origin?.name === "Thread" &&
-        isRecord(origin.params) &&
-        origin.params["threadId"] === threadId
-      ) {
-        if (depth === 1) navigation.goBack();
-        else navigation.dispatch(StackActions.pop(depth));
-        return;
-      }
-      navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId }));
+      const origin = state && browserOrigin(state, key);
+      navigation.dispatch(
+        origin?.route?.name === "Thread" &&
+          isRecord(origin.route.params) &&
+          origin.route.params["threadId"] === threadId
+          ? StackActions.pop(origin.depth)
+          : StackActions.push("Thread", { deploymentId, threadId }),
+      );
     },
-    [deploymentId, navigation],
+    [deploymentId, key, navigation],
+  );
+  // The way out, one step to the conversation side of the app or back to whatever opened the tab.
+  const exit = useNavigationState((state) => browserExit(state, key));
+  const leave = useMemo(
+    () => ({
+      exit,
+      onPress: () => {
+        const state = navigation.getState();
+        const action = state && leaveBrowser(state, key, deploymentId);
+        if (action) navigation.dispatch(action);
+      },
+    }),
+    [deploymentId, exit, key, navigation],
   );
   const showBeside = useCallback((threadId: string) => setChosen({ kind: "thread", threadId }), []);
   /**
@@ -1218,10 +1231,12 @@ function Focused(
   return (
     <PlaceBarProvider
       action={placeAction}
+      leave={leave}
       onAnswer={onAnswer}
       onShowTabs={onShowTabs}
       tabs={tabsButton}
-      verticalBar={verticalBar}
+      // A web page's own controls stand where the vertical bar's native Back would.
+      verticalBar={verticalBar && viewer.kind !== "page"}
     >
       <PlaceHeader
         agents={agents}

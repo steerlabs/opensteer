@@ -92,6 +92,13 @@ const state = vi.hoisted(() => ({
       canceled?: boolean;
     }) => void;
   },
+  os: "ios" as "android" | "ios",
+  /** What answers Android's Back before the screen's own does. */
+  backHandlers: new Set<() => boolean>(),
+  edgeSwipe: null as null | {
+    readonly enabled?: boolean;
+    readonly onDeactivate: (event: { translationX: number; canceled?: boolean }) => void;
+  },
   safeArea: { bottom: 0, left: 0, right: 0, top: 0 },
   setOptions: vi.fn(),
   setParams: vi.fn(),
@@ -184,7 +191,9 @@ vi.mock("@react-navigation/native", async () => {
     // The page's own stack: a screen over it while it is not drawn.
     useNavigationState: (select: (navigation: object) => unknown) => {
       const routes = [
-        { key: "page", name: "WorkspaceBrowser" },
+        ...(state.routes.some(({ key }) => key === "page")
+          ? state.routes
+          : [{ key: "page", name: "WorkspaceBrowser" }]),
         ...(state.drawn ? [] : [{ key: "over", name: "Thread" }]),
       ];
       return select({ index: routes.length - 1, routes });
@@ -352,7 +361,17 @@ vi.mock("react-native", () => ({
     </div>
   ),
   PanResponder: { create: () => ({ panHandlers: {} }) },
-  Platform: { OS: "ios" },
+  BackHandler: {
+    addEventListener: (_event: string, listener: () => boolean) => {
+      state.backHandlers.add(listener);
+      return { remove: () => state.backHandlers.delete(listener) };
+    },
+  },
+  Platform: {
+    get OS() {
+      return state.os;
+    },
+  },
   Pressable: ({
     accessibilityLabel,
     accessibilityState,
@@ -570,7 +589,9 @@ vi.mock("react-native-gesture-handler", async () => ({
   },
   // The address bar's sideways swipe between tabs.
   usePanGesture: (config: NonNullable<typeof state.swipe>) => {
-    if ("failOffsetY" in config) {
+    // A streamed page's edge swipe starts at its edge alone.
+    if ("hitSlop" in config) state.edgeSwipe = config;
+    else if ("failOffsetY" in config) {
       state.renders.addressCapsule += 1;
       state.swipe = config;
     }
@@ -1027,6 +1048,9 @@ afterEach(() => {
   state.tabsComplete = true;
   state.activate = null;
   state.swipe = null;
+  state.edgeSwipe = null;
+  state.os = "ios";
+  state.backHandlers.clear();
   state.metrics = null;
   state.paneBars = {};
   state.lastChrome = null;
@@ -1466,6 +1490,13 @@ function press(container: HTMLElement, label: string) {
   );
   if (!button) throw new Error(`Missing ${label}`);
   act(() => button.click());
+}
+
+/** Holds a control, as a finger resting on it does. */
+function hold(container: HTMLElement, label: string) {
+  act(() => {
+    element(container, label)!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+  });
 }
 
 /** A browser whose one page holds these occupants, as a Host that names who is in a tab lists them. */
@@ -2647,11 +2678,10 @@ describe("the page's bar", () => {
     state.routes = [
       { name: "Home" },
       { name: "Thread", params: { deploymentId: "deployment-a", threadId: "thread-trip" } },
-      { name: "WorkspaceBrowser", params: { sessionId, tabId: "page-1" } },
+      { key: "page", name: "WorkspaceBrowser", params: { sessionId, tabId: "page-1" } },
     ];
     await choose(opened, { kind: "agent", owner: { kind: "task", threadId: "thread-trip" } });
-    expect(state.goBack).toHaveBeenCalledOnce();
-    expect(state.dispatch).not.toHaveBeenCalled();
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "POP", count: 1 });
   });
 
   it("returns through the task's grid when the chosen agent is the task that opened it", async () => {
@@ -2663,7 +2693,7 @@ describe("the page's bar", () => {
         name: "ThreadTabs",
         params: { deploymentId: "deployment-a", originThreadId: "thread-trip" },
       },
-      { name: "WorkspaceBrowser", params: { sessionId, tabId: "page-1" } },
+      { key: "page", name: "WorkspaceBrowser", params: { sessionId, tabId: "page-1" } },
     ];
     await choose(opened, { kind: "agent", owner: { kind: "task", threadId: "thread-trip" } });
     expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "POP", count: 2 });
@@ -3420,16 +3450,18 @@ describe("a page beside its agent's thread", () => {
   });
 
   it("draws one bar with the way out, on a phone and beside a thread", async () => {
+    state.routes = [
+      { key: "home", name: "Home", params: { deploymentId: "deployment-a" } },
+      { key: "task", name: "Thread", params: { threadId: "thread-parent" } },
+      { key: "page", name: "WorkspaceBrowser" },
+    ];
     const { container, render } = await openPage();
     expect(headerShown()).toBe(false);
-    // The agent pill stands inside a phone's capsule; the way out is its one chevron, page history is in More.
+    // The agent pill stands inside a phone's capsule, and Back is the page's own history.
     expect(askMenu().getAttribute("aria-label")).toBe("Compare hotels, Working here. In this tab");
     expect(menu().textContent).not.toContain("New task");
-    expect(element(container, "Previous page")).toBeNull();
-    press(menu(), "Back");
-    expect(state.goBack).not.toHaveBeenCalled();
-    press(container, "Back");
-    expect(state.goBack).toHaveBeenCalledOnce();
+    press(container, "Current task");
+    expect(state.dispatch).toHaveBeenLastCalledWith({ type: "POP", count: 1 });
 
     state.pair = { height: 1000, width: 744 };
     await render();
@@ -3439,25 +3471,37 @@ describe("a page beside its agent's thread", () => {
       document.querySelector('[data-testid="place-ask-pill"], [data-testid="place-agent-pill"]'),
     ).toBeNull();
     expect(menu().textContent).toContain("New task");
-    press(container, "Back");
-    expect(state.goBack).toHaveBeenCalledTimes(2);
+    press(container, "Current task");
+    expect(state.dispatch).toHaveBeenCalledTimes(2);
+    expect(state.goBack).not.toHaveBeenCalled();
   });
 
-  it("leads with Back alone where the page was opened from inside the app, the sidebar one Back away", async () => {
-    const { container } = await openPage();
-    expect(element(container, "Back")).not.toBeNull();
-    expect(container.querySelector('[aria-label^="Menu"]')).toBeNull();
-    press(container, "Back");
-    expect(state.goBack).toHaveBeenCalledOnce();
+  it("names where the way out goes, and holds the page's leading edge for its own history", async () => {
+    const page = { key: "page", name: "WorkspaceBrowser" };
+    const home = { key: "home", name: "Home", params: { deploymentId: "deployment-a" } };
+    state.routes = [home, page];
+    const { container, render } = await openPage();
+    expect(element(container, "New task")).not.toBeNull();
+    // With nowhere to go back to, Back stands dimmed rather than leaving.
+    expect(element(container, "Back")).toHaveProperty("disabled", true);
+    expect(element(container, "Forward")).toBeNull();
+    state.routes = [home, { key: "settings", name: "SettingsAI" }, page];
+    await render();
+    press(container.querySelector<HTMLElement>('[data-testid="page-toolbar"]')!, "Done");
+    expect(state.dispatch).toHaveBeenLastCalledWith({ type: "POP", count: 1 });
+    const gesture = () =>
+      state.setOptions.mock.calls
+        .map(([value]) => (value as { gestureEnabled?: boolean }).gestureEnabled)
+        .findLast((value) => value !== undefined);
+    expect(gesture()).toBe(false);
+    // A screen that draws no page keeps the plain way back, its swipe included.
+    state.snapshot = withAgents([session("browser-child", "closed")]);
+    await render();
+    expect(gesture()).toBe(true);
+    expect(headerShown()).toBe(true);
   });
 
-  it("leaves Back to the vertical bar with no row over the page, keeping the inline pill in the capsule", async () => {
-    const lastOptions = () =>
-      Object.assign({}, ...state.setOptions.mock.calls.map(([value]) => value as object)) as {
-        readonly headerTitle: () => ReactNode;
-        readonly headerTransparent: boolean;
-        readonly unstable_headerRightItems: () => readonly { readonly label: string }[];
-      };
+  it("puts the page's own controls in place of the vertical bar's native Back, where that bar stands", async () => {
     state.safeArea = { bottom: 34, left: 0, right: 84, top: 0 };
     state.metrics = {
       hasHinge: true,
@@ -3470,21 +3514,17 @@ describe("a page beside its agent's thread", () => {
       width: 466,
     };
     const { container, render } = await openPage();
-    expect(headerShown()).toBe(true);
-    expect(lastOptions().headerTransparent).toBe(true);
-    expect(lastOptions().headerTitle()).toBeNull();
-    expect(lastOptions().unstable_headerRightItems()).toEqual([]);
-    // Back here is the vertical bar's; the page's history stays in its own More, and the pill stays in the capsule.
-    expect(element(container, "Back")).toBeNull();
+    const rail = () => container.querySelector<HTMLElement>('[data-testid="page-rail"]');
+    expect(headerShown()).toBe(false);
+    expect(element(rail()!, "Back")).not.toBeNull();
     expect(askMenu()).not.toBeNull();
-    expect(menu().textContent).toContain("Back");
 
-    // A notch insets both sides, and the page's own bar carries Back again.
+    // A notch insets both sides, and the page's own bar carries them all.
     state.safeArea = { bottom: 21, left: 59, right: 59, top: 0 };
     state.metrics = null;
     await render();
     expect(headerShown()).toBe(false);
-    expect(lastOptions().headerTransparent).toBe(false);
+    expect(rail()).toBeNull();
     expect(element(container, "Back")).not.toBeNull();
     expect(askMenu()).not.toBeNull();
   });
@@ -3837,11 +3877,10 @@ describe("the tab's own agents", () => {
     state.dispatch.mockClear();
     state.routes = [
       { name: "Thread", params: { deploymentId: "deployment-a", threadId: "thread-trip" } },
-      { name: "WorkspaceBrowser", params: { sessionId, tabId: "page-1" } },
+      { key: "page", name: "WorkspaceBrowser", params: { sessionId, tabId: "page-1" } },
     ];
     press(banner(container)!, "Answer");
-    expect(state.goBack).toHaveBeenCalledOnce();
-    expect(state.dispatch).not.toHaveBeenCalled();
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "POP", count: 1 });
   });
 
   /** A browser with three pages: this one, one the conversation uses, and one nobody does. */
@@ -3873,13 +3912,16 @@ describe("the tab's own agents", () => {
     });
   });
 
-  it("keeps Tabs in More on the narrowest phones, so the address keeps its room", async () => {
+  it("keeps Tabs and the way out in the narrowest bar, and who is here in More", async () => {
     state.layout = { height: 568, width: 320 };
     const { container } = await openThree({ threadId: undefined });
-    expect(element(container, "Tabs, 3")).toBeNull();
-    press(menu(), "Tabs");
+    expect(element(container, "Tabs, 3")).not.toBeNull();
+    expect(element(container, "New task")).not.toBeNull();
+    expect(menu().textContent).not.toContain("Tabs");
+    expect(document.querySelector('[data-testid="place-agent-pill"]')).toBeNull();
+    press(menu(), "In this tab");
     expect(state.dispatch).toHaveBeenLastCalledWith({
-      name: "BrowserTabs",
+      name: "PlaceAgents",
       params: { deploymentId: "deployment-a", tabId: "page-1" },
       type: "PUSH",
     });
@@ -4552,37 +4594,41 @@ describe("native page layout and controls", () => {
     });
   });
 
-  // A page's viewer does not say whether history exists, so Back and Forward are always offered.
-  it("offers the page's history in More on a phone, and beside the address where it is wide", async () => {
+  it("goes through the page's history from its bar and its leading edge, never offering a way it lacks", async () => {
     const { container, chosen, send, render } = await open();
-    const item = (label: string) =>
-      [...menu().querySelectorAll("button")].find((button) => button.textContent === label);
-    // A phone's address keeps its room: the page's history is in More, beside Forward.
-    expect(element(container, "Previous page")).toBeNull();
-    expect(item("Back")?.disabled).toBe(false);
-    expect(item("Forward")?.disabled).toBe(false);
-    press(menu(), "Back");
-    press(menu(), "Forward");
-    expect(send.mock.calls).toEqual([
-      [chosen.id, { type: "navigation.back", surfaceId: chosen.pages[0]!.id }],
-      [chosen.id, { type: "navigation.forward", surfaceId: chosen.pages[0]!.id }],
-    ]);
+    const go = (type: string) => [chosen.id, { type, surfaceId: chosen.pages[0]!.id }];
+    const page = (navigation: Partial<BrowserViewerSurface>) => {
+      state.snapshot = snapshot([
+        session(chosen.id, "ready", [{ ...chosen.pages[0]!, navigation } as PageInput]),
+      ]);
+      return render();
+    };
+    // Until its browser says where its history goes, nowhere is offered.
+    expect(element(container, "Back")).toHaveProperty("disabled", true);
+    expect(element(container, "Forward")).toBeNull();
+    expect(state.edgeSwipe?.enabled).toBe(false);
 
-    // Where the page is wide, Back and Forward stand beside the address, as Safari's do on iPad.
-    state.layout = { height: 900, width: 700 };
+    await page({ canGoBack: true, canGoForward: false });
+    expect(element(container, "Forward")).toBeNull();
+    press(container, "Back");
+    act(() => state.edgeSwipe!.onDeactivate({ translationX: 30 }));
+    act(() => state.edgeSwipe!.onDeactivate({ canceled: true, translationX: 200 }));
+    expect(send.mock.calls).toEqual([go("navigation.back")]);
+    act(() => state.edgeSwipe!.onDeactivate({ translationX: 200 }));
+    expect(send.mock.calls).toEqual([go("navigation.back"), go("navigation.back")]);
+
+    await page({ canGoBack: false, canGoForward: true });
+    expect(element(container, "Back")).toHaveProperty("disabled", true);
+    expect(state.edgeSwipe?.enabled).toBe(false);
+    press(container, "Forward");
+    expect(send).toHaveBeenLastCalledWith(...go("navigation.forward"));
+
+    // The narrowest bar gives Forward's room to the address, and More has it.
+    state.layout = { height: 568, width: 320 };
     await render();
-    expect(item("Back")).toBeUndefined();
-    expect(item("Forward")).toBeUndefined();
-    press(container, "Previous page");
-    press(container, "Next page");
-    expect(send.mock.calls.filter(([, command]) => command.type.startsWith("navigation."))).toEqual(
-      [
-        [chosen.id, { type: "navigation.back", surfaceId: chosen.pages[0]!.id }],
-        [chosen.id, { type: "navigation.forward", surfaceId: chosen.pages[0]!.id }],
-        [chosen.id, { type: "navigation.back", surfaceId: chosen.pages[0]!.id }],
-        [chosen.id, { type: "navigation.forward", surfaceId: chosen.pages[0]!.id }],
-      ],
-    );
+    expect(element(container, "Forward")).toBeNull();
+    press(menu(), "Forward");
+    expect(send).toHaveBeenLastCalledWith(...go("navigation.forward"));
   });
 
   it("keeps page hardware focus without a field and hands focus to app controls", async () => {
@@ -5029,7 +5075,7 @@ it("hands the hosted browser the exact address and index from the phone history 
     ],
   });
   await render();
-  press(menu(), "Tab history");
+  hold(container, "Forward");
   press(container, "Later");
   expect(history).toHaveBeenLastCalledWith("one", { index: 9, url: "https://later.test/" });
 });
@@ -5049,6 +5095,7 @@ it("uses absolute history indexes and the failed address for remote pages", asyn
               history: pageHistory,
               navigationError: { kind: "tls", failedUrl: url, code: "CERT_INVALID" },
               canGoBack: true,
+              canGoForward: true,
               navigationFailed: true,
             },
           },
@@ -5066,7 +5113,7 @@ it("uses absolute history indexes and the failed address for remote pages", asyn
     url,
     surfaceId: "page-1",
   });
-  press(menu(), "Tab history");
+  hold(container, "Forward");
   press(container, "Later");
   expect(send).toHaveBeenLastCalledWith("chosen", {
     type: "navigation.goToHistory",
@@ -5331,20 +5378,17 @@ describe("a page this phone draws itself", () => {
     }
     update({ loading: false, pendingUrl: null, progress: null });
     expect(element(container, "Loading page")).toBeNull();
-    press(menu(), "Tab history");
-    press(container, "Earlier");
-    expect(manager.goToHistory).toHaveBeenLastCalledWith("page-1", 7);
-    state.layout = { height: 900, width: 700 };
-    await render();
-    for (const [label, entry, index] of [
-      ["Previous page", "Earlier", 7],
-      ["Next page", "Later", 9],
-    ] as const) {
-      act(() => {
-        element(container, label)!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
-      });
-      press(container, entry);
-      expect(manager.goToHistory).toHaveBeenLastCalledWith("page-1", index);
+    for (const layout of [null, { height: 900, width: 700 }]) {
+      state.layout = layout;
+      await render();
+      for (const [label, entry, index] of [
+        ["Back", "Earlier", 7],
+        ["Forward", "Later", 9],
+      ] as const) {
+        hold(container, label);
+        press(container, entry);
+        expect(manager.goToHistory).toHaveBeenLastCalledWith("page-1", index);
+      }
     }
     expect(manager.goBack).not.toHaveBeenCalled();
     expect(manager.goForward).not.toHaveBeenCalled();
@@ -5521,16 +5565,29 @@ describe("a page this phone draws itself", () => {
     expect(text(container)).toContain("Local page chosen");
     expect(text(container)).toContain("local.example");
     expect(text(container)).not.toContain("listed.example");
-    const forward = [...menu().querySelectorAll("button")].find(
-      (button) => button.textContent === "Forward",
-    );
-    expect(forward?.disabled).toBe(true);
-    await pressAsync(menu(), "Back");
+    expect(element(container, "Forward")).toBeNull();
+    await pressAsync(container, "Back");
     expect(manager.goBack).toHaveBeenCalledExactlyOnceWith("page-1");
     await pressAsync(menu(), "Reload");
     expect(manager.reload).toHaveBeenCalledExactlyOnceWith("page-1");
     // The Host is never asked to carry the page's own controls.
     expect(state.hostClient.sendBrowserCommand).not.toHaveBeenCalled();
+  });
+
+  it("answers Android's Back while its page has somewhere to go back to, then leaves it to the screen", async () => {
+    state.os = "android";
+    const { manager, render, update } = await openLocal();
+    const back = () => [...state.backHandlers].some((handle) => handle());
+    expect(back()).toBe(true);
+    expect(manager.goBack).toHaveBeenCalledExactlyOnceWith("page-1");
+    update({ canGoBack: false });
+    expect(back()).toBe(false);
+    update({ canGoBack: true });
+    expect(back()).toBe(true);
+    // What stands over the page answers first.
+    state.focused = false;
+    await render();
+    expect(back()).toBe(false);
   });
 
   it("never offers Fit to screen: a page on this phone always fills its place", async () => {
@@ -5597,10 +5654,7 @@ describe("a page this phone draws itself", () => {
     });
     expect(text(container)).toContain("Browsing paused while offline");
     expect(container.querySelector('[data-testid="offline-pill"]')).toBeNull();
-    const back = [...menu().querySelectorAll("button")].find(
-      (button) => button.textContent === "Back",
-    );
-    expect(back?.disabled).toBe(true);
+    expect(element(container, "Back")).toHaveProperty("disabled", true);
     update({ offlineStanding: "online", live: true, mount: true });
     state.snapshot = snapshot([session("chosen", "ready", [listedPage])]);
     await render();
@@ -5700,7 +5754,7 @@ describe("a page this phone draws itself", () => {
   });
 
   describe("runs edge to edge, with its bar clear of what the screen reserves", () => {
-    it("keeps native Back on the Duo without painting a strip across the web page", async () => {
+    it("puts the native bar away on the Duo, painting no strip across the web page", async () => {
       state.safeArea = { bottom: 20, left: 0, right: 84, top: 0 };
       state.metrics = {
         hasHinge: true,
@@ -5720,8 +5774,8 @@ describe("a page this phone draws itself", () => {
           ...state.setOptions.mock.calls.map(([value]) => value as object),
         );
 
-      expect(headerShown()).toBe(true);
-      expect(element(container, "Back")).toBeNull();
+      expect(headerShown()).toBe(false);
+      expect(element(container, "Back")).not.toBeNull();
       expect(options()).toMatchObject({
         headerTransparent: true,
         headerStyle: { backgroundColor: "transparent" },
@@ -5780,7 +5834,6 @@ describe("a page this phone draws itself", () => {
         top: 0,
       });
       expect(container.querySelector('[aria-label="Back"]')).not.toBeNull();
-      expect(menu().textContent).not.toContain("Back");
     });
 
     it("iPhone Duo unfolded (local & streamed): sits in the 82pt top band clear of the status cluster", async () => {
@@ -5867,7 +5920,7 @@ describe("a page this phone draws itself", () => {
       });
     });
 
-    it("iPhone Duo cover rail (local & streamed): moves More and Tabs to page-rail, and supports left rail", async () => {
+    it("iPhone Duo cover rail (local & streamed): moves the page's history, the way out and Tabs to page-rail, and supports left rail", async () => {
       state.window = { height: 678, width: 466 };
       state.pair = { height: 678, width: 466 };
       state.safeArea = { bottom: 20, left: 0, right: 84, top: 0 };
@@ -5887,15 +5940,12 @@ describe("a page this phone draws itself", () => {
       const rail = local.container.querySelector<HTMLElement>('[data-testid="page-rail"]')!;
       const toolbar = local.container.querySelector<HTMLElement>('[data-testid="page-toolbar"]')!;
       expect(rail).not.toBeNull();
-      expect(rail.querySelector('[aria-label="More"]')).not.toBeNull();
-      expect(rail.querySelector('[aria-label^="Tabs"]')).not.toBeNull();
-      // More stands before Tabs inside the upright rail capsule.
-      const controls = [...rail.querySelectorAll('[aria-label="More"], [aria-label^="Tabs"]')];
-      expect(controls[0]?.getAttribute("aria-label")).toBe("More");
-      expect(controls[1]?.getAttribute("aria-label")).toMatch(/^Tabs/);
-      // Neither More nor Tabs remains in the bottom toolbar, and local content reserves the 84pt rail.
-      expect(toolbar.querySelector('[aria-label="More"]')).toBeNull();
-      expect(toolbar.querySelector('[aria-label^="Tabs"]')).toBeNull();
+      const labels = (bar: HTMLElement) =>
+        [...bar.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
+      expect(labels(rail)).toEqual(["Back", "New task", "Tabs, 1"]);
+      // Only the address and its own menu stay in the bottom bar, and local content reserves the 84pt rail.
+      expect(toolbar.querySelector('[aria-label="More"]')).not.toBeNull();
+      for (const label of labels(rail)) expect(labels(toolbar)).not.toContain(label);
       expect(JSON.parse(rail.dataset["style"]!)).toHaveProperty("end");
       expect(JSON.parse(rail.dataset["style"]!)).not.toHaveProperty("start");
       const localContent = local.container.querySelector<HTMLElement>(

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { space, touchTarget } from "../theme.js";
-import { countFace, toolbarRoom } from "./toolbar-model.js";
+import { countFace, pageBarRoom, toolbarRoom } from "./toolbar-model.js";
 
 vi.mock("react-native", () => ({ Platform: { OS: "ios", select: () => undefined } }));
 
@@ -24,6 +24,33 @@ describe("a toolbar's room", () => {
   it("never asks for a capsule narrower than a site and its inline pill", () => {
     for (const controls of [2, 3, 4, 5])
       expect(capsule(toolbarRoom(controls), controls)).toBe(4 * touchTarget);
+  });
+});
+
+describe("a page's bar", () => {
+  const bar = (
+    width: number,
+    on: { agents?: boolean; forward?: boolean; fontScale?: number } = {},
+  ) => pageBarRoom({ agents: false, fontScale: 1, forward: false, width, ...on });
+
+  it("gives room to the address first, moving Ask into More beside Forward, and Forward last", () => {
+    expect(bar(375)).toEqual({ forward: false, pill: "words" });
+    expect(bar(375, { forward: true })).toEqual({ forward: true, pill: "none" });
+    expect(bar(440, { forward: true })).toEqual({ forward: true, pill: "words" });
+    expect(bar(320, { forward: true })).toEqual({ forward: false, pill: "none" });
+    expect(bar(375, { fontScale: 3 })).toEqual({ forward: false, pill: "none" });
+  });
+
+  it("keeps the agents' dot where their words would cut the address short", () => {
+    expect(bar(375, { agents: true })).toEqual({ forward: false, pill: "mark" });
+    expect(bar(440, { agents: true })).toEqual({ forward: false, pill: "words" });
+  });
+
+  it("holds everything until it is measured", () => {
+    expect(pageBarRoom({ agents: true, fontScale: 1, forward: true, width: null })).toEqual({
+      forward: true,
+      pill: "words",
+    });
   });
 });
 
