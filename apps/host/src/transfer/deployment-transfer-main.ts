@@ -13,9 +13,11 @@ import {
   DeploymentArchiveNeedsUpdateError,
   adoptDeployment,
   exportDeployment,
+  prepareRestoredDeployment,
 } from "./deployment-transfer.js";
 
 const usage = `Usage, with the Host's own configuration in the environment:
+  deployment-transfer restored
   deployment-transfer export --output <file|-> [--quiesced] [--agent-home <dir>]
   deployment-transfer adopt --input <file|->
       (--data-key-file <file> | --unauthenticated-plain-archive)
@@ -126,6 +128,10 @@ export async function deploymentTransferMain(
   environment: NodeJS.ProcessEnv = process.env,
 ): Promise<number> {
   const [command, ...rest] = argv;
+  if (command === "restored" && rest.length === 0) {
+    await prepareRestoredDeployment(parseHostConfig(environment));
+    return 0;
+  }
   const { values } = parseArgs({
     args: rest,
     options: {

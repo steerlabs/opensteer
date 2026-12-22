@@ -10,12 +10,19 @@ import { createDeviceSessionBindingSignature } from "@opensteer/runner-auth";
 import { sql } from "kysely";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
-import { createDatabase } from "./connection.js";
+import { createDatabase, withDatabaseTransaction } from "./connection.js";
 import {
   completeDeploymentAdoption,
+  holdAfterRestore,
+  settleRestoredWork,
+  resumeAfterRestore,
   deploymentTokenDerivationSalt,
 } from "./deployment-adoption.js";
-import { ensureMainComputerRow } from "./main-computer-store.js";
+import {
+  ensureMainComputerRow,
+  readMainComputer,
+  recordLeaseRenewed,
+} from "./main-computer-store.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { jsonValue, threadPathLinks } from "./store-primitives.js";
@@ -691,5 +698,150 @@ describeStore("adopting a Deployment", (test) => {
     await f.database.updateTable("deployments").set({ tokenDerivationSalt: salt }).execute();
     await adopt(f);
     expect(await deploymentTokenDerivationSalt(f.database)).toBe(salt);
+  });
+});
+
+describeStore("restoring a backup", (test) => {
+  async function restore(f: StoreFixture) {
+    const db = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
+    try {
+      await settleRestoredWork(db, new Date());
+      await withDatabaseTransaction(db, (tx) => holdAfterRestore(tx, new Date()));
+    } finally {
+      await db.destroy();
+    }
+    return (await readMainComputer(f.database))!.restoreId!;
+  }
+  test("holds a queued Run, skips missed schedules and starts at the next regular time", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-queued-change");
+    const queued = await f.enqueueHumanTrigger({
+      requestedBy: task.userId,
+      threadId: task.threadId,
+      content: [{ type: "text", text: "Queued" }],
+      idempotencyKey: "adopt-queued-change",
+    });
+    const created = await f.triggers.create({
+      actorThreadId: null,
+      anchorThreadId: task.threadId,
+      createdBy: task.userId,
+      idempotencyKey: "trigger-adopt-due",
+      name: "Morning",
+      script: { interpreter: null, text: "console.log('ok')" },
+      source: {
+        kind: "schedule",
+        schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
+      },
+    });
+    const archiveCreatedAt = new Date(Date.now() - 60_000);
+    await f.database
+      .updateTable("triggers")
+      .set({ nextFireAt: new Date(archiveCreatedAt.getTime() - 60_000) })
+      .where("id", "=", created.trigger.id)
+      .execute();
+    const now = new Date();
+
+    const old = await restore(f);
+    const salt = await deploymentTokenDerivationSalt(f.database);
+    expect(salt).toBeTruthy();
+    const id = await restore(f);
+    expect(await deploymentTokenDerivationSalt(f.database)).not.toBe(salt);
+    await expect(resumeAfterRestore(f.database, old)).rejects.toThrow(/no longer/);
+    expect((await f.triggers.claimDueSchedules()).occurrences).toHaveLength(0);
+    expect(await f.store.claimCommand(queued.command.id, "held")).toBeNull();
+    expect(
+      await f.database
+        .selectFrom("runs")
+        .select("status")
+        .where("id", "=", queued.run.id)
+        .executeTakeFirst(),
+    ).toEqual({ status: "queued" });
+    await resumeAfterRestore(f.database, id);
+    expect(await readMainComputer(f.database)).toBeUndefined();
+    expect((await f.triggers.claimDueSchedules()).occurrences).toHaveLength(0);
+    const trigger = await f.database
+      .selectFrom("triggers")
+      .select("nextFireAt")
+      .where("id", "=", created.trigger.id)
+      .executeTakeFirstOrThrow();
+    expect(trigger.nextFireAt!.getTime()).toBeGreaterThan(now.getTime());
+    expect((await f.triggers.claimDueSchedules(trigger.nextFireAt!)).occurrences).toHaveLength(1);
+    expect(await f.store.claimCommand(queued.command.id, "resumed")).not.toBeNull();
+  });
+  test("a lease cannot resume work and Resume cannot sign agents or devices back in", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-sign-in-change");
+    await f.enablePersonalRemoteAccess();
+    const connections = new AgentConnectionStore(f.database);
+    const tokenHash = "sha256:agent-change";
+    await connections.createToken({
+      userId: task.userId,
+      connectionId: `mcn_${randomUUID()}`,
+      label: "Script",
+      accessMode: "approval-required",
+      grant: { scope: "everything" },
+      tokenHash,
+    });
+    expect(await connections.authenticate(tokenHash)).not.toBeNull();
+    const personSession = await session(f, task.userId);
+    const device = await ownersDevice(f, task.userId);
+
+    await ensureMainComputerRow(f.database);
+    const renew = () =>
+      recordLeaseRenewed(f.database, {
+        leaseUntil: new Date(Date.now() + 60000),
+        renewedAt: new Date(),
+      });
+    await renew();
+    const id = await restore(f);
+    expect(await renew()).toBeUndefined();
+    expect(await connections.authenticate(tokenHash)).toBeNull();
+    expect(
+      await f.database
+        .selectFrom("authSessions")
+        .select("id")
+        .where("id", "=", personSession)
+        .execute(),
+    ).toHaveLength(0);
+    await resumeAfterRestore(f.database, id);
+    expect((await renew())?.leaseUntil).toBeTruthy();
+    expect(await connections.authenticate(tokenHash)).toBeNull();
+    await expect(f.store.authenticateRunnerConnection(device.descriptor)).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    await device.bind(await session(f, task.userId));
+    await expect(f.store.authenticateRunnerConnection(device.descriptor)).resolves.toBeDefined();
+  });
+  test("does not resend messages or repeat unconfirmed work", async ({ storeFixture: f }) => {
+    const running = await f.startRunFixture("restore-running");
+    const { configured, conversationId } = await f.createChannelDeliveryFixture("adopt-change");
+    const delivery = (status: "pending" | "leased" | "attempt-started" | "retryable-failed") =>
+      f.insertChannelDelivery({ accountId: configured.account.id, conversationId, status });
+    const ids = {
+      pending: await delivery("pending"),
+      leased: await delivery("leased"),
+      started: await delivery("attempt-started"),
+      retrying: await delivery("retryable-failed"),
+    };
+
+    const id = await restore(f);
+    await resumeAfterRestore(f.database, id);
+    const rows = await f.database
+      .selectFrom("bridgeDeliveries")
+      .select(["status", "claimOwner"])
+      .where("id", "in", Object.values(ids))
+      .execute();
+    expect(rows).toEqual(Array(4).fill({ status: "unknown", claimOwner: null }));
+    expect(
+      (
+        await f.database
+          .selectFrom("runs")
+          .select("failure")
+          .where("id", "=", running.run.id)
+          .executeTakeFirstOrThrow()
+      ).failure,
+    ).toMatchObject({ code: runTerminationUnprovenCode });
   });
 });

@@ -1910,6 +1910,14 @@ export function migrationProvider(options?: {
               [providerCatalogV2MigrationName]: { up: applyProviderCatalogV2 },
               [devicePermissionRequestsMigrationName]: { up: applyDevicePermissionRequests },
               [mainComputerStatusFeedMigrationName]: { up: applyMainComputerStatusFeed },
+              "0234_restore_pause": {
+                up: async (db) => {
+                  await sql`alter table main_computer
+                  add column restore_id uuid,
+                  add column restore_standalone boolean not null default false,
+                  add check (restore_id is null or lease_until is null)`.execute(db);
+                },
+              },
             }
           : {}),
       };

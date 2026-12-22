@@ -23,7 +23,7 @@ import { commitPersonalMutation, repairPersonalStateInMigration } from "./person
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { revokeRunner } from "./runner-store.js";
 import type { DatabaseSchema } from "./schema.js";
-import { jsonValue, type ChannelLinks } from "./store-primitives.js";
+import { jsonValue, threadPathLinks, type ChannelLinks } from "./store-primitives.js";
 import { resumedScheduleFireAt, skippedMemoryAfterMove } from "./trigger-store.js";
 
 /**
@@ -395,6 +395,225 @@ async function adoptedDeployment(
   return deployment;
 }
 
+/** Under the offline authority lease, as at adoption. Finalizing each Run needs
+ * its own transaction in lock order. The restored volumes stay unpublished until
+ * this and the final access reset have both succeeded. Each step can repeat. */
+export async function settleRestoredWork(
+  database: Kysely<DatabaseSchema>,
+  now: Date,
+): Promise<void> {
+  const step = settlementStep(database);
+  const message = "Opensteer was restored from a backup. The outcome is unknown.";
+  await settleInFlightWork(
+    database,
+    step,
+    { links: threadPathLinks, message, liveOperationIds: new Set() },
+    now,
+  );
+  // Include any new notices from settlement, as well as deliveries released by it.
+  await step(async (tx) => {
+    await tx
+      .selectFrom("bridgeDeliveries")
+      .select("id")
+      .where("status", "in", ["pending", "retryable-failed"])
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
+    await tx
+      .updateTable("bridgeDeliveries")
+      .set({ status: "unknown", lastError: message, updatedAt: now })
+      .where("status", "in", ["pending", "retryable-failed"])
+      .execute();
+  });
+}
+
+/**
+ * Offline, with the Host authority lease. Unlike a sealed move, even a message still
+ * waiting in this copy could have been sent since the backup. Never send it again.
+ * A fresh identifier also fences a delayed Resume from a previous restore.
+ */
+export async function holdAfterRestore(
+  tx: Transaction<DatabaseSchema>,
+  now: Date,
+  installFence?: (transaction: Transaction<DatabaseSchema>) => Promise<void>,
+): Promise<void> {
+  await repairPersonalStateInMigration(tx, async () => {
+    const main = await tx.selectFrom("mainComputer").selectAll().executeTakeFirst();
+    if (
+      main?.sealedAt ||
+      main?.supersededEpoch ||
+      main?.pendingCompletionTransferId ||
+      main?.change
+    )
+      throw new Error(
+        "This backup belongs to a Home in a move. Resolve the move before restoring.",
+      );
+    const hold = {
+      restoreId: sql<string>`gen_random_uuid()`,
+      pausedAt: now,
+      leaseUntil: null,
+      updatedAt: now,
+    };
+    if (main) await tx.updateTable("mainComputer").set(hold).execute();
+    else
+      await tx
+        .insertInto("mainComputer")
+        .values({ ...hold, singletonKey: "primary", change: null, restoreStandalone: true })
+        .execute();
+    await tx
+      .updateTable("clientSyncState")
+      .set({ epoch: sql<string>`gen_random_uuid()` })
+      .execute();
+    // Lock each set in primary key order before the bulk write or delete.
+    await tx
+      .selectFrom("agentConnections")
+      .select("id")
+      .where("principalKind", "=", "mcp")
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
+    await tx
+      .updateTable("agentConnections")
+      .set({ revokedAt: now })
+      .where("principalKind", "=", "mcp")
+      .where("revokedAt", "is", null)
+      .execute();
+    await tx
+      .selectFrom("agentConnectionTokens")
+      .select("tokenHash")
+      .orderBy("tokenHash")
+      // FOR UPDATE: Delete these restored sign-in records.
+      .forUpdate()
+      .execute();
+    await tx.deleteFrom("agentConnectionTokens").execute();
+    await tx.selectFrom("runnerEnrollments").select("id").orderBy("id").forNoKeyUpdate().execute();
+    await tx
+      .updateTable("runnerEnrollments")
+      .set({ expiresAt: now })
+      .where("createdBy", "is not", null)
+      .where("expiresAt", ">", now)
+      .where("consumedAt", "is", null)
+      .execute();
+    await tx.selectFrom("runners").select("id").orderBy("id").forNoKeyUpdate().execute();
+    await tx
+      .updateTable("runners")
+      .set({ signInRequiredAt: now })
+      // Main and built-in service Runners are the Home itself. A managed
+      // attachment can also be deployment-owned but belong to a person.
+      .where("kind", "!=", "main")
+      .where((eb) =>
+        eb.or([
+          eb("ownerKind", "=", "user"),
+          eb("ownerUserId", "is not", null),
+          eb(
+            "id",
+            "in",
+            tx
+              .selectFrom("runnerEnrollments")
+              .select("runnerId")
+              .where("createdBy", "is not", null)
+              .where("runnerId", "is not", null),
+          ),
+        ]),
+      )
+      .where("revokedAt", "is", null)
+      .execute();
+    // FOR UPDATE: Delete these restored sign-in records.
+    await tx.selectFrom("authVerifications").select("id").orderBy("id").forUpdate().execute();
+    await tx.deleteFrom("authVerifications").execute();
+    await tx
+      .selectFrom("browserSourcePairings")
+      .select("codeHash")
+      .orderBy("codeHash")
+      // FOR UPDATE: Delete these restored sign-in records.
+      .forUpdate()
+      .execute();
+    await tx.deleteFrom("browserSourcePairings").execute();
+    await tx.selectFrom("browserSources").select("id").orderBy("id").forNoKeyUpdate().execute();
+    await tx
+      .updateTable("browserSources")
+      .set({ revokedAt: now, updatedAt: now, generation: sql<number>`generation+1` })
+      .where("revokedAt", "is", null)
+      .execute();
+    // A command retried from a point after the backup must never reissue the
+    // bearer it produced there, even with the same idempotency key.
+    await tx
+      .updateTable("deployments")
+      .set({ tokenDerivationSalt: sql<string>`gen_random_uuid()::text` })
+      .where("singletonKey", "=", "primary")
+      .executeTakeFirstOrThrow();
+    // FOR UPDATE: Delete these restored sign-in records.
+    await tx.selectFrom("hostOAuthAccessTokens").select("id").orderBy("id").forUpdate().execute();
+    await tx.deleteFrom("hostOAuthAccessTokens").execute();
+    // FOR UPDATE: Delete these restored sign-in records.
+    await tx.selectFrom("hostOAuthRefreshTokens").select("id").orderBy("id").forUpdate().execute();
+    await tx.deleteFrom("hostOAuthRefreshTokens").execute();
+    // FOR UPDATE: Delete these restored sign-in records.
+    await tx.selectFrom("hostOAuthConsents").select("id").orderBy("id").forUpdate().execute();
+    await tx.deleteFrom("hostOAuthConsents").execute();
+    await tx.selectFrom("bridgeLinkCodes").select("id").orderBy("id").forNoKeyUpdate().execute();
+    await tx
+      .updateTable("bridgeLinkCodes")
+      .set({ expiresAt: now })
+      .where("expiresAt", ">", now)
+      .where("consumedAt", "is", null)
+      .execute();
+    await tx.selectFrom("ownerEnrollments").select("id").orderBy("id").forNoKeyUpdate().execute();
+    await tx
+      .updateTable("ownerEnrollments")
+      .set({ expiresAt: now })
+      .where("expiresAt", ">", now)
+      .where("consumedAt", "is", null)
+      .execute();
+    await tx
+      .selectFrom("personalAccountLinkKeys")
+      .select("challengeId")
+      .orderBy("challengeId")
+      // FOR UPDATE: Delete these restored sign-in records.
+      .forUpdate()
+      .execute();
+    await tx.deleteFrom("personalAccountLinkKeys").execute();
+    // A managed restore replaces the Account link here, in lock order and
+    // in the same commit as the pause and the invalidation of old sessions.
+    await installFence?.(tx);
+    // FOR UPDATE: Delete these restored sign-in records.
+    await tx.selectFrom("authSessions").select("id").orderBy("id").forUpdate().execute();
+    await tx.deleteFrom("authSessions").execute();
+  });
+}
+
+/** The owner releases only the pause they saw. An Account lease must still be earned. */
+export async function resumeAfterRestore(
+  database: Kysely<DatabaseSchema>,
+  restoreId: string,
+): Promise<void> {
+  await commitPersonalMutation(database, async (tx, mutation) => {
+    const row = await tx
+      .selectFrom("mainComputer")
+      .selectAll()
+      .where("restoreId", "=", restoreId)
+      // FOR UPDATE: Resume deletes the temporary standalone row.
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "This restore is no longer waiting for confirmation.",
+      });
+    const now = new Date();
+    await skipMissedSchedules((work) => work(tx), undefined, now);
+    if (row.restoreStandalone)
+      await tx.deleteFrom("mainComputer").where("restoreId", "=", restoreId).execute();
+    else
+      await tx
+        .updateTable("mainComputer")
+        .set({ restoreId: null, updatedAt: now })
+        .where("restoreId", "=", restoreId)
+        .execute();
+    mutation.resetScope("shell");
+  });
+}
+
 /** One settlement step: its own transaction, under the Personal mutation fence. */
 function settlementStep(database: Kysely<DatabaseSchema>) {
   return <Result>(work: (transaction: Transaction<DatabaseSchema>) => Promise<Result>) =>
@@ -566,7 +785,7 @@ async function settleInFlightWork(
 
   // Messages to chats, before anything below writes new ones. At a seal too: a send whose runtime
   // never answered the seal's drain may have left, and none is sent again by the next computer.
-  await step((transaction) => settleChatDeliveries(transaction, now));
+  await step((transaction) => settleChatDeliveries(transaction, now, movedMessage));
 
   const occurrencesCanceled = await settleUnsentMemoryAtMove(
     database,
@@ -712,7 +931,11 @@ async function settleInFlightWork(
  * again: one whose attempt had started. One only leased was never started (the lease comes
  * first) and goes back to be sent here.
  */
-async function settleChatDeliveries(transaction: Transaction<DatabaseSchema>, now: Date) {
+async function settleChatDeliveries(
+  transaction: Transaction<DatabaseSchema>,
+  now: Date,
+  message: string,
+) {
   const rows = await transaction
     .selectFrom("bridgeDeliveries")
     .select("id")
@@ -724,7 +947,7 @@ async function settleChatDeliveries(transaction: Transaction<DatabaseSchema>, no
   const unclaimed = { claimExpiresAt: null, claimOwner: null, claimTokenHash: null };
   await transaction
     .updateTable("bridgeDeliveries")
-    .set({ ...unclaimed, lastError: movedMessage, status: "unknown", updatedAt: now })
+    .set({ ...unclaimed, lastError: message, status: "unknown", updatedAt: now })
     .where("status", "=", "attempt-started")
     .execute();
   await transaction
@@ -780,11 +1003,11 @@ async function retireDeploymentServices(
  */
 async function skipMissedSchedules(
   step: ReturnType<typeof settlementStep>,
-  input: DeploymentAdoptionInput,
+  input: Pick<DeploymentAdoptionInput, "archiveCreatedAt"> | undefined,
   now: Date,
 ): Promise<TriggerId[]> {
   const skipped: TriggerId[] = [];
-  const since = input.archiveCreatedAt;
+  const since = input?.archiveCreatedAt ?? now;
   const due = await step((transaction) =>
     transaction
       .selectFrom("triggers")
@@ -792,7 +1015,7 @@ async function skipMissedSchedules(
       .select(["triggers.id", "triggers.nextFireAt", "triggerRevisions.source"])
       .where("triggers.kind", "=", "schedule")
       .where("triggers.status", "=", "active")
-      .where("triggers.nextFireAt", "<", since)
+      .where("triggers.nextFireAt", input ? "<" : "<=", since)
       .orderBy("triggers.id")
       .execute(),
   );
@@ -808,8 +1031,10 @@ async function skipMissedSchedules(
         .execute();
       const then = next ? `it runs next at ${next.toISOString()}` : "it has no later run";
       await recordAutomationFailure(transaction, {
-        detail: `Opensteer moved to another computer from a copy made ${since.toISOString()}. The run due at ${trigger.nextFireAt!.toISOString()}, before the move, was skipped, not caught up; ${then}.`,
-        reason: "skipped-after-move",
+        detail: !input
+          ? `Opensteer was restored from a backup. The run due at ${trigger.nextFireAt!.toISOString()} was skipped. ${then}.`
+          : `Opensteer moved to another computer from a copy made ${since.toISOString()}. The run due at ${trigger.nextFireAt!.toISOString()}, before the move, was skipped, not caught up; ${then}.`,
+        reason: input ? "skipped-after-move" : "skipped-after-restore",
         triggerId: trigger.id,
       });
     });
@@ -1031,7 +1256,7 @@ export async function deploymentPredecessorVerificationKeys(
   return rows.flatMap((row) => row.verificationKeys);
 }
 
-/** Salt mixed into deterministic MCP token derivation; only an earlier release's restore set it. */
+/** Salt mixed into deterministic MCP token derivation; changed only on a restore. */
 export async function deploymentTokenDerivationSalt(
   database: Kysely<DatabaseSchema>,
 ): Promise<string | null> {
