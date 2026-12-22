@@ -1005,12 +1005,7 @@ async function browserJourney(
   api,
   cookie,
   ca,
-  {
-    url = publicPage.url,
-    title = publicPage.title,
-    expectedFailure = false,
-    profileId,
-  } = {},
+  { url = publicPage.url, title = publicPage.title, expectedFailure = false, profileId } = {},
 ) {
   const { tab } = await dispatch(api, cookie, {
     type: "tab.open",
