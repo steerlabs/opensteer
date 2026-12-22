@@ -17,6 +17,12 @@ let failed = false;
 let reconcileEnrollment: (() => void) | undefined;
 let detachHost: (() => void) | null = null;
 
+export function clearPhoneBrowser(deploymentId: string) {
+  if (deploymentId !== enrolledDeployment) return;
+  signedOutDeployment = deploymentId;
+  reconcileEnrollment?.();
+}
+
 /** Keep sync alive across route changes, scoped to the enrolled deployment and reader. */
 export function attachPhoneBrowserHost(
   host: { deploymentId: string; hostClient: HostClient } | null,
@@ -32,8 +38,7 @@ export function attachPhoneBrowserHost(
     // Session expiry clears the snapshot's deployment along with the viewer.
     if (snapshot.deploymentId === deploymentId || snapshot.deploymentId === null) {
       if (snapshot.session === "authentication-required" && signedOutDeployment !== deploymentId) {
-        signedOutDeployment = deploymentId;
-        reconcileEnrollment?.();
+        clearPhoneBrowser(deploymentId);
       } else if (
         snapshot.deploymentId === deploymentId &&
         snapshot.session === "authenticated" &&
@@ -43,10 +48,7 @@ export function attachPhoneBrowserHost(
         const before = readers.get(deploymentId) ?? id;
         readers.set(deploymentId, id);
         // The pages are not the next person's: as at a sign-out, their browser starts with none.
-        if (before !== id && deploymentId === enrolledDeployment) {
-          signedOutDeployment = deploymentId;
-          reconcileEnrollment?.();
-        }
+        if (before !== id) clearPhoneBrowser(deploymentId);
         if (signedOutDeployment === deploymentId) {
           signedOutDeployment = null;
           reconcileEnrollment?.();

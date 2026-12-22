@@ -221,6 +221,7 @@ async function dispatchWithin(
 }
 
 export interface MobileClientOptions {
+  readonly clearPhoneBrowser?: (id: DeploymentId) => void;
   readonly afterMessageSent?: () => void;
   readonly forgetMessageFiles?: (
     scope: { readonly deploymentId: string; readonly userId: string; readonly threadId: string },
@@ -425,9 +426,11 @@ export class MobileClient {
     storageFailure: null,
   };
 
+  readonly #clearPhoneBrowser: MobileClientOptions["clearPhoneBrowser"];
   readonly #afterMessageSent: MobileClientOptions["afterMessageSent"];
   readonly #forgetMessageFiles: MobileClientOptions["forgetMessageFiles"];
   constructor(options: MobileClientOptions) {
+    this.#clearPhoneBrowser = options.clearPhoneBrowser;
     this.#afterMessageSent = options.afterMessageSent;
     this.#forgetMessageFiles = options.forgetMessageFiles;
     this.portalOrigin = options.portalOrigin ?? null;
@@ -2446,7 +2449,8 @@ export class MobileClient {
   async #signOutNow(id: DeploymentId, options = { revoke: true, removed: false }): Promise<void> {
     const connection = this.#requireConnection(id, await this.catalog.load());
     try {
-      if (usesHostNativeOAuth(connection)) await this.oauth.signOutHost(connection);
+      if (usesHostNativeOAuth(connection))
+        await this.oauth.signOutHost(connection, { removed: options.removed });
       else {
         if (options.revoke) await this.#revokePersonalSession(connection, options.removed);
         await this.sessions.clear(id);
@@ -2634,6 +2638,7 @@ export class MobileClient {
       this.#state = { ...this.#state, selection: { ...this.#state.selection, hostClient: null } };
       for (const listener of this.#listeners) listener();
     }
+    this.#clearPhoneBrowser?.(id);
     await this.#denials?.invalidate(id);
   }
 

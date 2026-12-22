@@ -837,6 +837,33 @@ describe("NativeOAuthManager", () => {
     expect(fixture.exchanges).toHaveLength(0);
   });
 
+  it.each([false, true])(
+    "only a removed phone finishes after clearing while revoke waits (removed %s)",
+    async (removed) => {
+      const gate = deferred<void>();
+      const f = await managerFixture({ revokeGate: gate.promise, revokeFailure: true });
+      await f.manager.initialize();
+      await f.manager.beginHostSignIn(f.connection);
+      await f.manager.handleCallback(
+        callbackUrl("host", new URL(f.opened[0]!).searchParams.get("state")!, "host-code"),
+      );
+      let done = false;
+      const signingOut = f.manager.signOutHost(f.connection, { removed }).then((result) => {
+        done = true;
+        return result;
+      });
+      try {
+        await vi.waitFor(() => expect(f.revocations).toHaveLength(1));
+        expect((await f.store.load()).hosts).toHaveLength(0);
+        expect(done).toBe(removed);
+      } finally {
+        gate.resolve();
+      }
+      const state = await signingOut;
+      expect(Boolean(state.detail)).toBe(!removed);
+    },
+  );
+
   it("serializes refresh, rotates the protected token, and clears Host OAuth on logout", async () => {
     const fixture = await managerFixture({ tokenLifetimeSeconds: 61 });
     await fixture.manager.initialize();

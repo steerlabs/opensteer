@@ -94,6 +94,18 @@ test("keeps the initializing and initialized manager across interruption and bac
   expect(state.dispose).not.toHaveBeenCalled();
 });
 
+test("ends pages on private state loss but keeps them across detach", async () => {
+  const { startPhoneBrowserRuntime, attachPhoneBrowserHost, clearPhoneBrowser } =
+    await import("./runtime.js");
+  startPhoneBrowserRuntime(platformFixture().platform);
+  await vi.waitFor(() => expect(state.initialize).toHaveBeenCalledOnce());
+  attachPhoneBrowserHost(null);
+  clearPhoneBrowser("other");
+  expect(state.dispose).not.toHaveBeenCalled();
+  clearPhoneBrowser("deployment");
+  expect(state.dispose).toHaveBeenCalledOnce();
+});
+
 test.each(["deployment", null])(
   "sign-out disposes the enrolled browser with snapshot deployment %s",
   async (deploymentId) => {

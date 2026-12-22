@@ -116,7 +116,11 @@ import { IphoneAppsController } from "./iphone-apps/controller.js";
 import { createPhoneSetupFile } from "./phone-setup/setup-file.js";
 import { createRemovedFile } from "./iphone-apps/removed-file.js";
 import { networkLeaveDelivery } from "./platform/phone-leave.js";
-import { attachPhoneBrowserHost, startPhoneBrowserRuntime } from "./phone-browser/runtime.js";
+import {
+  attachPhoneBrowserHost,
+  clearPhoneBrowser,
+  startPhoneBrowserRuntime,
+} from "./phone-browser/runtime.js";
 import { createIphoneBrowserPlatform } from "./phone-browser/iphone-platform.js";
 import { createAndroidBrowserPlatform } from "./phone-browser/android-platform.js";
 import { androidPhoneBridge, enrollAndroidPhone } from "./platform/phone-connection.js";
@@ -217,7 +221,7 @@ function mobileClient(): MobileRoot {
     root,
     // Android's Directory.list turns a failed listFiles() into an empty array.
     // The native async listing rejects, so unreadable denials stay closed.
-    listRoot: () => readDirectoryAsync(root),
+    listDirectory: readDirectoryAsync,
     directory: (uri) => new Directory(uri),
     file: (uri) => new File(uri),
     // The adapter only ever moves onto a path it has just freed, which is the
@@ -327,6 +331,13 @@ function mobileClient(): MobileRoot {
   const checkpointFiles = excludedRoot
     ? createDocumentPrivateFilesystem({
         root: excludedRoot,
+        listDirectory: (uri) => {
+          // Android reports a missing folder and a refused read identically. Ensure the
+          // current folder exists, then let a refused listing fail the read or clear.
+          if (platform === "android" && uri.endsWith(`/personal-stream-v${personalCacheFormat}`))
+            new Directory(uri).create({ intermediates: true, idempotent: true });
+          return readDirectoryAsync(uri);
+        },
         directory: (uri) => new Directory(uri),
         file: (uri) => new File(uri),
         replace: (source, target) => new File(source).moveSync(new File(target)),
@@ -358,6 +369,7 @@ function mobileClient(): MobileRoot {
       )
     : null;
   const client: MobileClient = new MobileClient({
+    clearPhoneBrowser,
     afterMessageSent: () => {
       void notifications.registration.sync();
     },

@@ -18,14 +18,12 @@ export interface DocumentDirectory {
   readonly exists: boolean;
   readonly uri: string;
   create(options?: { readonly idempotent?: boolean; readonly intermediates?: boolean }): void;
-  list(): readonly unknown[];
 }
 
 export interface DocumentFilesystem {
   /** The application's private storage root, as a `file://` URI. */
   readonly root: string;
-  /** A listing of the always-present app root that rejects on I/O errors. */
-  listRoot?(): Promise<readonly string[]>;
+  listDirectory(uri: string): Promise<readonly string[]>;
   directory(uri: string): DocumentDirectory;
   file(uri: string): DocumentFile;
   /**
@@ -202,24 +200,13 @@ export function createDocumentPrivateFilesystem(
     },
 
     async listFiles(path): Promise<readonly string[]> {
-      if (path === root && filesystem.listRoot) return filesystem.listRoot();
-      const directory = filesystem.directory(within(path));
-      let listed: readonly unknown[];
+      if (path === root) return filesystem.listDirectory(root);
       try {
-        listed = directory.list();
+        return await filesystem.listDirectory(within(path));
       } catch (error) {
         if (isMissingDocument(error)) return [];
         throw error;
       }
-      // A directory entry can list; a file cannot. Names come from the entry's own URI.
-      return listed.flatMap((entry) => {
-        if (!entry || typeof entry !== "object" || typeof Reflect.get(entry, "list") === "function")
-          return [];
-        const uri = Reflect.get(entry, "uri");
-        if (typeof uri !== "string") return [];
-        const name = uri.replace(/\/+$/u, "").split("/").pop();
-        return name ? [decodeURIComponent(name)] : [];
-      });
     },
 
     async fileExists(path): Promise<boolean> {
