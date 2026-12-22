@@ -50,14 +50,8 @@ async function request(
 }
 
 const dryRunResponse = object({
-  status: object({ errorResult: json().optional() }).optional(),
-  statistics: object({
-    totalBytesProcessed: string().optional(),
-    query: object({
-      statementType: string().optional(),
-      totalBytesProcessed: string().optional(),
-    }).optional(),
-  }).optional(),
+  statementType: string().optional(),
+  totalBytesProcessed: string().optional(),
 });
 
 const provider = defineProvider({
@@ -68,10 +62,9 @@ const provider = defineProvider({
       managedProvider: "google-bigquery-rest",
       authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
       tokenUrl: "https://oauth2.googleapis.com/token",
-      revocationUrl: "https://oauth2.googleapis.com/revoke",
       tokenEndpointAuthMethod: "client_secret_post",
-      // jobs.insert requires this scope even for dry runs.
-      scopes: ["https://www.googleapis.com/auth/bigquery"],
+      // Covers jobs.query, dry runs included. jobs.insert would need the full BigQuery scope.
+      scopes: ["https://www.googleapis.com/auth/bigquery.readonly"],
       authorizationParams: {
         access_type: "offline",
         prompt: "consent",
@@ -228,34 +221,21 @@ export default defineApp(
               if (location !== undefined && !/^[A-Za-z0-9-]{1,64}$/u.test(location))
                 throw new Error("Provide a valid BigQuery location.");
 
-              const project = projectPath(projectId);
-              const path = `${project}/queries`;
-              const queryConfig = {
+              const path = `${projectPath(projectId)}/queries`;
+              const body = {
                 query: input.query,
                 useLegacySql: false,
                 maximumBytesBilled: String(maximumBytesBilled),
-              };
-              const body = {
-                ...queryConfig,
                 maxResults: rowLimit(maxResults),
                 timeoutMs: 5_000,
                 ...(location === undefined ? {} : { location }),
               };
-              const { statistics, status } = await decodeJson(
-                await fetchBigQuery(ctx, token, `${project}/jobs`, {
-                  configuration: { query: queryConfig, dryRun: true },
-                  ...(location === undefined
-                    ? {}
-                    : { jobReference: { projectId, jobId: crypto.randomUUID(), location } }),
-                }),
+              const { statementType, totalBytesProcessed } = await decodeJson(
+                await fetchBigQuery(ctx, token, path, { ...body, dryRun: true }),
                 dryRunResponse,
               );
-              if (status?.errorResult !== undefined)
-                throw new Error("BigQuery could not complete the dry run.");
-              if (statistics?.query?.statementType !== "SELECT")
+              if (statementType !== "SELECT")
                 throw new Error("BigQuery did not verify that the query is a SELECT.");
-              const totalBytesProcessed =
-                statistics.query.totalBytesProcessed ?? statistics.totalBytesProcessed;
               if (totalBytesProcessed === undefined || !/^\d{1,19}$/u.test(totalBytesProcessed))
                 throw new Error("BigQuery did not return a valid byte estimate for the query.");
               if (BigInt(totalBytesProcessed) > BigInt(maximumBytesBilled))

@@ -109,13 +109,6 @@
       "scopeAliases": {
         "email": ["https://www.googleapis.com/auth/userinfo.email"],
         "profile": ["https://www.googleapis.com/auth/userinfo.profile"]
-      },
-      "revocation": {
-        "url": "https://oauth2.googleapis.com/revoke",
-        "method": "post-form",
-        "clientAuth": "none",
-        "tokenField": "token",
-        "tokenSource": "refresh-token-preferred"
       }
     },
     "placement": {

@@ -14,7 +14,6 @@ const calendarScope = "https://www.googleapis.com/auth/calendar.events";
 const legacyScope = "https://www.googleapis.com/auth/calendar";
 const calendarHost = "calendarmcp.googleapis.com";
 const tokenUrl = "https://oauth2.googleapis.com/token";
-const revocationUrl = "https://oauth2.googleapis.com/revoke";
 
 function template(name: string) {
   return JSON.parse(
@@ -190,11 +189,27 @@ describe("hosted Google Workspace MCP metadata", () => {
   );
 });
 
+// Google revokes every grant the person gave the project, so revoking for one removed account would
+// also disconnect their other connectors and Homes.
+describe.each([...applications, ...rollout])("hosted $provider revocation", (app) => {
+  it("is neither advertised to Homes nor sent to Google", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const scenario = providerScenario(app, fetch, [app.allowedScopes[0]!]);
+    expect(scenario.broker.metadata().pluginProviders[app.provider]).not.toHaveProperty(
+      "revocationUrl",
+    );
+    await expect(
+      scenario.broker.revoke(scenario.authority, scenario.revocationRequest()),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe("hosted BigQuery REST OAuth", () => {
   const app = rollout.find(({ provider }) => provider === "google-bigquery-rest")!;
 
-  it("authorizes the BigQuery scope required for query jobs", async () => {
-    const requestedScope = "https://www.googleapis.com/auth/bigquery";
+  it("authorizes read-only access", async () => {
+    const requestedScope = "https://www.googleapis.com/auth/bigquery.readonly";
     const scenario = providerScenario(app, vi.fn(), [requestedScope]);
     const { url } = await scenario.begin();
     expect(Object.fromEntries(url.searchParams)).toMatchObject({
@@ -204,10 +219,8 @@ describe("hosted BigQuery REST OAuth", () => {
     });
   });
 
-  it("rejects the unused BigQuery read scope", async () => {
-    const scenario = providerScenario(app, vi.fn(), [
-      "https://www.googleapis.com/auth/bigquery.readonly",
-    ]);
+  it("rejects the full BigQuery scope", async () => {
+    const scenario = providerScenario(app, vi.fn(), ["https://www.googleapis.com/auth/bigquery"]);
     await expect(scenario.begin()).rejects.toMatchObject({ code: "forbidden" });
   });
 });
@@ -357,7 +370,6 @@ describe("hosted Google Calendar MCP OAuth", () => {
       revision: 1,
       authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
       tokenUrl,
-      revocationUrl,
       allowedScopes: [calendarScope],
       scopeSeparator: " ",
       placement: { hosts: [calendarHost] },
@@ -451,7 +463,19 @@ describe("hosted Google Calendar MCP OAuth", () => {
     { clientId: legacy.clientId },
     { clientSecret: legacy.clientSecret },
     { allowedScopes: [calendarScope, legacyScope] },
-  ])("rejects a broadened or shared client registration (%j)", (change) => {
+    {
+      oauth: {
+        ...calendar.oauth,
+        revocation: {
+          url: "https://oauth2.googleapis.com/revoke",
+          method: "post-form",
+          clientAuth: "none",
+          tokenField: "token",
+          tokenSource: "refresh-token-preferred",
+        },
+      },
+    },
+  ])("rejects a revoking, broadened or shared client registration (%j)", (change) => {
     expect(
       HostedOAuthProviderRegistrySchema.safeParse([{ ...calendar, ...change }, legacy]).success,
     ).toBe(false);
@@ -481,27 +505,5 @@ describe("hosted Google Calendar MCP OAuth", () => {
       expect.anything(),
     );
     expect(scenario.store.sealAttempt).not.toHaveBeenCalled();
-  });
-
-  it("revokes with a form POST containing only the refresh token", async () => {
-    const calls: Request[] = [];
-    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
-      calls.push(new Request(input, init));
-      return new Response(null, { status: 200 });
-    });
-    const scenario = providerScenario(calendar, fetch, [calendarScope], [legacy]);
-    const revoke = scenario.revocationRequest();
-    expect(await scenario.broker.revoke(scenario.authority, revoke)).toEqual({
-      revoked: true,
-      transactionId: revoke.transactionId,
-    });
-    expect(calls).toHaveLength(1);
-    const request = calls[0]!;
-    expect(request).toMatchObject({ url: revocationUrl, method: "POST" });
-    expect(request.headers.get("content-type")).toContain("application/x-www-form-urlencoded");
-    expect(request.headers.has("authorization")).toBe(false);
-    expect(Object.fromEntries(new URLSearchParams(await request.text()))).toEqual({
-      token: "rotated-refresh",
-    });
   });
 });

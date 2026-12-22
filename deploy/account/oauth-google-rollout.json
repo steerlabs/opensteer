@@ -11,13 +11,6 @@
       "access_type": "offline",
       "prompt": "consent",
       "include_granted_scopes": "false"
-    },
-    "revocation": {
-      "url": "https://oauth2.googleapis.com/revoke",
-      "method": "post-form",
-      "clientAuth": "none",
-      "tokenField": "token",
-      "tokenSource": "refresh-token-preferred"
     }
   },
   "groups": {
@@ -99,7 +92,7 @@
       {
         "provider": "google-bigquery-rest",
         "revision": 1,
-        "allowedScopes": ["https://www.googleapis.com/auth/bigquery"],
+        "allowedScopes": ["https://www.googleapis.com/auth/bigquery.readonly"],
         "placement": {
           "hosts": ["bigquery.googleapis.com"]
         }

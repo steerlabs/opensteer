@@ -112,8 +112,7 @@ const googleProviderPolicies = new Map<
     {
       tier: "apps-rest",
       hosts: ["bigquery.googleapis.com"],
-      // jobs.insert requires the full BigQuery scope even for dry runs.
-      scopes: ["bigquery"],
+      scopes: ["bigquery.readonly"],
     },
   ],
   [
@@ -274,15 +273,13 @@ function validateProvider(
           config.scopeAliases !== undefined ||
           application.placement?.header !== undefined ||
           application.placement?.scheme !== undefined)) ||
-      config.revocation?.url !== "https://oauth2.googleapis.com/revoke" ||
-      config.revocation.method !== "post-form" ||
-      config.revocation.clientAuth !== "none" ||
-      config.revocation.tokenField !== "token" ||
-      config.revocation.tokenSource !== "refresh-token-preferred"
+      // Google revokes everything the person granted the project at once, so revoking for one
+      // removed account would also disconnect their other connectors and Homes.
+      config.revocation !== undefined
     ) {
       context.addIssue({
         code: "custom",
-        message: `${application.provider} requires Google's dedicated code exchange and revocation settings`,
+        message: `${application.provider} requires Google's dedicated code exchange settings and no token revocation`,
       });
     }
   } else if (

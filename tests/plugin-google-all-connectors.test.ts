@@ -410,7 +410,7 @@ const rest: readonly RestProfile[] = [
     app: bigquery,
     track: "2b",
     hosts: ["bigquery.googleapis.com"],
-    scopes: ["bigquery"],
+    scopes: ["bigquery.readonly"],
     writes: [],
     calls: [
       [
@@ -531,7 +531,6 @@ const brokerClients = Object.entries(pluginProviders).map(([provider, configurat
     server: {
       authorizationUrl: configuration.authorizationUrl,
       tokenUrl: configuration.tokenUrl,
-      revocationUrl: configuration.revocationUrl,
     },
     defaultScopes: [],
     allowedScopes: configuration.allowedScopes,
@@ -608,7 +607,7 @@ test("Google bundles and broker templates match the submitted scope sets by proj
       "photospicker.mediaitems.readonly",
       "webmasters.readonly",
       "analytics.readonly",
-      "bigquery",
+      "bigquery.readonly",
     ],
   );
   check(groups.OPENSTEER_GOOGLE_WORKSPACE_RESTRICTED, [
@@ -664,7 +663,6 @@ for (const profile of matrix) {
                 ? { trigger_onepick: "true", allow_multiple: "true" }
                 : {}),
             },
-            revocationUrl: "https://oauth2.googleapis.com/revoke",
           },
         },
       },
@@ -672,6 +670,7 @@ for (const profile of matrix) {
     expect(Object.keys(requirement.definition.auth)).toEqual(["oauth"]);
     expect(requirement.definition.auth.oauth).not.toHaveProperty("clientId");
     expect(requirement.definition.auth.oauth).not.toHaveProperty("clientSecret");
+    expect(requirement.definition.auth.oauth).not.toHaveProperty("revocationUrl");
     expect(appRequirements).toEqual({});
     expect(profile.scopes.some((scope) => restricted.has(scope))).toBe(profile.track === "3");
     for (const path of ["index.ts", "package.json"]) {
@@ -710,7 +709,6 @@ for (const profile of matrix) {
     expect(declared.authorizationParams).toMatchObject(
       registration.oauth.extraAuthorizeParams ?? {},
     );
-    expect(declared.revocationUrl).toBe(registration.oauth.revocation?.url);
     expect(registration.oauth.clientAuth).toBe("body");
     expect(registration.clientId).toBe(
       credentials(
@@ -1062,28 +1060,18 @@ for (const profile of rest) {
         mockRest(async (request) => {
           requests.push(request);
           expect(request.method).toBe(method);
-          if (name === "run_readonly_query" && requests.length === 1) {
-            expect(request.url).toBe(url.replace(/\/queries$/u, "/jobs"));
-            expect(await request.json()).toEqual({
-              configuration: {
-                dryRun: true,
-                query: { query: "SELECT 1", useLegacySql: false, maximumBytesBilled: "1073741824" },
-              },
-            });
-            return Response.json({
-              statistics: { query: { statementType: "SELECT", totalBytesProcessed: "0" } },
-            });
-          }
           expect(request.url).toBe(url);
           if (name === "run_readonly_query") {
-            const body = await request.json();
-            expect(body).toMatchObject({
+            expect(await request.json()).toEqual({
               query: "SELECT 1",
               useLegacySql: false,
               maximumBytesBilled: "1073741824",
               maxResults: 100,
+              timeoutMs: 5000,
+              ...(requests.length === 1 ? { dryRun: true } : {}),
             });
-            expect(body).not.toHaveProperty("dryRun");
+            if (requests.length === 1)
+              return Response.json({ statementType: "SELECT", totalBytesProcessed: "0" });
           }
           if (name === "run_report")
             expect(await request.json()).toMatchObject({
@@ -1159,18 +1147,18 @@ test.each([
 );
 
 test.each([
-  { query: { statementType: "EXPORT_DATA", totalBytesProcessed: "0" } },
-  { query: { statementType: "SELECT", totalBytesProcessed: "1025" } },
-  { query: { totalBytesProcessed: "0" } },
-  { query: { statementType: "SELECT" } },
-  { query: { statementType: "SELECT", totalBytesProcessed: "-1" } },
+  { statementType: "EXPORT_DATA", totalBytesProcessed: "0" },
+  { statementType: "SELECT", totalBytesProcessed: "1025" },
+  { totalBytesProcessed: "0" },
+  { statementType: "SELECT" },
+  { statementType: "SELECT", totalBytesProcessed: "-1" },
   {},
-])("BigQuery stops after a failed dry-run guard (%j)", async (statistics) => {
+])("BigQuery stops after a failed dry-run guard (%j)", async (response) => {
   const calls: unknown[] = [];
   mockRest(async (request) => {
-    expect(new URL(request.url).pathname).toBe("/bigquery/v2/projects/demo-project/jobs");
+    expect(new URL(request.url).pathname).toBe("/bigquery/v2/projects/demo-project/queries");
     calls.push(await request.json());
-    return Response.json({ statistics });
+    return Response.json(response);
   });
   const result = await (
     await bind(bigquery)
@@ -1182,10 +1170,12 @@ test.each([
   expect(result.ok).toBe(false);
   expect(calls).toEqual([
     {
-      configuration: {
-        dryRun: true,
-        query: { query: "SELECT 1", useLegacySql: false, maximumBytesBilled: "1024" },
-      },
+      query: "SELECT 1",
+      useLegacySql: false,
+      maximumBytesBilled: "1024",
+      maxResults: 100,
+      timeoutMs: 5000,
+      dryRun: true,
     },
   ]);
 });
@@ -1201,9 +1191,15 @@ test("BigQuery accepts a single WITH query with quoted separators and retrieves 
     }
     const body = await request.json();
     calls.push({ path, body });
-    if (path.endsWith("/jobs"))
+    if (body.dryRun)
       return Response.json({
-        statistics: { query: { statementType: "SELECT" }, totalBytesProcessed: "1024" },
+        kind: "bigquery#queryResponse",
+        schema: { fields: [{ name: "x", type: "STRING" }] },
+        jobReference: { projectId: "demo-project", location: "EU" },
+        jobComplete: true,
+        cacheHit: false,
+        statementType: "SELECT",
+        totalBytesProcessed: "1024",
       });
     return Response.json({
       jobComplete: false,
@@ -1238,16 +1234,7 @@ test("BigQuery accepts a single WITH query with quoted separators and retrieves 
     timeoutMs: 5000,
   };
   expect(calls).toEqual([
-    {
-      path: "/bigquery/v2/projects/demo-project/jobs",
-      body: {
-        configuration: {
-          dryRun: true,
-          query: { query, useLegacySql: false, maximumBytesBilled: "1024" },
-        },
-        jobReference: { projectId: "demo-project", jobId: expect.any(String), location: "EU" },
-      },
-    },
+    { path, body: { ...body, dryRun: true } },
     { path, body },
     { path: `${path}/job_fixture?maxResults=20&timeoutMs=5000&location=EU` },
   ]);
