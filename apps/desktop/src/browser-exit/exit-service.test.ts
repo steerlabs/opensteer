@@ -169,14 +169,18 @@ it.each(["key_create_second_owner_refused", "key_create_second_os_user_refused"]
   },
 );
 
-it("keeps the approved owner across a lost key reply", async () => {
+it("keeps the approved owner across a lost key reply when rollback cannot reach the helper, while still unregistering", async () => {
   const f = setup();
   f.service.connect("home", f.send);
   f.helper
     .mockResolvedValueOnce(fixtures.examples.find((e) => e.name === "status_idle_no_key")!.answer)
     // Even a transport error with the same text is not a verified refusal.
-    .mockRejectedValueOnce(new Error("wrong_owner"));
+    .mockRejectedValueOnce(new Error("wrong_owner"))
+    // Helper stays unreachable during rollback key/remove.
+    .mockRejectedValueOnce(new Error("helper_unavailable"));
   await f.service.control("home", enable);
+  expect(f.unregister).toHaveBeenCalledOnce();
+  expect(f.service.enabled).toBe(false);
   await f.service.control("home", enable);
   const keys = f.helper.mock.calls.filter(([op]) => op === "key");
   expect(keys).toHaveLength(2);
@@ -320,4 +324,76 @@ it("never unregisters or stops another local user's helper on wrong_owner during
   expect(save).toHaveBeenLastCalledWith(null);
   expect(service.removable).toBe(false);
   await service.close();
+});
+
+it("rolls back a freshly installed service when the first key call times out", async () => {
+  const f = setup();
+  f.service.connect("home", f.send);
+  f.approve.mockResolvedValueOnce("installed");
+  f.helper
+    .mockResolvedValueOnce(fixtures.examples.find((e) => e.name === "status_idle_no_key")!.answer)
+    .mockRejectedValueOnce(new Error("helper_unavailable"));
+  await f.service.control("home", enable);
+  expect(f.unregister).toHaveBeenCalledOnce();
+  expect(f.service.enabled).toBe(false);
+  expect(f.service.removable).toBe(false);
+  expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({ op: "declined" }));
+  await f.service.close();
+});
+
+it("notifies Home immediately with revoked even when helper key/remove fails with cleanup_failed", async () => {
+  vi.useFakeTimers();
+  const f = setup();
+  f.service.connect("home", f.send);
+  await f.service.control("home", enable);
+  f.send.mockClear();
+  f.helper.mockRejectedValueOnce(new HelperCleanupFailed("cleanup_failed"));
+  await expect(f.service.forget()).rejects.toThrow("cleanup_failed");
+  // Home must be told immediately and retried, while local cleanup stays pending.
+  expect(f.send).toHaveBeenCalledExactlyOnceWith({ op: "revoked", revision: 1 });
+  expect(f.unregister).not.toHaveBeenCalled();
+  expect(f.service.removable).toBe(true);
+  await vi.advanceTimersByTimeAsync(20000);
+  expect(f.send).toHaveBeenCalledTimes(2);
+  await f.service.close();
+});
+
+it("refuses set-up for a helper without binarySha256 and never restart-loops when a digest is absent", async () => {
+  vi.useFakeTimers();
+  const restartForUpdate = vi.fn(async () => true);
+  const f = setup({
+    expectedBinarySha256: () => "a".repeat(64),
+    restartForUpdate,
+  });
+  f.service.connect("home", f.send);
+  const statusWithoutDigest = {
+    ...(fixtures.examples.find((e) => e.name === "status_idle_no_key")!.answer as Record<
+      string,
+      unknown
+    >),
+  };
+  delete statusWithoutDigest.binarySha256;
+  f.approve.mockResolvedValueOnce("installed");
+  f.helper.mockResolvedValueOnce(statusWithoutDigest as never);
+  await f.service.control("home", enable);
+  expect(f.unregister).toHaveBeenCalledOnce();
+  expect(f.service.enabled).toBe(false);
+  expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({ op: "declined" }));
+
+  // Even if an already-bound helper omits binarySha256 at runtime, it must NOT restart-loop.
+  f.approve.mockResolvedValueOnce("installed");
+  await f.service.control("home", enable);
+  const upWithoutDigest = {
+    ...(fixtures.examples.find((e) => e.name === "status_tunnel_up")!.answer as Record<
+      string,
+      unknown
+    >),
+  };
+  delete upWithoutDigest.binarySha256;
+  f.helper.mockResolvedValue(upWithoutDigest as never);
+  await f.service.reconcile();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(restartForUpdate).not.toHaveBeenCalled();
+  expect(f.send).toHaveBeenLastCalledWith({ op: "beat", sequence: 1, revision: 1, up: true });
+  await f.service.close();
 });

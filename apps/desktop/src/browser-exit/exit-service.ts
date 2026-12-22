@@ -159,7 +159,7 @@ export class BrowserExitService {
         if (this.#binding.removedLocally) {
           if (this.#binding.notifyHome && this.#binding.home && this.#binding.revision) {
             this.#revoke(this.#binding);
-          } else {
+          } else if (!this.#binding.ownerId) {
             this.#binding = null;
             await this.#ports.save(null);
           }
@@ -212,6 +212,39 @@ export class BrowserExitService {
     connection.send({ op: "revoked", revision: binding.revision });
   }
 
+  /**
+   * Single check for a chosen Mac: compare running and registered state against
+   * intent. Returns the live status when ready, or null with an optional retry
+   * delay when already handled (off-transitioned, unreachable, or updated).
+   */
+  async #inspectChosen(binding: Extract<ExitBinding, { desired: "chosen" }>) {
+    if (this.#suspended || this.#binding !== binding) return { status: null, retryMs: null };
+    const status = await this.#ports.helper("status").catch(() => null);
+    if (this.#binding !== binding || this.#suspended) return { status: null, retryMs: null };
+    if (!status) {
+      this.#setCarrying(false);
+      const sm = await this.#ports.serviceStatus?.().catch(() => "unknown");
+      if (sm === "off") {
+        // The service is no longer registered at all: "off" wins and notifies Home.
+        await this.#transitionOff(binding, { notifyHome: true, skipKeyErase: true });
+        return { status: null, retryMs: null };
+      }
+      return { status: null, retryMs: 20000 };
+    }
+    const expectedSha = this.#ports.expectedBinarySha256?.() ?? null;
+    if (
+      expectedSha &&
+      status.binarySha256 &&
+      status.binarySha256 !== expectedSha &&
+      this.#ports.restartForUpdate
+    ) {
+      this.#setCarrying(false);
+      await this.#ports.restartForUpdate().catch(() => false);
+      return { status: null, retryMs: 2000 };
+    }
+    return { status, retryMs: null };
+  }
+
   #schedule(ms: number) {
     clearTimeout(this.#tick);
     const binding = this.#binding;
@@ -225,24 +258,9 @@ export class BrowserExitService {
     this.#tick = setTimeout(
       () =>
         void this.#run(async () => {
-          if (this.#binding !== binding || this.#suspended) return;
-          const status = await this.#ports.helper("status").catch(() => null);
+          const { status, retryMs } = await this.#inspectChosen(binding);
           if (!status) {
-            this.#setCarrying(false);
-            const sm = await this.#ports.serviceStatus?.().catch(() => "unknown");
-            if (sm === "off") {
-              // The user unregistered the service outside the app: "off" wins.
-              await this.#transitionOff(binding, { notifyHome: true, skipKeyErase: true });
-              return;
-            }
-            this.#schedule(20000);
-            return;
-          }
-          const expectedSha = this.#ports.expectedBinarySha256?.() ?? null;
-          if (expectedSha && status.binarySha256 !== expectedSha && this.#ports.restartForUpdate) {
-            this.#setCarrying(false);
-            await this.#ports.restartForUpdate().catch(() => false);
-            this.#schedule(2000);
+            if (retryMs !== null) this.#schedule(retryMs);
             return;
           }
           const safe = !!(
@@ -278,22 +296,7 @@ export class BrowserExitService {
   }
 
   async #reconcileChosen(binding: Extract<ExitBinding, { desired: "chosen" }>) {
-    if (this.#suspended || this.#binding !== binding) return;
-    const status = await this.#ports.helper("status").catch(() => null);
-    if (this.#binding !== binding) return;
-    if (!status) {
-      const sm = await this.#ports.serviceStatus?.().catch(() => "unknown");
-      if (sm === "off") {
-        // Service is no longer registered at all: "off" wins and notifies Home.
-        await this.#transitionOff(binding, { notifyHome: true, skipKeyErase: true });
-      }
-      return;
-    }
-    const expectedSha = this.#ports.expectedBinarySha256?.() ?? null;
-    if (expectedSha && status.binarySha256 !== expectedSha && this.#ports.restartForUpdate) {
-      this.#setCarrying(false);
-      await this.#ports.restartForUpdate().catch(() => false);
-    }
+    await this.#inspectChosen(binding);
   }
 
   control(home: string, control: ExitControl) {
@@ -305,22 +308,27 @@ export class BrowserExitService {
       const ports = this.#ports;
       if (control.op === "enable") {
         let installedNow = false;
-        let createdLocalKey = false;
+        let attemptedKey = false;
+        const previous = this.#binding;
+        const reusableRetryOwner =
+          previous?.desired === "off" &&
+          previous.removedLocally === true &&
+          !previous.notifyHome &&
+          previous.home === home &&
+          !!previous.ownerId;
+        const activeExisting = previous?.desired === "chosen" && previous.home === home;
         try {
           // A paired (non-account) Home or unbundled install may never pop the question.
           if (!connection.owned || !this.canEnable) {
             throw new Error("forbidden");
           }
-          if (
-            this.#binding &&
-            (this.#binding.desired !== "chosen" || this.#binding.home !== home)
-          ) {
+          if (previous && !activeExisting && !reusableRetryOwner) {
             throw new Error("busy");
           }
           const rawApproval = await ports.approve(connection.name);
           const approval: ApprovalOutcome =
             rawApproval === true
-              ? this.#binding
+              ? activeExisting
                 ? "existing"
                 : "installed"
               : rawApproval === false
@@ -341,11 +349,15 @@ export class BrowserExitService {
             throw new Error("disconnected");
           }
           const status = await ports.helper("status");
-          if (!status.leaseSupported || !status.keyRemovalSupported || status.keyRemovalPending) {
+          if (
+            !status.binarySha256 ||
+            !status.leaseSupported ||
+            !status.keyRemovalSupported ||
+            status.keyRemovalPending
+          ) {
             throw new Error("unavailable");
           }
-          const previous = this.#binding;
-          if (!previous && status.publicKey) {
+          if (!activeExisting && !reusableRetryOwner && status.publicKey) {
             throw new Error("already enrolled");
           }
           const binding: Extract<ExitBinding, { desired: "chosen" }> = {
@@ -357,36 +369,41 @@ export class BrowserExitService {
           // A lost reply must leave enough information to retry with the same owner.
           await ports.save(binding);
           this.#binding = binding;
+          attemptedKey = true;
           const { publicKey } = await ports
             .helper("key", { ownerId: binding.ownerId })
             .catch(async (error: unknown) => {
               if (error instanceof HelperOwnerConflict) {
-                this.#binding = previous;
-                await ports.save(previous);
+                this.#binding = activeExisting ? previous : null;
+                await ports.save(this.#binding);
               }
               throw error;
             });
-          createdLocalKey = !previous;
           if (this.#connections.get(home) === connection && !this.#suspended) {
             send({ op: "enrol", publicKey, requestId: control.requestId });
             this.#schedule(1000);
           } else if (installedNow) {
             // Home disconnected after key creation and before enrol could be sent:
-            // tear down cleanly rather than stranding an unregistered/orphaned daemon.
+            // roll back what this attempt installed so nothing is left orphaned.
             await this.#transitionOff(binding, {
               notifyHome: false,
-              skipKeyErase: !createdLocalKey,
+              skipKeyErase: false,
+              keepOwnerOnUnreachable: true,
             }).catch(() => undefined);
           }
         } catch (error) {
-          // If this attempt newly registered the daemon and failed before binding
-          // was kept (status timeout/incompatible/already enrolled/conflict/disconnect),
-          // immediately reconcile to "off" so no root daemon is ever left orphaned.
-          if (installedNow && (!this.#binding || error instanceof HelperOwnerConflict)) {
-            await this.#transitionOff(
-              { desired: "off", removedLocally: false },
-              { notifyHome: false, skipKeyErase: !createdLocalKey },
-            ).catch(() => undefined);
+          // One rule: any failed fresh install rolls back what this attempt
+          // installed (erasing any key we may have created and unregistering
+          // the daemon) so telling Home "declined" never leaves a service running.
+          if (installedNow) {
+            const ownerConflict = error instanceof HelperOwnerConflict;
+            const rollbackSource: ExitBinding =
+              this.#binding ?? ({ desired: "off", removedLocally: false } as const);
+            await this.#transitionOff(rollbackSource, {
+              notifyHome: false,
+              skipKeyErase: !attemptedKey || ownerConflict,
+              keepOwnerOnUnreachable: attemptedKey && !ownerConflict,
+            }).catch(() => undefined);
           }
           if (this.#connections.get(home) === connection) {
             send({ op: "declined", requestId: control.requestId });
@@ -474,7 +491,11 @@ export class BrowserExitService {
 
   async #transitionOff(
     from: ExitBinding,
-    options: { readonly notifyHome: boolean; readonly skipKeyErase?: boolean },
+    options: {
+      readonly notifyHome: boolean;
+      readonly skipKeyErase?: boolean;
+      readonly keepOwnerOnUnreachable?: boolean;
+    },
   ) {
     clearTimeout(this.#tick);
     this.#last = undefined;
@@ -491,29 +512,37 @@ export class BrowserExitService {
     };
     this.#binding = off;
     await this.#ports.save(off);
-    await this.#reconcileOff(off, options.skipKeyErase === true);
+    await this.#reconcileOff(off, {
+      skipKeyErase: options.skipKeyErase === true,
+      keepOwnerOnUnreachable: options.keepOwnerOnUnreachable === true,
+    });
   }
 
   /**
    * "Off" always wins and never deadlocks on a stopped/disabled helper or an
    * unreachable Home. Only a live helper explicitly reporting `cleanup_failed`
-   * (rollback verification failed) blocks unregistering; otherwise stop +
-   * unregister proceed and Home is notified if requested.
+   * (rollback verification failed) blocks unregistering — and even then Home is
+   * told `revoked` immediately so it stops routing here while cleanup retries.
    */
-  async #reconcileOff(off: Extract<ExitBinding, { desired: "off" }>, skipKeyErase = false) {
+  async #reconcileOff(
+    off: Extract<ExitBinding, { desired: "off" }>,
+    options: { readonly skipKeyErase?: boolean; readonly keepOwnerOnUnreachable?: boolean } = {},
+  ) {
     clearTimeout(this.#tick);
     this.#last = undefined;
     clearTimeout(this.#expires);
     this.#setCarrying(false);
 
-    if (!skipKeyErase) {
+    let keyEraseUnreachable = false;
+    if (!options.skipKeyErase) {
       try {
         await this.#ports.helper("key/remove", {});
         await this.#ports.helper("stop", {}).catch(() => undefined);
       } catch (error) {
         if (error instanceof HelperCleanupFailed) {
-          // Helper is alive and proved rollback did not complete: keep desired="off"
-          // (Remove stays visible) and do not unregister until cleanup succeeds.
+          // Tell Home immediately and retry while local cleanup stays pending
+          // (Remove visible) and we do not unregister yet.
+          if (off.notifyHome && off.home && off.revision) this.#revoke(off);
           throw error;
         }
         if (error instanceof HelperOwnerConflict) {
@@ -538,6 +567,7 @@ export class BrowserExitService {
           return;
         }
         // Helper already stopped or disabled in Login Items: proceed to unregister.
+        keyEraseUnreachable = true;
       }
     } else {
       await this.#ports.helper("stop", {}).catch(() => undefined);
@@ -563,6 +593,17 @@ export class BrowserExitService {
       this.#binding = done;
       await this.#ports.save(done);
       this.#revoke(done);
+    } else if (options.keepOwnerOnUnreachable && keyEraseUnreachable && off.home && off.ownerId) {
+      // The daemon is unregistered, but we couldn't reach it to confirm key
+      // erasure: remember ownerId so a retry for the same Home reuses it.
+      const retryMarker: Extract<ExitBinding, { desired: "off" }> = {
+        desired: "off",
+        home: off.home,
+        ownerId: off.ownerId,
+        removedLocally: true,
+      };
+      this.#binding = retryMarker;
+      await this.#ports.save(retryMarker);
     } else {
       this.#binding = null;
       await this.#ports.save(null);
