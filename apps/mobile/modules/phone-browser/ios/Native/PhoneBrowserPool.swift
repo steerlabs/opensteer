@@ -713,8 +713,10 @@ import WebKit
   private func retain(_ tab: PhoneBrowserTab) throws {
     cancelDialog(tab)
     cancelChooser(tab)
-    preserveScroll(tab)
-    tab.url = tab.webView?.url ?? tab.url
+    if !tab.processGone {
+      preserveScroll(tab)
+      tab.url = tab.webView?.url ?? tab.url
+    }
     tab.mountedInteractive = false
     tab.mountedHostId = nil
     if let host = tab.webView?.superview as? PhoneBrowserHostView { host.tabId = nil }

@@ -136,7 +136,6 @@ internal class PhoneBrowserRuntime(
     pool.onChanged = media::changed
     pool.onViewDestroyed = { tab -> chrome.retire(tab); cdp.retire(tab); input.retire(tab) }
     pool.onEditingContextChanged = { tab -> input.changed(tab) }
-    pool.onRendererGone = { tabs -> emit(mapOf("type" to "rendererGone", "epoch" to gate.epoch, "tabs" to tabs.map(pool::ref))) }
     pool.blankCommitted = { tab, attempt ->
       val epoch = gate.epoch
       popupWorker.execute {

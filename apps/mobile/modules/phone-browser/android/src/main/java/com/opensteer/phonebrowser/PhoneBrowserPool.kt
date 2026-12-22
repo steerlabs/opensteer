@@ -99,6 +99,9 @@ internal class NativeTab(val id: String, val profileName: String, var url: Strin
   var mapInitialTarget = false
   var initialDestination: String? = null
   var restoreAnchor: BrowserAnchor? = null
+  /** The system ended this page's process while the app was away. It loads again on return. */
+  var processGone = false
+  val revival = PageRevival()
   var initialId: String? = null
   var anchor = BrowserAnchor(null, 0.0, 0.0, 0.0)
   var marker = UUID.randomUUID().toString()
@@ -133,7 +136,6 @@ internal class PhoneBrowserPool(
   var onSuspended: ((NativeTab) -> Unit)? = null
   var onTabRemoved: ((NativeTab) -> CompletableFuture<*>?)? = null
   var onViewDestroyed: ((NativeTab) -> Unit)? = null
-  var onRendererGone: ((List<NativeTab>) -> Unit)? = null
   var blankCommitted: ((NativeTab, Long) -> Unit)? = null
   var fixture: ((String) -> String?)? = null
 
@@ -447,34 +449,57 @@ internal class PhoneBrowserPool(
       override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) { changedGeometry(tab) }
       override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
         if (tab.view !== view) return true
-        val address = tab.initialDestination ?: tab.navigation.pending ?: tab.navigation.failedUrl ?: tab.url
-        val wasLive = tab.live
-        val host = tab.presented
-        val hostId = tab.hostId
-        destroyView(tab)
-        tab.navigation.crash(address)
-        // A terminated WebView cannot be reused. Keep the tab identity and a fresh empty
-        // view so that the person's explicit Reload can retry the failed URL.
-        try {
-          construct(tab, coveredPlace = wasLive && host == null)
-          tab.live = wasLive
-          if (host != null) {
-            val fresh = tab.view!!
-            liveActivity(host.context)?.let { bindContext(fresh, it) } ?: unbindContext(fresh)
-            host.present(tab, fresh)
-            tab.hostId = hostId
-          }
-        } catch (_: Throwable) {
-          destroyView(tab)
-          ledger.discard(tab.id)
-        }
-        changed(tab)
-        onRendererGone?.invoke(listOf(tab))
+        rendererGone(tab)
         return true
       }
     }
     if (coveredPlace) moveCovered(tab)
     tab.document = CompletableFuture()
+  }
+
+  /**
+   * The system takes a page's process back whenever it needs the memory, most often while nobody is
+   * looking, and the view goes with it. A page in use gets a new view and loads again at once. Any
+   * other loads again when it is next shown.
+   */
+  private fun rendererGone(tab: NativeTab) {
+    val address = tab.initialDestination ?: tab.navigation.pending ?: tab.navigation.failedUrl ?: tab.url
+    val wasLive = tab.live
+    val host = tab.presented
+    val hostId = tab.hostId
+    if (wasLive) tab.view?.let { tab.anchor = scrolled(it) }
+    destroyView(tab)
+    tab.url = address
+    if (!wasLive) ledger.discard(tab.id)
+    else try {
+      construct(tab, coveredPlace = host == null)
+      tab.live = true
+      if (host != null) {
+        val fresh = tab.view!!
+        liveActivity(host.context)?.let { bindContext(fresh, it) } ?: unbindContext(fresh)
+        host.present(tab, fresh)
+        tab.hostId = hostId
+      }
+      if (!foreground) tab.processGone = true
+      else if (tab.revival.reloads(SystemClock.uptimeMillis())) comeBack(tab)
+      else tab.navigation.crash(address)
+    } catch (_: Throwable) {
+      destroyView(tab)
+      ledger.discard(tab.id)
+    }
+    changed(tab)
+  }
+
+  /** Loads a page again in a new view, back where it was scrolled. */
+  private fun comeBack(tab: NativeTab) {
+    tab.processGone = false
+    tab.restoreAnchor = tab.anchor
+    startLoad(tab, tab.navigation.failedUrl ?: tab.url)
+  }
+
+  private fun scrolled(browser: WebView): BrowserAnchor {
+    val scale = browser.scale.toDouble().coerceAtLeast(0.01)
+    return BrowserAnchor(null, 0.0, browser.scrollX / scale, browser.scrollY / scale, browser.width / scale, browser.height / scale)
   }
 
   fun popup(epoch: Int, tabId: String, opener: NativeTab, message: android.os.Message): NativeTab = ui(epoch) {
@@ -603,10 +628,7 @@ internal class PhoneBrowserPool(
   fun retain(epoch: Int, tabId: String) {
     val tab = live(tabId)
     ui(epoch) { onSuspended?.invoke(tab) }
-    ui(epoch) {
-      val browser = tab.view!!; val scale = browser.scale.toDouble().coerceAtLeast(0.01)
-      tab.anchor = BrowserAnchor(null,0.0,browser.scrollX/scale,browser.scrollY/scale,browser.width/scale,browser.height/scale)
-    }
+    ui(epoch) { tab.anchor = scrolled(tab.view!!) }
     ui(epoch) {
       detachView(tab.view!!)
       tab.hostId = null; tab.live = false
@@ -627,10 +649,8 @@ internal class PhoneBrowserPool(
       try {
         tab.live = true
         if (previous == TabState.DISCARDED) {
-          val target = tab.navigation.failedUrl ?: tab.url
           construct(tab, coveredPlace = false)
-          tab.restoreAnchor = tab.anchor
-          startLoad(tab, target)
+          comeBack(tab)
         }
         place(tab)
       } catch (error: Throwable) {
@@ -655,8 +675,7 @@ internal class PhoneBrowserPool(
     tab.live = false
     tab.connection?.finishComposingText(); tab.connection = null; tab.inputSequences.clear()
     tab.view?.let { browser ->
-      val scale = browser.scale.toDouble().coerceAtLeast(0.01)
-      tab.anchor = BrowserAnchor(null, 0.0, browser.scrollX / scale, browser.scrollY / scale, browser.width / scale, browser.height / scale)
+      tab.anchor = scrolled(browser)
       detachView(browser)
     }
     tab.hostId = null
@@ -917,12 +936,14 @@ internal class PhoneBrowserPool(
     if (index !in 0 until list.size || index == list.currentIndex) throw BrowserFailure("not-actionable")
     val item = list.getItemAtIndex(index) ?: throw BrowserFailure("not-actionable")
     if (item.url == tab.bootstrap) throw BrowserFailure("not-actionable")
+    tab.revival.reset()
     beginNavigation(tab, item.url, id)
     view.goBackOrForward(index - list.currentIndex)
   }
 
   /** The page's history, without the blank document every tab starts from. */
   fun reload(tab: NativeTab, id: String? = null) {
+    tab.revival.reset()
     val failed = tab.navigation.failedUrl
     if (failed != null) load(tab, failed, id) else {
       beginNavigation(tab, tab.url, id)
@@ -1040,8 +1061,7 @@ internal class PhoneBrowserPool(
       tab.live = false; onSuspended?.invoke(tab)
       tab.connection?.finishComposingText(); tab.connection = null; tab.inputSequences.clear()
       tab.view?.let { browser ->
-        val scale = browser.scale.toDouble().coerceAtLeast(0.01)
-        tab.anchor = BrowserAnchor(null, 0.0, browser.scrollX / scale, browser.scrollY / scale, browser.width / scale, browser.height / scale)
+        tab.anchor = scrolled(browser)
         detachView(browser)
       }; tab.hostId = null
     }
@@ -1068,7 +1088,10 @@ internal class PhoneBrowserPool(
 
   fun foreground(active: Boolean) {
     foreground = active
-    if (active) schedulePictures() else releaseCoveredRootIfEmpty()
+    if (active) {
+      tabs.values.filter { it.processGone && it.live && it.view != null }.forEach(::comeBack)
+      schedulePictures()
+    } else releaseCoveredRootIfEmpty()
   }
 
   fun trim(critical: Boolean) {
@@ -1117,6 +1140,7 @@ internal class PhoneBrowserPool(
 
   private fun destroyView(tab: NativeTab) {
     resetProgress(tab)
+    tab.processGone = false
     tab.live = false
     tab.url = tab.initialDestination ?: tab.navigation.pending ?: tab.url
     tab.initialDestination = null
