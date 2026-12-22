@@ -29,17 +29,21 @@ internal class QualificationProbe(private val context: Context, private val pool
       check(JSONObject(pool.evaluate(current, epoch, "({ready:document.title==='Native qualification'})")).getBoolean("ready"))
       receipts["native browser"] = true
       ability("native input") {
-        val editorReady = CompletableFuture<android.view.inputmethod.InputConnection>()
+        val editorReady = CompletableFuture<Unit>()
         val previous = pool.onEditingContextChanged
+        var focused: android.view.View? = null
         fun observe(changed: NativeTab) {
-          if (changed === current && changed.editor?.inputType?.let { it != android.text.InputType.TYPE_NULL } == true)
-            changed.connection?.let { editorReady.complete(it) }
+          if (changed === current && changed.connection != null && changed.editor?.inputType?.let { it != android.text.InputType.TYPE_NULL } == true)
+            editorReady.complete(Unit)
         }
-        pool.ui(epoch) {
-          pool.onEditingContextChanged = { changed -> previous?.invoke(changed); observe(changed) }
-          current.view?.requestFocus() ?: throw BrowserFailure("target-suspended")
+        fun takeFocus() = pool.ui(epoch) {
+          val view = current.view ?: throw BrowserFailure("target-suspended")
+          pool.canTakeFocus(view).also { if (it) { focused = view.rootView.findFocus(); view.requestFocus() } }
         }
+        // A person who is typing keeps the focus. This waits for them, for as long as the request lasts.
+        while (!takeFocus()) Thread.sleep(100)
         try {
+          pool.ui(epoch) { pool.onEditingContextChanged = { changed -> previous?.invoke(changed); observe(changed) } }
           val point = JSONObject(pool.evaluate(current, epoch, "(()=>{const r=document.querySelector('#text').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,width:innerWidth}})()"))
           pool.ui(epoch) {
             val view = current.view ?: throw BrowserFailure("target-suspended")
@@ -52,12 +56,20 @@ internal class QualificationProbe(private val context: Context, private val pool
             }
           }
           pool.ui(epoch) { observe(current) }
-          val connection = editorReady.get(3, TimeUnit.SECONDS)
-          pool.ui(epoch) { check(connection.commitText("native fixture", 1)) }
+          editorReady.get(3, TimeUnit.SECONDS)
+          val typed = pool.rendererSignal(epoch, current) { token -> "document.addEventListener('input',()=>window[${JSONObject.quote(current.ackBridge)}].postMessage(${JSONObject.quote(token)}),{once:true})" }
+          pool.ui(epoch) {
+            // The tap asks for the keyboard, over whatever the person is looking at.
+            val view = current.view ?: throw BrowserFailure("target-suspended")
+            context.getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(view.windowToken, 0)
+            val connection = current.connection ?: view.onCreateInputConnection(android.view.inputmethod.EditorInfo())
+            check(connection?.commitText("native fixture", 1) == true)
+          }
+          typed.get(3, TimeUnit.SECONDS)
           val edited = JSONObject(pool.evaluate(current, epoch, "({value:document.querySelector('#text').value,trusted:trusted.length>0&&trusted.every(Boolean)})"))
           check(edited.getString("value") == "native fixture" && edited.getBoolean("trusted"))
         } finally {
-          pool.ui(pool.gate.epoch) { pool.onEditingContextChanged = previous }
+          pool.ui(pool.gate.epoch) { pool.onEditingContextChanged = previous; focused?.requestFocus() }
         }
       }
       ability("native picture") {

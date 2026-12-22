@@ -1199,6 +1199,8 @@ internal class PhoneBrowserPool(
 
   private fun detachView(browser: WebView) {
     val parent = browser.parent as? ViewGroup
+    // Android hands the focus of a view that is removed to the first field it finds, which may be the app's own.
+    browser.clearFocus()
     // A leaving native-stack screen holds each of its views in a transition, which would keep the page's parent.
     parent?.endViewTransition(browser)
     parent?.removeView(browser)
