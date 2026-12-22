@@ -139,6 +139,7 @@ import { barFloats } from "./floating-bar.js";
 import { PageChromeProvider, PageEdge, useFloatingBar, type PageChrome } from "./floating-page.js";
 import { headBarGap, pageBarRoom } from "./toolbar-model.js";
 import { PageRail } from "./page-rail.js";
+import { openerOf } from "./popup-openers.js";
 import { useSidebarVisible } from "../sidebar/sidebar-context.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
 import type { PagePresence } from "../ui/page-presence.js";
@@ -248,8 +249,6 @@ export function BrowserPage(props: {
   readonly onSearch: (address: string | null) => void;
   /** A new tab of this browser's profile, at this address, opened by the person. */
   readonly onOpenTab: (url: string) => void;
-  /** Returns to the page that opened this one, while that page is still open. */
-  readonly onOpener?: (() => void) | null;
   /** Another tab of this browser, swiped to from its address. */
   readonly onSwitchTab: (tabId: string) => void;
   /** Which way the page came from another tab, by tab order; 0 when it opened here. */
@@ -969,17 +968,6 @@ export function BrowserPage(props: {
   const directions = hostedTab ?? localPresentation ?? viewer;
   const canGoBack = ready && directions?.canGoBack === true;
   const canGoForward = ready && directions?.canGoForward === true;
-  const here = useRankedPlaceAgents(hostClient, tabId);
-  const agents = here.agents.length > 0 || here.unnamedActing;
-  const standing = leadPlaceStanding(here);
-  // Closing a popup returns to its opener; one an agent is in stays open, and is only left.
-  const leavePopup = props.onOpener ? (agents ? props.onOpener : closeTab) : null;
-  // At the first page of its history, Back leaves a popup for the page that opened it.
-  const back = canGoBack
-    ? navigateBack
-    : ready && directions?.canGoBack === false
-      ? leavePopup
-      : null;
 
   // The pages of this same browser, profile and computer, in the one list's order: the address
   // swipes between them.
@@ -1002,6 +990,21 @@ export function BrowserPage(props: {
     }) as readonly string[];
   }, [browser, hostClient, strip, tabId]);
   const position = useMemo(() => tabIds.indexOf(tabId), [tabId, tabIds]);
+  // At the first page of its history, Back leaves a popup for the page that opened it. Closing the
+  // popup returns there; one its row says is held, by a name known here or not, is only left.
+  const opener = openerOf(hostClient, surfaceId);
+  const leavePopup =
+    opener === null
+      ? null
+      : () =>
+          hostClient.getSnapshot().tabs.get(surfaceId)?.usedBy.length
+            ? onSwitchTab(opener)
+            : closeTab();
+  const back = canGoBack
+    ? navigateBack
+    : ready && directions?.canGoBack === false
+      ? leavePopup
+      : null;
   const fitted =
     picture.height > 0 &&
     Math.abs(picture.width - rested.width) <= 2 &&
@@ -1178,6 +1181,9 @@ export function BrowserPage(props: {
     useNativeLayoutMetrics(),
   );
   const rail = useRailDock();
+  const here = useRankedPlaceAgents(hostClient, tabId);
+  const agents = here.agents.length > 0 || here.unnamedActing;
+  const standing = leadPlaceStanding(here);
   // One bottom baseline across all phones: level with TabDock, PageRail and Home's composer.
   const footOutset = keyboardUp ? 0 : bottomBar.bottom;
   const sides = useMemo(

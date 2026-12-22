@@ -1,4 +1,4 @@
-import type { BrowserTabSummary, HostSnapshot } from "@opensteer/client/host";
+import type { BrowserTabSummary } from "@opensteer/client/host";
 import {
   browserPagePart,
   pageSiteLabel,
@@ -33,8 +33,6 @@ export type TabRoute = {
   readonly selectedFromTabs?: true;
   /** Where the page's own search sends this tab, handed back as search closes; let go once sent. */
   readonly goTo?: { readonly typed: boolean; readonly url: string } | undefined;
-  /** The pages a popup the person's input opened came from, the last to return to as it ends. */
-  readonly popupOf?: readonly TabId[] | undefined;
   /**
    * What the person chose in a sheet over this tab (who is in it, or its tabs), handed back as
    * the sheet closes so the tab acts on it as its own bar would; cleared once acted on.
@@ -60,21 +58,7 @@ export function tabRoute(deploymentId: string, tabId: TabId, threadId?: string):
 
 /** Another tab in a page's place, with nothing left over from the one before it. */
 export function shownTabParams(tabId: TabId) {
-  return { goTo: undefined, popupOf: undefined, tabId } satisfies Partial<TabRoute>;
-}
-
-/** A popup's way back: the last page it came through that is still open, or null. */
-export function openerParams(
-  popupOf: TabRoute["popupOf"],
-  tabs: Pick<HostSnapshot["tabs"], "get">,
-) {
-  const openers = (popupOf ?? []).filter((id) => tabs.get(id) !== undefined);
-  const tabId = openers.pop();
-  if (tabId === undefined) return null;
-  return {
-    ...shownTabParams(tabId),
-    popupOf: openers.length === 0 ? undefined : openers,
-  } satisfies Partial<TabRoute>;
+  return { goTo: undefined, tabId } satisfies Partial<TabRoute>;
 }
 
 /** The tab sheet, and a search over it, change the page under them in place. */
