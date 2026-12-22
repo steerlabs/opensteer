@@ -706,14 +706,19 @@ describeStore("adopting a Deployment", (test) => {
 });
 
 describeStore("restoring a backup", (test) => {
-  async function restore(f: StoreFixture, fence?: RestoreFence) {
+  async function restore(f: StoreFixture, personalLinux = false, fence?: RestoreFence) {
     const db = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
     const now = new Date();
     try {
       if (fence) await clearRestoredMainComputer(db, now);
       await settleRestoredWork(db, now);
       await withDatabaseTransaction(db, (tx) =>
-        holdAfterRestore(tx, now, fence && ((held) => installRestoreFence(held, fence, now))),
+        holdAfterRestore(
+          tx,
+          now,
+          fence && ((held) => installRestoreFence(held, fence, now)),
+          personalLinux,
+        ),
       );
     } finally {
       await db.destroy();
@@ -733,7 +738,7 @@ describeStore("restoring a backup", (test) => {
     const credential = (digit: string) => `osc_${digit.repeat(43)}`;
     const fence = (epoch: number, digit: string) => ({ epoch, hostCredential: credential(digit) });
     // Not a Home of an Account: there is nothing to fence.
-    await expect(restore(f, fence(2, "b"))).rejects.toThrow(/not linked/u);
+    await expect(restore(f, true, fence(2, "b"))).rejects.toThrow(/not linked/u);
     const now = new Date();
     await f.database
       .insertInto("personalRemoteAccountLink")
@@ -771,8 +776,8 @@ describeStore("restoring a backup", (test) => {
     };
 
     // The second fence, after the first was lost on the way; and the same step again.
-    await restore(f, fence(3, "c"));
-    const id = await restore(f, fence(3, "c"));
+    await restore(f, true, fence(3, "c"));
+    const id = await restore(f, true, fence(3, "c"));
     expect(await held()).toEqual(fence(3, "c"));
     const row = await readMainComputer(f.database);
     expect(row).toMatchObject({
@@ -781,7 +786,7 @@ describeStore("restoring a backup", (test) => {
       restoreStandalone: false,
     });
     for (const stale of [fence(2, "b"), fence(3, "d"), fence(4, "c")])
-      await expect(restore(f, stale)).rejects.toThrow(/not the newest fence/u);
+      await expect(restore(f, true, stale)).rejects.toThrow(/not the newest fence/u);
     expect(await held()).toEqual(fence(3, "c"));
 
     // Resume alone starts nothing: work waits for the lease only this machine can take.
@@ -853,6 +858,36 @@ describeStore("restoring a backup", (test) => {
     expect(trigger.nextFireAt!.getTime()).toBeGreaterThan(now.getTime());
     expect((await f.triggers.claimDueSchedules(trigger.nextFireAt!)).occurrences).toHaveLength(1);
     expect(await f.store.claimCommand(queued.command.id, "resumed")).not.toBeNull();
+  });
+  test("only a colocated main Runner keeps its key across a restore", async ({
+    storeFixture: f,
+  }) => {
+    await f.createRunFixture("restore-main");
+    const main = await mainComputer(f);
+    const connect = () =>
+      f.store.authenticateRunnerConnection(
+        testRunnerDescriptor({
+          environmentId: main.environmentId,
+          name: "Main computer",
+          runnerId: main.runnerId,
+          runnerKind: "main",
+        }),
+      );
+    await resumeAfterRestore(f.database, await restore(f));
+    await expect(connect()).resolves.toMatchObject({ publicKeyPem: main.publicKeyPem });
+    const id = await restore(f, true);
+    await expect(connect()).rejects.toMatchObject({ code: "forbidden" });
+    await resumeAfterRestore(f.database, id);
+    await expect(connect()).rejects.toMatchObject({ code: "forbidden" });
+    expect(
+      (
+        await f.database
+          .selectFrom("executionEnvironments")
+          .select("runnerId")
+          .where("id", "=", main.environmentId)
+          .executeTakeFirstOrThrow()
+      ).runnerId,
+    ).toBe(main.runnerId);
   });
   test("a lease cannot resume work and Resume cannot sign agents or devices back in", async ({
     storeFixture: f,

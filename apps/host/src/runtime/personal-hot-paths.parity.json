@@ -216,6 +216,7 @@
       "select * from \"main_computer\" where \"singleton_key\" = $1",
       "select * from \"main_computer\" where \"singleton_key\" = $1",
       "select * from \"main_computer\" where \"singleton_key\" = $1",
+      "select * from \"main_computer\" where \"singleton_key\" = $1",
       "select * from \"owner_enrollments\" where \"id\" = $1 and \"kind\" = $2 for no key update",
       "select * from \"owner_enrollments\" where \"kind\" = $1 and \"idempotency_key\" = $2 for no key update",
       "select * from \"owner_enrollments\" where \"kind\" = $1 and \"idempotency_key\" = $2 for no key update",

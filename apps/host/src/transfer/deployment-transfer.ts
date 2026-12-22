@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { sql } from "kysely";
+import { settleRestoredPluginWork } from "../plugins/engine-storage.js";
 import type { HostConfig } from "@opensteer/config";
 import { OpensteerError, type ComputerFolder, type RunnerId } from "@opensteer/core";
 import {
@@ -134,8 +135,14 @@ export async function prepareRestoredDeployment(
     const now = new Date();
     if (fence) await clearRestoredMainComputer(database, now);
     await settleRestoredWork(database, now);
+    await withDatabaseTransaction(database, settleRestoredPluginWork);
     await withDatabaseTransaction(database, (tx) =>
-      holdAfterRestore(tx, now, fence && ((held) => installRestoreFence(held, fence, now))),
+      holdAfterRestore(
+        tx,
+        now,
+        fence && ((held) => installRestoreFence(held, fence, now)),
+        config.managedHome?.personalLinux === true,
+      ),
     );
   } finally {
     await authority?.close().catch(() => undefined);

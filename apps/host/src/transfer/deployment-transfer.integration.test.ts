@@ -58,6 +58,9 @@ import {
 } from "@opensteer/shared/processSecrets";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
+import { PluginHosting } from "../plugins/plugin-hosting.js";
+import { PluginService } from "../plugins/plugin-service.js";
+import { UsageLimitRecoveryService } from "../agents/usage-limit-recovery-service.js";
 import { createHostRuntime } from "../runtime/runtime.js";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { ensureArchivedHostTrees } from "./archived-trees.js";
@@ -70,6 +73,7 @@ import {
   DeploymentArchiveNeedsUpdateError,
   adoptDeployment,
   exportDeployment,
+  prepareRestoredDeployment,
 } from "./deployment-transfer.js";
 import { postgresTools } from "./postgres-tools.test-support.js";
 import { deploymentTransferMain } from "./deployment-transfer-main.js";
@@ -1686,6 +1690,64 @@ it(
       expect((await readMainComputer(fixture.database))?.restoreId).toBeTruthy();
     } finally {
       await source.close();
+    }
+  },
+  wholeLoopMs,
+);
+
+it(
+  "waits for the owner before starting the engine, hosted jobs and usage-limit recovery",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "restore-background-"));
+    const clone = await cloneTestDatabase("host");
+    const config = privateMachineHostConfig(await freePort(), directory, clone.url);
+    try {
+      await mkdir(config.personal!.agentHome, { recursive: true });
+      const original = await createHostRuntime(config, { logger: false });
+      try {
+        await claimPrivateMachineOwner(original, config);
+      } finally {
+        await original.close();
+      }
+      await prepareRestoredDeployment(config);
+      const engine = vi.spyOn(PluginService.prototype, "start");
+      const hosting = vi.spyOn(PluginHosting.prototype, "resume");
+      const recovery = vi.spyOn(UsageLimitRecoveryService.prototype, "start");
+      try {
+        const runtime = await createHostRuntime(config, { logger: false });
+        try {
+          const headers = await claimPrivateMachineOwner(runtime, config);
+          const restoreId = (await readMainComputer(runtime.store.database))?.restoreId;
+          expect(restoreId).toBeTruthy();
+          for (const start of [engine, hosting, recovery]) expect(start).not.toHaveBeenCalled();
+          const response = await runtime.app.inject({
+            method: "POST",
+            url: "/v1/rpc/commands.dispatch",
+            headers,
+            payload: {
+              type: "mainComputer.restore.resume",
+              restoreId,
+              idempotencyKey: randomUUID(),
+            },
+          });
+          expect(response.statusCode, response.body).toBe(200);
+          await vi.waitFor(
+            () => {
+              for (const start of [engine, hosting, recovery]) expect(start).toHaveBeenCalledOnce();
+            },
+            { timeout: 10000 },
+          );
+        } finally {
+          await runtime.close();
+        }
+      } finally {
+        engine.mockRestore();
+        hosting.mockRestore();
+        recovery.mockRestore();
+      }
+    } finally {
+      await clone.drop();
+      await rm(directory, { recursive: true, force: true });
     }
   },
   wholeLoopMs,

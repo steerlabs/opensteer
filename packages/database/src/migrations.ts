@@ -197,6 +197,8 @@ import {
   mainComputerStatusFeedMigrationName,
 } from "./main-computer-status-feed-migration.js";
 export { mainComputerStatusFeedMigrationName };
+import { applyRestorePause, restorePauseMigrationName } from "./restore-pause-migration.js";
+export { restorePauseMigrationName };
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
 export { uiReviewMigrationName } from "./ui-review-migration.js";
@@ -1910,14 +1912,7 @@ export function migrationProvider(options?: {
               [providerCatalogV2MigrationName]: { up: applyProviderCatalogV2 },
               [devicePermissionRequestsMigrationName]: { up: applyDevicePermissionRequests },
               [mainComputerStatusFeedMigrationName]: { up: applyMainComputerStatusFeed },
-              "0234_restore_pause": {
-                up: async (db) => {
-                  await sql`alter table main_computer
-                  add column restore_id uuid,
-                  add column restore_standalone boolean not null default false,
-                  add check (restore_id is null or lease_until is null)`.execute(db);
-                },
-              },
+              [restorePauseMigrationName]: { up: applyRestorePause },
             }
           : {}),
       };
