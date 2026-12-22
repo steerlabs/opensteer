@@ -87,6 +87,8 @@ internal class NativeTab(val id: String, val profileName: String, var url: Strin
   var loading = false
   /** A page opened this tab, and WebView has not yet said where it goes. */
   var opening = false
+  /** The page here starts to load another one, and WebView has not yet said which. */
+  var departing = false
   val navigation = BrowserNavigation()
   val failed get() = navigation.error != null
   var progress: Double? = null
@@ -247,17 +249,28 @@ internal class PhoneBrowserPool(
     tab.navigation.begin(url)
     tab.navigationId = id
     tab.opening = false
+    tab.departing = false
     tab.loading = true
     tab.progress = 0.0
     changed(tab)
   }
 
-  private fun settleCancelledNavigation(tab: NativeTab) {
+  /** The page starts to load another one. It stays, with its address, until that one's server answers. */
+  fun departs(tab: NativeTab) {
+    resetProgress(tab)
+    tab.departing = true
+    tab.loading = true
+    tab.progress = 0.0
+    changed(tab)
+  }
+
+  fun settleCancelledNavigation(tab: NativeTab) {
     resetProgress(tab)
     tab.navigation.stop()
     tab.restoreAnchor = null
     tab.navigationId = null
     tab.opening = false
+    tab.departing = false
     tab.loading = false
     tab.progress = null
     if (tab.documentId != null) tab.document.complete(Unit)
@@ -421,7 +434,8 @@ internal class PhoneBrowserPool(
         }
         // Retained WebViews may finish offscreen before a frame is visible.
         // The attempt check in onPageCommitVisible also deduplicates a later frame.
-        if (tab.navigation.pending != null && view.url == url) onPageCommitVisible(view, url)
+        // A tab another page has written into has no address, and is finished as a blank one.
+        if (tab.navigation.pending != null && (view.url ?: "about:blank") == url) onPageCommitVisible(view, url)
         if (tabs[tab.id] !== tab || tab.view !== view || tab.failed ||
           tab.navigation.pending != null || tab.committedVersion != tab.navigationVersion ||
           displayUrl(tab, url) != tab.committedUrl) return

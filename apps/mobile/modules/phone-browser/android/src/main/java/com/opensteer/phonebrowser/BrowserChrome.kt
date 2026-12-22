@@ -47,11 +47,16 @@ internal class BrowserChrome(
         pool.changed(tab)
       }
       override fun onProgressChanged(view: WebView, progress: Int) {
-        if (view !== tab.view || tab.failed) return
+        if (view !== tab.view) return
+        val starts = progress < tab.latestRawProgress
+        tab.latestRawProgress = progress
+        if (tab.failed) return
         // WebView names where a tab goes only while the page that opened it has written nothing into it.
         if (tab.opening) view.url?.takeIf(::isWeb)?.let { pool.beginNavigation(tab, it) }
+        // Where a tapped link, a form or a page's own reload leads, it says only once that server answers.
+        if (starts && !tab.loading) pool.departs(tab)
+        if (progress == 100 && tab.departing) return pool.settleCancelledNavigation(tab)
         if (!tab.loading) return
-        tab.latestRawProgress = progress
         when (val decision = tab.progressCoalescer.evaluate(progress, SystemClock.uptimeMillis())) {
           is ProgressCoalescer.Decision.Drop -> return
           is ProgressCoalescer.Decision.Emit -> {
