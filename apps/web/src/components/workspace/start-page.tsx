@@ -57,11 +57,7 @@ import {
 import { computerGlyph, orderDevices } from "@opensteer/client/computers";
 import type { ApprovedComputerApp, OwnerWindowInfo } from "@opensteer/protocol";
 import { classifyClientFailure } from "@opensteer/client/connections";
-import {
-  browserPoolRefusalWords,
-  clientIssue,
-  presentClientIssue,
-} from "@opensteer/client/feedback";
+import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import { act, failureWords } from "../use-action.js";
 import { AppMark } from "../computer-apps/app-icons.js";
 import { ownAppsFilter } from "../apps/own-apps.js";
@@ -529,9 +525,8 @@ export const StartPage = memo(function StartPage({
     const profile = startPageResultProfile(index, result, choice);
     const name = profile.presentation.name;
     const pick = sameIdentity(profile.identity, choice);
-    const poolWords = browserPoolRefusalWords(reason);
-    if (poolWords) setRefusal({ kind: "message", text: poolWords });
-    else if (reason === "browser-placement-ambiguous")
+
+    if (reason === "browser-placement-ambiguous")
       setRefusal({
         kind: "choose-computer",
         result,

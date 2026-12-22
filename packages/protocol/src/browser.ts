@@ -276,23 +276,7 @@ export const BrowserAttachTicketClaimsSchema = z
   );
 export type BrowserAttachTicketClaims = z.infer<typeof BrowserAttachTicketClaimsSchema>;
 
-export const PooledBrowserAttachTicketClaimsSchema = BrowserAttachTicketClaimsSchema.safeExtend({
-  pool: z.strictObject({
-    slot: z.string().min(1).max(200),
-    term: z.number().int().positive(),
-    instance: z.uuid(),
-    epoch: z.number().int().positive(),
-    attachment: z.number().int().positive().optional(),
-    /**
-     * Only ends this session (the Home's end request, never an attach): the runtime tears it
-     * down without reviving it, and refuses the ticket on every attach.
-     */
-    end: z.literal(true).optional(),
-  }),
-});
-type PooledBrowserAttachTicketClaims = z.infer<typeof PooledBrowserAttachTicketClaimsSchema>;
-export type RuntimeBrowserAttachTicketClaims = BrowserAttachTicketClaims &
-  Partial<Pick<PooledBrowserAttachTicketClaims, "pool">>;
+export type RuntimeBrowserAttachTicketClaims = BrowserAttachTicketClaims;
 
 export const BrowserSurfaceSchema = z
   .strictObject({

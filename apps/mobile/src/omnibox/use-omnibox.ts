@@ -25,7 +25,7 @@ import {
   type StartPageResult,
 } from "@opensteer/client/host";
 import { orderDevices } from "@opensteer/client/computers";
-import { browserPoolRefusalWords } from "@opensteer/client/feedback";
+
 import { computerReasonWords } from "@opensteer/client/integrations";
 import {
   useBrowserChoice,
@@ -549,15 +549,6 @@ export function useTabOpener(config: {
     if (ambiguous) return null;
     const { outcome, issue } = opener.state;
     if (outcome?.kind === "rejected" && issue?.reason !== undefined && opening !== null) {
-      const poolWords = browserPoolRefusalWords(issue.reason);
-      if (poolWords) {
-        return {
-          haptic: "error",
-          key: `rejected:${issue.reason}`,
-          text: poolWords,
-          tone: "danger",
-        };
-      }
       const machine = sources.machines.find(({ id }) => id === opening.machineId);
       return {
         haptic: "error",

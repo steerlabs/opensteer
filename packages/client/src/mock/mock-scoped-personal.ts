@@ -724,8 +724,7 @@ export function mockScopedResource(
       profiles: unknown;
       profileDeletions?: unknown;
       placements: unknown;
-      /** A pooled browser's report, as only a Home with one sends it. */
-      pools?: unknown;
+
       profileHomes: unknown;
       available: boolean;
     };
@@ -765,7 +764,6 @@ export function mockScopedResource(
       return {
         kind,
         placements: bootstrap.browser.placements,
-        ...(bootstrap.browser.pools ? { pools: bootstrap.browser.pools } : {}),
       };
     case "browser-home":
       return { kind, homes: bootstrap.browser.profileHomes };

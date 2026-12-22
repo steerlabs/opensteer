@@ -12,7 +12,7 @@ import { closeOnPhone, deviceOwnsTab, useTabChrome } from "./local-tabs.js";
 import { BrowserPageMenu, type BrowserPageMenuAction } from "./browser-page-menu.js";
 import { editingClipboardMaxBytes } from "@opensteer/protocol/editing";
 import {
-  useBrowserSleep,
+  useTabReturn,
   useBrowserController,
   useHostSelector,
   usePlaceActingTasks,
@@ -21,11 +21,8 @@ import {
 } from "@opensteer/client/react";
 import {
   workspaceBrowsers,
-  browserRestartFailure,
-  browserSleepWords,
   passkeyNotice,
   passwordSaveResultMessage,
-  restartPooledBrowser,
   browserSiteForTab,
   browserTabTitle,
   browserViewState,
@@ -279,37 +276,22 @@ export function BrowserPage(props: {
   const promptText = prompt?.id === dialog?.id ? (prompt?.text ?? "") : "";
   // This tab's own row (ignoring progress-only patches), and the exact page a viewer holds.
   const listed = useTabChrome(hostClient, tabId);
-  // A Cloud Computer's browser sleeps and wakes; every other browser is `not-pooled` and shows
-  // nothing of it.
+
   const { controller, surface: viewer } = useBrowserController(hostClient, sessionId, tabId);
   const sizeOwner = viewer?.sizeOwner;
-  const sleep = useBrowserSleep(hostClient, tabId, viewer?.reopenedAt);
-  const pooledComputer = sleep.browser.kind === "not-pooled" ? null : sleep.browser.computerId;
-  const [restarting, setRestarting] = useState(false);
-  const restartBrowser = () => {
-    if (pooledComputer === null) return;
-    setRestarting(true);
-    void restartPooledBrowser(hostClient, pooledComputer)
-      .catch((error: unknown) =>
-        Alert.alert(browserSleepWords.restartRefusedTitle, browserRestartFailure(error)),
-      )
-      .finally(() => setRestarting(false));
-  };
-  const askRestart = () =>
-    Alert.alert(browserSleepWords.restartTitle, browserSleepWords.restartBody, [
-      { style: "cancel", text: browserSleepWords.restartCancel },
-      { onPress: restartBrowser, style: "destructive", text: browserSleepWords.restartConfirm },
-    ]);
+  const tabReturn = useTabReturn(hostClient, tabId, viewer?.reopenedAt);
+
   // The note a page that came back by reloading says once: until it is dismissed, the page is
   // touched, or the person leaves it.
-  const noteShown = props.presence.shown && sleep.note !== null;
+  const noteShown = props.presence.shown && tabReturn.note !== null;
   const shownNote = useRef<{ readonly key: string; readonly seen: () => void } | null>(null);
   useEffect(() => {
-    const key = noteShown ? sleep.noteKey : null;
+    const key = noteShown ? tabReturn.noteKey : null;
     if (shownNote.current && shownNote.current.key !== key) shownNote.current.seen();
-    shownNote.current = key ? { key, seen: sleep.seen } : null;
-  }, [noteShown, sleep.noteKey, sleep.seen]);
-  const noteWords = noteShown && sleep.note ? `${sleep.note.title}. ${sleep.note.detail}` : null;
+    shownNote.current = key ? { key, seen: tabReturn.seen } : null;
+  }, [noteShown, tabReturn.noteKey, tabReturn.seen]);
+  const noteWords =
+    noteShown && tabReturn.note ? `${tabReturn.note.title}. ${tabReturn.note.detail}` : null;
   useEffect(() => {
     if (noteWords !== null) AccessibilityInfo.announceForAccessibility(noteWords);
   }, [noteWords]);
@@ -1407,19 +1389,7 @@ export function BrowserPage(props: {
     tabsInMore === null ? [] : [tabsInMore],
     voice ? [{ id: "voice", ...voice }] : [],
     ...(pair?.menu ?? []),
-    ...(pooledComputer === null
-      ? []
-      : [
-          [
-            {
-              // No mark: Reload's arrow would say it does the same thing.
-              disabled: restarting || sleep.browser.kind === "restarting",
-              id: "restart-browser",
-              label: browserSleepWords.restart,
-              onPress: askRestart,
-            } satisfies NativeMenuOption,
-          ],
-        ]),
+
     [
       ...(props.pinChoice ? [props.pinChoice] : []),
       {
@@ -1829,7 +1799,7 @@ export function BrowserPage(props: {
                     onStillError={onStillError}
                     onPresentedGeometry={setDrawnGeometry}
                     onPointerDown={() => {
-                      if (sleep.note) sleep.seen();
+                      if (tabReturn.note) tabReturn.seen();
                       setPageFocused(true);
                       menuInteraction.current++;
                       editing.dismissMenu();
@@ -1899,7 +1869,7 @@ export function BrowserPage(props: {
             !passkey &&
             !fillNotice &&
             !saveNotice &&
-            !sleep.note ? null : (
+            !tabReturn.note ? null : (
               <View pointerEvents="box-none" style={[styles.stageTopStack, { top: pageHead }]}>
                 {props.notices === null || props.notices === undefined ? null : (
                   <View pointerEvents="box-none" testID="page-notices">
@@ -1911,7 +1881,7 @@ export function BrowserPage(props: {
                 !passkey &&
                 !fillNotice &&
                 !saveNotice &&
-                !sleep.note ? null : (
+                !tabReturn.note ? null : (
                   <View pointerEvents="box-none" style={styles.top}>
                     {passkey ? (
                       <View style={styles.card}>
@@ -1943,12 +1913,12 @@ export function BrowserPage(props: {
                           tone="neutral"
                         />
                       </Animated.View>
-                    ) : sleep.note !== null ? (
+                    ) : tabReturn.note !== null ? (
                       <Animated.View entering={appear} exiting={exit}>
                         <Notice
-                          action={{ label: browserSleepWords.dismiss, onPress: sleep.seen }}
-                          detail={sleep.note.detail}
-                          title={sleep.note.title}
+                          action={{ label: "Dismiss", onPress: tabReturn.seen }}
+                          detail={tabReturn.note.detail}
+                          title={tabReturn.note.title}
                           tone="neutral"
                         />
                       </Animated.View>
