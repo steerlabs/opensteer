@@ -34,7 +34,7 @@ export async function readBrowserEgressUpstream(
     if (configured) throw refused("bad_request", `${configured} requires ${upstreamUrl}.`);
     return undefined;
   }
-  // Round I, U2: the same check a pool host applies before it writes an upstream.
+
   const url = parseBrowserEgressUpstreamUrl(value);
   if (!url) {
     throw refused(
