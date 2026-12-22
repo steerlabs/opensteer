@@ -3244,7 +3244,8 @@ describe("any kind of tab, by its tabId", () => {
         state.extraTabs = [offline];
         await render();
       }
-      expect(container.textContent).toContain("This phone is offline.");
+      expect(container.textContent).toContain("Studio Mac is offline.");
+      expect(container.textContent).toContain("This tab opens as soon as its computer is back.");
       expect(container.textContent).not.toContain("Try again");
       state.extraTabs = [nativeTab(true)];
       await render();
@@ -6340,6 +6341,54 @@ describe("opening a tab while its device is away", () => {
       }
       expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
       expect(container.textContent).toContain("Try again");
+    },
+  );
+
+  it.each([true, false])(
+    "keeps a page's place while its computer is offline, and shows it again when it returns (refused first: %s)",
+    async (refused) => {
+      if (refused) state.activate = refuse;
+      const closeTabs = vi.fn(async (tabIds: readonly string[]) => ({
+        closed: tabIds,
+        failed: [],
+      }));
+      state.hostClient = { closeTabs };
+      const { container, render } = await setup(
+        { sessionId: "chosen" },
+        { snapshot: snapshot([session("chosen")]) },
+      );
+      await settle();
+      const bar = container.querySelector('[data-testid="page-toolbar"]');
+      expect(bar).not.toBeNull();
+      const row = pageTab({ ...firstPage, id: TabIdSchema.parse("page-1") });
+      state.extraTabs = [
+        {
+          ...row,
+          state: "unavailable",
+          unavailableCode: "computer-offline",
+          unavailableReason: "This computer is offline.",
+        },
+      ];
+      await render();
+      await settle();
+      expect(container.textContent).toContain("Studio Mac is offline.");
+      expect(container.textContent).toContain("This tab opens as soon as its computer is back.");
+      expect(container.textContent).not.toContain("Try again");
+      expect(container.querySelector('[data-testid="pending-page"] button')).toBeNull();
+      expect(container.querySelector('[data-testid="page-toolbar"]')).toBe(bar);
+      // Closing it stays where every page's Close is: its menu.
+      await pressAsync(menu(), "Close tab");
+      expect(closeTabs).toHaveBeenCalledExactlyOnceWith(["page-1"]);
+      expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
+      state.activate = null;
+      state.extraTabs = [];
+      await render();
+      await settle();
+      expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+      expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("page-1", asked(false));
+      expect(container.textContent).toContain("Viewing chosen");
+      expect(container.textContent).not.toContain("offline");
+      expect(container.querySelector('[data-testid="page-toolbar"]')).toBe(bar);
     },
   );
 

@@ -498,9 +498,22 @@ function ClosedTab(props: {
 /** A phone or window that refused its last view and may allow a fresh one. */
 const retriable: ReadonlySet<TabUnavailableCode> = new Set(["paused", "protected"]);
 
+const returnsWithComputer = "This tab opens as soon as its computer is back.";
+
+/**
+ * Which computer an offline tab waits for. A plugin's server can run on a computer other than its
+ * tab's, so that one is not named.
+ */
+function offlineTitle(tab: Tab): string {
+  return tab.kind === "plugin" || !tab.computer.name
+    ? "This computer is offline."
+    : `${tab.computer.name} is offline.`;
+}
+
 /**
  * A tab that cannot open now says why. One paused or protected may be asked
- * again. A stopped plugin's server is managed in its settings.
+ * again. A stopped plugin's server is managed in its settings. One whose computer
+ * is away waits for it, so closing it is only the second thing offered.
  */
 function UnavailableTab(props: {
   readonly deploymentId: string;
@@ -540,6 +553,14 @@ function UnavailableTab(props: {
             navigation.dispatch(StackActions.push("PluginDetail", { deploymentId, pluginId })),
         }
       : null;
+  if (tab.unavailableCode === "computer-offline")
+    return (
+      <TabStatus
+        also={close}
+        detail={closing.failure ?? returnsWithComputer}
+        title={offlineTitle(tab)}
+      />
+    );
   const action = settings ?? again;
   return (
     <TabStatus
@@ -593,13 +614,20 @@ function ViewedTab(
     retry();
   }, [retry]);
   const onThisPhone = tab.kind === "page" && tab.computer.computerId === phoneManager?.runnerId;
+  // A page keeps its place, its address and its bar while its computer is away.
+  const offline = !available && tab.kind === "page" && tab.unavailableCode === "computer-offline";
   // Retain a remote viewer only while reactivating that exact page. On a
   // switch detach its input immediately and let the new tab own the toolbar.
-  if (local || last.current?.surfaceId !== tab.tabId || state.status === "failed")
+  if (local || offline || last.current?.surfaceId !== tab.tabId || state.status === "failed")
     last.current = null;
-  if (!local && state.status === "ready" && state.viewer.kind === "page")
+  if (!local && !offline && state.status === "ready" && state.viewer.kind === "page")
     last.current = state.viewer;
-  if (!available && reconnect.state !== "reconnecting" && reconnect.state !== "timed-out")
+  if (
+    !available &&
+    !offline &&
+    reconnect.state !== "reconnecting" &&
+    reconnect.state !== "timed-out"
+  )
     return (
       <Screen>
         <UnavailableTab
@@ -611,15 +639,15 @@ function ViewedTab(
       </Screen>
     );
   const status =
-    state.status === "failed" ? (
+    offline && !onThisPhone ? (
+      <TabStatus detail={returnsWithComputer} title={offlineTitle(tab)} />
+    ) : state.status === "failed" && !offline ? (
       <TabStatus action={{ label: "Try again", onPress: reactivate }} title={state.error} />
-    ) : state.status === "waiting" ? (
+    ) : state.status === "waiting" || offline ? (
       <TabStatus
-        action={{ label: "Try again", onPress: reactivate }}
+        {...(offline ? {} : { action: { label: "Try again", onPress: reactivate } })}
         detail={
-          onThisPhone
-            ? "This tab opens as soon as this phone is ready."
-            : "This tab opens as soon as its computer is back."
+          onThisPhone ? "This tab opens as soon as this phone is ready." : returnsWithComputer
         }
         title={onThisPhone ? "Waiting for this phone…" : "Reconnecting…"}
         waiting
@@ -627,7 +655,7 @@ function ViewedTab(
     ) : null;
   // A page can show its controls even when activation needs another attempt.
   const viewer: WorkspaceViewer | null =
-    !local && state.status === "ready"
+    !local && !offline && state.status === "ready"
       ? state.viewer
       : tab.kind === "page"
         ? (last.current ?? { kind: "page", sessionId: localSessionId, surfaceId: tab.tabId })
