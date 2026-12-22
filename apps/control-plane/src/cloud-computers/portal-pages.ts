@@ -397,12 +397,14 @@ export function cloudComputerDeletionLines(deletion?: CloudComputerDeletion): st
       ["cloud.deletion.backups", deletion.backupsUnreadableAt],
       ["cloud.deletion.storage", deletion.storedBackupDataRemovedAt],
     ] as const
-  ).map(([id, done]) =>
-    cloudWords(done ? "cloud.deletion.done" : "cloud.deletion.pending", {
-      fact: cloudWords(id),
-      date: day(done ?? deletion.requestedAt),
-    }),
-  );
+  )
+    .map(([id, done]) =>
+      cloudWords(done ? "cloud.deletion.done" : "cloud.deletion.pending", {
+        fact: cloudWords(id),
+        date: day(done ?? deletion.requestedAt),
+      }),
+    )
+    .concat(cloudWords("cloud.deletion.copies"));
 }
 
 function deletionNotes(deletion?: CloudComputerDeletion): string {

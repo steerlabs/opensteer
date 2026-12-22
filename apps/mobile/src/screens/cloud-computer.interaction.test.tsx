@@ -715,7 +715,9 @@ describe("Opensteer Cloud Computer on the phone", () => {
       confirmation: `DELETE:${mockCloudComputerId}`,
     });
     await vi.waitFor(() =>
-      expect(section("deleted")?.footer?.text).toBe("Your Cloud Computer was deleted."),
+      expect(section("deleted")?.footer?.text).toBe(
+        "Your Cloud Computer was deleted. Copies are gone for good within three days.",
+      ),
     );
   });
 
@@ -881,7 +883,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
         await open("ready");
         await press(row("power", "delete"));
         expect(section("delete", state.sheet)?.footer?.text).toBe(
-          "Opensteer destroys the computer and its disk, including its browser profiles and tasks, and deletes its backups. This can’t be undone.",
+          "Opensteer deletes the computer and its disk, including its browser profiles and tasks, and its backups. Copies are gone for good within three days. This can’t be undone.",
         );
         expect(shown()).not.toMatch(/Stripe|subscription|refund/u);
         const word = row("delete", "word", state.sheet);
@@ -889,7 +891,9 @@ describe("Opensteer Cloud Computer on the phone", () => {
         await act(async () => word.onChange("delete"));
         await press(row("delete", "confirm", state.sheet));
         await vi.waitFor(() =>
-          expect(section("deleted")?.footer?.text).toBe("Your Cloud Computer was deleted."),
+          expect(section("deleted")?.footer?.text).toBe(
+            "Your Cloud Computer was deleted. Copies are gone for good within three days.",
+          ),
         );
         expect(state.page!.sections.map((candidate) => candidate.key)).toEqual(["deleted"]);
         expect(shown()).not.toMatch(/Not available yet|Works while your computer sleeps/u);

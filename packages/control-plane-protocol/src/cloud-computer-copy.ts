@@ -11,7 +11,9 @@ const linuxErasure =
 const linuxDeletionWarning = `${linuxErasure} Save any work you need to another computer first.`;
 const deletionBilling =
   "The Cloud Computer’s subscription is cancelled, normally within a minute, and won’t renew. The rest of the period already paid isn’t refunded. If Stripe can’t be reached, Opensteer keeps cancelling until Stripe confirms, and if a renewal is charged in that time, Opensteer refunds it.";
-const deletionDetails = `${deletionBilling} Opensteer destroys the computer and disk, including its browser profiles and tasks, makes its backups unreadable and removes the stored backup data, and deletes the payment details kept with Stripe for its subscription. Stripe keeps its own records of past payments. This can’t be undone.`;
+/** The machines' provider can bring a deleted disk snapshot back for that long. */
+const copiesGone = "Copies are gone for good within three days.";
+const deletionDetails = `${deletionBilling} Opensteer deletes the computer, its disk, including its browser profiles and tasks, and its backups. ${copiesGone} It also deletes the payment details kept with Stripe for its subscription. Stripe keeps its own records of past payments. This can’t be undone.`;
 
 /**
  * Every word the Opensteer Cloud Computer screens show, by stable id. Web, desktop, phone
@@ -194,12 +196,11 @@ export const cloudComputerCopy = {
   "cloud.delete.details": deletionDetails,
   "cloud.delete.billing": deletionBilling,
   // The phone's, while it offers no Cloud Computer: what is destroyed, with nothing about payment.
-  "cloud.delete.app":
-    "Opensteer destroys the computer and its disk, including its browser profiles and tasks, and deletes its backups. This can’t be undone.",
+  "cloud.delete.app": `Opensteer deletes the computer and its disk, including its browser profiles and tasks, and its backups. ${copiesGone} This can’t be undone.`,
   "cloud.delete.typeToConfirm": "Type delete to confirm",
   "cloud.delete.word": "delete",
   "cloud.delete.confirm": "Delete",
-  "cloud.deleted": "Your Cloud Computer was deleted.",
+  "cloud.deleted": `Your Cloud Computer was deleted. ${copiesGone}`,
   "cloud.deleted.linux": "This includes any Linux workspace, its files and its workers.",
   "cloud.account.signedOut": "Sign in to your Opensteer account to set up a Cloud Computer.",
   "cloud.account.signIn": "Sign in",
@@ -225,7 +226,8 @@ export const cloudComputerCopy = {
   "cloud.web.preparing.refresh": "This page checks again by itself every few seconds.",
   "cloud.web.deleted.detail": "You can set up a new Cloud Computer.",
   "cloud.web.checkout.paid": "Payment confirmed.",
-  "cloud.deletion.computer": "Computer and disk destroyed",
+  "cloud.deletion.copies": copiesGone,
+  "cloud.deletion.computer": "Computer and disk deleted",
   "cloud.deletion.backups": "Backups made unreadable",
   "cloud.deletion.storage": "Stored backup data removed",
   "cloud.deletion.done": "{fact} — Done {date}",
