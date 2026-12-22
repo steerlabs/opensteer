@@ -5,6 +5,7 @@ import {
   StackRouter,
   type NavigationAction,
 } from "@react-navigation/native";
+import { oneBrowser } from "./navigation-places.js";
 import { PendingDestination } from "./pending-destination.js";
 import { SideMemory } from "./side-memory.js";
 import { personalRouteInvalid } from "./side-memory-validity.js";
@@ -269,10 +270,82 @@ describe("warm mobile navigation on the native stack router", () => {
       f.memory.trim(f.state(), (route) => personalRouteInvalid(route, live(tabStoreFixture([])))),
     );
     expect(f.state().routes.map((route) => route.name)).toEqual(["Home", "Thread"]);
+    // A popup that ended returns to the page that opened it, while that page is still there.
+    const popup = { ...page.params, tabId: "tab_popup", popupOf: [pageTabId] };
+    const ended = (tabs: HostSnapshot["tabs"]) =>
+      personalRouteInvalid({ name: page.name, params: popup }, live(tabs));
+    expect(ended(listed)).toBe(false);
+    expect(ended(tabStoreFixture([]))).toBe(true);
     f.push(page);
     const deleted = { ...unavailable, threadLookups: { task: "missing" } } as HostSnapshot;
     f.apply(f.memory.trim(f.state(), (route) => personalRouteInvalid(route, deleted)));
     expect(f.state().routes.map((route) => route.name)).toEqual(["Home"]);
+  });
+});
+
+describe("one browser screen, on the native stack router", () => {
+  const options = {
+    routeNames: ["Home", "Thread", "WorkspaceBrowser", "BrowserTabs", "BrowserSearch", "SetupAi"],
+    routeParamList: {},
+    routeGetIdList: {},
+  };
+  const router = StackRouter({});
+  const tab = (tabId: string, params: object = {}) => ({
+    name: "WorkspaceBrowser",
+    params: { deploymentId: "d", tabId, ...params },
+  });
+  const task = { name: "Thread", params: { deploymentId: "d", threadId: "task" } };
+  const opened = (
+    routes: readonly { readonly name: string; readonly params?: object }[],
+    action: NavigationAction,
+  ) => {
+    const state = router.getRehydratedState(
+      { index: routes.length, routes: [{ name: "Home" }, ...routes] },
+      options,
+    );
+    const next = router.getStateForAction(
+      state,
+      action as Parameters<typeof router.getStateForAction>[1],
+      options,
+    );
+    const settled = oneBrowser(router.getRehydratedState(next!, options));
+    expect(settled.index).toBe(settled.routes.length - 1);
+    const page = state.routes.find(({ name }) => name === first.name);
+    return { front: settled.routes.at(-1), page, routes: settled.routes.slice(1) };
+  };
+  const first = tab("one", { popupOf: ["opener"], selectedFromTabs: true, threadId: "task" });
+  const second = tab("two");
+  const inPlace = {
+    ...second,
+    params: { ...second.params, selectedFromTabs: true, threadId: "task" },
+  };
+
+  it.each([
+    ["a page", [task, first], StackActions.push(second.name, second.params)],
+    [
+      "a page's search",
+      [task, first, { name: "BrowserSearch" }],
+      StackActions.replace(second.name, { ...second.params, arrival: "card" }),
+    ],
+    [
+      "search over the Tabs sheet",
+      [task, first, { name: "BrowserTabs" }, { name: "BrowserSearch" }],
+      StackActions.replace(second.name, second.params),
+    ],
+  ])("puts a tab opened from %s in that page's place, over what opened it", (_, routes, action) => {
+    const { front, page, routes: after } = opened(routes, action);
+    expect(after).toMatchObject([task, inPlace]);
+    // Nothing of the tab before it, nor how it arrived, stays; the screen itself does.
+    expect(front?.params).toEqual(inPlace.params);
+    expect(front?.key).toBe(page?.key);
+  });
+
+  it("leaves a tab over anything else, a sign-in over a page included, where it was put", () => {
+    const push = StackActions.push(second.name, second.params);
+    expect(opened([task], push).routes).toMatchObject([task, second]);
+    const signIn = [first, { name: "SetupAi" }];
+    expect(opened(signIn, push).routes).toMatchObject([...signIn, second]);
+    expect(opened([first, task], push).routes).toMatchObject([first, task, second]);
   });
 });
 

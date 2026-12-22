@@ -1303,7 +1303,7 @@ function search(params: Record<string, unknown>) {
   return {
     type: "PUSH",
     name: "BrowserSearch",
-    params: { deploymentId: state.deploymentId, threadId: "thread-parent", ...params },
+    params: { deploymentId: state.deploymentId, ...params },
   };
 }
 
@@ -1641,7 +1641,7 @@ describe("mobile pages", () => {
     expect(container.textContent).not.toContain("Back to tabs");
   });
 
-  it("opens a popup the person's input opened over its page, ready to go back", async () => {
+  it("puts a popup the person's input opened in its page's place, to return there as it ends", async () => {
     const chosen = mailSession("chosen");
     const tabId = chosen.pages[0]!.id;
     const { render } = await setup({ sessionId: chosen.id, tabId });
@@ -1649,32 +1649,42 @@ describe("mobile pages", () => {
     await render();
     expect(state.popupFollow?.tab).toEqual({ sessionId: chosen.id, tabId });
     state.popupFollow?.follow("popup-tab");
-    expect(state.dispatch).toHaveBeenLastCalledWith({
-      type: "PUSH",
-      name: "WorkspaceBrowser",
-      params: {
-        deploymentId: "deployment-a",
-        popup: true,
-        tabId: "popup-tab",
-        threadId: "thread-parent",
-      },
+    expect(state.setParams).toHaveBeenLastCalledWith({
+      goTo: undefined,
+      popupOf: [tabId],
+      tabId: "popup-tab",
     });
+    expect(state.dispatch).not.toHaveBeenCalled();
   });
 
-  it("leaves a followed popup that ended, to the page under it, once it is in front again", async () => {
-    const { render } = await setup({ popup: true, sessionId: "chosen" }, { snapshot: twoPages() });
+  it("returns from a popup that ended to the page that opened it, once it is in front again", async () => {
+    const popup = { id: "popup", title: "Sign in", url: "https://popup.example.com" };
+    const pages = [
+      firstPage,
+      popup,
+      { id: "page-2", title: "Next", url: "https://next.example.com" },
+    ];
+    const popupOf = [TabIdSchema.parse("page-1"), TabIdSchema.parse("closed")];
+    const { render } = await setup(
+      { popupOf, sessionId: "chosen", tabId: "popup" },
+      { snapshot: snapshot([session("chosen", "ready", pages)]) },
+    );
     state.focused = false;
     state.navigationFocused = false;
-    state.snapshot = snapshot([mailSession("chosen")]);
+    state.snapshot = twoPages();
     await render();
-    expect(state.goBack).not.toHaveBeenCalled();
+    expect(state.setParams).not.toHaveBeenCalled();
     state.focused = true;
     state.navigationFocused = true;
     state.zoom = null;
     await render();
-    // A popup returns to the page that opened it, not to the tab beside it.
-    expect(state.goBack).toHaveBeenCalledOnce();
-    expect(state.setParams).not.toHaveBeenCalled();
+    // Not to the tab beside it, nor to a popup it came through that has closed since.
+    expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
+      goTo: undefined,
+      popupOf: undefined,
+      tabId: "page-1",
+    });
+    expect(state.goBack).not.toHaveBeenCalled();
   });
 
   it("views a linked inactive page without activating it and targets its navigation", async () => {
@@ -1791,7 +1801,7 @@ describe("mobile pages", () => {
     ]);
     await render();
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      popup: false,
+      popupOf: undefined,
       tabId: "page-2",
     });
     expect(state.goBack).not.toHaveBeenCalled();
@@ -1817,7 +1827,7 @@ describe("mobile pages", () => {
     });
     await settle();
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      popup: false,
+      popupOf: undefined,
       tabId: fresh,
     });
     expect(state.goBack).not.toHaveBeenCalled();
@@ -1841,7 +1851,7 @@ describe("mobile pages", () => {
     state.snapshot = snapshot([session("chosen", "ready", [third])]);
     await render();
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      popup: false,
+      popupOf: undefined,
       tabId: "page-3",
     });
   });
@@ -1984,7 +1994,7 @@ describe("mobile pages", () => {
     expect(state.setParams).not.toHaveBeenCalled();
     act(() => state.swipe!.onDeactivate({ translationX: -26, velocityX: -730 }));
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      popup: false,
+      popupOf: undefined,
       tabId: "page-2",
     });
   });
@@ -2117,7 +2127,7 @@ describe("mobile pages", () => {
       expect(preview()).not.toBeNull();
       act(() => state.swipe!.onDeactivate({ translationX: 110, velocityX: 160 }));
       expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-        popup: false,
+        popupOf: undefined,
         tabId: "page-2",
       });
     } finally {
@@ -2133,7 +2143,7 @@ describe("mobile pages", () => {
       act(() => state.swipe!.onUpdate({ translationX: -104 }));
       act(() => state.swipe!.onDeactivate({ translationX: -104, velocityX: -157 }));
       expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-        popup: false,
+        popupOf: undefined,
         tabId: "page-2",
       });
       expect(state.hostClient.activateTab).toHaveBeenCalledTimes(1);
@@ -2311,7 +2321,7 @@ describe("mobile pages", () => {
     expect(state.setParams).not.toHaveBeenCalled();
     act(() => state.swipe!.onDeactivate({ translationX: -200 }));
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      popup: false,
+      popupOf: undefined,
       tabId: "page-2",
     });
     const opening = Promise.withResolvers<TabViewer>();
@@ -3173,7 +3183,7 @@ describe("any kind of tab, by its tabId", () => {
     state.extraTabs = [nativeTab(false)];
     await render();
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-      popup: false,
+      popupOf: undefined,
       tabId: "tab_native",
     });
     route.params = { ...route.params, tabId: "tab_native" };
@@ -3534,7 +3544,7 @@ describe("a page beside its agent's thread", () => {
       // Tapping the conversation's live card switches the page in place without remounting the thread.
       act(() => state.besideShowTab?.("page-2"));
       expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
-        popup: false,
+        popupOf: undefined,
         tabId: "page-2",
       });
       await showTab("page-2");
@@ -5295,13 +5305,11 @@ describe("a page this phone draws itself", () => {
     act(() => follow(popup));
     expect(tabs.strip.ordered.slice(0, 2)).toEqual(["page-1", "popup"]);
     expect(tabs.get("popup")?.url).toBe(popup.url);
-    expect(state.dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "PUSH",
-        name: "WorkspaceBrowser",
-        params: expect.objectContaining({ popup: true, tabId: "popup" }),
-      }),
-    );
+    expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
+      goTo: undefined,
+      popupOf: ["page-1"],
+      tabId: "popup",
+    });
   });
 
   it("shows measured progress with the pending site and jumps through each history menu", async () => {

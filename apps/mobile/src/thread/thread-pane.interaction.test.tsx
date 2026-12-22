@@ -7997,7 +7997,8 @@ describe("offline consumers after a cold launch", () => {
         dispatch,
         getState: () => ({
           key: "stack",
-          routes: [{ key: "opening", ...dispatch.mock.calls[0]![0] }],
+          index: 0,
+          routes: [{ key: "opening", ...dispatch.mock.calls[0]?.[0] }],
         }),
       } as never,
     });

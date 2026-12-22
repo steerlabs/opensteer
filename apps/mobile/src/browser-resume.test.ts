@@ -268,7 +268,7 @@ describe("browser launch preference", () => {
     const thread = { key: "task", name: "Thread", params: { deploymentId, threadId: "t" } };
     for (const state of [
       stack(grid, { key: "search", name: "BrowserSearch" }),
-      stack(grid, page, { ...page, key: "popup", params: { ...page.params, popup: true } }),
+      stack(grid, { ...page, params: { ...page.params, popupOf: [tab.tabId] } }),
       stack(task, thread, { key: "tabs", name: "ThreadTabs" }),
       stack(grid, page, thread),
       stack(task, thread, page, { key: "sheet", name: "BrowserTabs" }),
