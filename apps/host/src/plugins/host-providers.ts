@@ -42,6 +42,7 @@ import {
 import { computerUseDefinitionId } from "../computer-use/computer-use-service.js";
 import { dataAppName } from "../devices/access-requests.js";
 import type { DeviceService } from "../devices/device-service.js";
+import type { ComputerWakes } from "../identity/computer-wakes.js";
 import { callerLineage, type AgentCaller } from "../mcp/agent-caller.js";
 import type { ToolCaller } from "../agents/tool-caller.js";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
@@ -95,7 +96,8 @@ export interface HostProvidersOptions {
     | "localDiscoveryFacts"
     | "deviceLink"
   >;
-  readonly servers: ServerPart;
+  readonly servers: Pick<ServerPart, "availability" | "generation" | "mcp" | "settled">;
+  readonly wakes?: Pick<ComputerWakes, "wake" | "wakes">;
   readonly serverStore: PluginServerStore;
   readonly plugins: PluginStore;
   readonly authority: Pick<PluginAuthority, "caller" | "authorize"> &
@@ -327,7 +329,9 @@ export class HostProviders {
           if (!visible.length) return [];
           let ready = availability.get(computerId);
           if (!ready) {
-            ready = servers.availability(computerId).then(
+            // One that sleeps and is woken by a call is there, unless something else keeps agents off.
+            const awaited = this.#options.wakes?.wakes(computerId) === true;
+            ready = servers.availability(computerId, undefined, awaited).then(
               () => undefined,
               (error: unknown) => {
                 if (error instanceof OpensteerError && error.code === "not_found") return null;
@@ -403,6 +407,7 @@ export class HostProviders {
     caller: AgentCaller,
     signal: AbortSignal,
     elicit: PluginElicit,
+    woken = false,
   ): Promise<HostToolResult> {
     const missing = () => hiddenTarget(commandNotFoundMessage, "not_found");
     const [entry] = await this.#serverProviders(caller, input.plugin);
@@ -440,6 +445,21 @@ export class HostProviders {
     if (entry.provider.blocked) {
       await withPersonalTransaction(this.#options.serverStore.database, authorize);
       return { kind: "blocked", blocked: entry.provider.blocked };
+    }
+    if (!woken && this.#options.wakes?.wakes(server.runnerId)) {
+      await withPersonalTransaction(this.#options.serverStore.database, authorize);
+      const away = await this.#options.wakes.wake({
+        runnerId: server.runnerId,
+        ownerId: caller.userId,
+        here: () => this.#options.servers.settled(server),
+        signal,
+      });
+      if (away)
+        return {
+          kind: "blocked",
+          blocked: { code: "computer_offline", message: away, next: "Other work can continue." },
+        };
+      return this.#callServer(input, caller, signal, elicit, true);
     }
     try {
       const result = await this.#options.servers.mcp.call({
