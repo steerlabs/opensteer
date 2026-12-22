@@ -20,7 +20,7 @@ beforeEach(() => {
   mkdirSync(join(work, "pod"));
   writeFileSync(join(home, "config.env"), "COMPOSE_PROJECT_NAME='namespace-test'\n");
   // A Cloud Computer: its services' limits come from the machine it is on.
-  writeFileSync(join(home, "browser-pool"), "");
+  writeFileSync(join(home, "managed"), "");
   writeFileSync(join(work, "size"), "3908 2\n");
   writeFileSync(join(work, "next"), "0\n");
 });

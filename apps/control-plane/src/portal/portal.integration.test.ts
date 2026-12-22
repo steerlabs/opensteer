@@ -1,3 +1,4 @@
+import { activeGrant, recordBrowserGrant } from "../cloud-computers/cloud-browser-grant.js";
 import { createHash, createHmac, generateKeyPairSync, sign } from "node:crypto";
 import {
   ControlPlaneAccountIdSchema,
@@ -262,11 +263,13 @@ integration("Opensteer web portal", () => {
     const browser = await signedSessionCookie(accountId);
     const first = sessionCookiePair((await runSignInFlow(browser)).callback);
     const [firstAccountSession] = await accountSessions(accountId);
-    const tab = await computer.openTab(firstAccountSession ?? "");
+    const tab = await computer.openTab(firstAccountSession ?? "", true);
+    expect(await computer.cloudState(tab)).toEqual({ allowed: true, ending: false });
     const same = await runSignInFlow(browser, undefined, first);
     expect(same.callback.statusCode, same.callback.body).toBe(303);
     expect(await accountSessions(accountId)).toEqual([firstAccountSession]);
     expect(await computer.ended([tab])).toEqual([]);
+    expect(await computer.cloudState(tab)).toEqual({ allowed: true, ending: false });
 
     // A new Account session for the same person: the earlier one ends, and the tab it opened
     // stays open under the one that replaced it.
@@ -277,6 +280,7 @@ integration("Opensteer web portal", () => {
     expect(await accountSessions(accountId)).toEqual([secondAccountSession]);
     expect(secondAccountSession).not.toBe(firstAccountSession);
     expect(await computer.ended([tab])).toEqual([]);
+    expect(await computer.cloudState(tab)).toEqual({ allowed: true, ending: false });
     expect(await signedInAs(second)).not.toContain("portal-owner@example.test");
     const third = sessionCookiePair(again.callback);
     expect(await signedInAs(third)).toContain("portal-owner@example.test");
@@ -287,6 +291,7 @@ integration("Opensteer web portal", () => {
     expect(other.callback.statusCode, other.callback.body).toBe(303);
     expect(await accountSessions(accountId)).toEqual([]);
     expect(await computer.ended([tab])).toEqual([tab]);
+    expect(await computer.cloudState(tab)).toEqual({ allowed: false, ending: true });
     expect(await signedInAs(third)).not.toContain("portal-owner@example.test");
     expect(await signedInAs(sessionCookiePair(other.callback))).toContain(
       "other-account@example.test",
@@ -297,10 +302,12 @@ integration("Opensteer web portal", () => {
     const computer = await openComputer();
     const first = await portalSessionCookie();
     const [firstAccountSession] = await accountSessions(accountId);
-    const tab = await computer.openTab(firstAccountSession ?? "");
+    const tab = await computer.openTab(firstAccountSession ?? "", true);
+    expect(await computer.cloudState(tab)).toEqual({ allowed: true, ending: false });
     const again = await runSignInFlow(await signedSessionCookie(accountId), undefined, first);
     expect(again.callback.statusCode, again.callback.body).toBe(303);
     expect(await computer.ended([tab])).toEqual([]);
+    expect(await computer.cloudState(tab)).toEqual({ allowed: true, ending: false });
 
     const signedOut = await server.inject({
       headers: portalHeaders({
@@ -313,6 +320,7 @@ integration("Opensteer web portal", () => {
     expect(signedOut.statusCode).toBe(303);
     expect(await accountSessions(accountId)).toEqual([]);
     expect(await computer.ended([tab])).toEqual([tab]);
+    expect(await computer.cloudState(tab)).toEqual({ allowed: false, ending: true });
   });
 
   it.each([
@@ -1168,12 +1176,34 @@ integration("Opensteer web portal", () => {
           .executeTakeFirst();
         return row?.accountSessionId;
       },
-      async openTab(accountSessionId: string): Promise<string> {
+      async cloudState(grantId: string) {
+        const { rows } = await sql<{ allowed: boolean; ending: boolean }>`
+          select ${activeGrant} as allowed,
+                 s.revoked_at is not null and s.end_due_at is not null as ending
+            from cloud_browser_sign_ins s join cloud_computer_browsers b on s.browser=b.browser
+            join cloud_computers c on c.id=b.computer_id where s.grant_id=${grantId}
+        `.execute(database);
+        return rows[0];
+      },
+      async openTab(accountSessionId: string, hosted = false): Promise<string> {
         const grantId = `ahs_${crypto.randomUUID()}`;
-        await database
-          .insertInto("accountHostBrowserGrants")
-          .values({ accountSessionId, createdAt: new Date(), deploymentId, grantId })
-          .execute();
+        if (hosted) {
+          const id = crypto.randomUUID();
+          await sql`insert into cloud_computers(id,account_id,generation,state,hostname,region,server_type,release,
+            readiness_started_at,phase,deployment_id,boot_completed_at,stripe_checkout_id,
+            stripe_customer_id,stripe_subscription_id,stripe_price_id,billing_currency,billing_status,created_at,updated_at)
+          values (${id},${accountId},1,'active',${id},'us','test','{}',now(),'ready',${deploymentId},now(),
+            ${id},${id},${id},'test','usd','active',now(),now())`.execute(database);
+          await sql`insert into cloud_computer_browsers(browser,allocation,computer_id,deployment_id,state)
+            values(${id},gen_random_uuid(),${id},${deploymentId},'open')`.execute(database);
+          await sql`insert into cloud_browser_sign_ins(browser,who,grant_id,expires_at)
+            values(${id},'person',${grantId},now()+interval '1 hour')`.execute(database);
+        }
+        await recordBrowserGrant(database, accountId, deploymentId, grantId, {
+          kind: "portal",
+          sessionId: accountSessionId,
+          createdAt: new Date(),
+        });
         return grantId;
       },
     };

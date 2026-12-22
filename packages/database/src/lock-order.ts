@@ -74,7 +74,6 @@ export const databaseLockOrder = [
   "advisory:account-capacity",
   "advisory:hosted-apps-account",
   "advisory:cloud-computer-backup-pool",
-  "advisory:browser-pool-capacity",
   "advisory:cloud-computer-billing-reconcile",
   "advisory:deployment",
   "advisory:origin",
@@ -321,6 +320,7 @@ export const databaseLockOrder = [
   "control-plane:cloud_computer_stripe_events",
   // Account authority precedes session, notification and Personal-link mutations.
   "control-plane:users",
+  "advisory:cloud-browser",
   "control-plane:auth_sessions",
   // Ending a session cascades to the website sign-ins it proved and the Opensteer tabs it opened.
   "control-plane:portal_sessions",
@@ -346,9 +346,14 @@ export const databaseLockOrder = [
   "control-plane:oauth_clients",
   "control-plane:cloud_computer_checkouts",
   "control-plane:cloud_computers",
-  "control-plane:browser_pool_hosts",
-  "control-plane:browser_pool_slots",
   "control-plane:cloud_computer_egress_endpoints",
+  // 0074 numbers a stop on the browser AFTER writing the sign-in.
+  // Issuance and end acknowledgement must follow that same order.
+  "control-plane:cloud_browser_sign_ins",
+  "control-plane:cloud_computer_browsers",
+  "control-plane:cloud_browser_exit_devices",
+  "advisory:browser-exit-device",
+  "control-plane:cloud_browser_grants",
   "control-plane:cloud_computer_backup_targets",
   "control-plane:cloud_computer_backup_namespaces",
   // A health report is written under a share lock on its Cloud Computer.
@@ -380,7 +385,6 @@ export function advisoryLockResource(key: string, seed: number): string {
     return "advisory:cloud-computer-billing-reconcile";
   if (seed === 0 && key === "cloud-computer-backup-pool")
     return "advisory:cloud-computer-backup-pool";
-  if (seed === 0 && key === "browser-pool-capacity") return "advisory:browser-pool-capacity";
   if (seed === 2) return "advisory:adoption-proof";
   if (seed === 1) return "advisory:origin";
   if (seed !== 0) throw new Error(`Undeclared advisory hash seed: ${seed}`);
@@ -389,6 +393,8 @@ export function advisoryLockResource(key: string, seed: number): string {
   if (key.startsWith("sha256:") || /^[a-f0-9]{64}$/u.test(key)) return "advisory:runner-token";
   if (key.startsWith("dep_")) return "advisory:deployment";
   const namespaced = {
+    "cloud-browser:": "cloud-browser",
+    "browser-exit-device:": "browser-exit-device",
     "opensteer:account-deployment-quota:": "account-capacity",
     "hosted-apps:": "hosted-apps-account",
     "opensteer-connect:": "connect",

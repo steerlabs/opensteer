@@ -56,7 +56,6 @@ import { CloudComputerSecretCipher } from "./secret-cipher.js";
 import { createControlPlaneServer } from "../server/server.js";
 import { CloudComputerClaimer, HttpManagedHomeClient } from "./claim.js";
 import { loadCloudComputerConfig } from "./config.js";
-import { browserPoolRelease } from "./pool-release.test-support.js";
 import { CloudComputerStore } from "./store.js";
 import { cloudComputerTransfers } from "../main-computer/cloud-computer-transfers.js";
 import { MainComputerLeaseStore } from "../main-computer/lease.js";
@@ -106,8 +105,6 @@ const defaultConfig = loadCloudComputerConfig({
   OPENSTEER_CLOUD_COMPUTER_PLAN_NAME: "Cloud Computer",
   OPENSTEER_CLOUD_COMPUTER_CURRENCY: "usd",
   OPENSTEER_CLOUD_COMPUTER_PRICE_MINOR: "2900",
-  OPENSTEER_CLOUD_COMPUTER_POOL_SLOTS_PER_HOST: "10",
-  OPENSTEER_CLOUD_COMPUTER_POOL_RELEASE_JSON: JSON.stringify(browserPoolRelease(digest)),
 })!;
 // The Home's own signing key: the fingerprint Account pins is the one its discovery proves.
 const homeKeys = generateKeyPairSync("ed25519");
@@ -121,11 +118,15 @@ export function cloudComputerFixture(
   options: {
     snapshotCapacity?: number;
     personalLinux?: true;
+    maxConnections?: number;
     workspaces?: import("./workspace-provider.js").WorkspaceProvider;
   } = {},
 ) {
   const config = { ...defaultConfig, ...options };
-  const database = createControlPlaneDatabase({ connectionString: url!, maxConnections: 4 });
+  const database = createControlPlaneDatabase({
+    connectionString: url!,
+    maxConnections: options.maxConnections ?? 4,
+  });
   const other = createControlPlaneDatabase({ connectionString: url!, maxConnections: 1 });
   const subscriptions = new Map<string, StripeSubscription>();
   const byRequest = new Map<string, string>();
@@ -449,7 +450,7 @@ export function cloudComputerFixture(
           method: "POST",
           url: cloudComputerLeasePath,
           headers: leaseHeaders(),
-          payload: { holder: lease, poolNetwork: "10.40.0.0/20" },
+          payload: { holder: lease },
         })
       ).statusCode,
     ).toBe(200);
@@ -685,6 +686,7 @@ export function cloudComputerFixture(
     vault,
     eraseKey,
     purge,
+    cloudOptions,
     createBillingStore: () => new CloudComputerStore(other, cloudOptions),
     cloud,
     connectProvider,
@@ -706,6 +708,24 @@ export function cloudComputerFixture(
     http,
     workloadToken,
     createAccount,
+    async browserGrant(account: Awaited<ReturnType<typeof createAccount>>) {
+      const session = await database
+        .selectFrom("authSessions")
+        .where("userId", "=", account.id)
+        .select("id")
+        .executeTakeFirstOrThrow();
+      const grantId = "ahs_" + randomUUID();
+      await database
+        .insertInto("cloudBrowserGrants")
+        .values({
+          grantId,
+          deploymentId: identity.deploymentId,
+          sessionId: session.id,
+          authorizationCodeId: null,
+        })
+        .execute();
+      return grantId;
+    },
     webhook,
     purchase,
     buy,

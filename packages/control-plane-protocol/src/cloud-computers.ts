@@ -290,47 +290,6 @@ export type CloudComputerReport = z.infer<typeof CloudComputerReportSchema>;
 export const CloudComputerReportResponseSchema = z.object({ recorded: z.boolean() });
 export type CloudComputerReportResponse = z.infer<typeof CloudComputerReportResponseSchema>;
 
-/** Whether `text` is a private IPv4 network (10/8, 172.16/12, 192.168/16) at its own address. */
-function isPrivateIpv4Network(text: string): boolean {
-  const match =
-    /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\/([1-9]|[12]\d|3[0-2])$/u.exec(
-      text,
-    );
-  if (!match) return false;
-  const octets = match.slice(1, 5).map(Number);
-  if (octets.some((octet) => octet > 255)) return false;
-  const prefix = Number(match[5]);
-  const address = octets.reduce((value, octet) => value * 256 + octet, 0);
-  const hostSize = 2 ** (32 - prefix);
-  if (address % hostSize !== 0) return false;
-  const [a, b] = octets as [number, number];
-  return (
-    (a === 10 && prefix >= 8) ||
-    (a === 172 && b >= 16 && b <= 31 && prefix >= 12) ||
-    (a === 192 && b === 168 && prefix >= 16)
-  );
-}
-
-/**
- * The network a Cloud Computer's pool hosts live in: the provisioner's Home subnet, where it
- * creates both Homes and pool hosts. Always private, and never wider than a private range.
- */
-export const BrowserPoolNetworkCidrSchema = z
-  .string()
-  .refine(isPrivateIpv4Network, "Expected a private IPv4 network at its own address");
-
-const poolPortSchema = z.number().int().min(1).max(65_535);
-
-/** What a Cloud Computer's Home may reach of the browser pool: that network, on two ports. */
-export const CloudComputerBrowserPoolNetworkSchema = z
-  .strictObject({
-    cidr: BrowserPoolNetworkCidrSchema,
-    agentPort: poolPortSchema,
-    relayPort: poolPortSchema,
-  })
-  .refine((network) => network.agentPort !== network.relayPort, "Expected two different ports");
-export type CloudComputerBrowserPoolNetwork = z.infer<typeof CloudComputerBrowserPoolNetworkSchema>;
-
 // Only a shared controller that completed a placement pass may advertise
 // readiness. Renewing the ordinary lease alone cannot admit new computers.
 export const CloudComputerSharedReadinessSchema = z.strictObject({
@@ -343,10 +302,6 @@ export type CloudComputerSharedReadiness = z.infer<typeof CloudComputerSharedRea
 export const CloudComputerLeaseSchema = z.strictObject({
   sharedReady: CloudComputerSharedReadinessSchema.optional(),
   holder: z.uuid(),
-  /** The provisioner's Home subnet, where its pool hosts live too. */
-  poolNetwork: BrowserPoolNetworkCidrSchema,
-  /** The provisioner's admin port on every pool host: refused if it is a port Homes use. */
-  poolAdminPort: z.number().int().min(1).max(65_535).optional(),
 });
 export const CloudComputerCheckSchema = z.discriminatedUnion("operation", [
   z.strictObject({ operation: z.literal("orphan") }),
@@ -395,19 +350,6 @@ const secret = z
   .min(1)
   .max(8192)
   .refine((value) => !/\p{Cc}/u.test(value));
-export const CloudComputerEgressSchema = z.strictObject({
-  url: z
-    .string()
-    .regex(/^https:\/\/(?:\[[a-fA-F0-9:.]+\]|[a-zA-Z0-9.-]+)(?::[0-9]{1,5})?\/?(?![\s\S])/u)
-    .pipe(httpsUrl.refine((value) => new URL(value).port !== "0")),
-  username: secret.max(255).refine((value) => value.trim() !== "" && !value.includes(":")),
-  password: secret.max(255).refine((value) => value.trim() !== ""),
-});
-
-export const CloudComputerEgressResponseSchema = z.strictObject({
-  egress: CloudComputerEgressSchema.optional(),
-});
-export const cloudComputerEgressPath = (id: CloudComputerId) => `/v1/cloud-computers/${id}/egress`;
 
 /**
  * The account's portal, where its person manages their account and gets the apps: a Home's own
@@ -441,13 +383,6 @@ export type CloudComputerReleaseFeedResponse = z.infer<
 >;
 export const cloudComputerReleaseFeedPath = (id: CloudComputerId) =>
   `/v1/cloud-computers/${id}/release-feed`;
-
-/** The pool network a booted Home's firewall may reach now (review S2), as its boot answer has. */
-export const CloudComputerPoolNetworkResponseSchema = z.strictObject({
-  browserPoolNetwork: CloudComputerBrowserPoolNetworkSchema,
-});
-export const cloudComputerPoolNetworkPath = (id: CloudComputerId) =>
-  `/v1/cloud-computers/${id}/pool-network`;
 
 export const CloudComputerBootRequestSchema = z.strictObject({
   hostname: CloudComputerHostnameSchema,
@@ -490,11 +425,7 @@ export const CloudComputerBootResponseSchema = z.strictObject({
   setupCodeDigest: CloudComputerInstallerSha256Schema,
   release: CloudComputerBootReleaseSchema,
   releaseManifestUrl: CloudComputerReleaseManifestUrlSchema.optional(),
-  egress: CloudComputerEgressSchema.optional(),
   managedHome: CloudComputerManagedHomeSchema.optional(),
-  browserPool: z.boolean().optional(),
-  /** With browserPool: the only private network, and ports, the Home's firewall lets it reach. */
-  browserPoolNetwork: CloudComputerBrowserPoolNetworkSchema.optional(),
   ipv6Enabled: z.boolean(),
   restoreSnapshot: CloudComputerSnapshotSchema.optional(),
   /**
@@ -525,12 +456,9 @@ export const CloudComputerBootResponseSchema = z.strictObject({
 export const CloudComputerSnapshotBootSchema = CloudComputerBootResponseSchema.omit({
   backup: true,
   restoreSnapshot: true,
-  egress: true,
 }).extend({
   storage: z.literal("disk-snapshots"),
   managedHome: CloudComputerManagedHomeSchema,
-  browserPool: z.literal(true),
-  browserPoolNetwork: CloudComputerBrowserPoolNetworkSchema,
 });
 export type CloudComputerBootResponse = z.infer<typeof CloudComputerBootResponseSchema>;
 export type CloudComputerNegotiatedBoot =

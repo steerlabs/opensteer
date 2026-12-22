@@ -1,9 +1,6 @@
+import { readFleetRegistration } from "./fleet-egress.js";
 import { readFileSync } from "node:fs";
-import {
-  BrowserPoolHostIdSchema,
-  BrowserPoolSlotIdSchema,
-  CloudComputerIdSchema,
-} from "@opensteer/control-plane-protocol";
+import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
 import { z } from "zod";
 import { ControlPlaneError } from "../server/errors.js";
 import { billingErrorDetails } from "./billing-error.js";
@@ -14,18 +11,16 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
   list | show <id>
   suspend <id> <reason> | unsuspend <id> | delete <id>
   reissue-bootstrap <id>
-  egress-list | egress-add <url> <username> <password-file> [public-ip]
-  egress-address <id> <public-ip|clear> | egress-remove <id>
-  egress-rotate <id> <username> <password-file> | egress-assign <computer-id>
+  egress-list | egress-import <restricted-json-file> | egress-remove <exit-id>
+  egress-assign <computer-id> <exit-id>
   backup-list | backup-add <json-file> | backup-rotate <id> <json-file> | backup-remove <id>
-  pool-host-list | pool-host-show <host-id> | pool-host-drain <host-id>
-  pool-host-replace <host-id> | pool-host-delete <host-id>
-  pool-slot-list | pool-slot-show <slot-id> | pool-slot-retry <slot-id>
   lease-show | lease-release <holder>
   checkout-list | billing-reconcile | claim-retry <computer-id>
 
 Input files (keep mode 0600, delete temp files afterwards):
-  egress password-file: plain password text (trailing whitespace trimmed); url is https://host:port
+  egress-import JSON, a browser exit the browser service already knows by this id:
+    {"endpointId":"<uuid>","country":"US","username":"...","password":"...","requiresCleartextAuth":false}
+    A released exit is imported again with a new password.
   backup-add JSON (region optional): {"endpoint":"https://...","bucket":"...","prefix":"...","accessKeyId":"...","secretAccessKey":"...","region":"us-east-1"}
   backup-rotate JSON:   {"prefix":"...","accessKeyId":"...","secretAccessKey":"..."}`;
 
@@ -35,7 +30,9 @@ export async function runCloudComputerOperator(
 ): Promise<unknown> {
   let result: unknown;
   if (action === "list" && !subject) result = await store.operatorList();
-  else if (action === "egress-list" && !subject) result = await store.listEgressEndpoints();
+  else if (action === "egress-import" && subject && !args.length)
+    result = await store.fleetEgress.import(readFleetRegistration(subject));
+  else if (action === "egress-list" && !subject) result = await store.fleetEgress.list();
   else if (action === "backup-list" && !subject) result = await store.listBackupTargets();
   else if (action === "lease-show" && !subject) result = await store.provisionerLease();
   else if (action === "lease-release" && subject && args.length === 0) {
@@ -57,48 +54,15 @@ export async function runCloudComputerOperator(
   } else if (action === "backup-remove" && subject && args.length === 0) {
     await store.removeBackupTarget(z.uuid().parse(subject));
     result = { removed: true };
-  } else if (action === "egress-rotate" && subject && args.length === 2) {
-    await store.rotateEgressEndpoint(z.uuid().parse(subject), {
-      username: args[0]!,
-      password: readFileSync(args[1]!, "utf8").trimEnd(),
-    });
-    result = { rotated: true };
-  } else if (action === "egress-address" && subject && args.length === 1) {
-    await store.setEgressAddress(z.uuid().parse(subject), args[0] === "clear" ? null : args[0]!);
-    result = { updated: true };
-  } else if (action === "egress-add" && subject && (args.length === 2 || args.length === 3)) {
-    result = {
-      id: await store.addEgressEndpoint({
-        url: subject,
-        username: args[0]!,
-        password: readFileSync(args[1]!, "utf8").trimEnd(),
-        ...(args[2] !== undefined ? { publicAddress: args[2] } : {}),
-      }),
-    };
   } else if (action === "egress-remove" && args.length === 0) {
-    await store.removeEgressEndpoint(z.uuid().parse(subject));
+    await store.fleetEgress.remove(z.uuid().parse(subject));
     result = { removed: true };
-  } else if (action === "pool-host-list" && !subject) {
-    result = await store.operatorListPoolHosts();
-  } else if (action === "pool-slot-list" && !subject) {
-    result = await store.operatorListPoolSlots();
-  } else if (action === "pool-host-show" && subject && args.length === 0) {
-    result = await store.operatorShowPoolHost(BrowserPoolHostIdSchema.parse(subject));
-  } else if (action === "pool-host-drain" && subject && args.length === 0) {
-    result = await store.operatorDrainPoolHost(BrowserPoolHostIdSchema.parse(subject));
-  } else if (action === "pool-host-replace" && subject && args.length === 0) {
-    result = await store.operatorReplacePoolHost(BrowserPoolHostIdSchema.parse(subject));
-  } else if (action === "pool-host-delete" && subject && args.length === 0) {
-    result = await store.operatorDeletePoolHost(BrowserPoolHostIdSchema.parse(subject));
-  } else if (action === "pool-slot-show" && subject && args.length === 0) {
-    result = await store.operatorShowPoolSlot(BrowserPoolSlotIdSchema.parse(subject));
-  } else if (action === "pool-slot-retry" && subject && args.length === 0) {
-    result = await store.operatorRetryPoolSlot(BrowserPoolSlotIdSchema.parse(subject));
   } else {
     if (!subject) throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
     const id = CloudComputerIdSchema.parse(subject);
     if (action === "show" && args.length === 0) result = await store.operatorShow(id);
-    else if (action === "egress-assign" && args.length === 0) result = await store.assignEgress(id);
+    else if (action === "egress-assign" && args.length === 1)
+      result = await store.fleetEgress.assign(id, z.uuid().parse(args[0]));
     else if (action === "claim-retry" && args.length === 0) {
       await store.retryClaim(id);
       result = { queued: true };

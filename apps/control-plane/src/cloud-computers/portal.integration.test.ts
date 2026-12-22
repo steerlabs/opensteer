@@ -23,7 +23,6 @@ import { PortalSessionStore } from "../portal/portal-sessions.js";
 import { ControlPlaneError } from "../server/errors.js";
 import { createControlPlaneServer } from "../server/server.js";
 import { loadCloudComputerConfig } from "./config.js";
-import { browserPoolRelease } from "./pool-release.test-support.js";
 import { cloudComputerPreparingRefreshSeconds } from "./portal-routes.js";
 import { CloudComputerStore } from "./store.js";
 import type { StripeBilling, StripeSubscription } from "./stripe.js";
@@ -64,8 +63,6 @@ const config = loadCloudComputerConfig({
   OPENSTEER_CLOUD_COMPUTER_PLAN_NAME: "Cloud Computer",
   OPENSTEER_CLOUD_COMPUTER_CURRENCY: "usd",
   OPENSTEER_CLOUD_COMPUTER_PRICE_MINOR: "2900",
-  OPENSTEER_CLOUD_COMPUTER_POOL_SLOTS_PER_HOST: "10",
-  OPENSTEER_CLOUD_COMPUTER_POOL_RELEASE_JSON: JSON.stringify(browserPoolRelease(digest)),
 })!;
 
 integration("Cloud Computer website pages", () => {
@@ -174,7 +171,7 @@ integration("Cloud Computer website pages", () => {
     setupPersonalLinux.mockClear();
     delete offer.personalLinux;
     delete offer.snapshotCapacity;
-    await cloud.lease("00000000-0000-4000-8000-000000000001", true, "10.40.0.0/20", {
+    await cloud.lease("00000000-0000-4000-8000-000000000001", true, {
       domain: config.domain,
       appsDomain: config.appsDomain ?? null,
       release: { version: config.release.version, images: config.release.images },

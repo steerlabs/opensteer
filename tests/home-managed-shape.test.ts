@@ -1,5 +1,3 @@
-// A Cloud Computer is pooled only by its boot answer's own flag (phase B, piece 2): the installer
-// marks it, the marker adds one override, and the default recipe is the self-hosted one.
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,41 +16,9 @@ const parse = (text: string) =>
 const home = join(import.meta.dirname, "../deploy/home");
 const read = (name: string) => readFileSync(join(home, name), "utf8");
 
-/** The installer's own condition, run on a boot answer. */
-function marksPooled(answer: object): boolean {
-  const condition = /jq -e '(\.browserPool == true)' "\$result"/u.exec(read("install.sh"))?.[1];
-  if (!condition) throw new Error("The installer no longer reads browserPool.");
-  try {
-    execFileSync("jq", ["-e", condition], { input: JSON.stringify(answer), stdio: "pipe" });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-it("marks a Cloud Computer pooled only when its boot answer says browserPool: true", () => {
-  expect(marksPooled({ browserPool: true })).toBe(true);
-  for (const answer of [
-    {},
-    { browserPool: false },
-    { browserPool: "true" },
-    // A missing egress is never a reason.
-    { egress: null },
-    { managedHome: { cloudComputerId: "cc_x" } },
-  ])
-    expect(marksPooled(answer)).toBe(false);
-});
-
-it("adds the pooled override only for a marked Home, and keeps the default recipe free of it", () => {
-  const common = read("common.sh");
-  expect(common).toContain(
-    'if [[ -f "$home_dir/browser-pool" ]]; then args+=(-f "$release_dir/compose.browser-pool.yaml"); fi',
-  );
-  expect(common).toMatch(/release_files=\([^)]*compose\.browser-pool\.yaml/u);
-  expect(read("compose.yaml")).not.toMatch(/BROWSER_POOL|browser-pool/u);
-  expect(parse(read("compose.browser-pool.yaml"))).toMatchObject({
-    services: { host: { environment: { OPENSTEER_MANAGED_HOME_BROWSER_POOL: "true" } } },
-  });
+it("packs the managed override and leaves the default recipe independent", () => {
+  expect(read("common.sh")).toMatch(/release_files=\([^)]*compose\.managed\.yaml/u);
+  expect(read("compose.yaml")).not.toContain("compose.managed.yaml");
   // The installer's boot copy and the packager take that one list.
   expect(read("install.sh")).toContain('for file in "${release_files[@]}"; do');
   expect(read("package-installer.sh")).toContain("s/^release_files=(\\(.*\\))$/\\1/p");
@@ -87,19 +53,14 @@ function composeFiles(markers: readonly string[]): string[] {
   }
 }
 
-it("waits for a Home's own exit address only on a Cloud Computer whose browser runs at home", () => {
-  expect(composeFiles(["managed"])).toEqual(["compose.yaml", "compose.egress-pending.yaml"]);
+it("uses managed limits without running a browser and keeps self-hosted egress optional", () => {
+  expect(composeFiles(["managed"])).toEqual(["compose.yaml", "compose.managed.yaml"]);
   expect(composeFiles(["managed", "secrets/egress_url"])).toEqual([
     "compose.yaml",
-    "compose.egress.yaml",
-  ]);
-  // A pooled Cloud Computer's browser leaves through its own address on the pool host: its Home
-  // waits for none.
-  expect(composeFiles(["managed", "browser-pool"])).toEqual([
-    "compose.yaml",
-    "compose.browser-pool.yaml",
+    "compose.managed.yaml",
   ]);
   expect(composeFiles([])).toEqual(["compose.yaml"]);
+  expect(composeFiles(["secrets/egress_url"])).toEqual(["compose.yaml", "compose.egress.yaml"]);
 });
 
 /** `home_limits` from `common.sh`: a Cloud Computer's limits for a machine of this size. */
@@ -124,7 +85,7 @@ function homeLimits(memoryMib: number, cpus: number): Record<string, string> {
   );
 }
 
-const pooledServices = {
+const managedServices = {
   postgres: "POSTGRES",
   host: "HOST",
   gateway: "GATEWAY",
@@ -160,7 +121,7 @@ it("sizes a Cloud Computer's Home from its machine: every ordinary peak fits bes
     const limits = homeLimits(memory, cpus);
     const limit = (name: string) => mebibytes(limits[`OPENSTEER_HOME_LIMIT_${name}_MEMORY`]!);
     expect(Object.keys(limits).sort()).toEqual(
-      Object.values(pooledServices)
+      Object.values(managedServices)
         .flatMap((name) => [
           `OPENSTEER_HOME_LIMIT_${name}_CPUS`,
           `OPENSTEER_HOME_LIMIT_${name}_MEMORY`,
@@ -189,7 +150,7 @@ it("sizes a Cloud Computer's Home from its machine: every ordinary peak fits bes
       memory - kept(memory) - peak.host - peak.postgres - peak.channel - peak.gateway,
     );
     expect(limit("RUNNER")).toBeGreaterThanOrEqual(peak.runner + runAllowance + peak.plugin);
-    for (const name of Object.values(pooledServices)) {
+    for (const name of Object.values(managedServices)) {
       const share = Number(limits[`OPENSTEER_HOME_LIMIT_${name}_CPUS`]);
       expect(share).toBeGreaterThan(0);
       // Docker refuses a container more CPUs than the machine has.
@@ -250,7 +211,7 @@ it("gives each Home service an old space of three quarters of its room, and the 
 });
 
 it("hands each Home service and the plugin engine their old space, and PostgreSQL its buffers and connections", () => {
-  const override = parse(read("compose.browser-pool.yaml")) as {
+  const override = parse(read("compose.managed.yaml")) as {
     services: Record<string, { environment?: Record<string, string> }>;
   };
   expect(override.services.host?.environment).toMatchObject({
@@ -374,7 +335,7 @@ it("keeps the machine Opensteer sells well above the floor, so an OS update cann
 });
 
 it("lets the kernel take a Run or the plugin engine before the Host or PostgreSQL, on every Linux Home", () => {
-  for (const markers of [[], ["managed", "browser-pool"]]) {
+  for (const markers of [[], ["managed"]]) {
     const services = mergedServices(markers);
     expect(services.host?.oom_score_adj).toBe(-500);
     expect(services.postgres?.oom_score_adj).toBe(-500);
@@ -383,11 +344,11 @@ it("lets the kernel take a Run or the plugin engine before the Host or PostgreSQ
   }
 });
 
-it("applies the machine's limits on a pooled Cloud Computer only, never on a self-hosted Home", () => {
-  const override = parse(read("compose.browser-pool.yaml")) as {
+it("applies the machine's limits on a managed Cloud Computer only, never on a self-hosted Home", () => {
+  const override = parse(read("compose.managed.yaml")) as {
     services: Record<string, Record<string, unknown>>;
   };
-  for (const [service, name] of Object.entries(pooledServices))
+  for (const [service, name] of Object.entries(managedServices))
     expect(override.services[service]).toMatchObject({
       cpus: `\${OPENSTEER_HOME_LIMIT_${name}_CPUS:?Machine limits required}`,
       mem_limit: `\${OPENSTEER_HOME_LIMIT_${name}_MEMORY:?Machine limits required}`,
@@ -410,12 +371,10 @@ it("applies the machine's limits on a pooled Cloud Computer only, never on a sel
   // The self-hosted recipe keeps its own limits and their OPENSTEER_HOME_* overrides, and no
   // file counts Runs.
   expect(read("compose.yaml")).not.toContain("OPENSTEER_HOME_LIMIT_");
-  for (const file of ["compose.yaml", "compose.browser-pool.yaml", "common.sh"])
+  for (const file of ["compose.yaml", "compose.managed.yaml", "common.sh"])
     expect(read(file)).not.toContain("RUNS");
-  expect(composeEnvironment(["managed", "browser-pool"])).toContain(
-    "OPENSTEER_HOME_LIMIT_RUNNER_MEMORY=2638m",
-  );
-  expect(composeEnvironment(["managed"]).join("\n")).not.toContain("OPENSTEER_HOME_LIMIT_");
+  expect(composeEnvironment(["managed"])).toContain("OPENSTEER_HOME_LIMIT_RUNNER_MEMORY=2638m");
+
   expect(composeEnvironment([]).join("\n")).not.toContain("OPENSTEER_HOME_LIMIT_");
 });
 
@@ -458,21 +417,16 @@ function mergedServices(markers: readonly string[]): Record<string, Record<strin
 }
 
 it("starts no local browser and no local browser egress on a Cloud Computer", () => {
-  const pooled = mergedServices(["managed", "browser-pool"]);
+  const managed = mergedServices(["managed"]);
   // Neither the person's profiles nor Chromium run in the VM, and nothing can leave through a
   // local browser proxy on the VM's own address: Compose creates no container for either.
-  expect(pooled["browser-runtime"]?.scale).toBe(0);
-  expect(pooled["browser-egress"]?.scale).toBe(0);
+  expect(managed["browser-runtime"]?.scale).toBe(0);
+  expect(managed["browser-egress"]?.scale).toBe(0);
   for (const service of ["postgres", "host", "gateway", "runner", "channel-runtime"])
-    expect(pooled[service]?.scale).toBeUndefined();
-  expect(runningServices(["managed", "browser-pool"])).toEqual([
-    "host",
-    "gateway",
-    "runner",
-    "channel-runtime",
-  ]);
+    expect(managed[service]?.scale).toBeUndefined();
+  expect(runningServices(["managed"])).toEqual(["host", "gateway", "runner", "channel-runtime"]);
   // A self-hosted Home keeps its browser exactly as before.
-  for (const markers of [[], ["managed"]]) {
+  for (const markers of [[], ["secrets/egress_url"]]) {
     const services = mergedServices(markers);
     expect(services["browser-runtime"]?.scale).toBeUndefined();
     expect(services["browser-egress"]?.scale).toBeUndefined();
@@ -485,7 +439,7 @@ it("starts no local browser and no local browser egress on a Cloud Computer", ()
       "channel-runtime",
     ]);
   }
-  // Maintenance and update count what runs, not the six images, or a pooled Home would be torn
+  // Maintenance and update count what runs, not the six images, or a managed Home would be torn
   // down and restarted on every maintenance pass and could never update.
   expect(read("opensteer-home")).toContain('pod_healthy "$snapshot"');
   expect(read("common.sh")).toMatch(/^pod_healthy\(\) \{\n(?:.*\n)*?.*running_services/mu);
@@ -496,6 +450,7 @@ it("starts no local browser and no local browser egress on a Cloud Computer", ()
 function runningServices(markers: readonly string[]): string[] {
   const directory = mkdtempSync(join(tmpdir(), "opensteer-home-running-"));
   try {
+    mkdirSync(join(directory, "secrets"));
     for (const marker of markers) writeFileSync(join(directory, marker), "");
     return execFileSync(
       "bash",
@@ -513,7 +468,7 @@ function runningServices(markers: readonly string[]): string[] {
 }
 
 it("checks health quickly only while a service starts, then every 30 s, and never with Node", () => {
-  for (const markers of [[], ["managed", "browser-pool"]]) {
+  for (const markers of [[], ["managed"]]) {
     const services = mergedServices(markers);
     for (const [name, service] of Object.entries(services)) {
       const health = service.healthcheck as Record<string, unknown> | undefined;
@@ -533,7 +488,7 @@ it("lets an operator stop and inspect a Home on any machine, even one too small 
   const directory = mkdtempSync(join(tmpdir(), "opensteer-home-small-"));
   try {
     writeFileSync(join(directory, "config.env"), "COMPOSE_PROJECT_NAME='shape'\n");
-    for (const marker of ["managed", "browser-pool"]) writeFileSync(join(directory, marker), "");
+    for (const marker of ["managed"]) writeFileSync(join(directory, marker), "");
     const run = (subcommand: string) =>
       spawnSync(
         "bash",
@@ -558,7 +513,7 @@ it("lets an operator stop and inspect a Home on any machine, even one too small 
 it("neither pulls nor checks the two browser images on a Cloud Computer, which never runs them", () => {
   const directory = mkdtempSync(join(tmpdir(), "opensteer-home-images-"));
   try {
-    for (const marker of ["managed", "browser-pool"]) writeFileSync(join(directory, marker), "");
+    for (const marker of ["managed"]) writeFileSync(join(directory, marker), "");
     writeFileSync(join(directory, "images.env"), "OPENSTEER_HOME_VERSION=1.2.3\n");
     const images = Object.fromEntries(
       ["host", "gateway", "runner", "browser-runtime", "browser-egress", "channel-runtime"].map(

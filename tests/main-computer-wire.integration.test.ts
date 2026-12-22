@@ -16,7 +16,6 @@ import {
   hashCredential,
 } from "../apps/control-plane/src/auth/credentials.js";
 import { loadCloudComputerConfig } from "../apps/control-plane/src/cloud-computers/config.js";
-import { browserPoolRelease } from "../apps/control-plane/src/cloud-computers/pool-release.test-support.js";
 import { resetManagedCloudTables } from "../apps/control-plane/src/cloud-computers/reset.test-support.js";
 import { CloudComputerSecretCipher } from "../apps/control-plane/src/cloud-computers/secret-cipher.js";
 import { CloudComputerStore } from "../apps/control-plane/src/cloud-computers/store.js";
@@ -128,8 +127,6 @@ const cloudConfig = loadCloudComputerConfig({
   OPENSTEER_CLOUD_COMPUTER_PLAN_NAME: "Cloud Computer",
   OPENSTEER_CLOUD_COMPUTER_CURRENCY: "usd",
   OPENSTEER_CLOUD_COMPUTER_PRICE_MINOR: "2000",
-  OPENSTEER_CLOUD_COMPUTER_POOL_SLOTS_PER_HOST: "4",
-  OPENSTEER_CLOUD_COMPUTER_POOL_RELEASE_JSON: JSON.stringify(browserPoolRelease(digest)),
 })!;
 
 const unusedStripe: StripeBilling = {

@@ -16,7 +16,6 @@ import {
   type CloudComputerId,
   cloudComputerBootPath,
   cloudComputerCheckPath,
-  cloudComputerEgressPath,
   cloudComputerReleaseFeedPath,
   CloudComputerReleaseFeedResponseSchema,
   cloudComputerLeasePath,
@@ -153,15 +152,17 @@ integration("Cloud Computer Account service", () => {
     for (const key of ["deploymentId", "egressAddress", "renewsAt", "lastBackupAt"])
       expect(initial).not.toHaveProperty(key);
 
-    const endpoint = await cloud.addEgressEndpoint({
-      url: "https://proxy.example.test:8443",
+    const { id: endpoint } = await cloud.fleetEgress.import({
+      endpointId: randomUUID(),
+      country: "GB",
+      requiresCleartextAuth: false,
       username: "user",
       password: "test-password",
     });
     const preparing = (await getDesired(id))!;
     const install = await bootable(preparing);
     const booted = await read();
-    // Its browser's egress is its pool host's to ask for, not its Home's boot.
+    // Its browser's exit is the browser service's to ask for, not its Home's boot.
     expect(booted).toMatchObject({
       status: "preparing",
       egress: "pending",
@@ -171,15 +172,8 @@ integration("Cloud Computer Account service", () => {
     expect(booted).not.toHaveProperty("egressAddress");
 
     expect((await complete(preparing)).statusCode).toBe(200);
-    expect(await cloud.assignEgress(id)).toMatchObject({ endpointId: endpoint });
+    expect(await cloud.fleetEgress.assign(id, endpoint)).toEqual({ exitId: endpoint });
     expect(await read()).toMatchObject({ egress: "assigned" });
-    expect(await read()).not.toHaveProperty("egressAddress");
-    await expect(cloud.setEgressAddress(endpoint, "proxy.example.test")).rejects.toThrow(
-      "Invalid browser egress address",
-    );
-    await cloud.setEgressAddress(endpoint, "203.0.113.5");
-    expect((await read()).egressAddress).toBe("203.0.113.5");
-    await cloud.setEgressAddress(endpoint, null);
     expect(await read()).not.toHaveProperty("egressAddress");
     expect(await read()).toMatchObject({
       status: "preparing",
@@ -306,7 +300,7 @@ integration("Cloud Computer Account service", () => {
       method: "POST",
       url: cloudComputerLeasePath,
       headers: leaseHeaders(),
-      payload: { holder: randomUUID(), poolNetwork: "10.40.0.0/20" },
+      payload: { holder: randomUUID() },
     });
     expect(competing.statusCode).toBe(409);
   });
@@ -391,7 +385,7 @@ integration("Cloud Computer Account service", () => {
     expect((await boot(initial)).statusCode).toBe(401);
     expect((await report(initial)).json()).toEqual({ recorded: false });
     fixture.now = new Date(fixture.now.getTime() + 21 * 60_000);
-    expect(await cloud.lease(lease, true, "10.40.0.0/20")).toBe(true);
+    expect(await cloud.lease(lease, true)).toBe(true);
     expect((await getDesired(id))?.bootstrapToken).toBe(initial.bootstrapToken);
     await cloud.mutate(id, "reissue");
     const first = (await getDesired(id))!;
@@ -862,75 +856,48 @@ integration("Cloud Computer Account service", () => {
     ).toBe(404);
   });
 
-  it("assigns a late egress endpoint and never serves it to the Home, whose browser is in the pool", async () => {
-    const { account, id } = await buy();
-    const computer = (await getDesired(id))!;
-    const booted = await bootable(computer);
-    expect(booted.egress).toBeUndefined();
-    const oidc = booted.managedHome!.oidc;
-    const credentials = (secret: string) =>
-      `Basic ${Buffer.from(`${oidc.clientId}:${secret}`).toString("base64")}`;
-    const read = (authorization?: string) =>
-      http({
-        method: "GET",
-        url: cloudComputerEgressPath(id),
-        ...(authorization ? { headers: { authorization } } : {}),
-      });
+  it("registers and assigns a browser exit without showing its login to anyone", async () => {
+    const { id } = await buy();
     const run = (...args: string[]) => runCloudComputerOperator(cloud, args);
-    expect((await read(credentials(oidc.clientSecret))).statusCode).toBe(401);
-    await expect(run("egress-assign", id)).rejects.toThrow("active and booted");
-    expect((await complete(computer)).statusCode).toBe(200);
-    expect((await read(credentials(oidc.clientSecret))).json()).toEqual({});
-    await expect(run("egress-assign", id)).rejects.toThrow("No browser egress endpoint");
-    const proxy = {
-      url: "https://late.example.test:8443",
+    const exitId = randomUUID();
+    await expect(run("egress-assign", id, exitId)).rejects.toThrow("not available");
+    const exit = {
+      endpointId: exitId,
+      country: "GB",
+      requiresCleartextAuth: false,
       username: "late-user",
       password: "late-password",
     };
-    const endpointId = await cloud.addEgressEndpoint({ ...proxy, publicAddress: "192.0.2.8" });
-    expect(await run("egress-assign", id)).toEqual({ endpointId, publicAddress: "192.0.2.8" });
-    expect(await run("egress-assign", id)).toEqual({ endpointId, publicAddress: "192.0.2.8" });
+    await expect(
+      cloud.fleetEgress.import({ ...exit, requiresCleartextAuth: true }),
+    ).rejects.toThrow("Invalid browser exit");
+    await cloud.fleetEgress.import(exit);
+    expect(await run("egress-assign", id, exitId)).toEqual({ exitId });
+    expect(await run("egress-assign", id, exitId)).toEqual({ exitId });
+    // Exactly this: an operator's listing never carries the login.
     expect(await run("egress-list")).toEqual([
-      {
-        id: endpointId,
-        computerId: id,
-        needsRotation: false,
-        url: proxy.url,
-        username: proxy.username,
-        publicAddress: "192.0.2.8",
-      },
+      { id: exitId, computerId: id, needsRotation: false, country: "GB" },
     ]);
-    const authorized = await read(credentials(oidc.clientSecret));
-    expect(authorized.statusCode).toBe(200);
-    expect(authorized.headers["cache-control"]).toBe("no-store");
-    // T9: only its pool host holds the egress password.
-    expect(authorized.json()).toEqual({});
-    expect((await read()).statusCode).toBe(401);
-    expect((await read(credentials("ocs_" + "A".repeat(43)))).statusCode).toBe(401);
-    expect((await read(`Bearer ${computer.bootstrapToken}`)).statusCode).toBe(401);
-    await expect(run("egress-remove", endpointId)).rejects.toThrow("assigned");
-    expect(
-      (await requestAs(account, "POST", `${accountCloudComputerPath(id)}/suspend`)).statusCode,
-    ).toBe(200);
-    expect((await read(credentials(oidc.clientSecret))).statusCode).toBe(401);
+    expect(await bootable((await getDesired(id))!)).not.toHaveProperty("egress");
+    await expect(run("egress-remove", exitId)).rejects.toThrow("in use");
+
     await run("delete", id);
-    const deleting = (await getDesired(id))!;
-    await report(deleting, {
+    await report((await getDesired(id))!, {
       phase: "deleted",
       providerServerId: null,
       ipv4: null,
       observedIdentity: null,
     });
-    expect(await run("egress-list")).toContainEqual(
-      expect.objectContaining({ id: endpointId, needsRotation: true }),
-    );
-    expect(await run("egress-remove", endpointId)).toEqual({ removed: true });
+    expect(await run("egress-list")).toEqual([
+      { id: exitId, computerId: null, needsRotation: true, country: "GB" },
+    ]);
+    expect(await run("egress-remove", exitId)).toEqual({ removed: true });
     expect(await run("egress-list")).toEqual([]);
-    await expect(cloud.addEgressEndpoint(proxy)).rejects.toThrow("new password");
+    await expect(cloud.fleetEgress.import(exit)).rejects.toThrow("new password");
     await expect(
-      cloud.addEgressEndpoint({ ...proxy, password: "new-late-password" }),
-    ).resolves.toBe(endpointId);
-    expect(logs.join("")).not.toContain(proxy.password);
+      cloud.fleetEgress.import({ ...exit, password: "new-late-password" }),
+    ).resolves.toEqual({ id: exitId });
+    expect(logs.join("")).not.toContain(exit.password);
   });
 
   it("shows the lease and atomically releases only the named expired holder", async () => {
@@ -953,7 +920,7 @@ integration("Cloud Computer Account service", () => {
           method: "POST",
           url: cloudComputerLeasePath,
           headers: leaseHeaders(),
-          payload: { holder, poolNetwork: "10.40.0.0/20" },
+          payload: { holder },
         })
       ).statusCode,
     ).toBe(200);
@@ -1026,7 +993,7 @@ integration("Cloud Computer Account service", () => {
           method: "POST",
           url: cloudComputerLeasePath,
           headers: leaseHeaders(),
-          payload: { holder: lease, poolNetwork: "10.40.0.0/20" },
+          payload: { holder: lease },
         })
       ).statusCode,
     ).toBe(200);
@@ -1063,9 +1030,21 @@ integration("Cloud Computer Account service", () => {
       .where("id", "=", id)
       .execute();
     expect(await findings("account.cloud_computer.not_ready")).toEqual([]);
-    // Two backup targets, one held by this computer; no egress endpoint at all.
+    // Two backup targets, one held by this computer. No exit at all is a choice: people reach the
+    // web through a computer of their own.
+    const backupLow = { event: "account.pool.low", pool: "backup", free: 1 };
+    expect(await findings("account.pool.low")).toEqual([backupLow]);
+    const exitId = randomUUID();
+    await cloud.fleetEgress.import({
+      endpointId: exitId,
+      country: "GB",
+      requiresCleartextAuth: false,
+      username: "watch",
+      password: "watch",
+    });
+    await cloud.fleetEgress.assign(id, exitId);
     expect(await findings("account.pool.low")).toEqual([
-      { event: "account.pool.low", pool: "backup", free: 1 },
+      backupLow,
       { event: "account.pool.low", pool: "egress", free: 0 },
     ]);
     // Claimed, then resumed or rebooted and never ready again: readiness starts over, and once the
@@ -1094,7 +1073,7 @@ integration("Cloud Computer Account service", () => {
         method: "POST",
         url: cloudComputerLeasePath,
         headers: leaseHeaders(),
-        payload: { holder: lease, poolNetwork: "10.40.0.0/20" },
+        payload: { holder: lease },
       });
     const to = async (phase: "ready" | "booting") => {
       expect((await takeLease()).statusCode).toBe(200);
@@ -1159,7 +1138,7 @@ integration("Cloud Computer Account service", () => {
         method: "POST",
         url: cloudComputerLeasePath,
         headers: leaseHeaders(),
-        payload: { holder: lease, poolNetwork: "10.40.0.0/20" },
+        payload: { holder: lease },
       });
     const notReady = async () =>
       (await cloud.watch(30 * 60_000)).filter(
@@ -1206,7 +1185,7 @@ integration("Cloud Computer Account service", () => {
         method: "POST",
         url: cloudComputerLeasePath,
         headers: leaseHeaders(),
-        payload: { holder: lease, poolNetwork: "10.40.0.0/20" },
+        payload: { holder: lease },
       });
     const flap = async (phase: "ready" | "booting") => {
       expect((await takeLease()).statusCode).toBe(200);
@@ -1291,7 +1270,7 @@ integration("Cloud Computer Account service", () => {
         method: "POST",
         url: cloudComputerLeasePath,
         headers: leaseHeaders(),
-        payload: { holder: lease, poolNetwork: "10.40.0.0/20" },
+        payload: { holder: lease },
       });
       expect(leased.statusCode).toBe(200);
       const current = (await getDesired(id))!;
@@ -1588,31 +1567,33 @@ integration("Cloud Computer Account service", () => {
 
   it("assigns egress exclusively and releases it only upon a confirmed tombstone", async () => {
     const endpoint = {
-      url: "https://proxy.example.test:8443",
+      endpointId: randomUUID(),
+      country: "GB",
+      requiresCleartextAuth: false,
       username: "egress-user",
       password: "egress-password",
     };
-    const endpointId = await cloud.addEgressEndpoint(endpoint);
-    await expect(cloud.addEgressEndpoint({ ...endpoint, username: "second-user" })).rejects.toThrow(
-      "already exists",
-    );
+    const { id: endpointId } = await cloud.fleetEgress.import(endpoint);
+    await expect(
+      cloud.fleetEgress.import({ ...endpoint, username: "second-user" }),
+    ).rejects.toThrow("in use");
     const first = (await getDesired((await buy()).id))!;
     const second = (await getDesired((await buy()).id))!;
     const firstBoot = await bootable(first);
     const secondBoot = await bootable(second);
     expect(firstBoot.backup.accessKeyId).not.toBe(secondBoot.backup.accessKeyId);
     expect(firstBoot.backup.prefix).not.toBe(secondBoot.backup.prefix);
-    // A Home's boot carries no egress: its browser's pool host asks for it.
+    // A Home's boot carries no egress: its browser's exit is never the Home's to know.
     expect(firstBoot).not.toHaveProperty("egress");
     expect(secondBoot).not.toHaveProperty("egress");
     expect(secondBoot.backup.password).not.toBe(firstBoot.backup.password);
     expect((await complete(first)).statusCode).toBe(200);
     expect((await complete(second)).statusCode).toBe(200);
-    expect(await cloud.assignEgress(first.id)).toMatchObject({ endpointId });
-    await expect(cloud.assignEgress(second.id)).rejects.toThrow("No browser egress endpoint");
-    await expect(cloud.removeEgressEndpoint(endpointId)).rejects.toThrow("assigned");
+    expect(await cloud.fleetEgress.assign(first.id, endpointId)).toEqual({ exitId: endpointId });
+    await expect(cloud.fleetEgress.assign(second.id, endpointId)).rejects.toThrow("not available");
+    await expect(cloud.fleetEgress.remove(endpointId)).rejects.toThrow("in use");
     await cloud.mutate(first.id, "delete");
-    expect((await cloud.listEgressEndpoints())[0]?.computerId).toBe(first.id);
+    expect((await cloud.fleetEgress.list())[0]?.computerId).toBe(first.id);
     expect(
       (
         await report((await getDesired(first.id))!, {
@@ -1623,10 +1604,10 @@ integration("Cloud Computer Account service", () => {
         })
       ).statusCode,
     ).toBe(200);
-    expect((await cloud.listEgressEndpoints())[0]?.computerId).toBeNull();
+    expect((await cloud.fleetEgress.list())[0]?.computerId).toBeNull();
     // Released, it waits for new credentials before anyone else gets it.
-    await expect(cloud.assignEgress(second.id)).rejects.toThrow("No browser egress endpoint");
-    expect((await cloud.listEgressEndpoints())[0]?.needsRotation).toBe(true);
+    await expect(cloud.fleetEgress.assign(second.id, endpointId)).rejects.toThrow("not available");
+    expect((await cloud.fleetEgress.list())[0]?.needsRotation).toBe(true);
     const retired = (await cloud.listBackupTargets()).find(
       (target) => target.prefix === firstBoot.backup.prefix,
     )!;
@@ -1660,18 +1641,15 @@ integration("Cloud Computer Account service", () => {
         secretAccessKey: "secret-d",
       }),
     ).rejects.toThrow("current or retired target");
-    await cloud.rotateEgressEndpoint(endpointId, {
-      username: "egress-user",
-      password: "rotated-password",
-    });
+    await cloud.fleetEgress.import({ ...endpoint, password: "rotated-password" });
     const third = await buy(customer);
     const thirdDesired = (await getDesired(third.id))!;
     const config = await bootable(thirdDesired);
     expect(config.backup.accessKeyId).toBe("access-c");
     expect(config.backup.prefix).toBe("third");
     expect((await complete(thirdDesired)).statusCode).toBe(200);
-    expect((await cloud.listEgressEndpoints())[0]?.needsRotation).toBe(false);
-    expect(await cloud.assignEgress(third.id)).toMatchObject({ endpointId });
+    expect((await cloud.fleetEgress.list())[0]?.needsRotation).toBe(false);
+    expect(await cloud.fleetEgress.assign(third.id, endpointId)).toEqual({ exitId: endpointId });
   });
 
   it("records delete before contacting Stripe and tombstones only after cancellation", async () => {
@@ -2170,20 +2148,18 @@ integration("Cloud Computer Account service", () => {
 
   it("reissues a never-ready boot-completed Home with a clean pin and fresh credentials", async () => {
     const { id } = await buy();
-    const oldEndpoint = await cloud.addEgressEndpoint({
-      url: "https://old.example.test:8443",
+    const exitId = randomUUID();
+    await cloud.fleetEgress.import({
+      endpointId: exitId,
+      country: "GB",
+      requiresCleartextAuth: false,
       username: "first-user",
       password: "first-secret",
     });
     const original = (await getDesired(id))!;
     const first = await bootable(original);
     expect((await complete(original)).statusCode).toBe(200);
-    expect(await cloud.assignEgress(id)).toMatchObject({ endpointId: oldEndpoint });
-    await cloud.addEgressEndpoint({
-      url: "https://new.example.test:8443",
-      username: "next-user",
-      password: "next-secret",
-    });
+    expect(await cloud.fleetEgress.assign(id, exitId)).toEqual({ exitId });
     await cloud.mutate(id, "reissue");
     const next = (await getDesired(id))!;
     expect(next.generation).toBe(original.generation + 1);
@@ -2198,9 +2174,10 @@ integration("Cloud Computer Account service", () => {
     expect(replacement.backup.prefix).not.toBe(first.backup.prefix);
     expect(replacement.backup.password).not.toBe(first.backup.password);
     expect(replacement).not.toHaveProperty("egress");
-    expect((await cloud.listEgressEndpoints()).filter((entry) => entry.needsRotation)).toHaveLength(
-      1,
-    );
+    // The computer keeps the exit its browser went out through.
+    expect(await cloud.fleetEgress.list()).toEqual([
+      { id: exitId, computerId: id, needsRotation: false, country: "GB" },
+    ]);
   });
 
   it("returns a retryable failure and logs a redacted error for a malformed paid subscription Checkout", async () => {
@@ -4037,7 +4014,7 @@ integration("Cloud Computer Account service", () => {
             method: "POST",
             url: cloudComputerLeasePath,
             headers: leaseHeaders(),
-            payload: { holder: lease, poolNetwork: "10.40.0.0/20" },
+            payload: { holder: lease },
           })
         ).statusCode,
       ).toBe(200);

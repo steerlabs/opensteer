@@ -9,8 +9,10 @@ import type {
   CloudComputerEgressEndpointTable,
   CloudComputerStripeEventTable,
   CloudComputerTable,
+  CloudBrowserSignInTable,
+  CloudBrowserTable,
+  ExitDeviceTable,
 } from "../cloud-computers/tables.js";
-import type { BrowserPoolHostTable, BrowserPoolSlotTable } from "../cloud-computers/pool-tables.js";
 import type { NotificationPreviewEnvelope } from "@opensteer/core";
 import type { DeploymentLifecycle } from "@opensteer/core";
 import type {
@@ -613,9 +615,17 @@ export interface ControlPlaneDatabaseSchema {
   telemetryEvents: TelemetryEventTable;
   agentDirectoryState: AgentDirectoryStateTable;
   agentDirectoryEntries: AgentDirectoryEntryTable;
+  cloudBrowserExitDevices: ExitDeviceTable;
+  cloudComputerBrowsers: CloudBrowserTable;
+  cloudBrowserSignIns: CloudBrowserSignInTable;
+  cloudBrowserGrants: {
+    grantId: string;
+    deploymentId: string;
+    sessionId: string | null;
+    nativeClientId: Generated<string | null>;
+    authorizationCodeId: string | null;
+  };
   cloudComputers: CloudComputerTable;
-  browserPoolHosts: BrowserPoolHostTable;
-  browserPoolSlots: BrowserPoolSlotTable;
   cloudComputerBackupTargets: CloudComputerBackupTargetTable;
   cloudComputerBackupNamespaces: CloudComputerBackupNamespaceTable;
   cloudComputerCheckouts: CloudComputerCheckoutTable;

@@ -1,3 +1,4 @@
+import { cloudBrowserMigration } from "../cloud-computers/cloud-browser-migration.js";
 import { agentDirectoryMigration } from "../agent-directory/migration.js";
 import { problemReportsMigration } from "../cloud-computers/health-migration.js";
 import { snapshotMigration } from "../cloud-computers/snapshot-migration.js";
@@ -729,6 +730,7 @@ const migrationProvider = {
             on public.account_host_browser_grants (account_session_id)`.execute(db);
         },
       },
+      "0074_cloud_browsers": cloudBrowserMigration,
     };
   },
 };
@@ -782,10 +784,15 @@ export async function migrateControlPlaneTo(
 function assertMigrationSucceeded(result: MigrationResultSet): void {
   const failure = result.results?.find((entry) => entry.status === "Error");
   if (result.error || failure) {
-    throw new Error(
-      `Control-plane migration failed${failure ? ` at ${failure.migrationName}` : ""}`,
-      { cause: result.error },
-    );
+    const cause = result.error;
+    const message = `Control-plane migration failed${failure ? ` at ${failure.migrationName}` : ""}`;
+    if (cause instanceof Error && "code" in cause && cause.code === "55P03") {
+      throw new Error(
+        `${message} waiting for a database lock. Check blocking transactions and retry startup.`,
+        { cause },
+      );
+    }
+    throw new Error(message, { cause });
   }
 }
 

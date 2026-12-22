@@ -45,7 +45,6 @@ const [
   {
     CloudComputerBootResponseSchema,
     CloudComputerSnapshotBootSchema,
-    CloudComputerEgressResponseSchema,
     managedHomeClaimPath,
     managedHomeClaimReceiptSigningBytes,
   },
@@ -56,7 +55,6 @@ const [
     hostLeaseLifetimeMilliseconds,
     HostLeaseRequestSchema,
     HostLeaseResponseSchema,
-    managedBrowserPoolRegistrationSigningBytes,
   },
   { MediaCodec, isKeyFrame },
   { scopedPersonalApiVersion },
@@ -701,40 +699,7 @@ async function verifyAuthenticatedUpstream(api, cookie, ca) {
       OPENSTEER_BROWSER_EGRESS_UPSTREAM_CA_FILE: /home-proof-upstream.pem
     volumes:
       - ${cert}:/home-proof-upstream.pem:ro`;
-  const oidc = {
-    clientId: `occ_${randomUUID()}`,
-    clientSecret: `ocs_${randomBytes(32).toString("base64url")}`,
-  };
-  const id = `cc_${randomUUID()}`;
-  let egressRequests = 0;
-  let egress;
-  const account = Fastify({ https: { key: readFileSync(key), cert: readFileSync(cert) } });
-  registerCloudComputerRoutes(account, {
-    store: {
-      async egressForHome(computerId, credentials) {
-        assert.equal(computerId, id);
-        assert.ok(
-          credentials ===
-            `Basic ${Buffer.from(`${oidc.clientId}:${oidc.clientSecret}`).toString("base64")}`,
-        );
-        egressRequests++;
-        return CloudComputerEgressResponseSchema.parse(egress ? { egress } : {});
-      },
-    },
-    authenticator: {},
-    verifyProvisioner: async () => {
-      throw new Error("Unexpected provisioner request");
-    },
-    stripeWebhookSecret: "fixture",
-  });
   let process;
-  await account.listen({ host: "0.0.0.0", port: 0 });
-  const accountOrigin = `https://${target.fixtureHost}:${account.server.address().port}`;
-  const maintain = async () =>
-    checked(
-      await vmAsync(`CURL_CA_BUNDLE=${quote(cert)} operator maintain`, { timeout: 300_000 }),
-      `${target.shellLabel} maintenance command failed`,
-    );
   try {
     vm(`nsenter -t ${hostPid} -n ip address add ${address}/32 dev lo
         nsenter -t ${hostPid} -n ip address add ${originAddress}/32 dev lo`);
@@ -794,32 +759,10 @@ async function verifyAuthenticatedUpstream(api, cookie, ca) {
       cp "$release_dir/common.sh" "$home_dir/common.egress.original"
       printf '%s\n' ${quote(override)} > "$home_dir/egress-upstream.proof.yaml"
       sed -i '/local apparmor=/i\\  if [[ -s "$home_dir/secrets/egress_url" ]]; then args+=(-f "$home_dir/egress-upstream.proof.yaml"); fi' "$release_dir/common.sh"
-      printf '%s\n' ${quote(`OPENSTEER_HOME_ACCOUNT_ORIGIN='${accountOrigin}'
-OPENSTEER_HOME_MANAGED_ID='${id}'
-OPENSTEER_HOME_OIDC_CLIENT_ID='${oidc.clientId}'`)} >> "$home_dir/config.env"
-      printf '%s' ${quote(oidc.clientSecret)} | save_secret "$home_dir/secrets/oidc_client_secret"
-      touch "$home_dir/managed"
-      load_compose
+      printf '%s' ${quote(`https://${address}:${port}`)} | save_secret "$home_dir/secrets/egress_url"
+      printf '%s' ${quote(username)} | save_secret "$home_dir/secrets/egress_username"
+      printf '%s' ${quote(password)} | save_secret "$home_dir/secrets/egress_password"
       compose up -d --wait --wait-timeout 60 --no-deps --force-recreate browser-egress`);
-    await maintain();
-    assert.equal(egressRequests, 1);
-    vm('test ! -e "$OPENSTEER_HOME_DIR/secrets/egress_url"');
-    assert.equal(
-      docker([
-        "exec",
-        container("browser-egress"),
-        "printenv",
-        "OPENSTEER_BROWSER_EGRESS_UPSTREAM_REQUIRED",
-      ]),
-      "true",
-    );
-    await probe("pending", true);
-    egress = { url: `https://${address}:${port}`, username, password };
-    await maintain();
-    assert.equal(egressRequests, 2);
-    vm(
-      'test -s "$OPENSTEER_HOME_DIR/secrets/egress_url" && test ! -e "$OPENSTEER_HOME_DIR/egress.pending"',
-    );
     await probe("assigned");
     assert.match(docker(["logs", `${project}-egress-fixture`]), /authenticated CONNECT/u);
     const replaceUpstream = (file, value) =>
@@ -847,21 +790,16 @@ OPENSTEER_HOME_OIDC_CLIENT_ID='${oidc.clientId}'`)} >> "$home_dir/config.env"
         }
       }
     } finally {
-      try {
-        vm(`nsenter -t ${hostPid} -n ip address del ${address}/32 dev lo 2>/dev/null || true
+      vm(`nsenter -t ${hostPid} -n ip address del ${address}/32 dev lo 2>/dev/null || true
         nsenter -t ${hostPid} -n ip address del ${originAddress}/32 dev lo 2>/dev/null || true
         if [[ -f "$OPENSTEER_HOME_DIR/common.egress.original" ]]; then
           load_compose
           mv "$home_dir/common.egress.original" "$release_dir/common.sh"
           mv "$home_dir/config.egress.original" "$home_dir/config.env"
-          rm -f "$home_dir/egress-upstream.proof.yaml" "$home_dir/managed" "$home_dir/egress.pending" "$home_dir/secrets/"egress_{url,username,password}
-          : | save_secret "$home_dir/secrets/oidc_client_secret"
+          rm -f "$home_dir/egress-upstream.proof.yaml" "$home_dir/secrets/"egress_{url,username,password}
           load_compose
           compose up -d --wait --wait-timeout 60 --no-deps --force-recreate browser-egress
         fi`);
-      } finally {
-        await bounded(account.close(), "egress Account shutdown");
-      }
     }
   }
 }
@@ -1257,8 +1195,7 @@ function managedInstaller(directory, certificate, shipped) {
 let managedRelease;
 async function managedProof(directory, shipped, managed) {
   const disk = managed === "disk";
-  const deployed = disk ? components.filter((name) => !name.startsWith("browser-")) : components;
-  const browserPoolNetwork = { cidr: "10.40.0.0/20", agentPort: 7310, relayPort: 7312 };
+  const deployed = components.filter((name) => !name.startsWith("browser-"));
   const accountDirectory = resolve(directory, "account");
   mkdirSync(accountDirectory);
   const key = resolve(accountDirectory, "key.pem");
@@ -1342,9 +1279,8 @@ async function managedProof(directory, shipped, managed) {
   let releaseFeedRequests = 0;
   let completeRequests = 0;
   let identity;
-  let discoveryKey;
-  let poolRegistered = false;
-  let poolReads = 0;
+  let placementReads = 0;
+  const browserId = randomUUID();
   const leaseStarts = new Map();
   let interruptRenewal = false;
   let snapshotId;
@@ -1384,34 +1320,12 @@ async function managedProof(directory, shipped, managed) {
   registerCloudComputerRoutes(app, {
     authenticateHostCredential: async (authorization) => requireHost(authorization),
     store: {
-      // Exercise the Home side of the existing pool contract. The external
-      // pool serves no browsers in this isolated installation.
-      async registerHomeBrowserPoolKeys(deploymentId, body) {
-        assert.ok(disk);
-        assert.equal(deploymentId, identity.deploymentId);
-        assert.equal(body.document.cloudComputerId, cloudComputerId);
-        if (!discoveryKey)
-          throw new ControlPlaneError("unavailable", "Waiting for signed Home discovery");
-        assert.ok(
-          verify(
-            null,
-            managedBrowserPoolRegistrationSigningBytes(body.document),
-            discoveryKey,
-            Buffer.from(body.signature, "base64url"),
-          ),
-        );
-        poolRegistered = true;
-        return { status: "preparing" };
-      },
-      async browserPoolTargetForHome(deploymentId) {
-        assert.ok(disk);
-        assert.equal(deploymentId, identity.deploymentId);
-        // A registration attempt is durable even if the Host was still
-        // unclaimed and had no credential to send it. Mirror Account's
-        // empty slot response so the Host can retry its signed request.
-        if (!poolRegistered) return { status: "unregistered" };
-        poolReads++;
-        return { status: "preparing" };
+      browsers: {
+        async placement(deploymentId) {
+          assert.equal(deploymentId, identity.deploymentId);
+          placementReads++;
+          return { browserId };
+        },
       },
       async boot(id, input, acceptsSnapshots) {
         assert.equal(id, cloudComputerId);
@@ -1436,9 +1350,7 @@ async function managedProof(directory, shipped, managed) {
           ipv6Enabled: false,
           release,
           releaseManifestUrl: feedUrl,
-          ...(disk
-            ? { storage: "disk-snapshots", browserPool: true, browserPoolNetwork }
-            : { backup: legacyBackup }),
+          ...(disk ? { storage: "disk-snapshots" } : { backup: legacyBackup }),
         });
       },
       async bootComplete(id, input) {
@@ -1463,17 +1375,6 @@ async function managedProof(directory, shipped, managed) {
         completeRequests++;
         if (completeRequests === 1)
           throw new ControlPlaneError("unavailable", "Lost completion acknowledgement");
-      },
-      async poolNetworkForHome(id, authorization) {
-        assert.equal(id, cloudComputerId);
-        assert.ok(homeCredentials(authorization), "Pool network poll without Home credentials");
-        assert.ok(disk);
-        return { browserPoolNetwork };
-      },
-      async egressForHome(id, authorization) {
-        assert.equal(id, cloudComputerId);
-        assert.ok(homeCredentials(authorization), "Egress poll without the Home's credentials");
-        return CloudComputerEgressResponseSchema.parse({});
       },
       // The account's release feed: the feed's address and the installer it pins with it.
       async releaseFeedForHome(id, authorization) {
@@ -1579,11 +1480,6 @@ async function managedProof(directory, shipped, managed) {
       200,
     ).json.authority;
     const document = verifyHostDiscoveryEnvelope(discovered);
-    discoveryKey = createPublicKey({
-      key: Buffer.from(discovered.publicKey.spki, "base64url"),
-      format: "der",
-      type: "spki",
-    });
     const issuedAt = Math.floor(Date.now() / 1_000);
     const assertion = await new SignJWT({
       tokenUse: "opensteer-managed-home-claim",
@@ -1765,12 +1661,7 @@ async function managedProof(directory, shipped, managed) {
       { managed },
     );
     if (disk) {
-      const poolState = () => {
-        vm(
-          `test -f "$OPENSTEER_HOME_DIR/browser-pool"
-          grep -qxF '10.40.0.0/20 7310,7312' "$OPENSTEER_HOME_DIR/pool-network"`,
-          { managed },
-        );
+      const managedState = () => {
         const running = docker([
           "ps",
           "--filter",
@@ -1783,23 +1674,16 @@ async function managedProof(directory, shipped, managed) {
           assert.equal(health(service, managed), "running/healthy");
         }
       };
-      poolState();
+      managedState();
       async function waitForAccount(startCount, priorReads) {
         for (let n = 0; n < 120; n++) {
-          if (poolRegistered && poolReads > priorReads && leaseStarts.size === startCount) return;
+          if (placementReads > priorReads && leaseStarts.size === startCount) return;
           await delay(500);
         }
-        assert.ok(
-          poolRegistered,
-          "Home did not register the browser pool keys with its discovery key",
-        );
-        assert.ok(
-          poolReads > priorReads,
-          "Home did not fetch its existing browser pool assignment",
-        );
+        assert.ok(placementReads > priorReads, "Home did not fetch its hosted browser placement");
         assert.equal(leaseStarts.size, startCount, "Home did not renew its own Account lease");
       }
-      await waitForAccount(1, -1);
+      await waitForAccount(1, 0);
       const path = "/var/lib/opensteer/persistence-proof";
       docker([
         "exec",
@@ -1811,11 +1695,11 @@ async function managedProof(directory, shipped, managed) {
         cloudComputerId,
         path,
       ]);
-      const beforeRestart = poolReads;
+      const beforeRestart = placementReads;
       interruptRenewal = true;
       checked(await vmAsync(`systemctl restart ${unit}.service`, { managed }), "restart disk Home");
       await waitForSystemd(`${unit}.service`, completed, "active", managed);
-      poolState();
+      managedState();
       await waitForAccount(2, beforeRestart);
       assert.equal(interruptRenewal, false);
       assert.deepEqual(runnerIdentity(), enrolled);
@@ -2688,7 +2572,7 @@ mv "$OPENSTEER_HOME_DIR/current/common.proof.sh" "$OPENSTEER_HOME_DIR/current/co
     Boolean(runnerBoot),
   );
   await check(
-    "root maintenance polls the Account for late egress, blocks public Chromium traffic until assignment, then loads it through authenticated TLS CONNECT",
+    "A self-hosted Home loads pages through authenticated TLS CONNECT and rejects bad credentials",
     () => verifyAuthenticatedUpstream(api, ownerCookie, ca),
     Boolean(runnerBoot),
   );
@@ -3113,7 +2997,7 @@ mv "$OPENSTEER_HOME_DIR/current/common.proof.sh" "$OPENSTEER_HOME_DIR/current/co
     vm("operator stop");
   }
   await check(
-    "disk-backed managed installer negotiates pooled browsers and preserves the owner, identity and data on restart",
+    "disk-backed managed installer requests hosted browser placement and preserves the owner, identity and data on restart",
     () => {
       managedPrepared = true;
       const dir = resolve(checkoutTemp, "disk");

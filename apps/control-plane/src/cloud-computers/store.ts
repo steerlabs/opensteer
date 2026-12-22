@@ -1,3 +1,5 @@
+import { CloudBrowsers, browserErased, issueCloudBrowser } from "./cloud-browser.js";
+import { FleetEgress } from "./fleet-egress.js";
 import type { WorkspaceProvider } from "./workspace-provider.js";
 import type {
   LinuxSshWakeRequest,
@@ -35,26 +37,14 @@ import {
   type ManagedHomeClaimReceipt,
   CloudComputerBootReleaseSchema,
   type CloudComputerSharedReadiness,
-  CloudComputerBrowserPoolNetworkSchema,
   cloudComputerReadinessDeadline,
   CloudComputerBootResponseSchema,
   CloudComputerDesiredSchema,
   CloudComputerTimeZoneSchema,
   LinuxWorkspaceSchema,
   CloudComputerManagedHomeSchema,
-  CloudComputerEgressAddressSchema,
   type CloudComputerPreparationStep,
   CloudComputerIdSchema,
-  type BrowserPoolHostBootCompleteRequest,
-  type BrowserPoolHostBootRequest,
-  type BrowserPoolHostCheck,
-  type BrowserPoolHostId,
-  type BrowserPoolHostReplaceUnreadyRequest,
-  type BrowserPoolHostReport,
-  type BrowserPoolSlotBumpTermRequest,
-  type BrowserPoolSlotCheck,
-  type BrowserPoolSlotId,
-  type BrowserPoolSlotReport,
   type CloudComputerBootCompleteRequest,
   type CloudComputerCheck,
   type CloudComputerBootRequest,
@@ -64,20 +54,12 @@ import {
   accountOpensteerCapacity,
   type CloudComputerReport,
   type CloudComputerView,
-  type ManagedBrowserPoolRegistrationRequest,
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
 import { TransferTargetSchema } from "@opensteer/control-plane-protocol/main-computer";
-import { BrowserPoolStore } from "./pool-store.js";
-import {
-  egressEndpointInvalidReason,
-  normalizeEgressEndpoint,
-  validateEgressCredential,
-  validateEgressUpstreamUrl,
-} from "./egress-validation.js";
 import { digestSecret, equalSecretDigests } from "@opensteer/shared/secretDigest";
 import { z } from "zod";
-import { DeploymentIdSchema, HostKeyFingerprintSchema, type DeploymentId } from "@opensteer/core";
+import { DeploymentIdSchema, HostKeyFingerprintSchema } from "@opensteer/core";
 import type { HostDiscoveryEnvelope } from "@opensteer/deployment-authority";
 import {
   sql,
@@ -109,11 +91,7 @@ import {
   type StripeBilling,
   type StripeEvent,
 } from "./stripe.js";
-import type {
-  BillingStatus,
-  CloudComputerEgressEndpointTable,
-  CloudComputerTable,
-} from "./tables.js";
+import type { BillingStatus, CloudComputerTable } from "./tables.js";
 
 type Database = Kysely<ControlPlaneDatabaseSchema>;
 type TransactionDb = Transaction<ControlPlaneDatabaseSchema>;
@@ -179,7 +157,7 @@ export interface CloudComputerClaimJob {
 /** Raised when the row moved on (deleted, reissued, claimed) while an attempt ran. */
 export class CloudComputerClaimSupersededError extends Error {}
 
-interface StoreOptions {
+export interface StoreOptions {
   readonly workspaces?: WorkspaceProvider;
   readonly config: CloudComputerConfig;
   readonly accountOrigin: URL;
@@ -202,10 +180,11 @@ interface StoreOptions {
 }
 
 export class CloudComputerStore {
+  readonly browsers: CloudBrowsers;
+  readonly fleetEgress: FleetEgress;
   readonly #db: Database;
   readonly #options: StoreOptions;
   readonly #now: () => Date;
-  readonly #pool: BrowserPoolStore;
   #offerValid = false;
   #newPlacements = false;
   #nextWorkspaceWarningAt = 0;
@@ -214,13 +193,13 @@ export class CloudComputerStore {
     this.#db = database;
     this.#options = options;
     this.#now = options.now ?? (() => new Date());
-    this.#pool = new BrowserPoolStore({
-      db: database,
-      config: options.config,
-      cipher: options.cipher,
+    this.fleetEgress = new FleetEgress(database, options.cipher);
+    this.browsers = new CloudBrowsers(database, {
       now: this.#now,
-      assignEgress: (tx, computerId) => this.#assignEgress(tx, computerId),
-      egressCredentials: (endpoint) => this.#egressCredentials(endpoint),
+      who: (id) => options.cipher.browserSignIn(id),
+      controller: options.workspaces?.browserController,
+      deviceExit: options.workspaces?.deviceExit === true,
+      proxy: (tx, id, checkOnly) => this.fleetEgress.login(tx, id, checkOnly),
     });
   }
 
@@ -258,7 +237,7 @@ export class CloudComputerStore {
     };
     const now = this.#now();
     const observed = await sql`select 1 from cloud_computer_provisioner_lease
-      where singleton and expires_at > ${now} and pool_network is not null
+      where singleton and expires_at > ${now}
         and shared_ready_until > ${now} and shared_profile = ${JSON.stringify(profile)}::jsonb`.execute(
       this.#db,
     );
@@ -952,8 +931,6 @@ export class CloudComputerStore {
         restoreSnapshot: null,
         deletionRequestedAt: null,
         ipv6Enabled: config.ipv6Enabled,
-        // Its browser runs in the browser pool, never in its own VM.
-        browserMode: "pool",
         readinessStartedAt: now,
         phase: "provisioning",
         providerServerId: null,
@@ -973,7 +950,6 @@ export class CloudComputerStore {
         tombstonedAt: null,
       })
       .executeTakeFirst();
-    await this.#pool.createSlotForComputer(tx, paid.id, now);
   }
 
   /**
@@ -1024,7 +1000,6 @@ export class CloudComputerStore {
           updatedAt: now,
         })
         .executeTakeFirst();
-      await this.#pool.markComputerDeleted(tx, row.id, now);
       return;
     }
     const status =
@@ -1216,16 +1191,11 @@ export class CloudComputerStore {
             .select((eb) => eb.fn.countAll<string>().as("free"))
             .executeTakeFirstOrThrow()
         : { free: await freeComputerSlots(db, capacity) };
-    const egress = await db
-      .selectFrom("cloudComputerEgressEndpoints")
-      .select((eb) => eb.fn.countAll<string>().as("free"))
-      .where("computerId", "is", null)
-      .where("needsRotation", "=", false)
-      .where("retired", "=", false)
-      .executeTakeFirstOrThrow();
+    const egress = await this.fleetEgress.count(db);
     for (const [pool, { free }] of [
       [capacity === undefined ? "backup" : "computer", backup],
-      ["egress", egress],
+      // With none registered, people reach the web through a computer of their own.
+      ...(egress.registered ? [["egress", egress] as const] : []),
     ] as const)
       if (Number(free) < lowPoolEntries)
         findings.push({ event: "account.pool.low", pool, free: Number(free) });
@@ -1501,7 +1471,7 @@ export class CloudComputerStore {
       throw new ControlPlaneError("conflict", "The holder does not have an expired lease");
   }
 
-  /** Ends a lease its holder gives back; its pool network stays for the next holder's Homes. */
+  /** Ends a lease its holder gives back. */
   async giveBackLease(holder: string): Promise<boolean> {
     const now = this.#now();
     const result = await sql`
@@ -1515,12 +1485,10 @@ export class CloudComputerStore {
   async lease(
     holder: string,
     acquire: boolean,
-    poolNetwork?: string,
     sharedReady?: CloudComputerSharedReadiness,
   ): Promise<boolean> {
     const now = this.#now();
     const expires = new Date(now.getTime() + 10 * 60_000);
-    const network = poolNetwork ?? null;
     // A successful shared reconciliation is deliberately much shorter-lived
     // than the controller lease. A failed rollout must not keep selling.
     const readyUntil = sharedReady ? new Date(now.getTime() + 120_000) : null;
@@ -1528,25 +1496,19 @@ export class CloudComputerStore {
     const result = acquire
       ? await sql`
           insert into cloud_computer_provisioner_lease
-            (singleton, holder, expires_at, pool_network, shared_ready_until, shared_profile)
-          values (true, ${holder}::uuid, ${expires}, ${network}::cidr, ${readyUntil}::timestamptz, ${profile}::jsonb)
+            (singleton, holder, expires_at, shared_ready_until, shared_profile)
+          values (true, ${holder}::uuid, ${expires}, ${readyUntil}::timestamptz, ${profile}::jsonb)
           on conflict (singleton) do update set
             shared_ready_until = case
               when excluded.shared_ready_until is not null then excluded.shared_ready_until
               when cloud_computer_provisioner_lease.holder = excluded.holder
                 and cloud_computer_provisioner_lease.expires_at > ${now}
-                and (excluded.pool_network is null or excluded.pool_network = cloud_computer_provisioner_lease.pool_network)
               then cloud_computer_provisioner_lease.shared_ready_until end,
             shared_profile = case
               when excluded.shared_profile is not null then excluded.shared_profile
               when cloud_computer_provisioner_lease.holder = excluded.holder then cloud_computer_provisioner_lease.shared_profile end,
             holder = excluded.holder,
-            expires_at = excluded.expires_at,
-            pool_network = case
-              when ${network}::cidr is not null then ${network}::cidr
-              when cloud_computer_provisioner_lease.holder = excluded.holder then cloud_computer_provisioner_lease.pool_network
-              else null
-            end
+            expires_at = excluded.expires_at
           where cloud_computer_provisioner_lease.expires_at <= ${now}
              or cloud_computer_provisioner_lease.holder = excluded.holder
           returning holder
@@ -1728,6 +1690,7 @@ export class CloudComputerStore {
           hostKeyFingerprint: input.identity.hostKeyFingerprint,
         })
         .executeTakeFirst();
+      await issueCloudBrowser(tx, id, input.identity.deploymentId);
     });
   }
 
@@ -2013,7 +1976,6 @@ export class CloudComputerStore {
           "vmDestroyedAt",
           "backupsUnreadableAt",
           "backupKeyProject",
-          "browserSlotErasedAt",
           "workspaceAllocated",
           "diskSnapshots",
         ])
@@ -2025,7 +1987,7 @@ export class CloudComputerStore {
       // every instance, disk and snapshot. It never had a repository or vault key.
       if (!row.diskSnapshots) await this.#vault(row.backupKeyProject ?? undefined).destroy(id);
       const now = this.#now();
-      const settled = row.browserSlotErasedAt !== null;
+      const settled = await browserErased(tx, id);
       await tx
         .updateTable("cloudComputers")
         .where("id", "=", id)
@@ -2167,16 +2129,6 @@ export class CloudComputerStore {
         );
       const owner = snapshot.accountId;
       if (!owner || owner !== locked?.accountId) throw invalidBoot();
-      // Review C1: without it this Home would have no path to its browser, for good. The
-      // installer retries a 503 until the provisioner's lease names the pool network. Decided
-      // before any credential is prepared or the backup key vault is written, so a retry writes
-      // nothing.
-      const poolNetwork = await this.#poolNetwork(tx);
-      if (!poolNetwork)
-        throw new ControlPlaneError(
-          "unavailable",
-          "The browser pool's network is not known yet; the Cloud Computer will boot once it is",
-        );
       const { managedHome, credentials } = await this.#prepareManagedHome(tx, snapshot, owner);
       const row = await tx
         .selectFrom("cloudComputers")
@@ -2214,10 +2166,6 @@ export class CloudComputerStore {
           images: row.release.images,
         }),
         releaseManifestUrl: this.#options.config.releaseManifestUrl,
-        // Its browser runs on a pool host, which alone holds its egress password (T9).
-        browserPool: true as const,
-        // The pool network its firewall may reach, and nothing else private.
-        browserPoolNetwork: poolNetwork,
         ...(row.diskSnapshots
           ? { storage: "disk-snapshots" as const }
           : { backup: await this.#repositoryCredentials(tx, row) }),
@@ -2267,95 +2215,6 @@ export class CloudComputerStore {
       repository: `s3:${backupEndpoint}/${bucket}/${prefix}`,
       password,
     };
-  }
-
-  /**
-   * The network the provisioner holding the lease creates pool hosts in, with the ports this
-   * account publishes in each Home's pool target: one source for each.
-   */
-  async #poolNetwork(tx: TransactionDb) {
-    const result = await sql<{ poolNetwork: string | null }>`
-      select host(pool_network) || '/' || masklen(pool_network) as "poolNetwork"
-        from cloud_computer_provisioner_lease where singleton
-    `.execute(tx);
-    const cidr = result.rows[0]?.poolNetwork;
-    if (!cidr) return undefined;
-    const { agentPort, relayPort } = this.#options.config.browserPool;
-    return CloudComputerBrowserPoolNetworkSchema.parse({ cidr, agentPort, relayPort });
-  }
-
-  #egressCredentials(endpoint: Selectable<CloudComputerEgressEndpointTable>) {
-    const password = this.#options.cipher.open(`egress:${endpoint.id}`, 1, endpoint.sealedPassword);
-    const normalized = normalizeEgressEndpoint({
-      url: endpoint.url,
-      username: endpoint.username,
-      password,
-    });
-    return normalized.ok ? normalized.value : undefined;
-  }
-
-  async #assignEgress(tx: TransactionDb, id: CloudComputerId) {
-    const endpoints = tx.selectFrom("cloudComputerEgressEndpoints").selectAll();
-    const assigned = await endpoints.where("computerId", "=", id).executeTakeFirst();
-    let endpoint: Selectable<CloudComputerEgressEndpointTable> | undefined;
-    if (assigned) {
-      // Y6: never serve an already-assigned row that fails the strict egress rule.
-      endpoint = this.#egressCredentials(assigned) ? assigned : undefined;
-    } else {
-      // Y6: scan free rows in id order with skipLocked and skip any legacy invalid row without assigning it.
-      let afterId: string | undefined;
-      while (!endpoint) {
-        let query = endpoints
-          .where("computerId", "is", null)
-          .where("needsRotation", "=", false)
-          .orderBy("id")
-          .forNoKeyUpdate()
-          .skipLocked()
-          .limit(1);
-        if (afterId !== undefined) query = query.where("id", ">", afterId);
-        const candidate = await query.executeTakeFirst();
-        if (!candidate) break;
-        afterId = candidate.id;
-        if (this.#egressCredentials(candidate)) {
-          await tx
-            .updateTable("cloudComputerEgressEndpoints")
-            .set({ computerId: id })
-            .where("id", "=", candidate.id)
-            .executeTakeFirst();
-          endpoint = candidate;
-        }
-      }
-    }
-    await tx
-      .updateTable("cloudComputers")
-      .set({ egressUnavailable: !endpoint })
-      .where("id", "=", id)
-      .where("egressUnavailable", "!=", !endpoint)
-      .executeTakeFirst();
-    return endpoint;
-  }
-
-  async assignEgress(id: CloudComputerId) {
-    return this.#db.transaction().execute(async (tx) => {
-      const row = await tx
-        .selectFrom("cloudComputers")
-        .selectAll()
-        .where("id", "=", id)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      if (!row) throw missing();
-      if (
-        row.state !== "active" ||
-        row.deletionRequestedAt ||
-        !row.bootCompletedAt ||
-        !row.accountId
-      )
-        throw new ControlPlaneError("conflict", "The Cloud Computer must be active and booted");
-      const endpoint = await this.#assignEgress(tx, id);
-      if (!endpoint)
-        throw new ControlPlaneError("unavailable", "No browser egress endpoint is available");
-      return { endpointId: endpoint.id, publicAddress: endpoint.publicAddress };
-    });
   }
 
   async #requireBootedHome(
@@ -2607,31 +2466,6 @@ export class CloudComputerStore {
         .where("id", "=", id)
         .executeTakeFirstOrThrow();
       return { recorded: true as const };
-    });
-  }
-
-  async egressForHome(id: CloudComputerId, authorization: string | undefined) {
-    return this.#db.transaction().execute(async (tx) => {
-      await this.#requireBootedHome(tx, id, authorization, "share");
-      // T9: A Cloud Computer's egress password is held only by its pool host, never its Home.
-      return {};
-    });
-  }
-
-  /** The ports every Home's Host reaches its pool host on. */
-  get poolPorts() {
-    const { agentPort, relayPort } = this.#options.config.browserPool;
-    return { agentPort, relayPort };
-  }
-
-  /** The pool network now, to a booted Home that proves its credentials (review S2). */
-  async poolNetworkForHome(id: CloudComputerId, authorization: string | undefined) {
-    return this.#db.transaction().execute(async (tx) => {
-      await this.#requireBootedHome(tx, id, authorization, "share");
-      const browserPoolNetwork = await this.#poolNetwork(tx);
-      if (!browserPoolNetwork)
-        throw new ControlPlaneError("unavailable", "The browser pool's network is not known yet");
-      return { browserPoolNetwork };
     });
   }
 
@@ -3115,7 +2949,6 @@ export class CloudComputerStore {
             reportedAt: null,
             setupCodeDigest: digestSecret(setupCode),
             sealedSetupCode: this.#options.cipher.seal(pinned.id, generation, setupCode),
-            egressUnavailable: false,
             oidcClientId: null,
             sealedOidcClientSecret: null,
             sealedHostCredential: null,
@@ -3279,7 +3112,6 @@ export class CloudComputerStore {
       deletion: deletionView(row),
       tombstonedAt: row.tombstonedAt,
       billingStatus: row.billingStatus,
-      egressUnavailable: row.egressUnavailable,
       claim: {
         attempt: row.claimAttempt,
         nextAt: row.claimNextAt,
@@ -3334,18 +3166,9 @@ export class CloudComputerStore {
 
   async #views(rows: readonly Computer[], purpose: "directory" | "read" | "mutation") {
     if (rows.length === 0) return [];
-    const endpoints = await this.#db
-      .selectFrom("cloudComputerEgressEndpoints")
-      .select(["computerId", "publicAddress"])
-      .where(
-        "computerId",
-        "in",
-        rows.map(({ id }) => id),
-      )
-      .execute();
-    const assigned = new Map(endpoints.map((endpoint) => [endpoint.computerId, endpoint]));
+    const assigned = await this.fleetEgress.assigned(rows.map(({ id }) => id));
     const now = this.#now();
-    const views = rows.map((row) => view(row, assigned.get(row.id), this.#options, now));
+    const views = rows.map((row) => view(row, assigned.has(row.id), this.#options, now));
     const provider = this.#options.workspaces;
     if (!provider || purpose === "directory") return views;
     const eligible = views.filter((v) => v.status === "ready").map((v) => v.id);
@@ -3741,7 +3564,6 @@ export class CloudComputerStore {
           lastError: null,
           bootstrapReceipt: null,
           bootstrapReceiptAt: null,
-          egressUnavailable: false,
           oidcClientId: null,
           sealedOidcClientSecret: null,
           sealedHostCredential: null,
@@ -3750,16 +3572,9 @@ export class CloudComputerStore {
           claimError: null,
         };
         if (!row.adoptDeploymentId) {
-          // A fresh Home that never became ready is forgotten and its browser slot is retired.
+          // A fresh Home that never became ready is forgotten. The next one's claim retires its
+          // browser (`cloud_browser_retire`).
           await forgetHome(tx, row, true);
-          await this.#pool.retireSlotForFreshHome(tx, id, now);
-        }
-        if (credentialsIssued) {
-          await tx
-            .updateTable("cloudComputerEgressEndpoints")
-            .where("computerId", "=", id)
-            .set({ computerId: null, needsRotation: true })
-            .executeTakeFirst();
         }
         if (credentialsIssued && !row.diskSnapshots) {
           const candidate = await freeBackupTargets(tx)
@@ -3869,145 +3684,6 @@ export class CloudComputerStore {
       }
     }
     return this.#show(id, accountId, "mutation");
-  }
-
-  async addEgressEndpoint(endpoint: {
-    url: string;
-    username: string;
-    password: string;
-    publicAddress?: string;
-  }): Promise<string> {
-    const validatedUrl = validateEgressUpstreamUrl(endpoint.url);
-    if (!validatedUrl.ok) throw new ControlPlaneError("bad_request", validatedUrl.reason);
-    const validatedUsername = validateEgressCredential(endpoint.username, "username");
-    if (!validatedUsername.ok) throw new ControlPlaneError("bad_request", validatedUsername.reason);
-    const validatedPassword = validateEgressCredential(endpoint.password, "password");
-    if (!validatedPassword.ok) throw new ControlPlaneError("bad_request", validatedPassword.reason);
-    const parsedAddress = CloudComputerEgressAddressSchema.optional().safeParse(
-      endpoint.publicAddress,
-    );
-    if (!parsedAddress.success)
-      throw new ControlPlaneError("bad_request", "Invalid browser egress address");
-    const url = validatedUrl.value;
-    const username = validatedUsername.value;
-    const password = validatedPassword.value;
-    const publicAddress = parsedAddress.data;
-    const cipher = this.#options.cipher;
-    return this.#db.transaction().execute(async (tx) => {
-      const id = randomUUID();
-      const row = await tx
-        .insertInto("cloudComputerEgressEndpoints")
-        .values({
-          id,
-          url,
-          username,
-          publicAddress: publicAddress ?? null,
-          computerId: null,
-          sealedPassword: cipher.seal(`egress:${id}`, 1, password),
-          needsRotation: false,
-        })
-        .onConflict((conflict) => conflict.column("url").doNothing())
-        .returning("id")
-        .executeTakeFirst();
-      if (row) return row.id;
-      const retired = await tx
-        .selectFrom("cloudComputerEgressEndpoints")
-        .select(["id", "sealedPassword"])
-        .where("url", "=", url)
-        .where("retired", "=", true)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      if (!retired)
-        throw new ControlPlaneError("conflict", "Browser egress endpoint already exists");
-      const context = `egress:${retired.id}`;
-      if (cipher.open(context, 1, retired.sealedPassword) === password)
-        throw new ControlPlaneError(
-          "conflict",
-          "A retired egress endpoint requires a new password",
-        );
-      await tx
-        .updateTable("cloudComputerEgressEndpoints")
-        .where("id", "=", retired.id)
-        .set({
-          username,
-          publicAddress: publicAddress ?? null,
-          sealedPassword: cipher.seal(context, 1, password),
-          needsRotation: false,
-          retired: false,
-        })
-        .executeTakeFirstOrThrow();
-      return retired.id;
-    });
-  }
-
-  async setEgressAddress(id: string, address: string | null): Promise<void> {
-    const parsed = CloudComputerEgressAddressSchema.nullable().safeParse(address);
-    if (!parsed.success) {
-      throw new ControlPlaneError("bad_request", "Invalid browser egress address");
-    }
-    const updated = await this.#db
-      .updateTable("cloudComputerEgressEndpoints")
-      .where("id", "=", id)
-      .where("retired", "=", false)
-      .set({ publicAddress: parsed.data })
-      .executeTakeFirst();
-    if (updated.numUpdatedRows !== 1n) {
-      throw new ControlPlaneError("not_found", "Browser egress endpoint was not found");
-    }
-  }
-
-  async removeEgressEndpoint(id: string): Promise<void> {
-    const result = await this.#db
-      .updateTable("cloudComputerEgressEndpoints")
-      .where("id", "=", id)
-      .where("computerId", "is", null)
-      .where("retired", "=", false)
-      .set({ needsRotation: true, retired: true, publicAddress: null })
-      .executeTakeFirst();
-    if (result.numUpdatedRows !== 1n) {
-      throw new ControlPlaneError(
-        "conflict",
-        "Browser egress endpoint is assigned or does not exist",
-      );
-    }
-  }
-
-  async rotateEgressEndpoint(id: string, credentials: { username: string; password: string }) {
-    const validatedUsername = validateEgressCredential(credentials.username, "username");
-    if (!validatedUsername.ok) throw new ControlPlaneError("bad_request", validatedUsername.reason);
-    const validatedPassword = validateEgressCredential(credentials.password, "password");
-    if (!validatedPassword.ok) throw new ControlPlaneError("bad_request", validatedPassword.reason);
-    const row = await this.#db
-      .selectFrom("cloudComputerEgressEndpoints")
-      .selectAll()
-      .where("id", "=", id)
-      .executeTakeFirst();
-    if (
-      !row ||
-      row.computerId ||
-      !row.needsRotation ||
-      row.retired ||
-      this.#options.cipher.open(`egress:${id}`, 1, row.sealedPassword) === validatedPassword.value
-    ) {
-      throw new ControlPlaneError(
-        "conflict",
-        "This endpoint requires a new password and must be awaiting rotation",
-      );
-    }
-    const result = await this.#db
-      .updateTable("cloudComputerEgressEndpoints")
-      .where("id", "=", id)
-      .where("needsRotation", "=", true)
-      .where("retired", "=", false)
-      .where("sealedPassword", "=", row.sealedPassword)
-      .set({
-        username: validatedUsername.value,
-        sealedPassword: this.#options.cipher.seal(`egress:${id}`, 1, validatedPassword.value),
-        needsRotation: false,
-      })
-      .executeTakeFirst();
-    if (result.numUpdatedRows !== 1n)
-      throw new ControlPlaneError("conflict", "The browser egress endpoint changed");
   }
 
   async addBackupTarget(input: unknown) {
@@ -4146,126 +3822,6 @@ export class CloudComputerStore {
         "conflict",
         "Backup target is reserved, assigned or does not exist",
       );
-  }
-
-  async listEgressEndpoints() {
-    const rows = await this.#db
-      .selectFrom("cloudComputerEgressEndpoints")
-      .select([
-        "id",
-        "url",
-        "username",
-        "sealedPassword",
-        "computerId",
-        "needsRotation",
-        "publicAddress",
-      ])
-      .where("retired", "=", false)
-      .orderBy("id")
-      .execute();
-    return rows.map(({ sealedPassword, ...row }) => {
-      const password = this.#options.cipher.open(`egress:${row.id}`, 1, sealedPassword);
-      const invalidReason = egressEndpointInvalidReason({
-        url: row.url,
-        username: row.username,
-        password,
-      });
-      return {
-        ...row,
-        ...(invalidReason ? { invalidReason } : {}),
-      };
-    });
-  }
-
-  desiredPoolHosts(after?: BrowserPoolHostId, limit?: number) {
-    return this.#pool.desiredHosts(after, limit);
-  }
-
-  checkPoolHost(id: BrowserPoolHostId, check: BrowserPoolHostCheck) {
-    return this.#pool.checkPoolHost(id, check);
-  }
-
-  reportPoolHost(report: BrowserPoolHostReport) {
-    return this.#pool.reportPoolHost(report);
-  }
-
-  replaceUnenrolledPoolHost(id: BrowserPoolHostId, input: BrowserPoolHostReplaceUnreadyRequest) {
-    return this.#pool.replaceUnenrolledHost(id, input);
-  }
-
-  bootPoolHost(id: BrowserPoolHostId, input: BrowserPoolHostBootRequest) {
-    return this.#pool.bootPoolHost(id, input);
-  }
-
-  bootCompletePoolHost(id: BrowserPoolHostId, input: BrowserPoolHostBootCompleteRequest) {
-    return this.#pool.bootCompletePoolHost(id, input);
-  }
-
-  egressForPoolHost(
-    hostId: string,
-    body: unknown,
-    checkVerifiedSlotRateLimit?: (hostId: BrowserPoolHostId, slotId: BrowserPoolSlotId) => boolean,
-  ) {
-    return this.#pool.egressForPoolHost(hostId, body, checkVerifiedSlotRateLimit);
-  }
-
-  desiredPoolSlots(after?: BrowserPoolSlotId, limit?: number) {
-    return this.#pool.desiredSlots(after, limit);
-  }
-
-  checkPoolSlot(slotId: BrowserPoolSlotId, check: BrowserPoolSlotCheck) {
-    return this.#pool.checkPoolSlot(slotId, check);
-  }
-
-  bumpPoolSlotTerm(slotId: BrowserPoolSlotId, input: BrowserPoolSlotBumpTermRequest) {
-    return this.#pool.bumpPoolSlotTerm(slotId, input);
-  }
-
-  reportPoolSlot(report: BrowserPoolSlotReport) {
-    return this.#pool.reportPoolSlot(report);
-  }
-
-  registerHomeBrowserPoolKeys(
-    deploymentId: DeploymentId,
-    input: ManagedBrowserPoolRegistrationRequest,
-  ) {
-    return this.#pool.registerHomeBrowserPoolKeys(deploymentId, input);
-  }
-
-  browserPoolTargetForHome(deploymentId: DeploymentId) {
-    return this.#pool.browserPoolTargetForHome(deploymentId);
-  }
-
-  operatorListPoolHosts() {
-    return this.#pool.operatorListHosts();
-  }
-
-  operatorShowPoolHost(id: BrowserPoolHostId) {
-    return this.#pool.operatorShowHost(id);
-  }
-
-  operatorDrainPoolHost(id: BrowserPoolHostId) {
-    return this.#pool.operatorDrainHost(id);
-  }
-
-  operatorReplacePoolHost(id: BrowserPoolHostId) {
-    return this.#pool.operatorReplaceHost(id);
-  }
-
-  operatorDeletePoolHost(id: BrowserPoolHostId) {
-    return this.#pool.operatorDeleteHost(id);
-  }
-
-  operatorListPoolSlots() {
-    return this.#pool.operatorListSlots();
-  }
-
-  operatorShowPoolSlot(slotId: BrowserPoolSlotId) {
-    return this.#pool.operatorShowSlot(slotId);
-  }
-
-  operatorRetryPoolSlot(slotId: BrowserPoolSlotId) {
-    return this.#pool.operatorRetrySlot(slotId);
   }
 }
 
@@ -4702,12 +4258,11 @@ function preparationSteps(row: Computer): CloudComputerPreparationStep[] {
 
 function view(
   row: Computer,
-  assigned: { publicAddress: string | null } | undefined,
+  exitAssigned: boolean,
   options: Pick<StoreOptions, "config" | "connectDomain">,
   now: Date,
 ): CloudComputerView {
   const config = options.config;
-  const egress = assigned ? "assigned" : row.egressUnavailable ? "unavailable" : "pending";
   const region = cloudComputerRegion(row.region, config);
   const deletion = deletionView(row);
   const base = {
@@ -4720,7 +4275,7 @@ function view(
       ? { canResubscribe: true as const }
       : {}),
     ...(deletion ? { deletion } : {}),
-    egress,
+    egress: exitAssigned ? "assigned" : "pending",
     ...(row.deploymentId && row.hostKeyFingerprint
       ? { deploymentId: DeploymentIdSchema.parse(row.deploymentId) }
       : {}),
@@ -4735,7 +4290,6 @@ function view(
           ).toISOString(),
         }
       : {}),
-    ...(assigned?.publicAddress ? { egressAddress: assigned.publicAddress } : {}),
     ...(row.state !== "deleted" && !row.deletionRequestedAt && row.renewsAt && row.renewsAt > now
       ? { renewsAt: row.renewsAt.toISOString() }
       : {}),

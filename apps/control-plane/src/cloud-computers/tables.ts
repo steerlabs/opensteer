@@ -59,7 +59,6 @@ export interface CloudComputerTable {
   lastError: CloudComputerReport["lastError"];
   operatorSuspension: string | null;
   ownerSuspended: Generated<boolean>;
-  egressUnavailable: Generated<boolean>;
   stripeCheckoutId: string;
   stripeCustomerId: string;
   stripeSubscriptionId: string;
@@ -96,9 +95,6 @@ export interface CloudComputerTable {
   backupObjectsRemovedAt: Generated<Date | null>;
   backupCleanupAttemptedAt: Generated<Date | null>;
   ownerAccessAt: Generated<Date | null>;
-  /** Always `pool`: a Cloud Computer's browser runs in the browser pool (0040_browser_always_pooled). */
-  browserMode: Generated<"pool">;
-  browserSlotErasedAt: Generated<Date | null>;
   pendingProviderWrites: ColumnType<CloudComputerProviderWrite[], string | undefined, string>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
@@ -136,9 +132,11 @@ export interface CloudComputerCheckoutTable {
 }
 
 export interface CloudComputerEgressEndpointTable {
+  country: Generated<string | null>;
   id: string;
-  url: string;
-  username: string;
+  url: string | null;
+  username: string | null;
+  sealedUsername: Generated<string | null>;
   sealedPassword: string;
   publicAddress: Generated<string | null>;
   retired: Generated<boolean>;
@@ -172,4 +170,55 @@ export interface CloudComputerBackupNamespaceTable {
   bucket: string;
   prefix: string;
   principalFingerprint: string;
+}
+
+export interface ExitDeviceTable {
+  browser: string;
+  deviceId: string;
+  revision: number;
+  registration: string;
+  publicKey: string | null;
+  state: "pending" | "enabled" | "removing" | "removed";
+  seenAt: Generated<Date | null>;
+  up: Generated<boolean>;
+}
+export interface CloudBrowserTable {
+  /** The last order given to an issue or a stop; the browser service keeps to it. */
+  operationNumber: Generated<string>;
+  fleetAcknowledgedVersion: Generated<number | null>;
+  claimId: Generated<string | null>;
+  claimUntil: Generated<Date | null>;
+  browser: string;
+  allocation: string;
+  computerId: CloudComputerId;
+  deploymentId: string;
+  state: "first" | "open" | "closing" | "closed";
+  endpointId: Generated<string | null>;
+  country: Generated<string | null>;
+  exitVersion: Generated<number>;
+  exitDeviceId: Generated<string | null>;
+  exitRevision: Generated<number | null>;
+  appliedVersion: Generated<number | null>;
+  exitChange: Generated<{
+    binding: import("./cloud-browser.js").BrowserExit;
+    ifVersion: number;
+    acceptedVersion?: number;
+    conflict?: true;
+    previousDeviceId?: string;
+  } | null>;
+  startAttempted: Generated<boolean>;
+  closeDueAt: Generated<Date | null>;
+  closedAt: Generated<Date | null>;
+  closeMs: Generated<number | null>;
+}
+export interface CloudBrowserSignInTable {
+  browser: string;
+  who: string;
+  /** Null for an app that signed in before its Opensteer moved here: its Home alone ends it. */
+  grantId: string | null;
+  expiresAt: Date;
+  revokedAt: Generated<Date | null>;
+  endDueAt: Generated<Date | null>;
+  endOrder: Generated<string | null>;
+  resumeAfterEnd: Generated<boolean>;
 }

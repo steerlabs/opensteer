@@ -49,6 +49,7 @@ function isProvider(value: unknown): value is WorkspaceProvider {
     (!("verifyPermit" in value) || typeof value.verifyPermit === "function") &&
     (!("wake" in value) || typeof value.wake === "function") &&
     (!("sshWake" in value) || typeof value.sshWake === "function") &&
+    (!("browserController" in value) || typeof value.browserController === "function") &&
     (!("register" in value) || typeof value.register === "function")
   );
 }
@@ -59,6 +60,12 @@ function withSafeRegistration(provider: WorkspaceProvider): WorkspaceProvider {
   const { register } = provider;
   if (!register) return provider;
   return {
+    ...(provider.deviceExit === true && provider.browserController
+      ? { deviceExit: true as const }
+      : {}),
+    ...(provider.browserController
+      ? { browserController: provider.browserController.bind(provider) }
+      : {}),
     views: provider.views.bind(provider),
     change: provider.change.bind(provider),
     ...(provider.checkPersonalLinuxCapacity

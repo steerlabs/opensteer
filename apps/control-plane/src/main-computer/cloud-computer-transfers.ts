@@ -3,6 +3,7 @@ import type { ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
 import type { DeploymentId } from "@opensteer/core";
 import { sha256Base64Url } from "@opensteer/core/crypto";
 import type { Transaction } from "kysely";
+import { issueCloudBrowser } from "../cloud-computers/cloud-browser.js";
 import type { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
 import { cloudComputerClaimantKey } from "../cloud-computers/store.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
@@ -149,7 +150,7 @@ export function cloudComputerTransfers(
           })
           .where("id", "=", former.id)
           .execute();
-      if (target)
+      if (target) {
         await tx
           .updateTable("cloudComputers")
           .set({
@@ -176,6 +177,8 @@ export function cloudComputerTransfers(
           })
           .where("id", "=", target.id)
           .executeTakeFirstOrThrow();
+        await issueCloudBrowser(tx, target.id, deploymentId);
+      }
       return former !== undefined || target !== undefined;
     },
 
