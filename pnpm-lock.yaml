@@ -3224,8 +3224,8 @@ importers:
         specifier: workspace:*
         version: link:../core
       cron-parser:
-        specifier: 5.8.1
-        version: 5.8.1
+        specifier: 5.10.1
+        version: 5.10.1
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -7445,8 +7445,8 @@ packages:
     engines: {node: '>=0.8'}
     hasBin: true
 
-  cron-parser@5.8.1:
-    resolution: {integrity: sha512-fVw5nGEkTVmiPKo3fY0j28Thq6jR00VKWyL22llWrsbII4sDHI+8Kx1kcL+QzGQJfCfk64bbMotrgTZRpzYpLQ==}
+  cron-parser@5.10.1:
+    resolution: {integrity: sha512-pKRrRagItwk9rGIStcUyMxFX34x56zoX3KDf9HJ4ttwkXIK1qxK63EvXvEDmlxI9AdPJ+Y7TEKRftRlW5eSS7A==}
     engines: {node: '>=18'}
 
   cronstrue@3.27.0:
@@ -15909,7 +15909,7 @@ snapshots:
 
   crc-32@1.2.2: {}
 
-  cron-parser@5.8.1:
+  cron-parser@5.10.1:
     dependencies:
       luxon: 3.7.2
 
