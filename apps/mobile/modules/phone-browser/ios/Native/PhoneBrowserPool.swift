@@ -256,7 +256,7 @@ import WebKit
   func metadata(_ tab: PhoneBrowserTab) -> [String: Any] {
     ["tabId": tab.id, "sessionId": tab.sessionId, "documentId": tab.documentId.isEmpty ? NSNull() : tab.documentId as Any,
       "url": tab.failedURL ?? tab.webView?.url?.absoluteString ?? tab.url?.absoluteString ?? "about:blank",
-      "title": tab.webView?.title ?? tab.lastTitle, "canGoBack": tab.webView?.canGoBack ?? false,
+      "title": tab.webView?.title ?? tab.lastTitle, "canGoBack": canGoBack(tab),
       "canGoForward": tab.webView?.canGoForward ?? false, "loading": tab.navigationError == nil && (tab.pendingURL != nil || tab.webView?.isLoading == true),
       "state": state.tabs[tab.id]?.rawValue ?? "discarded", "geometryRevision": tab.geometryRevision,
       "failedURL": tab.failedURL as Any? ?? NSNull(), "frames": tab.frameDocuments.map { ["frameId": $0.key, "documentId": $0.value] }]
@@ -748,6 +748,18 @@ import WebKit
       try gate.perform(input.epoch) { tab.webView?.scrollView.setContentOffset(offset, animated: false) }
     }
     return metadata(tab)
+  }
+
+  /// An address that failed before it showed anything never joined the history, and the page it was
+  /// asked from is still loaded behind the error.
+  func pageBehindError(_ tab: PhoneBrowserTab) -> Bool {
+    guard tab.navigationError != nil, !tab.processGone, !tab.documentId.isEmpty,
+      let scheme = tab.webView?.backForwardList.currentItem?.url.scheme?.lowercased() else { return false }
+    return ["http", "https"].contains(scheme)
+  }
+
+  func canGoBack(_ tab: PhoneBrowserTab) -> Bool {
+    pageBehindError(tab) || tab.webView?.canGoBack == true
   }
 
   /// The address a page comes back to: where it was going, or where it was.

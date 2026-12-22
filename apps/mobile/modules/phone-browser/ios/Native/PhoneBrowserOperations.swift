@@ -169,6 +169,11 @@ import WebKit
           self.revive(tab, asked: true, id: id, ignoreCache: input.ignoreCache)
           return ["submitted": true, "navigationId": id]
         }
+        if input.kind == "back", self.pageBehindError(tab) {
+          tab.navigationError = nil
+          self.changed(tab)
+          return ["submitted": false, "navigationId": id]
+        }
         let submitted: WKNavigation?
         let destination: URL?
         switch input.kind {
