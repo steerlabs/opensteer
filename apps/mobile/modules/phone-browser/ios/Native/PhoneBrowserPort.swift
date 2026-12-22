@@ -219,7 +219,8 @@ struct BrowserWireInput: Record, BrowserReference {
     return [event]
   }
 
-  func qualification(_ input: BrowserInitializeInput) async throws -> [String: Any] {
+  /// Everything the person's own pages need. What agents can do here is proven afterwards.
+  func start(_ input: BrowserInitializeInput) async throws -> [String: Any] {
     try PhoneBrowserServices.shared.install()
     try? gate.adopt(IphoneBrowserTransport.shared.connection.currentEpoch)
     flushPendingFence()
@@ -230,7 +231,12 @@ struct BrowserWireInput: Record, BrowserReference {
     lifecyclePhase = .active
     capture.refresh()
     _ = try await initialize(input)
-    let result = await qualification(epoch: input.epoch)
+    return ["platform": "ios", "runtimeId": runtimeId, "storageInstanceId": stores.storageInstanceId, "epoch": gate.current]
+  }
+
+  func qualification(_ input: BrowserInitializeInput) async throws -> [String: Any] {
+    try gate.check(input.epoch)
+    let result = await qualify(epoch: input.epoch)
     try gate.check(input.epoch)
     PhoneBrowserServices.shared.qualified(result)
     return result

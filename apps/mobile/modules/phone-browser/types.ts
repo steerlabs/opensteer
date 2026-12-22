@@ -39,11 +39,14 @@ export interface NativeDocumentRef extends NativeTabRef {
 
 export type NativeTabMetadata = import("../../src/phone-browser/native-port.js").NativeTabMetadata;
 
-export interface NativeQualification {
+export interface NativeIdentity {
   readonly platform: "ios" | "android";
   readonly runtimeId: string;
   readonly storageInstanceId: string;
   readonly epoch?: number;
+}
+
+export interface NativeQualification extends NativeIdentity {
   readonly browser: boolean;
   readonly sharedControl: boolean;
   readonly agentActions: boolean;
@@ -133,9 +136,9 @@ export interface PhoneBrowserNativePort extends Pick<
   | "startMedia"
   | "stopMedia"
 > {
-  initialize(
-    input: Epoch & { deploymentId: string; runnerId: string },
-  ): Promise<NativeQualification>;
+  initialize(input: Epoch & { deploymentId: string; runnerId: string }): Promise<NativeIdentity>;
+  /** iPhone only: Android proves this as it starts, and its connection reads it. */
+  qualify?(input: Epoch & { deploymentId: string; runnerId: string }): Promise<NativeQualification>;
   fence(reason: string): number;
   currentEpoch?(): number;
   currentLifecycle?(): PhoneLifecycleState | null;

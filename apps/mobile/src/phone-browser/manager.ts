@@ -46,6 +46,7 @@ import { phoneBrowserDescriptor } from "./descriptor.js";
 import {
   PhoneBrowserError,
   type NativeDocumentRef,
+  type NativeIdentity,
   type NativeQualification,
   type NativeTabMetadata,
   type NativeTabRef,
@@ -175,6 +176,7 @@ export class PhoneBrowserManager {
   readonly #retiredConnections = new Set<string>();
   #inventoryConnection: string | null = null;
   readonly #unsubscribe: () => void;
+  #identity: NativeIdentity | null = null;
   #qualification: NativeQualification | null = null;
   #capability: BrowserCapabilityLease | null = null;
   #capabilityHighWater = 0;
@@ -184,7 +186,7 @@ export class PhoneBrowserManager {
   #cancelLease: (() => void) | null = null;
   #lifecyclePhase: PhoneLifecyclePhase = "active";
   #lifecycleSeq = -1;
-  #wakeInitialization: (() => void) | null = null;
+  #wake: (() => void) | null = null;
   #disposed = false;
   #disposal: Promise<void> | null = null;
   #visible: string | null = null;
@@ -216,12 +218,12 @@ export class PhoneBrowserManager {
     if (this.#lifecycleSeq < 0) this.#lifecycleSeq = 0;
     while (!this.#disposed) {
       if (this.#lifecyclePhase !== "active") {
-        await new Promise<void>((resolve) => (this.#wakeInitialization = resolve));
+        await this.#nextActive();
         continue;
       }
       let epoch = this.#epoch;
       try {
-        const qualification = await this.#bounded(
+        const identity = await this.#bounded(
           epoch,
           () =>
             this.#native.initialize({
@@ -233,18 +235,55 @@ export class PhoneBrowserManager {
           false,
           { mayAdvanceEpoch: true },
         );
-        const currentEpoch = this.#native.currentEpoch?.() ?? qualification.epoch;
-        if (currentEpoch !== undefined && currentEpoch > this.#epoch) this.#epoch = currentEpoch;
-        epoch = this.#epoch;
-        this.#qualification = qualification;
+        epoch = this.#adoptEpoch(identity.epoch);
+        this.#identity = identity;
         await this.#readProfiles(epoch);
-        await this.#inventory();
+        void this.#qualify();
         return;
       } catch (error) {
         if (!this.#movedOn(epoch) || this.#disposed) throw error;
       }
     }
     this.#assertEpoch(this.#epoch);
+  }
+
+  /**
+   * Proves what agents can do here, for the Home. The person's own pages never wait for it. It fails
+   * rather than disturb a person who is typing, and is tried again on the next return to the app.
+   */
+  async #qualify(): Promise<void> {
+    while (!this.#disposed && !this.descriptor) {
+      if (this.#lifecyclePhase !== "active") {
+        await this.#nextActive();
+        continue;
+      }
+      const epoch = this.#epoch;
+      const input = { epoch, deploymentId: this.#deploymentId, runnerId: this.#runnerId };
+      const test = this.#native.qualify(input);
+      try {
+        const qualification = await this.#bounded(epoch, () => test, 60_000, false, {
+          mayAdvanceEpoch: true,
+        });
+        this.#adoptEpoch(qualification.epoch);
+        this.#qualification = qualification;
+        await this.#inventory();
+      } catch {
+        // Never two at once: native has one covered place, and the last test may still hold it.
+        await test.catch(() => undefined);
+        if (this.#movedOn(epoch)) continue;
+      }
+      if (!this.descriptor) await this.#nextActive();
+    }
+  }
+
+  #nextActive(): Promise<void> {
+    return new Promise((resolve) => (this.#wake = resolve));
+  }
+
+  #adoptEpoch(epoch: number | undefined): number {
+    const current = this.#native.currentEpoch?.() ?? epoch;
+    if (current !== undefined && current > this.#epoch) this.#epoch = current;
+    return this.#epoch;
   }
 
   get descriptor() {
@@ -329,7 +368,7 @@ export class PhoneBrowserManager {
       deploymentId !== this.#deploymentId ||
       !tab ||
       !session ||
-      !this.#qualification ||
+      !this.#identity ||
       this.#localStanding(tab) === "offline-expired"
     )
       return null;
@@ -337,7 +376,7 @@ export class PhoneBrowserManager {
     return {
       sessionId: session.id,
       surfaceId,
-      runtimeId: this.#qualification.runtimeId,
+      runtimeId: this.#identity.runtimeId,
       bindingId: identity.kind === "profile-local" ? identity.binding.bindingId : null,
       targetControl: 1,
     };
@@ -388,7 +427,7 @@ export class PhoneBrowserManager {
   }
 
   async openLocalTab(input: OpenLocalTabInput): Promise<LocalPhoneTabPresentation> {
-    if (this.#disposed || !this.#qualification || this.#lifecyclePhase === "background")
+    if (this.#disposed || !this.#identity || this.#lifecyclePhase === "background")
       throw new PhoneBrowserError("target-suspended", "The phone browser is unavailable.");
     const id = input.tabId
       ? BrowserSurfaceIdSchema.parse(input.tabId)
@@ -641,8 +680,8 @@ export class PhoneBrowserManager {
     this.#lifecycleSeq = state.seq;
     publishNativeLifecycle(state);
     if (state.phase === "active") {
-      this.#wakeInitialization?.();
-      this.#wakeInitialization = null;
+      this.#wake?.();
+      this.#wake = null;
     }
   }
 
@@ -862,8 +901,8 @@ export class PhoneBrowserManager {
     this.#syncReadyProfiles();
     this.#local.dispose();
     this.#unsubscribe();
-    this.#wakeInitialization?.();
-    this.#wakeInitialization = null;
+    this.#wake?.();
+    this.#wake = null;
     this.#retireConnection();
     this.#disposal = this.#invalidate(reason);
     if (this.#lifecycleSeq >= 0) resetNativeLifecycle();
@@ -1144,7 +1183,7 @@ export class PhoneBrowserManager {
           browserRuntime: {
             checkedAt: new Date(this.#clock.now()).toISOString(),
             detail: null,
-            runtimeId: this.#qualification?.runtimeId ?? "unavailable",
+            runtimeId: this.#identity?.runtimeId ?? "unavailable",
             sessionId: null,
             state: this.descriptor && this.#capability ? "ready" : "unavailable",
           },
@@ -1159,7 +1198,7 @@ export class PhoneBrowserManager {
         const lease = message.lease;
         if (
           !this.descriptor ||
-          lease.runtimeId !== this.#qualification?.runtimeId ||
+          lease.runtimeId !== this.#identity?.runtimeId ||
           Date.parse(lease.expiresAt) <= this.#clock.now() ||
           lease.capabilityGeneration < this.#capabilityHighWater
         )
@@ -1304,7 +1343,7 @@ export class PhoneBrowserManager {
     );
     const claims = BrowserAttachTicketClaimsSchema.parse(verified.claims);
     const now = this.#clock.now();
-    validateAttachTicketClaims(claims, this.#qualification!.runtimeId, now);
+    validateAttachTicketClaims(claims, this.#identity!.runtimeId, now);
     if (Date.parse(claims.operationExpiresAt) <= now)
       throw new PhoneBrowserError("timeout", "The browser operation expired.");
     if (claims.editingVersion || claims.clipboard !== undefined || claims.passkeys)
@@ -2952,7 +2991,7 @@ export class PhoneBrowserManager {
   }
 
   async #inventory(): Promise<void> {
-    if (!this.#connection || !this.#qualification || !this.descriptor) return;
+    if (!this.#connection || !this.#identity || !this.descriptor) return;
     const connection = connectionKey(this.#connection.fence);
     if (this.#inventoryConnection === connection) return;
     const epoch = this.#epoch;
@@ -2964,8 +3003,8 @@ export class PhoneBrowserManager {
       ...fence,
       module: "browser",
       type: "browser.profile.inventory",
-      storageInstanceId: this.#qualification.storageInstanceId,
-      engine: this.#qualification.platform === "ios" ? "wkwebview" : "android-webview",
+      storageInstanceId: this.#identity.storageInstanceId,
+      engine: this.#identity.platform === "ios" ? "wkwebview" : "android-webview",
       complete: true,
       profiles: [...this.#profiles.values()],
     });
@@ -2976,8 +3015,8 @@ export class PhoneBrowserManager {
     if (
       binding.deploymentId !== this.#deploymentId ||
       binding.runnerId !== this.#runnerId ||
-      binding.storageInstanceId !== this.#qualification?.storageInstanceId ||
-      binding.engine !== (this.#qualification.platform === "ios" ? "wkwebview" : "android-webview")
+      binding.storageInstanceId !== this.#identity?.storageInstanceId ||
+      binding.engine !== (this.#identity.platform === "ios" ? "wkwebview" : "android-webview")
     )
       throw new PhoneBrowserError("forbidden", "The profile belongs to another device.");
   }
