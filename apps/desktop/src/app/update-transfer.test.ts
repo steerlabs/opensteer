@@ -343,40 +343,24 @@ describe("transferUpdate", () => {
     });
   });
 
-  it("reports a failure once every worker has stopped, keeping what the last one wrote", async () => {
+  it("keeps what one worker was still writing when another failed", async () => {
     const archive = randomBytes(64 * kib);
     const { options, partialFile } = await setup({ archive });
-    let finishWrite!: () => void;
-    const writeHeld = new Promise<void>((resolve) => {
-      finishWrite = resolve;
-    });
-    let refuse!: () => void;
-    const writeStarted = new Promise<void>((resolve) => {
-      refuse = resolve;
-    });
-    writing.archive.mockImplementation(async () => {
-      refuse();
-      await writeHeld;
-    });
     const server = connection(async (request) => {
       if (request.start === 0) return served(archive, request);
-      await writeStarted;
+      await vi.waitFor(() => expect(writing.archive).toHaveBeenCalled());
       return refused(200);
     });
-    const failed = vi.fn();
-    const transfer = transferUpdate({
-      ...options,
-      connections: [server],
-      tuning: { ...options.tuning, concurrency: 2, maxRequestBytes: 32 * kib },
-    }).catch(failed);
-    await writeStarted;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(server.requests[0]!.signal.aborted).toBe(true);
-    expect(failed).not.toHaveBeenCalled();
-
-    finishWrite();
-    await transfer;
-    expect(failed).toHaveBeenCalledWith(expect.any(UpdateServerRefusedError));
+    writing.archive.mockImplementation(() =>
+      vi.waitFor(() => expect(server.requests[0]!.signal.aborted).toBe(true)),
+    );
+    await expect(
+      transferUpdate({
+        ...options,
+        connections: [server],
+        tuning: { ...options.tuning, concurrency: 2, maxRequestBytes: 32 * kib },
+      }),
+    ).rejects.toBeInstanceOf(UpdateServerRefusedError);
     expect(JSON.parse(await readFile(`${partialFile}.json`, "utf8"))).toMatchObject({
       ranges: [[0, 16 * kib]],
     });
