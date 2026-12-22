@@ -290,7 +290,8 @@ wait until you start it again. Tasks on your other devices can still run.
 
 A manual stop closes programs and keeps Linux stopped until you start it.
 Stopping preserves files on disk. It doesn't preserve processes in memory.
-Deleting the Cloud Computer also deletes its Linux disk.
+Deleting the Cloud Computer also deletes its Linux disk. Moving Opensteer to another
+computer keeps it for 30 days.
 
 ## Workers
 

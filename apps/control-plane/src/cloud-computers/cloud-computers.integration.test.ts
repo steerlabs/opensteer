@@ -2695,14 +2695,17 @@ integration("Cloud Computer Account service", () => {
       ).resolves.toMatchObject({ routeOrigin: stableAddress });
       expect(kickBilling).toHaveBeenCalled();
 
-      // The former Cloud Computer enters deletion; billing reconcile cancels its subscription.
+      // The former Cloud Computer is kept, turned off; billing reconcile cancels its subscription.
       const formerRow = await database
         .selectFrom("cloudComputers")
-        .select(["deploymentId", "deletionRequestedAt", "stripeSubscriptionId"])
+        .select(["deploymentId", "deletionRequestedAt", "leftAt", "stripeSubscriptionId"])
         .where("id", "=", bought.id)
         .executeTakeFirstOrThrow();
-      expect(formerRow.deploymentId).toBeNull();
-      expect(formerRow.deletionRequestedAt).not.toBeNull();
+      expect(formerRow).toMatchObject({
+        deploymentId: null,
+        deletionRequestedAt: null,
+        leftAt: expect.any(Date),
+      });
       await cloud.reconcileBilling((error) => {
         throw error;
       });
@@ -2715,7 +2718,7 @@ integration("Cloud Computer Account service", () => {
             .where("id", "=", bought.id)
             .executeTakeFirstOrThrow()
         ).state,
-      ).toBe("deleted");
+      ).toBe("suspended");
       const dirAfterToMac = await requestAs(account, "GET", "/v1/account/deployments");
       expect(dirAfterToMac.json()).toMatchObject({
         deployments: [

@@ -4,6 +4,7 @@ import {
   personalLinuxStatus,
   personalComputerPower,
   cloudComputerReasonNext,
+  cloudComputerLapseSentence,
   cloudComputerReasonSentence,
   cloudComputerStepLabel,
   cloudWords,
@@ -231,7 +232,9 @@ export function cloudComputerLandingBody(input: {
           ? row({
               icon: "server",
               title: cloudWords("cloud.status.suspended"),
-              detail: cloudComputerReason(computer),
+              detail: [cloudComputerReason(computer), cloudComputerLapseSentence(computer, day)]
+                .filter(Boolean)
+                .join(" "),
               tone: "muted",
             })
           : row({

@@ -1,6 +1,5 @@
 import {
   cantOpenText,
-  cloudWords,
   type CantOpenReason,
   type CantOpenText,
   type CloudComputerView,
@@ -46,7 +45,8 @@ export const mainComputerCopy = {
     "Agents pause and running tasks stop while Opensteer moves. Keep both computers on until it’s done.",
   "change.oldDevice":
     "{old} becomes one of your devices and keeps its own saved passwords and cards.",
-  "change.oldCloud": `Your Cloud Computer is deleted and its subscription ends. ${cloudWords("cloud.delete.linux")}`,
+  "change.oldCloud":
+    "Your Cloud Computer is turned off and its subscription ends. Its browser, its Linux workspace and its files are kept for 30 days, in case you move back. After that they’re deleted for good.",
   "change.signIns":
     "AI sign-ins stay on each computer, so you may be asked to sign in to Claude, ChatGPT or Gemini again on {new}.",
   "change.history": "Tasks from before the move stay as history.",

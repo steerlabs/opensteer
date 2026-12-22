@@ -779,10 +779,21 @@ export class CloudComputerStore {
         }
         const billing = billingStatus(subscription);
         const now = this.#now();
+        // Its last Home was superseded when Opensteer left. A new one takes Opensteer back; the
+        // Linux computer and the browser are still this computer's.
+        const returning = existing.leftAt !== null;
+        if (returning && !existing.diskSnapshots && !(await replaceBackupTarget(tx, existing.id))) {
+          if (expired) await refund();
+          else await defer();
+          return;
+        }
         await tx
           .updateTable("cloudComputers")
           .where("id", "=", existing.id)
           .set({
+            ...(returning
+              ? { ...this.#nextGeneration(existing, now), backupKeyVersion: null, leftAt: null }
+              : {}),
             ...(!existing.deploymentId && !existing.adoptDeploymentId && owned
               ? { adoptDeploymentId: owned.id }
               : {}),
@@ -990,6 +1001,11 @@ export class CloudComputerStore {
       throw new ControlPlaneError("unavailable", "Stripe returned a different subscription");
     }
     const billing = billingStatus(subscription);
+    // Nobody pays for a computer Opensteer left. The row says so already.
+    if (row.leftAt && !row.deletionRequestedAt) {
+      if (billing !== "canceled") await this.#options.stripe.cancel(id);
+      return;
+    }
     if (row.deletionRequestedAt) {
       if (row.adoptDeploymentId && row.adoptDeploymentId !== adoptingDeploymentId)
         throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
@@ -3123,6 +3139,7 @@ export class CloudComputerStore {
       deletion: deletionView(row),
       tombstonedAt: row.tombstonedAt,
       billingStatus: row.billingStatus,
+      leftAt: row.leftAt,
       claim: {
         attempt: row.claimAttempt,
         nextAt: row.claimNextAt,
@@ -3544,89 +3561,18 @@ export class CloudComputerStore {
         if (row.state !== "active")
           throw new ControlPlaneError("conflict", "Resume the Cloud Computer before rebuilding");
         const credentialsIssued = Boolean(row.sealedHostCredential);
-        const generation = row.generation + 1;
-        const setupCode = newSecret();
-        changes = {
-          ...clearBootToken,
-          generation,
-          generationReady: false,
-          dnsQuarantined: false,
-          bootCompletedAt: null,
-          completedBootDigest: null,
-          createAttempted: false,
-          previousProviderServerId: row.providerServerId ?? row.previousProviderServerId,
-          previousProviderServerRef: row.providerServerRef ?? row.previousProviderServerRef,
-          restoreSnapshot: null,
-          ownerAccessAt: null,
-          phase: "provisioning",
-          readinessStartedAt: now,
-          ...outageBegin(row, now, this.#stableMs),
-          reportedAt: null,
-          setupCodeDigest: digestSecret(setupCode),
-          sealedSetupCode: this.#options.cipher.seal(id, generation, setupCode),
-          providerServerId: null,
-          providerServerRef: null,
-          bootDiskRef: null,
-          sharedVolumeId: null,
-          ipv4: null,
-          ipv6: null,
-          deploymentId: null,
-          hostKeyFingerprint: null,
-          lastError: null,
-          bootstrapReceipt: null,
-          bootstrapReceiptAt: null,
-          oidcClientId: null,
-          sealedOidcClientSecret: null,
-          sealedHostCredential: null,
-          claimAttempt: 0,
-          claimNextAt: null,
-          claimError: null,
-        };
+        changes = this.#nextGeneration(row, now);
         if (!row.adoptDeploymentId) {
           // A fresh Home that never became ready is forgotten. The next one's claim retires its
           // browser (`cloud_browser_retire`).
           await forgetHome(tx, row, true);
         }
         if (credentialsIssued && !row.diskSnapshots) {
-          const candidate = await freeBackupTargets(tx)
-            .select("id")
-            .orderBy("id")
-            .limit(1)
-            .executeTakeFirst();
-          const locked = candidate
-            ? await tx
-                .selectFrom("cloudComputerBackupTargets")
-                .select(["id", "computerId", "checkoutKey", "needsRotation", "purgeComputerId"])
-                .where((eb) => eb.or([eb("computerId", "=", id), eb("id", "=", candidate.id)]))
-                .orderBy("id")
-                .forNoKeyUpdate()
-                .skipLocked()
-                .execute()
-            : [];
-          const retiring = locked.find((target) => target.computerId === id);
-          const replacement = locked.find(
-            (target) =>
-              target.id === candidate?.id &&
-              !target.computerId &&
-              !target.checkoutKey &&
-              !target.needsRotation &&
-              !target.purgeComputerId,
-          );
-          if (!retiring || !replacement)
+          if (!(await replaceBackupTarget(tx, id)))
             throw new ControlPlaneError(
               "unavailable",
               "A fresh backup target is required to reissue bootstrap",
             );
-          await tx
-            .updateTable("cloudComputerBackupTargets")
-            .where("id", "=", retiring.id)
-            .set({ computerId: null, purgeComputerId: id, needsRotation: true })
-            .executeTakeFirstOrThrow();
-          await tx
-            .updateTable("cloudComputerBackupTargets")
-            .where("id", "=", replacement.id)
-            .set({ computerId: id })
-            .executeTakeFirst();
           changes.backupKeyVersion = null;
         }
       } else {
@@ -3695,6 +3641,48 @@ export class CloudComputerStore {
       }
     }
     return this.#show(id, accountId, "mutation");
+  }
+
+  /** A new Home for this computer, with nothing of the last one's: machine, identity or secrets. */
+  #nextGeneration(row: Computer, now: Date): Updateable<CloudComputerTable> {
+    const generation = row.generation + 1;
+    const setupCode = newSecret();
+    return {
+      ...clearBootToken,
+      generation,
+      generationReady: false,
+      dnsQuarantined: false,
+      bootCompletedAt: null,
+      completedBootDigest: null,
+      createAttempted: false,
+      previousProviderServerId: row.providerServerId ?? row.previousProviderServerId,
+      previousProviderServerRef: row.providerServerRef ?? row.previousProviderServerRef,
+      restoreSnapshot: null,
+      ownerAccessAt: null,
+      phase: "provisioning",
+      readinessStartedAt: now,
+      ...outageBegin(row, now, this.#stableMs),
+      reportedAt: null,
+      setupCodeDigest: digestSecret(setupCode),
+      sealedSetupCode: this.#options.cipher.seal(row.id, generation, setupCode),
+      providerServerId: null,
+      providerServerRef: null,
+      bootDiskRef: null,
+      sharedVolumeId: null,
+      ipv4: null,
+      ipv6: null,
+      deploymentId: null,
+      hostKeyFingerprint: null,
+      lastError: null,
+      bootstrapReceipt: null,
+      bootstrapReceiptAt: null,
+      oidcClientId: null,
+      sealedOidcClientSecret: null,
+      sealedHostCredential: null,
+      claimAttempt: 0,
+      claimNextAt: null,
+      claimError: null,
+    };
   }
 
   async addBackupTarget(input: unknown) {
@@ -3979,6 +3967,49 @@ async function cancelComputerTransfers(
         .execute();
     }
   }
+}
+
+/**
+ * Gives a computer whose backups go to a repository an unused one for its next Home. The last
+ * Home's is erased and rotated. False while none is free.
+ */
+async function replaceBackupTarget(tx: TransactionDb, id: CloudComputerId) {
+  const candidate = await freeBackupTargets(tx)
+    .select("id")
+    .orderBy("id")
+    .limit(1)
+    .executeTakeFirst();
+  const locked = candidate
+    ? await tx
+        .selectFrom("cloudComputerBackupTargets")
+        .select(["id", "computerId", "checkoutKey", "needsRotation", "purgeComputerId"])
+        .where((eb) => eb.or([eb("computerId", "=", id), eb("id", "=", candidate.id)]))
+        .orderBy("id")
+        .forNoKeyUpdate()
+        .skipLocked()
+        .execute()
+    : [];
+  const retiring = locked.find((target) => target.computerId === id);
+  const replacement = locked.find(
+    (target) =>
+      target.id === candidate?.id &&
+      !target.computerId &&
+      !target.checkoutKey &&
+      !target.needsRotation &&
+      !target.purgeComputerId,
+  );
+  if (!retiring || !replacement) return false;
+  await tx
+    .updateTable("cloudComputerBackupTargets")
+    .where("id", "=", retiring.id)
+    .set({ computerId: null, purgeComputerId: id, needsRotation: true })
+    .executeTakeFirstOrThrow();
+  await tx
+    .updateTable("cloudComputerBackupTargets")
+    .where("id", "=", replacement.id)
+    .set({ computerId: id })
+    .executeTakeFirst();
+  return true;
 }
 
 async function lockHomeReferences(tx: TransactionDb, id: CloudComputerId) {
@@ -4294,6 +4325,9 @@ function view(
     ...(row.adoptDeploymentId
       ? { adoptsDeploymentId: DeploymentIdSchema.parse(row.adoptDeploymentId) }
       : {}),
+    ...(row.leftAt && !row.deletionRequestedAt && row.state !== "deleted"
+      ? { left: true as const }
+      : {}),
     ...(row.billingLapsedAt && !row.deletionRequestedAt && row.state !== "deleted"
       ? {
           lapseDeletesAt: new Date(
@@ -4334,8 +4368,9 @@ function view(
     return {
       ...base,
       status: "suspended",
-      reason:
-        row.billingStatus === "canceled"
+      reason: row.leftAt
+        ? cloudWords("cloud.left.reason")
+        : row.billingStatus === "canceled"
           ? "Your subscription ended."
           : "Your subscription needs attention.",
       reasonCode: "cloud-computer-billing-problem",

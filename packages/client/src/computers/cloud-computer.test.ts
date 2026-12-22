@@ -669,6 +669,27 @@ describe("what the Account reports about a Cloud Computer", () => {
     );
   });
 
+  it("says why a computer Opensteer left is off, and until when it waits", () => {
+    const left = cloudComputerDetail(
+      {
+        id,
+        egress: "assigned",
+        status: "suspended",
+        reason: "Opensteer moved to another computer.",
+        reasonCode: "cloud-computer-billing-problem",
+        canResubscribe: true,
+        left: true,
+        lapseDeletesAt: "2027-01-08T12:00:00.000Z",
+      },
+      "en-US",
+    );
+    expect(left).toMatchObject({ left: true, canResubscribe: true, canResume: false });
+    expect(left.status.reason).toBe("Opensteer moved to another computer.");
+    expect(left.lapse).toBe(
+      "It’s kept until Jan 8, 2027. Restart the subscription before then and Opensteer moves back to it, with its browser and files as you left them. After that it’s deleted with its disk and snapshots, and nothing on it can be brought back. If you have a Linux workspace, its files, installed software and workers are deleted too.",
+    );
+  });
+
   it("shows the real setup steps, or nothing more than the honest one when there are none", () => {
     expect(cloudComputerDetail({ id, egress: "pending", status: "preparing" }).steps).toBeNull();
     expect(

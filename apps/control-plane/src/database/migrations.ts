@@ -733,6 +733,15 @@ const migrationProvider = {
       },
       "0074_cloud_browsers": cloudBrowserMigration,
       "0075_cloud_computer_invitations": cloudComputerInvitationMigration,
+      "0076_left_cloud_computers": {
+        // When Opensteer moved off this computer. It is then kept as one whose billing lapsed is.
+        up: async (db) => {
+          await sql`
+            set local lock_timeout = '10s';
+            alter table cloud_computers add column left_at timestamptz
+          `.execute(db);
+        },
+      },
     };
   },
 };

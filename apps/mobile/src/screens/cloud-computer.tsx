@@ -400,13 +400,15 @@ function statusWords(computer: CloudComputerDetail): readonly string[] {
   const reason =
     computer.reasonCode === "cloud-computer-deletion-pending"
       ? cloudWords("cloud.deleting.app")
-      : paymentReasons.has(computer.reasonCode)
+      : paymentReasons.has(computer.reasonCode) && !computer.left
         ? null
         : computer.status.reason;
   const lapse =
     computer.lapseDeletesOn === null
       ? null
-      : cloudWords("cloud.lapse.deletes.app", { date: computer.lapseDeletesOn });
+      : cloudWords(computer.left ? "cloud.left.kept.app" : "cloud.lapse.deletes.app", {
+          date: computer.lapseDeletesOn,
+        });
   return [reason, lapse].filter(isWords);
 }
 

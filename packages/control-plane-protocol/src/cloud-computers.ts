@@ -668,6 +668,8 @@ const cloudComputerViewFields = {
   adoptsDeploymentId: DeploymentIdSchema.optional(),
   /** Suspended for billing: deleted on this date unless billing recovers first. */
   lapseDeletesAt: z.iso.datetime().optional(),
+  /** Suspended because Opensteer moved off it: kept until `lapseDeletesAt`, in case it returns. */
+  left: z.literal(true).optional(),
 };
 const cloudComputerReasonFields = {
   reason: z.string().min(1).max(1000),

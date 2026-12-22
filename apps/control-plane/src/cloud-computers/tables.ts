@@ -55,6 +55,8 @@ export interface CloudComputerTable {
   adoptDeploymentId: Generated<string | null>;
   /** When billing stopped being active; a lapse kept 30 days is deleted. */
   billingLapsedAt: Generated<Date | null>;
+  /** When its Opensteer moved to another computer: kept from then on as a lapsed one is. */
+  leftAt: NullableTimestamp;
   hostKeyFingerprint: string | null;
   lastError: CloudComputerReport["lastError"];
   operatorSuspension: string | null;
