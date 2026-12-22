@@ -794,7 +794,7 @@ describe("what the Account reports about a Cloud Computer", () => {
       reasonCode: "cloud-computer-deletion-pending",
     });
     expect(pending).toMatchObject({ canSuspend: false, canResume: false, canDelete: false });
-    expect(pending.status.reason).toBe("Deleting. Waiting for Stripe to end the subscription.");
+    expect(pending.status.reason).toBe("Deleting. This can take a few minutes.");
   });
 
   it("words a refusal by its reason code, with the one thing to do next", () => {

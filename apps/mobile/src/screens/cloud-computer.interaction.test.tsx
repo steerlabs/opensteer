@@ -838,9 +838,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
       };
       // Where the Cloud Computer is offered, the shared words stay.
       await open("ready", { account: pending() });
-      expect(section("status")?.footer?.text).toBe(
-        "Deleting. Waiting for Stripe to end the subscription.",
-      );
+      expect(section("status")?.footer?.text).toBe("Deleting. This can take a few minutes.");
       act(() => root?.unmount());
       await withoutOffer(async () => {
         await open("ready", { account: pending() });

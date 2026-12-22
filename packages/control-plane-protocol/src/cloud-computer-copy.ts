@@ -273,7 +273,7 @@ export const cloudComputerCopy = {
   "cloud.reason.not-found": "This Cloud Computer isn’t on your account.",
   "cloud.reason.deleted": "This Cloud Computer was deleted.",
   "cloud.reason.owner-suspended": "You suspended this Cloud Computer.",
-  "cloud.reason.deletion-pending": "Deleting. Waiting for Stripe to end the subscription.",
+  "cloud.reason.deletion-pending": "Deleting. This can take a few minutes.",
   "cloud.reason.not-responding":
     "Your Cloud Computer can’t be reached right now. It may be restarting.",
   "cloud.reason.bootstrap-expired": "Setup took too long to finish. Try again or contact support.",
