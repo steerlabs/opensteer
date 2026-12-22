@@ -3,10 +3,11 @@
 import { startDesktopRunnerControl, type DesktopRunnerReady } from "./runtime/desktop-control.js";
 
 import { createHash, randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
 import { homedir, tmpdir, totalmem } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parseRunnerConfig, runnerSecretNames, type RunnerConfig } from "@opensteer/config";
 import {
   processSecretsDescriptorVariable,
@@ -900,8 +901,16 @@ async function main(): Promise<void> {
   }
 }
 
-const entryPath = process.argv[1];
-if (entryPath && import.meta.url === pathToFileURL(entryPath).href) {
+function isDirectEntry(entry: string | undefined): boolean {
+  if (!entry) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(entry);
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectEntry(process.argv[1])) {
   main().catch((error: unknown) => {
     process.exitCode = 1;
     const secrets = networkCredentialSecrets(process.env);

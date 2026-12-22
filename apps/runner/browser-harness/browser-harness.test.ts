@@ -1,3 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, it, vi, afterEach } from "vitest";
 // @ts-expect-error Standalone JavaScript executable.
 import { CdpClient, createBrowserHarness, networkIdle } from "./cdp.mjs";
@@ -254,5 +259,26 @@ it("binds a hosted tab without splitting its guest ID or allowing a path", async
     expect(facade.page.tabId).toBe(tabId);
   } finally {
     await close();
+  }
+});
+
+it("runs when started through a file symlink or a symlinked directory, not silently exiting 0", () => {
+  const realScript = fileURLToPath(new URL("./browser-harness.mjs", import.meta.url));
+  const realDir = fileURLToPath(new URL(".", import.meta.url));
+  const scratch = mkdtempSync(join(tmpdir(), "opensteer-harness-link-"));
+  try {
+    const fileLink = join(scratch, "harness-link.mjs");
+    const dirLink = join(scratch, "harness-dir");
+    symlinkSync(realScript, fileLink);
+    symlinkSync(realDir, dirLink);
+
+    for (const candidate of [fileLink, join(dirLink, "browser-harness.mjs")]) {
+      const version = execFileSync(process.execPath, [candidate, "--version"], {
+        encoding: "utf8",
+      });
+      expect(version.trim()).toBe("0.5.0-opensteer");
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 });
