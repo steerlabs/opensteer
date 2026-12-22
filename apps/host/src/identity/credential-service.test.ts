@@ -1,5 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, openSync, closeSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { OpensteerStore } from "@opensteer/database";
@@ -58,6 +67,30 @@ describe("Personal Host startup key", () => {
       ).resolves.toEqual(existing);
     } finally {
       rmSync(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("refuses a zero-byte key file without replacing it and yields one key across concurrent starts", async () => {
+    const emptyDir = mkdtempSync(path.join(tmpdir(), "opensteer-host-credential-empty-"));
+    const raceDir = mkdtempSync(path.join(tmpdir(), "opensteer-host-credential-race-"));
+    try {
+      const keyPath = path.join(emptyDir, "keys", "credential-v1.key");
+      mkdirSync(path.dirname(keyPath), { recursive: true, mode: 0o700 });
+      writeFileSync(keyPath, "", { mode: 0o600 });
+      await expect(loadOrCreateCredentialKey({ dataDirectory: emptyDir })).rejects.toThrow(
+        /Unable to read credential encryption key/u,
+      );
+      expect(readFileSync(keyPath, "utf8")).toBe("");
+
+      const [first, second] = await Promise.all([
+        loadOrCreateCredentialKey({ dataDirectory: raceDir }),
+        loadOrCreateCredentialKey({ dataDirectory: raceDir }),
+      ]);
+      expect(second).toEqual(first);
+      expect(readdirSync(path.join(raceDir, "keys"))).toEqual(["credential-v1.key"]);
+    } finally {
+      rmSync(emptyDir, { force: true, recursive: true });
+      rmSync(raceDir, { force: true, recursive: true });
     }
   });
 });

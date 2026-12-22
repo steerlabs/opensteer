@@ -14,21 +14,17 @@ import {
 } from "@opensteer/core";
 import type { OpensteerStore } from "@opensteer/database";
 import type { IntegrationConnectionId } from "@opensteer/integration-core/ids";
-import { isNodeError } from "@opensteer/shared/nodeError";
+import { createPrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import {
   personalCredentialKeySecret,
   personalCredentialKeySource,
   readProcessSecrets,
 } from "@opensteer/shared/processSecrets";
-import {
-  noFollowFlag,
-  setPrivateDirectoryMode,
-  setPrivateFileMode,
-} from "@opensteer/shared/privateFiles";
+import { noFollowFlag, setPrivateHandleMode } from "@opensteer/shared/privateFiles";
 import { randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { mkdir, open, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { open } from "node:fs/promises";
+import { join, resolve } from "node:path";
 
 /** The Home's existing credential key; never makes one. */
 export function loadCredentialKey(options: {
@@ -73,17 +69,7 @@ async function loadOrCreateHostEncryptionKey(options: {
   const generated = options.create && options.keyPath === undefined;
   const path = resolve(options.keyPath ?? join(options.dataDirectory, "keys", options.fileName));
   if (generated) {
-    await mkdir(dirname(path), { mode: 0o700, recursive: true });
-    await setPrivateDirectoryMode(dirname(path));
-    try {
-      await writeFile(path, `${randomBytes(32).toString("base64url")}\n`, {
-        flag: "wx",
-        mode: 0o600,
-      });
-    } catch (error) {
-      if (!(isNodeError(error) && error.code === "EEXIST")) throw error;
-    }
-    await setPrivateFileMode(path);
+    await createPrivateFileAtomically(path, `${randomBytes(32).toString("base64url")}\n`);
   }
   let encoded: string;
   let handle: Awaited<ReturnType<typeof open>> | undefined;
@@ -93,6 +79,7 @@ async function loadOrCreateHostEncryptionKey(options: {
     if (!metadata.isFile() || metadata.size < 1 || metadata.size > 4_096) {
       throw new Error(`${options.label} encryption key file is invalid`);
     }
+    if (generated) await setPrivateHandleMode(handle, 0o600);
     encoded = (await handle.readFile("utf8")).trim();
   } catch (error) {
     throw new Error(`Unable to read ${options.label.toLowerCase()} encryption key at ${path}`, {

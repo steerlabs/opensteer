@@ -8,8 +8,15 @@ import {
   readBoundedRegularFile,
   setPrivateDirectoryMode,
   setPrivateFileMode,
+  setPrivateHandleMode,
   syncDirectory,
 } from "./privateFiles.js";
+
+export interface CreatePrivateFileOptions {
+  readonly mode?: number;
+  /** Default true: chmod the parent directory to 0700 on POSIX. Pass false for caller-owned paths. */
+  readonly secureDirectory?: boolean;
+}
 
 export interface PrivateFileErrors {
   /** The file is missing a regular-file shape, oversized, or changed under the read. */
@@ -30,22 +37,28 @@ export async function securePrivateDirectory(path: string): Promise<void> {
 
 /**
  * Publishes content under `path` only if nothing claimed the name first. The
- * hard link is the primitive that makes first-writer-wins observable: a second
- * process racing the same creation loses the link and keeps the existing file.
+ * file is written and flushed under a temporary name in the same folder before
+ * `link` publishes the real name, so a crash never leaves a zero-byte or half-
+ * written file at `path`, and a second process racing creation keeps the first
+ * writer's file untouched. Returns true when this call created `path`.
  */
 export async function createPrivateFileAtomically(
   path: string,
   content: string | Uint8Array,
-): Promise<void> {
-  const temporary = await writePrivateTemporaryFile(path, content);
+  options?: CreatePrivateFileOptions,
+): Promise<boolean> {
+  const temporary = await writePrivateTemporaryFile(path, content, options);
+  let created = false;
   try {
     await link(temporary, path);
+    created = true;
   } catch (error) {
     if (!isNodeError(error) || error.code !== "EEXIST") throw error;
   } finally {
-    await rm(temporary, { force: true });
+    await rm(temporary, { force: true }).catch(() => undefined);
   }
-  await syncDirectory(dirname(path));
+  if (created) await syncDirectory(dirname(path));
+  return created;
 }
 
 /**
@@ -131,15 +144,25 @@ const privateFileReadAttempts = 3;
 async function writePrivateTemporaryFile(
   path: string,
   content: string | Uint8Array,
+  options?: CreatePrivateFileOptions,
 ): Promise<string> {
-  await securePrivateDirectory(dirname(path));
+  const mode = options?.mode ?? 0o600;
+  if (options?.secureDirectory === false) {
+    await mkdir(dirname(path), { mode: 0o700, recursive: true });
+  } else {
+    await securePrivateDirectory(dirname(path));
+  }
   const temporary = `${path}.tmp-${randomUUID()}`;
-  const handle = await open(temporary, "wx", 0o600);
+  const handle = await open(temporary, "wx", mode);
+  let ready = false;
   try {
+    await setPrivateHandleMode(handle, mode);
     await handle.writeFile(typeof content === "string" ? Buffer.from(content, "utf8") : content);
     await handle.sync();
+    ready = true;
   } finally {
     await handle.close();
+    if (!ready) await rm(temporary, { force: true }).catch(() => undefined);
   }
   return temporary;
 }

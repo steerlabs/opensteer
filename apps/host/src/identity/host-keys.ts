@@ -1,3 +1,4 @@
+import { createPrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { setPrivateFileMode } from "@opensteer/shared/privateFiles";
 import { isNodeError } from "@opensteer/shared/nodeError";
 import {
@@ -10,8 +11,8 @@ import {
   verify,
   type KeyObject,
 } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import {
   DeploymentIdSchema,
   HostInstanceIdSchema,
@@ -167,17 +168,20 @@ export async function loadOrCreateHostKeys(options: {
   const publicKeyPath = resolve(
     options.publicKeyPath ?? join(generatedDirectory, "host-public.pem"),
   );
-  if (!options.privateKeyPath) await mkdir(generatedDirectory, { mode: 0o700, recursive: true });
+  const generated = !options.privateKeyPath;
 
   let privatePem = await readOptional(privateKeyPath);
   let publicPem = await readOptional(publicKeyPath);
-  if (!privatePem && publicPem) {
+  if (privatePem === undefined && publicPem !== undefined) {
     throw new Error("Host public key exists without its private key");
   }
-  if (!privatePem) {
-    const generated = generateKeyPairSync("ed25519");
-    privatePem = generated.privateKey.export({ format: "pem", type: "pkcs8" }).toString();
-    await atomicCreate(privateKeyPath, privatePem, 0o600);
+  if (privatePem === undefined) {
+    const pair = generateKeyPairSync("ed25519");
+    privatePem = pair.privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    await createPrivateFileAtomically(privateKeyPath, privatePem, {
+      mode: 0o600,
+      secureDirectory: generated,
+    });
     privatePem = await readFile(privateKeyPath, "utf8");
   }
 
@@ -185,9 +189,12 @@ export async function loadOrCreateHostKeys(options: {
   const derivedPublic = createPublicKey(privateKey);
   const derivedPublicPem = derivedPublic.export({ format: "pem", type: "spki" }).toString();
   publicPem = await readOptional(publicKeyPath);
-  if (!publicPem) {
-    await atomicCreate(publicKeyPath, derivedPublicPem, 0o644);
-    publicPem = derivedPublicPem;
+  if (publicPem === undefined) {
+    await createPrivateFileAtomically(publicKeyPath, derivedPublicPem, {
+      mode: 0o644,
+      secureDirectory: generated,
+    });
+    publicPem = await readFile(publicKeyPath, "utf8");
   }
   const publicKey = createPublicKey(publicPem);
   assertMatchingKeys(privateKey, publicKey);
@@ -315,15 +322,6 @@ async function readOptional(path: string): Promise<string | undefined> {
   } catch (error) {
     if (isNodeError(error) && error.code === "ENOENT") return undefined;
     throw error;
-  }
-}
-
-async function atomicCreate(path: string, content: string, mode: number): Promise<void> {
-  await mkdir(dirname(path), { mode: 0o700, recursive: true });
-  try {
-    await writeFile(path, content, { flag: "wx", mode });
-  } catch (error) {
-    if (!(isNodeError(error) && error.code === "EEXIST")) throw error;
   }
 }
 

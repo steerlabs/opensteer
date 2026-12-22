@@ -1,9 +1,8 @@
-import { setPrivateDirectoryMode, setPrivateHandleMode } from "@opensteer/shared/privateFiles";
-import { noFollowFlag } from "@opensteer/shared/privateFiles";
-import { isNodeError } from "@opensteer/shared/nodeError";
+import { createPrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
+import { noFollowFlag, setPrivateHandleMode } from "@opensteer/shared/privateFiles";
 import { constants as fsConstants } from "node:fs";
-import { mkdir, open, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { open } from "node:fs/promises";
+import { resolve } from "node:path";
 import { HostInstanceIdSchema, createId, type HostInstanceId } from "@opensteer/core";
 import { z } from "zod";
 
@@ -29,17 +28,11 @@ export async function loadOrCreateHostInstance(
   expectedHostInstanceId?: HostInstanceId,
 ): Promise<HostInstanceIdentity> {
   const path = resolve(dataDirectory, "host-instance.json");
-  await mkdir(dirname(path), { mode: 0o700, recursive: true });
-  await setPrivateDirectoryMode(dirname(path));
   const candidate = HostInstanceFileSchema.parse({
     hostInstanceId: expectedHostInstanceId ?? createId("hostInstance"),
     schemaVersion: 1,
   });
-  try {
-    await writeFile(path, `${JSON.stringify(candidate)}\n`, { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if (!(isNodeError(error) && error.code === "EEXIST")) throw error;
-  }
+  await createPrivateFileAtomically(path, `${JSON.stringify(candidate)}\n`);
 
   return loadHostInstance(path, expectedHostInstanceId);
 }

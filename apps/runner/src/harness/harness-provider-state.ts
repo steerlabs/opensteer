@@ -1,7 +1,11 @@
+import {
+  createPrivateFileAtomically,
+  replacePrivateFileAtomically,
+} from "@opensteer/shared/atomicPrivateFile";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
-import { setPrivateDirectoryMode, setPrivateFileMode } from "@opensteer/shared/privateFiles";
+import { setPrivateDirectoryMode } from "@opensteer/shared/privateFiles";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type {
@@ -339,24 +343,18 @@ async function readOrCreateStoreMetadata(directory: string): Promise<HarnessStor
     if (nodeErrorCode(error) !== "ENOENT") throw error;
   }
   const initial: HarnessStoreMetadata = { id: randomUUID(), supersededKeys: [] };
-  try {
-    await writeFile(path, `${JSON.stringify(initial)}\n`, { flag: "wx", mode: 0o600 });
-    return initial;
-  } catch (error) {
-    if (nodeErrorCode(error) !== "EEXIST") throw error;
-    return parseStoreMetadata(await readFile(path, "utf8"));
-  }
+  const created = await createPrivateFileAtomically(path, `${JSON.stringify(initial)}\n`);
+  return created ? initial : parseStoreMetadata(await readFile(path, "utf8"));
 }
 
 async function writeStoreMetadata(
   directory: string,
   metadata: HarnessStoreMetadata,
 ): Promise<void> {
-  const path = join(directory, storeMetadataFileName);
-  const temporary = join(directory, `.store-${randomUUID()}.tmp`);
-  await writeFile(temporary, `${JSON.stringify(metadata)}\n`, { mode: 0o600 });
-  await rename(temporary, path);
-  await setPrivateFileMode(path);
+  await replacePrivateFileAtomically(
+    join(directory, storeMetadataFileName),
+    `${JSON.stringify(metadata)}\n`,
+  );
 }
 
 function parseStoreMetadata(serialized: string): HarnessStoreMetadata {
