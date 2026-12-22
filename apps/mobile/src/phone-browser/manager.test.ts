@@ -1769,6 +1769,22 @@ describe("phone browser manager", () => {
     expect(fixture.presentation("second").mount).toBe(true);
   });
 
+  test("going round five pages through the tab grid reloads none", async () => {
+    const fixture = await setup();
+    await fixture.present();
+    const pages = [fixture.surfaceId, "b", "c", "d", "e"];
+    for (const id of pages.slice(1)) {
+      await fixture.open(id);
+      await fixture.present(id);
+    }
+    for (const id of [...pages, ...pages]) {
+      // The grid stands over the page, which is put away before the next is chosen.
+      await fixture.manager.hideTab(id === fixture.surfaceId ? "e" : pages[pages.indexOf(id) - 1]!);
+      await fixture.present(id);
+    }
+    expect(pages.map((id) => fixture.native.tabs.get(id)!.loads)).toEqual([1, 1, 1, 1, 1]);
+  });
+
   test("a crash is only what native reports, and Reload stays available", async () => {
     const fixture = await setup();
     await fixture.present();
@@ -2509,6 +2525,7 @@ describe("phone browser manager", () => {
       state: "live",
       loads: 1,
       form: "",
+      putAway: 0,
     });
     const consumerToken = uuid();
     await fixture.native.emit({

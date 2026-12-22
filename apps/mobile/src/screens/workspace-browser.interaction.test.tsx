@@ -122,6 +122,7 @@ const state = vi.hoisted(() => ({
   pageMounts: 0,
   /** This phone's own browser, when a test puts a page on it. */
   phoneManager: null as unknown,
+  phoneStarting: false,
   /** How many times this phone's own page view mounted. */
   localMounts: 0,
   /** How many times this phone's own page view rendered. */
@@ -284,6 +285,7 @@ vi.mock("../sidebar/sidebar-context.js", async (importOriginal) => ({
 }));
 vi.mock("../phone-browser/runtime.js", () => ({
   usePhoneBrowserManager: () => state.phoneManager,
+  usePhoneBrowserStarting: () => state.phoneStarting,
 }));
 // This phone's own page: the native view stands in as a probe of how often it mounts and captures
 // `usePageChrome()` (barInsets + onPageScroll) so scroll-collapse and veil tests can drive it.
@@ -1005,6 +1007,7 @@ afterEach(() => {
   state.pinned = [];
   state.pins = null;
   state.pageMounts = 0;
+  state.phoneStarting = false;
   state.phoneManager = null;
   state.localMounts = 0;
   state.localRenders = 0;
@@ -6093,6 +6096,27 @@ describe("opening a tab while its device is away", () => {
     expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[data-testid="page-toolbar"]')).toBe(bar);
     expect(container.textContent).toContain("Viewing chosen");
+  });
+
+  it("waits for this phone's browser before asking the Home for a page this phone keeps", async () => {
+    state.phoneStarting = true;
+    state.hereId = studio.computerId;
+    state.activate = async () => {
+      throw runnerOffline();
+    };
+    const { container, render } = await setup(
+      { sessionId: "chosen" },
+      { snapshot: snapshot([session("chosen")]) },
+    );
+    await settle();
+    expect(state.hostClient.activateTab).not.toHaveBeenCalled();
+    expect(container.textContent).not.toMatch(/could not open|Waiting for|Reconnecting|Try again/u);
+    expect(container.querySelector('[data-testid="page-toolbar"]')).not.toBeNull();
+    // Nothing here can open it, so the Home is asked after all.
+    state.phoneStarting = false;
+    await render();
+    await settle();
+    expect(state.hostClient.activateTab).toHaveBeenCalled();
   });
 
   it("says it waits for this phone when the tab is this phone's own", async () => {

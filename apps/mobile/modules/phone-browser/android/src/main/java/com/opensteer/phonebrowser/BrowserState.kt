@@ -113,7 +113,10 @@ internal class PoolLedger(private val liveLimit: Int = 2, private val retainedLi
     states[tabId] = TabState.LIVE
     return previous
   }
-  /** Lets the oldest pages go to make room, but never `next`, which is about to leave this list. */
+  /**
+   * Lets the oldest pages go to make room, but never `next`, which is about to leave this list.
+   * With no page shown, as behind the tab grid, the one just left keeps the place it had.
+   */
   fun retain(tabId: String, next: String? = null): List<String> {
     state(tabId)
     if (shown == tabId) shown = null
@@ -121,7 +124,8 @@ internal class PoolLedger(private val liveLimit: Int = 2, private val retainedLi
     retained.add(tabId)
     states[tabId] = TabState.RETAINED
     val discarded = mutableListOf<String>()
-    while (retained.count { it != next } > retainedLimit) {
+    val room = retainedLimit + if (shown == null && next == null) 1 else 0
+    while (retained.count { it != next } > room) {
       val oldest = retained.first { it != next }
       retained.remove(oldest)
       states[oldest] = TabState.DISCARDED

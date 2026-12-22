@@ -46,7 +46,6 @@ export interface PhoneTab {
   lastDocumentId: string;
   state: PhoneTabState;
   dialog: BrowserDialog | null;
-  lastUsed: number;
   presentationGeneration: number;
   editingContextId: string | null;
 }

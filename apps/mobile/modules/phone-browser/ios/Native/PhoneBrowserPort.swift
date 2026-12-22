@@ -230,7 +230,7 @@ struct BrowserWireInput: Record, BrowserReference {
     lifecyclePhase = .active
     capture.refresh()
     _ = try await initialize(input)
-    let result = await qualify(epoch: input.epoch)
+    let result = await qualification(epoch: input.epoch)
     try gate.check(input.epoch)
     PhoneBrowserServices.shared.qualified(result)
     return result

@@ -1,4 +1,6 @@
 import type { HostClient } from "@opensteer/client/host";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, test, vi } from "vitest";
 import { FakePhoneBrowserNative } from "./fake-native.test-support.js";
 import type { PhoneBrowserPlatform } from "./platform.js";
@@ -151,11 +153,20 @@ test("erasure revokes synchronously even before enrollment has been removed", as
 
 test("a browser that failed to start tries again the next time the app opens", async () => {
   state.initialize.mockRejectedValueOnce(new Error("forbidden"));
-  const { startPhoneBrowserRuntime } = await import("./runtime.js");
+  const { startPhoneBrowserRuntime, usePhoneBrowserStarting } = await import("./runtime.js");
+  const starting = () =>
+    renderToStaticMarkup(createElement(() => String(usePhoneBrowserStarting())));
+  expect(starting()).toBe("false");
   startPhoneBrowserRuntime(platformFixture().platform);
+  expect(starting()).toBe("true");
   await vi.waitFor(() => expect(state.dispose).toHaveBeenCalledOnce());
   await settle();
+  // Nothing waits for a browser that isn't coming.
+  expect(starting()).toBe("false");
   state.change("background");
   state.change("active");
+  expect(starting()).toBe("true");
   await vi.waitFor(() => expect(state.initialize).toHaveBeenCalledTimes(2));
+  await settle();
+  expect(starting()).toBe("false");
 });

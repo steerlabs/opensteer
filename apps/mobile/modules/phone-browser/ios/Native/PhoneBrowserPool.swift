@@ -236,11 +236,11 @@ import WebKit
       for tab in tabs.values where state.tabs[tab.id] == .live { revive(tab) }
       capture.refresh()
     case .interrupted:
-      foreground = false
+      leaveForeground()
       capture.stop()
       applyFenceNow(epoch: gate.current, reason: "interrupted", fullSuspend: false)
     case .background:
-      foreground = false
+      leaveForeground()
       capture.stop()
       applyFenceNow(epoch: gate.current, reason: "background", fullSuspend: false)
     }
@@ -886,11 +886,14 @@ import WebKit
     return result
   }
 
+  /// A page may lose its process while the app is away, and its place with it.
+  private func leaveForeground() {
+    if foreground { for tab in tabs.values where state.tabs[tab.id] == .live { preserveScroll(tab) } }
+    foreground = false
+  }
+
   func setForeground(_ active: Bool) {
-    if foreground && !active {
-      for tab in tabs.values where state.tabs[tab.id] == .live { preserveScroll(tab) }
-    }
-    foreground = active
+    if active { foreground = true } else { leaveForeground() }
     if !active {
       capture.stop()
       for tab in tabs.values {
