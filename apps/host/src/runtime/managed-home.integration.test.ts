@@ -33,8 +33,8 @@ import {
   hostLeasePath,
   HostLeaseRequestSchema,
 } from "@opensteer/control-plane-protocol/main-computer";
-import { createId, HarnessIdSchema } from "@opensteer/core";
-import { personalSettings, TriggerStore } from "@opensteer/database";
+import { createId, HarnessIdSchema, tabLayoutIds } from "@opensteer/core";
+import { personalSettings, TabStore, TriggerStore } from "@opensteer/database";
 import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
@@ -1053,6 +1053,90 @@ it("asks for its browser once it is claimed, when its own Runner was there first
       .poll(() => host.browser.hosted?.catalog.browserId, { timeout: 10_000 })
       .toBe("first");
     expect(host.browser.hosted?.catalog.runnerId).toBe(main.fence.runnerId);
+  } finally {
+    main?.socket.close();
+    if (main) await closed(main.socket);
+    await database.drop();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("lets go of a replaced browser: only the new one is offered, and no tab of the old stays", async () => {
+  const database = await cloneTestDatabase("host");
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-replaced-"));
+  const port = await freePort();
+  const mainToken = randomBytes(32).toString("base64url");
+  const config = managedConfig(database.url, directory, port, mainToken);
+  let main: PrimaryConnection | undefined;
+  let browserId = "first";
+  const claiming = claimingAccount();
+  const start = async () =>
+    (
+      await ownTestDatabaseProducer(database.url, async () => {
+        const runtime = await createHostRuntime(config, {
+          personalAccountGrantFetch: accountFetch,
+          accountControlFetch: claiming.fetch(async (url) =>
+            String(url) === accountOrigin + "/v1/cloud-computers/browser/placement"
+              ? Response.json({ hosted: { browserId } })
+              : new Response(null, { status: 404 }),
+          ),
+          accountDirectoryFetch: async () => new Response(null, { status: 404 }),
+        });
+        if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
+        return { host: runtime, close: () => runtime.close() };
+      })
+    ).host;
+  const open = async (host: PersonalHostRuntime, id: string) => {
+    await expect
+      .poll(() => host.browser.hosted?.catalog.browserId, { timeout: 10_000 })
+      .toBe(browserId);
+    const { catalog } = host.browser.hosted!;
+    const url = "https://example.test/" + id;
+    const tab = { id, title: id, url, openerId: null, documentId: "doc" };
+    await catalog.hint({ browserId, tabs: [tab], closed: [], visits: [] });
+    return catalog;
+  };
+  try {
+    let host = await start();
+    await host.listen();
+    main = await connectPrimary(
+      port,
+      RunnerDescriptorSchema.parse({
+        bootId: `rbt_${crypto.randomUUID()}`,
+        capabilities: [runEventsCapability],
+        modules: {
+          agents: { environmentIds: [config.personal!.environmentId], harnessDrivers: [] },
+        },
+        name: "Hosting computer",
+        runnerId: createId("runner"),
+        runnerKind: "main",
+        runtimeVersion: "integration",
+      }),
+      { token: mainToken },
+    );
+    const { identity } = await discoverHome(host);
+    expect(await claiming.claim(await assertion(identity))).toBeDefined();
+    claiming.done();
+    const first = await open(host, "old");
+    const listed = async () => {
+      const { layout, rows } = await first.tabs.snapshot(first.ownerId);
+      return { rows: rows.map((row) => row.id), layout: tabLayoutIds(layout) };
+    };
+    expect(await listed()).toEqual({ rows: [first.id("old")], layout: [first.id("old")] });
+    main.socket.close();
+    await closed(main.socket);
+    main = undefined;
+    await host.close();
+
+    browserId = "second";
+    host = await start();
+    const second = await open(host, "new");
+    expect(second.ownerId).toBe(first.ownerId);
+    const { profiles } = await host.browser.workspaceBootstrap(second.ownerId);
+    expect(profiles.map((profile) => profile.id)).toEqual([second.profileId]);
+    const after = await new TabStore(host.store.database).snapshot(second.ownerId);
+    expect(after.rows.map((row) => row.id)).toEqual([second.id("new")]);
+    expect(tabLayoutIds(after.layout)).toEqual([second.id("new")]);
   } finally {
     main?.socket.close();
     if (main) await closed(main.socket);
