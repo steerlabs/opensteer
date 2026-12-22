@@ -194,6 +194,23 @@ describe("Thread placement", () => {
       detail: "Asleep. A task wakes this computer",
       setupAvailable: false,
     });
+    // The same for an account that works, one that is signed out, and one without a model.
+    const setupMethods = [{ id: "browser", kind: "browser", label: "Sign in" }];
+    for (const catalog of [
+      { setupMethods },
+      { setupMethods, status: "authentication-required", detail: "Sign in first", models: [] },
+      { setupMethods, models: [] },
+    ]) {
+      const harnessCatalogs = awake.harnessCatalogs.map(
+        (entry) => ({ ...entry, ...catalog }) as never,
+      );
+      const [ready] = threadPlacementOptions([{ ...awake, harnessCatalogs }], harnesses);
+      const [resting] = threadPlacementOptions([{ ...asleep, harnessCatalogs }], harnesses);
+      expect(ready?.setupAvailable).toBe(true);
+      expect(resting).toMatchObject({ available: ready!.available, setupAvailable: false });
+      if (ready?.availability === "authentication-required")
+        expect(resting?.detail).toBe("Asleep. Wake this computer to sign in");
+    }
     const [offline] = threadPlacementOptions(
       [{ ...asleep, can: { executeTasks: false, wakeWorkspace: true } }],
       harnesses,
