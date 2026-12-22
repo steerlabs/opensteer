@@ -526,13 +526,8 @@ export function assertHostConfigInvariants(config: HostConfig): void {
     if (!networkedPersonal) throw new Error("A managed Home is a networked Personal Host");
     if (config.identity.localPasswordEnabled || config.identity.oidcConfigPath !== undefined)
       throw new Error("A managed Home signs its owner in with the Opensteer Account only");
-    if (
-      config.managedHome.personalLinux &&
-      (config.initialMainRunnerEnrollmentToken !== undefined || !config.managedHome.browserPool)
-    )
-      throw new Error(
-        "A separate personal Linux main requires the browser pool and an Account enrollment",
-      );
+    if (config.managedHome.personalLinux && config.initialMainRunnerEnrollmentToken !== undefined)
+      throw new Error("A separate personal Linux main requires an Account enrollment");
     assertPublicHttpsOrigin(config.managedHome.accountOrigin, "Managed Home Account origin");
     if (config.personalAccountIssuer?.origin !== config.managedHome.accountOrigin.origin)
       throw new Error("A managed Home links to the Opensteer Account it was booted by");

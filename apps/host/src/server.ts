@@ -649,9 +649,10 @@ export interface HostServerDependencies {
     import("./identity/managed-home-claim.js").ManagedHomeClaimService,
     "claim"
   >;
-  /** Present only on a Cloud Computer with a managed pooled browser; reported on /healthz. */
-  readonly browserPoolStatus?: () => import("./browser/managed-pool-home.js").ManagedBrowserPoolStatus;
-  /** Refuse any local Runner browser auxiliary stream for the main computer on a pooled Home. */
+  /** Reports a pending or selected pool on loopback /ready only. */
+  readonly browserPoolStatus?: () =>
+    import("./browser/managed-pool-home.js").ManagedBrowserPoolStatus | undefined;
+  /** Refuse any local Runner browser auxiliary stream for the main computer on a managed Home. */
   readonly refuseLocalMainBrowserRelay?: boolean;
   /** The Opensteer Account link, on every Personal Host whether or not it has Remote access. */
   readonly personalAccountLink?: { readonly service: PersonalRemoteAccessService } | undefined;
@@ -1170,9 +1171,8 @@ export async function createHostServer(
       request.headers["x-forwarded-proto"] === undefined &&
       request.headers.forwarded === undefined;
     if (!isDirectLoopback) return reply.code(404).send({ error: "Not found" });
-    return dependencies.browserPoolStatus
-      ? { ok: true, browserPool: dependencies.browserPoolStatus() }
-      : { ok: true };
+    const browserPool = dependencies.browserPoolStatus?.();
+    return browserPool ? { ok: true, browserPool } : { ok: true };
   });
   app.get("/.well-known/opensteer", apiRead(), async (request, reply) => {
     setBrowserSourceExtensionCors(reply, request.headers.origin);

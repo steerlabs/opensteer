@@ -395,6 +395,8 @@ it.each([true, false])(
     const wakes: RequestInit[] = [];
     const sockets: PrimaryConnection["socket"][] = [];
     const account: typeof globalThis.fetch = async (url, init) => {
+      if (!primary && String(url) === accountOrigin + "/v1/cloud-computers/browser/placement")
+        return Response.json({ hosted: { browserId: "without-pool" } });
       if (String(url) === accountOrigin + hostLeasePath && init?.method === "POST") {
         const lease = HostLeaseRequestSchema.parse(JSON.parse(String(init.body)));
         return Response.json({
@@ -466,6 +468,10 @@ it.each([true, false])(
           { token: mainToken },
         );
         sockets.push(main.socket);
+        // Claim preceded the first main. No pool flag or restart is needed.
+        await expect.poll(() => host.browser.hosted?.catalog.runnerId).toBe(main.fence.runnerId);
+        expect(host.browser.hosted?.catalog.browserId).toBe("without-pool");
+        expect(host.browser.usesPoolAdmission).toBe(false);
       }
       // Exchange the owner-approved permit and consume the enrollment in a signed Runner handshake.
       const join = () =>
@@ -863,6 +869,30 @@ it.each([true, false])(
           deadlines.mockRestore();
         }
 
+        // An explicit refusal must not revive the saved ID or register pool keys.
+        const refused: string[] = [];
+        const denied = await createHostRuntime(config, {
+          personalAccountGrantFetch: accountFetch,
+          accountDirectoryFetch: account,
+          accountControlFetch: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === "/v1/cloud-computers/browser/placement")
+              return new Response(null, { status: 403 });
+            if (
+              path === managedBrowserPoolRegistrationPath ||
+              path === managedBrowserPoolTargetPath
+            )
+              refused.push(path);
+            return account(url, init);
+          },
+        });
+        try {
+          if (denied.kind !== "personal") throw new Error("Expected a personal Home");
+          expect(denied.browser.hosted).toBeUndefined();
+        } finally {
+          await denied.close();
+        }
+        expect(refused).toEqual([]);
         return;
       }
       const runnerId = linux.fence.runnerId;

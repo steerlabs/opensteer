@@ -1132,9 +1132,10 @@ describe("networked Personal Home", () => {
       OPENSTEER_MANAGED_HOME_BROWSER_POOL: "true",
     };
     expect(parseHostConfig(primary).managedHome?.personalLinux).toBe(true);
-    expect(() =>
-      parseHostConfig({ ...primary, OPENSTEER_MANAGED_HOME_BROWSER_POOL: undefined }),
-    ).toThrow();
+    expect(
+      parseHostConfig({ ...primary, OPENSTEER_MANAGED_HOME_BROWSER_POOL: undefined }).managedHome
+        ?.personalLinux,
+    ).toBe(true);
     expect(() =>
       parseHostConfig({
         ...primary,

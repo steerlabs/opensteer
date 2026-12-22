@@ -1,5 +1,11 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { OpensteerError, TabIdSchema, type AuthSessionId, type UserId } from "@opensteer/core";
+import {
+  OpensteerError,
+  TabIdSchema,
+  type RunnerId,
+  type AuthSessionId,
+  type UserId,
+} from "@opensteer/core";
 import {
   HostedOpenResultSchema,
   hostedBrowserIdSchema,
@@ -44,7 +50,7 @@ export class HostedAccount {
     if (!link?.hostCredential) {
       if (action === "open" || action.startsWith("device") || action.startsWith("exit/"))
         throw unavailable();
-      return null;
+      return action === "placement" ? undefined : null;
     }
     // Placement runs before the Home can listen. It has a saved-profile
     // fallback, unlike calls that may need to start a browser.
@@ -63,13 +69,26 @@ export class HostedAccount {
       },
     );
     if (action === "placement" && response.status === 404) return null;
+    if (action === "placement" && (response.status === 401 || response.status === 403))
+      return undefined;
     if (!response.ok) throw unavailable();
     return (await response.json()) as unknown;
   }
   deviceExit = false;
-  async placement() {
-    const answer = await this.call("placement", {});
-    if (!answer) return null;
+  // Undefined means the Home has no authority yet. Only null permits legacy pool selection.
+  async placement(runnerId?: RunnerId) {
+    const answer = await this.call("placement", {}).catch(async () => {
+      if (!runnerId) return null;
+      const saved = await this.#store.database
+        .selectFrom("browserProfiles")
+        .select("hostedBrowserId")
+        .where("homeRunnerId", "=", runnerId)
+        .where("hostedBrowserId", "is not", null)
+        .where("archivedAt", "is", null)
+        .executeTakeFirst();
+      return saved?.hostedBrowserId ? { hosted: { browserId: saved.hostedBrowserId } } : null;
+    });
+    if (answer === undefined || answer === null) return answer;
     this.deviceExit =
       z.object({ deviceExit: z.boolean().optional() }).parse(answer).deviceExit === true;
     return z
