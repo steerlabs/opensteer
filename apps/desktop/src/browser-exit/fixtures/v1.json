@@ -1,0 +1,494 @@
+{
+  "v": 1,
+  "transport": {
+    "darwin": "unix:/var/run/opensteer/home-exit.sock",
+    "linux": "unix:/run/opensteer/home-exit.sock",
+    "windows": "npipe://./pipe/opensteer-home-exit"
+  },
+  "slotAddressDefaults": {
+    "exitTunnelIpv4": "10.200.88.1",
+    "clientTunnelIpv4": "10.200.88.2",
+    "dnsListenPort": 53535,
+    "exitTunnelIpv6": "fd80:57e:1::1",
+    "clientTunnelIpv6": "fd80:57e:1::2",
+    "ipv6ModeDarwinV1": "block"
+  },
+  "examples": [
+    {
+      "name": "status_idle_no_key",
+      "method": "GET",
+      "path": "/v1/status",
+      "status": 200,
+      "answer": {
+        "v": 1,
+        "platform": "darwin",
+        "version": "1.0.0",
+        "installed": true,
+        "approved": true,
+        "running": true,
+        "leaseSupported": true,
+        "keyRemovalSupported": true,
+        "ownerBound": false,
+        "keyRemovalPending": false,
+        "state": "idle",
+        "tunnelUp": false,
+        "whyNot": "no_target",
+        "publicKey": null,
+        "interface": null,
+        "uplink": {
+          "interface": "en0",
+          "ipv4": "192.168.1.25",
+          "ipv6": null,
+          "ipv6Global": false,
+          "mtu": 1500,
+          "dnsUpstreams": ["192.168.1.1"],
+          "vpnDetected": false,
+          "vpnInterface": null,
+          "vpnDetail": null
+        },
+        "target": {
+          "active": false,
+          "effective": null
+        },
+        "tunnel": {
+          "lastHandshakeUnix": 0,
+          "handshakeAgeSec": -1,
+          "rxBytes": 0,
+          "txBytes": 0,
+          "reconnects": 0,
+          "sleepWakes": 0,
+          "networkChanges": 0
+        },
+        "dns": {
+          "listenAddr": null,
+          "queriesTotal": 0,
+          "queriesBlocked": 0,
+          "rebindBlocked": 0
+        },
+        "safety": {
+          "failClosed": true,
+          "rulesVerified": false,
+          "antiLanActive": false,
+          "forwardingEnabled": false
+        }
+      }
+    },
+    {
+      "name": "key_show_absent",
+      "method": "GET",
+      "path": "/v1/key",
+      "status": 200,
+      "answer": {
+        "v": 1,
+        "exists": false,
+        "publicKey": null
+      }
+    },
+    {
+      "name": "key_create",
+      "method": "POST",
+      "path": "/v1/key",
+      "status": 200,
+      "body": {
+        "ownerId": "home-owner-1"
+      },
+      "answer": {
+        "v": 1,
+        "created": true,
+        "publicKey": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+        "ownerBound": true
+      }
+    },
+    {
+      "name": "key_create_idempotent",
+      "method": "POST",
+      "path": "/v1/key",
+      "status": 200,
+      "body": {
+        "ownerId": "home-owner-1"
+      },
+      "answer": {
+        "v": 1,
+        "created": false,
+        "publicKey": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+        "ownerBound": true
+      }
+    },
+    {
+      "name": "key_create_second_owner_refused",
+      "method": "POST",
+      "path": "/v1/key",
+      "status": 409,
+      "body": {
+        "ownerId": "home-owner-2"
+      },
+      "answer": {
+        "v": 1,
+        "error": "already_enrolled",
+        "message": "helper is already enrolled to another owner; call POST /v1/key/remove first"
+      }
+    },
+    {
+      "name": "key_create_second_os_user_refused",
+      "method": "POST",
+      "path": "/v1/key",
+      "status": 403,
+      "body": {
+        "ownerId": "home-owner-2"
+      },
+      "answer": {
+        "v": 1,
+        "error": "wrong_owner",
+        "message": "helper is bound to another local user"
+      }
+    },
+    {
+      "name": "target_apply_missing_lease_refused",
+      "method": "POST",
+      "path": "/v1/target",
+      "status": 400,
+      "body": {
+        "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+        "peerEndpoint": "203.0.113.9:51822"
+      },
+      "answer": {
+        "v": 1,
+        "error": "bad_request",
+        "message": "leaseMs is required (integer 1000..60000)"
+      }
+    },
+    {
+      "name": "target_apply_without_key",
+      "method": "POST",
+      "path": "/v1/target",
+      "status": 409,
+      "body": {
+        "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+        "peerEndpoint": "203.0.113.9:51822",
+        "leaseMs": 60000
+      },
+      "answer": {
+        "v": 1,
+        "error": "no_key",
+        "message": "device key not created; call POST /v1/key first"
+      }
+    },
+    {
+      "name": "target_apply_vpn_conflict",
+      "method": "POST",
+      "path": "/v1/target",
+      "status": 409,
+      "body": {
+        "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+        "peerEndpoint": "203.0.113.9:51822",
+        "leaseMs": 60000
+      },
+      "answer": {
+        "v": 1,
+        "error": "vpn_conflict",
+        "message": "active VPN or Tailscale controls default route via utun3; pause it before enabling home exit",
+        "vpnInterface": "utun3"
+      }
+    },
+    {
+      "name": "target_apply_direct",
+      "method": "POST",
+      "path": "/v1/target",
+      "status": 200,
+      "body": {
+        "ownerId": "home-owner-1",
+        "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+        "peerEndpoint": "203.0.113.9:51822",
+        "relayUdpAddr": null,
+        "relayTcpAddr": null,
+        "relayToken": null,
+        "ipv6Mode": "block",
+        "leaseMs": 60000
+      },
+      "answer": {
+        "v": 1,
+        "applied": true,
+        "changed": true,
+        "renewed": false,
+        "state": "degraded",
+        "whyNot": "awaiting_handshake",
+        "effective": {
+          "interface": "utun4",
+          "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "peerEndpoint": "203.0.113.9:51822",
+          "transport": "direct",
+          "exitTunnelIpv4": "10.200.88.1",
+          "clientTunnelIpv4": "10.200.88.2",
+          "exitTunnelIpv6": null,
+          "clientTunnelIpv6": null,
+          "dnsListenAddr": "10.200.88.1:53535",
+          "ipv6Mode": "block",
+          "ipv6Active": false,
+          "mtu": 1420,
+          "leaseExpiresAtUnixMs": 1765934462000,
+          "leaseRemainingMs": 60000
+        }
+      }
+    },
+    {
+      "name": "target_renew_same_route",
+      "method": "POST",
+      "path": "/v1/target",
+      "status": 200,
+      "body": {
+        "ownerId": "home-owner-1",
+        "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+        "peerEndpoint": "203.0.113.9:51822",
+        "relayUdpAddr": null,
+        "relayTcpAddr": null,
+        "relayToken": null,
+        "ipv6Mode": "block",
+        "leaseMs": 60000
+      },
+      "answer": {
+        "v": 1,
+        "applied": true,
+        "changed": false,
+        "renewed": true,
+        "state": "up",
+        "whyNot": null,
+        "effective": {
+          "interface": "utun4",
+          "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "peerEndpoint": "203.0.113.9:51822",
+          "transport": "direct",
+          "exitTunnelIpv4": "10.200.88.1",
+          "clientTunnelIpv4": "10.200.88.2",
+          "exitTunnelIpv6": null,
+          "clientTunnelIpv6": null,
+          "dnsListenAddr": "10.200.88.1:53535",
+          "ipv6Mode": "block",
+          "ipv6Active": false,
+          "mtu": 1420,
+          "leaseExpiresAtUnixMs": 1765934482000,
+          "leaseRemainingMs": 60000
+        }
+      }
+    },
+    {
+      "name": "status_tunnel_up",
+      "method": "GET",
+      "path": "/v1/status",
+      "status": 200,
+      "answer": {
+        "v": 1,
+        "platform": "darwin",
+        "version": "1.0.0",
+        "installed": true,
+        "approved": true,
+        "running": true,
+        "leaseSupported": true,
+        "keyRemovalSupported": true,
+        "ownerBound": true,
+        "keyRemovalPending": false,
+        "state": "up",
+        "tunnelUp": true,
+        "whyNot": null,
+        "publicKey": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+        "interface": "utun4",
+        "uplink": {
+          "interface": "en0",
+          "ipv4": "192.168.1.25",
+          "ipv6": null,
+          "ipv6Global": false,
+          "mtu": 1500,
+          "dnsUpstreams": ["192.168.1.1"],
+          "vpnDetected": false,
+          "vpnInterface": null,
+          "vpnDetail": null
+        },
+        "target": {
+          "active": true,
+          "effective": {
+            "interface": "utun4",
+            "peerPublicKey": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+            "peerEndpoint": "203.0.113.9:51822",
+            "transport": "direct",
+            "exitTunnelIpv4": "10.200.88.1",
+            "clientTunnelIpv4": "10.200.88.2",
+            "exitTunnelIpv6": null,
+            "clientTunnelIpv6": null,
+            "dnsListenAddr": "10.200.88.1:53535",
+            "ipv6Mode": "block",
+            "ipv6Active": false,
+            "mtu": 1420,
+            "leaseExpiresAtUnixMs": 1765934482000,
+            "leaseRemainingMs": 60000
+          }
+        },
+        "tunnel": {
+          "lastHandshakeUnix": 1765934400,
+          "handshakeAgeSec": 2,
+          "rxBytes": 4156,
+          "txBytes": 892,
+          "reconnects": 0,
+          "sleepWakes": 0,
+          "networkChanges": 0
+        },
+        "dns": {
+          "listenAddr": "10.200.88.1:53535",
+          "queriesTotal": 1,
+          "queriesBlocked": 0,
+          "rebindBlocked": 0
+        },
+        "safety": {
+          "failClosed": true,
+          "rulesVerified": true,
+          "antiLanActive": true,
+          "forwardingEnabled": true
+        }
+      }
+    },
+    {
+      "name": "status_after_lease_expired",
+      "method": "GET",
+      "path": "/v1/status",
+      "status": 200,
+      "answer": {
+        "v": 1,
+        "platform": "darwin",
+        "version": "1.0.0",
+        "installed": true,
+        "approved": true,
+        "running": true,
+        "leaseSupported": true,
+        "keyRemovalSupported": true,
+        "ownerBound": true,
+        "keyRemovalPending": false,
+        "state": "idle",
+        "tunnelUp": false,
+        "whyNot": "lease_expired",
+        "publicKey": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+        "interface": null,
+        "target": {
+          "active": false,
+          "effective": null
+        },
+        "safety": {
+          "failClosed": true,
+          "rulesVerified": false,
+          "antiLanActive": false,
+          "forwardingEnabled": false
+        }
+      }
+    },
+    {
+      "name": "target_remove",
+      "method": "POST",
+      "path": "/v1/target/remove",
+      "status": 200,
+      "body": {},
+      "answer": {
+        "v": 1,
+        "removed": true,
+        "wasActive": true,
+        "state": "idle"
+      }
+    },
+    {
+      "name": "target_remove_idempotent",
+      "method": "POST",
+      "path": "/v1/target/remove",
+      "status": 200,
+      "body": {},
+      "answer": {
+        "v": 1,
+        "removed": true,
+        "wasActive": false,
+        "state": "idle"
+      }
+    },
+    {
+      "name": "key_remove_rollback_failed_pending",
+      "method": "POST",
+      "path": "/v1/key/remove",
+      "status": 500,
+      "body": {},
+      "answer": {
+        "v": 1,
+        "error": "cleanup_failed",
+        "message": "rollback verification failed; key retained for retry: pf anchor still contains filter/scrub rules",
+        "keyRemovalPending": true
+      }
+    },
+    {
+      "name": "status_key_removal_pending",
+      "method": "GET",
+      "path": "/v1/status",
+      "status": 200,
+      "answer": {
+        "v": 1,
+        "state": "removing",
+        "tunnelUp": false,
+        "whyNot": "key_removal_pending",
+        "keyRemovalPending": true,
+        "ownerBound": true,
+        "publicKey": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+      }
+    },
+    {
+      "name": "key_remove",
+      "method": "POST",
+      "path": "/v1/key/remove",
+      "status": 200,
+      "body": {},
+      "answer": {
+        "v": 1,
+        "removed": true
+      }
+    },
+    {
+      "name": "key_remove_idempotent",
+      "method": "POST",
+      "path": "/v1/key/remove",
+      "status": 200,
+      "body": {},
+      "answer": {
+        "v": 1,
+        "removed": true
+      }
+    },
+    {
+      "name": "cleanup",
+      "method": "POST",
+      "path": "/v1/cleanup",
+      "status": 200,
+      "body": {},
+      "answer": {
+        "v": 1,
+        "cleaned": true,
+        "hadResidue": false,
+        "keyErased": false,
+        "state": "idle"
+      }
+    },
+    {
+      "name": "stop",
+      "method": "POST",
+      "path": "/v1/stop",
+      "status": 200,
+      "body": {},
+      "answer": {
+        "v": 1,
+        "stopped": true,
+        "cleaned": true
+      }
+    },
+    {
+      "name": "peer_forbidden",
+      "method": "GET",
+      "path": "/v1/status",
+      "status": 403,
+      "answer": {
+        "v": 1,
+        "error": "forbidden",
+        "message": "peer not authorized"
+      }
+    }
+  ]
+}

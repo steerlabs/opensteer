@@ -332,6 +332,7 @@ import {
 } from "./app/background-update.js";
 import { DesktopMenuBarService } from "./app/menu-bar-service.js";
 import { BrowserVideoPower } from "./app/browser-video-power.js";
+import { desktopBrowserExit } from "./browser-exit/macos.js";
 import { PowerKeepAwakeService, keepAwakePreferenceFileStore } from "./app/power-keep-awake.js";
 import { DesktopMenuBar } from "./app/menu-bar.js";
 import { homeHostApi, hostApiData } from "./connections/desktop-host-api.js";
@@ -1388,7 +1389,54 @@ async function runDesktop(
   // Main reads and writes each Home under that Home's own sign-in, selected or not.
   const homeApi = homeHostApi(hostTransport);
   const ownerHost = (deploymentId: string) => homeApi(DeploymentIdSchema.parse(deploymentId));
+  const powerKeepAwake = new PowerKeepAwakeService({
+    powerSaveBlocker,
+    powerMonitor,
+    store: keepAwakePreferenceFileStore(path.join(loaded.config.dataDirectory, "keep-awake.json")),
+    onLog: (event, fields) => reportEvent(event, fields),
+  });
+  void powerKeepAwake.load();
+  const browserExit = await desktopBrowserExit({
+    changed: (enabled) => {
+      const item = Menu.getApplicationMenu()?.getMenuItemById("forget-browser-exit");
+      if (item) item.visible = enabled;
+    },
+    packaged: app.isPackaged,
+    resources: process.resourcesPath,
+    dataDirectory: loaded.config.dataDirectory,
+    hold: (active) => powerKeepAwake.setExitCarrying(active),
+    confirm: async () =>
+      (
+        await dialog.showMessageBox({
+          type: "question",
+          message: "Use this Mac as a Cloud Browser exit?",
+          detail:
+            "Sites will see this connection’s internet address. All tabs and agents will use your upload bandwidth, including for downloads. This Mac stays awake while carrying traffic on power. Approve the background service in System Settings to continue.",
+          buttons: ["Cancel", "Continue"],
+          cancelId: 0,
+          defaultId: 0,
+        })
+      ).response === 1,
+  }).catch(() => undefined);
+  if (browserExit) {
+    const suspend = () => void browserExit.suspend().catch(() => undefined);
+    const resume = () => browserExit.resume();
+    powerMonitor.on("suspend", suspend);
+    powerMonitor.on("resume", resume);
+    shutdown.add({
+      component: "browser-exit",
+      step: "stop",
+      order: 48,
+      timeoutMs: 6000,
+      stop: async () => {
+        powerMonitor.removeListener("suspend", suspend);
+        powerMonitor.removeListener("resume", resume);
+        await browserExit.close();
+      },
+    });
+  }
   const localRunner = new LocalRunnerService(loaded.config, {
+    ...(browserExit ? { browserExit } : {}),
     onFinishingSignIn: (ms) => shutdown.allowLonger(ms),
     agentsStoppedSince: () => localStop.agentsStoppedSince,
     onUncontainedBoot: (mode: string) => localStop.noteUncontainedBoot(mode),
@@ -3051,13 +3099,6 @@ async function runDesktop(
     browserTabs: agentBrowserGate.agentTabs,
     runs: localRunner.localActivity().length,
   });
-  const powerKeepAwake = new PowerKeepAwakeService({
-    powerSaveBlocker,
-    powerMonitor,
-    store: keepAwakePreferenceFileStore(path.join(loaded.config.dataDirectory, "keep-awake.json")),
-    onLog: (event, fields) => reportEvent(event, fields),
-  });
-  void powerKeepAwake.load();
   const menuBarService = new DesktopMenuBarService({
     hostedHome,
     deviceHomes,
@@ -3200,6 +3241,22 @@ async function runDesktop(
   };
   Menu.setApplicationMenu(
     createDesktopApplicationMenu({
+      ...(browserExit
+        ? {
+            exit: {
+              visible: browserExit.enabled,
+              forget: () =>
+                void browserExit
+                  .forget()
+                  .catch(() =>
+                    dialog.showErrorBox(
+                      "Removal pending",
+                      "The browser exit couldn’t be removed. Check System Settings and try again.",
+                    ),
+                  ),
+            },
+          }
+        : {}),
       quit: quitRouting.actions,
       pointSettings,
       displayName: resolveDesktopAppBranding(app.getVersion()).displayName,
