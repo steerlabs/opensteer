@@ -1,7 +1,7 @@
 import type { HostClient } from "@opensteer/client/host";
 import { memo, useEffect, useRef, type ReactNode } from "react";
 import { AccessibilityInfo, Pressable, StyleSheet } from "react-native";
-import { color, headerFontScaleLimit, pillHeight, radius, space } from "../theme.js";
+import { color, headerFontScaleLimit, pillHeight, radius, space, touchTarget } from "../theme.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
 import {
   standingSentence,
@@ -118,6 +118,7 @@ export const PlaceAgentPill = memo(function PlaceAgentPill(props: {
         styles.pill,
         pillTone,
         wide && styles.wide,
+        props.mark === true && styles.mark,
         pressed && styles.pressed,
       ]}
       testID="place-agent-pill"
@@ -159,6 +160,7 @@ const styles = StyleSheet.create({
   },
   askText: { color: color.ember, fontWeight: "500" },
   holding: { backgroundColor: color.surfaceRaised, borderColor: color.lineStrong },
+  mark: { width: touchTarget },
   needs: { backgroundColor: color.amberWash, borderColor: color.amberLine },
   others: { flexShrink: 0 },
   pill: {

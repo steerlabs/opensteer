@@ -400,12 +400,13 @@ it("pops the opening route and reports a synchronous preconnect failure", async 
   }
 });
 
-it("keeps a page in front until the new tab exists, and shows it only while the page still is", async () => {
+it("keeps a page in front until the new tab exists, and shows it only while that tab still is", async () => {
   const host = new MockHostClient({ latencyMs: 0 });
   await host.load();
   try {
     const dispatch = vi.fn();
     const failed = vi.fn();
+    let front = "tab_asked";
     const open = (focused: boolean) =>
       openMobileTab({
         address: "https://example.com/",
@@ -414,7 +415,10 @@ it("keeps a page in front until the new tab exists, and shows it only while the 
         hostClient: host,
         navigation: {
           dispatch,
-          getState: () => ({ index: 0, routes: [{ key: "page", name: "WorkspaceBrowser" }] }),
+          getState: () => ({
+            index: 0,
+            routes: [{ key: "page", name: "WorkspaceBrowser", params: { tabId: front } }],
+          }),
           isFocused: () => focused,
         } as never,
         target: {
@@ -433,6 +437,11 @@ it("keeps a page in front until the new tab exists, and shows it only while the 
     });
     // The person left the page for something else while the Host was asked.
     await open(false);
+    expect(dispatch).toHaveBeenCalledOnce();
+    // Or swiped to another tab, in this same screen.
+    const answered = open(true);
+    front = "tab_swiped_to";
+    await answered;
     expect(dispatch).toHaveBeenCalledOnce();
     vi.spyOn(host, "openTab").mockRejectedValue(new Error("Refused"));
     await open(true);
