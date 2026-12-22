@@ -17,6 +17,7 @@ import {
   builtinPluginToolsMigrationName,
   builtinToolsContractMigrationName,
   devicePermissionRequestsMigrationName,
+  mainComputerStatusFeedMigrationName,
   migrateToLatest,
   pluginInstallationsMigrationName,
   taskGroupPinsMigrationName,
@@ -863,6 +864,7 @@ describeStore(
           direction: "Up",
           status: "Success",
         },
+        { migrationName: mainComputerStatusFeedMigrationName, direction: "Up", status: "Success" },
       ]);
 
       expect(
